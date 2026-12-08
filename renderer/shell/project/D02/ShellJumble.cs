@@ -593,6 +593,8 @@ internal sealed partial class D02Driver : Node
     private int _rebuilds;
 
     private readonly Action _observePicks;
+    // ADR-D03 D17: the one comparison arm a script's "arm" step names.
+    public const string RailTicksArm = "rail.ticks";
 
     public D02Driver(ChromeFrame frame, Action observePicks)
     {
@@ -1037,6 +1039,27 @@ internal sealed partial class D02Driver : Node
         {
             // ADR-D03 C10: a plain left click at the grip's centre, where a Ctrl+click twists: it must only pick.
             _doing = GripPointer("pick", gripPick.GetString()!);
+        }
+        else if (step.TryGetProperty("arm", out var armed))
+        {
+            // ADR-D03 D17 (ADR-D03.63): an arm of the glance test's comparison that no row of the product sets. The
+            // rail's tick arm (ADR-D03.31: the default is no ticks) is a switch of the sample's rail: off until a
+            // script asks, and stored by no layout and no setting. A script names no other arm.
+            var arm = armed.GetString();
+            var on = step.TryGetProperty("on", out var asked) && asked.ValueKind == JsonValueKind.True;
+            if (arm != RailTicksArm)
+            {
+                throw new FormatException("Unknown D02 script arm: " + step);
+            }
+            _doing = "arm " + arm + (on ? " on" : " off");
+            if (D03.RowsC.Sample?.Invoke() is { } mount)
+            {
+                mount.Solve.Rail.Ticks = on;
+            }
+            else
+            {
+                _doing += " (no sample)";
+            }
         }
         else if (step.TryGetProperty("wait_ms", out var wait))
         {

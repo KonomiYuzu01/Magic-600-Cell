@@ -3,7 +3,7 @@
   "name": "d03-e-glance-s3",
   "puzzle": "jumble-off",
   "resolution": "2000x1200",
-  "note": "ADR-D03 E10 in sample mode (ADR-D03.63): the glance kit's state s3, shown under each appearance arm in turn (both families; normal, the three colour-vision simulations and high contrast). Written by renderer/shell/glance.py from tools/looklab/data/learn/glance.json; each arm's wait is a frame, and its dump says what the kit states for the state.",
+  "note": "ADR-D03 E10 in sample mode (ADR-D03.63): the glance kit's state s3, shown under each arm in turn (both families; normal, the three colour-vision simulations, high contrast, the rail with a tick every five cells and the strip as a row with the views stacked). Written by renderer/shell/glance.py from tools/looklab/data/learn/glance.json; each arm's wait is a frame, and its dump says what the kit states for the state.",
   "steps": [
     {"wait_ms": 2000},
     {"command": "protection.orbit.unlock", "argument": "O00"},
@@ -28,6 +28,14 @@
     {"command": "appearance.high_contrast.set", "argument": "on"},
     {"wait_ms": 1500},
     {"command": "appearance.high_contrast.set", "argument": "off"},
+    {"arm": "rail.ticks", "on": true},
+    {"wait_ms": 1500},
+    {"arm": "rail.ticks", "on": false},
+    {"command": "script.layout.stacked"},
+    {"wait_ms": 1200},
+    {"command": "work.layout.set", "argument": "preview:layout.stacked"},
+    {"wait_ms": 1500},
+    {"command": "layout.undo"},
     {"command": "tuning.preset.apply", "argument": "paper"},
     {"wait_ms": 1500},
     {"command": "tuning.simulate.hold", "argument": "protan"},
@@ -41,6 +49,14 @@
     {"command": "tuning.simulate.hold", "argument": "off"},
     {"command": "appearance.high_contrast.set", "argument": "on"},
     {"wait_ms": 1500},
-    {"command": "appearance.high_contrast.set", "argument": "off"}
+    {"command": "appearance.high_contrast.set", "argument": "off"},
+    {"arm": "rail.ticks", "on": true},
+    {"wait_ms": 1500},
+    {"arm": "rail.ticks", "on": false},
+    {"command": "script.layout.stacked"},
+    {"wait_ms": 1200},
+    {"command": "work.layout.set", "argument": "preview:layout.stacked"},
+    {"wait_ms": 1500},
+    {"command": "layout.undo"}
   ]
 }

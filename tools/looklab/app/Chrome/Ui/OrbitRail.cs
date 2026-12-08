@@ -47,6 +47,11 @@ public sealed partial class OrbitRail : PanelContainer
     // placeholder instrument, in the box of the rail's own group glyph. Off, the rail draws its own glyph.
     public bool Instruments { get => instruments; set { if (instruments == value) return; instruments = value; Refresh(); } }
     private bool instruments;
+    // ADR-D03 D17 (ADR-D03.31, .63): the tick arm of the glance test's comparison. A host turns it on, and the rail
+    // then draws a tick at the boundary before every fifth cell. It is off by default (ADR-D03.31: no ticks), no row
+    // of the product sets it, and no layout or setting stores it.
+    public bool Ticks { get => ticks; set { if (ticks == value) return; ticks = value; Refresh(); } }
+    private bool ticks;
     // The instrument each cell draws, in the rail's order: null where a cell draws the rail's own glyph.
     public IReadOnlyList<string?> Glyphs => Cells().Select(cell => instruments ? InstrumentRoles.Orientation(cell.Group) : null).ToArray();
     public void Recolour() => Refresh();
@@ -151,6 +156,8 @@ internal sealed partial class RailCells : Control
     private readonly OrbitRail rail; private readonly Func<TokenSet> tokens;
     // The half side of the box a cell's group glyph is drawn in.
     public const int GlyphRadius = 5;
+    // The length of a tick of the tick arm (D17), at each edge of the rail.
+    public const int TickLength = 4;
     public int? Hover { get; private set; }
 
     public RailCells(OrbitRail rail, Func<TokenSet> tokens)
@@ -204,6 +211,12 @@ internal sealed partial class RailCells : Control
             if (Hover == cell.Orbit) DrawRect(box, t.C("strip.link"), false, 1);
             if (touches.Contains(cell.Orbit)) DrawLine(new Vector2(x + 3, 1), new Vector2(x + step - 3, 1), t.C("strip.link"), 2);
             if (touchedBy.Contains(cell.Orbit)) DrawLine(new Vector2(x + 3, h - 1), new Vector2(x + step - 3, h - 1), t.C("strip.link"), 2);
+            // D17: the tick arm. A tick at the cell's left boundary, at the rail's top and bottom edges.
+            if (rail.Ticks && RailTicks.Before(i))
+            {
+                DrawLine(new Vector2(x, 0), new Vector2(x, TickLength), t.C("rail.cell.id"), 1);
+                DrawLine(new Vector2(x, h - TickLength), new Vector2(x, h), t.C("rail.cell.id"), 1);
+            }
         }
     }
 

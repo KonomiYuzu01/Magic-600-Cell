@@ -26,6 +26,7 @@ internal static partial class Program
         ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
         ("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),
         ("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),
+        ("D03D17TheGlanceTestsOtherArms", D03D17TheGlanceTestsOtherArms),
         ("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),
     };
 
@@ -51,7 +52,8 @@ internal static partial class Program
         Check(families.OrderBy(f => f, StringComparer.Ordinal).SequenceEqual(Directory.GetFiles(FileAt("data/design/themes"), "*.json").Select(Path.GetFileNameWithoutExtension).OrderBy(f => f, StringComparer.Ordinal)),
             "the kit's families are not the design's theme families");
         string[] conditions = root.GetProperty("conditions").EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToArray();
-        Check(conditions.SequenceEqual(new[] { "normal", "protan", "deutan", "tritan", "high-contrast" }), "the conditions are not normal, the three simulations and high contrast");
+        Check(conditions.SequenceEqual(new[] { "normal", "protan", "deutan", "tritan", "high-contrast", "rail-ticks", "strip-row" }),
+            "the conditions are not normal, the three simulations, high contrast and the two comparison arms");
         Check(conditions.Skip(1).Take(3).All(c => ColourMetric.Simulations.Contains(c)), "a simulation the product does not run");
         Equal(root.GetProperty("density").GetString(), "compact", "the density");
         JsonElement[] states = root.GetProperty("states").EnumerateArray().ToArray();
@@ -111,6 +113,56 @@ internal static partial class Program
     // cell it is hovered on; the orbit's lock row with the named orbit makes it true and says so. The finder reads
     // the typed row. Every fixture still blocked names a row that neither the solving surface, the lock rows nor the
     // setup rows carry out.
+    // ADR-D03 D17 (ADR-D03.27, .31, .63): the other arm of each comparison the glance test settles. The rail's tick
+    // arm stands a tick before every fifth cell, in the rail's draw order whichever order that is, and is one field of
+    // the cells it stands before; without it the rail's dump is what it was. The kit names the tick arm and the stacked
+    // pair as conditions, each the arm of one comparison against normal.
+    private static void D03D17TheGlanceTestsOtherArms()
+    {
+        Equal(RailTicks.Every, 5, "a tick every five cells");
+        Sequence(Enumerable.Range(0, OrbitAtlas.Count).Where(RailTicks.Before), new[] { 5, 10, 15, 20, 25, 30 }, "the cells a tick stands before");
+        var demo = new SolvingDemo(Atlas);
+        foreach (bool byId in new[] { false, true })
+            foreach (bool undefined in new[] { false, true })
+                foreach (bool instruments in new[] { false, true })
+                {
+                    var cells = OrbitRailModel.Cells(demo.State, byId);
+                    var plain = ScreenWords.Rail(cells, undefined, instruments);
+                    var same = ScreenWords.Rail(cells, undefined, instruments, false);
+                    var ticked = ScreenWords.Rail(cells, undefined, instruments, true);
+                    Check(plain.All(cell => !cell.ContainsKey("tick")) && same.All(cell => !cell.ContainsKey("tick")), "a rail with no ticks names one");
+                    Sequence(Enumerable.Range(0, ticked.Count).Where(i => ticked[i].ContainsKey("tick")), new[] { 5, 10, 15, 20, 25, 30 }, "the ticks of the dump");
+                    for (int i = 0; i < ticked.Count; i++)
+                    {
+                        bool has = ticked[i].ContainsKey("tick");
+                        Equal(ticked[i].Count, plain[i].Count + (has ? 1 : 0), "the tick is the one field added to " + cells[i].Id);
+                        if (has) Equal(ticked[i]["tick"], true, "the tick's value");
+                        Check(plain[i].All(pair => Equals(ticked[i][pair.Key], pair.Value)), "the tick arm changed another field of " + cells[i].Id);
+                    }
+                }
+
+        using var kit = JsonDocument.Parse(File.ReadAllText(Path.Combine(D03ELearnFolder, "glance.json")));
+        JsonElement[] conditions = kit.RootElement.GetProperty("conditions").EnumerateArray().ToArray();
+        JsonElement[] arms = conditions.Where(c => c.TryGetProperty("arm", out _)).ToArray(), pairs = conditions.Where(c => c.TryGetProperty("pair", out _)).ToArray();
+        Check(arms.Length == 1 && arms[0].GetProperty("id").GetString() == "rail-ticks" && arms[0].GetProperty("arm").GetString() == "rail.ticks"
+            && arms[0].GetProperty("rows").GetArrayLength() == 0 && arms[0].GetProperty("after").GetArrayLength() == 0, "the tick arm is not one condition with no row");
+        Check(pairs.Length == 1 && pairs[0].GetProperty("id").GetString() == "strip-row" && pairs[0].GetProperty("pair").GetString() == "stacked", "the row arm is not one condition with the pair stacked");
+        // The row arm's rows: the sample program's entry prepares the layout, Apply takes it, and the layout's undo puts
+        // the views side by side again. The entry is one the sample's layout program exports.
+        // The entry's run goes through the run queue, so the kit waits longer than a run costs before Apply.
+        string[] Rows(string list) => pairs[0].GetProperty(list).EnumerateArray().Select(r => r[0].GetString() + " " + (r[1].ValueKind == JsonValueKind.Null ? "" : r[1].GetString())).ToArray();
+        Sequence(Rows("prepare"), new[] { "script.layout.stacked " }, "the row arm's program");
+        Sequence(Rows("rows"), new[] { LayoutPreviews.ApplyRow + " " + LayoutPreviews.Argument + "layout.stacked" }, "the row arm's Apply");
+        Check(kit.RootElement.GetProperty("prepare_ms").GetInt32() >= 1000 * RunQueue.Cost * 2 - 1e-9, "the wait after the program's row is under twice a run's cost");
+        Sequence(pairs[0].GetProperty("after").EnumerateArray().Select(r => r[0].GetString()!), new[] { "layout.undo" }, "the row arm's way back");
+        Check(SixCs.Entries("layout", File.ReadAllText(FileAt("data/samples/layout.6cs"))).Any(e => e.Command == "script.layout.stacked"), "the sample's layout program exports no stacked entry");
+        var compared = kit.RootElement.GetProperty("comparisons").EnumerateArray().ToDictionary(c => c.GetProperty("clause").GetString()!, c => c);
+        Sequence(compared.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "ADR-D03.27", "ADR-D03.31" }, "the comparisons");
+        Equal(compared["ADR-D03.27"].GetProperty("condition").GetString(), "strip-row", "the strip's other arm");
+        Equal(compared["ADR-D03.31"].GetProperty("condition").GetString(), "rail-ticks", "the rail's other arm");
+        Check(compared.Values.All(c => c.GetProperty("baseline").GetString() == "normal"), "a comparison's built arm is not normal");
+    }
+
     private static void D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked()
     {
         OrbitAtlas atlas = Atlas;

@@ -1525,7 +1525,7 @@ class D15Instruments(unittest.TestCase):
             for switch in (".Instruments = true", ".SetKinds = true"):
                 self.assertNotIn(switch, source, f"{path.name}: {switch}")
         # The dump names a cell's instrument only where the rail draws it.
-        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments) :", text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments, rail.Ticks) :", text(PROJECT / "D03" / "RowsD.cs"))
         self.assertIn('if (instruments && InstrumentRoles.Orientation(cell.Group) is { } role) drawn["glyph"] = role;',
                       text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
 

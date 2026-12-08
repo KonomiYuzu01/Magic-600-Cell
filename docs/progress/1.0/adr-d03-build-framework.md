@@ -2753,17 +2753,19 @@ Block 6: 57 hours, 10 steps.
     fixtures, so the shell's build copies it with that tree; nothing in the product reads it.
   - **The frames.** A frame is one state of the sample's solving surface under one arm: six states, both families
     (graphite and paper) and five conditions (normal, the protan, deutan and tritan simulations, and high contrast),
-    at the compact density, which is the shipped default. That is 60 frames, under the cap of 300. The states vary
+    at the compact density, which is the shipped default. That is 60 frames, under the cap of 300 (84 since D17,
+    which adds the two comparison arms as conditions). The states vary
     every answer the sample can vary: the working orbit (O25, O06, O17), the whole-orbit locks (the sample's seven,
     none, eight, two), the Wanted piece (in A, in the Target, at a position), the Target frame and the route.
   - **The truths** are what the sample says after a state's rows, and three readers hold the kit to them. A console
     test (`D03E10TheGlanceKitsStatesReadTrue`) runs the rows on the sample's model. A Look Lab check runs them on
     the lab's frame, with the lock rows routed as the shell's sample mode routes them, and reads the screen's words
-    (`LOOKLAB_D03_GLANCE states=6 frames=60`). Each window script's expectation reads its dumps.
+    (`LOOKLAB_D03_GLANCE states=6 frames=60`; `frames=84` since D17). Each window script's expectation reads its
+    dumps.
   - **The window scripts** are `d03-e-glance-s1` to `s6`, one per state, written from the kit by
     `python renderer/shell/glance.py --write` (`--check` says whether they are current). A script runs its state's
-    rows and then each of the ten arms, each held for 1.5 seconds, and the capture workflow plays a script by its
-    name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump is the wait's, shows the
+    rows and then each of the ten arms (fourteen since D17), each held for 1.5 seconds, and the capture workflow
+    plays a script by its name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump is the wait's, shows the
     family and the simulation the frame names, and says the kit's working orbit, whole-orbit locks, Wanted place and
     Target frame.
   - **Found by the first capture play** (a light Windows runner, 8 December 2026). The product starts in the
@@ -2789,7 +2791,7 @@ Block 6: 57 hours, 10 steps.
     - The test cannot compare yet. ADR-D03.31's tick arm is not built. ADR-D03.27's row arm is built (the strip
       lies as a row between the views when the views are stacked), and no row stacks the views, so no window script
       stages it. The kit names both under `comparisons`, and step D17 of the second wave adds them (section 12.7).
-      Until then the frames confirm the built arrangement only.
+      Until then the frames confirm the built arrangement only. D17 has since built both arms and their frames.
     - No frame is captured here, no screening is run and no card is answered. A frame's picture comes from a
       Windows window: the capture workflow's pictures of the six scripts, or the owner's machine (sitting row 22).
   - Checks: `tests/test_d03_e.py` (the kit's rules, the scripts written from the kit, a frame's dump read against
@@ -2892,7 +2894,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 19 | The block map's outlines, the moved outline of a selected History entry and the tint after an adoption | C8, C14, C16 |
 | 20 | Dragging a pane to a refused zone; a layout preview's Apply and Dismiss | C18, C20 |
 | 21 | The radial drag editor and the Grip frame radial's two-key paths, by hand | A15, A18 |
-| 22 | The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (60 frames; `python renderer/shell/glance.py --frames` lists them). Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. For the strip's row arm, stack the views with the pair's own button | E10 |
+| 22 | The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (84 frames since D17; `python renderer/shell/glance.py --frames` lists them). Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. The strip's row arm and the rail's tick arm have frames of their own since D17 (row 77) | E10, D17 |
 | 23 | Cold start: the time the window holds the foreground (33 s on the run's instance) | the re-run's machine findings |
 | 24 | The renderer gate with the full chrome, the preview view and four panes | section 2, GS row 11; ADR-D03, section 9 |
 | 25 | The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it | B7, B8 |
@@ -2947,6 +2949,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 74 | With `--d02 --sample` in a window narrower than 1440 px (the left dock is folded to its rail): preview a Library macro alone, press Promote in the commit bar and save it under a name. The Library opens over the fold and shows the new row. Say whether the panel covers anything the save needs (the commit bar, the preview) and whether it should close again by itself | B15 |
 | 75 | With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have | C25 |
 | 76 | With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry "selected" when no block is selected in the Library. | C22 |
+| 77 | With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen. | D17 |
 
 ### 12.7 The second wave
 
@@ -3049,6 +3052,44 @@ One more joins it from E10, so that the glance test can compare what ADR-D03.27 
 - **Then:** the kit (`tools/looklab/data/learn/glance.json`) gains the two arms as conditions of each state, its
   scripts are written again, and the frame list stays under the cap of 300.
 - **Machine:** L, F; the frames are window rows. 4 hours.
+- **As built:**
+  - The tick arm. `Chrome/Model/RailTicks.cs` is the rule: a tick stands at the boundary before every fifth cell
+    of the rail, in the rail's draw order (before the cells at 5, 10, 15, 20, 25 and 30). `OrbitRail.Ticks` is
+    the switch, off by default. The rail draws a tick as two short lines at the boundary, at its top and bottom
+    edges, in the colour of the cell ids. A cell with a tick before it says `tick` in the rail's dump
+    (`d03.d.rail`), and with the arm off the dump is what it was.
+  - No row sets the arm, so the command table and the palette are as they were, and no layout or setting stores
+    it. A window script sets it by a step of its own, `{"arm": "rail.ticks", "on": true}`, which the script
+    driver (`D02Driver`) plays on the sample's rail and refuses for any other arm. A unit of the solve test
+    cannot name the step: its step kinds are its own list.
+  - The row arm needs no new row and no draft row request. The sample's layout program stacks the views: the
+    row `script.layout.stacked` runs it, the shell holds the result as a layout preview, `work.layout.set
+    preview:layout.stacked` applies it, and `layout.undo` puts the views side by side again. That is C20's
+    sequence, which a Windows run has played. The program's run goes through the run queue, so the kit waits
+    1.2 seconds after its row before Apply (`prepare_ms`; a run costs 0.6 seconds of queue time).
+  - The kit has seven conditions for each state and family: the five appearance arms, `rail-ticks` and
+    `strip-row`. That is 84 frames, under the cap of 300. Each comparison names its built arm (`normal`), its
+    other arm and the questions its instrument answers: the strip's are Wanted and the Target frame, the rail's
+    are the working orbit and the locked orbits.
+  - `glance.py` writes the six window scripts from the kit again. A script's expectation holds every frame to
+    its arm: ticks before exactly those six cells in the tick frames and none in any other, the pair stacked in
+    the row frames and side by side in every other, and the state's truth read from the screen in all of them.
+    A script's last dump shows no ticks and the views side by side.
+  - `score` gains `by_comparison`: for each comparison, the share right in the frames of the built arm and in
+    the frames of the other arm, on that comparison's questions only. It counts answers and decides nothing;
+    the comparison is the owner's.
+  - Checks: the console test `D03D17TheGlanceTestsOtherArms`; the Look Lab check, which plays both arms on
+    every state of the kit and prints `LOOKLAB_D03_GLANCE_ARMS`; and the kit's tests in `tests/test_d03_e.py`.
+    On Look Lab's own frame the layout program arranges the views at once, with no preview, so the preview
+    sequence is checked only by C20's window script and by the glance scripts themselves.
+  - No Windows evidence yet: the six scripts with their new steps have not been played in a window. A
+    full-tier run plays them, and the capture workflow's pictures of them are the frames' pictures.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: with the arm off the rail
+    draws and says what it did.
+  - Not built: an arm for the residual expansion or any other reading of the strip. The two comparisons are the
+    ones ADR-D03.27 and .31 leave to the glance test.
+  - Left for the owner's sitting: the comparison itself, and whether a tick of this size is seen at a glance
+    (row 77).
 
 The eleven rows A3 did not address get a step each. The rules of the wave:
 - Each step builds the frozen form ADR-D01 gives the row, on sample data, by the seams the build has.
