@@ -268,7 +268,11 @@ public sealed class FrameModel
 
     // Applies a stored arrangement. A dock panel this build does not have is left closed; a centre that breaks
     // the locked-pair rule is refused whole and the current arrangement stays.
-    public bool Apply(string stored)
+    public bool Apply(string stored) => Apply(stored, false);
+
+    // The same, with the maximised pair as a step of the layout history had it (LayoutTracker.ApplyPanes): no stored
+    // arrangement holds it, so every other caller leaves the pair unmaximised.
+    public bool Apply(string stored, bool maximised)
     {
         PaneNode centre; string arrangement; double ratio; bool focus;
         var open = new Dictionary<DockSide, string?>();
@@ -298,7 +302,7 @@ public sealed class FrameModel
         if (pairGroup.Tabs.Count != 1) return Refuse("the stored arrangement tabs a pane over the Global and Local views");
         if (!PairArrangements.Contains(arrangement) || !(ratio >= .2 && ratio <= .8)) return Refuse("the stored arrangement gives a main view less than a fifth of the pair");
         foreach (DockSide side in Docks.Keys) Docks[side].Open = open[side] is { } id && Docks[side].Panels.Contains(id) ? id : null;
-        Centre = centre; PairArrangement = arrangement; PairRatio = ratio; FocusMode = focus; PairMaximised = false;
+        Centre = centre; PairArrangement = arrangement; PairRatio = ratio; FocusMode = focus; PairMaximised = maximised;
         return Accept();
     }
 

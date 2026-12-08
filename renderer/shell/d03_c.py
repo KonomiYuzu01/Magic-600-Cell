@@ -1064,7 +1064,8 @@ CHANGE_UNDO = "Ctrl+Alt+Z"
 CHANGE_LINES = {
     1: "Layout: Analyse by 3; undo Ctrl+Alt+Z", 2: "Focus: on (+1 more) by F; undo Ctrl+Alt+Z",
     3: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z", 4: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z",
-    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M",
+    5: "Maximise: on by M; undo Ctrl+Alt+Z", 6: "Maximise: off (+1 more) by M; undo Ctrl+Alt+Z",
+    7: "Maximise: off (+1 more) by M; undo Ctrl+Alt+Z",
     8: "Layout: Script; undo Ctrl+Alt+Z", 9: None, 10: "Labels: off by Ctrl+Alt+Z",
 }
 CHANGE_PARTS = {1: ("Layout", "Analyse", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),

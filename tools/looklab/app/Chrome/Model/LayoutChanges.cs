@@ -105,14 +105,14 @@ public sealed class LayoutChanges
     private sealed record Found(string Kind, string What, IReadOnlyList<string> Cells, bool Undoable);
 
     // One change, by the first fact that differs. A layout, focus or maximise step marks each cell that is new or
-    // lies elsewhere; density and labels change every cell alike, so they mark none. Maximise is not a step of the
-    // layout history (the stored arrangement does not hold it), so layout.undo does not take it back.
+    // lies elsewhere; density and labels change every cell alike, so they mark none. Each is a step of the layout
+    // history, maximise too (LayoutTracker's sixth part), so layout.undo takes each back.
     private Found? Diff(LayoutFacts before, LayoutFacts now)
     {
         string[] cells = now.Cells.Where(box => !before.Cells.Any(old => Same(old, box))).Select(CellId).ToArray();
         if (now.Layout != before.Layout) return new Found(LayoutKind, now.Name, cells, true);
         if (now.Focus != before.Focus) return new Found(FocusKind, OnOff(now.Focus), cells, true);
-        if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, false);
+        if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, true);
         if (now.Arrangement != before.Arrangement) return new Found(LayoutKind, Arranged(before, now), cells, true);
         if (now.Density != before.Density) return new Found(DensityKind, now.Density, Array.Empty<string>(), true);
         if (now.Labels != before.Labels) return new Found(LabelsKind, OnOff(now.Labels), Array.Empty<string>(), true);

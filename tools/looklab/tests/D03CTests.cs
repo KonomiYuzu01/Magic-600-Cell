@@ -65,7 +65,50 @@ internal static partial class Program
         ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
         ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
         (nameof(D03ReviewA7ALayoutFileTakesANameOnce), D03ReviewA7ALayoutFileTakesANameOnce),
+        (nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),
     };
+
+    // The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): maximise made no step of the layout history,
+    // because no stored arrangement holds the maximised pair. So after a layout switch and a maximise, layout.undo
+    // took back the switch. The maximised pair is a part of the history's state: maximising and restoring are each a
+    // step, and an undone or redone step puts the pair back as that step had it.
+    private static void D03ReviewA8MaximiseIsAStepOfTheLayoutHistory()
+    {
+        var model = new FrameModel(); string workspace = "solve";
+        var layout = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, layout);
+        tracker.Track(() => new[] { "look", workspace, model.Store(), "off", "keys", LayoutTracker.MaximisedPart(model) },
+            parts => { workspace = parts[1]; LayoutTracker.ApplyPanes(model, parts); });
+        model.Changed += tracker.Record;
+        string[] Names() => layout.Steps.Select(step => step.Name).ToArray();
+        // The review's example: switch the layout, maximise, undo.
+        workspace = "analyse"; model.SetPairArrangement("stacked", .5);
+        Sequence(Names(), new[] { "Opened", "Workspace: analyse" }, "the steps after a layout switch");
+        string switched = model.Store();
+        Check(model.SetPairMaximised(true), "the pair was not maximised");
+        Sequence(Names(), new[] { "Opened", "Workspace: analyse", LayoutTracker.MaximiseStep }, "the steps after maximise");
+        Equal(tracker.Execute("layout.undo", null), null, "layout.undo after maximise");
+        Check(!model.PairMaximised && workspace == "analyse" && model.Store() == switched && layout.Cursor == 1, "layout.undo after maximise took back the layout switch, or left the pair maximised");
+        Equal(tracker.Execute("layout.redo", null), null, "layout.redo");
+        Check(model.PairMaximised && workspace == "analyse" && model.Store() == switched && layout.Steps.Count == 3, "layout.redo did not maximise the pair again");
+        // Restoring the other panes is a step too, and each undo takes one back.
+        Check(model.SetPairMaximised(false), "the panes were not restored");
+        Sequence(Names(), new[] { "Opened", "Workspace: analyse", LayoutTracker.MaximiseStep, LayoutTracker.RestoreStep }, "the steps after the panes are restored");
+        Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && tracker.Execute("layout.undo", null) == null && !model.PairMaximised && workspace == "analyse", "two undos did not take back the restore and then the maximise");
+        Check(tracker.Execute("layout.undo", null) == null && workspace == "solve" && !model.PairMaximised, "the third undo did not take back the layout switch");
+        // A pane change made while the pair is maximised is named as a pane change, and its step keeps the pair maximised.
+        Check(tracker.Execute("layout.roll", "2") == null && model.PairMaximised, "rolling to the maximise step did not maximise the pair");
+        model.SetPairArrangement("side", .4);
+        Check(layout.Steps[^1].Name == "Arrange panes" && model.PairMaximised, "a pane change under a maximised pair is not named as one");
+        Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && model.Store() == switched, "undoing the pane change ended the maximise");
+        // A stored arrangement still never holds the maximised pair: applying one ends it.
+        Check(model.Apply(switched) && !model.PairMaximised, "a stored arrangement kept the pair maximised");
+        // A host that keeps the five older parts records and restores as before, with no maximise step.
+        var plain = new FrameModel(); var older = new LayoutHistory(); var five = new LayoutTracker(id => id, () => { }, older);
+        five.Track(() => new[] { "look", "solve", plain.Store(), "off", "keys" }, parts => LayoutTracker.ApplyPanes(plain, parts));
+        plain.Changed += five.Record;
+        plain.SetPairMaximised(true); plain.SetPairArrangement("stacked", .5);
+        Check(older.Steps.Count == 2 && older.Steps[1].Name == "Arrange panes" && five.Execute("layout.undo", null) == null && !plain.PairMaximised, "a five-part host's history changed");
+    }
 
     // The outside review of 8 December 2026, A-7: a layout file's names were validated trimmed and compared untrimmed,
     // so "Study" and " Study " passed the check as two layouts and the load wrote Study twice, keeping the second.
@@ -239,7 +282,8 @@ internal static partial class Program
     // C21 (ADR-D03.8): every layout, focus, maximise, density or labels step that the pointer did not make is named:
     // the kind of change, what changed and the key that made it; each cell whose place changed carries the mark, once.
     // The solver's own pointer step is not named and clears the line and the marks. Density and labels change every
-    // cell alike and mark none; maximise is not a step of the layout history, so its line never shows the undo key.
+    // cell alike and mark none. Maximise is a step of the layout history as the others are (the outside review's A-8),
+    // so its line shows the undo key too.
     private static void D03C21AChangeThePointerDidNotMakeIsNamed()
     {
         const string Undo = "Ctrl+Alt+Z";
@@ -272,12 +316,13 @@ internal static partial class Program
         Check(desk.Step(() => model.SetFocusMode(false), "F"), "leaving focus mode was not seen");
         Equal(changes.Line!.What, "off", "leaving focus mode");
         Sequence(changes.Marked, new[] { "dock:library", "dock:history", "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the cells that come back");
-        // Maximise is no step of the layout history: its line never carries the undo key.
+        // Maximise is a step of the layout history (ADR-D03.7): its line carries the undo key while it is the newest.
         desk.Pause();
         Check(desk.Step(() => model.SetPairMaximised(true), "M"), "maximise was not seen");
-        Equal(changes.Text(Undo, true), "Maximise: on by M", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
+        Equal(changes.Text(Undo, true), "Maximise: on by M; undo Ctrl+Alt+Z", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
+        Equal(changes.Text(Undo, false), "Maximise: on by M", "maximise once its step is not the newest");
         desk.Pause();
-        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && !changes.Line.Undoable, "restoring the panes was not named");
+        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && changes.Line.Undoable, "restoring the panes was not named");
         // Density and labels: the line, and no cell marked.
         desk.Pause();
         Check(desk.Step(() => { desk.Density = "comfortable"; changes.Note(); }), "a density step was not seen");
