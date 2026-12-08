@@ -1337,6 +1337,72 @@ class CaptureLane(unittest.TestCase):
         self.assertIn("not Windows/DirectX or performance evidence", code)
 
 
+class CapturePlayOutputTests(unittest.TestCase):
+    """capture_play.py's output, which capture.ps1 keeps as a failed scene's reason: the result line, then at most
+    five mismatches, first mismatch first, each at most 200 characters. A mismatch that quotes a character the
+    runner's code page lacks is written escaped; run 48068051893 lost its mismatch lines to a UnicodeEncodeError."""
+
+    def play(self, mismatches: list[str]) -> str:
+        import io
+        with tempfile.TemporaryDirectory() as folder:
+            shell = Path(folder)
+            (shell / "launch.py").write_text("def main(*args, **kwargs):\n    return 0\n", encoding="utf-8")
+            (shell / "d02_run.py").write_text(
+                "MISMATCHES = []\n"
+                "def run(script, out, size, state, launcher=None):\n"
+                "    return (1 if MISMATCHES else 0), {'steps': 3, 'mismatches': MISMATCHES}\n", encoding="utf-8")
+            spec = importlib.util.spec_from_file_location(
+                "capture_play_under_test", ROOT / "tools" / "cloud" / "windows" / "capture_play.py")
+            player = importlib.util.module_from_spec(spec)
+            # No __pycache__ beside the lane's scripts: a public-file scan reads every file there as text.
+            saved_flag, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+            try:
+                spec.loader.exec_module(player)
+            finally:
+                sys.dont_write_bytecode = saved_flag
+            raw = io.BytesIO()
+            stream = io.TextIOWrapper(raw, encoding="cp1252", newline="\n")
+            saved_out, saved_path = sys.stdout, list(sys.path)
+            saved_modules = {name: sys.modules.pop(name) for name in ("d02_run", "launch") if name in sys.modules}
+            try:
+                sys.stdout = stream
+                sys.path.insert(0, str(shell))
+                import d02_run as fake
+                fake.MISMATCHES[:] = mismatches
+                code = player.main([str(shell), "smoke", str(shell / "out"), "none", "chrome"])
+                stream.flush()
+            finally:
+                sys.stdout = saved_out
+                sys.path[:] = saved_path
+                for name in ("d02_run", "launch"):
+                    sys.modules.pop(name, None)
+                sys.modules.update(saved_modules)
+            self.assertEqual(code, 1 if mismatches else 0)
+            return raw.getvalue().decode("cp1252")
+
+    def test_a_pass_prints_its_result_line_alone(self):
+        self.assertEqual(self.play([]).splitlines(),
+                         ["M600_D02_RUN_PASS script=smoke lane=chrome steps=3 mismatches=0"])
+
+    def test_the_first_five_mismatches_follow_the_result_line_escaped_and_cut(self):
+        mismatches = ["step 16: the frame does not say 'Compared a and b': ['\u25b8 draft']"] + [
+            f"step {i}: problem {i} " + "x" * 300 for i in range(1, 8)]
+        lines = self.play(mismatches).splitlines()
+        self.assertEqual(lines[0], "M600_D02_RUN_FAIL script=smoke lane=chrome steps=3 mismatches=8")
+        self.assertEqual(len(lines), 6)
+        self.assertEqual(lines[1], "  step 16: the frame does not say 'Compared a and b': ['\\u25b8 draft']")
+        self.assertTrue(lines[2].startswith("  step 1: problem 1 "))
+        self.assertTrue(all(len(line) <= 202 for line in lines[1:]))
+        self.assertTrue(lines[5].startswith("  step 4: problem 4 "))
+
+    def test_capture_keeps_the_result_line_and_the_lines_after_it(self):
+        code = (ROOT / "tools" / "cloud" / "windows" / "capture.ps1").read_text(encoding="utf-8")
+        reason = code[code.index("function Get-Reason"):code.index("$Sha256 = ")]
+        self.assertIn(".StartsWith('M600_D02_RUN_')", reason)
+        self.assertIn("Select-Object -First 6 | ForEach-Object { Get-Safe \"$_\" }) -join ' | '", reason)
+        self.assertIn('return (Get-Safe "$($lines[-1])")', reason)
+
+
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class CostTests(unittest.TestCase):
     """cost.sh's arithmetic on its own."""
