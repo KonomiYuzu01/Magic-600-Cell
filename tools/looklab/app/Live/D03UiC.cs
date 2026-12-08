@@ -25,6 +25,7 @@ internal static class D03UiC
         APreparedLayoutIsAChipWithItsSchematic(frame, fault);
         ALayoutChangeSaysWhatChanged(frame, fault);
         LocateSelectsAndOutlinesAnObject(frame, fault);
+        BlockMarksFollowWhatTheSampleSays(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -993,6 +994,111 @@ internal static class D03UiC
         finally
         {
             if (solve.Located != null) { kit.Run(ObjectRows.ClearRow, null); frame.Flush(); }
+        }
+    }
+
+    // C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): the block marks are off until a host asks. On, each view's
+    // block layer shows a block's attained, protected and selected marks beside the block, and the Library shows them
+    // before the block row's name: each from what the sample says, and each alone.
+    private static void BlockMarksFollowWhatTheSampleSays(ChromeFrame frame, string fault)
+    {
+        const string Corner = "Corner block";
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        SolvingState state = solve.Demo.State; LibraryPanel library = solve.LibraryView; int orbit = state.Orbit;
+        string layout = frame.Model.Store(); string? selected = solve.Library.Selected;
+        ProtectionKinds protection = state.Residual.Protection; (int? orientation, int? unknown) = (state.Residual.Orientation, state.Residual.UnknownFrames);
+        string Read() => string.Join("|", state.Cells().Select(cell => cell.Value + "/" + cell.Detail)) + "#" + demo.Moves.Entries.Count;
+        static string Word(string role) => role[(BlockStates.Group.Length + 1)..];
+        string View(BlockLayer? layer) => layer == null ? "no layer" : string.Join(" ", layer.StateMarks().Select(mark => mark.Block + ":" + Word(mark.Role)));
+        string Rows() => string.Join(" ", library.ShownBlockMarks().Select(mark => mark.Record + ":" + Word(mark.Role)));
+        // What a view shows: each block it draws, the outlined ones first, with the marks of the block's state.
+        string Wanted(IReadOnlyList<BlockMark> marks) => string.Join(" ",
+            BlockPlaces.Boxes(marks).Select(box => box.Block).Concat(marks.Where(mark => !mark.Outlined).Select(mark => mark.Block))
+                .SelectMany(block => BlockStates.Roles(solve.BlockStateOf(block)).Select(role => block + ":" + Word(role))));
+        // One frame: the layers place their marks each frame, and the Library makes its rows again when a mark differs.
+        void Frame() { frame.Flush(); library._Process(0); frame.Flush(); }
+        void Views(string when)
+        {
+            Require(View(solve.GlobalBlocks) == Wanted(solve.GlobalBlockMarks()) && View(solve.LocalBlocks) == Wanted(solve.LocalBlockMarks()), fault,
+                $"{when}: a view's marks are not its blocks' states: Global {View(solve.GlobalBlocks)}; Local {View(solve.LocalBlocks)}");
+        }
+        bool Drawn(string mark) => (" " + View(solve.GlobalBlocks) + " " + View(solve.LocalBlocks) + " ").Contains(" " + mark + " ", StringComparison.Ordinal);
+        Block? corner = solve.Blocks.Find(Corner); Block home = solve.Blocks.Home(orbit);
+        int[] added = Array.Empty<int>(); var held = new List<int>(); string before = Read();
+        try
+        {
+            Require(corner is { Kind: BlockKind.Named } && corner.Orbit == orbit && corner.Members.Count > 0 && selected != Corner && home.Members.Count == 0, fault,
+                "the fixture: the sample has no Corner block of the working orbit, or it is selected, or the Home block has members");
+            Require(!solve.DrawsBlockMarks && solve.GlobalBlocks is { States: null } && solve.LocalBlocks is { States: null } && library.BlockMarks == null
+                && View(solve.GlobalBlocks) == "" && View(solve.LocalBlocks) == "" && Rows() == "", fault, "the block marks are on before a host asks");
+            state.Residual.Protection &= ~ProtectionKinds.Orbit;
+            Require(solve.BlockStateOf(Corner) == BlockState.None && solve.BlockStateOf(ObjectRows.Mark) == BlockState.None, fault, "the fixture: the Corner block has a state before the solver acts");
+
+            solve.DrawsBlockMarks = true; frame.Reveal(DockSide.Left, "library"); Frame();
+            Require(library.IsVisibleInTree() && Rows() == "", fault, "a block in none of the three states shows a mark in the Library: " + Rows());
+            Views("with no block in a state");
+
+            // Selected: the Library's selected block is the active block.
+            kit.Run("macro.select", Corner); Frame();
+            Require(solve.BlockStateOf(Corner) == BlockState.Selected && Rows() == Corner + ":selected", fault, "the selected block's row does not show the selected mark alone: " + Rows());
+            Views("with the block selected");
+            Require(Drawn(Corner + ":selected"), fault, "neither view shows the selected block's mark, so the check reads none");
+            foreach ((string record, string role) in library.ShownBlockMarks())
+            {
+                Node row = library.List.GetChildren().First(node => node.HasMeta("library_record") && node.GetMeta("library_record").AsString() == record);
+                Node line = row.GetChild(0);
+                InstrumentMark mark = line.GetChildren().OfType<InstrumentMark>().First(m => m.Role == role);
+                Button name = line.GetChildren().OfType<Button>().First(button => button.Text == record);
+                Require(mark.GetIndex() < name.GetIndex() && mark.TooltipText == InstrumentRoles.Words(role, Word(role)), fault, record + "'s mark does not stand before its name with its word");
+            }
+
+            // Protected: every position its members sit at now is one the solver protected, and not before. The
+            // lab's own frame does not carry the protection rows (the shell's sample mount does, A14), so the
+            // positions join the solver's list as the row puts them there.
+            int[] places = corner!.Members.Select(piece => BlockPlaces.Where(state, orbit, piece)).ToArray();
+            for (int i = 0; i < places.Length; i++)
+            {
+                Require(solve.Locks.Protect(state, places[i]) == null, fault, "the fixture: a member's position is protected already");
+                held.Add(places[i]); Frame();
+                bool all = i == places.Length - 1;
+                Require(Rows() == (all ? Corner + ":protected " + Corner + ":selected" : Corner + ":selected"), fault,
+                    $"after {i + 1} of {places.Length} positions the block's row shows: {Rows()}");
+            }
+            Views("with the block protected");
+            Require(Drawn(Corner + ":protected") && Drawn(Corner + ":selected"), fault, "a view does not show the protected mark beside the selected one");
+
+            // The Library's selection moves on: the block is protected and no longer selected; the Home block is the
+            // active one. With a member at home, in an orbit whose orientation the sample knows as exact, it is attained.
+            kit.Run("macro.select", selected); Frame();
+            Require(Rows() == Corner + ":protected" && solve.BlockStateOf(home.Name) == BlockState.Selected, fault, "the block's row does not lose the selected mark alone: " + Rows());
+            IReadOnlyDictionary<int, int> displaced = state.Displaced(orbit);
+            added = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece) && !corner.Members.Contains(piece)).Take(2).ToArray();
+            Require(added.Length == 2, fault, "the fixture: the working orbit has no two pieces at home outside the Corner block");
+            foreach (int piece in added) Require(solve.Blocks.Add(home, orbit, piece) == null, fault, "the fixture: a home piece does not join the Home block");
+            (state.Residual.Orientation, state.Residual.UnknownFrames) = (1, 0); Frame();
+            Require(solve.BlockStateOf(home.Name) == BlockState.Selected, fault, "a Home block is told as attained in an orbit with misoriented pieces");
+            Views("with the Home block active");
+            (state.Residual.Orientation, state.Residual.UnknownFrames) = (0, 0); Frame();
+            Require(solve.BlockStateOf(home.Name) == (BlockState.Attained | BlockState.Selected) && Rows() == Corner + ":protected", fault,
+                "a Home block with every member home is not attained, or the Library shows a row for it: " + Rows());
+            Views("with the Home block attained");
+            Require(Drawn(home.Name + ":attained") && Drawn(home.Name + ":selected"), fault, "no view shows the Home block's attained mark beside its selected mark");
+            bool global = View(solve.GlobalBlocks).Contains(":attained", StringComparison.Ordinal), local = View(solve.LocalBlocks).Contains(":attained", StringComparison.Ordinal);
+            Require(Read() == before, fault, "a block mark changed the puzzle's state or the move history");
+
+            solve.DrawsBlockMarks = false; Frame();
+            Require(solve.GlobalBlocks is { States: null } && solve.LocalBlocks is { States: null } && View(solve.GlobalBlocks) == "" && View(solve.LocalBlocks) == "" && Rows() == "", fault,
+                "the block marks stay after the host turns them off: " + Rows());
+            GD.Print("LOOKLAB_D03_BLOCK_MARKS marks=3 global=" + (global ? 1 : 0) + " local=" + (local ? 1 : 0));
+        }
+        finally
+        {
+            solve.DrawsBlockMarks = false;
+            foreach (int piece in added) solve.Blocks.Remove(home, orbit, piece);
+            foreach (int position in held) solve.Locks.Release(state, position);
+            (state.Residual.Orientation, state.Residual.UnknownFrames) = (orientation, unknown); state.Residual.Protection = protection;
+            if (selected != null) solve.Library.Select(selected);
+            solve.Rail.Refresh(); frame.Model.Apply(layout); frame.Flush();
         }
     }
 

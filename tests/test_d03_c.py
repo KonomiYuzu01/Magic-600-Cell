@@ -113,6 +113,7 @@ class BasePick(unittest.TestCase):
                                     "target": target, "orbit": 0, "anchors": anchors,
                                     "blocks": {"Global": [{"block": "Corner block", "outlined": False, "piece": "pc0000",
                                                            "x": .3, "y": .3}], "Local": []},
+                                    "block_marks": {"Global": [], "Local": [], "Library": None},
                                     "arrow": {"Global": dict(NO_ARROW), "Local": dict(NO_ARROW)},
                                     "status_lines": {"Global": status, "Local": status}}}}
 
@@ -171,6 +172,9 @@ class BasePick(unittest.TestCase):
             "Local has no anchor layer": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Local=None),
             "carries no strip anchors": lambda d: d[3]["d03"]["c_views"].pop("anchors"),
             "carries no block map": lambda d: d[3]["d03"]["c_views"].pop("blocks"),
+            "carries no block marks": lambda d: d[3]["d03"]["c_views"].pop("block_marks"),
+            "its block map does not draw": lambda d: d[5]["d03"]["c_views"]["block_marks"].update(
+                Local=[{"block": "Corner block", "mark": "selected"}]),
             "carries no state arrow": lambda d: d[3]["d03"]["c_views"].pop("arrow"),
             "Global draws an arrow in case (e)": lambda d: d[5]["d03"]["c_views"]["arrow"]["Global"].update(
                 tail={"x": .2, "y": .2}, head={"x": .4, "y": .6}),
@@ -2843,6 +2847,143 @@ class CaptureFindingsOfBlock5(unittest.TestCase):
         ui = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertIn('"arming the stop made Cancel anew"', ui)
         self.assertIn('"letting the arm go made Cancel anew, or doubled it"', ui)
+
+
+class C22BlockMarks(unittest.TestCase):
+    """C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): a block's attained, protected and selected marks, beside the
+    block in each view's block map and before the name on the Library's block rows. The behaviour is the console
+    test's and the Look Lab check's; these pin the lines they stand on, that only the shell's sample mode turns the
+    marks on, and what a window run reads of them."""
+
+    def test_the_three_facts_are_read_from_what_the_sample_says(self):
+        states = text(LAB / "app" / "Chrome" / "Model" / "BlockStates.cs")
+        for line in ("[Flags] public enum BlockState { None = 0, Attained = 1, Protected = 2, Selected = 4 }",
+                     'public const string Group = "block.mark";',
+                     '(BlockState.Attained, Group + ".attained", "attained"),',
+                     '(BlockState.Protected, Group + ".protected", "protected"),',
+                     '(BlockState.Selected, Group + ".selected", "selected"),',
+                     # Attained: a Home block, every member home, the orbit's orientation and frame counts known and zero.
+                     "if (block.Kind != BlockKind.Home || block.Members.Count == 0) return false;",
+                     "return residual.Orientation == 0 && residual.UnknownFrames == 0",
+                     "&& block.Members.All(piece => BlockPlaces.Where(state, block.Orbit, piece) == piece);",
+                     # Protected: the orbit locked whole, or every position the members sit at now held by the solver.
+                     "if (state.Residuals[block.Orbit].Protection.HasFlag(ProtectionKinds.Orbit)) return true;",
+                     "return held.Count > 0 && block.Members.All(piece => held.Contains(BlockPlaces.Where(state, block.Orbit, piece)));",
+                     # Selected: the active block.
+                     "| (ReferenceEquals(block, active) ? BlockState.Selected : BlockState.None);"):
+            self.assertIn(line, states)
+        # The model reads the solver's lists and the sample's state, and nothing else: no row, no search, no ranking.
+        for word in ("Registry", "Command", "OrderBy", "Residual.Level", "Next"):
+            self.assertNotIn(word, states)
+        # The three roles are the design system's placeholders, and both themes colour them.
+        system = json.loads(text(LAB / "data" / "design" / "system.json"))
+        roles = text(LAB / "app" / "Chrome" / "Model" / "InstrumentPlaceholders.cs")
+        self.assertIn('("block.mark", "block-marks", PlaceholderForm.Glyph, new[] { ("attained", "A"), ("protected", "P"), ("selected", "S") }),', roles)
+        for theme in ("graphite", "paper"):
+            colours = text(LAB / "data" / "design" / "themes" / f"{theme}.json")
+            for mark in ("attained", "protected", "selected"):
+                self.assertIn(f'"block.mark.{mark}": ', colours)
+                self.assertIn(f'"block.mark.{mark}"', json.dumps(system))
+
+    def test_the_marks_are_drawn_through_the_placeholders_one_call(self):
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "BlockLayer.cs")
+        for line in ("public Func<string, BlockState>? States { get; set; }",
+                     "public IReadOnlyList<(string Block, string Role, Vector2 At)> StateMarks()",
+                     "if (States is not { } states) return beside;",
+                     "foreach (string role in BlockStates.Roles(states(block))) beside.Add((block, role, square + new Vector2(step * place++, 0)));",
+                     "foreach ((_, string role, Vector2 at) in StateMarks()) InstrumentGlyphs.Draw(this, at, role, t);"):
+            self.assertIn(line, layer)
+        # A state that changes draws the layer again: the placed text carries each block's state.
+        self.assertIn("{(States is { } states ? (int)states(mark.Block) : 0)}", layer)
+        draw = layer[layer.index("public override void _Draw()"):]
+        self.assertLess(draw.index("InstrumentGlyphs.Anchor("), draw.index("in StateMarks()"))
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
+        for line in ("public Func<string, BlockState>? BlockMarks { get => blockMarks; set { if (blockMarks == value) return; blockMarks = value; Refresh(); } }",
+                     "public override void _Process(double delta) { if (blockMarks != null && IsVisibleInTree() && Marked() != marked) Refresh(); }",
+                     "public IReadOnlyList<(string Record, string Role)> ShownBlockMarks()",
+                     "if (record.Kind == LibraryKind.Block && blockMarks is { } states)",
+                     "if (states(record.Name).HasFlag(state)) line.AddChild(new InstrumentMark(role, word, tokens));"):
+            self.assertIn(line, panel)
+        row = panel[panel.index("private Control Row(TokenSet t, LibraryRecord record)"):]
+        # The marks stand before the name.
+        self.assertLess(row.index("new InstrumentMark(role, word, tokens)"), row.index("Button name = ChromeWidgets.Tool(record.Name"))
+        # One control draws every placeholder glyph of a row, through the same drawing call.
+        mark = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentMark.cs")
+        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, ", mark)
+
+    def test_only_the_shell_turns_the_block_marks_on(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        for line in ("public bool DrawsBlockMarks",
+                     "Blocks.Find(name) is { } block ? BlockStates.Of(block, Demo.State, Locks, Blocks.Active(Library.Selected, Demo.State.Orbit)) : BlockState.None;",
+                     "if (layer != null && GodotObject.IsInstanceValid(layer)) { layer.States = value ? BlockStateOf : null; layer.Again(); }",
+                     "LibraryView.BlockMarks = value ? BlockStateOf : null;",
+                     "{ Visible = DrawsBlocks, States = DrawsBlockMarks ? BlockStateOf : null };"):
+            self.assertIn(line, solve)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.Solve.DrawsBlockMarks = true;", chrome[on:on + 2700])
+        # In Look Lab only the check turns the marks on, and it turns them off again.
+        users = sorted(path.name for path in (LAB / "app").rglob("*.cs") if "DrawsBlockMarks = true" in text(path))
+        self.assertEqual(users, ["D03UiC.cs"])
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        check = lane[lane.index("private static void BlockMarksFollowWhatTheSampleSays("):]
+        check = check[:check.index("private static void Require(")]
+        self.assertIn("solve.DrawsBlockMarks = false;", check[check.index("finally"):])
+        self.assertIn('GD.Print("LOOKLAB_D03_BLOCK_MARKS marks=3 global=" + (global ? 1 : 0) + " local=" + (local ? 1 : 0));', check)
+        self.assertIn("BlockMarksFollowWhatTheSampleSays(frame, fault);", lane)
+        name = "D03C22BlockMarksAreThreeSeparateFacts"
+        self.assertIn(f'("{name}", {name}),', text(LAB / "tests" / "D03CTests.cs"))
+
+    def test_the_dump_lists_the_marks_each_place_draws(self):
+        c = imported("d03_c")
+        self.assertEqual(c.BLOCK_MARKS, ("attained", "protected", "selected"))
+        self.assertEqual(c.BLOCK_MARK_DRAWN, {"block", "mark"})
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        for line in ('views["block_marks"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)',
+                     '["Global"] = BlockMarks(sample.Solve.GlobalBlocks),', '["Local"] = BlockMarks(sample.Solve.LocalBlocks),',
+                     "? sample.Solve.LibraryView.ShownBlockMarks().Select(mark => Marked(mark.Record, mark.Role)).ToArray() : null,",
+                     ": layer.StateMarks().Select(mark => Marked(mark.Block, mark.Role)).ToArray();",
+                     '["mark"] = role[(BlockStates.Group.Length + 1)..],'):
+            self.assertIn(line, rows)
+        marked = rows[rows.index("private static object? Marked(string block, string role)"):]
+        marked = marked[:marked.index("};")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', marked)), c.BLOCK_MARK_DRAWN)
+
+    def test_the_run_checks_the_block_marks(self):
+        c = imported("d03_c")
+        corner = {"block": "Corner block", "outlined": True, "piece": "pc0000", "x": .4, "y": .6}
+        home = dict(corner, block="O07 Home block", outlined=False, piece="pc0009")
+
+        def dump(blocks=None, **marks):
+            return {"d03": {"c_views": {"blocks": blocks or {"Global": [corner, home], "Local": [corner]},
+                                        "block_marks": {"Global": [], "Local": [], "Library": None, **marks}}}}
+
+        def mark(kind, block="Corner block"):
+            return {"block": block, "mark": kind}
+
+        self.assertEqual(c.block_mark_problems(1, dump()), [])
+        good = dump(Global=[mark("protected"), mark("selected"), mark("attained", "O07 Home block")], Local=[mark("protected"), mark("selected")],
+                    Library=[mark("protected"), mark("selected")])
+        self.assertEqual(c.block_mark_problems(1, good), [])
+        cases = {
+            "carries no block marks": {"d03": {"c_views": {}}},
+            "Local has no block marks": dump(Local=None),
+            "not drawn on screen": dump(Library=[dict(mark("selected"), piece="pc0000")]),
+            "none of the three": dump(Library=[mark("active")]),
+            "a block's mark twice": dump(Global=[mark("selected"), mark("selected")]),
+            "more than one block as selected": dump(Library=[mark("selected"), mark("selected", "Edge block")]),
+            "its block map does not draw": dump(Local=[mark("attained", "O07 Home block")]),
+            "not on the block it outlines": dump(Global=[mark("selected", "O07 Home block")]),
+        }
+        for words, spoiled in cases.items():
+            with self.subTest(words):
+                found = c.block_mark_problems(1, spoiled)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(words, found[0])
+        # The base-pick run checks the marks at every step it checks the block map.
+        sidecar = text(SHELL / "d03_c.py")
+        self.assertEqual(sidecar.count("problems += block_mark_problems(step, dumps[step])"), 1)
+        self.assertLess(sidecar.index("problems += block_problems(step, dumps[step])"), sidecar.index("problems += block_mark_problems(step, dumps[step])"))
 
 
 if __name__ == "__main__":

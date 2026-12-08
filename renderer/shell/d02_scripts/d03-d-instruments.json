@@ -2,7 +2,7 @@
   "format": "magic600-d02-script/1",
   "name": "d03-d-instruments",
   "resolution": "1280x720",
-  "note": "ADR-D03 D15 in sample mode (ADR-D03.23): the placed instruments. At every step each of the rail's 35 cells names its own group's orientation glyph in the dump. macro.base.open shows the Library with the Sets branch folded and no set-kind glyph; library.branch.toggle Sets opens it, and each of the three set rows begins with its set-kind glyph, then its name, and ends with its kind's word; the second toggle folds the branch and the glyphs go. The kinds of the focus-layer editor are the Look Lab check's, because the editor needs a bound state to open. How the glyphs are drawn, and whether they read at the rail's size, are the attended row's.",
+  "note": "ADR-D03 D15 in sample mode (ADR-D03.23): the placed instruments. At every step each of the rail's 35 cells names its own group's orientation glyph in the dump. macro.base.open shows the Library with the Sets branch folded and no set-kind glyph; library.branch.toggle Sets opens it, and each of the three set rows begins with its set-kind glyph, then its name, and ends with its kind's word; the second toggle folds the branch and the glyphs go. C22, the block marks: until a block is in a state no block mark shows; macro.select Corner block makes the sample's block the active block, so its Library row shows the selected mark before its name and each view that draws the block shows the same mark beside it; macro.select Three-cycle A gives the selection back and the mark goes. The kinds of the focus-layer editor are the Look Lab check's, because the editor needs a bound state to open. How the glyphs are drawn, and whether they read at the rail's size, are the attended row's.",
   "steps": [
     {
       "wait_ms": 3000
@@ -17,6 +17,14 @@
     {
       "command": "library.branch.toggle",
       "argument": "Sets"
+    },
+    {
+      "command": "macro.select",
+      "argument": "Corner block"
+    },
+    {
+      "command": "macro.select",
+      "argument": "Three-cycle A"
     }
   ]
 }

@@ -738,8 +738,15 @@ ON_FIXTURE: set = set()
 # kind's word and the placeholder's letter. The kind's word stays at the end of the row.
 INSTRUMENTS = "d03-d-instruments"
 INSTRUMENTS_BRANCH = "Sets"
+# C22 (ADR-D03.23; ADR-D01.69): the block marks. Selecting the sample's block in the Library makes it the active block;
+# selecting the sample's first macro again gives the selection back.
+INSTRUMENTS_BLOCK, INSTRUMENTS_MACRO = "Corner block", "Three-cycle A"
 INSTRUMENTS_STEPS = ["start", "wait 3000 ms", "command macro.base.open", f"command library.branch.toggle {INSTRUMENTS_BRANCH}",
-                     f"command library.branch.toggle {INSTRUMENTS_BRANCH}"]
+                     f"command library.branch.toggle {INSTRUMENTS_BRANCH}", f"command macro.select {INSTRUMENTS_BLOCK}",
+                     f"command macro.select {INSTRUMENTS_MACRO}"]
+# The step at which the block is selected, and the one at which it no longer is.
+INSTRUMENTS_SELECTED, INSTRUMENTS_UNSELECTED = 5, 6
+INSTRUMENTS_SELECTED_MARK = {"block": INSTRUMENTS_BLOCK, "mark": "selected"}
 # The step at which the Sets branch is open, and those at which the Library shows with it folded.
 INSTRUMENTS_OPEN, INSTRUMENTS_FOLDED = 3, (2, 4)
 # The sample Library's sets (Chrome/Model/Library.cs): each row's name, its kind's word and its glyph's letter.
@@ -753,11 +760,43 @@ def set_mark(word: str, letter: str) -> str:
     return f"{word} (placeholder glyph {letter})"
 
 
+def block_mark_lists(dump: dict) -> dict:
+    """The dump's block marks (d03.c_views.block_marks): for Global, Local and the Library, the marks each draws."""
+    marks = (((dump.get("d03") or {}).get("c_views") or {}).get("block_marks"))
+    return marks if isinstance(marks, dict) else {}
+
+
+def selected_block_problems(i: int, dump: dict, said: list[str], marks: list[str]) -> list[str]:
+    """C22 at the step that selects the sample's block: its Library row shows the selected mark alone, before its
+    name, and each view that draws the block shows the same mark beside it."""
+    problems = []
+    lists = block_mark_lists(dump)
+    if lists.get("Library") != [INSTRUMENTS_SELECTED_MARK]:
+        problems.append(f"step {i}: the Library's block marks are {lists.get('Library')!r}, not the selected block's one")
+    word = set_mark("selected", "S")
+    if marks != [word]:
+        problems.append(f"step {i}: the placeholder glyphs on screen read {marks!r}, not the selected mark alone")
+    elif INSTRUMENTS_BLOCK not in said[said.index(word) + 1:said.index(word) + 3]:
+        problems.append(f"step {i}: the selected mark does not stand before {INSTRUMENTS_BLOCK}: {said[said.index(word):said.index(word) + 3]!r}")
+    blocks = ((dump.get("d03") or {}).get("c_views") or {}).get("blocks") or {}
+    for view in ("Global", "Local"):
+        drawn = {str(mark.get("block")) for mark in blocks.get(view) or []}
+        shown = lists.get(view)
+        if not isinstance(shown, list):
+            problems.append(f"step {i}: {view} lists no block marks")
+        elif (INSTRUMENTS_SELECTED_MARK in shown) is not (INSTRUMENTS_BLOCK in drawn):
+            problems.append(f"step {i}: {view} draws {sorted(drawn)} and marks {shown!r}: the selected block's mark does "
+                            "not follow its outline")
+    return problems
+
+
 def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """D15 in sample mode (ADR-D03.23): at every step the rail shows and each of its 35 cells names its own group's
     orientation glyph. With the Sets branch open, each of the sample's three set rows begins with its set-kind
     glyph, then its name, and ends with its kind's word; no other row carries a glyph. With the branch folded no
-    glyph shows. No step counts an error."""
+    glyph shows. No step counts an error. C22: until the sample's block is selected no block mark shows anywhere;
+    selected, its Library row and each view that draws it show the selected mark; with the selection given back the
+    mark is gone."""
     steps = [dump.get("do") for dump in dumps]
     if steps != INSTRUMENTS_STEPS:
         return [f"the steps written were {steps}"]
@@ -785,6 +824,12 @@ def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> li
                 problems.append(f"step {i}: the left dock shows {library.get('left_dock')!r}, not the Library panel")
             if (INSTRUMENTS_BRANCH in library.get("open", [])) is not (i == INSTRUMENTS_OPEN):
                 problems.append(f"step {i}: the {INSTRUMENTS_BRANCH} branch is {'folded' if i == INSTRUMENTS_OPEN else 'open'}")
+        if i == INSTRUMENTS_SELECTED:
+            problems += selected_block_problems(i, dump, said, marks)
+            continue
+        lists = block_mark_lists(dump)
+        if any(lists.get(place) for place in ("Global", "Local", "Library")) or not all(place in lists for place in ("Global", "Local", "Library")):
+            problems.append(f"step {i}: with no block in a state the block marks read {lists!r}")
         if i != INSTRUMENTS_OPEN:
             if marks:
                 problems.append(f"step {i}: a set-kind glyph shows with no set row: {marks!r}")

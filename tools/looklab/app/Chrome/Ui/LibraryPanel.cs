@@ -27,6 +27,30 @@ public sealed partial class LibraryPanel : VBoxContainer
     private bool setKinds;
     public const string SetKindWordName = "LibrarySetKindWord";
 
+    // ADR-D03 C22 (ADR-D03.23; ADR-D01.69): a host sets this, and a block's row then shows the block's state marks
+    // before its name: attained, protected and selected, each a placeholder instrument and each only while the host
+    // says the block is in that state. A state changes without a signal to this panel (a piece moves, a position is
+    // protected), so the rows are made again when a block's marks differ from the ones shown. Null, a block's row is
+    // as every other row.
+    public Func<string, BlockState>? BlockMarks { get => blockMarks; set { if (blockMarks == value) return; blockMarks = value; Refresh(); } }
+    private Func<string, BlockState>? blockMarks; private string marked = "";
+    private string Marked() => blockMarks is not { } states ? ""
+        : string.Join(";", Library.Records.Where(record => record.Kind == LibraryKind.Block).Select(record => $"{record.Name}:{(int)states(record.Name)}"));
+    public override void _Process(double delta) { if (blockMarks != null && IsVisibleInTree() && Marked() != marked) Refresh(); }
+
+    // The block marks the rows show now: each row's record and the mark's role, in the rows' order.
+    public IReadOnlyList<(string Record, string Role)> ShownBlockMarks()
+    {
+        var shown = new List<(string Record, string Role)>();
+        foreach (Node row in List.GetChildren())
+        {
+            if (!row.HasMeta("library_record") || row.GetChildCount() == 0) continue;
+            foreach (Node part in row.GetChild(0).GetChildren())
+                if (part is InstrumentMark mark && mark.Role.StartsWith(BlockStates.Group + ".", StringComparison.Ordinal)) shown.Add((row.GetMeta("library_record").AsString(), mark.Role));
+        }
+        return shown;
+    }
+
     public LibraryPanel(LibraryModel library, Func<TokenSet> tokens)
     {
         Library = library; this.tokens = tokens; Name = "LibraryPanel";
@@ -88,6 +112,7 @@ public sealed partial class LibraryPanel : VBoxContainer
         // A filter set from elsewhere (the macro.filter command) shows in the box; the box is never written while
         // the solver is typing in it.
         if (Filter.Text != Library.Filter && !Filter.HasFocus()) Filter.Text = Library.Filter;
+        marked = Marked();
         SessionWidgets.Clear(List);
         foreach ((string title, _) in LibraryModel.Branches)
         {
@@ -121,6 +146,10 @@ public sealed partial class LibraryPanel : VBoxContainer
             EffectSignature signature = record.IsMacro ? LibraryModel.Signature(record.Word, order) : EffectSignature.Unknown(order);
             line.AddChild(new SignatureMarks(signature, t) { TooltipText = record.IsMacro ? LibraryModel.SignatureText(signature) : "Effect signature: unknown until its roles are bound to the strip." });
         }
+        // C22: a block's state marks stand before its name.
+        if (record.Kind == LibraryKind.Block && blockMarks is { } states)
+            foreach ((BlockState state, string role, string word) in BlockStates.Marks)
+                if (states(record.Name).HasFlag(state)) line.AddChild(new InstrumentMark(role, word, tokens));
         Button name = ChromeWidgets.Tool(record.Name, $"{record.Name}: {LibraryModel.Word(record.Kind)}, {record.Note}{LibraryModel.Mark}");
         name.Alignment = HorizontalAlignment.Left; name.ClipText = true; name.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         // D5 (D03-E-07): a macro's row drags into the editor as its typed reference. A drag source, not an action: the

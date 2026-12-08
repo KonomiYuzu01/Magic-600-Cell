@@ -352,6 +352,14 @@ public sealed class RowsC : IShellRows
                 ["Global"] = Blocks(sample.Solve.GlobalBlocks),
                 ["Local"] = Blocks(sample.Solve.LocalBlocks),
             };
+            // C22: the state marks each view draws beside its blocks, and the Library before its block rows' names.
+            views["block_marks"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = BlockMarks(sample.Solve.GlobalBlocks),
+                ["Local"] = BlockMarks(sample.Solve.LocalBlocks),
+                ["Library"] = sample.Solve.LibraryView.IsVisibleInTree()
+                    ? sample.Solve.LibraryView.ShownBlockMarks().Select(mark => Marked(mark.Record, mark.Role)).ToArray() : null,
+            };
             // C10: the state arrow each view draws: its case by the ADR's letter, its two ends and its mark.
             views["arrow"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -487,6 +495,18 @@ public sealed class RowsC : IShellRows
                 ["x"] = mark.X,
                 ["y"] = mark.Y,
             }).ToArray();
+
+    // The state marks a view's block layer draws (C22), or null when the view has no block layer or the layer is not
+    // shown: the block and the mark's word, in the order drawn. A block in none of the three states has no entry.
+    private static object?[]? BlockMarks(BlockLayer? layer) =>
+        layer is null || !GodotObject.IsInstanceValid(layer) || !layer.Visible ? null
+            : layer.StateMarks().Select(mark => Marked(mark.Block, mark.Role)).ToArray();
+
+    private static object? Marked(string block, string role) => new SortedDictionary<string, object?>(StringComparer.Ordinal)
+    {
+        ["block"] = block,
+        ["mark"] = role[(BlockStates.Group.Length + 1)..],
+    };
 
     // A view's state arrow as its layer draws it (C10), or null when the view has no arrow layer or the layer is not
     // shown. The places are shares of the layer, as the anchors' are. The dump carries no length: none is drawn as a

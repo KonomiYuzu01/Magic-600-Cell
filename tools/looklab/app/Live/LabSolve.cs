@@ -40,6 +40,25 @@ internal sealed class LabSolve
             foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks }) if (layer != null && GodotObject.IsInstanceValid(layer)) layer.Visible = value;
         }
     }
+
+    // ADR-D03 C22 (ADR-D03.23; ADR-D01.69): the block marks. Off until a host asks, as the block map is: each view's
+    // block layer then draws a block's state marks beside its role's square, and the Library before a block row's name.
+    // What the sample says of a block is BlockStates' reading of the solver's blocks, the sample's state and the
+    // positions the solver protected; a name that is no block's (the located object's box) has no state.
+    public BlockState BlockStateOf(string name) =>
+        Blocks.Find(name) is { } block ? BlockStates.Of(block, Demo.State, Locks, Blocks.Active(Library.Selected, Demo.State.Orbit)) : BlockState.None;
+    private bool drawsBlockMarks;
+    public bool DrawsBlockMarks
+    {
+        get => drawsBlockMarks;
+        set
+        {
+            drawsBlockMarks = value;
+            foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks })
+                if (layer != null && GodotObject.IsInstanceValid(layer)) { layer.States = value ? BlockStateOf : null; layer.Again(); }
+            LibraryView.BlockMarks = value ? BlockStateOf : null;
+        }
+    }
     // ADR-D03.24, .25 (C10): the state arrow each main view draws, from the case StateArrow gives for that view's own
     // two points. A view draws one once the host describes it (DrawArrows): how the view sees a position, the name of
     // its chart, and the part of the view's slot it draws in (null: all of it). Look Lab describes none and draws none.
@@ -227,8 +246,8 @@ internal sealed class LabSolve
         LocalAnchors.GripDraft = () => Draft.Route == InputRoute.Draft;
         GlobalAnchors.Project = globalPlace; LocalAnchors.Project = localPlace;
         // The block map lies under the strip's anchors, so an anchor stays readable on a block.
-        GlobalBlocks = new BlockLayer(() => frame.Tokens, GlobalBlockMarks) { Visible = DrawsBlocks };
-        LocalBlocks = new BlockLayer(() => frame.Tokens, LocalBlockMarks) { Visible = DrawsBlocks };
+        GlobalBlocks = new BlockLayer(() => frame.Tokens, GlobalBlockMarks) { Visible = DrawsBlocks, States = DrawsBlockMarks ? BlockStateOf : null };
+        LocalBlocks = new BlockLayer(() => frame.Tokens, LocalBlockMarks) { Visible = DrawsBlocks, States = DrawsBlockMarks ? BlockStateOf : null };
         frame.Global.Slot.AddChild(GlobalBlocks); frame.Local.Slot.AddChild(LocalBlocks);
         // The state arrow lies over the block map and under the anchors, which mark its two ends.
         GlobalArrow = new ArrowLayer(() => frame.Tokens, () => ArrowOf(globalArrow, globalMemory, GlobalArrow), () => globalArrow?.Pane?.Invoke() ?? default) { Visible = globalArrow != null };

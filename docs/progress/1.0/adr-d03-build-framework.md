@@ -2946,6 +2946,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 73 | With `--d02 --sample`: put the pointer on a cell of the orbit rail and press the finder's key. A line under the query reads "For orbit" and the orbit's name, and the list holds only that orbit's commands. Run the row that switches the working orbit: the working orbit is that orbit. Open it again on a cell and press "Show all": every command is listed; press it again: the orbit's commands. Click a macro in the Library, keep the pointer on its row and press the finder's key: the line names the macro, and the "Preview" row previews it. Say which key "Show all" should have, whether the pointer or the keyboard being on a thing reads as "over a selection", and whether the rows that say they do not take the selection in this build should be listed | A22 |
 | 74 | With `--d02 --sample` in a window narrower than 1440 px (the left dock is folded to its rail): preview a Library macro alone, press Promote in the commit bar and save it under a name. The Library opens over the fold and shows the new row. Say whether the panel covers anything the save needs (the commit bar, the preview) and whether it should close again by itself | B15 |
 | 75 | With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have | C25 |
+| 76 | With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry "selected" when no block is selected in the Library. | C22 |
 
 ### 12.7 The second wave
 
@@ -3001,6 +3002,40 @@ rest).
   layer and to the Library, off until the shell's sample mode asks, as D15's are. A block in none of the three
   states draws no mark, and a state the sample cannot tell draws none and is named in the step's record.
 - **Machine:** L, F. 5 hours.
+- **As built:**
+  - `Chrome/Model/BlockStates.cs` reads the three facts, each from the solver's own lists and the sample's state.
+    They are separate: a block carries none, one or several, and each mark is drawn alone, in the order attained,
+    protected, selected.
+  - Selected: the block is the active block (ADR-D03.22), which is the Library's selected block and, with none
+    selected, the working orbit's Home block. It is the block the block keys act on.
+  - Protected: the block's orbit is locked whole, or every position its members sit at now is one the solver
+    protected (`protection.position.protect`). A displaced member is protected where it sits, not at its Home.
+  - Attained: a Home block whose members are all at their Home positions, in an orbit whose orientation and
+    frame counts the sample knows as zero.
+  - What the sample cannot tell, so no mark is drawn for it. Orientation is an orbit's count in sample data, not
+    a fact of a piece, so a Home block in an orbit with a misoriented piece is not told as attained, though its
+    own members may be exact. A named (referenced) block's condition is relations in a common reference, which
+    the sample does not hold, so a named block is never told as attained. The sample's identity and block locks
+    are an orbit's flags and name no piece and no block, so they protect no block. K2's backend tells all three.
+  - In a view the marks stand beside the block's role square, along the outline's top edge or beside the anchor
+    (`BlockLayer.States`, `BlockLayer.StateMarks`). On a Library block row they stand before the name
+    (`LibraryPanel.BlockMarks`), and where the screen is read each says its word and its placeholder's letter.
+    Each is ADR-D01.77's placeholder, drawn through `InstrumentGlyphs.Draw`. The Home block has no Library row,
+    so its marks show only in the views.
+  - Both hooks are off until a host asks (`LabSolve.DrawsBlockMarks`). Only the shell turns them on, with D02 on
+    and sample data. Look Lab's own screens are as they were, so the A5 sweep counts no word of them.
+  - The dump lists what each place draws, as `d03.c_views.block_marks` (`Global`, `Local`, `Library`): the block
+    and the mark's word. The base-pick run checks the lists at every step it checks the block map
+    (`block_mark_problems`). The instruments' window script (`d03-d-instruments`) gains two steps: it selects the
+    sample's block, reads the selected mark on its Library row and beside it in each view that draws it, and
+    gives the selection back.
+  - Checks: the console test `D03C22BlockMarksAreThreeSeparateFacts`, the Look Lab check's line
+    `LOOKLAB_D03_BLOCK_MARKS`, and the pins in `tests/test_d03_c.py` and `tests/test_d03_d.py`. The marks in the
+    shell's views and the two new steps have no Windows evidence until a full-tier run plays `d03-d-instruments`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: the step adds no word to a layout.
+  - Left for the art line: the three drawings (`docs/progress/1.0/adr-d03-art-hooks.md`). Left for the owner's
+    sitting: whether three squares beside a small outline read, and whether "selected" should mark the Home block
+    when no block is selected in the Library (row 76).
 
 One more joins it from E10, so that the glance test can compare what ADR-D03.27 and .31 leave to it:
 

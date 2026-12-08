@@ -139,6 +139,53 @@ def block_problems(step: int, dump: dict) -> list[str]:
     return problems
 
 
+# C22 (ADR-D03.23; ADR-D01.69): a block's state marks, as the dump lists them for each place that draws them.
+BLOCK_MARKS = ("attained", "protected", "selected")
+BLOCK_MARK_DRAWN = {"block", "mark"}
+BLOCK_MARK_PLACES = ("Global", "Local", "Library")
+
+
+def block_mark_problems(step: int, dump: dict) -> list[str]:
+    """C22: the state marks beside the blocks of each view and before the Library's block rows. A place lists a mark
+    once, of the three kinds only; a view marks only a block its block map draws; the selected mark is on one block
+    at most (the active block), which in Global is the outlined one. A place may list none, and the Library's list is
+    null while its panel is not shown."""
+    marks = views(dump).get("block_marks")
+    if not isinstance(marks, dict):
+        return [f"step {step}: the dump carries no block marks"]
+    blocks = views(dump).get("blocks") if isinstance(views(dump).get("blocks"), dict) else {}
+    problems = []
+    for place in BLOCK_MARK_PLACES:
+        shown = marks.get(place)
+        if shown is None:
+            if place != "Library":
+                problems.append(f"step {step}: {place} has no block marks")
+            continue
+        pairs = [(str(mark.get("block")), mark.get("mark")) for mark in shown]
+        for mark in shown:
+            extra = sorted(set(mark) - BLOCK_MARK_DRAWN)
+            if extra:
+                problems.append(f"step {step}: {place}'s mark of {mark.get('block')} carries {extra}, not drawn on screen")
+        unknown = sorted({str(kind) for _, kind in pairs if kind not in BLOCK_MARKS})
+        if unknown:
+            problems.append(f"step {step}: {place} draws a block mark that is none of the three: {unknown}")
+        if len(set(pairs)) != len(pairs):
+            problems.append(f"step {step}: {place} draws a block's mark twice: {pairs}")
+        selected = sorted({block for block, kind in pairs if kind == "selected"})
+        if len(selected) > 1:
+            problems.append(f"step {step}: {place} marks more than one block as selected: {selected}")
+        if place == "Library":
+            continue
+        drawn = blocks.get(place) or []
+        stray = sorted({block for block, _ in pairs} - {str(mark.get("block")) for mark in drawn})
+        if stray:
+            problems.append(f"step {step}: {place} marks a block its block map does not draw: {stray}")
+        outlined = {str(mark.get("block")) for mark in drawn if mark.get("outlined")}
+        if place == "Global" and selected and not set(selected) <= outlined:
+            problems.append(f"step {step}: Global's selected mark is not on the block it outlines: {selected}")
+    return problems
+
+
 # What the arrow layer draws of the state arrow (Chrome/Ui/ArrowLayer.cs): its case, its two ends and its mark.
 ARROW_DRAWN = {"case", "derived", "head", "mark", "mark_at", "tail"}
 # The marks each case may carry (ADR-D03.25).
@@ -283,6 +330,7 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     for step in range(1, len(BASE_PICK_STEPS), 2):
         problems += anchor_problems(step, dumps[step])
         problems += block_problems(step, dumps[step])
+        problems += block_mark_problems(step, dumps[step])
         problems += arrow_problems(step, dumps[step])
     for step in SELECTED_AT:
         problems += selection_problems(step, dumps[step], pieces)

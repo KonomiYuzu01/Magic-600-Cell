@@ -575,6 +575,8 @@ public sealed class ShellChrome
             sample.Solve.DrawsBlocks = true;
             // D15 (ADR-D03.23): the placeholder instruments on the rail's cells and on the Library's set rows.
             sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;
+            // C22 (ADR-D03.23): a block's state marks beside its outline in each view and before its Library row's name.
+            sample.Solve.DrawsBlockMarks = true;
             // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
             // overlay the preview already has: the row runs where the two differ and a preview can show one.
             if (sample.Scripts.Plans is { } plans)

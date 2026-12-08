@@ -54,6 +54,7 @@ internal static partial class Program
         ("D03C18MovePaneTakesAPaneToAnEdge", D03C18MovePaneTakesAPaneToAnEdge),
         ("D03C25TheCameraRowsReadAZoomAndACentre", D03C25TheCameraRowsReadAZoomAndACentre),
         ("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),
+        ("D03C22BlockMarksAreThreeSeparateFacts", D03C22BlockMarksAreThreeSeparateFacts),
         ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
         ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
@@ -2057,5 +2058,85 @@ internal static partial class Program
         Check(call != null && call.Command == ObjectRows.LocateRow && call.Argument == "pc1372", $"the typed locate row reads as {call?.Command} with {call?.Argument ?? "no argument"}");
         TypedCall? zoomed = CallLine.Read("> " + CameraRows.ZoomRow + " local in", registry);
         Check(zoomed != null && CameraRows.Zoom(zoomed.Argument) == new ZoomAsk(ViewPresets.Local, 1, null), $"the typed zoom row reads as {zoomed?.Argument ?? "no argument"}");
+    }
+
+    // ADR-D03 C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): a block's attained, protected and selected marks are
+    // three separate facts, each read from what sample data says, and none claimed where the sample cannot tell.
+    private static void D03C22BlockMarksAreThreeSeparateFacts()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int orbit = state.Orbit;
+        IReadOnlyDictionary<int, int> displaced = state.Displaced(orbit);
+        Check(displaced.Count > 0, "the sample state has no displaced piece");
+        int away = displaced.First().Value, at = BlockPlaces.Where(state, orbit, away);
+        Check(at != away, "the displaced piece is at its own position");
+        int[] still = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece)).Take(4).ToArray();
+        Equal(still.Length, 4, "the sample orbit's pieces at home");
+
+        // The marks are the design system's three placeholder glyphs, in the order drawn.
+        Equal(string.Join(" ", BlockStates.Marks.Select(mark => mark.Role)), "block.mark.attained block.mark.protected block.mark.selected", "the marks' roles");
+        Equal(string.Join(" ", BlockStates.Marks.Select(mark => mark.Word)), "attained protected selected", "the marks' words");
+        foreach ((_, string role, _) in BlockStates.Marks)
+            Check(InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph }, role + " is not a placeholder glyph");
+        Equal(string.Join(" ", BlockStates.Roles(BlockState.Attained | BlockState.Selected)), "block.mark.attained block.mark.selected", "two facts draw two marks");
+        Equal(BlockStates.Roles(BlockState.None).Count(), 0, "a block in none of the three states draws no mark");
+
+        var set = new BlockSet(state.Atlas); var locks = new PositionLocks();
+        Block home = set.Home(orbit), named = set.Define("Corner block", orbit, still[0], still[1]);
+        state.Residual.Protection = ProtectionKinds.None;
+
+        // Selected: the active block alone (ADR-D03.22), with members or without.
+        Check(ReferenceEquals(set.Active(null, orbit), home) && ReferenceEquals(set.Active("Corner block", orbit), named), "the active block");
+        Equal(BlockStates.Of(home, state, locks, home), BlockState.Selected, "an empty active block is selected and nothing else");
+        Equal(BlockStates.Of(home, state, locks, named), BlockState.None, "an empty block that is not active");
+        Equal(BlockStates.Of(named, state, locks, named), BlockState.Selected, "the selected block");
+        Equal(BlockStates.Of(named, state, locks, home), BlockState.None, "a named block that is not selected");
+
+        // Attained: a Home block whose members are all home, in an orbit whose orientation and frame counts are known
+        // and zero. The sample says orientation as an orbit's count only, so any other count tells nothing of a piece.
+        Equal(set.Add(home, orbit, still[2]), null, "a home piece joins the Home block");
+        Equal(set.Add(home, orbit, still[3]), null, "a second home piece joins");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (3, 0);
+        Check(!BlockStates.Attained(home, state), "an orbit with misoriented pieces: the sample cannot tell which, and the block is told as attained");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (null, 0);
+        Check(!BlockStates.Attained(home, state), "an unknown orientation count tells the block as attained");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (0, 2);
+        Check(!BlockStates.Attained(home, state), "unknown frames tell the block as attained");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (0, 0);
+        Check(BlockStates.Attained(home, state), "every member is home and the orbit's counts are zero: the Home block is not attained");
+        Equal(set.Add(home, orbit, away), null, "a displaced piece joins the Home block");
+        Check(!BlockStates.Attained(home, state), "a member is away from home and the block is attained");
+        Equal(set.Remove(home, orbit, away), null, "the displaced piece leaves");
+        Check(BlockStates.Attained(home, state), "the block is attained again");
+        // A named (referenced) block's condition is relations the sample does not hold.
+        Check(!BlockStates.Attained(named, state), "a named block is told as attained");
+
+        // Protected: every position the members sit at now is one the solver protected.
+        Check(!BlockStates.Protected(named, state, locks), "nothing is protected");
+        Equal(locks.Protect(state, still[0]), null, "one member's position is protected");
+        Check(!BlockStates.Protected(named, state, locks), "one of two members' positions protects the block");
+        Equal(locks.Protect(state, still[1]), null, "the other member's position is protected");
+        Check(BlockStates.Protected(named, state, locks), "both members' positions are protected and the block is not");
+        Block moved = set.Define("Moved block", orbit, away);
+        Equal(locks.Protect(state, away), null, "the displaced piece's Home position is protected");
+        Check(!BlockStates.Protected(moved, state, locks), "a member's Home position protects a member that is elsewhere");
+        Equal(locks.Protect(state, at), null, "the position the displaced piece sits at is protected");
+        Check(BlockStates.Protected(moved, state, locks), "the position a member sits at now is protected and the block is not");
+        foreach (int position in new[] { still[0], still[1], away, at }) Equal(locks.Release(state, position), null, "a release");
+        Check(!BlockStates.Protected(named, state, locks) && !BlockStates.Protected(moved, state, locks), "a released block stays protected");
+        // The orbit's identity and block locks name no piece and no block: they protect no block here.
+        state.Residual.Protection = ProtectionKinds.Position | ProtectionKinds.Identity | ProtectionKinds.Block;
+        Check(!BlockStates.Protected(named, state, locks) && !BlockStates.Protected(home, state, locks), "an orbit's partial flags protect a block");
+        // The orbit locked whole protects each of its blocks that has a member.
+        state.Residual.Protection |= ProtectionKinds.Orbit;
+        Check(BlockStates.Protected(named, state, locks) && BlockStates.Protected(home, state, locks), "a whole lock protects no block");
+        Block empty = set.Define("Empty block", orbit);
+        Check(!BlockStates.Protected(empty, state, locks) && !BlockStates.Attained(empty, state), "an empty block is protected or attained");
+
+        // The three are separate: a block carries all of them at once, and each leaves alone.
+        Equal(BlockStates.Of(home, state, locks, home), BlockState.Attained | BlockState.Protected | BlockState.Selected, "a block in all three states");
+        Equal(BlockStates.Of(home, state, locks, named), BlockState.Attained | BlockState.Protected, "attained and protected, not selected");
+        Equal(BlockStates.Of(named, state, locks, named), BlockState.Protected | BlockState.Selected, "protected and selected, not attained");
+        state.Residual.Protection &= ~ProtectionKinds.Orbit;
+        Equal(BlockStates.Of(home, state, locks, named), BlockState.Attained, "attained alone");
     }
 }

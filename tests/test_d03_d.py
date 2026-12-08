@@ -1579,10 +1579,26 @@ class D15Instruments(unittest.TestCase):
         rows = [line for name, word, letter in d.INSTRUMENTS_SETS
                 for line in (["panel:library", d.set_mark(word, letter)], ["panel:library", name], ["panel:library", word])]
 
+        # C22: the block marks. Global outlines the selected block and Local shows no member of it.
+        selected = dict(d.INSTRUMENTS_SELECTED_MARK)
+        self.assertEqual(selected, {"block": "Corner block", "mark": "selected"})
+        self.assertEqual((d.INSTRUMENTS_SELECTED, d.INSTRUMENTS_UNSELECTED), (5, 6))
+        self.assertEqual(d.INSTRUMENTS_STEPS[5:], ["command macro.select Corner block", "command macro.select Three-cycle A"])
+        self.assertIn(f'R("{d.INSTRUMENTS_BLOCK}", LibraryKind.Block, ', library)
+        self.assertIn(f'M("{d.INSTRUMENTS_MACRO}", ', library)
+        self.assertIn('("block.mark", "block-marks", PlaceholderForm.Glyph, new[] { ("attained", "A"), ("protected", "P"), ("selected", "S") }),', roles)
+        outline = {"block": "Corner block", "outlined": True, "piece": "pc0000", "x": .4, "y": .6}
+        block_row = [["panel:library", d.set_mark("selected", "S")], ["panel:library", "Corner block"]]
+
         def dumps(change=None):
-            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "d03": {"d": {"rail": [dict(cell) for cell in rail]}},
+            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0},
+                    "d03": {"d": {"rail": [dict(cell) for cell in rail]},
+                            "c_views": {"blocks": {"Global": [dict(outline)] if i == d.INSTRUMENTS_SELECTED else [], "Local": []},
+                                        "block_marks": {"Global": [dict(selected)] if i == d.INSTRUMENTS_SELECTED else [], "Local": [],
+                                                        "Library": None if i < 2 else [dict(selected)] if i == d.INSTRUMENTS_SELECTED else []}}},
                     "library": {"left_dock": "library", "panel": True, "open": ["Macros"] + ([d.INSTRUMENTS_BRANCH] if i == d.INSTRUMENTS_OPEN else [])},
-                    "lines": [["frame", "Ready"], ["panel:library", "Sets 3"]] + ([list(row) for row in rows] if i == d.INSTRUMENTS_OPEN else [])}
+                    "lines": [["frame", "Ready"], ["panel:library", "Sets 3"]] + ([list(row) for row in rows] if i == d.INSTRUMENTS_OPEN else [])
+                             + ([list(row) for row in block_row] if i == d.INSTRUMENTS_SELECTED else [])}
                    for i, do in enumerate(d.INSTRUMENTS_STEPS)]
             if change:
                 change(out)
@@ -1590,6 +1606,24 @@ class D15Instruments(unittest.TestCase):
 
         self.assertEqual(d.expect_instruments(dumps(), {}, None), [])
         mark = d.set_mark("Piece set", "P")
+
+        def marks_of(out, step):
+            return out[step]["d03"]["c_views"]["block_marks"]
+
+        def name_first(out):
+            out[5]["lines"][-2:] = [out[5]["lines"][-1], ["panel:library", "Templates 1"], out[5]["lines"][-2]]
+
+        for name, change in (("no mark on the selected block's row", lambda out: marks_of(out, 5).update(Library=[])),
+                             ("a second mark on the row", lambda out: marks_of(out, 5)["Library"].append({"block": "Corner block", "mark": "protected"})),
+                             ("the outlined block without its mark", lambda out: marks_of(out, 5).update(Global=[])),
+                             ("a mark in a view that does not draw the block", lambda out: marks_of(out, 5).update(Local=[dict(selected)])),
+                             ("a view with no list", lambda out: marks_of(out, 5).update(Local=None)),
+                             ("the mark's word not on screen", lambda out: out[5]["lines"].remove(block_row[0])),
+                             ("the name before the mark", name_first),
+                             ("a mark before a block is selected", lambda out: marks_of(out, 2).update(Global=[dict(selected)])),
+                             ("the mark stays after the selection moved on", lambda out: marks_of(out, 6).update(Library=[dict(selected)])),
+                             ("no block marks in the dump", lambda out: out[4]["d03"].pop("c_views"))):
+            self.assertEqual(len(d.expect_instruments(dumps(change), {}, None)), 1, name)
 
         def swap(out):
             lines = out[3]["lines"]
