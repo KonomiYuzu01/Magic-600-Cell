@@ -13,6 +13,9 @@ public sealed class SessionTimer
     private double? startedAt;
     public bool Running => startedAt.HasValue;
     public string Row => Running ? "session.timer.stop" : "session.timer.start";
+    // ADR-D03 B17 (ADR-D01.71: "one key to start or pause"): the one row a key can carry. It starts a paused timer
+    // and pauses a running one, so it is never refused. A draft row (CR-D03-23) with no key: the clause names none.
+    public const string ToggleRow = "session.timer.toggle";
     public event Action? Changed;
 
     public double Elapsed(double now) => accumulated + (startedAt is { } started ? now - started : 0);
@@ -32,6 +35,13 @@ public sealed class SessionTimer
         startedAt = null;
         Safe.Raise(Changed);
         return null;
+    }
+
+    /// <summary>B17: starts a paused timer and pauses a running one. True where the timer runs after it.</summary>
+    public bool Toggle(double now)
+    {
+        if (Running) Stop(now); else Start(now);
+        return Running;
     }
 
     public static string Text(double seconds)

@@ -267,6 +267,67 @@ EXPECT[TOOLS] = expect_tools
 IN_SAMPLE_MODE.add(TOOLS)
 
 
+# B17 (ADR-D01.71; D03-S-14): the Timer's one row. The clause gives the Timer cell "one key to start or pause", and
+# the command table has a row for each half; `session.timer.toggle` is the draft row one key can carry (CR-D03-23,
+# no key bound). It starts a paused timer and pauses a running one, so it is never refused; the table's two rows
+# keep their refusals beside it. The dump's `session.timer` is the cell's: whether it runs, its time and the row its
+# own button would run.
+TIMER = "d03-b-timer"
+TIMER_ROW = "session.timer.toggle"
+TIMER_STEPS = ["start", "wait 2000 ms", f"command {TIMER_ROW}", "wait 2500 ms", f"command {TIMER_ROW}", f"command {TIMER_ROW}",
+               "command session.timer.stop", f"command {TIMER_ROW}", "command session.timer.start", f"command {TIMER_ROW}"]
+# Whether the timer runs after each step.
+TIMER_RUNS = [False, False, True, True, False, True, False, True, True, False]
+# The step at which a table row is refused, with its reason, and the two reasons the Timer has.
+TIMER_REFUSED = {8: "the timer is already running"}
+TIMER_REFUSALS = ("the timer is already running", "the timer is already paused")
+# The first pause, after the 2.5 second wait: the time that ran is at least two seconds.
+TIMER_PAUSED, TIMER_RAN = 4, 2
+
+
+def timer_seconds(text) -> int | None:
+    """A Timer cell's time in seconds (m:ss or h:mm:ss), or None where it is not one."""
+    if not isinstance(text, str) or not re.fullmatch(r"(?:\d+:)?\d+:[0-5]\d", text):
+        return None
+    seconds = 0
+    for part in text.split(":"):
+        seconds = seconds * 60 + int(part)
+    return seconds
+
+
+def expect_timer_row(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps != TIMER_STEPS:
+        return [f"the steps written were {steps}"]
+    problems, times = [], []
+    for i, (dump, runs) in enumerate(zip(dumps, TIMER_RUNS)):
+        timer = (dump.get("session") or {}).get("timer") or {}
+        row = "session.timer.stop" if runs else "session.timer.start"
+        if timer.get("cell") is not True or timer.get("running") is not runs or timer.get("row") != row:
+            problems.append(f"step {i}: the timer should {'run' if runs else 'be paused'}, and is {timer!r}")
+        times.append(timer_seconds(timer.get("text")))
+        # A refusal stays on the status line until another word replaces it, and the toggle says nothing: so no
+        # refusal is on screen before the table's row is refused, and that row's reason is there from then on.
+        said = sorted({word for group, text in dump.get("lines") or [] if group == "frame" for word in TIMER_REFUSALS if word in str(text)})
+        wanted = sorted({word for at, word in TIMER_REFUSED.items() if at <= i})
+        if said != wanted:
+            problems.append(f"step {i}: the frame says {said!r} of the timer's refusals, not {wanted!r}")
+    if None in times:
+        problems.append(f"the timer's times do not read: {[(dump.get('session') or {}).get('timer', {}).get('text') for dump in dumps]!r}")
+    else:
+        if times[:2] != [0, 0]:
+            problems.append(f"the timer opens at {times[:2]!r} seconds, not at 0")
+        if times[TIMER_PAUSED] < TIMER_RAN:
+            problems.append(f"the paused timer shows {times[TIMER_PAUSED]} seconds after a 2.5 second run")
+        if any(later < earlier for earlier, later in zip(times, times[1:])):
+            problems.append(f"the timer's time went back: {times!r}")
+    return problems
+
+
+EXPECT[TIMER] = expect_timer_row
+IN_SAMPLE_MODE.add(TIMER)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module)."""
     run.EXPECT.update(EXPECT)

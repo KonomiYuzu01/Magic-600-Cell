@@ -2765,9 +2765,9 @@ Block 6: 57 hours, 10 steps.
   - **The window scripts** are `d03-e-glance-s1` to `s6`, one per state, written from the kit by
     `python renderer/shell/glance.py --write` (`--check` says whether they are current). A script runs its state's
     rows and then each of the ten arms (fourteen since D17), each held for 1.5 seconds, and the capture workflow
-    plays a script by its name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump is the wait's, shows the
-    family and the simulation the frame names, and says the kit's working orbit, whole-orbit locks, Wanted place and
-    Target frame.
+    plays a script by its name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump
+    is the wait's, shows the family and the simulation the frame names, and says the kit's working orbit,
+    whole-orbit locks, Wanted place and Target frame.
   - **Found by the first capture play** (a light Windows runner, 8 December 2026). The product starts in the
     family of the system's light or dark setting (ADR-D01.50), so a script that only stepped to the next family
     showed the families in an order that depends on the machine. A script now names each family before its arms,
@@ -2873,6 +2873,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
 | CR-D03-21 | `history.copy`, "Copy history entries as script" (kind app): copies entries of the move history to the clipboard as .6cs text, a comment that names each entry and one statement for each move; it reads the history and changes nothing; the argument is `history:` and the entries' ids with commas between them, and none takes the History dock's selected entry | B16 |
 | CR-D03-22 | `palette.show_all`, "Show all commands" (kind app): in a palette opened over a selection, lists every command, or only the selection's commands again; it changes nothing else and takes no argument; ADR-D01.18 asks for one key and names none, so the row has no key | A22 |
+| CR-D03-23 | `session.timer.toggle`, "Start or pause timer" (kind workspace): starts the timer when it is paused and pauses it when it runs, so that one key can carry both; it is never refused, takes no argument and certifies nothing, as the table's `session.timer.start` and `session.timer.stop` do not; ADR-D01.71 asks for one key and names none, so the row has no key | B17 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2950,6 +2951,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 75 | With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have | C25 |
 | 76 | With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry "selected" when no block is selected in the Library. | C22 |
 | 77 | With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen. | D17 |
+| 78 | With `--d02 --sample`: open the finder and run "Start or pause timer". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line | B17 |
 
 ### 12.7 The second wave
 
@@ -3299,6 +3301,26 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
 - **Add:** a draft row that starts the Timer when it is stopped and pauses it when it runs, so that one key can
   carry both. No key is bound: ADR-D01.71 says "one key" and names none.
 - **Machine:** L. 2 hours.
+- **As built:**
+  - `session.timer.toggle` is a draft row with no key, "Start or pause timer" (CR-D03-23). It starts a paused
+    timer and pauses a running one (`SessionTimer.Toggle`), and the time is kept across a pause as it is with
+    the table's two rows.
+  - The row is never refused, and it says nothing: a start or a pause that worked says nothing either. The
+    Timer cell's lamp, its time and its button's word show the change.
+  - The shell carries it out with the Timer's other rows (`ShellSession`), with D02 on, in sample mode or not:
+    the Timer is the shell's own and needs no sample.
+  - The table's rows are as they were. `session.timer.start` and `session.timer.stop` still refuse the half
+    that is already so, and the Timer cell's own button still runs one of them, so the cell works where the
+    draft rows are not registered.
+  - No key is bound, in either key overlay. The key is the owner's to name (sitting row 78).
+  - The window script `d03-b-timer` plays the row in sample mode: it starts the timer, pauses it after 2.5
+    seconds with at least two seconds shown, starts it again, and then runs beside the table's rows. Its
+    expectation holds the Timer's state after every step, that the time never goes back, and that no refusal is
+    on the status line until `session.timer.start` is refused on a running timer.
+  - Checks: the console test `D03B17TheTimersOneRowStartsAndPauses` and the class `B17TimerRow` in
+    `tests/test_d03_b.py`. The script has no Windows evidence until a full-tier run plays it.
+  - Not built: a key, a shortcut hint on the Timer cell, and a change to the cell's button. The step's text
+    asks for the row only.
 
 **C24. The camera link's mark takes a click.** ADR-D01.41; D03-C-04.
 - **Add:** a click on the link's mark, on either frame, runs `camera.link`, and the mark's tooltip says so. The

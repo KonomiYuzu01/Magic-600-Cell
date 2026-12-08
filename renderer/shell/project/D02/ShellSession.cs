@@ -34,7 +34,7 @@ internal static class ShellSession
     {
         Rows.Clear();
         Rows.UnionWith(registry.Order.Where(id => id is "session.timer.start" or "session.timer.stop" or
-            "session.practice" or "session.completion"));
+            "session.timer.toggle" or "session.practice" or "session.completion"));
         ShellSession.frame = frame;
         ShellSession.history = history;
         sampleOn = sample != null;
@@ -92,6 +92,11 @@ internal static class ShellSession
             case "session.timer.stop":
                 string? refusal = command == "session.timer.start" ? timer.Start(Now()) : timer.Stop(Now());
                 if (refusal != null) frame.Say(refusal, true);
+                break;
+            case "session.timer.toggle":
+                // ADR-D03 B17 (ADR-D01.71): the one row for the one key. It starts a paused timer and pauses a
+                // running one, so it has no refusal; like the two rows it stands for, it says nothing.
+                timer.Toggle(Now());
                 break;
             case "session.practice":
                 if (practice)

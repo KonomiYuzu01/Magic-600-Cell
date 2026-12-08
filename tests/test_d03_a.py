@@ -502,7 +502,7 @@ class A2SiblingRows(unittest.TestCase):
         has(self, "case var handled when sample != null && sample.Handles(handled): sample.Execute(command, argument); break;", chrome)
         session = text(PROJECT / "D02" / "ShellSession.cs")
         rows = session[session.index("Rows.UnionWith"):session.index("ShellSession.frame = frame;")]
-        self.assertEqual(set(re.findall(r'"(session\.[a-z_.]+)"', rows)), {"session.timer.start", "session.timer.stop", "session.practice", "session.completion"})
+        self.assertEqual(set(re.findall(r'"(session\.[a-z_.]+)"', rows)), {"session.timer.start", "session.timer.stop", "session.timer.toggle", "session.practice", "session.completion"})
 
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found

@@ -1,0 +1,18 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-b-timer",
+  "puzzle": "jumble-off",
+  "resolution": "1280x720",
+  "note": "ADR-D03 B17 in sample mode (ADR-D01.71): the Timer's one row. session.timer.toggle starts the paused timer; after a wait it pauses it, and the cell shows the time that ran; a third run starts it again and the time is kept. The table's own rows still work beside it: session.timer.stop pauses, the toggle starts again, session.timer.start is refused because the timer runs, and the toggle pauses. The toggle is never refused. No key is bound: the clause names none.",
+  "steps": [
+    {"wait_ms": 2000},
+    {"command": "session.timer.toggle"},
+    {"wait_ms": 2500},
+    {"command": "session.timer.toggle"},
+    {"command": "session.timer.toggle"},
+    {"command": "session.timer.stop"},
+    {"command": "session.timer.toggle"},
+    {"command": "session.timer.start"},
+    {"command": "session.timer.toggle"}
+  ]
+}

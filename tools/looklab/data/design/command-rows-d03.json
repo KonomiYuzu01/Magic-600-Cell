@@ -255,6 +255,16 @@
    ],
    "note": "In a palette opened over a selection, lists every command, or only the selection's commands again. It changes nothing else. Argument: none.",
    "request": "CR-D03-22"
+  },
+  {
+   "id": "session.timer.toggle",
+   "label": "Start or pause timer",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Starts the timer when it is paused and pauses it when it runs, so that one key can carry both. The timer certifies nothing. Argument: none.",
+   "request": "CR-D03-23"
   }
  ]
 }
