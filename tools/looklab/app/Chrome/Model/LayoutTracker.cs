@@ -16,7 +16,7 @@ public sealed class LayoutTracker
     public const string Cut = "\n\u001e\n";
     // The sixth part: the maximised pair (ADR-D03.7). A stored arrangement does not hold it, so it is a part of its
     // own: maximising is a step that layout.undo takes back, and a restored step puts the pair back as it was.
-    public const string Maximised = "maximised", MaximiseStep = "Maximise the pair", RestoreStep = "Restore the other panes";
+    public const string Maximised = "maximised", MaximiseStep = "Maximise pair", RestoreStep = "Restore panes";
     public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";
     // Puts back a step's pane layout and its maximised pair as one change of the frame model.
     public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);

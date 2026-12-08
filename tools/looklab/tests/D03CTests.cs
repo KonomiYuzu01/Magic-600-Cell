@@ -152,6 +152,8 @@ internal static partial class Program
         Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && model.Store() == switched, "undoing the pane change ended the maximise");
         // A stored arrangement still never holds the maximised pair: applying one ends it.
         Check(model.Apply(switched) && !model.PairMaximised, "a stored arrangement kept the pair maximised");
+        // The History panel lists each step by name and A5's sweep counts the words: both names are two words, as "Arrange panes" is.
+        Check(new[] { LayoutTracker.MaximiseStep, LayoutTracker.RestoreStep }.All(name => name.Split(' ').Length == 2), "a maximise step's name is longer than a pane change's (it took the Script screen over A5's word limit)");
         // A host that keeps the five older parts records and restores as before, with no maximise step.
         var plain = new FrameModel(); var older = new LayoutHistory(); var five = new LayoutTracker(id => id, () => { }, older);
         five.Track(() => new[] { "look", "solve", plain.Store(), "off", "keys" }, parts => LayoutTracker.ApplyPanes(plain, parts));
