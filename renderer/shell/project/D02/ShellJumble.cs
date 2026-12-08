@@ -1165,6 +1165,11 @@ internal sealed partial class D02Driver : Node
         // dumps at once and flushes the buffered input.
         _wait = step.TryGetProperty("quiet", out var quietStep) && quietStep.ValueKind == JsonValueKind.True ? -1
             : step.TryGetProperty("quick", out var quick) && quick.GetBoolean() ? 0 : StepFrames;
+        // The outside review's U-14 and U-32 (8 December 2026): a step this player runs itself (a command row) comes
+        // after the frame's process step, so its notice was drawn one frame before its picture ("moved to the left
+        // edge" over the old layout). The frame is laid out now, as it is after a key or a click, whose events are
+        // read before the frame's process step. A quiet step's frames are a gate row's: they stay as they were.
+        if (_wait != -1) _frame.Flush();
         _played.Add((_next - 1, _doing));
         if (_wait == 0) Input.FlushBufferedEvents();
     }

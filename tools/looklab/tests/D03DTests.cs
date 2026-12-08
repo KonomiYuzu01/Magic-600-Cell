@@ -660,7 +660,7 @@ internal static partial class Program
 
     // D12 (ADR-D03.42; ADR-D01.83; T4-Q5 (1); D03-E-21; CR-D03-19): comparing two logs. Two checked logs are laid
     // side by side by a drop at an edge of the pane of the log shown. The result names its two levels, the saved
-    // state and the history, and reads "Equal" or "differ" at each; where the saved states differ it gives each
+    // state and the history, and reads "equal" or "different" at each; where the saved states differ it gives each
     // orbit's differing slots, and it gives the last entry the two logs share. An orbit that is unknown in either
     // saved state is never read as equal. The comparison reads the two logs and changes nothing.
     private static void D03D12TwoLogsCompareAtTheLevelNamed()
@@ -716,20 +716,20 @@ internal static partial class Program
         // Equal at both levels: two logs of one saved state with one history.
         LogComparison same = LogCompare.Compare(endLog, twin)!;
         Check(same.StatesEqual && same.HistoriesEqual && same.Orbits.Count == 0 && same.Shared == 3 && same.LastShared == "C03 R03", "two logs of one state and one history do not read equal");
-        Sequence(same.Lines, new[] { "endgame.sample-log and twin.sample-log", "Saved state: Equal", "History: Equal, 3 entries" });
-        Equal(same.Said, "Compared endgame.sample-log and twin.sample-log: saved state Equal, history Equal", "what the frame says of two equal logs");
+        Sequence(same.Lines, new[] { "endgame.sample-log and twin.sample-log", "Saved state: equal", "History: equal, 3 entries" });
+        Equal(same.Said, "Compared endgame.sample-log and twin.sample-log: saved state equal, history equal", "what the frame says of two equal logs");
         // Equal at the saved state, differ at the history: another route to the same state. The last shared entry is named.
         LogComparison routes = LogCompare.Compare(endLog, route)!;
         Check(routes.StatesEqual && !routes.HistoriesEqual && routes.Shared == 1, "two routes to one state");
         Sequence(routes.Lines, new[]
         {
-            "endgame.sample-log and route.sample-log", "Saved state: Equal", "History: differ; the last shared entry is 1, C01 R01",
+            "endgame.sample-log and route.sample-log", "Saved state: equal", "History: different; the last shared entry is 1, C01 R01",
             "endgame.sample-log: 3 entries; route.sample-log: 2 entries",
         });
-        Equal(routes.Said, "Compared endgame.sample-log and route.sample-log: saved state Equal, history differ", "what the frame says of two routes");
+        Equal(routes.Said, "Compared endgame.sample-log and route.sample-log: saved state equal, history different", "what the frame says of two routes");
         LogComparison none = LogCompare.Compare(endLog, apart)!;
         Check(none.Shared == 0 && none.LastShared == null, "two logs that share no entry");
-        Equal(none.HistoryLine, "History: differ; the logs share no entry", "the history of two logs that share no entry");
+        Equal(none.HistoryLine, "History: different; the logs share no entry", "the history of two logs that share no entry");
         Equal(none.EntriesLine, "endgame.sample-log: 3 entries; apart.sample-log: 1 entry", "the lengths of two histories");
 
         // Differ at the saved state: each orbit's differing slots, in orbit-id and slot-id order, against a scan of every slot.
@@ -749,10 +749,10 @@ internal static partial class Program
         Sequence(apartStates.Orbits.Select(orbit => orbit.Orbit), apartStates.Orbits.Select(orbit => orbit.Orbit).OrderBy(orbit => orbit));
         Sequence(apartStates.Orbits.Where(orbit => orbit.Unknown).Select(orbit => orbit.Orbit), unknown);
         int total = scanned.Sum(orbit => orbit.Slots.Length);
-        Equal(apartStates.StateLine, FormattableString.Invariant($"Saved state: differ in {scanned.Count} orbits, {total} slots; 1 orbit unknown"), "the saved-state level of two logs that differ");
-        Equal(apartStates.HistoryLine, "History: differ; the last shared entry is 2, C02 R02", "the history level of the mid and the endgame log");
+        Equal(apartStates.StateLine, FormattableString.Invariant($"Saved state: different in {scanned.Count} orbits, {total} slots; 1 orbit unknown"), "the saved-state level of two logs that differ");
+        Equal(apartStates.HistoryLine, "History: different; the last shared entry is 2, C02 R02", "the history level of the mid and the endgame log");
         Equal(apartStates.EntriesLine, "mid.sample-log: 2 entries; endgame.sample-log: 3 entries", "the two histories' lengths");
-        Equal(apartStates.Said, "Compared mid.sample-log and endgame.sample-log: saved state differ, history differ", "what the frame says of two logs that differ");
+        Equal(apartStates.Said, "Compared mid.sample-log and endgame.sample-log: saved state different, history different", "what the frame says of two logs that differ");
         Sequence(apartStates.Lines, new[] { apartStates.Title, apartStates.StateLine, apartStates.HistoryLine, apartStates.EntriesLine! }.Concat(apartStates.Orbits.Select(orbit => orbit.Words)));
         Equal(apartStates.Lines.Count, 4 + scanned.Count + 1, "one line for each orbit that differs or is unknown");
         // An orbit's line: its name, the count, the first slots and the rest counted.
@@ -766,9 +766,9 @@ internal static partial class Program
         Check(!unknowns.StatesEqual && !unknowns.StatesDiffer && unknowns.UnknownOrbits == 1 && unknowns.HistoriesEqual, "an unknown orbit was read as equal or as differing");
         Sequence(unknowns.Lines, new[]
         {
-            "mid.sample-log and mid-twin.sample-log", "Saved state: not known; 1 orbit unknown", "History: Equal, 2 entries", OrbitAtlas.Name(unknown[0]) + ": unknown, not compared",
+            "mid.sample-log and mid-twin.sample-log", "Saved state: not known; 1 orbit unknown", "History: equal, 2 entries", OrbitAtlas.Name(unknown[0]) + ": unknown, not compared",
         });
-        Equal(unknowns.Said, "Compared mid.sample-log and mid-twin.sample-log: saved state not known, history Equal", "what the frame says where an orbit is unknown");
+        Equal(unknowns.Said, "Compared mid.sample-log and mid-twin.sample-log: saved state not known, history equal", "what the frame says where an orbit is unknown");
 
         // The drop the shell makes: the other log's pane at the edge named of the pane of the log shown.
         static string Pane(Document document) => "document:" + document.Id;
@@ -846,7 +846,7 @@ internal static partial class Program
         Equal(KeyNotice.Line(chord, label, null, "compiled clean"), "Ctrl+B \u00b7 Compile document \u00b7 compiled clean", "the key's notice after a compile");
         // Outside sample mode the shell refuses each row with one reason; the palette shows it, and a key's notice
         // would cut it to the words it has left.
-        const string waiting = "waits for LP4's document services and K2's wiring (ADR-D01.84)";
+        const string waiting = "the document services are not in this build yet";
         Check(Read("../../renderer/shell/project/D02/ShellDocuments.cs").Contains("private const string Waiting = \"" + waiting + "\";", StringComparison.Ordinal), "the shell's reason outside sample mode changed");
     }
 

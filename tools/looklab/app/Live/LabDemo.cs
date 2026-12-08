@@ -288,7 +288,8 @@ internal sealed class LabDemo
             // The layout steps run in the shared LayoutTracker; a step it cannot take is said.
             case "layout.undo":
             case "layout.redo":
-            case "layout.roll": if (Tracker.Execute(command, argument) is { } still) frame.Say(still, true); break;
+            // A step that was taken withdraws the standing notice, which spoke of the layout it left (U-13).
+            case "layout.roll": if (Tracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay(); break;
             // Without an argument History shows its default view, the moves.
             case "history.show": History.Show(argument == "layout"); break;
             case "history.entry.toggle": if (argument == null) frame.Say("History: it needs the id of an entry", true); else History.Toggle(argument); break;

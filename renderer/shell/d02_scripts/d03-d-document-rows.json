@@ -2,7 +2,7 @@
   "format": "magic600-d02-script/1",
   "name": "d03-d-document-rows",
   "resolution": "1280x720",
-  "note": "ADR-D03 D9 outside sample mode (ADR-D03.44, .2): every document row is offered and refuses with the one reason that names LP4's document services and K2's wiring; no document opens, closes or compiles.",
+  "note": "ADR-D03 D9 outside sample mode (ADR-D03.44, .2): every document row is offered and refuses with the one reason, that the document services are not in this build yet; no document opens, closes or compiles.",
   "steps": [
     {
       "wait_ms": 3000

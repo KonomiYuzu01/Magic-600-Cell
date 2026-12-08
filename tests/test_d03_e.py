@@ -1003,6 +1003,17 @@ class LadderScript(unittest.TestCase):
         self.assertTrue(any("practice" in problem for problem in d03_e.expect_ladder(no_mark, {}, None)))
         d03_e, silent = self.dumps(task_said=False)
         self.assertEqual(d03_e.expect_ladder(silent, {}, None), ["Try did not say the fixture's task"])
+        # The outside review's T-11 (8 December 2026): the task is read in full. Try shows it on the frame's task line,
+        # which wraps, and no longer in the notice's one line, which cut it mid-word.
+        rows = text(PROJECT / "D03" / "RowsE.cs")
+        self.assertIn("frame?.ShowTask(ladder.OpenFixture?.Task, Learn);", rows)
+        self.assertNotIn("frame?.Say(task)", rows)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("public void ShowTask(string? text, string? notIn = null)", frame)
+        self.assertIn('new Label { Name = TaskTextName, Text = text, ThemeTypeVariation = "ContentLabel", AutowrapMode = '
+                      "TextServer.AutowrapMode.WordSmart, SizeFlagsHorizontal = SizeFlags.ExpandFill }", frame)
+        self.assertIn("if (task != null && Workspace != taskNotIn && !focus)", frame)
+        self.assertIn("CheckTaskLine(frame, fault);", text(LAB / "app" / "Live" / "D03UiE.cs"))
         d03_e, twice = self.dumps(second={"on": True, "global": 2, "local": 2})
         self.assertTrue(any("second Try" in problem for problem in d03_e.expect_ladder(twice, {}, None)))
 

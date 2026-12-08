@@ -455,7 +455,7 @@ internal static class D03UiD
                 "the block's head does not name the two logs");
             Require(close.Text == "Close" && close.TooltipText == LogCompareBox.CloseTip && close.GetIndex() > title.GetIndex(), fault, "the block's head has no Close after the logs' names");
             string[] levels = box.FindChildren("*", "Label", true, false).OfType<Label>().Where(label => label.Name.ToString().StartsWith(LogCompareBox.LevelName, StringComparison.Ordinal)).Select(label => label.Text).ToArray();
-            Require(levels.SequenceEqual(new[] { "Saved state: differ in 1 orbit, 8 slots; 1 orbit unknown", "History: differ; the last shared entry is 1, C01 R01", "a.sample-log: 2 entries; b.sample-log: 3 entries" }), fault,
+            Require(levels.SequenceEqual(new[] { "Saved state: different in 1 orbit, 8 slots; 1 orbit unknown", "History: different; the last shared entry is 1, C01 R01", "a.sample-log: 2 entries; b.sample-log: 3 entries" }), fault,
                 "the levels do not read on their own lines: " + string.Join(" | ", levels));
             ScrollContainer scroll = box.GetChildren().OfType<ScrollContainer>().Single();
             Label[] orbits = scroll.FindChildren("*", "Label", true, false).OfType<Label>().ToArray();
@@ -472,10 +472,10 @@ internal static class D03UiD
             // Two equal logs: the levels alone, and the block takes only the room of its lines.
             var equal = new LogComparison("a.sample-log", "b.sample-log", "x", "y", Array.Empty<OrbitDifference>(), new[] { "C01 R01" }, new[] { "C01 R01" });
             box.Show(equal);
-            Require(box.Lines.SequenceEqual(new[] { "a.sample-log and b.sample-log", "Saved state: Equal", "History: Equal, 1 entry" }) && !scroll.Visible && box.SizeFlagsVertical == Control.SizeFlags.ShrinkBegin
+            Require(box.Lines.SequenceEqual(new[] { "a.sample-log and b.sample-log", "Saved state: equal", "History: equal, 1 entry" }) && !scroll.Visible && box.SizeFlagsVertical == Control.SizeFlags.ShrinkBegin
                 && !ScreenText.Of(pane).Any(read => read.Text.StartsWith("O03", StringComparison.Ordinal)), fault, "two equal logs do not read as the two levels alone");
             box.Show(null);
-            Require(!box.Visible && box.Lines.Count == 0 && !ScreenText.Of(pane).Any(read => read.Text == "Saved state: Equal"), fault, "the host does not close the block");
+            Require(!box.Visible && box.Lines.Count == 0 && !ScreenText.Of(pane).Any(read => read.Text == "Saved state: equal"), fault, "the host does not close the block");
 
             // The drag of a tab that is no pane of the frame, by its host's rules.
             Require(frame.Model.Drop("check.log", FrameModel.Pair, DropZone.Right), fault, "the check's pane did not open beside the pair");

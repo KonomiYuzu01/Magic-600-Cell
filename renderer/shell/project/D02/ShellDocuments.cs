@@ -11,7 +11,9 @@ namespace Magic600.Shell.D02;
 
 internal static class ShellDocuments
 {
-    private const string Waiting = "waits for LP4's document services and K2's wiring (ADR-D01.84)";
+    // The outside review's T-4 (8 December 2026): a reason on screen names no milestone and no clause. The rows wait
+    // for LP4's document services and K2's wiring (ADR-D01.84); the screen says what is not here.
+    private const string Waiting = "the document services are not in this build yet";
     private const string SampleModel = "600-cell-Full sample";
     private static readonly HashSet<string> Rows = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, DocumentBody> Bodies = new(StringComparer.Ordinal);
@@ -24,16 +26,19 @@ internal static class ShellDocuments
     private static string? shownPane;
     private const string ChangedSinceExit = "sweep.6cs";
     // ADR-D03 D10 (ADR-D03.40): the import of a checked log, on sample data; outside sample mode the row waits.
-    private const string ImportWaiting = "waits for K2's import commit, its recovery checkpoint and its undo journal (ADR-D01.82)";
+    // It waits for K2's import commit, its recovery checkpoint and its undo journal (ADR-D01.82).
+    private const string ImportWaiting = "the import of a log into the session is not in this build yet";
     private static LogImport? imports;
     private static SolvingDemo? sampleDemo;
     private static ChromeFrame? owner;
     private static string? imported;
     // ADR-D03 D11 (ADR-D03.41): "Use this log's layout", on sample data; outside sample mode the row waits.
-    private const string LayoutWaiting = "waits for K2's LayoutRef that names a log's layout and its stored layout value (ADR-D03.41)";
+    // It waits for K2's LayoutRef that names a log's layout and its stored layout value (ADR-D03.41).
+    private const string LayoutWaiting = "a log's stored layout is not in this build yet";
     // ADR-D03 D12 (ADR-D03.42): comparing two logs, on sample data; outside sample mode the row waits. The log
     // compared with the log shown (its document id) and the result, or null.
-    private const string CompareWaiting = "waits for K2's replay of two logs (ADR-D03.42)";
+    // It waits for K2's replay of two logs (ADR-D03.42).
+    private const string CompareWaiting = "the replay of two logs is not in this build yet";
     private const string TabDragInput = "log tab drag", CompareBoxInput = "compare box";
     private static string? compared;
     private static LogComparison? comparison;

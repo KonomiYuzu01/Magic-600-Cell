@@ -723,6 +723,45 @@ public sealed partial class ChromeFrame : Control
         Notice.AddThemeColorOverride("font_color", Tokens.C(warning ? "severity.warning" : "text.dim"));
     }
 
+    // The outside review's U-12 and U-13 (8 December 2026): a notice stands for six seconds, but not past an act that
+    // makes it false. The host withdraws it then: the Timer's refusal once the timer changes, a layout's line once
+    // the layout history steps. Nothing is said in its place: the changed control is the feedback at its source
+    // (ADR-D01.25). `which` limits it to the notices it names; true when a notice was withdrawn.
+    public bool Unsay(Func<string, bool>? which = null)
+    {
+        if (message == null || which != null && !which(message)) return false;
+        message = null; messageWarns = false; ClearKeyNote();
+        // The model's own refusal has the slot while it stands: it keeps its words and its time.
+        if (Model.Refusal == null) { noticeLeft = 0; Notice.Text = ""; Notice.TooltipText = ""; }
+        return true;
+    }
+
+    // The outside review's T-11 (8 December 2026): a learning task is read in full. Try said it in the notice's one
+    // line, which cut it mid-word ("... how m\u2026"). A task has a line of its own above the views: it wraps and is
+    // never cut, and it stays until the host takes it away or the reader closes it. `notIn` names a layout that shows
+    // the task itself (Learn's pane), where the line is left out.
+    public const string TaskLineName = "FrameTask", TaskTextName = "FrameTaskText", TaskCloseName = "FrameTaskClose";
+    public const string TaskCloseTip = "Close the task's line. Try shows it again";
+    private string? task, taskNotIn;
+    public string? Task => task;
+    public void ShowTask(string? text, string? notIn = null)
+    {
+        text = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        if (text == task && notIn == taskNotIn) return;
+        task = text; taskNotIn = notIn; dirty = true;
+    }
+
+    private Control TaskLine(string text)
+    {
+        var row = new HBoxContainer { Name = TaskLineName };
+        row.AddChild(ChromeWidgets.Text("Task", "AccentLabel"));
+        row.AddChild(new Label { Name = TaskTextName, Text = text, ThemeTypeVariation = "ContentLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart, SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        Button close = ChromeWidgets.Tool("Close", TaskCloseTip); close.Name = TaskCloseName; close.SizeFlagsVertical = SizeFlags.ShrinkBegin;
+        close.Pressed += () => ShowTask(null);
+        row.AddChild(close);
+        return row;
+    }
+
     // ADR-D03 A10 (ADR-D03.43): how often the frame has spoken, and its standing words, so a host can tell what a
     // row's handler said while a key ran it.
     public int Said { get; private set; }
@@ -969,6 +1008,8 @@ public sealed partial class ChromeFrame : Control
         var centre = new FitColumn { Name = "Centre", SizeFlagsHorizontal = SizeFlags.ExpandFill }; middle.AddChild(centre);
         paneScrolls.Clear();
         int line = Tokens.Px("status.height");
+        // T-11: the task's line is the centre's first part, so it is read before the strips and the views.
+        if (task != null && Workspace != taskNotIn && !focus) { var part = new FitScroll(TaskLine(task), "TaskLineScroll", line); centre.Add(part, part.NaturalHeight); }
         if (topStrip != null && !focus) { var part = new FitScroll(topStrip, "TopStripScroll", line); centre.Add(part, part.NaturalHeight); }
         if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line); centre.Add(part, part.NaturalHeight); }
         bool localDrawn = OpenGround && LocalDrawn;

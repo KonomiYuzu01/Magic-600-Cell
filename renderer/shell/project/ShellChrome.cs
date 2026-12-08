@@ -518,7 +518,9 @@ public sealed class ShellChrome
                     break;
                 case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;
                 case var layout when layoutTracker != null && LayoutTracker.Handles(layout):
-                    if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true);
+                    // The outside review's U-13: a step that was taken withdraws the notice of the layout it left
+                    // ("Applied the layout Stacked" beside the views side by side); the layout line says the rest.
+                    if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay();
                     break;
                 case "workspace.set":
                     if (!frame.SelectWorkspace(argument!.Substring(argument.IndexOf(':') + 1))) frame.Say("No workspace is named " + argument, true);

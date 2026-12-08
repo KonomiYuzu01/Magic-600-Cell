@@ -6,7 +6,7 @@ using Godot;
 namespace Magic600.Chrome;
 
 // ADR-D03 D12 (ADR-D03.42; T4-Q5 (1)): the result of comparing two logs, as a block of a log's pane. Its head names
-// the two logs and carries Close. Under it each level reads "Equal" or "differ" (the saved state, then the history
+// the two logs and carries Close. Under it each level reads "equal" or "different" (the saved state, then the history
 // with the last entry the logs share), and then each differing orbit has a line with its slots; the orbits scroll
 // where they do not fit. It is a row of the pane and no overlay, so both logs stay readable. It is hidden until the
 // host gives a result (Show), and Close tells the host (Closed) and hides nothing by itself.

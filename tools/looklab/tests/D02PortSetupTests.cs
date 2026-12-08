@@ -17,7 +17,9 @@ internal static partial class Program
         ToolDeclaration shipped = SetupSearch.Declared;
         Check(shipped.Refusal() == null && shipped.Class == BoundaryClass.SetupSearchNamedTarget, "the setup search does not ship with its declaration");
         Equal(BoundaryClasses.Word(BoundaryClass.SetupSearchNamedTarget), "setup_search_named_target");
-        Check(shipped.Line().Contains("setup_search_named_target", StringComparison.Ordinal) && shipped.Line().Contains("sample", StringComparison.Ordinal), shipped.Line());
+        Equal(shipped.Line(), "Boundary class: named-target setup search \u00b7 Principle record: sample (demo data)", "the declaration line");
+        // The outside review's T-24: no class is shown as a snake_case id.
+        Check(Enum.GetValues<BoundaryClass>().All(c => !BoundaryClasses.Shown(c).Contains('_') && BoundaryClasses.Shown(c).Length > 0), "a class is shown as an id");
         Check(SetupSearch.SamplePrinciple.Missing().Count == 0, "the sample PrincipleRecord lacks a part");
         string? noClass = new ToolDeclaration("Setup search", null, SetupSearch.SamplePrinciple).Refusal();
         string? noRecord = new ToolDeclaration("Setup search", BoundaryClass.SetupSearchNamedTarget, null).Refusal();
@@ -83,6 +85,9 @@ internal static partial class Program
                     Check(search.Slot.Result!.IsEmpty, "an empty answer shows rows");
                 }
                 Check(search.CoverageLine() is { } line && line.Contains(total + " of " + total + " words tried", StringComparison.Ordinal) && line.Contains(SolvingDemo.Mark, StringComparison.Ordinal), "the coverage line at " + place);
+                // The outside review's T-3: the slot's own line is the coverage without the excluded caps' list.
+                Check(search.CoverageShort() is { } brief && brief.Contains(total + " of " + total + " tried", StringComparison.Ordinal) && brief.Contains(SetupSearch.TieRule, StringComparison.Ordinal)
+                    && brief.Contains(SolvingDemo.Mark, StringComparison.Ordinal) && !brief.Contains("excluded", StringComparison.Ordinal) && brief.Length < search.CoverageLine()!.Length, "the short coverage at " + place);
             }
         // The sample rule (demo data) gives an empty answer at p0005 with both buffers set, and rows at p0001.
         var empty = new SetupSearch(); empty.Run(SetupState(5, true), null);

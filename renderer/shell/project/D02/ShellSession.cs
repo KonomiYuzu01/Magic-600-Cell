@@ -45,6 +45,9 @@ internal static class ShellSession
         build = string.IsNullOrWhiteSpace(identity) ? null : identity;
 
         timer = new SessionTimer();
+        // The outside review's U-12: "the timer is already running" does not stand beside a timer that has since
+        // been paused. The toggle says nothing, so the changed cell is the feedback and the stale refusal goes.
+        timer.Changed += () => { if (GodotObject.IsInstanceValid(frame)) frame.Unsay(SessionTimer.IsRefusal); };
         cell = new SessionCellModel();
         var timerView = timerControl = new TimerCell(timer, () => frame.Tokens, Now);
         var sessionView = cellControl = new SessionCell(cell, () => frame.Tokens);
@@ -79,8 +82,9 @@ internal static class ShellSession
 
     public static string? Unavailable(string command) => sampleOn ? null : command switch
     {
-        "session.practice" => "waits for K2's practice-session service",
-        "session.completion" => "waits for K2's completion records",
+        // Each waits for a K2 service (the practice session, the completion records); the screen names no milestone.
+        "session.practice" => "the practice session is not in this build yet",
+        "session.completion" => "completion records are not in this build yet",
         _ => null,
     };
 

@@ -21,6 +21,15 @@ public static class BoundaryClasses
         BoundaryClass.SetupSearchNamedTarget => "setup_search_named_target",
         _ => "repair_list",
     };
+
+    // The class as a slot shows it (the outside review's T-24, 8 December 2026: the screen holds no snake_case id).
+    public static string Shown(BoundaryClass c) => c switch
+    {
+        BoundaryClass.ViewAid => "view aid",
+        BoundaryClass.SetupSearchNamedTarget => "named-target setup search",
+        BoundaryClass.RepairList => "repair list",
+        _ => Word(c),
+    };
 }
 
 // A tool's PrincipleRecord (LB6.1) as the chrome shows it: the parts a person reads. Every part is text or a typed
@@ -52,6 +61,6 @@ public sealed record ToolDeclaration(string Name, BoundaryClass? Class, Principl
     }
 
     // The declaration line a slot shows under its result.
-    public string Line() => "Boundary class: " + (Class is { } c ? BoundaryClasses.Word(c) : "none")
+    public string Line() => "Boundary class: " + (Class is { } c ? BoundaryClasses.Shown(c) : "none")
         + " · Principle record: " + (Principle == null ? "none" : Principle.Sample ? "sample (" + SolvingDemo.Mark + ")" : "shipped");
 }

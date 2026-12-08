@@ -2190,12 +2190,11 @@ IN_SAMPLE_MODE.add("signature")
 # rows for the mid demo state are pinned here; the console tests (D02PortSetupTests.cs) check the rule itself.
 SETUP_STEPS = ["start", "wait 2000 ms", "command setup.search", "wait 1000 ms", "command operation.phase.append_twist",
                "command setup.row.use 1", "wait 1000 ms", "command operation.preview setup:1", "wait 2500 ms"]
-SETUP_DECLARATION = "Boundary class: setup_search_named_target · Principle record: sample (demo data)"
+SETUP_DECLARATION = "Boundary class: named-target setup search · Principle record: sample (demo data)"
 SETUP_ROWS = ["1  len 2  c517.3+ c292.0+", "2  len 3  c142.4- c517.3+ c292.0+", "3  len 3  c292.0+ c142.4+ c292.0+",
               "4  len 3  c517.3+ c292.0- c517.3+"]
 SETUP_RESULT = ["for p0334, the Target", "Length 2 is minimal within the guarded alphabet.",
-                "Guarded alphabet: 3 of 6 caps; excluded c217 (moves Buffer A), c442 (moves Buffer A), c367 (moves "
-                "Buffer B). Length bound 3; 126 of 126 words tried; order: length, then menu order (demo data)."]
+                "Guarded alphabet: 3 of 6 caps · bound 3 · 126 of 126 tried · order: length, then menu order (demo data)"]
 
 
 def expect_setup(dumps: list[dict], source: dict, state: str | None) -> list[str]:

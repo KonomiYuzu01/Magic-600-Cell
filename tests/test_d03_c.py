@@ -2396,6 +2396,13 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertTrue(any("step 9: a layout preview is held" in problem for problem in expect(kept, {}, None)))
         stuck = self.good(); stuck[10]["d03"]["c_views"]["layout_steps"] = [4, self.c.PREVIEW_STEP]
         self.assertTrue(any("step 10: layout.undo did not step back" in problem for problem in expect(stuck, {}, None)))
+        # U-13: the applied layout's notice goes with the undo; both hosts withdraw it when a layout step is taken.
+        stale = self.good(); stale[10]["lines"] = [["frame", self.c.PREVIEW_SAID[9]]]
+        self.assertEqual(expect(stale, {}, None), ["step 10: the frame still says 'Applied the layout Stacked' after layout.undo"])
+        self.assertIn("if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay();",
+                      text(PROJECT / "ShellChrome.cs"))
+        self.assertIn("if (Tracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay();",
+                      text(LAB / "app" / "Live" / "LabDemo.cs"))
         untracked = self.good()
         for row in untracked:
             row["d03"]["c_views"]["layout_steps"] = None

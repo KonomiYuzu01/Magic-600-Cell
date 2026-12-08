@@ -1623,7 +1623,7 @@ class A23OrbitJumpRow(unittest.TestCase):
         for i, (step, said) in enumerate(zip(self.a.JUMP_STEPS, self.a.JUMP_SAID)):
             orbit = self.a.JUMP_ORBIT.get(i, orbit)
             # An orbit's id on screen is no word of the jump: the jump's has a blank place.
-            lines = [["frame", "Ready"], ["solve", "Orbits · seed stage order"], ["solve", "O07"], ["solve", "O12"]]
+            lines = [["frame", "Ready"], ["solve", "Orbits · one admissible order · demo data"], ["solve", "O07"], ["solve", "O12"]]
             if said:
                 lines.append(["solve", said])
             if i >= self.a.JUMP_REFUSED:

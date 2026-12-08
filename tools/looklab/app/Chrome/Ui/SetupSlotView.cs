@@ -75,7 +75,8 @@ public sealed partial class SetupSlotView : VBoxContainer
         scroll.Visible = lines.Count > 0;
         scroll.CustomMinimumSize = new Vector2(0, Math.Min(lines.Count, ShownRows) * RowHeight);
         Set(verdict, Search.MinimalLine() ?? Search.EmptyLine());
-        Set(coverage, Search.CoverageLine());
+        // T-3: the short coverage on the slot; the whole sentence, with the caps left out, on hover.
+        Set(coverage, Search.CoverageShort()); coverage.TooltipText = Search.CoverageLine() ?? ""; coverage.MouseFilter = MouseFilterEnum.Pass;
         Set(declaration, Search.Tool.Line());
         coverage.AddThemeColorOverride("font_color", t.C("text.dim"));
         declaration.AddThemeColorOverride("font_color", t.C("text.dim"));

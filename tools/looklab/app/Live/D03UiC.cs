@@ -908,7 +908,12 @@ internal static class D03UiC
             int steps = demo.Layout.Steps.Count;
             frame.Model.SetPairMaximised(true); frame.Flush();
             Require(demo.Layout.Steps.Count == steps + 1 && demo.Layout.Steps[demo.Layout.Cursor].Name == LayoutTracker.MaximiseStep, fault, "maximise is not a step of the layout history");
+            // The outside review's U-13: a layout step that was taken withdraws the standing notice, which spoke of the
+            // layout the step left; a notice the caller does not name stays.
+            frame.Say("Applied the layout Probe");
+            Require(!frame.Unsay(said => said == "another notice") && frame.Message == "Applied the layout Probe", fault, "Unsay withdrew a notice it was not asked for");
             kit.Run("layout.undo", null); frame.Flush();
+            Require(frame.Message == null && frame.Notice.Text == "", fault, "layout.undo left the earlier notice standing: " + frame.Notice.Text);
             Require(!frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);
             kit.Run("layout.redo", null); frame.Flush();
             Require(frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.redo did not maximise the pair again");

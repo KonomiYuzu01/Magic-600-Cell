@@ -276,8 +276,9 @@ ROWS = (("file.document.new", "log", "New document"), ("file.document.open", "ce
         ("file.document.compile", None, "Compile document"), ("file.document.close", None, "Close document"))
 DOCUMENT_ROWS_STEPS = ["start", "wait 3000 ms"] + [f"command {row} {argument}" if argument else f"command {row}"
                                                    for row, argument, _label in ROWS]
-# The shell's reason outside sample mode (ShellDocuments.Waiting): it names LP4's services and K2's wiring.
-WAITING = "waits for LP4's document services and K2's wiring (ADR-D01.84)"
+# The shell's reason outside sample mode (ShellDocuments.Waiting). The rows wait for LP4's document services and
+# K2's wiring (ADR-D01.84); the screen names neither (the outside review's T-4, 8 December 2026).
+WAITING = "the document services are not in this build yet"
 
 
 def frame_lines(dump: dict) -> list[str]:
@@ -349,7 +350,7 @@ def expect_compile_key(dumps: list[dict], source: dict, state: str | None) -> li
 
 def expect_document_rows(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """D9 outside sample mode (ADR-D03.44, .2): each of the table's six document rows is offered and refuses with the
-    one reason that names LP4's document services and K2's wiring, said with the row's label; no row opens, closes or
+    one reason, that the document services are not in this build yet, said with the row's label; no row opens, closes or
     compiles a document, so the tabs and their lamps stay as the window opened with them."""
     if [dump.get("do") for dump in dumps] != DOCUMENT_ROWS_STEPS:
         return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
@@ -527,20 +528,20 @@ LOG_COMPARE_SAID = {
     4: "Compare with log: a comparison needs two checked logs: bad-hash.sample-log is not checked: "
        "final hash does not match",
     5: "Compare with log: a log is not compared with itself",
-    6: f"Compared {COMPARE_MID} and {COMPARE_END}: saved state differ, history differ",
+    6: f"Compared {COMPARE_MID} and {COMPARE_END}: saved state different, history different",
     7: "Compare with log: the two logs are compared there already",
     12: "The comparison is closed",
-    16: f"Compared {COMPARE_SAME} and {COMPARE_MID}: saved state not known, history Equal",
+    16: f"Compared {COMPARE_SAME} and {COMPARE_MID}: saved state not known, history equal",
     17: "The comparison is closed",
 }
-_STATE_DIFFERS = re.compile(r"\ASaved state: differ in (\d+) orbits?, (\d+) slots?; 1 orbit unknown\Z")
+_STATE_DIFFERS = re.compile(r"\ASaved state: different in (\d+) orbits?, (\d+) slots?; 1 orbit unknown\Z")
 _ORBIT_LINE = re.compile(r"\AO\d\d: (?:(\d+) slots?: \d+(?:, \d+){0,5}(?: and \d+ more)?|unknown, not compared)\Z")
 
 
 def compare_line_problems(i: int, lines: list, first: str, second: str) -> list[str]:
     """The result of the mid log against the endgame log: the two logs, the saved-state level with its counts, the
     history level with the last shared entry, the two lengths, then one line for each differing or unknown orbit."""
-    head = [f"{first} and {second}", None, "History: differ; the last shared entry is 2, C02 R02",
+    head = [f"{first} and {second}", None, "History: different; the last shared entry is 2, C02 R02",
             f"{COMPARE_MID}: 2 entries; {COMPARE_END}: 3 entries" if first == COMPARE_MID
             else f"{COMPARE_END}: 3 entries; {COMPARE_MID}: 2 entries"]
     state = _STATE_DIFFERS.match(lines[1]) if len(lines) > 1 and isinstance(lines[1], str) else None
@@ -589,7 +590,7 @@ def expect_log_compare(dumps: list[dict], source: dict, state: str | None) -> li
                 problems.append(f"step {i}: the block's levels are not on screen: {lines[:4]!r}")
         elif wanted == COMPARE_MID:
             if lines[:3] != [f"{COMPARE_SAME} and {COMPARE_MID}", "Saved state: not known; 1 orbit unknown",
-                             "History: Equal, 2 entries"] or len(lines) != 4 or not lines[3].endswith(": unknown, not compared"):
+                             "History: equal, 2 entries"] or len(lines) != 4 or not lines[3].endswith(": unknown, not compared"):
                 problems.append(f"step {i}: two logs of one saved state read {lines!r}")
         if i in LOG_COMPARE_CENTRE and views[i].get("centre") != LOG_COMPARE_CENTRE[i]:
             problems.append(f"step {i}: the centre is {views[i].get('centre')!r}, not {LOG_COMPARE_CENTRE[i]!r}")
@@ -672,8 +673,8 @@ VIEW_COUNT = 2
 # The scrub's position after a step, where the view shows: Back stops at the log's start; the scrub stays where it
 # was while another document is shown; Forward stops at the saved state. At every other step there is no view.
 LOG_VIEW_AT = {2: 2, 3: 1, 4: 0, 5: 0, 7: 0, 8: 1, 9: 2, 10: 2}
-VIEW_NOT_DRAWN = "Sample data: the saved state is drawn here once the core draws a second state (K2)."
-VIEW_NO_REPLAY = "Sample data: the state at this entry is drawn here once the core replays a log (K2)."
+VIEW_NOT_DRAWN = "Sample data: the saved state is drawn here once the core draws a second state."
+VIEW_NO_REPLAY = "Sample data: the state at this entry is drawn here once the core replays a log."
 VIEW_PREVIEWS = {1: ["Preview \u00b7 after entry 1 of 2", "Entry 1: C01 R01", VIEW_NO_REPLAY],
                  0: ["Preview \u00b7 before entry 1 of 2", "The log's start, before C01 R01", VIEW_NO_REPLAY]}
 VIEW_SAVED = ["Saved state \u00b7 after entry 2 of 2", "2 moves, 00:12:34"]

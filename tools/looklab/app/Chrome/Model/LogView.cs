@@ -22,8 +22,8 @@ namespace Magic600.Chrome;
 public sealed class LogView
 {
     public const string SavedWord = "Saved state", PreviewWord = "Preview";
-    public const string NotDrawn = "Sample data: the saved state is drawn here once the core draws a second state (K2).";
-    public const string NoReplay = "Sample data: the state at this entry is drawn here once the core replays a log (K2).";
+    public const string NotDrawn = "Sample data: the saved state is drawn here once the core draws a second state.";
+    public const string NoReplay = "Sample data: the state at this entry is drawn here once the core replays a log.";
     public const string ScrubTip = "Scrub the log's history, from before its first entry to its saved state. A preview: nothing is committed";
     public const string BackTip = "One entry back in the log's history. A preview: nothing is committed";
     public const string ForwardTip = "One entry forward in the log's history, up to its saved state";

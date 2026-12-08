@@ -251,6 +251,13 @@ public sealed class SetupSearch
 
     public string? EmptyLine() => Current is { Rows.Count: 0 } r ? "No setup found. Examined: " + r.Coverage.Family + "." : null;
 
+    // The outside review's T-3 (8 December 2026): the slot is on a solving frame, so it shows the coverage without
+    // the list of the caps left out; CoverageLine, with each excluded cap and the buffer it moves, is the tooltip.
+    public string? CoverageShort() => Current is { Coverage: var c }
+        ? "Guarded alphabet: " + c.Alphabet.Count.ToString(CultureInfo.InvariantCulture) + " of " + Menu + " caps \u00b7 bound " + c.Bound.ToString(CultureInfo.InvariantCulture)
+          + " \u00b7 " + c.Tried.ToString(CultureInfo.InvariantCulture) + " of " + c.Total.ToString(CultureInfo.InvariantCulture) + " tried \u00b7 order: " + TieRule + " (" + SolvingDemo.Mark + ")"
+        : null;
+
     public string? CoverageLine() => Current is { Coverage: var c }
         ? "Guarded alphabet: " + AlphabetText(c) + ". Length bound " + c.Bound.ToString(CultureInfo.InvariantCulture) + "; "
           + c.Tried.ToString(CultureInfo.InvariantCulture) + " of " + c.Total.ToString(CultureInfo.InvariantCulture) + " words tried; order: " + TieRule + " (" + SolvingDemo.Mark + ")."

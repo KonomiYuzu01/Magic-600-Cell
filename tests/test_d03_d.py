@@ -589,7 +589,7 @@ class EchoReadsBack(unittest.TestCase):
 
 class D9DocumentRowsAndKeys(unittest.TestCase):
     """D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, and every document row is offered in every mode
-    and refuses outside sample mode with the reason that names LP4's services and K2's wiring. The behaviour is the
+    and refuses outside sample mode with one reason, that the document services are not in this build yet. The behaviour is the
     console test's (D03D9*) and the two window scripts'; these pin the key, the shell's wiring and the expectations."""
 
     def test_compile_is_ctrl_b_in_the_d03_overlay_only(self):
@@ -751,7 +751,7 @@ class D10ImportGate(unittest.TestCase):
 
     def test_the_shell_runs_the_row_on_sample_data_and_waits_outside_it(self):
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        self.assertIn('private const string ImportWaiting = "waits for K2\'s import commit, its recovery checkpoint and its undo journal (ADR-D01.82)";', documents)
+        self.assertIn('private const string ImportWaiting = "the import of a log into the session is not in this build yet";', documents)
         self.assertIn("!sampleOn ? ImportWaiting : documents is { } set && imports is { } gate ? gate.Reason(set.Active, argument) : LogImport.NeedsLog;", documents)
         self.assertIn("if (gate.Confirm(shown, asked) is not { } facts) { frame.Say(LogImport.SolversOwn, true); break; }", documents)
         self.assertIn("if (sampleDemo is { } demo) LogImport.Sample(demo, facts);", documents)
@@ -873,7 +873,7 @@ class D11LogLayout(unittest.TestCase):
 
     def test_the_shell_runs_the_row_as_one_layout_step_and_waits_outside_sample_mode(self):
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        self.assertIn('private const string LayoutWaiting = "waits for K2\'s LayoutRef that names a log\'s layout and its stored layout value (ADR-D03.41)";', documents)
+        self.assertIn('private const string LayoutWaiting = "a log\'s stored layout is not in this build yet";', documents)
         self.assertIn("!sampleOn ? LayoutWaiting", documents)
         self.assertIn("LogLayout.Reason(set.Active, frame.Model, PaneOf(set.Active), argument)", documents)
         handler = documents[documents.index("internal static void UseLayout()"):documents.index("private static void ShowActive(")]
@@ -947,7 +947,7 @@ class D12LogCompare(unittest.TestCase):
     def test_the_result_names_its_levels_and_reads_equal_or_differ(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
         self.assertIn('public const string Row = "file.log.compare";', model)
-        self.assertIn('public const string Equal = "Equal", Differ = "differ", NotKnown = "not known";', model)
+        self.assertIn('public const string Equal = "equal", Differ = "different", NotKnown = "not known";', model)
         self.assertIn('public const string StateLevel = "Saved state", HistoryLevel = "History";', model)
         # Unknown is never equal, and it is no difference either.
         self.assertIn("public string StateWord => StatesEqual ? LogCompare.Equal : StatesDiffer ? LogCompare.Differ : LogCompare.NotKnown;", model)
@@ -1030,7 +1030,7 @@ class D12LogCompare(unittest.TestCase):
 
     def test_the_shell_lays_the_two_logs_side_by_side_as_one_layout_step(self):
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
-        self.assertIn('private const string CompareWaiting = "waits for K2\'s replay of two logs (ADR-D03.42)";', documents)
+        self.assertIn('private const string CompareWaiting = "the replay of two logs is not in this build yet";', documents)
         self.assertIn("if (!sampleOn) return CompareWaiting;", documents)
         handler = documents[documents.index("internal static void Compare(string? argument)"):documents.index("private static void ShowCompare()")]
         self.assertIn("if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
@@ -1065,10 +1065,10 @@ class D12LogCompare(unittest.TestCase):
         self.assertIn(d.LOG_COMPARE, d.IN_SAMPLE_MODE)
         self.assertIs(d.EXPECT[d.LOG_COMPARE], d.expect_log_compare)
         mid, end, same = d.COMPARE_MID, d.COMPARE_END, d.COMPARE_SAME
-        differ = [f"{mid} and {end}", "Saved state: differ in 2 orbits, 9 slots; 1 orbit unknown",
-                  "History: differ; the last shared entry is 2, C02 R02", f"{mid}: 2 entries; {end}: 3 entries",
+        differ = [f"{mid} and {end}", "Saved state: different in 2 orbits, 9 slots; 1 orbit unknown",
+                  "History: different; the last shared entry is 2, C02 R02", f"{mid}: 2 entries; {end}: 3 entries",
                   "O03: 8 slots: 1, 2, 3, 4, 5, 6 and 2 more", "O07: 1 slot: 5", "O20: unknown, not compared"]
-        equal = [f"{same} and {mid}", "Saved state: not known; 1 orbit unknown", "History: Equal, 2 entries", "O20: unknown, not compared"]
+        equal = [f"{same} and {mid}", "Saved state: not known; 1 orbit unknown", "History: equal, 2 entries", "O20: unknown, not compared"]
         # The layout history as the tracker keeps it: its length, and the name at its cursor.
         history = {0: [3, "Opened"], 1: [3, "Opened"], 2: [4, "Arrange panes"], 3: [4, "Arrange panes"], 4: [4, "Arrange panes"],
                    5: [4, "Arrange panes"], 6: [5, d.LOG_COMPARE_STEP], 7: [5, d.LOG_COMPARE_STEP], 8: [6, d.LOG_COMPARE_STEP],
@@ -1103,9 +1103,9 @@ class D12LogCompare(unittest.TestCase):
                                (lambda x: docs(x, 6).update(compared=None), "step 6: the log compared"),
                                (lambda x: docs(x, 6).update(compare_box=False), "step 6: the log compared"),
                                (lambda x: docs(x, 6).update(compare=[]), "step 6: the log compared"),
-                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: Equal"), "step 6: the comparison reads"),
-                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: differ in 3 orbits, 9 slots; 1 orbit unknown"), "step 6: the saved-state line counts"),
-                               (lambda x: docs(x, 6)["compare"].__setitem__(2, "History: Equal, 2 entries"), "step 6: the comparison reads"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: equal"), "step 6: the comparison reads"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: different in 3 orbits, 9 slots; 1 orbit unknown"), "step 6: the saved-state line counts"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(2, "History: equal, 2 entries"), "step 6: the comparison reads"),
                                (lambda x: docs(x, 6)["compare"].__setitem__(5, "O07: one slot"), "step 6: an orbit's line"),
                                (swap_orbits, "step 6: the orbits' lines are not in orbit-id order"),
                                (lambda x: x[6].update(lines=[l for l in x[6]["lines"] if l[0] != "pane"]), "step 6: the block's levels are not on screen"),
@@ -1120,7 +1120,7 @@ class D12LogCompare(unittest.TestCase):
                                (lambda x: docs(x, 12).update(compared=end, compare_box=True, compare=list(differ)), "step 12: the log compared"),
                                (lambda x: x[12]["lines"].pop(), "step 12: the frame does not say"),
                                (lambda x: docs(x, 14).update(compared=end, compare_box=True, compare=list(differ)), "step 14: the log compared"),
-                               (lambda x: docs(x, 16)["compare"].__setitem__(1, "Saved state: Equal"), "step 16: two logs of one saved state"),
+                               (lambda x: docs(x, 16)["compare"].__setitem__(1, "Saved state: equal"), "step 16: two logs of one saved state"),
                                (lambda x: docs(x, 16).update(imported=mid), "step 16: an import"),
                                (lambda x: docs(x, 17).update(compared=mid, compare_box=True, compare=list(equal)), "step 17: the log compared"),
                                (lambda x: x[9]["errors"].update(count=1), "step 9: error lamp"),
@@ -1349,8 +1349,10 @@ class D14LogView(unittest.TestCase):
                       ': PreviewWord + " \u00b7 after entry " + N(Position) + " of " + N(Count);',
                       "if (AtSaved) { lines.AddRange(SavedLines); lines.Add(NotDrawn); }"):
             self.assertIn(words, model)
-        # No state is drawn on sample data: both sentences say what waits for K2.
-        self.assertEqual(len(re.findall(r'public const string (?:NotDrawn|NoReplay) = "Sample data: [^"]*\(K2\)\.";', model)), 2)
+        # No state is drawn on sample data: both sentences say what the core does not do yet, and name no milestone
+        # (the outside review's T-5, 8 December 2026).
+        self.assertEqual(len(re.findall(r'public const string (?:NotDrawn|NoReplay) = "Sample data: [^"(]* once the core [^"(]*\.";', model)), 2)
+        self.assertNotIn("(K2)", "".join(line for line in model.splitlines() if "public const string" in line))
 
     def test_the_view_reads_a_log_and_changes_nothing(self):
         model = self.code(text(self.MODEL))

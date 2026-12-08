@@ -192,7 +192,7 @@ TOOLS_DECLARATION = {TOOLS_FACTS: CYCLES_DECLARATION, TOOLS_COMPARE: CYCLES_DECL
 TOOLS_NO_RANKING = ("better", "best", "worse", "prefer", "recommend", "shorter", "winner")
 _FACTS_ORBIT = re.compile(r"\A(O\d\d): (?:no piece moved|\d+ of \d+ pieces moved)\Z")
 _COMPARE_ORBIT = re.compile(r"\A(O\d\d): (?:no piece moved by either|\d+ and \d+ pieces moved)\Z")
-_COMPARE_SIGNATURES = re.compile(r"\AEffect signatures: (?:Equal|differ in \d+ orbits?)\Z")
+_COMPARE_SIGNATURES = re.compile(r"\AEffect signatures: (?:equal|different in \d+ orbits?)\Z")
 
 
 def tool_lines(dump: dict, name: str) -> list[str] | None:
@@ -306,10 +306,11 @@ def expect_timer_row(dumps: list[dict], source: dict, state: str | None) -> list
         if timer.get("cell") is not True or timer.get("running") is not runs or timer.get("row") != row:
             problems.append(f"step {i}: the timer should {'run' if runs else 'be paused'}, and is {timer!r}")
         times.append(timer_seconds(timer.get("text")))
-        # A refusal stays on the status line until another word replaces it, and the toggle says nothing: so no
-        # refusal is on screen before the table's row is refused, and that row's reason is there from then on.
+        # A refusal is on the status line at the step whose row was refused and at no other: the toggle says
+        # nothing, and a timer that changes withdraws its own refusal (the outside review's U-12, 8 December 2026:
+        # "the timer is already running" stood beside a paused timer, since the next toggle left it there).
         said = sorted({word for group, text in dump.get("lines") or [] if group == "frame" for word in TIMER_REFUSALS if word in str(text)})
-        wanted = sorted({word for at, word in TIMER_REFUSED.items() if at <= i})
+        wanted = sorted({word for at, word in TIMER_REFUSED.items() if at == i})
         if said != wanted:
             problems.append(f"step {i}: the frame says {said!r} of the timer's refusals, not {wanted!r}")
     if None in times:

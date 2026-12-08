@@ -973,7 +973,7 @@ class B14Tools(unittest.TestCase):
         facts = [b.TOOLS_FACTS_HEAD, "O00: 8 of 1200 pieces moved", "O02: 9 of 2400 pieces moved", "O06: 12 of 720 pieces moved", "O17: no piece moved",
                  "O34: 6 of 120 pieces moved", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
         compare = [b.TOOLS_COMPARE_HEAD, "Twists: 4 and 3", "O00: 8 and 0 pieces moved", "O02: 9 and 4 pieces moved", "O06: 12 and 6 pieces moved",
-                   "O17: no piece moved by either", "O34: 6 and 2 pieces moved", "Effect signatures: differ in 1 orbit", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
+                   "O17: no piece moved by either", "O34: 6 and 2 pieces moved", "Effect signatures: different in 1 orbit", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
         self.assertEqual((len(facts), len(compare), len(b.TOOLS_PROTECTION_LINES)), (8, 10, 2))
         one, two = [b.PREVIEW_MACRO], [b.PREVIEW_MACRO, b.TOOLS_OTHER]
         panels = {2: shown(b.TOOLS_FACTS, "not run", macros=one), 3: shown(b.TOOLS_FACTS, "8 lines", facts, macros=one),
@@ -1009,7 +1009,7 @@ class B14Tools(unittest.TestCase):
                              ("no others", drop(5, "Orient twin")), ("ran with one macro", put(6, b.TOOLS_NEEDS_OTHER, "10 lines")),
                              ("a result with one macro", lambda out: out[6]["lines"].append([slot, b.TOOLS_COMPARE_HEAD])),
                              ("not stale", put(7, "stale", b.TOOLS_NEEDS_OTHER)), ("other macros", put(8, b.TOOLS_COMPARE_HEAD, f"{b.PREVIEW_MACRO} and Orient twin")),
-                             ("two signature lines", lambda out: out[8]["lines"].append([slot, "Effect signatures: Equal"])),
+                             ("two signature lines", lambda out: out[8]["lines"].append([slot, "Effect signatures: equal"])),
                              ("orbits out of order", lambda out: (out[8]["lines"].remove([slot, "O34: 6 and 2 pieces moved"]),
                                                                   out[8]["lines"].insert(3, [slot, "O34: 6 and 2 pieces moved"]))),
                              ("ranks", lambda out: out[8]["lines"].append([slot, f"{b.PREVIEW_MACRO} is the shorter one"])),
@@ -1235,7 +1235,7 @@ class B17TimerRow(unittest.TestCase):
     def good(self) -> list[dict]:
         b = imported("d03_b")
         times = ["0:00", "0:00", "0:00", "0:02", "0:02", "0:02", "0:02", "0:02", "0:02", "0:02"]
-        return [{"do": do, "lines": [["frame", b.TIMER_REFUSED[8]]] if i >= 8 else [["frame", "Ready"]],
+        return [{"do": do, "lines": [["frame", b.TIMER_REFUSED[8]]] if i == 8 else [["frame", "Ready"]],
                  "session": {"timer": {"cell": True, "running": runs, "text": time,
                                        "row": "session.timer.stop" if runs else "session.timer.start"}}}
                 for i, (do, runs, time) in enumerate(zip(b.TIMER_STEPS, b.TIMER_RUNS, times))]
@@ -1292,8 +1292,11 @@ class B17TimerRow(unittest.TestCase):
         self.assertEqual(run.TIMER_STEPS[2], "click TimerKey")
         # The refusals are the model's words, and the dump's timer object is the shell's.
         model = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
-        for word in b.TIMER_REFUSALS:
-            self.assertIn(f'return "{word}";', model)
+        self.assertIn('public const string AlreadyRunning = "the timer is already running", AlreadyPaused = "the timer is already paused";',
+                      model)
+        self.assertEqual(b.TIMER_REFUSALS, ("the timer is already running", "the timer is already paused"))
+        self.assertIn("if (Running) return AlreadyRunning;", model)
+        self.assertIn("if (!Running) return AlreadyPaused;", model)
         dump = text(PROJECT / "D02" / "ShellSession.cs")
         for field in ('json.WriteBoolean("running", timer.Running);', 'json.WriteString("text", SessionTimer.Text(timer.Elapsed(Now())));',
                       'json.WriteString("row", timer.Row);'):
@@ -1320,6 +1323,12 @@ class B17TimerRow(unittest.TestCase):
                             for p in fault(lambda d: d[4]["lines"].append(["frame", "the timer is already paused"]))))
         self.assertTrue(any("step 8: the frame says [] of the timer's refusals, not ['the timer is already running']" in p
                             for p in fault(lambda d: d[8].update(lines=[["frame", "Ready"]]))))
+        # U-12: the refusal goes when the timer changes, so it is a fault beside the paused timer of the next step.
+        self.assertTrue(any("step 9: the frame says ['the timer is already running'] of the timer's refusals, not []" in p
+                            for p in fault(lambda d: d[9]["lines"].append(["frame", "the timer is already running"]))))
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("timer.Changed += () => { if (GodotObject.IsInstanceValid(frame)) frame.Unsay(SessionTimer.IsRefusal); };", session)
+        self.assertIn("public static bool IsRefusal(string notice) => notice is AlreadyRunning or AlreadyPaused;", model)
         # A refusal's word in a pane is not the status line's.
         self.assertEqual(fault(lambda d: d[3]["lines"].append(["pane:history", "the timer is already paused"])), [])
         # The time: it opens at zero, shows the run after the first pause, and never goes back.

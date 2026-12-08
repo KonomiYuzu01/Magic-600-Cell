@@ -77,5 +77,7 @@ public sealed record StripDelta(string? By, string OrbitBefore, string OrbitAfte
         return null;
     }
 
-    private static string Cell(int count) => count == 1 ? "1 cell" : count + " cells";
+    // The outside review's T-7 (8 December 2026): "5 cells unset" read as cells of the 600-cell. A strip cell holds a
+    // role (ADR-D03.29: the notice "names the key, the role and the change"), and one word keeps the key line's budget.
+    private static string Cell(int count) => count == 1 ? "1 role" : count + " roles";
 }
