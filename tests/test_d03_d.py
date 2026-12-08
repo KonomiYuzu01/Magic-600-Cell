@@ -1829,9 +1829,21 @@ class Block6Read(unittest.TestCase):
         model = text(self.MODEL / "Documents.cs")
         self.assertIn("    private static bool SamePath(string? left, string right) => left != null && string.Equals(NormalPath(left), NormalPath(right), "
                       "StringComparison.OrdinalIgnoreCase);\n", model)
-        self.assertIn("        foreach (string part in path.Trim().Replace('\\\\', '/').Split('/'))\n", model)
-        self.assertIn('            if (part == "." || (part.Length == 0 && parts.Count > 0)) continue;\n', model)
-        self.assertIn('            if (part == ".." && parts.Count > 0 && parts[^1].Length > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
+        # The read of block 7 (its minor 1): the root stays as spelled (a server's double slash, one leading slash, a
+        # drive's letter), every empty part after it goes, and ".." never climbs above a root.
+        self.assertIn("        string text = path.Trim().Replace('\\\\', '/');\n", model)
+        self.assertIn('        if (text.StartsWith("//", StringComparison.Ordinal)) root = "//";\n', model)
+        self.assertIn("        else if (text.Length >= 2 && char.IsAsciiLetter(text[0]) && text[1] == ':') root = text.Length > 2 && text[2] == '/' ? text[..3] : text[..2];\n", model)
+        self.assertIn('            if (part.Length == 0 || part == ".") continue;\n', model)
+        self.assertIn('            if (part == ".." && parts.Count > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
+        self.assertIn("            else if (part != \"..\" || !root.EndsWith('/')) parts.Add(part);\n", model)
+        self.assertIn('        return parts.Count == 0 ? "" : root + string.Join("/", parts);\n', model)
+        # Its minor 2: an inventory written under a raw spelling restores under the one spelling, the active
+        # document's identity with it.
+        restore = model[model.index("    public static DocumentSet Restore("):model.index("    public static bool Handles(string command)")]
+        self.assertIn("            if (at != null && NormalPath(at) is { Length: > 0 } one && one != at)\n", restore)
+        self.assertIn("                if (id == at) id = one;\n", restore)
+        self.assertIn("        set.Activate(renamed.GetValueOrDefault(saved.Active, saved.Active));\n", restore)
         # A save writes under the one spelling, and a path that names nothing is refused before it.
         write = model[model.index("    private void Write(Document doc, string path)"):]
         self.assertIn("        path = NormalPath(path);\n", write[:write.index("store.Write(")])

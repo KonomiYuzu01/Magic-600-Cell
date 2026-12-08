@@ -1172,6 +1172,34 @@ class E10GlanceKit(unittest.TestCase):
         ran = {step["command"] for state in kit["states"] for step in glance.steps(kit, state)[0] if "command" in step}
         self.assertEqual(ran - table, set())
 
+    def test_a_kit_that_does_not_load_fails_its_scripts_and_not_the_driver(self):
+        """The read of block 7 (its minor 3): the sidecar builds the glance expectations when it is imported, so a
+        kit that does not load would take every script of the driver down with it. It fails the glance scripts."""
+        import tempfile
+        glance, sidecar = self.glance, self.sidecar
+        names = sorted(p.stem for p in (SHELL / "d02_scripts").glob("d03-e-glance-*.json"))
+        self.assertEqual(sidecar.glance_expectations(), glance.expectations())
+        self.assertIn("GLANCE = glance_expectations()\n", text(SHELL / "d03_e.py"))
+        self.assertNotIn("= glance.expectations()", text(SHELL / "d03_e.py"))
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "glance.json"
+            cases = {"missing": None, "not JSON": "{", "a list": "[]", "another format": '{"format": "other"}',
+                     "no states": json.dumps({k: v for k, v in self.kit.items() if k != "states"})}
+            for case, content in cases.items():
+                with self.subTest(kit=case):
+                    if content is not None:
+                        bad.write_text(content, encoding="utf-8")
+                    kept = sidecar.glance_expectations(
+                        lambda: {glance.name(state["id"]): glance.expect for state in glance.load(bad)["states"]})
+                    self.assertEqual(sorted(kept), names)
+                    for name in names:
+                        problems = kept[name]([], {}, {})
+                        self.assertEqual(len(problems), 1)
+                        self.assertTrue(problems[0].startswith("the glance kit does not load: "), problems)
+        # With no script of the kit beside it, a kit that does not load registers nothing and still does not raise.
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(sidecar.glance_expectations(lambda: [][0], Path(folder)), {})
+
     def test_a_frames_dump_reads_as_the_kit_states(self):
         glance, kit = self.glance, self.kit
         for state in kit["states"]:

@@ -510,6 +510,7 @@ public sealed class DocumentSet
         if (saved?.Format != InventoryFormat) throw new FormatException("unknown document inventory format");
 
         var set = new DocumentSet(store, compiler);
+        var renamed = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (InventoryDocument entry in saved.Documents)
         {
             DocumentKind kind = entry.Kind switch
@@ -521,12 +522,25 @@ public sealed class DocumentSet
             if (entry.Id.StartsWith(UntitledPrefix, StringComparison.Ordinal) &&
                 int.TryParse(entry.Id.AsSpan(UntitledPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int number))
                 set.untitledNumber = Math.Max(set.untitledNumber, number);
-            string name = entry.Path == null ? UntitledName(entry.Id, kind) : Path.GetFileName(entry.Path);
-            var doc = new Document(entry.Id, kind, name)
+            // An inventory written before a path had one spelling still restores: a saved document takes the one
+            // spelling of its path, and an identity that was its path takes it too, so a later open finds it.
+            string id = entry.Id;
+            string? at = entry.Path;
+            if (at != null && NormalPath(at) is { Length: > 0 } one && one != at)
             {
-                Path = entry.Path, Text = entry.Text, SavedDigest = entry.SavedDigest, Pinned = entry.Pinned,
+                if (id == at) id = one;
+                else if (id.StartsWith(at + "#", StringComparison.Ordinal)) id = one + id[at.Length..];
+                at = one;
+            }
+            string unique = id;
+            for (int n = 2; set.Find(unique) != null; n++) unique = id + "#" + n.ToString(CultureInfo.InvariantCulture);
+            renamed[entry.Id] = unique;
+            string name = at == null ? UntitledName(entry.Id, kind) : Path.GetFileName(at);
+            var doc = new Document(unique, kind, name)
+            {
+                Path = at, Text = entry.Text, SavedDigest = entry.SavedDigest, Pinned = entry.Pinned,
             };
-            if (entry.Path is { } path)
+            if (at is { } path)
             {
                 if (store.Read(path) is { } bytes && Document.Hash(bytes) is { } onDisk && onDisk != doc.SavedDigest)
                 {
@@ -537,7 +551,7 @@ public sealed class DocumentSet
             }
             set.opened.Add(doc);
         }
-        set.Activate(saved.Active);
+        set.Activate(renamed.GetValueOrDefault(saved.Active, saved.Active));
         return set;
     }
 
@@ -597,16 +611,25 @@ public sealed class DocumentSet
 
     // One spelling of a document's path: no outer spaces, "/" between its parts, no "." part, and ".." taken with
     // the part before it. Two spellings of one file compare as the same path, and a save writes under the one.
+    // The one spelling of a path. Its root stays as spelled: the double slash before a server's name, one leading
+    // slash, or a drive's letter with its slash. After the root every empty part and every "." goes, and ".." takes
+    // the part before it but never climbs above a root. A path that names nothing below its root is empty.
     internal static string NormalPath(string path)
     {
+        string text = path.Trim().Replace('\\', '/');
+        string root = "";
+        if (text.StartsWith("//", StringComparison.Ordinal)) root = "//";
+        else if (text.StartsWith('/')) root = "/";
+        else if (text.Length >= 2 && char.IsAsciiLetter(text[0]) && text[1] == ':') root = text.Length > 2 && text[2] == '/' ? text[..3] : text[..2];
+
         var parts = new List<string>();
-        foreach (string part in path.Trim().Replace('\\', '/').Split('/'))
+        foreach (string part in text[root.Length..].Split('/'))
         {
-            if (part == "." || (part.Length == 0 && parts.Count > 0)) continue;
-            if (part == ".." && parts.Count > 0 && parts[^1].Length > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);
-            else parts.Add(part);
+            if (part.Length == 0 || part == ".") continue;
+            if (part == ".." && parts.Count > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);
+            else if (part != ".." || !root.EndsWith('/')) parts.Add(part);
         }
-        return string.Join("/", parts);
+        return parts.Count == 0 ? "" : root + string.Join("/", parts);
     }
     private static string KindWord(DocumentKind kind) => kind == DocumentKind.Log ? "log" : "script";
     private static string UntitledName(string id, DocumentKind kind) => $"Untitled {KindWord(kind)} {id[UntitledPrefix.Length..]}";

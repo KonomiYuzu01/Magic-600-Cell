@@ -232,9 +232,24 @@ def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[
     return problems
 
 
+def glance_expectations(load=glance.expectations, scripts: Path = glance.SCRIPTS) -> dict:
+    """The glance scripts' expectations. A kit that does not load must not take the driver down with it (the read
+    of block 7, its minor 3): each committed glance script then fails and says why, and every other script of the
+    driver still runs."""
+    try:
+        return load()
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        why = f"the glance kit does not load: {error}"
+
+        def failing(dumps: list[dict], source: dict, state: dict) -> list[str]:
+            return [why]
+
+        return {path.stem: failing for path in sorted(scripts.glob(glance.PREFIX + "*.json"))}
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 # E10 (ADR-D03.63): the glance kit's scripts, one for each state of the kit, each with the kit's own expectation.
-GLANCE = glance.expectations()
+GLANCE = glance_expectations()
 EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, FIXTURES: expect_fixtures, **GLANCE}
 IN_SAMPLE_MODE = {"d03-e-ladder", STAR, FIXTURES, *GLANCE}
 ON_FIXTURE: set = set()

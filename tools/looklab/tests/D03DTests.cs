@@ -48,7 +48,10 @@ internal static partial class Program
     private static void D03DAPathHasOneSpellingAndALogOneVersion()
     {
         foreach ((string spelled, string normal) in new[] { (" sweep.6cs ", "sweep.6cs"), ("./sweep.6cs", "sweep.6cs"), (".\\sweep.6cs", "sweep.6cs"), ("a/../sweep.6cs", "sweep.6cs"),
-            ("a//b/./c.6cs", "a/b/c.6cs"), ("../up.6cs", "../up.6cs"), ("/root/x.6cs", "/root/x.6cs"), ("C:\\logs\\x.sample-log", "C:/logs/x.sample-log"), (".", ""), ("./", "") })
+            ("a//b/./c.6cs", "a/b/c.6cs"), ("../up.6cs", "../up.6cs"), ("/root/x.6cs", "/root/x.6cs"), ("C:\\logs\\x.sample-log", "C:/logs/x.sample-log"), (".", ""), ("./", ""),
+            // The read of block 7 (its minor 1): a root stays as spelled, and nothing climbs above it.
+            ("\\\\server\\share\\a.log", "//server/share/a.log"), ("//server//share/./a.log", "//server/share/a.log"), ("C:\\logs\\..\\..\\x.6cs", "C:/x.6cs"),
+            ("C:x.6cs", "C:x.6cs"), ("C:/", ""), ("/", ""), ("//", ""), ("/../x.6cs", "/x.6cs"), ("a/b/../../../x.6cs", "../x.6cs") })
             Equal(DocumentSet.NormalPath(spelled), normal, "the one spelling of " + spelled);
 
         var (store, compiler, demo) = D03DSample();
@@ -68,6 +71,18 @@ internal static partial class Program
         Equal(set.Route(" .\\notes\\plan.6cs "), OpenRoute.Read, "another spelling of a file's path");
         Document plan = set.Open(" .\\notes\\plan.6cs ") ?? throw new InvalidOperationException("the file did not open under another spelling");
         Check(plan.Path == "notes/plan.6cs" && plan.Id == "notes/plan.6cs" && plan.Name == "plan.6cs" && set.Open("notes/./plan.6cs") == plan, "the opened document is not under the one spelling");
+
+        // The read of block 7 (its minor 2): an inventory written under raw spellings restores under the one spelling,
+        // its active document included, and two spellings of one path stay two documents with two identities.
+        string raw = set.ExitInventory().Replace("\"notes/plan.6cs\"", "\".\\\\notes\\\\plan.6cs\"");
+        Check(raw.Contains(".\\\\notes"), "the inventory was not respelled");
+        DocumentSet old = DocumentSet.Restore(raw, store, compiler);
+        Check(old.Active is { Id: "notes/plan.6cs", Path: "notes/plan.6cs", Name: "plan.6cs" } && old.Open("notes/plan.6cs") == old.Active, "a raw spelling did not restore under the one spelling");
+        Equal(old.Documents.Count, set.Documents.Count, "the documents of a respelled inventory");
+        string twice = raw.Replace("\"census.6cs\"", "\"notes/./plan.6cs\"");
+        DocumentSet both = DocumentSet.Restore(twice, store, compiler);
+        Check(both.Documents.Count(d => d.Path == "notes/plan.6cs") == 2 && both.Documents.Select(d => d.Id).Distinct().Count() == both.Documents.Count
+            && both.Documents.Any(d => d.Id == "notes/plan.6cs#2"), "two spellings of one path did not restore as two documents");
 
         // A log that holds two versions waits for the choice in all three of its rows.
         var (logs, checker, _) = D03DSample();
