@@ -993,6 +993,23 @@ class Fix(Sandbox):
                 solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
                                        self.out(f"b{self.n}"), ledgers=[ledger])
 
+    def test_lv5_wanted_takes_the_place_with_or_without_the_strips_at(self):
+        # The acceptance run of 8 December 2026 (A3): the practitioner, the solver and the expert named p3415, read
+        # "Wanted · derived pc3415 at p1188" and answered "p1188"; the fixture's value was "at p1188" and same()
+        # compares whole texts, so three right readings failed. The strip's phrase stays the value and the bare place is
+        # also taken; another place still fails. Each answer is a first attempt in a work tree of its own.
+        fixture = solve_test.unit_fixture("novice", "lv5-wanted")
+        self.assertEqual(fixture["answer"], {"kind": "value", "value": "at p1188", "also": ["p1188"]})
+        shell = FakeShell(lines=["Target", "p3415", "Wanted · derived", "at p1188"])
+        steps = [{"chord": "Space"}, {"text": "> target.current.set p3415"}, {"chord": "Enter", "dump": True}]
+        for name, answer, done in (("w1", "p1188", True), ("w2", "at p1188", True), ("w3", " p1188 ", True),
+                                   ("w4", "p1189", False), ("w5", "at p1189", False)):
+            with self.subTest(answer=answer):
+                out = self.root / name / "work" / "batch-1" / "u" / "out"
+                _, record = solve_test.run_unit("novice/lv5-wanted", self.script(unit_script(
+                    "novice/lv5-wanted", steps, answer=answer)), out, "chrome", player=shell)
+                self.assertIs(record["completed"], done)
+
     def test_a_screen_judged_attempt_carries_its_findings_through_an_answer_that_never_completes(self):
         # The acceptance run of 8 December 2026: answer_unit refused every answer file of a fixture judged on its
         # screen ("is judged on its screen, not on an answer"), so lv4-protect's, lv7-macro's and lv8-star's findings

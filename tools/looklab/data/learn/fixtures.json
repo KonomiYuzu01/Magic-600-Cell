@@ -65,7 +65,10 @@
       "task": "Name p3415 as the Target and read from the strip where its Wanted piece is now.",
       "answer": {
         "kind": "value",
-        "value": "at p1188"
+        "value": "at p1188",
+        "also": [
+          "p1188"
+        ]
       }
     },
     {

@@ -18,7 +18,8 @@ attempt may be answered once, after play, from its own dumps, without replaying 
 file (`ANSWER_FORMAT`: unit, attempt, answer, note) names the attempt, which must have played with its dumps kept and
 whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is not an attempt, as `attempts()` reads
 only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
-that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
+that attempt's completion. A unit judged on its screen takes an answer file too, for its findings and friction; its
+answer completes nothing, as the screen alone does. A sealed unit's answer names its seed for the key and reads no list.
 
 Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms, click or pointer; a click names a control by
 its visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that
@@ -820,7 +821,11 @@ def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
     if answer is None:
         return None
     if answer["kind"] == "value":
-        return script.get("answer") is not None and same(script["answer"], answer["value"]) and shown(fixture, dumps)
+        # The acceptance run of 8 December 2026: lv5-wanted's value was the strip's phrase "at p1188", and three agents
+        # who read the place right answered "p1188". A value fixture may list the other spellings of the same reading.
+        forms = [answer["value"], *answer.get("also", [])]
+        return script.get("answer") is not None and any(same(script["answer"], form) for form in forms) \
+            and shown(fixture, dumps)
     if not dumps:
         return False
     last = dumps[-1]
@@ -1199,7 +1204,8 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
     """E-F1: answers a played attempt once, after play, from its own dumps, without replaying. The attempt is the
     unit's record with the answer file's attempt number under the unit's key (sealed when a seed is given; no list is
     read). It must have played or failed after play with its dumps kept, its script must have given no answer, and no
-    answer to it may exist yet. Completion counts the answer; the answer is not an attempt."""
+    answer to it may exist yet. Completion counts the answer, except on a fixture judged on its screen, where the
+    answer file carries only findings and friction; the answer is not an attempt."""
     if out.exists():
         raise ValueError("--out must be a new folder")
     if leaks(out.name) or leaks(unit):
