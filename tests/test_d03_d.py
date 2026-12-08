@@ -2012,13 +2012,21 @@ class D18ViewDrag(unittest.TestCase):
                       "                if (t != _askedBeforeMove) _viewMoved = false;\n", pick)
         self.assertIn("    public static Picked? HoverAtPointer => _pickedHoverAt == _hover ? Hover : null;\n", pick)
         self.assertEqual(pick.count("_viewMoved"), 4)
-        # The shell says so where it sends each of the three, before the frame the next hover asks on.
-        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 3)
+        # The shell says so where it sends each of the three, before the frame the next hover asks on. The read of
+        # #516 (minor 1) named four more sends that change a view's picture: Global's view fields, Local's cap and
+        # focus, Local's shape and zoom where its panes are laid, and the raw view's clip as it moves.
+        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 7)
+        step = shell.index("D02.ShellPick.Step(library, _host)")
         for sent in ("            _camera.Dirty = false;\n            turning.Dirty = false;\n            D02.ShellPick.ViewMoved();\n",
                      "D02.ShellJumble.Zoom.Factor(view)));\n                D02.ShellPick.ViewMoved();\n",
-                     "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n"):
+                     "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n",
+                     "            _globalProjection = projection;\n            // ADR-D03 D18: the view fields changed Global's picture",
+                     "cell != HostLibrary.FocusNone && !hidden));\n        D02.ShellPick.ViewMoved();\n",
+                     "D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));\n                D02.ShellPick.ViewMoved();\n"):
             self.assertIn(sent, shell)
-        self.assertLess(shell.rindex("D02.ShellPick.ViewMoved();"), shell.index("D02.ShellPick.Step(library, _host)"))
+            self.assertLess(shell.index(sent), step)
+        # The raw clip moves from the motion's own step; a hover in flight then is one asked before the move.
+        self.assertIn("                HostLibrary.ProjectionStereographic, (uint)cell, h, shape.Spread));\n            D02.ShellPick.ViewMoved();\n", shell)
         # The release that ends a reference drag is no click.
         self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("                D03.RowsD.ViewDrag = _viewDrag;\n", shell)
