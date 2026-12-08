@@ -952,6 +952,106 @@ EXPECT[RESTORE] = expect_restore
 IN_SAMPLE_MODE.add(RESTORE)
 
 
+# D18 (ADR-D01.58; D03-E-07): a drag out of a view into the editor. The dump's `d03.d_view_drag` object holds the
+# drag as the shell follows it: how many started, the reference the last one carried, whether a press waits for its
+# three pixels, whether a drag waits for its release, and whether the window has a drag in hand.
+VIEW_DRAG = "d03-d-view-drag"
+VIEW_DRAG_STEPS = ["start", "wait 2500 ms", "click 0.02 0.02", "wait 800 ms", "pointer move at 0.02 0.02", "wait 801 ms",
+                   "pointer press", "pointer move at 0.06 0.06", "command work.layout.set layout:script", "wait 1500 ms",
+                   "pointer move to Code", "wait 400 ms", "pointer release", "wait 802 ms", "drag 160 0", "wait 803 ms",
+                   "click 0.02 0.02", "wait 804 ms"]
+VIEW_DRAG_KEYS = {"started", "last", "armed", "carrying", "dragging"}
+# The steps by what the drag is at each: nothing yet, the press armed, the drag in hand, and after the drop.
+_PRESSED, _STARTED, _DROPPED = 6, 7, 12
+VIEW_DRAG_SELECTED, VIEW_DRAG_HOVERED, VIEW_DRAG_LAYOUT, VIEW_DRAG_TURNED = 3, 5, 9, 15
+VIEW_DRAG_PANE = "editor"
+
+
+def view_drag(dump: dict):
+    return (dump.get("d03") or {}).get("d_view_drag")
+
+
+def reference_lines(dump: dict, reference: str) -> list[str]:
+    """The screen's lines that hold the reference beside other text: the editor's text in view. The small label a
+    drag carries at the pointer is the reference alone, and is no such line."""
+    return [words for _group, words in map(tuple, dump.get("lines") or []) if reference in words and words != reference]
+
+
+def expect_view_drag(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D18 in sample mode on the base puzzle. The corner click selects a sticker and the pointer at rest there hovers
+    a sticker of the same piece. The press arms the drag and starts none; the move past three pixels starts one
+    drag, which carries the reference of the sticker under the pointer, and the window has it in hand until the
+    release. From the press to the release the camera does not turn or pan and the selection stays. The Script
+    layout shows the editor; before the release no text on screen holds the reference beside other words, and
+    after it the editor's text in view holds it once. The left drag from the opening's centre then turns the camera
+    and starts no reference drag, and its release is no click. The error lamp counts no failure."""
+    if [dump.get("do") for dump in dumps] != VIEW_DRAG_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the view drag's script runs outside sample mode")
+    drags = [view_drag(dump) for dump in dumps]
+    for i, (dump, drag) in enumerate(zip(dumps, drags)):
+        errors = dump.get("errors", {})
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {i}: error lamp is {errors!r}")
+        if not isinstance(drag, dict) or set(drag) != VIEW_DRAG_KEYS:
+            problems.append(f"step {i}: the drag's fields are {drag!r}, expected {sorted(VIEW_DRAG_KEYS)}")
+    if any("the drag's fields" in problem for problem in problems):
+        return problems
+    selection = (dumps[VIEW_DRAG_SELECTED].get("pick") or {}).get("selection")
+    hover = (dumps[VIEW_DRAG_HOVERED].get("pick") or {}).get("hover")
+    if selection is None:
+        return problems + [f"step {VIEW_DRAG_SELECTED}: the corner click selected no sticker"]
+    if hover is None or hover.get("piece") != selection.get("piece"):
+        return problems + [f"step {VIEW_DRAG_HOVERED}: the pointer at rest on the corner hovers {hover!r}, not a sticker of the "
+                           f"selected piece {selection.get('piece')}"]
+    reference = f"sticker({hover.get('sticker')})"
+    for i, drag in enumerate(drags):
+        started = 0 if i < _STARTED else 1
+        expected = {"started": started, "last": reference if started else None, "armed": i == _PRESSED,
+                    "carrying": _STARTED <= i < _DROPPED, "dragging": _STARTED <= i < _DROPPED}
+        if drag != expected:
+            problems.append(f"step {i} ({VIEW_DRAG_STEPS[i]}): the drag is {drag}, expected {expected}")
+    # From the press to the release: the camera is still, nothing pans and the selection stays.
+    rest = dumps[VIEW_DRAG_HOVERED]
+    for i in range(_PRESSED, _DROPPED + 1):
+        dump = dumps[i]
+        turned = dump.get("camera_turns", 0) - rest.get("camera_turns", 0)
+        panned = ((dump.get("d03") or {}).get("c_views") or {}).get("pan_steps", 0) - ((rest.get("d03") or {}).get("c_views") or {}).get("pan_steps", 0)
+        if turned != 0 or panned != 0:
+            problems.append(f"step {i} ({VIEW_DRAG_STEPS[i]}): the reference drag turned the camera by {turned} steps and panned by {panned}")
+        if (dump.get("pick") or {}).get("selection") != selection:
+            problems.append(f"step {i} ({VIEW_DRAG_STEPS[i]}): the selection changed during the reference drag")
+    # The Script layout shows the editor, and the pointer found its text.
+    for i in range(VIEW_DRAG_LAYOUT, len(dumps)):
+        centre = ((dumps[i].get("d03") or {}).get("c_views") or {}).get("centre")
+        if VIEW_DRAG_PANE not in str(centre):
+            problems.append(f"step {i}: the centre is {centre!r}, with no {VIEW_DRAG_PANE} pane")
+    # The reference reaches the editor at the release, once.
+    for i, dump in enumerate(dumps):
+        held = reference_lines(dump, reference)
+        if i < _DROPPED and held:
+            problems.append(f"step {i}: a text on screen holds {reference} before the drop: {held!r}")
+        if i >= _DROPPED and (len(held) != 1 or held[0].count(reference) != 1):
+            problems.append(f"step {i}: after the drop {len(held)} texts in view hold {reference}"
+                            + (f", the first {held[0].count(reference)} times" if held else ""))
+    # The drag from the opening's centre is the camera's, and its release is no click.
+    before, after = dumps[VIEW_DRAG_TURNED - 2], dumps[VIEW_DRAG_TURNED]
+    if after.get("camera_turns", 0) - before.get("camera_turns", 0) <= 0:
+        problems.append(f"step {VIEW_DRAG_TURNED}: the left drag from the opening's centre did not turn the camera")
+    if (after.get("pick") or {}).get("selection") != (before.get("pick") or {}).get("selection"):
+        problems.append(f"step {VIEW_DRAG_TURNED}: the camera drag's release was taken as a click")
+    last = (dumps[-1].get("pick") or {}).get("selection")
+    print(f"{VIEW_DRAG}: carried {reference} (selected sticker {selection.get('sticker')}, piece {selection.get('piece')}); "
+          f"the corner click in the Script layout {'picked sticker ' + str(last.get('sticker')) if last else 'picked nothing'}")
+    return problems
+
+
+EXPECT[VIEW_DRAG] = expect_view_drag
+IN_SAMPLE_MODE.add(VIEW_DRAG)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); adds, never rebinds."""
     run.EXPECT.update(EXPECT)

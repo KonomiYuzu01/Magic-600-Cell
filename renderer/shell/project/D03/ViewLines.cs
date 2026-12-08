@@ -19,7 +19,7 @@ public static class ViewLines
     public static readonly string[] Pointer = { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan" };
 
     /// <summary>The pointer's gestures that need an open session: the pick and the context menu.</summary>
-    public static readonly string[] WithSession = { "click: select", "right click: menu" };
+    public static readonly string[] WithSession = { "click: select", "right click: menu", "selection drag: reference" };
 
     /// <summary>The twist keys of a live session, which Global's line named before C23.</summary>
     public static readonly string[] TwistKeys = { "J K L: twist", "Shift: inverse" };

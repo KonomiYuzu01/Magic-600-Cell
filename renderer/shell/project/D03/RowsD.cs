@@ -22,6 +22,10 @@ public sealed class RowsD : IShellRows
     /// <summary>The frame a scripted run dumps (set by ShellJumble's D02Driver when it starts), or null.</summary>
     internal static ChromeFrame? Frame { get; set; }
 
+    /// <summary>D18 (ADR-D01.58; D03-E-07): the drag out of a view that the shell follows (Shell.cs sets it when the
+    /// chrome is made; wiring only), or null.</summary>
+    internal static ViewDrag? ViewDrag { get; set; }
+
     // D10 (ADR-D03.40), D11 (ADR-D03.41) and D12 (ADR-D03.42): the import of a checked log, "Use this log's layout"
     // and "Compare with log" are the documents' (ShellDocuments), in every mode.
     public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row || command == LogCompare.Row;
@@ -55,6 +59,17 @@ public sealed class RowsD : IShellRows
             ["keymap"] = frame.Overlays.FindChild("KeyMap", false, false) is KeyMapPanel keys && keys.IsVisibleInTree()
                 ? ScreenWords.KeyCaps(keys.Caps) : Array.Empty<IReadOnlyDictionary<string, object?>>(),
         };
+        // D18: the drag out of a view, beside d (D1's fields stay as they are): how many started, the reference the
+        // last one carried, whether a press waits for its three pixels or a drag waits for its release, and whether
+        // the window has a drag in hand.
+        if (ViewDrag is { } drag)
+        {
+            line["d_view_drag"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
+            {
+                ["started"] = drag.Started, ["last"] = drag.Last, ["armed"] = drag.Armed, ["carrying"] = drag.Carrying,
+                ["dragging"] = frame.GetViewport().GuiIsDragging(),
+            };
+        }
     }
 
     /// <summary>

@@ -179,6 +179,10 @@ public static class ShellPick
     /// <summary>The hover ID at the pointer's current pixel, once its pick has returned.</summary>
     public static Picked? HoverAtPointer => _pickedHoverAt == _hover ? Hover : null;
 
+    /// <summary>ADR-D03 D18: the hover ID at <paramref name="at"/>, when the pointer rests on that pixel and its pick
+    /// has returned. A press that no motion brought to its pixel (a script's, a pen's) reads no hover from another.</summary>
+    public static Picked? HoverAt((uint X, uint Y) at) => _hover == at ? HoverAtPointer : null;
+
     /// <summary>A click whose confirmed hit can take the direct-twist route before selection.</summary>
     public static void GripClick(uint x, uint y, Func<Picked?, bool> take, ulong? view = null) => _click = (x, y, take, view);
 

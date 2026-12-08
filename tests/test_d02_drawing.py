@@ -747,7 +747,7 @@ class Picks(unittest.TestCase):
 
     def test_the_shell_picks_on_a_click_that_did_not_turn(self):
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("D02.ShellPick.Point(SurfacePoint(move.Position));", shell)
         self.assertIn("if (D02.ShellJumble.On && _session && D02.ShellPick.Step(library, _host))", shell)
         self.assertIn("D02.ShellStyle.Apply(library, _host, _adoptedRevision, _boundRevision);", shell)

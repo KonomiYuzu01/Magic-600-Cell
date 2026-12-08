@@ -216,6 +216,8 @@ public static class SixCsService
         "cell" => $"cell({id})", "history" => $"history(\"{id}\")", "fact" => $"fact(\"{id}\")", "orbit" => $"orbit(\"{id}\")",
         // D5 (D03-E-07): a Library macro by its name, which is free text: quoted, its quotes and backslashes escaped.
         "macro" => "macro(\"" + Quoted(id) + "\")",
+        // D18 (D03-E-07): a sticker by its number, beside the cell's.
+        "sticker" => $"sticker({id})",
         _ => throw J.Error(kind, "unknown reference kind"),
     };
 

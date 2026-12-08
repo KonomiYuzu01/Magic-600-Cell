@@ -1,0 +1,79 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-view-drag",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 D18 (ADR-D01.58; D03-E-07) in sample mode on the base puzzle (600-cell-Full, Jumble off, its solved opening state). The corner click selects a sticker, as in d03-c-base-pick, and the pointer rests on it. A left press there and a move past three pixels start a drag that carries the sticker's typed reference: the camera does not turn and the selection stays. The Script layout is set while the drag is in hand, so the press is on the default layout's corner sticker; the pointer then goes to the editor's text and the release drops the reference there. A left drag from the opening's centre, where the opening state draws no sticker, then turns the camera as before and starts no reference drag. The last click reports whether the corner still holds a sticker in the Script layout; it is not judged.",
+  "steps": [
+    {
+      "wait_ms": 2500
+    },
+    {
+      "click": [
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "wait_ms": 800
+    },
+    {
+      "pointer": "move",
+      "at": [
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "wait_ms": 801
+    },
+    {
+      "pointer": "press"
+    },
+    {
+      "pointer": "move",
+      "at": [
+        0.06,
+        0.06
+      ]
+    },
+    {
+      "command": "work.layout.set",
+      "argument": "layout:script"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "pointer": "move",
+      "to": "Code"
+    },
+    {
+      "wait_ms": 400
+    },
+    {
+      "pointer": "release"
+    },
+    {
+      "wait_ms": 802
+    },
+    {
+      "drag": [
+        160,
+        0
+      ]
+    },
+    {
+      "wait_ms": 803
+    },
+    {
+      "click": [
+        0.02,
+        0.02
+      ]
+    },
+    {
+      "wait_ms": 804
+    }
+  ]
+}

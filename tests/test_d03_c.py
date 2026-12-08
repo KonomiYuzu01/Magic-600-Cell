@@ -1234,9 +1234,9 @@ class C10ClickRule(unittest.TestCase):
     def test_the_shells_rule_is_a_click_that_did_not_turn_or_pan_and_ctrl_on_a_grip(self):
         shell = text(PROJECT / "Shell.cs")
         # A release that turned the camera or ended a pan is no click, so no drag picks or commits.
-        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
-        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
-        release = shell[shell.index("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:"):]
+        self.assertIn("var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
+        release = shell[shell.index("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:"):]
         release = release[:release.index("break;")]
         self.assertIn("if (GripClick(up, at)) GetViewport().SetInputAsHandled();", release)
         self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", release)
@@ -3161,7 +3161,7 @@ class C23ViewLines(unittest.TestCase):
         self.assertEqual((c.gestures_kept(c.LINES_POINTER, 10), c.gestures_kept(c.LINES_POINTER, 9), c.gestures_kept([])), (1, 0, 0))
         self.assertEqual([c.gesture_icon(words) for words in c.LINES_POINTER + c.LINES_KEYS],
                          ["gesture.drag", "gesture.drag", "gesture.wheel", "gesture.drag", "gesture.click", "gesture.click",
-                          "bind.key", "bind.key"])
+                          "gesture.drag", "bind.key", "bind.key"])
         self.assertEqual([c.zoom_words(1, None), c.zoom_words(1, 14.2), c.zoom_words(2, None), c.zoom_words(1.1 ** 3, 55.65),
                           c.zoom_words(.5, 14.2), c.zoom_words(16, 14.222), c.zoom_words(16, 18), c.zoom_words(1, .5)],
                          [None, None, "zoom \u00d72", "zoom \u00d71.33", "zoom \u00d70.5", "zoom \u00d716 asked, \u00d714.2 drawn",

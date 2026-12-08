@@ -2959,6 +2959,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, "Wide views" and "Plain", join the layout bar, the window shows Wide views, and the line says "Loaded 2 layouts". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is. | A20 |
 | 82 | With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in "…" (a move under a History entry does). Rest the pointer on that line: the status line of the view the keys go to reads the line's whole text, and the other view's line does not change. Move the pointer off: the status line is the view's own again. A line that is drawn whole changes nothing. Say whether the status line is the right place beside the tooltip, which shows the same text a moment later, and whether a long text that wraps the status line over several rows moves the view too much. | A21 |
 | 83 | With `--d02 --sample`: look under each view's status line. A row names the view's gestures, each with a small icon: "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan" and "click: select"; rest the pointer on the row and the tooltip adds the menu and, in Global, the twist keys. Turn the wheel in Global: its status line ends with the zoom, as "zoom ×1.33". Turn the wheel in Local as far in as it goes: if the line reads "zoom ×16 asked, ×14.2 drawn", the core's limit stopped the zoom before the wheel's. Say whether the icons read as a drag, a wheel and a click, whether the five gestures are the right five in the right order, whether the row costs the view too much height, and whether the zoom should show when the view draws what was asked. | C23 |
+| 84 | With `--d02 --sample`: set the Script layout, so the editor is beside the views, and click a sticker in Global. Press the left button on a sticker of the selected piece and drag it over the editor's text: a small label such as "sticker(41)" follows the pointer, the camera does not turn, and the release writes the reference into the text where the pointer is. Press on any other sticker, or on empty space, and drag: the camera turns as before. Click the selected piece without moving: it is still a click. Do the same from Local. Say whether a drag from the selected piece should carry its reference in place of turning the camera, whether the reference should name the sticker, the piece or the cell, and whether the gesture is easy to find (the view's row names it on its tooltip, "selection drag: reference"). | D18 |
 
 ### 12.7 The second wave
 
@@ -3527,6 +3528,41 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   cannot be told apart without a new gesture, the step builds the reference kind and its drop, and lists the
   gesture for the owner.
 - **Machine:** L, F; the drag is a window row. 5 hours.
+- **As built:**
+  - The two drags are told apart by where the press lands, so no new gesture is listed for the owner. A left
+    press on a sticker of the selected piece arms a reference drag; a left press anywhere else is the camera's,
+    as before. Ctrl+left stays the pan, on the selected piece as anywhere. The sticker is the hover pick at the
+    press's own pixel, once it has returned, so a press before the pick returns, or one that no motion brought
+    to its pixel, is the camera's. Global and Local take the gesture alike.
+  - The reference is a new kind, `sticker(<number>)`, beside the cell's (`SixCsService.Reference`). It names the
+    sticker under the pointer: the click selects the piece, and the hand chooses which of its stickers to name.
+    It is text in the editor, as the cell's is; what a program reads from it is the language's wiring (K2).
+  - A press that moves under the camera's three pixels is still a click. The first move past them starts the
+    drag, once (`ViewDrag`, a model with no input type). A view's picture has no control as a drag's source, so
+    the frame starts the drag (`ScriptDrag.Carry`): its data is the reference as text, which the editor's text
+    takes as it takes a rail orbit's, and a small label of the reference follows the pointer.
+  - The shell follows the press before the camera and the pan (`Shell.FollowViewDrag`). It marks none of the
+    drag's events handled, so the control under the pointer takes the drop, and the release is no click.
+  - The view's row names the gesture with a session open, "selection drag: reference", after the menu's. The
+    cap shows the first five gestures, so it is on the tooltip.
+  - The script driver has a `pointer` step: a move to fractions of a view's opening or to a named control on
+    screen, a press and a release, one act a step, so a drag runs over several frames. A move with the button
+    held is ten motions.
+  - The window script `d03-d-view-drag` selects the base puzzle's corner sticker, presses on it and starts the
+    drag. It sets the Script layout while the drag is in hand and drops on the editor's text. The layout is set
+    during the drag so that the press lands on the default layout's corner sticker, which `d03-c-base-pick`
+    shows is there. Whether the corner holds a sticker in the Script layout is printed and not judged.
+  - Its expectation holds the drag's state at every step (`d03.d_view_drag`). From the press to the release the
+    camera does not turn or pan and the selection stays. No text on screen holds the reference beside other
+    words before the drop, and the editor's text in view holds it once after. A left drag from the opening's
+    centre then turns the camera, starts no reference drag, and its release is no click.
+  - Checks: the console test `D03D18ADragFromTheSelectedPieceCarriesItsReference`, the Look Lab check's line
+    `LOOKLAB_D03_VIEW_DRAG` (the frame's drag, dropped on an editor) and the class `D18ViewDrag` in
+    `tests/test_d03_d.py`. The shell's part compiles here and is not run: the step has no Windows evidence
+    until a full-tier run plays `d03-d-view-drag`.
+  - Not built: a reference to the piece or to its cell from a view, a drag out of a free view, a mark on the
+    view while the drag is in hand, and a script of the drag with the editor on screen from the start (the
+    sitting's row 84 is that drag by hand).
 
 At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17 add about 9.
 

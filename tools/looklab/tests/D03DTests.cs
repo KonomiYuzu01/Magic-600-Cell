@@ -38,7 +38,61 @@ internal static partial class Program
         (nameof(D03D15TheRailAndTheSetsNameTheirInstruments), D03D15TheRailAndTheSetsNameTheirInstruments),
         (nameof(D03D16BothVersionsAreKeptUntilTheSolverChooses), D03D16BothVersionsAreKeptUntilTheSolverChooses),
         (nameof(D03DAPathHasOneSpellingAndALogOneVersion), D03DAPathHasOneSpellingAndALogOneVersion),
+        (nameof(D03D18ADragFromTheSelectedPieceCarriesItsReference), D03D18ADragFromTheSelectedPieceCarriesItsReference),
     };
+
+    // D18 (ADR-D01.58; D03-E-07): a drag out of a view. The press carries a reference only on a sticker of the
+    // selected piece, and the reference names the sticker under the pointer. An armed press that moves under three
+    // pixels is still a click; the first move past them starts the drag, once; its release is the drop and no click.
+    // Ctrl+left is the pan's, and a press that carries nothing is the camera's. The view's row names the gesture
+    // with the drag's icon.
+    private static void D03D18ADragFromTheSelectedPieceCarriesItsReference()
+    {
+        Equal(ViewDrag.Reference(7, 7, 41), "sticker(41)", "a sticker of the selected piece");
+        Equal(ViewDrag.Reference(7, 7, 0), "sticker(0)", "sticker 0");
+        Equal(ViewDrag.Reference(7, 8, 41), null, "a sticker of another piece");
+        Equal(ViewDrag.Reference(null, 7, 41), null, "nothing selected");
+        Equal(ViewDrag.Reference(7, null, null), null, "nothing under the pointer");
+        Equal(ViewDrag.Reference(7, 7, null), null, "a piece with no sticker named");
+        Equal(ViewDrag.Reference(7, 7, 259_799), "sticker(259799)", "the last slot's number has no separator");
+        Equal(ViewDrag.Threshold, 3.0, "the camera's three pixels");
+
+        var drag = new ViewDrag();
+        Check(!drag.Holds && drag.Started == 0 && drag.Last == null, "a new model holds a press");
+        // A press that carries nothing is the camera's: moves and the release are not this model's.
+        Check(!drag.Press(null, false, 10, 10) && !drag.Holds, "a press with no reference armed the drag");
+        Equal(drag.Move(90, 90), null, "a move after a press with no reference");
+        Check(!drag.Release() && drag.Started == 0, "a camera drag's release ended a reference drag");
+        // Ctrl+left is the pan's, on the selected piece as anywhere.
+        Check(!drag.Press("sticker(41)", true, 10, 10) && !drag.Holds, "Ctrl+press armed the drag");
+        // A click: under three pixels, the release ends no drag.
+        Check(drag.Press("sticker(41)", false, 10, 10) && drag.Armed && !drag.Carrying && drag.Holds, "the press did not arm");
+        Equal(drag.Move(12, 11), null, "a move of under three pixels");
+        Check(drag.Armed && drag.Started == 0, "a move of under three pixels started the drag");
+        Check(!drag.Release() && !drag.Holds && drag.Started == 0, "a click's release read as a drop");
+        // A drag: the first move past three pixels answers the reference, once.
+        Check(drag.Press("sticker(41)", false, 10, 10), "the second press did not arm");
+        Equal(drag.Move(10, 12.9), null, "2.9 pixels");
+        Equal(drag.Move(10, 13), "sticker(41)", "three pixels");
+        Check(!drag.Armed && drag.Carrying && drag.Holds && drag.Started == 1 && drag.Last == "sticker(41)", "the drag did not start");
+        Equal(drag.Move(400, 300), null, "a later move starts no second drag");
+        Check(drag.Started == 1 && drag.Carrying, "a later move changed the drag");
+        Check(drag.Release() && !drag.Holds && drag.Started == 1 && drag.Last == "sticker(41)", "the release is not the drop");
+        Check(!drag.Release(), "a second release is a second drop");
+        // A press while a drag waits for a release that never came (it fell outside the window) starts afresh.
+        Check(drag.Press("sticker(5)", false, 0, 0) && drag.Move(3, 0) == "sticker(5)" && drag.Carrying, "the next drag did not start");
+        Check(!drag.Press(null, false, 0, 0) && !drag.Holds && drag.Started == 2 && drag.Last == "sticker(5)", "a new press left the old drag in hand");
+
+        // The view's row: the gesture is the drag's, by its act.
+        ViewGesture named = ViewGestures.Of("selection drag: reference");
+        Equal(named.Icon, ViewGestures.Drag, "the gesture's icon");
+        Equal(named.Words, "selection drag: reference", "the gesture's words");
+        string shell = Read("../../renderer/shell/project/D03/ViewLines.cs");
+        Check(shell.Contains("\"click: select\", \"right click: menu\", \"selection drag: reference\" }", StringComparison.Ordinal), "the shell's view lines do not name the gesture");
+        // The frame starts the drag with the reference as its data, as a source's drag carries it.
+        string widgets = Read("app/Chrome/Ui/ScriptWidgets.cs");
+        Check(widgets.Contains("from.ForceDrag(Variant.From(reference), carried);", StringComparison.Ordinal), "ScriptDrag.Carry does not start the drag with the reference");
+    }
 
     // The read of block 6 (its minors 1, 3 and 4). A path has one spelling: outer spaces, a "./" before the name, a
     // backslash and a ".." that comes back name no other file. So a save as under any spelling of the document's
@@ -891,7 +945,9 @@ internal static partial class Program
         Equal(SixCsService.Reference("orbit", OrbitAtlas.Name(5)), $"orbit(\"{OrbitAtlas.Name(5)}\")", "an orbit");
         Equal(SixCsService.Reference("macro", "Three-cycle on roles(Target 1, A 2, B 3)"), "macro(\"Three-cycle on roles(Target 1, A 2, B 3)\")", "a macro");
         Equal(SixCsService.Reference("macro", "say \"hi\" \\ there"), "macro(\"say \\\"hi\\\" \\\\ there\")", "a macro name's quotes and backslashes");
-        Refuse(() => SixCsService.Reference("sticker", "1"), "sticker");
+        // D18: a sticker is a kind beside the cell's; a kind the service does not know is refused.
+        Equal(SixCsService.Reference("sticker", "41"), "sticker(41)", "a sticker");
+        Refuse(() => SixCsService.Reference("piece", "1"), "piece");
     }
 
     // D5 (D03-P-41, ADR-D01.33): a long Problems list builds only the rows in view, and the room above and below keeps

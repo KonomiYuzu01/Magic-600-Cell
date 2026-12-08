@@ -1176,7 +1176,7 @@ LINES_STEPS = ["start", "wait 2500 ms", "wheel 3", "wait 800 ms", "wheel 40 in l
                "wheel -80 in local", "wait 1200 ms", "wheel -3", "wait 800 ms"]
 # The shell's gestures in a view (D03/ViewLines.cs), in the row's order, and Global's twist keys after them.
 LINES_POINTER = ["drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select",
-                 "right click: menu"]
+                 "right click: menu", "selection drag: reference"]
 LINES_KEYS = ["J K L: twist", "Shift: inverse"]
 LINES_CAP, LINES_JOIN, LINES_NOTCH, LINES_MOST = 96, "  \u00b7  ", 1.1, 16
 # The factor each view's wheel has asked for at each wait: Global's, then Local's.
