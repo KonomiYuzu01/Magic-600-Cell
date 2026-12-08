@@ -1441,6 +1441,11 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
   number that sets the rail's length; a console test ties the two and checks that zero reads as exactly solved.
 - **As built:** zero reads as exactly solved only when the orbit is exactly solved. With every position at Home and
   another class not zero or not known, the cell reads `<orbit> · 0 of <N> not at Home, not exact`.
+- **After the outside review (A-2):** n counts pieces that are not exact, and a piece at Home in a wrong orientation
+  is one. The residual holds the count of pieces at Home that are not exact (`OrbitResidual.HomeNotExact`), which
+  whoever gives the state gives. Without it, and with an orientation error or an unknown frame on record, the cell
+  reads `<orbit> · <n> of <N> not at Home, not exact` and the expansion's "Exactly solved" reads unknown. The sample
+  gives the count as zero (demo data), so its screens read as before; the engine's count is K2's.
 - **Machine:** L, F. 2 hours.
 
 **B8. A strip change says who made it.** ADR-D03.29; T3-Q3 (A).
@@ -1823,7 +1828,8 @@ Block 3: 39 hours, 7 steps.
   - The player gains two steps: `"ctrl": true` on a click, and `grip_pick`, a plain click at the grip's centre. The
     dump gains `c_views.pan_steps`, so a run can tell a pan from a turn.
   - The scripts inject their input inside the shell. They prove the shell's rule and nothing about Windows input,
-    and the rate of accidental twists per 100 picks stays the acceptance run's.
+    and the rate of accidental twists per 100 picks stays the acceptance run's. A unit's script can make the picks
+    it counts: since the outside review (A-16) the solve test's units take the player's `pointer` step (D18).
 - **Machine:** L, F; the drawn arrow and the two click-rule scripts are window rows. 6 hours.
 
 **C11. Local plans.** ADR-D03.15; T2-Q1 (1); D03-C-01, C-05.
@@ -2206,7 +2212,8 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
     `workspace.set`, with the argument `save:<name>`, so a refused name is said with its reason. The saved layout
     has a tab of its own after the presets and is the layout in use; the layout that was left keeps its edits.
     Saving under a name that is saved writes over it. The store's write count moves only here (a console test and
-    the window script).
+    the window script), and where the solver applies a layout file (A20), which writes each of the file's layouts
+    as Save as does; ADR-D03.4 names both.
   - "Reset" restores a layout's own arrangement: the preset, or the layout as it was saved. With D02 on the bar's
     button runs the table's `work.layout.reset`, a step of the layout history, for the layout in use or for one
     named as `layout:<id>`; the row says when there is nothing to restore. `workspace.reset` does the same.
@@ -2291,8 +2298,10 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
     (a palette row, a script, an applied preview, an undo) is named without a key. The pointer's own step is not
     named and clears the line and the marks.
   - The undo key shows only while the layout history's newest step is the one in force (the host says so), so an
-    undone step's line has none. Maximise is not a step of the layout history (a stored layout does not hold it),
-    so its line never shows the undo key.
+    undone step's line has none. Maximise is a step of the layout history as the other kinds are (ADR-D03.7; the
+    outside review's A-8): no stored layout holds the maximised pair, so the history keeps it as a part of its own,
+    and maximise's line shows the undo key too. Until that fix maximising made no step, and `layout.undo` after it
+    took back the step before.
   - The mark is one layer over the frame, under the overlays (`Chrome/Ui/LayoutChangeMarks.cs`): an edge in
     `state.preview` on each cell that is new or lies elsewhere, drawn for three seconds and cleared with no curve.
     The cells are the schematic's boxes of C20: each main view, each open dock panel and each group of panes.
@@ -2943,7 +2952,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
 | 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
-| 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
+| 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter: the line reads "Committed", the history has one more entry, and the strip moves on. (A press within 0.4 s of the preview's change is refused because the preview has just changed. A hand is seldom that fast, and the Look Lab check holds the refusal, so this row does not ask for it.) Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit, if you met it, reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
 | 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
 | 70 | With `--d02 --sample`: from the finder run "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15, C25 |
 | 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
@@ -3602,8 +3611,9 @@ At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17
 - **What limits it.** Nothing compiles C# before a full-tier run, so each block costs at least one run and each
   compile error another. Blocks 1 to 3 touch no drawing and can merge on the full tier alone; the window rows of
   blocks 4 to 6 are proven only at the sitting.
-- **The owner:** one sitting of about 40 minutes next week (section 12.6), of which rows 13, 16, 17 and 21 are by
-  hand.
+- **The owner:** one sitting next week (section 12.6): about 40 minutes for the rows the scripts play, with rows
+  13, 16, 17 and 21 by hand, and about 20 minutes more for the hand rows that came later (44, 46, 68 and 84). The
+  second figure is an estimate; no one has timed those rows.
 
 ### 12.9 After the second wave
 
@@ -3621,3 +3631,49 @@ The order from the end of the second wave to the acceptance run:
    budgets. The integrator runs both calls. Fable fixes their blocker and major findings on a branch, as with the
    reads.
 3. **The acceptance run** plays the fixed candidate, after steps 1 and 2.
+
+### 12.10 The outside review's fixes
+
+The Codex review of 8 December 2026 (one round, review only, on main at 9ba082e1) gave 39 findings in two shards:
+A, on ADR-D03 and this section, and B, on part 2's critical-path code. Each was checked against the code before it
+was answered. The fixes are one pull request; its table gives every finding's reply. What the build and its records
+now say, by step:
+
+| Finding | Step | What changed | Held by |
+| --- | --- | --- | --- |
+| A-2 | B7 | The Residual counts pieces not exact; where that count is not known the words state positions (B7's record) | Console test; the fixtures' digest refreshed |
+| A-4 | B14 | With no selection in the Library, the tools that read an operation are refused with the words that ask for one. They read the first macro before | Console test |
+| A-7 | A20, C19 | A layout file's names are read trimmed, as Save as takes them, so "Study" and " Study " are one name and the file is refused whole | Console test |
+| A-8 | C21, A13 | Maximise is a step of the layout history (C21's record) | Console test; Look Lab check; the window script's three lines |
+| A-9 | C18 | One check of a whole centre (`FrameModel`), asked by a stored arrangement, by a drop and by the keyboard's move, each as the layout it would give | Console test |
+| A-13 | The solve test's driver | `catch_rate` is over every planted defect; `catch_rate_seen` is over those an attempt saw (the number F-2 gave) | Driver test |
+| A-14, B-12 | The solve test's driver | A unit whose play failed completes nothing, and the report credits no attempt for it | Driver test |
+| A-16 | The solve test's driver, D18 | A unit's script takes the player's `pointer` step; the keystroke model counts a hand, a point and a button act | Driver test |
+| B-2 | D16 | Closing a document that has a version on disk and one from the exit asks for the choice first, as saving does | Console test |
+| B-3 | D9 | A new document takes an id that no open document has | Console test |
+| B-4 | D12 | A dragged log tab compares its own log, not the first open document of its name | Source pin (the shell is not run here) |
+| B-5 | D9, D16 and the driver | A dump names a document by its file name and a short digest, never its folder; the driver withholds every dump of a unit when one holds a rooted path | Console test; driver test |
+| B-6, B-7 | D18 | The reference drag's press is taken only from a pick of the revision and the view under the pointer, and never while an overlay is open | Source pins |
+| read of #516, minor 1 | D18 | Four more view sends void the hover pick for the press: Global's view fields, Local's cap and focus, Local's shape and zoom, the raw clip | Source pin |
+| B-8 | C20 | The dump gives the schematic's `closes` and `opens` only while the sheet is open (a dump holds only what is on screen) | The window script's expectation |
+| B-9 | The solve test's driver | A record is written to a part file and renamed over the old one; an attempt's cap is refused when a record beside it cannot be read | Driver test |
+| B-10 | The run driver (`d02_run.py`) | A run whose shell wrote no dump fails | Driver test |
+| B-11 | The solve test's driver (12.9, item 1) | A chrome-lane check plays in the window its script names | Driver test |
+| B-13 | The solve test's driver | LV1's locate answer needs the place on screen | Driver test |
+| B-14 | E12 | The star cycle is read from the screen's own cells: the Core cell is the star's four twists, the fill's row is around it, and the commit follows the check with the same draft | Driver tests; Look Lab check |
+| B-18 | The solve test's driver | The played script keeps its name where every twist is played | Driver test |
+
+Not built, with the reason:
+
+- B-1 (the sealed list in the driver's reach) is answered by the integrator: the list is read only by the driver,
+  and no folder or dump an agent sees holds the list or a defect's id. One residual is on record: a hard kill
+  between planting and the unit's clean-up leaves the planted copy of the data beside the unit's folder, outside
+  what an agent reads.
+- B-14's residual: keys or clicks after the last dump before the commit that change the draft and keep its twist
+  count are not seen.
+- B-15, B-16 and B-17 are minors and are deferred.
+- A-1, A-3, A-5, A-6 and A-10 are answered in ADR-D03's words, with a K2 hook where the canvas cannot do more.
+- A-11, A-12, A-15 and A-21 are the owner's: ADR-D03's section 6 and section 10 record each with a proposed reading.
+
+The shell changes (B-4 to B-8 and the read's minor) are compiled here and pinned by source tests. No runner has
+played the shell with them.
