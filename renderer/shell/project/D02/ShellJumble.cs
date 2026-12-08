@@ -521,11 +521,11 @@ public static class ShellJumble
             frame.HostKeys["E"] = () => NamePickedTarget(frame);
         }
         var state = System.Environment.GetEnvironmentVariable("M600_D02_STATE") is { Length: > 0 } named ? named : "no state";
-        var chip = SessionWidgets.Chip("D02 · " + state, frame.Tokens.C("accent.strong"),
-            "ADR-D02's build: the Jumble and research surfaces; the palette marks the draft rows");
+        var chip = SessionWidgets.Chip(frame, "D02 · " + state, "accent.strong",
+            "The Jumble and research surfaces are on; the palette marks the draft rows");
         chip.Name = "D02Chip";
         frame.BarTools.AddChild(chip);
-        var binding = SessionWidgets.Chip(Unbound, frame.Tokens.C("text.dim"), "No sample state has this session's pose digests");
+        var binding = SessionWidgets.Chip(frame, Unbound, "text.dim", "No sample state has this session's pose digests");
         binding.Name = "D02BindChip";
         frame.BarTools.AddChild(binding);
         var words = binding.GetChild<Label>(0);
@@ -1165,6 +1165,11 @@ internal sealed partial class D02Driver : Node
         // dumps at once and flushes the buffered input.
         _wait = step.TryGetProperty("quiet", out var quietStep) && quietStep.ValueKind == JsonValueKind.True ? -1
             : step.TryGetProperty("quick", out var quick) && quick.GetBoolean() ? 0 : StepFrames;
+        // The outside review's U-14 and U-32 (8 December 2026): a step this player runs itself (a command row) comes
+        // after the frame's process step, so its notice was drawn one frame before its picture ("moved to the left
+        // edge" over the old layout). The frame is laid out now, as it is after a key or a click, whose events are
+        // read before the frame's process step. A quiet step's frames are a gate row's: they stay as they were.
+        if (_wait != -1) _frame.Flush();
         _played.Add((_next - 1, _doing));
         if (_wait == 0) Input.FlushBufferedEvents();
     }

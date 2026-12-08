@@ -16,13 +16,16 @@ public sealed class SessionTimer
     // ADR-D03 B17 (ADR-D01.71: "one key to start or pause"): the one row a key can carry. It starts a paused timer
     // and pauses a running one, so it is never refused. A draft row (CR-D03-23) with no key: the clause names none.
     public const string ToggleRow = "session.timer.toggle";
+    // The two rows' refusals. A host withdraws one from its notice once the timer changes (the outside review's U-12).
+    public const string AlreadyRunning = "the timer is already running", AlreadyPaused = "the timer is already paused";
+    public static bool IsRefusal(string notice) => notice is AlreadyRunning or AlreadyPaused;
     public event Action? Changed;
 
     public double Elapsed(double now) => accumulated + (startedAt is { } started ? now - started : 0);
 
     public string? Start(double now)
     {
-        if (Running) return "the timer is already running";
+        if (Running) return AlreadyRunning;
         startedAt = now;
         Safe.Raise(Changed);
         return null;
@@ -30,7 +33,7 @@ public sealed class SessionTimer
 
     public string? Stop(double now)
     {
-        if (!Running) return "the timer is already paused";
+        if (!Running) return AlreadyPaused;
         accumulated = Elapsed(now);
         startedAt = null;
         Safe.Raise(Changed);

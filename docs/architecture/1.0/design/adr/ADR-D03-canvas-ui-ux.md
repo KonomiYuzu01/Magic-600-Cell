@@ -344,7 +344,7 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
   and is not changed here: a confirmed import makes the log the current session, with the log's saved state. [K2: a
   `LayoutRef` that can name a log's layout; the
   stored layout value of ADR-D03.6] (framework for import never applying them; the action default)
-- **ADR-D03.42** A comparison of two logs reads "Equal" or "differ" at the level named, and where they differ gives
+- **ADR-D03.42** A comparison of two logs reads "equal" or "different" at the level named, and where they differ gives
   each orbit's differing slots and the last entry the two logs share. (default)
 - **ADR-D03.43** Every key reports itself (owner's pick). A key that runs a command writes one notice line with the
   key, the command, its arguments and the result, in about 12 words and in labels, not in `.6cs` lines; the same line

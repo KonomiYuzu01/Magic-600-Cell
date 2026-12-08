@@ -28,6 +28,34 @@ internal static class D03UiC
         BlockMarksFollowWhatTheSampleSays(frame, fault);
         TheLinkMarkTakesAClick(frame, fault);
         AViewsLineShowsItsGesturesAsIcons(frame, fault);
+        AScrollBarHasItsWidth(frame, fault);
+    }
+
+    // The outside review's clipping findings (U-4, U-5, U-7, U-10, U-15, U-16, U-21), on the lab's frame. What does
+    // not fit a part scrolls there, and the bar that says so has the design system's width: a scroll bar under the
+    // frame's theme asks for scrollbar.width across, so a scroll container keeps that room for it and its grabber is
+    // drawn. A bar with no width leaves the content cut with nothing to say that more is there.
+    private static void AScrollBarHasItsWidth(ChromeFrame frame, string fault)
+    {
+        int width = frame.Tokens.Px("scrollbar.width");
+        var down = new VScrollBar(); var across = new HScrollBar();
+        frame.AddChild(down); frame.AddChild(across);
+        try
+        {
+            float x = down.GetCombinedMinimumSize().X, y = across.GetCombinedMinimumSize().Y;
+            GD.Print($"LOOKLAB_D03_SCROLL_BAR width={width} down={x} across={y}");
+            Require(width >= 4 && x >= width && y >= width, fault, $"a scroll bar is narrower than scrollbar.width ({width}): {x} down, {y} across");
+        }
+        finally { frame.RemoveChild(down); frame.RemoveChild(across); down.QueueFree(); across.QueueFree(); }
+        // The outside review's U-3: text that is only read has the colour of text that is read, not the engine's
+        // half-clear grey.
+        var read = new TextEdit { Editable = false }; frame.AddChild(read);
+        try
+        {
+            Color shown = read.GetThemeColor("font_readonly_color");
+            Require(shown == frame.Tokens.C("text") && shown.A == 1, fault, $"read-only text is not in the text colour: {shown}, {frame.Tokens.C("text")}");
+        }
+        finally { frame.RemoveChild(read); read.QueueFree(); }
     }
 
     // C23 (ADR-D01.36, .45; D03-F-02), on the lab's frame. Each main view has a row of its gestures under its status
@@ -129,6 +157,21 @@ internal static class D03UiC
             open();
             Require(frame.Model.IsOpen(HistoryViews.Pane) && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, last), fault,
                 "the history view does not open bound to the selected entry: " + frame.BindingOf(HistoryViews.Pane)?.Words);
+            // The outside review's U-8: each line of the view is drawn at its height. A label that clips and wraps has
+            // a minimum height of one pixel, which read as a blank pane.
+            frame.Flush();
+            Label[] viewLines = (frame.PaneContent(HistoryViews.Pane) as HistoryViewPanel)?.GetChildren().OfType<Label>().ToArray() ?? Array.Empty<Label>();
+            Require(viewLines.Length > 0 && viewLines.All(line => !line.ClipText && line.TextOverrunBehavior == TextServer.OverrunBehavior.NoTrimming
+                && line.AutowrapMode == TextServer.AutowrapMode.WordSmart && line.GetCombinedMinimumSize().Y >= line.GetLineHeight()), fault, "a line of the history view is clipped to nothing");
+            // U-9: a layout that names the view while none is held opens it again, on the dock's selection; and a
+            // pane is named in words, never by its id.
+            string withView = frame.Model.Store();
+            close(); frame.Flush();
+            Require(!frame.Model.IsOpen(HistoryViews.Pane) && frame.PaneContent(HistoryViews.Pane) == null, fault, "Close left the history view's pane");
+            Require(frame.PaneName(HistoryViews.Pane) == HistoryViews.Title && frame.PaneName("some.pane_id") == "Some pane id", fault, "a pane the frame does not hold is named by its id");
+            frame.Model.Apply(withView); frame.Flush();
+            Require(frame.Model.IsOpen(HistoryViews.Pane) && frame.PaneContent(HistoryViews.Pane) is HistoryViewPanel && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, last), fault,
+                "a layout that names the history view did not open it again: " + frame.BindingOf(HistoryViews.Pane)?.Words);
             Press(RowOf(first));
             Require(history.Selected == first && Set(handed[^1]).SequenceEqual(Wanted(first)) && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, first)
                 && frame.BindingOf(HistoryViews.Pane)!.Source == BindingSource.History, fault,
@@ -908,10 +951,21 @@ internal static class D03UiC
             int steps = demo.Layout.Steps.Count;
             frame.Model.SetPairMaximised(true); frame.Flush();
             Require(demo.Layout.Steps.Count == steps + 1 && demo.Layout.Steps[demo.Layout.Cursor].Name == LayoutTracker.MaximiseStep, fault, "maximise is not a step of the layout history");
+            // The outside review's U-13: a layout step that was taken withdraws the standing notice, which spoke of the
+            // layout the step left; a notice the caller does not name stays.
+            frame.Say("Applied the layout Probe");
+            Require(!frame.Unsay(said => said == "another notice") && frame.Message == "Applied the layout Probe", fault, "Unsay withdrew a notice it was not asked for");
             kit.Run("layout.undo", null); frame.Flush();
+            Require(frame.Message == null && frame.Notice.Text == "", fault, "layout.undo left the earlier notice standing: " + frame.Notice.Text);
             Require(!frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);
             kit.Run("layout.redo", null); frame.Flush();
             Require(frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.redo did not maximise the pair again");
+            // The read of U-13: a notice that is not the applied layout's stays through a layout step.
+            frame.Say("a warning that stands", true);
+            kit.Run("layout.undo", null); frame.Flush();
+            Require(frame.Message == "a warning that stands" && frame.MessageWarns, fault, "layout.undo withdrew a notice that was not the applied layout's: " + frame.Message);
+            kit.Run("layout.redo", null); frame.Flush();
+            Require(frame.Message == "a warning that stands" && frame.Unsay() && frame.Message == null, fault, "layout.redo withdrew a notice that was not the applied layout's");
             kit.Run("layout.undo", null); frame.SelectWorkspace(layout); frame.Model.Apply(stored);
             if (!rearranged) frame.MarkBaseline();
             frame.Flush();

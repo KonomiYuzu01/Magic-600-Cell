@@ -20,6 +20,7 @@ internal static class D03UiE
         CheckLadder(host, frame, root, fault);
         CheckStarCycle(frame, root, fault);
         CheckGlance(frame, root, fault);
+        CheckTaskLine(frame, fault);
     }
 
     // E10 (ADR-D03.63): the glance kit's states on sample data, through the lab's rows, which the shell's sample mode
@@ -27,6 +28,32 @@ internal static class D03UiE
     // frame's dump (renderer/shell/glance.py, truth): the orbits locked as a whole from the rail's lines, where the
     // Wanted piece is and the Target frame from the strip's cells. The working orbit and the route are the model's.
     // Each state starts from the lab's own state, which the lab gets back.
+    // The outside review's T-11 (8 December 2026): a learning task has a line of its own. It wraps and is never cut,
+    // Close takes it away, and it is left out of the layout that shows the task itself.
+    private static void CheckTaskLine(ChromeFrame frame, string fault)
+    {
+        const string words = "Make O33 the working orbit and read the strip's Residual: how many of its positions are not at Home.";
+        Label? Line() => frame.FindChild(ChromeFrame.TaskTextName, true, false) as Label;
+        try
+        {
+            Require(frame.Task == null && Line() == null, fault, "a task's line shows before a task is given");
+            frame.ShowTask("  " + words + " "); frame.Flush();
+            Require(frame.Task == words && Line() is { } line && line.Text == words && line.AutowrapMode == TextServer.AutowrapMode.WordSmart && !line.ClipText
+                && line.TextOverrunBehavior == TextServer.OverrunBehavior.NoTrimming && ChromeWidgets.Shortened(line) == null, fault, "the task's line cuts its words");
+            Require(ScreenText.Of(frame).Any(read => read.Text == words), fault, "the task is not in the screen's text");
+            Require(frame.FindChild(ChromeFrame.TaskCloseName, true, false) is Button { Text: "Close" } close && close.TooltipText == ChromeFrame.TaskCloseTip, fault, "the task's line has no Close");
+            (frame.FindChild(ChromeFrame.TaskCloseName, true, false) as Button)!.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            Require(frame.Task == null && Line() == null, fault, "Close does not take the task's line away");
+            frame.ShowTask(words, frame.Workspace); frame.Flush();
+            Require(frame.Task == words && Line() == null, fault, "the line shows in the layout that shows the task itself");
+            frame.ShowTask(words, "another layout"); frame.Flush();
+            Require(Line() != null, fault, "the line does not show outside the layout that is named");
+            frame.ShowTask(" "); frame.Flush();
+            Require(frame.Task == null && Line() == null, fault, "an empty task keeps its line");
+        }
+        finally { frame.ShowTask(null); frame.Flush(); }
+    }
+
     private static void CheckGlance(ChromeFrame frame, string root, string fault)
     {
         using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "tools/looklab/data/learn/glance.json")));
@@ -179,6 +206,11 @@ internal static class D03UiE
             // Set up: the search answers for the named Target.
             kit.Run(SetupSearch.Search, null);
             Require(Screen().Contains("for " + position + ", the Target") && solve.Setup.Current is { Rows.Count: > 0 }, fault, "the setup slot does not show rows for the named Target: " + frame.Message);
+            // The outside review's U-6: each row's line is whole in the slot. It wraps and is not cut, with its buttons under it.
+            var rowLines = solve.Strip.FindChildren(SetupSlotView.RowLineName, "Label", true, false).OfType<Label>().ToList();
+            Require(rowLines.Count == solve.Setup.Current!.Rows.Count && rowLines.All(line => !line.ClipText && line.AutowrapMode == TextServer.AutowrapMode.WordSmart
+                && line.Text.Contains("  len ") && line.GetParent().GetChildCount() == 2 && line.GetParent().GetChild(1).GetChildCount() == 2), fault,
+                $"a setup row's line is cut or its buttons are beside it: {rowLines.Count} lines for {solve.Setup.Current.Rows.Count} rows");
             // Add: the star's word joins Core, and the screen says which Target it is bound to.
             kit.Run("macro.add", "Three-cycle on roles");
             string added = frame.Message ?? "";

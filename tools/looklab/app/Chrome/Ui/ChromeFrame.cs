@@ -451,7 +451,20 @@ public sealed partial class ChromeFrame : Control
     public void AddPane(string id, string title, Control content, ViewBinding? binding = null, Func<IEnumerable<Rect2>>? openings = null)
     {
         content.SizeFlagsVertical = SizeFlags.ExpandFill; content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        panes[id] = new Pane(id, title, content, binding, openings); dirty = true;
+        panes[id] = new Pane(id, title, content, binding, openings); paneTitles[id] = title; dirty = true;
+    }
+
+    // The outside review's U-9, U-19 and T-19 (8 December 2026): a layout can name a pane the frame does not hold.
+    // Its tab, its close button and its body name it in words and never by its id: the title it had while it was
+    // held, else the id's own words.
+    private readonly Dictionary<string, string> paneTitles = new(StringComparer.Ordinal);
+    public const string PaneNotOpen = " is not open: close this tab, or open it again";
+    public string PaneName(string id)
+    {
+        if (panes.TryGetValue(id, out Pane? pane)) return pane.Title;
+        if (paneTitles.TryGetValue(id, out string? title)) return title;
+        string words = id.Replace('.', ' ').Replace('_', ' ').Replace('-', ' ').Trim();
+        return words.Length == 0 ? "Pane" : char.ToUpperInvariant(words[0]) + words.Substring(1);
     }
 
     public void RemovePane(string id)
@@ -723,6 +736,45 @@ public sealed partial class ChromeFrame : Control
         Notice.AddThemeColorOverride("font_color", Tokens.C(warning ? "severity.warning" : "text.dim"));
     }
 
+    // The outside review's U-12 and U-13 (8 December 2026): a notice stands for six seconds, but not past an act that
+    // makes it false. The host withdraws it then: the Timer's refusal once the timer changes, a layout's line once
+    // the layout history steps. Nothing is said in its place: the changed control is the feedback at its source
+    // (ADR-D01.25). `which` limits it to the notices it names; true when a notice was withdrawn.
+    public bool Unsay(Func<string, bool>? which = null)
+    {
+        if (message == null || which != null && !which(message)) return false;
+        message = null; messageWarns = false; ClearKeyNote();
+        // The model's own refusal has the slot while it stands: it keeps its words and its time.
+        if (Model.Refusal == null) { noticeLeft = 0; Notice.Text = ""; Notice.TooltipText = ""; }
+        return true;
+    }
+
+    // The outside review's T-11 (8 December 2026): a learning task is read in full. Try said it in the notice's one
+    // line, which cut it mid-word ("... how m\u2026"). A task has a line of its own above the views: it wraps and is
+    // never cut, and it stays until the host takes it away or the reader closes it. `notIn` names a layout that shows
+    // the task itself (Learn's pane), where the line is left out.
+    public const string TaskLineName = "FrameTask", TaskTextName = "FrameTaskText", TaskCloseName = "FrameTaskClose";
+    public const string TaskCloseTip = "Close the task's line. Try shows it again";
+    private string? task, taskNotIn;
+    public string? Task => task;
+    public void ShowTask(string? text, string? notIn = null)
+    {
+        text = string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+        if (text == task && notIn == taskNotIn) return;
+        task = text; taskNotIn = notIn; dirty = true;
+    }
+
+    private Control TaskLine(string text)
+    {
+        var row = new HBoxContainer { Name = TaskLineName };
+        row.AddChild(ChromeWidgets.Text("Task", "AccentLabel"));
+        row.AddChild(new Label { Name = TaskTextName, Text = text, ThemeTypeVariation = "ContentLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart, SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        Button close = ChromeWidgets.Tool("Close", TaskCloseTip); close.Name = TaskCloseName; close.SizeFlagsVertical = SizeFlags.ShrinkBegin;
+        close.Pressed += () => ShowTask(null);
+        row.AddChild(close);
+        return row;
+    }
+
     // ADR-D03 A10 (ADR-D03.43): how often the frame has spoken, and its standing words, so a host can tell what a
     // row's handler said while a key ran it.
     public int Said { get; private set; }
@@ -969,6 +1021,8 @@ public sealed partial class ChromeFrame : Control
         var centre = new FitColumn { Name = "Centre", SizeFlagsHorizontal = SizeFlags.ExpandFill }; middle.AddChild(centre);
         paneScrolls.Clear();
         int line = Tokens.Px("status.height");
+        // T-11: the task's line is the centre's first part, so it is read before the strips and the views.
+        if (task != null && Workspace != taskNotIn && !focus) { var part = new FitScroll(TaskLine(task), "TaskLineScroll", line); centre.Add(part, part.NaturalHeight); }
         if (topStrip != null && !focus) { var part = new FitScroll(topStrip, "TopStripScroll", line); centre.Add(part, part.NaturalHeight); }
         if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line); centre.Add(part, part.NaturalHeight); }
         bool localDrawn = OpenGround && LocalDrawn;
@@ -1302,7 +1356,7 @@ public sealed partial class ChromeFrame : Control
         string active = node.Tabs[Math.Clamp(node.Active, 0, node.Tabs.Count - 1)];
         foreach (string id in node.Tabs)
         {
-            Button tab = ChromeWidgets.Tool(panes.TryGetValue(id, out Pane? known) ? known.Title : id, id, true, "TabButton");
+            Button tab = ChromeWidgets.Tool(PaneName(id), PaneName(id), true, "TabButton");
             tab.SetPressedNoSignal(id == active); tab.SetMeta("pane", id);
             tab.Pressed += () => Model.Activate(id);
             tabs.AddChild(tab);
@@ -1323,12 +1377,12 @@ public sealed partial class ChromeFrame : Control
         }
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
-        Button close = ChromeWidgets.Tool("", "Close " + active); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
+        Button close = ChromeWidgets.Tool("", "Close " + PaneName(active)); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
         var body = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipContents = true };
         group.AddChild(body);
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";
         var scroll = new ScrollContainer { Name = "PaneScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
-        Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", "Pane not available");
+        Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", PaneName(active) + PaneNotOpen);
         content.SizeFlagsHorizontal = SizeFlags.ExpandFill; content.SizeFlagsVertical = SizeFlags.ExpandFill;
         scroll.AddChild(content); body.AddChild(scroll);
         if (pane != null) paneScrolls[active] = scroll;

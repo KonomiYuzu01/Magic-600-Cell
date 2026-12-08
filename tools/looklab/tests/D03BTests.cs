@@ -124,6 +124,9 @@ internal static partial class Program
         Equal(changes, 3, "one change for each toggle");
         // The table's rows beside it: each still refuses the half that is already so, and the toggle follows either.
         Equal(timer.Start(104), "the timer is already running", "Start on a running timer");
+        // The outside review's U-12: the two refusals have names, so a host can withdraw one when the timer changes.
+        Check(SessionTimer.IsRefusal(SessionTimer.AlreadyRunning) && SessionTimer.IsRefusal("the timer is already paused")
+            && !SessionTimer.IsRefusal("Applied the layout Stacked"), "the timer's refusals are not told from another notice");
         Equal(timer.Stop(105), null, "Stop on a running timer");
         Equal(timer.Stop(106), "the timer is already paused", "Stop on a paused timer");
         Check(timer.Toggle(110) && !timer.Toggle(111) && timer.Elapsed(200) == 10.0, "the toggle after the table's rows: " + timer.Elapsed(200));
@@ -951,7 +954,7 @@ internal static partial class Program
         int unset = demo.State.Cells().Count(c => c.Value == StripDelta.Unset && before.Single(b => b.Slot == c.Slot).Value != StripDelta.Unset);
         Check(unset >= 4, $"the switch unset {unset} cells: the demo's following orbit has a tuple");
         Equal(s.Cells.Count(c => c.Unset), unset, "the cells the switch unset");
-        Check(s.Words().StartsWith("Orbit " + orbit + StripDelta.Arrow + OrbitAtlas.Name(demo.State.Orbit) + "; " + unset + " cells unset", StringComparison.Ordinal), "the notice does not say the switch: " + s.Words());
+        Check(s.Words().StartsWith("Orbit " + orbit + StripDelta.Arrow + OrbitAtlas.Name(demo.State.Orbit) + "; " + unset + " roles unset", StringComparison.Ordinal), "the notice does not say the switch: " + s.Words());
         Check(KeyNotice.Count("Tab · Switch orbit · " + s.Words()) <= KeyNotice.Words, "the switch's notice is over a key line's words: " + s.Words());
         Check(s.Cells.Any(c => c.Slot == "residual" && c.Before.StartsWith(orbit + " · ", StringComparison.Ordinal)), "the Residual's old reading is not in the record");
 

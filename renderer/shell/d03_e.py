@@ -31,8 +31,9 @@ def _lines(dump: dict) -> list[str]:
 
 def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """E2 in the window (rows D03-L-03, D03-L-06; PV-1): Open card shows the card and opens no fixture; Try runs
-    session.practice once, so each view carries one practice mark, opens the level's layout and says its fixture's
-    task, and the hidden Learn pane writes no ladder line; a second Try neither marks again nor is refused."""
+    session.practice once, so each view carries one practice mark, opens the level's layout and shows its fixture's
+    task on the frame's task line (the outside review's T-11: the notice's one line cut it), and the hidden Learn pane
+    writes no ladder line; a second Try neither marks again nor is refused."""
     steps = [dump["do"] for dump in dumps]
     if steps != LADDER_STEPS:
         return [f"the steps written were {steps}"]

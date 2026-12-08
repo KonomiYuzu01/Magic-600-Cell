@@ -7,7 +7,7 @@ namespace Magic600.Chrome;
 public sealed class ArmedJump
 {
     public const string Row = "orbit.jump";
-    public const string NoArgument = "it takes no argument: the next two digits name the orbit";
+    public const string NoArgument = "run it with no argument, then type the orbit's two digits";
     public const string NotShown = "the orbit rail is not shown";
     private readonly OrbitJump jump;
     private bool armed;

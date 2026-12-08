@@ -27,8 +27,10 @@ public sealed partial class HistoryViewPanel : VBoxContainer
         ViewBinding binding = views.Of(HistoryViews.Source) ?? HistoryViews.Binding(history.Moves, history.Selected);
         foreach (string line in HistoryViews.Lines(history.Moves, binding, history.Selected != null))
         {
-            Label label = ChromeWidgets.Text(line, line.StartsWith("    ", StringComparison.Ordinal) ? "CodeLabel" : line == HistoryViews.NoSnapshot ? "MicroLabel" : "", true);
-            label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            // The outside review's U-8 (8 December 2026): a label that both clips and wraps has a minimum height of one
+            // pixel (Godot's rule for the two together), so the pane's body read blank. The lines wrap and are not clipped.
+            Label label = ChromeWidgets.Text(line, line.StartsWith("    ", StringComparison.Ordinal) ? "CodeLabel" : line == HistoryViews.NoSnapshot ? "MicroLabel" : "");
+            label.AutowrapMode = TextServer.AutowrapMode.WordSmart; label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             AddChild(label);
         }
     }
@@ -39,7 +41,9 @@ public sealed partial class HistoryViewPanel : VBoxContainer
     // pane's chip and words follow the free views' record. The main pair's own binding is never touched, and hover
     // reaches nothing here. The host calls it once; the answer opens the view, closes it, and stops the following.
     // The dock's rows take a press from here until the following stops.
-    public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, FreeViews views, Action<bool[]?> outline, Func<bool[]?> moved)
+    // `reopens`: whether the view may open again by itself (below); null is yes.
+    public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, FreeViews views, Action<bool[]?> outline, Func<bool[]?> moved,
+        Func<bool>? reopens = null)
     {
         HistoryViewPanel? panel = null; bool opening = false;
         void Selected()
@@ -72,10 +76,29 @@ public sealed partial class HistoryViewPanel : VBoxContainer
             if (panel != null && IsInstanceValid(panel)) panel.QueueFree();
             panel = null;
         }
+        void Hold(ViewBinding opens)
+        {
+            panel = new HistoryViewPanel(history, views);
+            frame.AddPane(HistoryViews.Pane, HistoryViews.Title, panel, opens);
+        }
         // A view closed by its pane's own button is no free view any more: its record and its panel go with it.
+        // The outside review's U-9 (8 December 2026): a layout can name the view while none is held, since a layout
+        // keeps its arrangement and the view closes with the layout that is left; the tab then read "history.view"
+        // over "Pane not available". Entering such a layout opens the view again, on the History dock's selection.
+        // Where the host says no (a Jumble session), the layout lets go of the view's place.
         void Layout()
         {
-            if (!opening && panel != null && IsInstanceValid(frame) && !frame.Model.IsOpen(HistoryViews.Pane)) Close();
+            if (opening || !IsInstanceValid(frame)) return;
+            bool named = frame.Model.IsOpen(HistoryViews.Pane);
+            if (panel != null && !named) Close();
+            else if (panel == null && named)
+            {
+                if (reopens != null && !reopens()) { frame.Model.Close(HistoryViews.Pane); return; }
+                ViewBinding opens = HistoryViews.Binding(history.Moves, history.Selected);
+                opening = true;
+                try { Hold(opens); } finally { opening = false; }
+                views.Set(HistoryViews.Source, opens);
+            }
         }
         history.SelectionChanged += Selected;
         history.Moves.Changed += Moved;
@@ -89,8 +112,7 @@ public sealed partial class HistoryViewPanel : VBoxContainer
             opening = true;
             try
             {
-                panel = new HistoryViewPanel(history, views);
-                frame.AddPane(HistoryViews.Pane, HistoryViews.Title, panel, opens);
+                Hold(opens);
                 frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right);
             }
             finally { opening = false; }

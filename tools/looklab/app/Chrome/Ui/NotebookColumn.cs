@@ -79,7 +79,9 @@ public sealed partial class NotebookColumn : VBoxContainer
             run.Pressed += () => Safe.Raise(Run, at);
             head.AddChild(run);
         }
-        var edit = new TextEdit { Name = EditName(name), ScrollFitContentHeight = true, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        // The outside review's U-5: a cell's lines wrap in the dock's width, so a narrow dock cuts none of them and the
+        // cell keeps the height of what it holds.
+        var edit = new TextEdit { Name = EditName(name), ScrollFitContentHeight = true, SizeFlagsHorizontal = SizeFlags.ExpandFill, WrapMode = TextEdit.LineWrappingMode.Boundary };
         edit.TextChanged += () => { if (!showing) Safe.Raise(Edited, at, edit.Text); };
         // A control that leaves the tree gives up the focus after it says that it is leaving.
         bool leaving = false;

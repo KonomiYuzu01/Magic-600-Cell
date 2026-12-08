@@ -329,7 +329,7 @@ internal static class LabFrame
             catch (FormatException) { }
         });
         // One chip says that what the docks hold is sample data.
-        PanelContainer sample = SessionWidgets.Chip("sample", look.Resolve().C("text.dim"), "History, problems, tasks and scripts hold sample data"); sample.Name = "SampleChip";
+        PanelContainer sample = SessionWidgets.Chip(frame, "sample", "text.dim", "History, problems, tasks and scripts hold sample data"); sample.Name = "SampleChip";
         frame.BarTools.AddChild(sample);
         // The top bar is an instrument strip: readout cells for the revision, the history position and the run queue.
         var revision = new Readout("RevisionReadout", "readout.revision", "Revision of the committed state", () => frame.Tokens);

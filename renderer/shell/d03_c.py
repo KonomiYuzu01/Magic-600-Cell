@@ -1045,6 +1045,10 @@ def expect_layout_preview(dumps: list[dict], source: dict, state: str | None) ->
         problems.append(f"step 9: Apply is not one step named {PREVIEW_STEP!r}: {counts[8]!r} then {counts[9]!r}")
     if counts[10][0] != counts[9][0] or counts[10][1] == PREVIEW_STEP:
         problems.append(f"step 10: layout.undo did not step back from the applied layout: {counts[10]!r}")
+    # The outside review's U-13 (8 December 2026): the undo withdraws the notice of the layout it left, so "Applied
+    # the layout Stacked" never stands over the views side by side.
+    if any(PREVIEW_SAID[9] in line for line in lines(dumps[10])):
+        problems.append(f"step 10: the frame still says {PREVIEW_SAID[9]!r} after layout.undo")
     for dump in dumps:
         errors = dump.get("errors") or {}
         if errors.get("count") != 0 or errors.get("failures") != 0:

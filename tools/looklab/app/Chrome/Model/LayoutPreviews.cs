@@ -137,7 +137,11 @@ public sealed class LayoutPreviews : IDisposable
     public static string ChipTip(LayoutPreview preview, bool stale) =>
         "A layout prepared by " + preview.Id + " (" + preview.Source + "). " + (stale ? "Stale: " + StaleReason(preview) : "Open it to see what it would change; nothing moves before Apply");
     public static string PreparedLine(LayoutPreview preview) => preview.Name + ": a layout is prepared; its chip in the top bar opens it";
-    public static string AppliedLine(LayoutPreview preview) => "Applied the layout " + preview.Name;
+    public const string AppliedWords = "Applied the layout ";
+    public static string AppliedLine(LayoutPreview preview) => AppliedWords + preview.Name;
+    // The notice of an applied layout: a layout step taken after it withdraws that line and no other (the read of
+    // the outside review's U-13: an unrelated warning stays).
+    public static bool IsApplied(string notice) => notice.StartsWith(AppliedWords, StringComparison.Ordinal);
     public static string DismissedLine(LayoutPreview preview) => "Dismissed the layout " + preview.Name;
     public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;
     public static string ClosesLine(IReadOnlyList<string> titles) => titles.Count == 0 ? "Closes no pane" : "Closes: " + string.Join(", ", titles);

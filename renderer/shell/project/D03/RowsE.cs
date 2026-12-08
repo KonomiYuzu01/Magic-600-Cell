@@ -10,7 +10,7 @@ namespace Magic600.Shell.D03;
 /// Track E's rows (learning and the run): the Learn ladder's two draft rows, learn.card.open and learn.level.try (step
 /// E2; PV-1), each with a level id. Open card brings Learn into view and opens the level's card. Try runs
 /// session.practice, an existing row, unless the views already carry the practice mark, then opens the level's card and
-/// its fixture in the level's layout and says the fixture's task. Both open the level's keys in the key map's disclosure
+/// its fixture in the level's layout and shows the fixture's task on the frame's task line. Both open the level's keys in the key map's disclosure
 /// (CS M2). A level discloses and never enables (the learning sequence's rule R1): no row here changes another row's
 /// availability.
 /// </summary>
@@ -75,6 +75,11 @@ public sealed class RowsE : IShellRows
                 frame?.SelectWorkspace(Learn);
                 frame?.Flush();
                 pane.OpenCard(id);
+                // A card of another level than the open fixture's: that fixture's task is no longer the one read.
+                if (ladder.OpenFixture is not { } open || open.Level != id)
+                {
+                    frame?.ShowTask(null);
+                }
                 Disclose(ladder, id);
                 break;
             case LearnPane.TryRow:
@@ -84,10 +89,9 @@ public sealed class RowsE : IShellRows
                 }
                 ladder.Try(id);
                 frame?.SelectWorkspace(ladder.Level(id)!.Layout);
-                if (ladder.OpenFixture is { Task: { } task })
-                {
-                    frame?.Say(task);
-                }
+                // The outside review's T-11 (8 December 2026): the task has a line of its own, which wraps; the
+                // notice's one line cut it mid-word. A level with no fixture takes an earlier task's line away.
+                frame?.ShowTask(ladder.OpenFixture?.Task, Learn);
                 Disclose(ladder, id);
                 break;
         }

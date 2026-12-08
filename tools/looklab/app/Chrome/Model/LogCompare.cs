@@ -11,13 +11,13 @@ namespace Magic600.Chrome;
 //   the draft row file.log.compare is the keyboard's way to the same drop.
 // - Both logs are checked logs: a comparison is a derived quantity, and nothing is derived from a log whose check
 //   did not pass on the bytes it has now (ADR-D01.83, rev6).
-// - The result names the level it speaks of, and reads "Equal" or "differ" at each level: the saved state (which
+// - The result names the level it speaks of, and reads "equal" or "different" at each level: the saved state (which
 //   piece each slot holds) and the history (the entries, in their order).
 // - Where the saved states differ it gives each orbit's differing slots, in orbit-id order. It gives the last entry
 //   the two logs share.
 // - A comparison reads two logs. It changes no mechanical state, relabels nothing, ranks nothing and proposes no move.
 // - Unknown is never equal: an orbit whose slots are unknown in either saved state is named as not compared, and
-//   the saved states then never read "Equal".
+//   the saved states then never read "equal".
 // On sample data a slot's piece is the sample state's (SolvingState.Displaced) and a log's entries are its "moves".
 // Left for K2: the states of two replayed logs, with orientation at the saved-state level.
 
@@ -100,7 +100,9 @@ public sealed record LogComparison(string Shown, string Other, string ShownDiges
 public static class LogCompare
 {
     public const string Row = "file.log.compare";
-    public const string Equal = "Equal", Differ = "differ", NotKnown = "not known";
+    // The outside review's T-9 (8 December 2026): "equal" and "different" agree with one level ("Saved state:
+    // different") and with several ("Effect signatures: different"), where "differ" agreed with the second alone.
+    public const string Equal = "equal", Differ = "different", NotKnown = "not known";
     public const string StateLevel = "Saved state", HistoryLevel = "History";
     public const string NeedsLog = "it needs a log: show one first";
     public const string NeedsOther = "it takes the name of another open log";

@@ -50,7 +50,7 @@ JUMP_SAID = [None, None, "O__", "O1_", None, "O__", "O0_", None, "O__", "O0_", N
 # The working orbit from a step on; before the first of them it is the orbit the sample opens on.
 JUMP_ORBIT = {4: "O12", 10: "O05"}
 # The step at which the row is refused, and its reason on the frame's line from then on.
-JUMP_REFUSED, JUMP_REASON = 14, "it takes no argument: the next two digits name the orbit"
+JUMP_REFUSED, JUMP_REASON = 14, "run it with no argument, then type the orbit's two digits"
 
 
 def jump_said(dump: dict) -> list[str]:

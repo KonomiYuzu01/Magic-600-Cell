@@ -1718,7 +1718,8 @@ class C14HistoryViews(unittest.TestCase):
 
     def test_the_view_follows_the_selection_and_the_pair_is_never_bound(self):
         panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
-        self.assertIn("public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, FreeViews views, Action<bool[]?> outline, Func<bool[]?> moved)", panel)
+        self.assertIn("public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, FreeViews views, Action<bool[]?> outline, Func<bool[]?> moved,\n"
+                      "        Func<bool>? reopens = null)", panel)
         self.assertIn("views.Drive(HistoryViews.Source, HistoryViews.Binding(history.Moves, history.Selected));", panel)
         self.assertIn("frame.Bind(HistoryViews.Pane, binding);", panel)
         self.assertIn("outline(moved());", panel)
@@ -1741,7 +1742,8 @@ class C14HistoryViews(unittest.TestCase):
         block = chrome[on:chrome.index("\n        }\n", on)]
         self.assertIn("HistoryPanel sampleHistory = sample.Demo.History;", block)
         self.assertIn("ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);", block)
-        self.assertIn("RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);", block)
+        self.assertIn("RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow,\n"
+                      "                () => !ShellLocal.Plan.Jumble);", block)
         self.assertEqual(chrome.count("HistoryViewPanel.Follow("), 1)
         self.assertEqual(chrome.count("ShellStyle.MovedNow = "), 1)
         rows = text(PROJECT / "D03" / "RowsC.cs")
@@ -1824,7 +1826,7 @@ class C15Compare(unittest.TestCase):
         panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
         for needs in ("if (now.Pinned) views.Set(HistoryViews.Source, HistoryViews.Recount(now, history.Moves));",
                       "else if (now.Source == BindingSource.History) views.Drive(HistoryViews.Source, HistoryViews.Binding(history.Moves, history.Selected));",
-                      "if (!opening && panel != null && IsInstanceValid(frame) && !frame.Model.IsOpen(HistoryViews.Pane)) Close();",
+                      "if (panel != null && !named) Close();",
                       "foreach (string line in HistoryViews.Lines(history.Moves, binding, history.Selected != null))"):
             self.assertIn(needs, panel)
         model = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
@@ -2396,6 +2398,57 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertTrue(any("step 9: a layout preview is held" in problem for problem in expect(kept, {}, None)))
         stuck = self.good(); stuck[10]["d03"]["c_views"]["layout_steps"] = [4, self.c.PREVIEW_STEP]
         self.assertTrue(any("step 10: layout.undo did not step back" in problem for problem in expect(stuck, {}, None)))
+        # U-8: no label of the shared UI is made clipped and then set to wrap. Godot gives a label that does both a
+        # minimum height of one pixel, which is how the history view's pane read blank.
+        made = re.compile(r"\b(\w+)\s*=\s*ChromeWidgets\.Text\([^;]*,\s*true\)")
+        for source in sorted((LAB / "app" / "Chrome" / "Ui").glob("*.cs")):
+            code = text(source).splitlines()
+            for at, line in enumerate(code):
+                for label in made.findall(line):
+                    after = "\n".join(code[at:at + 6])
+                    self.assertNotRegex(after, r"\b" + re.escape(label) + r"\.AutowrapMode\s*=\s*TextServer\.AutowrapMode\.(?!Off)",
+                                        f"{source.name}:{at + 1}")
+        # U-9: a layout that names the history view opens it again, and a pane is named in words.
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
+        self.assertIn("else if (panel == null && named)", panel)
+        self.assertIn("if (reopens != null && !reopens()) { frame.Model.Close(HistoryViews.Pane); return; }", panel)
+        self.assertIn("() => !ShellLocal.Plan.Jumble);", text(PROJECT / "ShellChrome.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn('ChromeWidgets.Empty("pane.close", PaneName(active) + PaneNotOpen);', frame)
+        self.assertNotIn("Pane not available", frame)
+        # U-4, U-5, U-7, U-10, U-15, U-16, U-21: what does not fit a part scrolls there, and the bar has the design
+        # system's width. A bar is as wide as its track's margins, so an empty track left every bar with no width.
+        theme = text(LAB / "app" / "Chrome" / "Ui" / "ChromeTheme.cs")
+        self.assertIn('var track = new StyleBoxEmpty(); track.SetContentMarginAll(t.Px("scrollbar.width") / 2f);', theme)
+        self.assertIn('theme.SetStylebox("scroll", type, track);', theme)
+        self.assertNotIn('theme.SetStylebox("scroll", type, new StyleBoxEmpty())', theme)
+        # U-3: read-only text is in the text colour, and a document's text wraps in its pane.
+        self.assertIn('theme.SetColor("font_readonly_color", type, text);', theme)
+        self.assertRegex(text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs"),
+                         r'TextEdit text = new\(\) \{ Name = "DocumentText", Editable = false, [^;]*WrapMode = TextEdit\.LineWrappingMode\.Boundary \};')
+        # U-5: a notebook cell's lines wrap in the dock.
+        self.assertRegex(text(LAB / "app" / "Chrome" / "Ui" / "NotebookColumn.cs"),
+                         r"var edit = new TextEdit \{ Name = EditName\(name\), ScrollFitContentHeight = true, [^;]*WrapMode = TextEdit\.LineWrappingMode\.Boundary \};")
+        # U-6: a setup row's line wraps on its own line, with the row's two buttons under it.
+        slot = text(LAB / "app" / "Chrome" / "Ui" / "SetupSlotView.cs")
+        self.assertIn('Label line = ChromeWidgets.Text(lines[i], "ReadoutLabel"); line.Name = RowLineName;', slot)
+        self.assertIn("row.AddChild(line); row.AddChild(act);", slot)
+        self.assertNotIn('ChromeWidgets.Text(lines[i], "ReadoutLabel", true)', slot)
+        # U-13: the applied layout's notice goes with the undo; both hosts withdraw it when a layout step is taken.
+        stale = self.good(); stale[10]["lines"] = [["frame", self.c.PREVIEW_SAID[9]]]
+        self.assertEqual(expect(stale, {}, None), ["step 10: the frame still says 'Applied the layout Stacked' after layout.undo"])
+        self.assertIn("if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); "
+                      "else frame.Unsay(LayoutPreviews.IsApplied);",
+                      text(PROJECT / "ShellChrome.cs"))
+        self.assertIn("if (Tracker.Execute(command, argument) is { } still) frame.Say(still, true); "
+                      "else frame.Unsay(LayoutPreviews.IsApplied);",
+                      text(LAB / "app" / "Live" / "LabDemo.cs"))
+        # U-14, U-32: the script player lays the frame out after its own step, so a frame of the capture does not
+        # pair the step's notice with the layout before it.
+        self.assertIn("if (_wait != -1) _frame.Flush();", text(PROJECT / "D02" / "ShellJumble.cs"))
+        # T-2: the rail's head is short, and the sentence it shortened is its tooltip.
+        self.assertIn('head.Text = $" Orbits \u00b7 {(ByOrbitId ? "orbit-id order" : OrbitRailModel.OrderLabel)} \u00b7 {SolvingDemo.Mark}";',
+                      text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
         untracked = self.good()
         for row in untracked:
             row["d03"]["c_views"]["layout_steps"] = None
@@ -2414,7 +2467,10 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertIn('public static string StaleReason(LayoutPreview preview) => "the layout changed after " + preview.Name + " was prepared; run " + preview.Id + " again";', previews)
         self.assertIn('Current == null ? NoPreview : id != null && id != Current.Id ? "no layout preview is named " + id : Stale ? StaleReason(Current) : null;', previews)
         self.assertIn('public static string PreparedLine(LayoutPreview preview) => preview.Name + ": a layout is prepared; its chip in the top bar opens it";', previews)
-        self.assertIn('public static string AppliedLine(LayoutPreview preview) => "Applied the layout " + preview.Name;', previews)
+        self.assertIn('public const string AppliedWords = "Applied the layout ";', previews)
+        self.assertIn("public static string AppliedLine(LayoutPreview preview) => AppliedWords + preview.Name;", previews)
+        # The read of U-13: a layout step withdraws the applied layout's line and no other.
+        self.assertIn("public static bool IsApplied(string notice) => notice.StartsWith(AppliedWords, StringComparison.Ordinal);", previews)
         self.assertIn('public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;', previews)
         scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
         self.assertIn('if (Prepared(command, entry, "Stacked", model => model.SetPairArrangement("stacked", .5))) break;', scripts)

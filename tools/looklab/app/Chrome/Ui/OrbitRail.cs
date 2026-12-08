@@ -82,7 +82,11 @@ public sealed partial class OrbitRail : PanelContainer
     public void Refresh()
     {
         TokenSet t = tokens();
-        head.Text = $" Orbits · {(ByOrbitId ? "orbit-id order" : "seed stage order")}: {OrbitRailModel.OrderLabel} · {SolvingDemo.Mark}";
+        // The outside review's T-2 (8 December 2026): the head is on every Solve frame, so it holds the order's label
+        // alone (ADR-D01.64: the seed stage order is "labelled as one admissible order"). The button beside it names
+        // the order ("by stage", "by id"), and the whole sentence is the head's tooltip.
+        head.Text = $" Orbits · {(ByOrbitId ? "orbit-id order" : OrbitRailModel.OrderLabel)} · {SolvingDemo.Mark}";
+        head.TooltipText = (ByOrbitId ? "Orbit-id order, a setting" : "The seed stage order: " + OrbitRailModel.OrderLabel) + ". The state never changes the order.";
         head.AddThemeColorOverride("font_color", t.C("text.dim"));
         order.Text = ByOrbitId ? "by id" : "by stage";
         typed.Text = Jump.Held ? "O" + Jump.Typed.PadRight(2, '_') : Undefined ? Numeral.Undefined.Word : "";
