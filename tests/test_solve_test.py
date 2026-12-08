@@ -1798,6 +1798,61 @@ class OutsideReview(Sandbox):
                                            player=FakeShell(window=window(640, 480)))
         self.assertEqual((code, record["status"], record["resolution"]), (0, "played", None))
 
+    def test_a16_a_unit_script_takes_the_players_pointer_step(self):
+        # The review's case: the validator refused D18's pointer step, so a unit could not move to a grip, pick with
+        # the pointer or drag out of a view, and the acceptance run could count no pick.
+        unit = "novice/lv5-wanted"
+        steps = [{"pointer": "move", "at": [0.02, 0.02]}, {"wait_ms": 800}, {"pointer": "press"},
+                 {"pointer": "move", "at": [0.5, 0.25], "in": "local", "dump": True}, {"pointer": "move", "to": "Code"},
+                 {"pointer": "release"}, {"chord": "Escape"}]
+        shell = FakeShell(["Target", "p3415"])
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, steps)), self.out("m1"), "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        played = shell.calls[0]["played"]["steps"]
+        self.assertEqual(played, [{"pointer": "move", "at": [0.02, 0.02], "quiet": True}, {"wait_ms": 800, "quiet": True},
+                                  {"pointer": "press", "quiet": True}, {"pointer": "move", "at": [0.5, 0.25], "in": "local"},
+                                  {"pointer": "move", "to": "Code", "quiet": True}, {"pointer": "release", "quiet": True}, {"chord": "Escape"}])
+        # The steps are the player's own: its script for D18 uses the same fields.
+        d18 = load(ROOT / "renderer" / "shell" / "d02_scripts" / "d03-d-view-drag.json")["steps"]
+        fields = {key for step in d18 if "pointer" in step for key in step}
+        self.assertEqual(fields, {"pointer", "at", "to"})
+        self.assertEqual({step["pointer"] for step in d18 if "pointer" in step}, set(solve_test.POINTER_ACTS))
+        driver = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        for field in ('step.TryGetProperty("pointer", out var pointer)', 'step.TryGetProperty("at", out var fractions)',
+                      'step.TryGetProperty("in", out var pointerView) && pointerView.GetString() == "local"', 'step.TryGetProperty("to", out var target)'):
+            self.assertIn(field, driver)
+        # A dump names the steps since the last one, a pointer step by its act and its place; the record counts the
+        # presses, and the keystroke model a hand to the mouse, three points and two button acts.
+        dumps = [json.loads(line) for line in (self.out("m1") / "unit" / "dumps.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(dumps[1]["since"][0], {"kind": "pointer", "act": "move", "at": [0.02, 0.02]})
+        self.assertEqual(dumps[1]["since"][2:], [{"kind": "pointer", "act": "press"}, {"kind": "pointer", "act": "move", "at": [0.5, 0.25], "in": "local"}])
+        self.assertEqual(dumps[2]["since"][0], {"kind": "pointer", "act": "move", "to": "Code"})
+        self.assertEqual(record["pointer_presses"], 1)
+        K = solve_test.KLM
+        self.assertEqual(record["klm"], {"keys": 1, "clicks": 0, "pointer_moves": 3, "pointer_buttons": 2,
+                                         "seconds": round(K["K"] + K["H"] + 3 * K["P"] + 2 * K["B"], 2)})
+        # A script without one reads as before.
+        self.assertEqual(solve_test.klm({"steps": [{"chord": "A"}, {"click": "Commit"}]}),
+                         {"keys": 1, "clicks": 1, "seconds": round(K["K"] + K["H"] + K["P"] + 2 * K["B"], 2)})
+        # What the player would not play is refused before anything starts.
+        for n, (bad, word) in enumerate(((({"pointer": "drag"}), "pointer is one of move, press, release"),
+                                         ({"pointer": "press", "at": [0.1, 0.1]}, "carries no place"),
+                                         ({"pointer": "move"}, "one of the two"),
+                                         ({"pointer": "move", "at": [0.1, 0.1], "to": "Code"}, "one of the two"),
+                                         ({"pointer": "move", "at": [0.1, 1.5]}, "two fractions"),
+                                         ({"pointer": "move", "at": [0.1]}, "two fractions"),
+                                         ({"pointer": "move", "at": [0.1, True]}, "two fractions"),
+                                         ({"pointer": "move", "at": [0.1, 0.1], "in": "global"}, '"in" is "local"'),
+                                         ({"pointer": "move", "to": ""}, "a control's name"),
+                                         ({"pointer": "move", "to": "Code", "in": "local"}, "a control's name"),
+                                         ({"pointer": "move", "at": [0.1, 0.1], "ctrl": True}, "is one of chord"),
+                                         ({"chord": "A", "at": [0.1, 0.1]}, "is one of chord"))):
+            with self.subTest(step=bad):
+                with self.assertRaises(ValueError) as refused:
+                    solve_test.run_unit(unit, self.script(unit_script(unit, [bad], attempt=2)), self.out(f"bad{n}"), "chrome", player=FakeShell())
+                self.assertIn(word, str(refused.exception))
+                self.assertFalse(self.out(f"bad{n}").exists(), "a refused unit started")
+
     def test_b5_a_dump_that_holds_a_rooted_path_is_withheld(self):
         # The review's case: a reopened document's id was its path, the dump wrote it for every tab, and the unit
         # writer's filter knew only the leak words.

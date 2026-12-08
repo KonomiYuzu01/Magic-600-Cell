@@ -20,9 +20,14 @@ whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is n
 only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
 that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
 
-Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms or click; a click names a control by its
-visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that text,
-writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
+Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms, click or pointer; a click names a control by
+its visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that
+text, writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
+
+Pointer steps (the outside review's A-16). A pointer step is the D02 player's own (ADR-D03 D18), one act a step: "move"
+with "at": [fx, fy], fractions of Global's opening (of Local's with "in": "local"), or with "to", the name of a control
+that is on screen; "press" and "release", the left button's, where the pointer is. So a unit can move to a grip, pick
+with the pointer and drag out of a view, which the count of accidental twists per 100 picks (C10) needs.
 
 State fixtures (E-F4). A unit on a Jumble state plays on that state's session fixture, which d02_run passes only when
 work/build/d02-fixtures/<state>/fixture.json is written (startup.ps1 writes wj-ia-300's). A unit whose fixture is not
@@ -259,7 +264,10 @@ UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
 CAPS = {"attempts": 2, "steps": 400, "dumps": 12}
-STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms", "click")
+STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms", "click", "pointer")
+# A-16: a pointer step's acts, and the fields a move may carry beside its act.
+POINTER_ACTS = ("move", "press", "release")
+POINTER_FIELDS = ("at", "in", "to")
 # E-F2: a unit's click step names a control by its visible text; the D02 player's click_text clicks the one visible
 # control with that text (a button, a tab, an orbit rail cell) and refuses none or several.
 PLAYED_KIND = {"click": "click_text"}
@@ -442,8 +450,13 @@ def load_script(path: Path, unit: str) -> tuple[dict, str]:
         raise ValueError(f"{path.name}: a script has 1 to {CAPS['steps']} steps")
     for n, step in enumerate(steps, 1):
         kinds = [kind for kind in STEP_KINDS if kind in step] if isinstance(step, dict) else []
-        if len(kinds) != 1 or set(step) - {kinds[0], "dump"} or step.get("dump", True) is not True:
+        more = set(POINTER_FIELDS) if kinds == ["pointer"] else set()
+        if len(kinds) != 1 or set(step) - {kinds[0], "dump"} - more or step.get("dump", True) is not True:
             raise ValueError(f"{path.name}: step {n} is one of {', '.join(STEP_KINDS)}, with an optional \"dump\": true")
+        if kinds[0] == "pointer":
+            if pointer_problem(step) is not None:
+                raise ValueError(f"{path.name}: step {n}: {pointer_problem(step)}")
+            continue
         value = step[kinds[0]]
         good = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 60_000 \
             if kinds[0] == "wait_ms" else isinstance(value, str) and value != ""
@@ -536,12 +549,34 @@ def select(defects: list[dict], profile: str, fixture: str, seed: int) -> dict:
     return fits[seed % len(fits)] if fits else {"id": None, "change": []}
 
 
+def pointer_problem(step: dict) -> str | None:
+    """A-16: why a unit's pointer step is not one the D02 player plays, or None. A move goes to fractions of a view's
+    opening ("at", with "in": "local" for Local's) or to a named control ("to"), never both; a press and a release
+    carry nothing."""
+    act, at, to = step["pointer"], step.get("at"), step.get("to")
+    if act not in POINTER_ACTS:
+        return f"pointer is one of {', '.join(POINTER_ACTS)}"
+    if act != "move":
+        return None if not set(step) & set(POINTER_FIELDS) else f"a pointer {act} carries no place: it is where the pointer is"
+    if (at is None) == (to is None):
+        return "a pointer move goes to \"at\": [fx, fy] or to \"to\": a control's name, one of the two"
+    if to is not None:
+        return None if isinstance(to, str) and to != "" and "in" not in step else "\"to\" is a control's name, with no \"in\""
+    fractions = isinstance(at, list) and len(at) == 2 and all(
+        isinstance(f, (int, float)) and not isinstance(f, bool) and 0 <= f <= 1 for f in at)
+    if not fractions:
+        return "\"at\" is two fractions of the view's opening, each from 0 to 1"
+    return None if step.get("in", "local") == "local" else "\"in\" is \"local\", or is left out for Global"
+
+
 def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLAYED_RESOLUTION) -> dict:
     """The D02 player's script: the agent's steps, each quiet unless it asks for a dump, the last always dumped."""
     played = []
     for n, step in enumerate(steps):
         kind = next(kind for kind in STEP_KINDS if kind in step)
         entry = {PLAYED_KIND.get(kind, kind): step[kind]}
+        if kind == "pointer":  # A-16: the player's own step, with its place
+            entry.update({field: step[field] for field in POINTER_FIELDS if field in step})
         if n < len(steps) - 1 and not step.get("dump"):
             entry["quiet"] = True
         played.append(entry)
@@ -557,6 +592,8 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
 def step_name(step: dict) -> dict:
     """A step as a dump names it (E-F3): its kind and its key or text, never more."""
     kind = next(kind for kind in STEP_KINDS if kind in step)
+    if kind == "pointer":  # A-16: its act and its place
+        return {"kind": kind, "act": step[kind], **{field: step[field] for field in POINTER_FIELDS if field in step}}
     field = {"wait_ms": "ms", "text": "text", "click": "text"}.get(kind, "key")
     return {"kind": kind, field: step[kind]}
 
@@ -805,6 +842,8 @@ def score(script: dict, dumps: list[dict]) -> dict:
     steps = script["steps"]
     chords = [step["chord"] for step in steps if "chord" in step]
     return {"steps": len(steps), "operations": sum(1 for step in steps if "chord" in step or "text" in step),
+            # A-16: the presses of the pointer's button, each one a pick or a drag's start (C10's count per 100 picks)
+            "pointer_presses": sum(1 for step in steps if step.get("pointer") == "press"),
             "keys": sorted(set(chords)), "recoveries": sum(1 for chord in chords if chord in RECOVERY_KEYS),
             "words": sum(len(text.split()) for dump in dumps for _, text in dump.get("lines", [])),
             "dumps": len(dumps), "klm": klm(script)}
@@ -843,10 +882,12 @@ SETUPS = {False: "setups that orient: no wrong frame", True: "with transfers: tw
 
 def klm(script: dict) -> dict:
     """The keystroke-level model's physical time of a unit's script: a key press for each key of a chord, each typed
-    character and each key held; for each click a hand to the mouse, a point, and the button down and up. A wait is the
-    window's and not the solver's, and a release ends a key already counted. Mental acts are not a script's to say:
-    the estimate adds them."""
-    keys = clicks = 0
+    character and each key held; for each click a hand to the mouse, a point, and the button down and up; for each
+    pointer move a point, and for each press or release of its button one button act (A-16; the hand is counted as on
+    the mouse through a run of pointer steps). A wait is the window's and not the solver's, and a release ends a key
+    already counted. Mental acts are not a script's to say: the estimate adds them."""
+    keys = clicks = points = buttons = hands = 0
+    pointing = False
     for step in script["steps"]:
         if "chord" in step or "hold" in step:
             keys += len([key for key in step.get("chord", step.get("hold")).split("+") if key]) or 1
@@ -854,8 +895,18 @@ def klm(script: dict) -> dict:
             keys += len(step["text"])
         elif "click" in step:
             clicks += 1
-    seconds = keys * KLM["K"] + clicks * (KLM["H"] + KLM["P"] + 2 * KLM["B"])
-    return {"keys": keys, "clicks": clicks, "seconds": round(seconds, 2)}
+        elif "pointer" in step:
+            hands += 0 if pointing else 1
+            points += step["pointer"] == "move"
+            buttons += step["pointer"] != "move"
+        if "wait_ms" not in step:
+            pointing = "pointer" in step
+    seconds = (keys * KLM["K"] + clicks * (KLM["H"] + KLM["P"] + 2 * KLM["B"])
+               + hands * KLM["H"] + points * KLM["P"] + buttons * KLM["B"])
+    doc = {"keys": keys, "clicks": clicks, "seconds": round(seconds, 2)}
+    if hands:  # only a script with pointer steps carries their counts, so every other record reads as before
+        doc.update(pointer_moves=points, pointer_buttons=buttons)
+    return doc
 
 
 def star_counts(path: Path = STAR_COUNTS) -> dict:
