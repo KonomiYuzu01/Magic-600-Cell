@@ -92,6 +92,12 @@ tab's title or an orbit rail cell's name. Nothing else is clicked by text. The o
 clicked; if none or more than one has it, nothing is clicked. Each record's "since" lists the steps played since the \
 record before, and gives each click's outcome there: clicked, not found, or ambiguous with how many matched.
 - "wait_ms": a pause, in milliseconds from 0 to {max_wait}.
+- "pointer": the mouse, one act a step: "move", "press" or "release". A move names where to: \
+{{"pointer": "move", "at": [x, y]}} goes to a place in the Global view, with x and y as fractions of the view's \
+opening from 0 to 1, across and down; add "in": "local" for the Local view. {{"pointer": "move", "to": "Code"}} goes \
+onto a control by its name, and the editor's text is named Code. {{"pointer": "press"}} and \
+{{"pointer": "release"}} press and let go the left button where the pointer is, and carry nothing else. A press, \
+then moves, then a release make a drag; a press and a release at one place make a click there.
 "dump": true records the screen after that step. The start and the last step are always recorded.
 
 Limits, checked before anything plays: 1 to {max_steps} steps, and at most {max_dumps} screen records in all (the start, \
