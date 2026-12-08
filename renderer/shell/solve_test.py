@@ -1226,8 +1226,10 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
     # N1: only the driver's own fields are checked for leak words; the agent's words are its own (AGENT_FIELDS).
     if leaks(json.dumps(own(doc), ensure_ascii=False)):
         raise ValueError(f"{answer_path.name}: the answer file holds a leak word outside the agent's own words")
-    if (fixture.get("answer") or {}).get("kind") != "value":
-        raise ValueError(f"{fixture_id} is judged on its screen, not on an answer")
+    # The acceptance run of 8 December 2026: a fixture judged on its screen refused every answer file, so the findings
+    # and friction of its played attempts never reached the report (lv4-protect, lv7-macro and lv8-star). Its answer
+    # file now carries them; any answer it gives is recorded and never completes the attempt, as the screen alone does.
+    screen = (fixture.get("answer") or {}).get("kind") != "value"
     key = unit_key(profile, fixture_id, seed, seed is not None)
     attempt = doc["attempt"]
     played = [(folder, record) for folder, record in nearby(out, RECORD, ledgers)
@@ -1255,7 +1257,8 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
     dumps = [json.loads(line) for line in dumps_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     answered = {"format": ANSWERED_FORMAT, "unit": unit, "key": key, "attempt": attempt,
                 "script_sha256": record.get("script_sha256"), "answer_sha256": hashlib.sha256(raw).hexdigest(),
-                "answer": doc["answer"], "completed": completed(fixture, {"answer": doc["answer"]}, dumps),
+                "answer": doc["answer"],
+                "completed": None if screen else completed(fixture, {"answer": doc["answer"]}, dumps),
                 "findings": findings, "friction": friction(doc, unit)}
     if leaks(json.dumps(own(answered), ensure_ascii=False)):
         raise RuntimeError("the answer's record would hold a leak word outside the agent's own words")
