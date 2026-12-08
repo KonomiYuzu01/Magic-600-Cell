@@ -961,6 +961,39 @@ public sealed class ShellChrome
         Describe();
     }
 
+    // ADR-D03 C23 (ADR-D01.36, .45; D03-F-02): each drawn view's line. Its gestures are the shell's own, as icons
+    // with their words on the line's row: the pointer's with D02 on, the pick and the menu with a session, and
+    // Global's twist keys last. Its values end with the view's zoom, set and effective where the two differ. Local
+    // has the same line as Global, without the keys and the revision.
+    private void DescribeViewLines()
+    {
+        if (!GodotObject.IsInstanceValid(Frame)) return;
+        _linesSaid = LinesNow();
+        bool session = _linesSaid.Session;
+        if (_live)
+            Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),
+                ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));
+        else
+            Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);
+        if (Frame.LocalDrawn)
+            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));
+        else
+            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);
+    }
+
+    private ((double Asked, double? Limit) Global, (double Asked, double? Limit) Local, bool Session) _linesSaid;
+    private static ((double Asked, double? Limit) Global, (double Asked, double? Limit) Local, bool Session) LinesNow() =>
+        (ViewLines.ZoomOf(HostLibrary.View), ViewLines.ZoomOf(HostLibrary.Local), ViewLines.Session?.Invoke() == true);
+
+    /// <summary>C23: the views' lines again when what they say changed outside a new revision: a view's zoom or its
+    /// limit (the wheel, a new opening shape), and the session opening after the chrome was made. The shell asks once a
+    /// frame, and nothing is written while all three are as last said.</summary>
+    public void FollowViewLines()
+    {
+        if (_linesSaid == LinesNow()) return;
+        DescribeViewLines();
+    }
+
     private void Describe()
     {
         if (!GodotObject.IsInstanceValid(Frame))
@@ -974,14 +1007,9 @@ public sealed class ShellChrome
         if (_live)
         {
             Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
-            Frame.Global.SetStatus(null, new[] { "J K L: twist", "Shift: inverse" }, "revision " + _shown.ToString(CultureInfo.InvariantCulture));
-        }
-        else
-        {
-            Frame.Global.SetStatus("not drawn", Array.Empty<string>(), null);
         }
         Frame.Local.ClearMarks();
-        Frame.Local.SetStatus(Frame.LocalDrawn ? null : "not drawn yet", Array.Empty<string>(), null);
+        DescribeViewLines();
         ViewLink.Mark(Frame, _rotationLink);
         // C12: the switchers read the present presets' names again.
         _presets?.Refresh();

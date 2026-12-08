@@ -78,6 +78,9 @@ public sealed partial class ViewFrame : PanelContainer
     // A view's readout rows: the footer's full width, above its name line, each row wrapping by whole readouts.
     public VBoxContainer Readouts { get; } = new() { Name = "Readouts", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     public Label Status { get; } = Named(ChromeWidgets.Text("", "DimLabel", true), "Status");
+    // ADR-D03 C23 (ADR-D01.45; D03-F-02): the view's gestures, each an icon with its words, on a row of their own
+    // under the status line. The row wraps by whole gestures, and it is not there while the view has no gesture.
+    public HFlowContainer Gestures { get; } = new() { Name = "GestureRow", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private static Label Named(Label label, string name) { label.Name = name; return label; }
     // The footer's tools and readouts wrap onto a second line rather than widen the frame past the window.
     public HFlowContainer Tools { get; } = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 4, Alignment = FlowContainer.AlignmentMode.End };
@@ -111,6 +114,9 @@ public sealed partial class ViewFrame : PanelContainer
         Status.AutowrapMode = TextServer.AutowrapMode.WordSmart; Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         var statusRow = new MarginContainer { Name = "StatusRow" }; statusRow.AddThemeConstantOverride("margin_left", tokens.Px("space.2"));
         statusRow.AddChild(Status); lines.AddChild(statusRow);
+        var gestureRow = new MarginContainer { Name = "GestureMargin", Visible = false }; gestureRow.AddThemeConstantOverride("margin_left", tokens.Px("space.2"));
+        Gestures.AddThemeConstantOverride("h_separation", tokens.Px("space.3")); Gestures.AddThemeConstantOverride("v_separation", 0);
+        gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);
         var row = new HBoxContainer(); lines.AddChild(row);
         var pad = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.2"), 0) }; row.AddChild(pad);
         row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);
@@ -124,25 +130,55 @@ public sealed partial class ViewFrame : PanelContainer
         Slot.AddChild(Marks);
     }
 
-    // Hovered element, gestures, then set and effective values; the full line stays on hover of the line itself.
-    public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values)
+    // Hovered element, then set and effective values; the full line stays on hover of the line itself. The gestures
+    // are written as "what the hand does: what it does" and shown on their own row (C23).
+    public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values) => SetStatus(hovered, ViewGestures.Of(gestures), values);
+
+    public void SetStatus(string? hovered, IReadOnlyList<ViewGesture> gestures, string? values)
     {
+        bool same = status.Gestures.SequenceEqual(gestures);
         status = (hovered, gestures, values);
+        if (!same) ShowGestures();
         RefreshStatus();
     }
+
+    // C23: the row's gestures, from the first, under the line's cap; each is the icon of what the hand does and the
+    // gesture's words. With no icon font the words stand alone, since they name the gesture already. Every gesture,
+    // the ones the cap leaves out too, is in the row's tooltip.
+    private void ShowGestures()
+    {
+        foreach (Node chip in Gestures.GetChildren()) { Gestures.RemoveChild(chip); chip.QueueFree(); }
+        int kept = ViewGestures.Kept(status.Gestures);
+        foreach (ViewGesture gesture in status.Gestures.Take(kept))
+        {
+            var chip = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; chip.AddThemeConstantOverride("separation", tokens.Px("space.1"));
+            if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }
+            Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);
+            Gestures.AddChild(chip);
+        }
+        Gestures.TooltipText = ViewGestures.Line(status.Gestures);
+        if (Gestures.GetParent() is Control row) row.Visible = kept > 0;
+    }
+
+    /// <summary>What the host last set: its word for the view, the view's gestures and its values.</summary>
+    public (string? Host, IReadOnlyList<ViewGesture> Gestures, string? Values) StatusSet => status;
+
+    /// <summary>The gestures the row shows now, as (icon, words), in order.</summary>
+    public IReadOnlyList<ViewGesture> GesturesShown => Gestures.GetChildren().OfType<HBoxContainer>()
+        .Select(chip => chip.GetChildren().OfType<Label>().Last()).Select(words => new ViewGesture(words.GetMeta("gesture").AsString(), words.Text)).ToArray();
 
     // ADR-D03 C5 (D03-F-02 part): the element under the pointer, named for the status line's head when the host gives
     // the view no word of its own; the line is composed again when it changes.
     public Func<string?>? Hovered { get; set; }
-    private (string? Host, IReadOnlyList<string> Gestures, string? Values) status = (null, Array.Empty<string>(), null);
+    private (string? Host, IReadOnlyList<ViewGesture> Gestures, string? Values) status = (null, Array.Empty<ViewGesture>(), null);
 
     public void RefreshStatus()
     {
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
-        // ADR-D03.19: the present pick layer is named after the view's gestures.
-        IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();
-        Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, gestures, status.Values));
-        Status.TooltipText = FullText.Line(keyNote, fullText, StatusLine.Compose(head, gestures, status.Values, 4096));
+        // ADR-D03.19: the present pick layer is named after the hovered element. C23: the gestures have their own row.
+        IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };
+        Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));
+        Status.TooltipText = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values, 4096));
     }
 
     // ADR-D03.19 (C12): the pick layer's mark in the slot pick.layer, and the layer named on the status line. A change

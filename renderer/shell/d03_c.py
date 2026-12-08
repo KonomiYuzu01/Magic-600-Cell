@@ -1168,6 +1168,114 @@ EXPECT[LINK_MARK] = expect_link_mark
 IN_SAMPLE_MODE.add(LINK_MARK)
 
 
+# C23 (ADR-D01.36, .45; D03-F-02): each main view's line. The dump has each view's gesture row as shown (each
+# gesture's icon and words), how many of them carry a drawn glyph, every gesture on the row's tooltip, and the view's
+# zoom as the wheel asked for it with the largest factor the core's limit allows (`d03.c_views.view_lines`).
+LINES = "d03-c-view-lines"
+LINES_STEPS = ["start", "wait 2500 ms", "wheel 3", "wait 800 ms", "wheel 40 in local", "wait 1200 ms",
+               "wheel -80 in local", "wait 1200 ms", "wheel -3", "wait 800 ms"]
+# The shell's gestures in a view (D03/ViewLines.cs), in the row's order, and Global's twist keys after them.
+LINES_POINTER = ["drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select",
+                 "right click: menu"]
+LINES_KEYS = ["J K L: twist", "Shift: inverse"]
+LINES_CAP, LINES_JOIN, LINES_NOTCH, LINES_MOST = 96, "  \u00b7  ", 1.1, 16
+# The factor each view's wheel has asked for at each wait: Global's, then Local's.
+LINES_ASKED = {1: (1, 1), 3: (LINES_NOTCH ** 3, 1), 5: (LINES_NOTCH ** 3, LINES_MOST), 7: (LINES_NOTCH ** 3, .5),
+               9: (1, .5)}
+
+
+def gesture_icon(words: str) -> str:
+    """The icon of a gesture written as "what the hand does: what it does" (ViewGestures.Of)."""
+    act = words.split(":")[0].strip().lower()
+    return ("gesture.drag" if act.endswith("drag") else "gesture.click" if act.endswith("click")
+            else "gesture.wheel" if act == "wheel" else "bind.key")
+
+
+def gestures_kept(gestures: list[str], cap: int = LINES_CAP) -> int:
+    """How many gestures a row shows: from the first, while their joined words stay under the cap."""
+    length = kept = 0
+    for words in gestures:
+        length += (len(LINES_JOIN) if kept else 0) + len(words)
+        if length > cap:
+            break
+        kept += 1
+    return kept
+
+
+def zoom_times(factor: float) -> str:
+    from decimal import ROUND_HALF_UP, Decimal
+    shown = Decimal(factor).quantize(Decimal("0.1") if factor >= 10 else Decimal("0.01"), rounding=ROUND_HALF_UP)
+    text = format(shown, "f")
+    return "\u00d7" + (text.rstrip("0").rstrip(".") if "." in text else text)
+
+
+def zoom_words(asked: float, limit: float | None) -> str | None:
+    """A view's zoom on its line (ViewValues.Zoom): nothing at the opening zoom, the factor alone where the view
+    draws what was asked, and both where the limit allows less."""
+    drawn = limit if limit is not None and limit < asked else asked
+    if abs(asked - 1) < .005 and abs(drawn - 1) < .005:
+        return None
+    if abs(asked - drawn) < .005:
+        return "zoom " + zoom_times(asked)
+    return f"zoom {zoom_times(asked)} asked, {zoom_times(drawn)} drawn"
+
+
+def expect_view_lines(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps != LINES_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    cut = None
+    for step, asked_now in LINES_ASKED.items():
+        dump = dumps[step]
+        lines, status = views(dump).get("view_lines") or {}, views(dump).get("status_lines") or {}
+        for view, asked, keys in (("Global", asked_now[0], LINES_KEYS), ("Local", asked_now[1], [])):
+            line, every = lines.get(view) or {}, LINES_POINTER + keys
+            shown = [[gesture_icon(words), words] for words in every[:gestures_kept(every)]]
+            if line.get("row") is not True or line.get("shown") != shown:
+                problems.append(f"step {step}: {view}'s gesture row shows {line.get('shown')!r} (on screen "
+                                f"{line.get('row')!r}), not {shown!r}")
+            if line.get("all") != LINES_JOIN.join(every):
+                problems.append(f"step {step}: {view}'s row names {line.get('all')!r} on its tooltip, not every gesture")
+            # With the icon font each gesture has its glyph; without it the words stand alone.
+            if line.get("glyphs") not in (0, len(shown)):
+                problems.append(f"step {step}: {view}'s row draws {line.get('glyphs')!r} glyphs for {len(shown)} gestures")
+            on_screen = _RUN.texts(dump, "view:" + view) if _RUN is not None else []
+            missing = [words for _, words in shown if words not in on_screen]
+            if _RUN is not None and missing:
+                problems.append(f"step {step}: {view}'s frame does not show {missing!r}")
+            said = str(status.get(view) or "")
+            carried = [words for words in every if words in said]
+            if carried:
+                problems.append(f"step {step}: {view}'s status line still carries {carried!r}")
+            zoom = line.get("zoom") or {}
+            if not isinstance(zoom.get("asked"), (int, float)) or abs(zoom["asked"] - asked) > 1e-6 * asked:
+                problems.append(f"step {step}: {view}'s wheel asked for {zoom.get('asked')!r}, not {asked!r}")
+                continue
+            limit = zoom.get("limit")
+            words = zoom_words(zoom["asked"], limit)
+            if view == "Local" and step == 5 and isinstance(limit, (int, float)):
+                cut = limit < LINES_MOST - .005
+            tail = said.split(LINES_JOIN)[-1] if LINES_JOIN in said else ""
+            if view == "Global":
+                # Global's values are its revision, then its zoom.
+                wanted = tail.split("  zoom ")[0] + ("  " + words if words else "")
+                if not tail.startswith("revision ") or tail != wanted:
+                    problems.append(f"step {step}: Global's status line ends {tail!r}, not with its revision and "
+                                    f"{words!r}")
+            elif (tail if tail.startswith("zoom ") else None) != words or ("zoom " in said) != (words is not None):
+                problems.append(f"step {step}: Local's status line reads {said!r}, not ending with {words!r}")
+    if cut is not None:
+        print(f"{LINES}: at the largest zoom the core's limit {'cuts' if cut else 'does not cut'} Local's zoom")
+    return problems
+
+
+EXPECT[LINES] = expect_view_lines
+IN_SAMPLE_MODE.add(LINES)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

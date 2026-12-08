@@ -682,7 +682,7 @@ class A10(unittest.TestCase):
         has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
         has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
         # A21: a key's notice still comes first; a shortened label's full text is next (FullText.Line).
-        has(self, "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, gestures, status.Values));", frame)
+        has(self, "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", frame)
         has(self, "public static string Line(string? keyNote, string? full, string composed) => keyNote ?? full ?? composed;",
             text(LAB / "app" / "Chrome" / "Model" / "FullText.cs"))
         has(self, "message = null; ClearKeyNote(); }", frame)

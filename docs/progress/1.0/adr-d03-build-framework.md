@@ -2958,6 +2958,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 80 | With `--d02 --sample`: open the finder and run "Jump to orbit by number". The rail shows "O__" beside its label. Type 1 and 2: the working orbit becomes O12 and the "O__" goes. Run the row again, type 0 and press Esc: nothing changes and the "O__" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row. | A23 |
 | 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, "Wide views" and "Plain", join the layout bar, the window shows Wide views, and the line says "Loaded 2 layouts". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is. | A20 |
 | 82 | With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in "…" (a move under a History entry does). Rest the pointer on that line: the status line of the view the keys go to reads the line's whole text, and the other view's line does not change. Move the pointer off: the status line is the view's own again. A line that is drawn whole changes nothing. Say whether the status line is the right place beside the tooltip, which shows the same text a moment later, and whether a long text that wraps the status line over several rows moves the view too much. | A21 |
+| 83 | With `--d02 --sample`: look under each view's status line. A row names the view's gestures, each with a small icon: "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan" and "click: select"; rest the pointer on the row and the tooltip adds the menu and, in Global, the twist keys. Turn the wheel in Global: its status line ends with the zoom, as "zoom ×1.33". Turn the wheel in Local as far in as it goes: if the line reads "zoom ×16 asked, ×14.2 drawn", the core's limit stopped the zoom before the wheel's. Say whether the icons read as a drag, a wheel and a click, whether the five gestures are the right five in the right order, whether the row costs the view too much height, and whether the zoom should show when the view draws what was asked. | C23 |
 
 ### 12.7 The second wave
 
@@ -3485,6 +3486,40 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   values where the two differ (the zoom asked for against the zoom the view's limit allows), under the line's cap.
   Local gets its own line.
 - **Machine:** L, F. 5 hours.
+- **As built:**
+  - Each main view has a row of its gestures under its status line. A gesture is the icon of what the hand does
+    and the gesture in words: a drag (`gesture.drag`), the wheel (`gesture.wheel`), a click (`gesture.click`),
+    and for a key the key binding's icon. The three new icons are in the icon set, on glyphs of the pinned icon
+    font that no other icon uses. Where the icon font is not installed the words stand alone.
+  - The row is a line of its own, so the hovered name no longer pushes a gesture out. It shows gestures from the
+    first while their words stay under the line's cap of 96 characters, and its tooltip names every gesture.
+    The row wraps by whole gestures, and a view with no gesture has no row.
+  - The status line keeps the hovered element, the pick layer and the values, and no longer carries the
+    gestures. A host still writes a gesture as "what the hand does: what it does"; the model reads the icon
+    from the first part (`ViewGestures.Of`), so Look Lab's two lines became drags without a change to its host.
+  - The shell names the gestures it takes in a view: "drag: turn", "right drag: turn in 4D", "wheel: zoom" and
+    "Ctrl+drag: pan" with D02 on, "click: select" and "right click: menu" with a session open, and Global's
+    twist keys last. The cap shows the first five; the menu and the keys are on the tooltip.
+  - Local has the same row as Global without the keys. Before this step Local's line named no gesture.
+  - A view's zoom is its set and effective value. At the opening zoom the line says nothing. Where the view
+    draws the zoom the wheel asked for, the line ends "zoom ×1.33". Where the core's limit allows less, it
+    says both: "zoom ×16 asked, ×14.2 drawn". The limit is the core's largest zoom over the view's opening
+    zoom, the product the shell already caps before it sends a zoom (`ShellShape.ZoomLimit`).
+  - The lines follow the zoom and the session once a frame and write only when one of them changed, so a wheel
+    notch, a new opening shape and a session that opens after the chrome was made all reach the line.
+  - The window script `d03-c-view-lines` turns the wheel in Global and in Local (the driver's wheel step takes
+    `"in": "local"`). Its expectation holds each row's gestures, icons and tooltip, that no status line carries a
+    gesture, and each line's zoom against the dump's own asked factor and limit. It prints whether the limit
+    cut Local's largest zoom in the run's window, since Local's opening zoom follows its pane's shape.
+  - Checks: the console test `D03C23TheViewLinesGesturesAndValues`, the Look Lab check's line
+    `LOOKLAB_D03_VIEW_LINES` and the class `C23ViewLines` in `tests/test_d03_c.py`. The step has no Windows
+    evidence until a full-tier run plays `d03-c-view-lines`; the glyphs are drawn only where the icon font is
+    installed, which this Linux session's lane is not.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks, as before: the gestures' words
+    moved from the status line to the row, and an icon is no word.
+  - Not built: a set and effective pair other than the zoom (the pan is clamped without a word), a gesture
+    row for a free view, the twist keys as the grip's key map names them (the row writes J, K and L), and
+    icons that tell a left drag from a right drag.
 
 **D18. A drag out of a view into the editor.** ADR-D01.58; D03-E-07.
 - **Add:** a sticker kind of typed reference beside the cell's. A drag that starts on the selected piece in a view

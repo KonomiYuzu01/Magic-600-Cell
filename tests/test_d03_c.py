@@ -1353,7 +1353,8 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         self.assertIn("ReplaceMarks(added[at].Mark.Glyph, mark);", show)
         # The status line names the layer only where the host asks for it.
         self.assertIn("string? words = named ? PickLayer.Status(layers) : null;\n        if (pickLayer != words) { pickLayer = words; RefreshStatus(); }", show)
-        self.assertIn("IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();", frame)
+        # C23: the gestures have a row of their own, so the layer's words follow the hovered element.
+        self.assertIn("IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };", frame)
         # Both sample hosts show the mark through the frame, with the layer keys of the one table. The shell's hosts ask
         # for the words on the status line; Look Lab's own host does not, so its screens keep their words (the A5
         # sweep's word limits: two views, two words each).
@@ -3125,6 +3126,204 @@ class C24LinkMarkClick(unittest.TestCase):
         for words in ("ADR-D01.41; D03-C-04", "- **As built:**", "`camera.link`", "`d03-c-link-mark`", "The row keeps no key", "Not built"):
             self.assertIn(words, step)
         self.assertIn("| 79 | With `--d02 --sample`: put the pointer on the mark \"rotation\" on Global's border", framework)
+
+
+class C23ViewLines(unittest.TestCase):
+    """C23 (ADR-D01.36, .45; D03-F-02): each main view's line shows its gestures as icons with their words, on a row
+    under the status line, and the view's zoom as a set and an effective value where the two differ. The behaviour is
+    the console test's and the Look Lab check's; these pin the lines they stand on, that the shell names the gestures
+    it really takes, and what a window run reads."""
+
+    FRAME = LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"
+
+    def test_the_model_names_the_hands_act_and_keeps_gestures_under_the_cap(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewGestures.cs")
+        for line in ('public sealed record ViewGesture(string Icon, string Words);',
+                     'public const string Drag = "gesture.drag", Wheel = "gesture.wheel", Click = "gesture.click", Keys = "bind.key";',
+                     'string icon = act.EndsWith("drag", StringComparison.Ordinal) ? Drag : act.EndsWith("click", StringComparison.Ordinal) ? Click : act == "wheel" ? Wheel : Keys;',
+                     "public static int Kept(IReadOnlyList<ViewGesture> gestures, int cap = StatusLine.Cap)",
+                     "length += (kept == 0 ? 0 : StatusLine.Separator.Length) + gesture.Words.Length;",
+                     "double drawn = limit is double most && most < asked ? most : asked;",
+                     "if (Math.Abs(asked - 1) < Slack && Math.Abs(drawn - 1) < Slack) return null;",
+                     'return Math.Abs(asked - drawn) < Slack ? "zoom " + Times(asked) : $"zoom {Times(asked)} asked, {Times(drawn)} drawn";'):
+            self.assertIn(line, model)
+        # The three icons are the icon set's, each with a glyph no other icon has; a key has the key binding's icon.
+        icons = json.loads(text(LAB / "data" / "design" / "icons.json"))["icons"]
+        self.assertEqual(icons["gesture.drag"], {"glyph": "hand-grab", "fallback": "d"})
+        self.assertEqual(icons["gesture.wheel"], {"glyph": "mouse", "fallback": "w"})
+        self.assertEqual(icons["gesture.click"], {"glyph": "pointer", "fallback": "c"})
+        self.assertIn("bind.key", icons)
+        self.assertEqual(len({entry["glyph"] for entry in icons.values()}), len(icons))
+        # The Python mirror the window run uses agrees with the model's rules.
+        c = imported("d03_c")
+        self.assertEqual((c.LINES_CAP, c.LINES_JOIN), (96, "  \u00b7  "))
+        self.assertEqual((c.gestures_kept(c.LINES_POINTER + c.LINES_KEYS), c.gestures_kept(c.LINES_POINTER)), (5, 5))
+        self.assertEqual((c.gestures_kept(c.LINES_POINTER, 10), c.gestures_kept(c.LINES_POINTER, 9), c.gestures_kept([])), (1, 0, 0))
+        self.assertEqual([c.gesture_icon(words) for words in c.LINES_POINTER + c.LINES_KEYS],
+                         ["gesture.drag", "gesture.drag", "gesture.wheel", "gesture.drag", "gesture.click", "gesture.click",
+                          "bind.key", "bind.key"])
+        self.assertEqual([c.zoom_words(1, None), c.zoom_words(1, 14.2), c.zoom_words(2, None), c.zoom_words(1.1 ** 3, 55.65),
+                          c.zoom_words(.5, 14.2), c.zoom_words(16, 14.222), c.zoom_words(16, 18), c.zoom_words(1, .5)],
+                         [None, None, "zoom \u00d72", "zoom \u00d71.33", "zoom \u00d70.5", "zoom \u00d716 asked, \u00d714.2 drawn",
+                          "zoom \u00d716", "zoom \u00d71 asked, \u00d70.5 drawn"])
+
+    def test_the_frame_has_a_row_of_gestures_and_a_status_line_without_them(self):
+        frame = text(self.FRAME)
+        for line in ('public HFlowContainer Gestures { get; } = new() { Name = "GestureRow", SizeFlagsHorizontal = SizeFlags.ExpandFill };',
+                     'var gestureRow = new MarginContainer { Name = "GestureMargin", Visible = false };',
+                     "gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);",
+                     # The hosts' written gestures go through the model; the same gestures again build nothing.
+                     "public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values) => SetStatus(hovered, ViewGestures.Of(gestures), values);",
+                     "bool same = status.Gestures.SequenceEqual(gestures);", "if (!same) ShowGestures();",
+                     "int kept = ViewGestures.Kept(status.Gestures);",
+                     "foreach (ViewGesture gesture in status.Gestures.Take(kept))",
+                     # An icon only where the icon font has its glyph; the words are there always.
+                     'if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }',
+                     'Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);',
+                     "Gestures.TooltipText = ViewGestures.Line(status.Gestures);",
+                     "if (Gestures.GetParent() is Control row) row.Visible = kept > 0;",
+                     "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));"):
+            self.assertIn(line, frame)
+        # The row sits between the status line and the name's row.
+        self.assertLess(frame.index("statusRow.AddChild(Status); lines.AddChild(statusRow);"), frame.index("gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);"))
+        self.assertLess(frame.index("gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);"), frame.index("var row = new HBoxContainer(); lines.AddChild(row);"))
+        self.assertNotIn("status.Gestures.Append(", frame)
+        # Look Lab's own host writes its gestures as before, and they become drags.
+        lab = text(LAB / "app" / "Live" / "LabFrame.cs")
+        self.assertIn('frame.Global.SetStatus(null, new[] { "drag: rotate 4D" },', lab)
+        self.assertIn('new[] { "drag: turn" }, null);', lab)
+
+    def test_the_shell_names_the_gestures_it_takes_and_follows_the_zoom(self):
+        c = imported("d03_c")
+        lines = text(PROJECT / "D03" / "ViewLines.cs")
+        quoted = lambda words: "{ " + ", ".join(f'"{word}"' for word in words) + " }"
+        self.assertIn("public static readonly string[] Pointer = " + quoted(c.LINES_POINTER[:4]) + ";", lines)
+        self.assertIn("public static readonly string[] WithSession = " + quoted(c.LINES_POINTER[4:]) + ";", lines)
+        self.assertIn("public static readonly string[] TwistKeys = " + quoted(c.LINES_KEYS) + ";", lines)
+        self.assertIn("(pointer ? Pointer : Array.Empty<string>()).Concat(pointer && session ? WithSession : Array.Empty<string>()).Concat(keys ? TwistKeys : Array.Empty<string>()));", lines)
+        self.assertIn("ShellJumble.On ? (ShellJumble.Zoom.Target(view), ShellShape.ZoomLimit(view)) : (1, null);", lines)
+        # The words are true to the shell's input: the drags' bindings, the pan, the wheel, the pick and the menu.
+        camera = text(PROJECT / "D02" / "ShellCamera.cs")
+        self.assertIn("(MouseButton.Right, false) => DragKind.Turn4D,", camera)
+        self.assertIn("(MouseButton.Left, false) => DragKind.Spin3D,", camera)
+        self.assertIn("_view = button.CtrlPressed ? viewAt(button.Position) : null;", text(PROJECT / "D02" / "ShellPan.cs"))
+        zoom = text(PROJECT / "D02" / "ShellZoom.cs")
+        self.assertIn("public const double MaxFactor = 16;", zoom)
+        self.assertIn("public const double Step = 1.1;", zoom)
+        self.assertEqual((c.LINES_NOTCH, c.LINES_MOST), (1.1, 16))
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("if (D02.ShellJumble.On && _session && !menuPointer)", shell)
+        self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", shell)
+        self.assertIn("menuChrome.OpenContextMenu(right.Position);", shell)
+        self.assertIn("if (D02.ShellJumble.On && D02.ShellJumble.Zoom.Follow(@event, ViewAt))", shell)
+        # The session's flag reaches the lines, and the lines follow the zoom once a frame.
+        self.assertIn("D03.ViewLines.Session = () => _session;", shell)
+        self.assertIn("D03.ViewLines.Session = null;", shell)
+        self.assertEqual(shell.count("_chrome?.FollowViewLines();"), 1)
+        # The limit is the core's largest zoom over the view's opening zoom, the same product ApplyZoom caps.
+        shape = text(PROJECT / "D02" / "ShellShape.cs")
+        self.assertIn("public static double? ZoomLimit(ulong view) =>", shape)
+        self.assertIn("? CoreZoomMax / zoom : null;", shape)
+        self.assertIn("shape[3] = (float)Math.Min(zoom * factor, CoreZoomMax);", shape)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        describe = chrome[chrome.index("    private void DescribeViewLines()"):chrome.index("    private void Describe()")]
+        for line in ("Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),",
+                     'ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));',
+                     'Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);',
+                     "Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));",
+                     'Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);',
+                     "if (_linesSaid == LinesNow()) return;"):
+            self.assertIn(line, describe)
+        self.assertEqual(chrome.count(".SetStatus("), 4)
+        self.assertIn("        Frame.Local.ClearMarks();\n        DescribeViewLines();\n", chrome)
+        # The dump and the script's wheel in Local.
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["view_lines"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)', rows)
+        for field in ('["row"] = view.Gestures.IsVisibleInTree(),', '["shown"] = view.GesturesShown.Select(gesture => new[] { gesture.Icon, gesture.Words }).ToArray(),',
+                      '["all"] = view.Gestures.TooltipText,', '["asked"] = asked, ["limit"] = limit'):
+            self.assertIn(field, rows)
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('var wheelInLocal = step.TryGetProperty("in", out var wheelView) && wheelView.GetString() == "local";', driver)
+        self.assertIn('_doing = "wheel " + notches.ToString(CultureInfo.InvariantCulture) + (wheelInLocal ? " in local" : "");', driver)
+        self.assertIn("var wheelOpening = wheelInLocal ? _frame.LocalOpening : _frame.Opening;", driver)
+
+    def dumps(self, limit: float = 14.222, glyphs: bool = True) -> list[dict]:
+        c = imported("d03_c")
+        out = []
+        for step, do in enumerate(c.LINES_STEPS):
+            asked = c.LINES_ASKED.get(step) or c.LINES_ASKED.get(step + 1) or (1, 1)
+            lines, status, screen = {}, {}, []
+            for view, factor, keys, most in (("Global", asked[0], c.LINES_KEYS, 55.65), ("Local", asked[1], [], limit)):
+                every = c.LINES_POINTER + keys
+                shown = [[c.gesture_icon(words), words] for words in every[:c.gestures_kept(every)]]
+                lines[view] = {"row": True, "shown": shown, "glyphs": len(shown) if glyphs else 0, "all": c.LINES_JOIN.join(every),
+                               "zoom": {"asked": factor, "limit": most}}
+                values = "  ".join(filter(None, ("revision 0" if view == "Global" else None, c.zoom_words(factor, most))))
+                status[view] = "nothing hovered" + (c.LINES_JOIN + values if values else "")
+                screen += [["view:" + view, status[view]]] + [["view:" + view, words] for _, words in shown]
+            out.append({"do": do, "sample": True, "lines": screen, "d03": {"c_views": {"view_lines": lines, "status_lines": status}}})
+        return out
+
+    def test_the_script_and_its_expectation(self):
+        c = imported("d03_c")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-c-view-lines.json"))
+        self.assertEqual((script["name"], script["puzzle"], script["format"], script["resolution"]),
+                         (c.LINES, "jumble-off", "magic600-d02-script/1", "2000x1200"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                             else f"wheel {step['wheel']}" + (" in local" if step.get("in") == "local" else "") for step in script["steps"]]
+        self.assertEqual(steps, c.LINES_STEPS)
+        self.assertIn(c.LINES, c.IN_SAMPLE_MODE)
+        self.assertIs(c.EXPECT[c.LINES], c.expect_view_lines)
+        expect = c.expect_view_lines
+        # Good runs: the limit cuts Local's largest zoom, or does not; with the icon font, or without.
+        for good in (self.dumps(), self.dumps(limit=18.3), self.dumps(glyphs=False)):
+            self.assertEqual(expect(good, {}, None), [])
+        said = self.dumps()[5]["d03"]["c_views"]["status_lines"]["Local"]
+        self.assertTrue(said.endswith("zoom \u00d716 asked, \u00d714.2 drawn"), said)
+        self.assertTrue(self.dumps(limit=18.3)[5]["d03"]["c_views"]["status_lines"]["Local"].endswith(c.LINES_JOIN + "zoom \u00d716"))
+
+        def broken(change) -> list[str]:
+            dumps = self.dumps()
+            change(dumps)
+            return expect(dumps, {}, None)
+
+        def lines(dumps, step, view):
+            return dumps[step]["d03"]["c_views"]["view_lines"][view]
+
+        def status(dumps, step):
+            return dumps[step]["d03"]["c_views"]["status_lines"]
+
+        self.assertTrue(any("the steps written were" in problem for problem in broken(lambda d: d[4].update(do="wheel 40"))))
+        self.assertIn("a step ran outside sample mode", broken(lambda d: d[3].update(sample=False)))
+        self.assertTrue(any(problem.startswith("step 1: Local's gesture row shows") for problem in broken(lambda d: lines(d, 1, "Local").update(row=False))))
+        self.assertTrue(any(problem.startswith("step 3: Global's gesture row shows")
+                            for problem in broken(lambda d: lines(d, 3, "Global")["shown"].append(["gesture.click", "right click: menu"]))))
+        self.assertTrue(any(problem.startswith("step 3: Global's row names")
+                            for problem in broken(lambda d: lines(d, 3, "Global").update(all=c.LINES_JOIN.join(c.LINES_POINTER)))))
+        self.assertTrue(any(problem.startswith("step 7: Local's row draws 3 glyphs") for problem in broken(lambda d: lines(d, 7, "Local").update(glyphs=3))))
+        self.assertTrue(any(problem.startswith("step 9: Global's status line still carries ['drag: turn']")
+                            for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "drag: turn" + c.LINES_JOIN + "revision 0"))))
+        self.assertTrue(any(problem.startswith("step 5: Local's wheel asked for 1") for problem in broken(lambda d: lines(d, 5, "Local")["zoom"].update(asked=1))))
+        self.assertTrue(any(problem.startswith("step 5: Local's status line reads") for problem in broken(lambda d: status(d, 5).update(Local="nothing hovered"))))
+        self.assertTrue(any(problem.startswith("step 5: Local's status line reads")
+                            for problem in broken(lambda d: status(d, 5).update(Local="nothing hovered" + c.LINES_JOIN + "zoom \u00d716"))))
+        self.assertTrue(any(problem.startswith("step 9: Global's status line ends")
+                            for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "revision 0  zoom \u00d71.33"))))
+        self.assertTrue(any(problem.startswith("step 3: Global's status line ends") for problem in broken(lambda d: status(d, 3).update(Global="nothing hovered"))))
+        self.assertTrue(any(problem.startswith("step 1: Local's status line reads")
+                            for problem in broken(lambda d: status(d, 1).update(Local="nothing hovered" + c.LINES_JOIN + "zoom \u00d72"))))
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn('("D03C23TheViewLinesGesturesAndValues", D03C23TheViewLinesGesturesAndValues),', text(LAB / "tests" / "D03CTests.cs"))
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        AViewsLineShowsItsGesturesAsIcons(frame, fault);\n", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_VIEW_LINES shown=5 of=8 glyphs={glyphs} none=1");', check)
+        self.assertIn("finally { shown.SetStatus(before.Host, before.Gestures, before.Values); }", check)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**C23. The view status line's gestures and values.**"):framework.index("**D18. ")]
+        for words in ("ADR-D01.36, .45; D03-F-02", "- **As built:**", "`d03-c-view-lines`", "`gesture.drag`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 83 | With `--d02 --sample`: look under each view's status line.", framework)
 
 
 if __name__ == "__main__":

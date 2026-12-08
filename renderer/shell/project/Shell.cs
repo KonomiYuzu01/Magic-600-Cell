@@ -196,6 +196,8 @@ public partial class Shell : Control
                 var frame = _chrome.Frame;
                 // ADR-D03 C4 and C6: track C's dump reads the frame (its pane heads and the texts that do not fit).
                 D03.RowsC.Frame = () => _chrome?.Frame;
+                // ADR-D03 C23: the views' lines name the pick and the menu only while a session is open.
+                D03.ViewLines.Session = () => _session;
                 frame.PaneMarksShown = true;
                 // Track C's hooks go with this chrome: cleared when its frame leaves the tree, unless a newer chrome set them.
                 var made = _chrome;
@@ -204,6 +206,7 @@ public partial class Shell : Control
                     if (!ReferenceEquals(_chrome, made)) return;
                     D03.RowsC.Sample = null;
                     D03.RowsC.Frame = null;
+                    D03.ViewLines.Session = null;
                 };
                 frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
                     ? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;
@@ -1334,6 +1337,8 @@ public partial class Shell : Control
                 D02.ShellJumble.Pan.Refit(view, PaneSize(view), D02.ShellJumble.Zoom.Factor(view));
                 SendPan(library, view);
             }
+            // ADR-D03 C23: the views' lines say the zoom the wheel asked for, and the limit's where it allows less.
+            _chrome?.FollowViewLines();
         }
         // ADR-D02 B17: the selection and hover outlines, sent again for each revision a frame draws; a refusal (before
         // the first posed adoption) is retried at the next step.

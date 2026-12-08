@@ -847,9 +847,12 @@ internal sealed partial class D02Driver : Node
         else if (step.TryGetProperty("wheel", out var wheel))
         {
             // Wheel notches at the opening's centre through the shell's input: positive up (in), negative down (out).
+            // ADR-D03 C23: "in": "local" turns the wheel at the centre of Local's drawn opening instead.
             var notches = wheel.GetInt32();
-            _doing = "wheel " + notches.ToString(CultureInfo.InvariantCulture);
-            var at = _frame.Opening.Position + _frame.Opening.Size / 2;
+            var wheelInLocal = step.TryGetProperty("in", out var wheelView) && wheelView.GetString() == "local";
+            _doing = "wheel " + notches.ToString(CultureInfo.InvariantCulture) + (wheelInLocal ? " in local" : "");
+            var wheelOpening = wheelInLocal ? _frame.LocalOpening : _frame.Opening;
+            var at = wheelOpening.Position + wheelOpening.Size / 2;
             var button = notches > 0 ? MouseButton.WheelUp : MouseButton.WheelDown;
             for (var i = 0; i < Math.Abs(notches); i++)
             {

@@ -23,6 +23,21 @@ public sealed class RowsC : IShellRows
     /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
     internal static Func<ChromeFrame?>? Frame { get; set; }
 
+    /// <summary>C23: what a main view's gesture row shows and what its zoom is, for the dump.</summary>
+    private static object? ViewLine(ViewFrame view, ulong id)
+    {
+        if (!GodotObject.IsInstanceValid(view)) return null;
+        var (asked, limit) = ViewLines.ZoomOf(id);
+        return new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["row"] = view.Gestures.IsVisibleInTree(),
+            ["shown"] = view.GesturesShown.Select(gesture => new[] { gesture.Icon, gesture.Words }).ToArray(),
+            ["glyphs"] = view.Gestures.FindChildren("*", "Label", true, false).Count(label => label.HasMeta("icon")),
+            ["all"] = view.Gestures.TooltipText,
+            ["zoom"] = new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["asked"] = asked, ["limit"] = limit },
+        };
+    }
+
     /// <summary>C19 (ADR-D03.4; CR-D03-8): the command table's reset row of the layout history, which the bar's Reset
     /// runs with D02 on; and the layout files of the sample store, which lives in memory.</summary>
     public const string LayoutResetRow = "work.layout.reset";
@@ -400,6 +415,14 @@ public sealed class RowsC : IShellRows
             {
                 ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.PickLayerWords : null,
                 ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.PickLayerWords : null,
+            };
+            // C23: each main view's gesture row as shown (each gesture's icon and words, and how many of them carry
+            // a drawn glyph), every gesture of the view on the row's tooltip, and the view's zoom as the wheel asked
+            // for it with the largest factor the core's limit allows.
+            views["view_lines"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = ViewLine(frame.Global, HostLibrary.View),
+                ["Local"] = ViewLine(frame.Local, HostLibrary.Local),
             };
             // C14: the History dock's selection, the history view's binding (null while it is closed), the main
             // pair's binding (it carries none: the pair shows the committed state) and how many pieces the last sent

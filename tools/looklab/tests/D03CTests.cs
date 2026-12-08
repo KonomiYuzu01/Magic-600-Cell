@@ -55,6 +55,7 @@ internal static partial class Program
         ("D03C25TheCameraRowsReadAZoomAndACentre", D03C25TheCameraRowsReadAZoomAndACentre),
         ("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),
         ("D03C22BlockMarksAreThreeSeparateFacts", D03C22BlockMarksAreThreeSeparateFacts),
+        ("D03C23TheViewLinesGesturesAndValues", D03C23TheViewLinesGesturesAndValues),
         ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
         ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
@@ -2163,5 +2164,60 @@ internal static partial class Program
         Equal(BlockStates.Of(named, state, locks, named), BlockState.Protected | BlockState.Selected, "protected and selected, not attained");
         state.Residual.Protection &= ~ProtectionKinds.Orbit;
         Equal(BlockStates.Of(home, state, locks, named), BlockState.Attained, "attained alone");
+    }
+
+    // C23 (ADR-D01.36, .45; D03-F-02): a main view's gestures as icons with their words, on a row of their own under
+    // the line's cap, and the view's set and effective values where the two differ.
+    private static void D03C23TheViewLinesGesturesAndValues()
+    {
+        // The icon follows what the hand does: a drag, the wheel or a click. Anything else is a key.
+        Equal(ViewGestures.Of("drag: turn"), new ViewGesture(ViewGestures.Drag, "drag: turn"));
+        Equal(ViewGestures.Of("right drag: turn in 4D").Icon, ViewGestures.Drag);
+        Equal(ViewGestures.Of("Ctrl+drag: pan").Icon, ViewGestures.Drag);
+        Equal(ViewGestures.Of("wheel: zoom").Icon, ViewGestures.Wheel);
+        Equal(ViewGestures.Of("click: select").Icon, ViewGestures.Click);
+        Equal(ViewGestures.Of("right click: menu").Icon, ViewGestures.Click);
+        Equal(ViewGestures.Of("J K L: twist").Icon, ViewGestures.Keys);
+        Equal(ViewGestures.Of("Shift: inverse").Icon, ViewGestures.Keys);
+        Equal(ViewGestures.Of(" wheel : zoom ").Words, "wheel : zoom");
+        Equal(ViewGestures.Of("drag").Icon, ViewGestures.Drag);
+        Equal(ViewGestures.Of(new[] { "drag: turn", " ", "wheel: zoom" }).Count, 2);
+        // Each icon is in the icon set with a glyph of its own, and a key has the key binding's icon.
+        IconSet icons = IconSet.Parse(Read("data/design/icons.json"));
+        Equal(icons.Icons[ViewGestures.Drag], new IconEntry("hand-grab", "d"));
+        Equal(icons.Icons[ViewGestures.Wheel], new IconEntry("mouse", "w"));
+        Equal(icons.Icons[ViewGestures.Click], new IconEntry("pointer", "c"));
+        Equal(ViewGestures.Keys, "bind.key"); Check(icons.Icons.ContainsKey(ViewGestures.Keys), "the key binding's icon is not in the icon set");
+        // The row keeps gestures from the first while their words stay under the line's cap; the tooltip's line has all.
+        ViewGesture[] shell = ViewGestures.Of(new[] { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" }).ToArray();
+        Equal(ViewGestures.Kept(shell), 5);
+        Check(ViewGestures.Line(shell.Take(5)).Length <= StatusLine.Cap && ViewGestures.Line(shell.Take(6)).Length > StatusLine.Cap, "the row's cap is not the status line's");
+        Equal(ViewGestures.Kept(shell, 4096), 8);
+        Equal(ViewGestures.Kept(Array.Empty<ViewGesture>()), 0);
+        Equal(ViewGestures.Kept(new[] { new ViewGesture(ViewGestures.Keys, new string('x', StatusLine.Cap + 1)) }), 0);
+        Equal(ViewGestures.Kept(shell, 10), 1); Equal(ViewGestures.Kept(shell, 9), 0);
+        Refuse(() => ViewGestures.Kept(shell, 7), "cap");
+        Equal(ViewGestures.Line(shell.Take(2)), "drag: turn  ·  right drag: turn in 4D");
+        // A zoom is a set and an effective value. Nothing at the opening zoom; one factor where the view draws what
+        // was asked; both where the view's limit allows less.
+        Equal<string?>(ViewValues.Zoom(1, null), null); Equal<string?>(ViewValues.Zoom(1, 14.2), null); Equal<string?>(ViewValues.Zoom(1.002, 55), null);
+        Equal<string?>(ViewValues.Zoom(2, null), "zoom ×2"); Equal<string?>(ViewValues.Zoom(1.21, 55.65), "zoom ×1.21"); Equal<string?>(ViewValues.Zoom(.5, 14.2), "zoom ×0.5");
+        Equal<string?>(ViewValues.Zoom(16, 14.222), "zoom ×16 asked, ×14.2 drawn");
+        Equal<string?>(ViewValues.Zoom(16, 16), "zoom ×16"); Equal<string?>(ViewValues.Zoom(16, 55.6), "zoom ×16");
+        Equal<string?>(ViewValues.Zoom(14.3, 14.222), "zoom ×14.3 asked, ×14.2 drawn");
+        Equal<string?>(ViewValues.Zoom(1, .5), "zoom ×1 asked, ×0.5 drawn");
+        Equal<string?>(ViewValues.Join("revision 3", null, "zoom ×2"), "revision 3  zoom ×2");
+        Equal<string?>(ViewValues.Join(null, " "), null); Equal<string?>(ViewValues.Join("revision 3"), "revision 3");
+        // The status line keeps the hovered element, the pick layer and the values; the gestures are not in it.
+        Equal(StatusLine.Compose(null, new[] { "picks stickers" }, ViewValues.Join("revision 3", ViewValues.Zoom(16, 14.222))),
+            "nothing hovered  ·  picks stickers  ·  revision 3  zoom ×16 asked, ×14.2 drawn");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        Check(frame.Contains("IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };", StringComparison.Ordinal) &&
+            frame.Contains("Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", StringComparison.Ordinal), "the status line still composes the gestures");
+        // The row: the kept gestures, an icon only where the font has its glyph, every gesture on the tooltip, and no row with no gesture.
+        Check(frame.Contains("int kept = ViewGestures.Kept(status.Gestures);", StringComparison.Ordinal) && frame.Contains("foreach (ViewGesture gesture in status.Gestures.Take(kept))", StringComparison.Ordinal) &&
+            frame.Contains("if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text(\"\", \"DimLabel\"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px(\"icon.small\")); chip.AddChild(icon); }", StringComparison.Ordinal) &&
+            frame.Contains("Gestures.TooltipText = ViewGestures.Line(status.Gestures);", StringComparison.Ordinal) &&
+            frame.Contains("if (Gestures.GetParent() is Control row) row.Visible = kept > 0;", StringComparison.Ordinal), "the gesture row is not built from the kept gestures");
     }
 }

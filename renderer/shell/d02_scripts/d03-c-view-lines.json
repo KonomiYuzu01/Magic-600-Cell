@@ -1,0 +1,38 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-view-lines",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C23 in sample mode (ADR-D01.36, .45; D03-F-02): each main view's line. Under its status line each view has a row of its gestures, each an icon with its words, from the first while the words stay under the line's cap; every gesture is on the row's tooltip. Global's row ends with the twist keys, which the cap leaves to the tooltip, and Local has a row of its own. The status line no longer carries the gestures. Three wheel notches in Global: its status line ends with the zoom. Forty notches in Local ask for the largest zoom: where the core's limit allows Local less, its line says the zoom asked for and the zoom drawn. Eighty notches out stop at the smallest zoom. Three notches out in Global return to the opening zoom, and its line says no zoom.",
+  "steps": [
+    {
+      "wait_ms": 2500
+    },
+    {
+      "wheel": 3
+    },
+    {
+      "wait_ms": 800
+    },
+    {
+      "wheel": 40,
+      "in": "local"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "wheel": -80,
+      "in": "local"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "wheel": -3
+    },
+    {
+      "wait_ms": 800
+    }
+  ]
+}

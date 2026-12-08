@@ -27,6 +27,48 @@ internal static class D03UiC
         LocateSelectsAndOutlinesAnObject(frame, fault);
         BlockMarksFollowWhatTheSampleSays(frame, fault);
         TheLinkMarkTakesAClick(frame, fault);
+        AViewsLineShowsItsGesturesAsIcons(frame, fault);
+    }
+
+    // C23 (ADR-D01.36, .45; D03-F-02), on the lab's frame. Each main view has a row of its gestures under its status
+    // line: the lab's own gesture is there, as a drag, and the status line no longer carries it. With eight gestures
+    // the row shows the five that stay under the line's cap, each with its icon where the icon font is installed and
+    // with its words alone where it is not; the tooltip names all eight; and the status line ends with the values,
+    // a zoom's set and effective value among them. With no gesture the row is not there. The check prints its result
+    // line and leaves both views' lines as they were.
+    private static void AViewsLineShowsItsGesturesAsIcons(ChromeFrame frame, string fault)
+    {
+        foreach (ViewFrame view in new[] { frame.Global, frame.Local })
+        {
+            IReadOnlyList<ViewGesture> own = view.GesturesShown;
+            Require(own.Count == 1 && own[0].Icon == ViewGestures.Drag && own[0].Words.StartsWith("drag: ", StringComparison.Ordinal) && view.Gestures.IsVisibleInTree(), fault,
+                $"{view.ViewName}'s row does not show the lab's drag: {string.Join(", ", own.Select(gesture => gesture.Words))}");
+            Require(!view.Status.Text.Contains(own[0].Words, StringComparison.Ordinal), fault, $"{view.ViewName}'s status line still carries its gesture: {view.Status.Text}");
+        }
+        ViewFrame shown = frame.Local; var before = shown.StatusSet;
+        string[] written = { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" };
+        string values = ViewValues.Join("revision 3", ViewValues.Zoom(16, 14.222))!;
+        try
+        {
+            shown.SetStatus(null, written, values);
+            IReadOnlyList<ViewGesture> row = shown.GesturesShown;
+            Require(row.Count == 5 && row.Select(gesture => gesture.Words).SequenceEqual(written.Take(5)), fault, "the row does not show the first five gestures: " + string.Join(", ", row.Select(gesture => gesture.Words)));
+            Require(row.Select(gesture => gesture.Icon).SequenceEqual(new[] { ViewGestures.Drag, ViewGestures.Drag, ViewGestures.Wheel, ViewGestures.Drag, ViewGestures.Click }), fault,
+                "the row's icons are not the hand's acts: " + string.Join(", ", row.Select(gesture => gesture.Icon)));
+            int glyphs = shown.Gestures.FindChildren("*", "Label", true, false).Count(label => label.HasMeta("icon"));
+            Require(glyphs == (ChromeIcons.Installed ? 5 : 0), fault, $"the row draws {glyphs} glyphs with the icon font {(ChromeIcons.Installed ? "installed" : "not installed")}");
+            Require(shown.Gestures.TooltipText == string.Join(StatusLine.Separator, written), fault, "the row's tooltip does not name every gesture: " + shown.Gestures.TooltipText);
+            Require(shown.Status.Text.EndsWith(StatusLine.Separator + "revision 3  zoom ×16 asked, ×14.2 drawn", StringComparison.Ordinal) && !written.Any(words => shown.Status.Text.Contains(words, StringComparison.Ordinal)), fault,
+                "the status line does not end with the values alone: " + shown.Status.Text);
+            // The same gestures again build nothing.
+            Node first = shown.Gestures.GetChild(0);
+            shown.SetStatus(null, written, null);
+            Require(ReferenceEquals(shown.Gestures.GetChild(0), first) && !shown.Status.Text.Contains("zoom", StringComparison.Ordinal), fault, "the row was built again for the same gestures, or the zoom stays on the line");
+            shown.SetStatus("not drawn yet", Array.Empty<string>(), null);
+            Require(shown.GesturesShown.Count == 0 && !shown.Gestures.IsVisibleInTree() && shown.Status.Text.StartsWith("not drawn yet", StringComparison.Ordinal), fault, "a view with no gesture keeps a gesture row");
+            GD.Print($"LOOKLAB_D03_VIEW_LINES shown=5 of=8 glyphs={glyphs} none=1");
+        }
+        finally { shown.SetStatus(before.Host, before.Gestures, before.Values); }
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
