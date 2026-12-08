@@ -2709,8 +2709,9 @@ Block 6: 57 hours, 10 steps.
     - the expected number of wrong frames is 14,470, as the ADR says;
     - a base star runs from 56 twists (O25) to 12,294 (O34), as the ADR says.
   - For the owner's bound these counts give 62.0, 53.3, 31.2 and 28.8 seconds a star, and 122.4 at the three-cycle
-    floor. ADR-D03.62 carries the round's 61, 53, 31, 28 and 122 (a private record, not recomputed there). The
-    public count now stands beside them; the difference is the scramble's own.
+    floor. ADR-D03.62 carries the round's 61, 53, 31, 28 and 122 (a private record) and, since the second wave's
+    first commit, cites this table beside them with the public numbers (the integrator's answer of 8 December
+    2026). The difference is the scramble's own.
   - The human time for one star is the keystroke-level model's. Its operators have the published values (a key
     press 0.28 s, a point 1.10 s, a hand between keys and mouse 0.40 s, a button down or up 0.10 s, a mental act
     1.35 s).

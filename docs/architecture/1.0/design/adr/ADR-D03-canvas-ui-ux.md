@@ -455,7 +455,15 @@ fixes a name and a number of values, not a drawing.
 
   The owner's bound of 3,000 hours allows, per star: about 61 seconds following the buffers with oriented setups, 53
   with transfers, about 31 in id order, about 28 in id order with transfers, and 122 at the three-cycle floor. These
-  counts are the round's (a private record) and were not recomputed for this record.
+  counts are the round's (a private record).
+
+  The build recounted them on public data (the build framework's step E9), and the table is
+  `renderer/shell/d03_estimate/star-counts.json`. The retained 0.4 model's own planner ran on the package's own
+  scramble, every star applied with its full collateral, under each policy, and each count ended with the puzzle
+  solved. The public counts are 174,138 stars following the buffers (0.99 per piece) and 346,096 in id order (1.96),
+  with 14,167 and 14,139 wrong frames. For the owner's bound they allow 62.0 seconds per star following the buffers
+  with oriented setups, 53.3 with transfers, 31.2 in id order, 28.8 in id order with transfers, and 122.4 at the
+  three-cycle floor. The two sets of numbers agree to within about a second.
 
   The estimate needs one fixture in which a unit completes a whole star cycle. None exists today, and no unit of
   either run completed one on purpose. The build makes that fixture (the build framework's step E12). If the build
