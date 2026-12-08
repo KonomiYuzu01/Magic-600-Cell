@@ -840,6 +840,47 @@ class E12StarCycle(unittest.TestCase):
         self.assertEqual(d03_e.draft_cells(self.draft(self.WORD, True)),
                          {"Prepare": ["c517.3+", "c292.1+"], "Core": self.WORD.split("; "), "Cleanup": ["c292.1-", "c517.3-"]})
         self.assertIsNone(d03_e.draft_cells(["Prepare", "Core", "Cleanup"]))
+
+    def test_read_of_517_a_covered_draft_and_an_abbreviated_row_keep_the_cycle_whole(self):
+        # The read of #517 (8 December 2026): two ways the B-14 rule failed a whole cycle.
+        d03_e, dumps = self.dumps()
+        missing = lambda rows: d03_e.cycle_missing(self.POSITION, rows)
+        self.assertEqual(missing(dumps), [])
+        # A look between the fill and the commit, taken while another panel covers the draft line, shows no draft.
+        covered = {**dumps[6], "lines": [row for row in dumps[6]["lines"] if d03_e.DRAFT_CELL.match(row[1]) is None]}
+        self.assertIsNone(d03_e.draft_cells([line for _, line in covered["lines"]]))
+        self.assertEqual(missing(dumps[:6] + [covered] + dumps[7:]), [])
+        self.assertEqual(missing(dumps[:6] + [covered] + dumps[6:]), [])
+        # It hides no look that does show the draft: another draft of the same count there is still not the commit's.
+        other = {**dumps[6], "lines": [[group, line.replace("Core  " + self.WORD, "Core  c1.1+; c2.2+; c3.3+; c4.4+")]
+                                       for group, line in dumps[6]["lines"]]}
+        self.assertNotEqual(other["lines"], dumps[6]["lines"])
+        self.assertEqual(missing(dumps[:6] + [covered, other] + dumps[7:]), ["committed"])
+        self.assertEqual(missing(dumps[:6] + [other, covered] + dumps[7:]), ["committed"])
+        # The fill itself is read from a dump that shows the draft.
+        self.assertEqual(missing(dumps[:5] + [covered, covered] + dumps[7:]), list(d03_e.CYCLE_PARTS[3:]))
+
+        def typed(row):
+            rows = [dict(dump) for dump in dumps]
+            rows[7]["since"] = [{"kind": "chord", "key": "Space"}, {"kind": "text", "text": row}, {"kind": "chord", "key": "Enter"}]
+            return missing(rows)
+        # The finder runs an abbreviated row and the call form the program echoes: each can be the commit's.
+        for row in ("> operation.execute", ">operation.execute", "> operation.exe", "> operation.e", "> operation.execute();"):
+            self.assertEqual(typed(row), [], row)
+        # A row the commit's id does not begin with is another row.
+        for row in ("> operation.phase.edit clear", "> operation.new", "> operation.executes", "> orbit.switch O05",
+                    "> twist(cell 3, axis 1, +1);"):
+            self.assertEqual(typed(row), ["committed"], row)
+        # The finder's rule the reading stands on, and the table it is read against: no other row's whole id begins
+        # the commit's, so a whole id typed for another row is never taken for it.
+        finder = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("// No whole id: typed mode lists the rows whose id begins with the typed word.", finder)
+        self.assertIn("return All(\"\").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();", finder)
+        ids = set()
+        for path in [TABLE, *sorted(DESIGN.glob("command-rows*.json"))]:
+            ids |= set(re.findall(r'"id": "([a-z0-9_.]+)"', text(path)))
+        self.assertIn(d03_e.COMMIT_ROW, ids)
+        self.assertEqual([row for row in sorted(ids) if row != d03_e.COMMIT_ROW and d03_e.COMMIT_ROW.startswith(row)], [])
         # The Look Lab check reads the same cells on the lab's screen.
         lane = text(LAB / "app" / "Live" / "D03UiE.cs")
         self.assertIn('"^Core: Three-cycle on roles\\\\(Target " + position + ", A p\\\\d{4}, B p\\\\d{4}\\\\) added \\\\(4 twists in the draft\\\\)$"', lane)

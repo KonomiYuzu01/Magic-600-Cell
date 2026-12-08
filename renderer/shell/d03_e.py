@@ -71,14 +71,20 @@ def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[st
 #   the draft line reads that draft: the same Core, a Prepare and a Cleanup of one length, the count in all;
 # - checked: the draft line's chip reads the check in force as passed, on a dump at or after the fill;
 # - committed: a later dump than the check's, and the last dump too, say in the frame that the operation was
-#   committed, with the same count of twists; every dump from the fill to the first that says so reads the draft the
-#   row filled; and no row typed since the dump before it is another than the commit's.
+#   committed, with the same count of twists; every dump from the fill to the first that says so, where it shows the
+#   draft, reads the draft the row filled; and no row typed since the dump before it is another than the commit's.
 # The setup search may come before or after the add; a row fills only a Core that holds a word. The command finder's
 # own lines are not the state's screen and are left out.
 # The outside review of 8 December 2026 (B-14): the add was any word whose name ended in the roles, and the commit was
 # tied to the fill by its count alone, so a wrong word of the same count passed. What the rule still cannot see: keys
 # or clicks after the last dump before the commit that change the draft and keep its count. The commit's line names
 # no word, so a unit that edits the draft there is not caught.
+# The read of that fix (8 December 2026) found two ways it failed a whole cycle. A dump taken while another panel
+# covers the draft line shows no draft, and read as a changed one: such a dump is passed over, and what the draft
+# was under the panel joins what the rule cannot see. And the finder runs an abbreviated row: with no whole id
+# typed, it lists the rows whose id begins with the typed word (PaletteModel.Find), so a typed word the commit's id
+# begins with is taken as the commit's. Where other ids begin with it too, the list's order (pins and recency) is on
+# no screen, and the word is still taken as the commit's.
 CYCLE_FIXTURE = "lv8-star"
 CYCLE_PARTS = ("named", "set up", "added", "filled", "checked", "committed")
 CYCLE_CHECKED = ("Net · passed", "Strict · passed")
@@ -92,6 +98,7 @@ STAR_WORD = re.compile(r"^twist\(cell (\d+), axis 1, \+1\); twist\(cell \d+, axi
                        r"twist\(cell \1, axis 1, -1\); twist\(cell \d+, axis 2, \+1\)$")
 DRAFT_CELL = re.compile(r"^(?:▸ )?(Prepare|Core|Cleanup)  (.+)$")
 COMMIT_ROW = "operation.execute"
+TYPED_ROW = re.compile(r"^>\s*([A-Za-z0-9_.]+)")
 
 
 def draft_cells(lines: list[str]) -> dict[str, list[str]] | None:
@@ -157,11 +164,11 @@ def cycle_missing(position: str, dumps: list[dict]) -> list[str]:
     commit, _ = first(says, checked + 1)
     if commit is None or not says(len(screens) - 1):
         return ["committed"]
-    kept = all(drafts[index] == drafts[filled] for index in range(filled, commit))
+    kept = all(drafts[index] in (None, drafts[filled]) for index in range(filled, commit))
     typed = [str(step.get("text", "")).strip() for step in dumps[commit].get("since") or []
              if isinstance(step, dict) and step.get("kind") == "text"]
-    rows = [text[1:].split()[0] for text in typed if text.startswith(">") and text[1:].split()]
-    return [] if kept and all(row == COMMIT_ROW for row in rows) else ["committed"]
+    rows = [match.group(1) for match in map(TYPED_ROW.match, typed) if match]
+    return [] if kept and all(COMMIT_ROW.startswith(row) for row in rows) else ["committed"]
 
 
 STAR = "d03-e-star"
