@@ -41,7 +41,74 @@ internal static partial class Program
         (nameof(D03A19EverySetting), D03A19EverySetting),
         (nameof(D03A19TheSettingsGroup), D03A19TheSettingsGroup),
         (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),
+        (nameof(D03A23TheOrbitJumpAsARow), D03A23TheOrbitJumpAsARow),
     };
+
+    // A23 (ADR-D01.19, .64; D03-L-09): the typed orbit jump as a row. The row arms the jump that the rail's held key
+    // holds: two digits name the working orbit and the armed jump lets go, a pair that names no orbit is dropped and
+    // lets go too, and letting go (Esc) selects nothing. The held key keeps its own hold over many pairs, and its
+    // release ends either. The row is one draft row with its request and no key.
+    private static void D03A23TheOrbitJumpAsARow()
+    {
+        var jump = new OrbitJump(); var armed = new ArmedJump(jump);
+        Check(!armed.Armed && !jump.Held, "a new jump is armed");
+        Equal(armed.Digit(1), null, "a digit with nothing armed");
+        Equal(jump.Typed, "", "a digit with nothing armed was kept");
+        armed.Arm();
+        Check(armed.Armed && jump.Held && jump.Typed == "", "the row did not arm the jump");
+        Equal(armed.Digit(1), null, "the first digit");
+        Check(armed.Armed && jump.Typed == "1", "the first digit let go, or was not kept: " + jump.Typed);
+        Equal(armed.Digit(2), 12, "the second digit names the orbit");
+        Check(!armed.Armed && !jump.Held && jump.Typed == "", "the armed jump did not let go after its second digit");
+        // A pair that names no orbit selects nothing and lets go as well.
+        Check(OrbitAtlas.Count <= 99, "the atlas has an orbit 99");
+        armed.Arm(); armed.Digit(9);
+        Equal(armed.Digit(9), null, "a pair past the atlas");
+        Check(!armed.Armed && !jump.Held, "a dropped pair left the jump armed");
+        // Letting go: nothing is selected, and the digit typed is forgotten.
+        armed.Arm(); armed.Digit(3); armed.LetGo();
+        Check(!armed.Armed && !jump.Held && jump.Typed == "", "letting go left the jump held");
+        armed.LetGo();
+        Check(!jump.Held, "letting go with nothing armed");
+        // Arming again starts the pair again.
+        armed.Arm(); armed.Digit(0); armed.Arm();
+        Check(armed.Armed && jump.Typed == "", "arming again kept the digit");
+        Equal(armed.Digit(0), null, "after arming again, the first digit");
+        Equal(armed.Digit(7), 7, "after arming again, the second digit");
+        // A value that is no digit changes nothing.
+        armed.Arm();
+        Equal(armed.Digit(12), null, "a value past 9"); Equal(armed.Digit(-1), null, "a value under 0");
+        Check(armed.Armed && jump.Typed == "", "a value that is no digit let go, or was kept");
+        // The held key: its hold takes the armed one's place and stays over many pairs, until the key comes up.
+        armed.Hold();
+        Check(!armed.Armed && jump.Held, "the held key did not take the armed jump's place");
+        Equal(armed.Digit(0), null, "held: the first digit"); Equal(armed.Digit(4), 4, "held: the second digit");
+        Check(jump.Held, "a held jump let go after a pair");
+        armed.Digit(3);
+        Equal(armed.Digit(4), 34, "held: a second pair");
+        armed.Release();
+        Check(!jump.Held && !armed.Armed, "the key's release left the jump held");
+        // The key's release ends an armed jump too, and so does a release from elsewhere.
+        armed.Arm(); armed.Release();
+        Check(!armed.Armed && !jump.Held, "the key's release left the jump armed");
+        armed.Arm(); jump.Release();
+        Check(!armed.Armed, "a release elsewhere left the row's jump armed");
+
+        // The row's reasons: it takes no argument, and it needs the rail on screen, where an armed jump is said.
+        Equal(ArmedJump.Reason(null, true), null, "the row with the rail shown");
+        Equal(ArmedJump.Reason("O12", true), ArmedJump.NoArgument, "the row with an argument");
+        Equal(ArmedJump.Reason("O12", false), ArmedJump.NoArgument, "the row with an argument and no rail");
+        Equal(ArmedJump.Reason(null, false), ArmedJump.NotShown, "the row with the rail hidden");
+        // The row: one draft row of ADR-D03's list, named by the model, with its request and no key.
+        Equal(ArmedJump.Row, "orbit.jump", "the row's id");
+        using var drafts = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
+        JsonElement[] rows = drafts.RootElement.GetProperty("commands").EnumerateArray().Where(r => r.GetProperty("id").GetString() == ArmedJump.Row).ToArray();
+        Check(rows.Length == 1 && rows[0].GetProperty("label").GetString() == "Jump to orbit by number" && rows[0].GetProperty("kind").GetString() == "workspace"
+            && rows[0].GetProperty("request").GetString() == "CR-D03-24" && !rows[0].TryGetProperty("key", out _) && !rows[0].TryGetProperty("arguments", out _),
+            "the jump is not one draft row with its request, no argument and no key");
+        Check(!Read("data/design/keymap-d03.json").Contains(ArmedJump.Row, StringComparison.Ordinal), "the D03 key overlay binds the jump's row");
+        Check(!Read("data/design/keymap.json").Contains("\"" + ArmedJump.Row + "\"", StringComparison.Ordinal), "the default key map binds the jump's row");
+    }
 
     // A22 (ADR-D01.18; D03-L-08): opened over a selection, the palette lists the rows the command table types for it,
     // each with the selection as the host spells it; "Show all" lists every row again; typed mode is never filtered;
@@ -164,7 +231,7 @@ internal static partial class Program
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
             "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show", "view.local.plan.default", "view.preset.radial", "view.committed", "view.compare.flip", "pane.move",
-            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle" }, "the D03 draft rows differ");
+            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {

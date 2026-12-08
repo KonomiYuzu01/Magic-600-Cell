@@ -1130,7 +1130,7 @@ class D12LogCompare(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d12(self):
         name = "D03D12TwoLogsCompareAtTheLevelNamed"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
@@ -1846,7 +1846,7 @@ class D16Restore(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d16(self):
         name = "D03D16BothVersionsAreKeptUntilTheSolverChooses"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");', lane)

@@ -1598,6 +1598,147 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn('| CR-D03-22 | `palette.show_all`, "Show all commands" (kind app)', framework)
 
 
+class A23OrbitJumpRow(unittest.TestCase):
+    """ADR-D01.19, .64; D03-L-09: the typed orbit jump as a row. The row arms the jump the rail's held key holds; it is
+    a draft row (CR-D03-24) with no key bound."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "OrbitJumpRow.cs"
+    RAIL = LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-jump.json"))
+
+    def good(self, home: str = "O07") -> list[dict]:
+        dumps, orbit = [], home
+        for i, (step, said) in enumerate(zip(self.a.JUMP_STEPS, self.a.JUMP_SAID)):
+            orbit = self.a.JUMP_ORBIT.get(i, orbit)
+            # An orbit's id on screen is no word of the jump: the jump's has a blank place.
+            lines = [["frame", "Ready"], ["solve", "Orbits · seed stage order"], ["solve", "O07"], ["solve", "O12"]]
+            if said:
+                lines.append(["solve", said])
+            if i >= self.a.JUMP_REFUSED:
+                lines.append(["frame", "Jump to orbit by number: " + self.a.JUMP_REASON])
+            rail = [{"id": f"O{n:02d}", "working": f"O{n:02d}" == orbit} for n in range(35)]
+            dumps.append({"step": i, "do": step, "lines": lines, "d03": {"d": {"rail": rail}}})
+        return dumps
+
+    def test_the_row_is_one_draft_row_with_no_argument_and_no_key(self):
+        rows = [row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"] if row["id"] == "orbit.jump"]
+        self.assertEqual(rows, [{"id": "orbit.jump", "label": "Jump to orbit by number", "kind": "workspace", "contexts": ["any"],
+                                 "note": "Arms the typed orbit jump: the next two digits select the working orbit, as orbit.switch does, "
+                                         "and Esc lets go. The row selects nothing by itself. Argument: none.",
+                                 "request": "CR-D03-24"}])
+        # The table has the switch and no jump: the row is a request, and the table is not edited.
+        table = [row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]]
+        self.assertEqual([row for row in table if row.startswith("orbit.")], ["orbit.switch"])
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn('"orbit.jump"', text(keymap), keymap.name)
+
+    def test_the_model_arms_the_rails_own_jump_and_the_fixture_file_is_untouched(self):
+        model = text(self.MODEL)
+        self.assertIn("public sealed class ArmedJump\n", model)
+        self.assertIn('    public const string Row = "orbit.jump";\n', model)
+        self.assertIn(f'    public const string NoArgument = "{self.a.JUMP_REASON}";\n', model)
+        self.assertIn("    public bool Armed => armed && jump.Held;\n", model)
+        self.assertIn("        if (was && digit is >= 0 and <= 9 && jump.Typed.Length == 0) LetGo();\n", model)
+        # The jump itself is the fixtures' file's, which this step does not edit (its digest is pinned by the learn
+        # fixtures): the armed state is beside it.
+        solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn("public sealed class OrbitJump\n", solving)
+        self.assertNotIn("Armed", solving[solving.index("public sealed class OrbitJump\n"):solving.index("public enum InputRoute")])
+
+    def test_the_rail_holds_types_and_releases_through_the_armed_jump_alone(self):
+        rail = text(self.RAIL)
+        self.assertIn("    public ArmedJump Armed => armed ??= new ArmedJump(Jump);\n", rail)
+        self.assertIn("            if (key.Pressed && !key.Echo) Armed.Hold(); else if (!key.Pressed) Armed.Release();\n", rail)
+        self.assertIn('        if (Armed.Digit(digit) is { } orbit) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));\n', rail)
+        self.assertIn("    public void Arm() { Armed.Arm(); Refresh(); }\n", rail)
+        # Esc lets go and is the rail's; a key for a text field lets go and stays the field's; a hidden rail lets go.
+        self.assertIn("        if (!IsVisibleInTree()) { if (Armed.Armed) LetGo(); return; }\n", rail)
+        self.assertIn("            if (escape || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit)\n", rail)
+        self.assertIn("                if (escape) GetViewport().SetInputAsHandled();\n", rail)
+        # What the rail says is the held key's own text, so an armed jump reads as a held one.
+        self.assertIn("        typed.Text = Jump.Held ? \"O\" + Jump.Typed.PadRight(2, '_') : Undefined ? Numeral.Undefined.Word : \"\";\n", rail)
+        self.assertIn('typed.Name = JumpLabel;', rail)
+        # No code holds, types or releases the jump past the armed jump, so its flag is never stale.
+        past = []
+        for folder in (LAB / "app", PROJECT):
+            for path in sorted(folder.rglob("*.cs")):
+                if path != self.MODEL and re.search(r"\bJump\.(Hold|Release|Digit)\(", text(path)):
+                    past.append(path.name)
+        self.assertEqual(past, [])
+        self.assertIn("        Draft.HeldCleared += () => { Rail!.Armed.Release(); Rail.Refresh(); };\n", text(LAB / "app" / "Live" / "LabSolve.cs"))
+
+    def test_the_shell_carries_the_row_on_the_samples_rail(self):
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("        ArmedJump.Row => RowsC.Sample?.Invoke()?.Solve.Rail != null,\n", rows)
+        self.assertIn("        ArmedJump.Row => ArmedJump.Reason(argument, RowsC.Sample?.Invoke()?.Solve.Rail is { } shown && shown.IsVisibleInTree()),\n", rows)
+        self.assertIn("            case ArmedJump.Row: RowsC.Sample?.Invoke()?.Solve.Rail?.Arm(); break;\n", rows)
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        played = ["start"]
+        for step in self.script["steps"]:
+            if "wait_ms" in step:
+                played.append(f"wait {step['wait_ms']} ms")
+            elif "chord" in step:
+                played.append("chord " + step["chord"])
+            else:
+                played.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+        self.assertEqual(played, self.a.JUMP_STEPS)
+        self.assertEqual(len(self.a.JUMP_SAID), len(self.a.JUMP_STEPS))
+        self.assertEqual((self.script["name"], self.script["puzzle"], self.script["resolution"]), ("d03-a-jump", "jumble-off", "1280x720"))
+        self.assertIn("d03-a-jump", self.run.IN_SAMPLE_MODE)
+        self.assertEqual({step["command"] for step in self.script["steps"] if "command" in step}, {"orbit.jump"})
+        # The digits typed are the pairs the expectation names: 12, a lone 0, 05 and 99.
+        chords = [step["chord"] for step in self.script["steps"] if "chord" in step]
+        self.assertEqual(chords, ["1", "2", "0", "Escape", "0", "5", "9", "9"])
+        self.assertEqual(self.a.JUMP_ORBIT, {4: "O12", 10: "O05"})
+
+    def test_the_expectation_holds_the_rails_words_the_orbit_and_the_refusal(self):
+        expect = self.run.EXPECT["d03-a-jump"]
+        self.assertEqual((expect.__name__, expect.__code__.co_code), ("expect_jump", self.a.expect_jump.__code__.co_code))
+        self.assertEqual(expect(self.good(), {}, None), [])
+        # A sample that opens on the first pair's orbit: the second pair still changes the orbit.
+        self.assertEqual(expect(self.good("O12"), {}, None), [])
+        short = self.good()[:-1]
+        self.assertTrue(any("the steps written were" in problem for problem in expect(short, {}, None)))
+        none = self.good(); none[0]["d03"]["d"]["rail"] = []
+        self.assertEqual(expect(none, {}, None), ["the rail opens with the working orbits []"])
+        stayed = self.good()
+        for dump in stayed[4:10]:
+            dump["d03"]["d"]["rail"] = [{"id": f"O{n:02d}", "working": n == 7} for n in range(35)]
+        self.assertIn("step 4: the working orbit is ['O07'], not O12", expect(stayed, {}, None))
+        silent = self.good(); silent[2]["lines"] = [line for line in silent[2]["lines"] if line[1] != "O__"]
+        self.assertEqual(expect(silent, {}, None), ["step 2: the rail says [] of the jump, not 'O__'"])
+        held = self.good(); held[4]["lines"].append(["solve", "O__"])
+        self.assertEqual(expect(held, {}, None), ["step 4: the rail says ['O__'] of the jump, not None"])
+        kept = self.good(); kept[7]["lines"].append(["solve", "O0_"])
+        self.assertEqual(expect(kept, {}, None), ["step 7: the rail says ['O0_'] of the jump, not None"])
+        early = self.good(); early[5]["lines"].append(["frame", "Jump to orbit by number: " + self.a.JUMP_REASON])
+        self.assertEqual(expect(early, {}, None), ["step 5: the frame says the row's refusal"])
+        accepted = self.good(); accepted[14]["lines"] = [line for line in accepted[14]["lines"] if self.a.JUMP_REASON not in line[1]]
+        self.assertEqual(expect(accepted, {}, None), ["step 14: the frame does not say the row's refusal"])
+        armed = self.good(); armed[14]["lines"].append(["solve", "O__"])
+        self.assertEqual(expect(armed, {}, None), ["step 14: the rail says ['O__'] of the jump, not None"])
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn("(nameof(D03A23TheOrbitJumpAsARow), D03A23TheOrbitJumpAsARow),", text(LAB / "tests" / "D03ATests.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("TheOrbitJumpRowArmsTheRail(host, frame, fault);"), 1)
+        self.assertIn('GD.Print("LOOKLAB_D03_ORBIT_JUMP armed=3 held=1 to="', ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A23. The orbit jump as a row.**"):framework.index("**A20. Rows that load a theme and a layout file.**")]
+        for words in ("ADR-D01.19, .64; D03-L-09", "- **As built:**", "`orbit.jump`", "CR-D03-24", "`d03-a-jump`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-24 | `orbit.jump`, "Jump to orbit by number" (kind workspace)', framework)
+        self.assertIn("| 80 | With `--d02 --sample`: open the finder and run \"Jump to orbit by number\".", framework)
+
+
 class CaptureMenus(unittest.TestCase):
     """Block 3's capture-only script (the integrator's request, 7 December 2026): d03-a-menus is played for its
     pictures, so its expectation checks the steps and the error lamp alone."""

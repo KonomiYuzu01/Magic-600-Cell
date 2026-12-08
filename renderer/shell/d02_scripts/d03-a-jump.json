@@ -1,0 +1,23 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-a-jump",
+  "puzzle": "jumble-off",
+  "resolution": "1280x720",
+  "note": "ADR-D03 A23 in sample mode (ADR-D01.19, .64; D03-L-09): the typed orbit jump as a row. orbit.jump arms the jump and the rail says O__ beside its label; 1 and 2 select O12 and the jump lets go. Armed again, 0 is typed and Esc lets go with nothing selected. Armed again, 0 and 5 select O05. Armed again, 9 and 9 name no orbit: nothing is selected and the jump lets go. With an argument the row is refused, and nothing is armed.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"command": "orbit.jump"},
+    {"chord": "1"},
+    {"chord": "2"},
+    {"command": "orbit.jump"},
+    {"chord": "0"},
+    {"chord": "Escape"},
+    {"command": "orbit.jump"},
+    {"chord": "0"},
+    {"chord": "5"},
+    {"command": "orbit.jump"},
+    {"chord": "9"},
+    {"chord": "9"},
+    {"command": "orbit.jump", "argument": "O05"}
+  ]
+}

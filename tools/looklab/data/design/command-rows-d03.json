@@ -265,6 +265,16 @@
    ],
    "note": "Starts the timer when it is paused and pauses it when it runs, so that one key can carry both. The timer certifies nothing. Argument: none.",
    "request": "CR-D03-23"
+  },
+  {
+   "id": "orbit.jump",
+   "label": "Jump to orbit by number",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Arms the typed orbit jump: the next two digits select the working orbit, as orbit.switch does, and Esc lets go. The row selects nothing by itself. Argument: none.",
+   "request": "CR-D03-24"
   }
  ]
 }

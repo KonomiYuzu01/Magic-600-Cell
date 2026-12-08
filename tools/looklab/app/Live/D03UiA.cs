@@ -25,6 +25,57 @@ internal static class D03UiA
         RadialEditorGesturesAreEdits(host, frame, fault);
         SettingsGroupAndMarks(host, frame, fault);
         PaletteOpensOverASelection(host, frame, fault);
+        TheOrbitJumpRowArmsTheRail(host, frame, fault);
+    }
+
+    // A23 (ADR-D01.19, .64; D03-L-09), on the lab's rail. The row's arm shows beside the rail's label as the held key
+    // does; two digit keys select the working orbit and the jump lets go, so a later digit is not the rail's; Esc lets
+    // go with nothing selected; a pair that names no orbit selects nothing; and the held key holds as it did.
+    private static void TheOrbitJumpRowArmsTheRail(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        OrbitRail rail = solve.Rail!; int home = solve.Demo.State.Orbit; int to = home == 12 ? 13 : 12;
+        var said = rail.FindChild(OrbitRail.JumpLabel, true, false) as Label;
+        static InputEventKey Down(Key key) => new() { PhysicalKeycode = key, Keycode = key, Pressed = true };
+        static Key Digit(int digit) => (Key)((long)Key.Key0 + digit);
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.GetViewport().GuiReleaseFocus();
+            Require(said != null && rail.IsVisibleInTree() && !rail.Jump.Held && !rail.Armed.Armed, fault, "the fixture: the rail has no jump label, is hidden, or holds a jump");
+            string idle = said!.Text;
+            // The row arms the jump, and the rail says so as it does for the held key.
+            rail.Arm();
+            Require(rail.Armed.Armed && said.Text == "O__", fault, $"the armed rail says \"{said.Text}\"");
+            rail._Input(Down(Digit(to / 10)));
+            Require(rail.Armed.Armed && said.Text == $"O{to / 10}_" && solve.Demo.State.Orbit == home, fault, $"after one digit the rail says \"{said.Text}\"");
+            rail._Input(Down(Digit(to % 10)));
+            Require(!rail.Armed.Armed && !rail.Jump.Held && said.Text == idle && solve.Demo.State.Orbit == to, fault,
+                $"two digits did not select O{to:00}: orbit {solve.Demo.State.Orbit}, and the rail says \"{said.Text}\"");
+            // A later digit is no longer the rail's.
+            rail._Input(Down(Digit(0))); rail._Input(Down(Digit(1)));
+            Require(solve.Demo.State.Orbit == to && said.Text == idle, fault, "a digit after the jump let go was the rail's");
+            // Esc lets go and selects nothing.
+            rail.Arm(); rail._Input(Down(Digit(0))); rail._Input(Down(Key.Escape));
+            Require(!rail.Armed.Armed && !rail.Jump.Held && said.Text == idle && solve.Demo.State.Orbit == to, fault, "Esc did not let go of the armed jump");
+            // A pair that names no orbit selects nothing and lets go.
+            rail.Arm(); rail._Input(Down(Digit(9))); rail._Input(Down(Digit(9)));
+            Require(!rail.Armed.Armed && solve.Demo.State.Orbit == to && said.Text == idle, fault, "a pair past the atlas did not let go");
+            // The held key is as it was: it holds over a pair, and its release lets go.
+            rail._Input(Down(Key.O));
+            Require(rail.Jump.Held && !rail.Armed.Armed && said.Text == "O__", fault, "the held key does not hold the jump");
+            rail._Input(Down(Digit(home / 10))); rail._Input(Down(Digit(home % 10)));
+            Require(rail.Jump.Held && solve.Demo.State.Orbit == home, fault, $"the held key's pair did not select the orbit, or let go: orbit {solve.Demo.State.Orbit}");
+            rail._Input(new InputEventKey { PhysicalKeycode = Key.O, Keycode = Key.O, Pressed = false });
+            Require(!rail.Jump.Held && said.Text == idle, fault, "the key's release did not let go");
+            GD.Print("LOOKLAB_D03_ORBIT_JUMP armed=3 held=1 to=" + OrbitAtlas.Name(to) + " home=" + OrbitAtlas.Name(home));
+        }
+        finally
+        {
+            rail.Armed.Release(); rail.Refresh();
+            if (solve.Demo.State.Orbit != home) kit.Run("orbit.switch", OrbitAtlas.Name(home));
+            frame.Flush();
+        }
     }
 
     // A22 (ADR-D01.18; D03-L-08), on the lab's own palette. With nothing selected the palette is as it was, and the

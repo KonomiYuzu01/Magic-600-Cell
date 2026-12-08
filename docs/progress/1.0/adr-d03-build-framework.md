@@ -2874,6 +2874,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-21 | `history.copy`, "Copy history entries as script" (kind app): copies entries of the move history to the clipboard as .6cs text, a comment that names each entry and one statement for each move; it reads the history and changes nothing; the argument is `history:` and the entries' ids with commas between them, and none takes the History dock's selected entry | B16 |
 | CR-D03-22 | `palette.show_all`, "Show all commands" (kind app): in a palette opened over a selection, lists every command, or only the selection's commands again; it changes nothing else and takes no argument; ADR-D01.18 asks for one key and names none, so the row has no key | A22 |
 | CR-D03-23 | `session.timer.toggle`, "Start or pause timer" (kind workspace): starts the timer when it is paused and pauses it when it runs, so that one key can carry both; it is never refused, takes no argument and certifies nothing, as the table's `session.timer.start` and `session.timer.stop` do not; ADR-D01.71 asks for one key and names none, so the row has no key | B17 |
+| CR-D03-24 | `orbit.jump`, "Jump to orbit by number" (kind workspace): arms the typed orbit jump, so that the next two digits select the working orbit as `orbit.switch` does with that orbit, and Esc lets go; it selects nothing by itself and takes no argument; ADR-D01.64 gives the jump to a held key, which a key map cannot bind and the finder cannot find, so the row is asked for with no key | A23 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2953,6 +2954,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 77 | With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen. | D17 |
 | 78 | With `--d02 --sample`: open the finder and run "Start or pause timer". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line | B17 |
 | 79 | With `--d02 --sample`: put the pointer on the mark "rotation" on Global's border. The pointer is a hand and the tooltip ends "Click to unlink." Click it: the mark on both borders reads "rotation unlinked", and a drag in Local turns Local alone. Click the mark on Local's border: both read "rotation" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have | C24 |
+| 80 | With `--d02 --sample`: open the finder and run "Jump to orbit by number". The rail shows "O__" beside its label. Type 1 and 2: the working orbit becomes O12 and the "O__" goes. Run the row again, type 0 and press Esc: nothing changes and the "O__" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row. | A23 |
 
 ### 12.7 The second wave
 
@@ -3376,6 +3378,34 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   bind the jump, and the finder finds it. The rail's own held key stays as the sample's host key, and the row
   keeps no key.
 - **Machine:** L, F. 3 hours.
+- **As built:**
+  - `orbit.jump` is a draft row with no key and no argument, "Jump to orbit by number" (CR-D03-24). It arms the
+    jump that the rail's held key holds, and it selects nothing by itself.
+  - While the jump is armed the rail says so beside its label as it does for the held key: "O__", then "O1_"
+    after one digit. The second digit selects the orbit through `orbit.switch`, and the armed jump lets go by
+    itself, since no key is held whose release would. A later digit is no longer the rail's.
+  - Esc lets go with nothing selected, and the rail takes that key. A pair that names no orbit (99) selects
+    nothing and lets go as well. Running the row again starts the pair again.
+  - An armed jump also lets go before a key that a text field would take, and when the rail is not on screen:
+    the digits never go to a rail that cannot say so. The row is refused while the rail is hidden ("the orbit
+    rail is not shown") and with an argument.
+  - The held key is as it was: it holds the jump over many pairs and its release lets go. Pressed while the
+    jump is armed, it takes the armed jump's place. Its release ends an armed jump too.
+  - The armed state is beside the jump (`ArmedJump`, in a file of its own), because the jump's own file is the
+    learn fixtures' pinned file. The rail holds, types and releases through it alone, and a test pins that no
+    other code does.
+  - The shell carries the row on the sample's rail (`RowsA`), so the finder finds it there and a key map can
+    bind it. Look Lab's registry does not take the row; its check arms the rail directly.
+  - The window script `d03-a-jump` runs the row and types 1 and 2, a lone 0 and Esc, 0 and 5, and 9 and 9, then
+    runs the row with an argument. Its expectation holds what the rail says of the jump, the working orbit and
+    the refusal after every step.
+  - Checks: the console test `D03A23TheOrbitJumpAsARow`, the Look Lab check's line `LOOKLAB_D03_ORBIT_JUMP` and
+    the class `A23OrbitJumpRow` in `tests/test_d03_a.py`. The row in the shell has no Windows evidence until a
+    full-tier run plays `d03-a-jump`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: the rail says nothing more
+    while no jump is armed.
+  - Not built: a key for the row, a word on the frame's line when the jump is armed (the rail says it), and a
+    jump of more or fewer than two digits.
 
 **A20. Rows that load a theme and a layout file.** ADR-D01.2; D03-P-02.
 - **Add:** `theme.select` with a family's id selects that family, and with none steps to the next as before. A

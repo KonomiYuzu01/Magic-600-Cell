@@ -218,7 +218,7 @@ internal sealed class LabSolve
                 }
             return true;
         };
-        Draft.HeldCleared += () => { Rail!.Jump.Release(); Rail.Refresh(); };
+        Draft.HeldCleared += () => { Rail!.Armed.Release(); Rail.Refresh(); };
         Draft.Changed += () => { LocalAnchors?.QueueRedraw(); };
         Demo = new SolvingDemo(OrbitAtlas.Parse(File.ReadAllText(Path.Combine(root, "assets/seed_atlas.json")))) { Draft = Draft };
         Demo.Setup = Setup;
