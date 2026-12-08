@@ -14,6 +14,7 @@
     {"command": "protection.orbit.unlock", "argument": "O23"},
     {"command": "protection.orbit.unlock", "argument": "O29"},
     {"command": "input.destination.set", "argument": "direct"},
+    {"command": "tuning.preset.apply", "argument": "graphite"},
     {"wait_ms": 1500},
     {"command": "tuning.simulate.hold", "argument": "protan"},
     {"wait_ms": 1500},
@@ -27,7 +28,7 @@
     {"command": "appearance.high_contrast.set", "argument": "on"},
     {"wait_ms": 1500},
     {"command": "appearance.high_contrast.set", "argument": "off"},
-    {"command": "theme.select"},
+    {"command": "tuning.preset.apply", "argument": "paper"},
     {"wait_ms": 1500},
     {"command": "tuning.simulate.hold", "argument": "protan"},
     {"wait_ms": 1500},
@@ -40,7 +41,6 @@
     {"command": "tuning.simulate.hold", "argument": "off"},
     {"command": "appearance.high_contrast.set", "argument": "on"},
     {"wait_ms": 1500},
-    {"command": "appearance.high_contrast.set", "argument": "off"},
-    {"command": "theme.select"}
+    {"command": "appearance.high_contrast.set", "argument": "off"}
   ]
 }

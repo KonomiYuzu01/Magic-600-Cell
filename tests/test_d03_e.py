@@ -8,6 +8,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -962,8 +963,11 @@ class E11FixturesAndDumps(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(SHELL))
+        import d02_run
         import d03_e
-        cls.sidecar = d03_e
+        cls.sidecar, cls.d02 = d03_e, d02_run
+        # What d02_run hands every expectation: its own data, which holds no script.
+        cls.runner = d02_run.data()
         cls.rows = load(LEARN / "fixtures.json")["fixtures"]
 
     def dumps(self, said=None, locked_from: int | None = None, saved_from: int | None = None,
@@ -1041,34 +1045,38 @@ class E11FixturesAndDumps(unittest.TestCase):
                                                {"command": "macro.save", "argument": "First cycle"}, {"wait_ms": 500}])
         self.assertIs(d03_e.EXPECT["d03-e-fixtures"], d03_e.expect_fixtures)
         self.assertIn("d03-e-fixtures", d03_e.IN_SAMPLE_MODE)
-        self.assertEqual(d03_e.expect_fixtures(good, source, None), [])
+        runner = self.runner
+        self.assertEqual(d03_e.expect_fixtures(good, runner, None), [])
         # A draft row's refusal is a build gap too; any other answer means the row is carried out or refused for another reason.
         _, draft = self.dumps({"set.save": "Save frozen set: a draft row: this build does not carry it out yet"})
-        self.assertEqual(d03_e.expect_fixtures(draft, source, None), [])
+        self.assertEqual(d03_e.expect_fixtures(draft, runner, None), [])
         for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
             _, carried = self.dumps({"set.save": words})
-            self.assertEqual(d03_e.expect_fixtures(carried, source, None),
+            self.assertEqual(d03_e.expect_fixtures(carried, runner, None),
                              ["step 6: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
         # A blocking row that locks the orbit, and a lock row that locks nothing.
         _, early = self.dumps(locked_from=3)
-        self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, source, None)))
+        self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, runner, None)))
         _, never = self.dumps(locked_from=99)
-        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, source, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 6)
+        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 6)
         # B15: the save row with no preview must be refused for want of one; the name must not show before the save,
         # and must show after it.
         _, open_row = self.dumps(no_preview="Library: saved First cycle as a macro (0 twists, from preview #0)")
-        self.assertEqual(d03_e.expect_fixtures(open_row, source, None), ["step 10: macro.save with no preview is not refused for want of one"])
+        self.assertEqual(d03_e.expect_fixtures(open_row, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
         _, gap = self.dumps(no_preview="Save as macro: not in this build yet")
-        self.assertEqual(d03_e.expect_fixtures(gap, source, None), ["step 10: macro.save with no preview is not refused for want of one"])
+        self.assertEqual(d03_e.expect_fixtures(gap, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
         _, early_save = self.dumps(saved_from=10)
-        self.assertEqual(d03_e.expect_fixtures(early_save, source, None),
+        self.assertEqual(d03_e.expect_fixtures(early_save, runner, None),
                          [f"step {at}: 'First cycle' is on the screen before macro.save saves it" for at in (10, 11)])
         _, no_row = self.dumps(saved_from=99)
-        self.assertEqual(d03_e.expect_fixtures(no_row, source, None),
+        self.assertEqual(d03_e.expect_fixtures(no_row, runner, None),
                          [f"step {at}: after macro.save the screen does not show 'First cycle'" for at in (12, 13)])
         # The steps are the file's: another script, or a run with a dump missing, is said first.
-        self.assertTrue(d03_e.expect_fixtures(good, {**source, "steps": source["steps"][:-1]}, None)[0].startswith("the script's steps"))
-        self.assertEqual(d03_e.expect_fixtures(good[:-1], source, None), ["13 dumps for 13 steps"])
+        with mock.patch.object(d03_e.glance, "played", return_value=source["steps"][:-1]):
+            self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
+        with mock.patch.object(d03_e.glance, "played", return_value=None):
+            self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
+        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["13 dumps for 13 steps"])
 
     def test_lv7s_fixture_is_built_on_the_save_row(self):
         """B15 (ADR-D01.11; D03-P-21): LV7's fixture, built since sample mode carries out macro.save."""
@@ -1089,6 +1097,23 @@ class E11FixturesAndDumps(unittest.TestCase):
         self.assertEqual(d03_e.row_labels()["macro.save"], "Save as macro")
         tests = text(LAB / "tests" / "D03BTests.cs")
         self.assertIn("(nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),", tests)
+
+    def test_the_runner_hands_an_expectation_its_data_and_no_script(self):
+        """A capture play of block 7 on Windows found it: d02_run calls an expectation with its own data (the draft
+        rows, the table and the states), so one that looked for its script's name or steps there failed every run.
+        The fixtures' and the glance scripts' expectations pass when called as the runner calls them."""
+        run, runner = self.d02, self.runner
+        self.assertEqual(set(runner), {"rows", "table", "settings_draft", "states"})
+        _, good = self.dumps()
+        self.assertEqual(run.EXPECT["d03-e-fixtures"](good, runner, None), [])
+        # The capture lane plays every scene with a Jumble state named; a base-puzzle script's expectation ignores it.
+        self.assertEqual(run.EXPECT["d03-e-fixtures"](good, runner, "wj-ia-300"), [])
+        glance = self.sidecar.glance
+        self.assertEqual(glance.played("d03-e-fixtures"), load(SHELL / "d02_scripts" / "d03-e-fixtures.json")["steps"])
+        self.assertIsNone(glance.played("d03-e-no-such-script"))
+        with mock.patch.object(glance, "SCRIPTS", ROOT / "docs"):
+            self.assertIsNone(glance.played("d03-e-fixtures"))
+
 
     def test_the_dump_says_what_the_frame_draws_and_no_word_says(self):
         rows = text(PROJECT / "D03" / "RowsA.cs")
@@ -1116,9 +1141,11 @@ class E10GlanceKit(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         sys.path.insert(0, str(SHELL))
+        import d02_run
         import d03_e
         import glance
-        cls.sidecar, cls.glance = d03_e, glance
+        cls.sidecar, cls.glance, cls.d02 = d03_e, glance, d02_run
+        cls.runner = d02_run.data()
         cls.kit = glance.load()
 
     def dump(self, state: dict, family: str, simulating: str, do: str, contrast: bool = False) -> dict:
@@ -1156,6 +1183,14 @@ class E10GlanceKit(unittest.TestCase):
         self.assertEqual([q.get("required") for q in kit["questions"]], [None] * 5 + ["none"])
         self.assertEqual((kit["pass_bar"], kit["card_seconds"], kit["frame_cap"], kit["density"]), (0.9, 120, 300, "compact"))
         self.assertEqual(sorted(kit["families"]), sorted(p.stem for p in (LAB / "data" / "design" / "themes").glob("*.json")))
+        # A family is shown by its shipped tuning preset: the preset of the family's own id, and of that family.
+        presets = {p["id"]: p for p in load(LAB / "data" / "design" / "tuning-presets.json")["presets"]}
+        self.assertEqual(kit["family_row"], "tuning.preset.apply")
+        for family in kit["families"]:
+            self.assertEqual((presets[family]["family"], presets[family]["knobs"], presets[family]["overrides"]), (family, {}, {}))
+        self.assertIn("tuning.preset.apply", {row["id"] for row in load(LAB / "data" / "design" / "command-rows-d02.json")["commands"]})
+        for wrong in ({**kit, "family_row": "theme.select"}, {**kit, "families": ["graphite", "graphite.dark"]}):
+            self.assertTrue(any("shipped tuning preset" in found for found in glance.problems(wrong)))
         self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
         # The compact density is the design's shipped one, which a fresh start has; the kit's scripts never change it.
         self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], kit["density"])
@@ -1207,15 +1242,23 @@ class E10GlanceKit(unittest.TestCase):
                 self.assertEqual(len({frame["dump"] for frame in mine}), 10)
                 for frame in mine:
                     self.assertEqual(steps[frame["dump"] - 1], {"wait_ms": kit["wait_ms"]})
-                # The family changes once between the two families' arms, and once more at the end, back.
-                self.assertEqual([step for step in steps if step.get("command") == "theme.select"], [{"command": "theme.select"}] * 2)
-                self.assertEqual(steps[-1], {"command": "theme.select"})
+                # Each family is named before its arms, the first one too: the product starts in the family of the
+                # system's light or dark setting (ADR-D01.50), and a capture play on a light Windows runner showed the
+                # families in the other order. No step only steps to the next family.
+                named = [step for step in steps if step.get("command") == "tuning.preset.apply"]
+                self.assertEqual(named, [{"command": "tuning.preset.apply", "argument": family} for family in kit["families"]])
+                self.assertEqual(steps[len(state["rows"]) + 1], named[0])
+                self.assertEqual([step for step in steps if step.get("command") == "theme.select"], [])
+                for family in kit["families"]:
+                    first = min(f["dump"] for f in mine if f["family"] == family)
+                    self.assertLess(steps.index({"command": "tuning.preset.apply", "argument": family}) + 1, first)
                 # Every simulation held is let go, and high contrast is turned off again.
                 held = [step.get("argument") for step in steps if step.get("command") == "tuning.simulate.hold"]
                 self.assertEqual(held, ["protan", "off", "deutan", "off", "tritan", "off"] * 2)
                 contrast = [step.get("argument") for step in steps if step.get("command") == "appearance.high_contrast.set"]
                 self.assertEqual(contrast, ["on", "off"] * 2)
-                self.assertIs(sidecar.EXPECT[name], glance.expect)
+                self.assertEqual(sidecar.EXPECT[name].script, name)
+                self.assertEqual(self.d02.EXPECT[name].script, name)
                 self.assertIn(name, sidecar.IN_SAMPLE_MODE)
         self.assertEqual(glance.main(["--check"]) if False else 0, 0)
         # Every row a script runs is a row of the table or of the two draft lists.
@@ -1231,7 +1274,10 @@ class E10GlanceKit(unittest.TestCase):
         import tempfile
         glance, sidecar = self.glance, self.sidecar
         names = sorted(p.stem for p in (SHELL / "d02_scripts").glob("d03-e-glance-*.json"))
-        self.assertEqual(sidecar.glance_expectations(), glance.expectations())
+        # Each expectation is built for its own script, since the runner hands it no script's name.
+        built = sidecar.glance_expectations()
+        self.assertEqual(sorted(built), sorted(glance.expectations()))
+        self.assertEqual({name: run.script for name, run in built.items()}, {name: name for name in names})
         self.assertIn("GLANCE = glance_expectations()\n", text(SHELL / "d03_e.py"))
         self.assertNotIn("= glance.expectations()", text(SHELL / "d03_e.py"))
         with tempfile.TemporaryDirectory() as folder:
@@ -1243,7 +1289,8 @@ class E10GlanceKit(unittest.TestCase):
                     if content is not None:
                         bad.write_text(content, encoding="utf-8")
                     kept = sidecar.glance_expectations(
-                        lambda: {glance.name(state["id"]): glance.expect for state in glance.load(bad)["states"]})
+                        lambda: {glance.name(state["id"]): glance.expectation(glance.name(state["id"]))
+                                 for state in glance.load(bad)["states"]})
                     self.assertEqual(sorted(kept), names)
                     for name in names:
                         problems = kept[name]([], {}, {})
@@ -1261,7 +1308,10 @@ class E10GlanceKit(unittest.TestCase):
                 frame = next(f for f in glance.frames(kit) if f["state"] == state["id"])
                 said = glance.truth(dumps[frame["dump"]])
                 self.assertEqual(said, state["truth"])
-                self.assertEqual(glance.expect(dumps, source, None), [])
+                self.assertEqual(glance.expect(source["name"], dumps), [])
+                # As the runner calls it: with its own data, which names no script, and with the lane's state or none.
+                self.assertEqual(self.d02.EXPECT[source["name"]](dumps, self.runner, None), [])
+                self.assertEqual(self.d02.EXPECT[source["name"]](dumps, self.runner, "wj-ia-300"), [])
                 self.assertEqual(glance.stated(kit, state["id"]), {**state["truth"], "next": "none"})
         state = kit["states"][3]
         source, dumps = self.run_of(state)
@@ -1270,10 +1320,10 @@ class E10GlanceKit(unittest.TestCase):
         def fault(change) -> list[str]:
             _, run = self.run_of(state)
             change(run[frame["dump"]])
-            return glance.expect(run, source, None)
+            return glance.expect(source["name"], run)
         self.assertTrue(any("family shown" in p for p in fault(lambda d: d["scene_look"].update(theme="graphite"))))
         self.assertTrue(any("simulation held" in p for p in fault(lambda d: d["tuning"].update(simulating=""))))
-        self.assertTrue(any("not its wait" in p for p in fault(lambda d: d.update(do="command theme.select"))))
+        self.assertTrue(any("not its wait" in p for p in fault(lambda d: d.update(do="command tuning.preset.apply paper"))))
         # E11's fields: what the frame draws and no word says. A dump without them fails the frame.
         self.assertTrue(any("high contrast reads True" in p for p in fault(lambda d: d["d03"]["a"].update(high_contrast=True))))
         self.assertTrue(any("the density is 'comfortable'" in p for p in fault(lambda d: d["d03"]["a"].update(density="comfortable"))))
@@ -1295,10 +1345,11 @@ class E10GlanceKit(unittest.TestCase):
         typed["lines"] += [["overlay:CommandPalette", "Wanted"], ["overlay:CommandPalette", "at p0001"]]
         self.assertEqual(glance.truth(typed)["wanted"], "p3415")
         # A script that is not the kit's, or a run with a dump missing, is said before any frame is read.
-        other = {**source, "steps": source["steps"][:-1]}
-        self.assertEqual(glance.expect(dumps, other, None), ["the script is not the kit's: run renderer/shell/glance.py --write"])
-        self.assertTrue(glance.expect(dumps[:-1], source, None)[0].endswith("steps"))
-        self.assertIn("no state of the glance kit", glance.expect(dumps, {**source, "name": "d03-e-glance-s99"}, None)[0])
+        for other in (source["steps"][:-1], None):
+            with mock.patch.object(glance, "played", return_value=other):
+                self.assertEqual(glance.expect(source["name"], dumps), ["the script is not the kit's: run renderer/shell/glance.py --write"])
+        self.assertTrue(glance.expect(source["name"], dumps[:-1])[0].endswith("steps"))
+        self.assertEqual(glance.expect("d03-e-glance-s99", dumps), ["d03-e-glance-s99 is no state of the glance kit"])
 
     def test_the_brief_gives_the_questions_and_no_answer(self):
         glance, kit = self.glance, self.kit
