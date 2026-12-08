@@ -84,9 +84,12 @@ internal static partial class Program
             Equal(model.AsTyped(filter), null, "a filter read as a typed call: " + filter);
             Check(plain.Find(filter).Count == 0 && plain.Find(filter).SequenceEqual(plain.Rows(filter)), "a host with no forms lists a row for " + filter);
         }
-        // An argument alone, a word that reads as no argument of the row, and words that find no row with a form name nothing.
+        // An argument alone, a word that reads as no argument of the row, and words that find no row with a form give no
+        // row an argument. "Set Target p" may still list Set Target as a plain search hit ("p" starts its search word
+        // "position"), as the solver types on, but never with "p" as its argument.
         foreach (string filter in new[] { "p0412", "Set Target p", "Set Target pc0412", "Activate Next p0412" })
-            Equal(model.Find(filter).Count, 0, "a filter named a row: " + filter);
+            Check(model.Find(filter).All(row => row.Argument == null), "a filter named a row: " + filter + ": "
+                + string.Join(", ", model.Find(filter).Select(r => r.Id)));
         // The handler takes what the palette hands it: the sample's Target is the named position.
         var demo = new SolvingDemo(Atlas);
         Equal(demo.SetTarget(model.Find("Set Target p3415")[0].Argument), null, "the handler refuses the read argument");

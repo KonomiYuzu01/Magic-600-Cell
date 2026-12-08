@@ -33,8 +33,11 @@ public enum LearnAnswerKind { Value, Predicate }
 /// A level's fixture: a recorded state at a recorded digest, a task and its answer. A fixture whose surface sample mode
 /// does not build has no state and names the row that blocks it; it is counted as not built, never checked.
 /// </summary>
+// Also: other spellings of a value answer's reading (the acceptance run of 8 December 2026: lv5-wanted's "at p1188"
+// failed three agents who answered the place "p1188").
 public sealed record LearnFixture(string Id, string Level, string? State, string? Digest, string? Task,
-    LearnAnswerKind Kind, string? Value, IReadOnlyDictionary<string, string> Predicate, string? Blocked)
+    LearnAnswerKind Kind, string? Value, IReadOnlyDictionary<string, string> Predicate, string? Blocked,
+    IReadOnlyList<string>? Also = null)
 {
     public bool Built => State != null;
 }
@@ -223,7 +226,7 @@ public sealed class LearnLadder
                     continue;
                 }
                 JsonElement answer = row.GetProperty("answer");
-                J.Keys(answer, id, "kind", "value");
+                J.Keys(answer, id, answer.TryGetProperty("also", out _) ? new[] { "kind", "value", "also" } : new[] { "kind", "value" });
                 LearnAnswerKind kind = J.Text(answer, "kind") switch
                 {
                     "value" => LearnAnswerKind.Value,
@@ -234,8 +237,15 @@ public sealed class LearnLadder
                 var predicate = new Dictionary<string, string>(StringComparer.Ordinal);
                 if (kind == LearnAnswerKind.Predicate)
                     foreach (JsonProperty field in J.Map(value, id)) predicate.Add(field.Name, Scalar(field.Value, id));
+                var also = new List<string>();
+                if (answer.TryGetProperty("also", out JsonElement forms))
+                {
+                    if (kind != LearnAnswerKind.Value || forms.ValueKind != JsonValueKind.Array || forms.GetArrayLength() == 0)
+                        throw J.Error(id, "also lists other spellings of a value answer");
+                    foreach (JsonElement form in forms.EnumerateArray()) also.Add(Scalar(form, id));
+                }
                 var fixture = new LearnFixture(id, level, state, digest, J.Text(row, "task"), kind,
-                    kind == LearnAnswerKind.Value ? Scalar(value, id) : null, predicate, blocked);
+                    kind == LearnAnswerKind.Value ? Scalar(value, id) : null, predicate, blocked, also.Count > 0 ? also : null);
                 if (kind == LearnAnswerKind.Predicate && predicate.Count == 0) throw J.Error(id, "a predicate reads at least one field");
                 if (!fixtures.TryAdd(id, fixture)) throw J.Error(id, "repeated fixture");
             }
@@ -332,7 +342,7 @@ public sealed class LearnLadder
     {
         if (!fixtures.TryGetValue(fixtureId, out LearnFixture? fixture) || !fixture.Built) return null;
         bool ok = fixture.Kind == LearnAnswerKind.Value
-            ? reading.Value != null && Same(reading.Value, fixture.Value!)
+            ? reading.Value is { } said && (Same(said, fixture.Value!) || (fixture.Also?.Any(form => Same(said, form)) ?? false))
             : fixture.Predicate.All(field => reading.Fields.TryGetValue(field.Key, out string? read) && read != null && Same(read, field.Value));
         if (ok) passed.Add(fixture.Level);
         LastCheck = new LearnCheck(fixture.Level, fixture.Id, ok);
