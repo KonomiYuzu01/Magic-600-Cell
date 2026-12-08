@@ -792,6 +792,9 @@ public partial class Shell : Control
                 if (!button.Pressed) return _viewDrag.Release();
                 // With no chrome there is no frame to start the drag from, so the press stays the click's.
                 if (_chrome is null) return false;
+                // The outside review's B-7: under an open overlay (the command finder, a card) the press is the
+                // overlay's, as a grip's click is (CanClickGrip). It arms no drag out of the view beneath it.
+                if (_chrome.Frame.OpenOverlay != null) return false;
                 var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;
                 return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),
                     button.CtrlPressed, button.Position.X, button.Position.Y);

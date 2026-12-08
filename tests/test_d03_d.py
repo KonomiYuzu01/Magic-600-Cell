@@ -2212,6 +2212,21 @@ class OutsideReview(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
         self.assertIn("        return opened.FirstOrDefault(doc => SamePath(doc.Path, name))\n", model)
 
+    def test_b7_a_press_under_an_open_overlay_arms_no_drag(self):
+        # The review's case: a drag inside the command finder armed the reference drag of the sticker beneath it,
+        # because the drag's handler stood aside only for the context menu.
+        shell = text(PROJECT / "Shell.cs")
+        follow = shell.split("    private bool FollowViewDrag(InputEvent input)\n")[1].split("\n    /// <summary>")[0]
+        guard = "                if (_chrome.Frame.OpenOverlay != null) return false;\n"
+        self.assertEqual(follow.count(guard), 1)
+        # After the release (a drag in hand still ends) and the chrome's guard, before the hover is read and the press arms.
+        self.assertLess(follow.index("                if (!button.Pressed) return _viewDrag.Release();\n"), follow.index(guard))
+        self.assertLess(follow.index("                if (_chrome is null) return false;\n"), follow.index(guard))
+        self.assertLess(follow.index(guard), follow.index("D02.ShellPick.HoverAt(at)"))
+        self.assertLess(follow.index(guard), follow.index("_viewDrag.Press("))
+        # The grip's click stands aside for an overlay the same way.
+        self.assertIn("    private bool CanClickGrip() => _session && _chrome?.Frame.OpenOverlay == null && !_menuPointer &&", shell)
+
     def test_b5_a_dump_names_a_document_without_its_folder(self):
         # A saved document's id is its path, and the dump wrote the id of every tab. Each id the dump writes now goes
         # through DocumentSet.ScreenId, which names no folder.
