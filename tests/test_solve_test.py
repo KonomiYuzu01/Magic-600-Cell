@@ -1106,9 +1106,8 @@ class Fix(Sandbox):
         self.assertEqual(solve_test.brief("newcomer", solve_test.unit_fixture("newcomer", "lv1-locate"))["cards"], [])
 
 
-class StarCycle(Sandbox):
-    """E12 (ADR-D03.62): the star cycle's fixture completes only when the attempt's dumps show the whole cycle, part
-    by part, and the record names the parts that no dump shows."""
+class CycleSandbox(Sandbox):
+    """Synthetic plays of the star cycle's fixture: a screen for each part of the cycle."""
 
     UNIT = "practitioner/lv8-star"
     P = "p2561"
@@ -1130,6 +1129,11 @@ class StarCycle(Sandbox):
         # Each play is a first attempt in a ledger of its own.
         return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps, **more)),
                                    self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
+
+
+class StarCycle(CycleSandbox):
+    """E12 (ADR-D03.62): the star cycle's fixture completes only when the attempt's dumps show the whole cycle, part
+    by part, and the record names the parts that no dump shows."""
 
     def test_a_whole_cycle_completes_and_a_part_of_one_does_not(self):
         whole = self.play(self.screens(), "c1")
@@ -1177,6 +1181,210 @@ class StarCycle(Sandbox):
         self.assertEqual(solve_test.dump_count(script["steps"]), 6)
         self.assertLessEqual(len(script["steps"]), solve_test.CAPS["steps"])
         self.assertEqual(solve_test.fixture_lane(solve_test.unit_fixture("practitioner", "lv8-star")), "chrome")
+
+
+class Estimate(CycleSandbox):
+    """E9 (ADR-D03.62): Track B's estimate in the report. With a completed star cycle it is the layered sum over the
+    35 orbits, as an interval between the two targeting policies; with none, the budget per star and the counts. It
+    is an estimate on sample data and holds no verdict."""
+
+    def test_the_keystroke_model_counts_keys_and_clicks_and_no_wait(self):
+        script = unit_script("practitioner/lv5-wanted", [
+            {"chord": "Ctrl+Enter"}, {"text": "abc"}, {"hold": "Shift"}, {"release": "Shift"}, {"wait_ms": 5000},
+            {"click": "O25"}])
+        model = solve_test.klm(script)
+        # Two keys, three characters, one key held; the release and the wait cost nothing; one click.
+        self.assertEqual((model["keys"], model["clicks"]), (6, 1))
+        self.assertEqual(model["seconds"], round(6 * 0.28 + (0.40 + 1.10 + 2 * 0.10), 2))
+        self.assertEqual(solve_test.KLM, {"K": 0.28, "P": 1.10, "H": 0.40, "B": 0.10, "M": 1.35})
+        # Every played unit's record carries its script's model time.
+        unit = "practitioner/lv5-wanted"
+        record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "E"}, {"text": "p1"}])),
+                                     self.out("k1"), "chrome", player=FakeShell())[1]
+        self.assertEqual(record["klm"], {"keys": 3, "clicks": 0, "seconds": 0.84})
+
+    def test_the_settle_interval_is_the_products_and_adds_no_wait(self):
+        session = (ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Session.cs").read_text(encoding="utf-8")
+        self.assertIn("public const double Settle = .4;", session)
+        self.assertEqual(solve_test.SETTLE_S, 0.4)
+        self.assertLess(solve_test.SETTLE_S, solve_test.KLM["M"])
+        durations = load(solve_test.MOTION)["motion"]["durations"]
+        self.assertEqual((durations["twist"], durations["twist.queued"]), (220, 110))
+        self.assertEqual(solve_test.machine_seconds(56, solve_test.AT_ONCE, durations), 0.0)
+        self.assertEqual(solve_test.machine_seconds(56, solve_test.PLAYED, durations), (220 + 110 * 55) / 1000)
+
+    def test_with_no_completed_cycle_the_report_gives_the_budget_and_the_counts_only(self):
+        # A run with a unit of another fixture, and a star cycle that stopped before its commit.
+        unit = "practitioner/lv5-wanted"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n1"), "chrome",
+                            player=FakeShell())
+        self.play(self.screens()[:5], "work-n2")
+        for run in (self.root / "work", self.root):
+            with self.subTest(run=run.name):
+                doc = solve_test.report(run)["estimate"]
+                self.assertEqual((doc["label"], doc["status"]), ("estimate on sample data", solve_test.NO_CYCLE))
+                self.assertEqual(doc["verdict"], solve_test.NO_VERDICT)
+                self.assertIsNone(doc["human"])
+                self.assertIsNone(doc["hours"])
+                self.assertNotIn("by_orbit", doc)
+                budget = doc["budget"]
+                self.assertEqual(budget["bound_hours"], 3000)
+                # A three-cycle solves at most two pieces: 176,520 pieces, 88,260 stars, 122.4 seconds each.
+                self.assertEqual(budget["three_cycle_floor"], 122.4)
+                self.assertEqual([(row["policy"], row["transfers"]) for row in budget["seconds_per_star"]],
+                                 [("buffers", False), ("buffers", True), ("id", False), ("id", True)])
+                for row, counted in zip(budget["seconds_per_star"], doc["counts"]["stars"]):
+                    self.assertEqual(row["seconds"], round(3000 * 3600 / counted["stars"], 1))
+        counts = doc["counts"]
+        self.assertEqual((counts["pieces"], counts["expected_wrong_frames"]), (176520, 14470))
+        self.assertEqual(counts["table"], "renderer/shell/d03_estimate/star-counts.json")
+
+    def test_a_completed_cycle_gives_the_interval_between_the_policies(self):
+        # Two units complete the cycle with scripts of different lengths: the faster one gives the human time.
+        slow = self.play(self.screens(), "run", note="x")
+        fast_steps = [{"chord": "E", "dump": True} for _ in self.screens()[1:]]
+        screens = self.screens()
+
+        def shell(name, script, out, build, state, lane, data, sample):
+            return [{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens], []
+        fast = solve_test.run_unit("expert/lv8-star", self.script(unit_script("expert/lv8-star", fast_steps)),
+                                   self.root / "run" / "work" / "batch-1" / "e" / "out", "chrome", player=shell)[1]
+        self.assertTrue(slow["completed"] and fast["completed"])
+        self.assertEqual((slow["klm"]["keys"], fast["klm"]["keys"]), (5, 5))
+        doc = solve_test.report(self.root / "run")["estimate"]
+        self.assertEqual((doc["label"], doc["status"], doc["verdict"]),
+                         ("estimate on sample data", solve_test.ESTIMATED, solve_test.NO_VERDICT))
+        self.assertNotIn("budget", doc)
+        human = doc["human"]
+        # Five keys and one mental act for each of the cycle's six parts. Equal times: the unit's name decides.
+        self.assertEqual(human["seconds"], round(5 * 0.28 + 6 * 1.35, 2))
+        self.assertEqual((human["cycle"]["unit"], human["mental_acts"]), ("expert/lv8-star", 6))
+        self.assertEqual([cycle["unit"] for cycle in human["other_cycles"]], ["practitioner/lv8-star"])
+        table = load(solve_test.STAR_COUNTS)
+        grid = doc["hours"]["cases"]
+        self.assertEqual(len(grid), 8)
+        self.assertEqual((doc["hours"]["low"], doc["hours"]["high"]),
+                         (min(row["hours"] for row in grid), max(row["hours"] for row in grid)))
+        self.assertLess(doc["hours"]["low"], doc["hours"]["high"])
+        # The low end by hand: the buffers' stars at the human time alone, and a minute for each orbit.
+        low = next(row for row in grid if (row["policy"], row["transfers"], row["machine"]) ==
+                   ("buffers", False, solve_test.AT_ONCE))
+        stars = table["totals"]["buffers"]["stars"]
+        self.assertEqual((low["stars"], low["hours"]), (stars, round((stars * human["seconds"] + 35 * 60) / 3600, 1)))
+        self.assertEqual(low["hours"], doc["hours"]["low"])
+        # The high end by hand: position-id order with transfers, every twist of each orbit's longest word played.
+        high = next(row for row in grid if (row["policy"], row["transfers"], row["machine"]) ==
+                    ("id", True, solve_test.PLAYED))
+        total = sum((row["id"]["stars"] + 2 * row["id"]["wrong_frames"] + row["id"]["buffer_stars"]) *
+                    (human["seconds"] + (220 + 110 * (row["id"]["longest"] - 1)) / 1000) for row in table["orbits"])
+        self.assertEqual(high["hours"], round((total + 35 * 60) / 3600, 1))
+        self.assertEqual(high["hours"], doc["hours"]["high"])
+        # Stratified by orbit: a row for each of the 35, in the table's order, with both ends.
+        rows = doc["by_orbit"]
+        self.assertEqual([row["orbit"] for row in rows], [f"O{row['orbit']:02d}" for row in table["orbits"]])
+        self.assertAlmostEqual(sum(row["low"]["hours"] for row in rows), low["hours"], delta=2)
+        self.assertAlmostEqual(sum(row["high"]["hours"] for row in rows), high["hours"], delta=2)
+        # No number of the estimate is set against the bound: the word and the bound are in no branch with hours.
+        text = json.dumps(doc)
+        self.assertNotIn("3000", text)
+        self.assertNotIn("bound_hours", text)
+        for word in ("pass", "fail", "within", "exceed"):
+            self.assertNotIn(word, text.replace("passed", "").lower() if word == "pass" else text.lower())
+
+    def test_a_cycle_that_failed_or_is_another_fixtures_gives_no_human_time(self):
+        # A complete cycle whose play had a problem is a failed unit: it gives no human time.
+        screens = self.screens()
+
+        def broken(name, script, out, build, state, lane, data, sample):
+            return [{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens], ["the shell stopped"]
+        steps = [{"chord": "Space", "dump": True} for _ in screens[1:]]
+        record = solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps)),
+                                     self.root / "bad" / "work" / "batch-1" / "u" / "out", "chrome", player=broken)[1]
+        self.assertEqual((record["status"], record["completed"]), ("failed", True))
+        self.assertEqual(solve_test.report(self.root / "bad")["estimate"]["status"], solve_test.NO_CYCLE)
+        # A table that is not whole is refused, not read in part.
+        table = load(solve_test.STAR_COUNTS)
+        for change in ({"solved": None}, {"format": "other"}, {"orbits": table["orbits"][:34]}):
+            path = self.root / "counts.json"
+            path.write_text(json.dumps({**table, **change}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                solve_test.estimate([], path)
+
+
+class StarCounts(unittest.TestCase):
+    """E9: the count table is the retained model's own count (renderer/shell/star_counts.py), with its inputs by
+    digest, and its first orbit is counted again here on the real model."""
+
+    @classmethod
+    def setUpClass(cls):
+        import star_counts
+        cls.tool = star_counts
+        cls.table = load(star_counts.TABLE)
+
+    def test_the_table_names_its_inputs_and_they_are_the_repositorys(self):
+        table = self.table
+        self.assertEqual((table["format"], table["label"]), (solve_test.STAR_COUNTS_FORMAT, "estimate on sample data"))
+        self.assertEqual(table["command"], "python renderer/shell/star_counts.py --write")
+        inputs = {key: value for key, value in table["inputs"].items() if key != "scrambled_state"}
+        self.assertEqual(inputs, self.tool.inputs())
+        self.assertEqual(inputs["scramble_twists"], 1000)
+        self.assertRegex(table["inputs"]["scrambled_state"], r"^[0-9a-f]{64}$")
+        self.assertIs(table["solved"], True)
+        self.assertEqual(sorted(table["policies"]), ["buffers", "id"])
+
+    def test_the_orbits_are_the_census_and_the_order_follows_the_collateral(self):
+        table = self.table
+        census = load(ROOT / "assets" / "census.json")
+        atlas = load(ROOT / "assets" / "seed_atlas.json")
+        order = table["order"]
+        self.assertEqual(sorted(order), list(range(35)))
+        self.assertEqual([row["orbit"] for row in table["orbits"]], order)
+        for orbit in range(35):
+            for moved in atlas[orbit]["collateral"]:
+                self.assertLess(order.index(orbit), order.index(moved), (orbit, moved))
+        for row in table["orbits"]:
+            mine = census["orbits"][row["orbit"]]
+            self.assertEqual((row["pieces"], row["frames"]), (mine["pieces"], mine["orientation_order"]))
+        totals = table["totals"]
+        self.assertEqual((totals["pieces"], totals["expected_wrong_frames"]), (176520, 14470))
+        # ADR-D03.62: a base star runs from 56 twists in O25 to 12,294 in O34.
+        base = {row["orbit"]: row["base_star"] for row in table["orbits"]}
+        self.assertEqual((base[25], base[34], min(base.values()), max(base.values())), (56, 12294, 56, 12294))
+
+    def test_each_count_adds_up(self):
+        table = self.table
+        for row in table["orbits"]:
+            for policy in table["policies"]:
+                counted = row[policy]
+                with self.subTest(orbit=row["orbit"], policy=policy):
+                    self.assertEqual(counted["stars"], counted["one_star"] + 2 * counted["two_stars"])
+                    self.assertGreaterEqual(counted["longest"], row["base_star"])
+                    self.assertGreaterEqual(counted["primitives"], row["base_star"] * counted["stars"])
+                    self.assertLessEqual(counted["wrong_frames"], row["pieces"] if row["frames"] > 1 else 0)
+            # Following the buffers never takes more insertions' stars than position-id order.
+            self.assertLessEqual(row["buffers"]["stars"], row["id"]["stars"])
+        for policy in table["policies"]:
+            for key in ("stars", "wrong_frames", "buffer_stars", "primitives"):
+                self.assertEqual(table["totals"][policy][key], sum(row[policy][key] for row in table["orbits"]))
+        pieces = table["totals"]["pieces"]
+        # About one star for a piece following the buffers, and nearly two in position-id order (ADR-D03.62).
+        self.assertTrue(0.95 < table["totals"]["buffers"]["stars"] / pieces < 1.05)
+        self.assertTrue(1.90 < table["totals"]["id"]["stars"] / pieces < 2.00)
+
+    def test_the_first_orbit_counts_the_same_again_on_the_real_model(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            again = self.tool.table(1)
+        self.assertEqual(again["orbits"], self.table["orbits"][:1])
+        self.assertEqual(again["inputs"], self.table["inputs"])
+        self.assertEqual(again["order"], self.table["order"])
+        self.assertIsNone(again["solved"])
+
+    def test_the_tool_writes_nothing_but_its_table_and_no_part_table(self):
+        source = (solve_test.HERE / "star_counts.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count("write_text("), 1)
+        self.assertIn("TABLE.write_text(text", source)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.tool.main(["--write", "--orbits", "1"])
 
 
 class Runner(unittest.TestCase):

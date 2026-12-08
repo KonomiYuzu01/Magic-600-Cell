@@ -1,0 +1,952 @@
+{
+ "format": "magic600-d03-star-counts/1",
+ "label": "estimate on sample data",
+ "note": "Counts of the retained 0.4 model's own planner on the package's own scramble, every star applied with its full collateral. A method on a model: never a measurement of the product. Per orbit and policy: stars (the position insertions' stars; one_star and two_stars count the insertions), wrong_frames (pieces at Home in a wrong frame, two stars each), buffer_stars (the stars that turn the buffers' own pieces at the end), primitives (the twists of every star's word together) and longest (the longest star word, in twists). base_star is the seed's word with its relocation, in twists.",
+ "command": "python renderer/shell/star_counts.py --write",
+ "inputs": {
+  "model_id": "58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
+  "manifest_sha256": "b5db4469f3da9ba3cdbd93806a703f594153e61b08ce32d4fcce9de9c5cc60bc",
+  "scramble": "assets/demo_scramble.json",
+  "scramble_sha256": "1e6a8478d5a219169a4dc022ea2ca5eb84fa663cfce8e7c38a4fca55d54ada4a",
+  "scramble_twists": 1000,
+  "planner": "core.py, Planner.next",
+  "core_sha256": "67839fc28bf4dd020b515330efcde43a2116474e9970a1d743de55c7deb2eea2",
+  "scrambled_state": "3f49418ff2a8ea71ffbf22f59ca64342e476b7eec6df96ccd8fc13fa4eae8d2f"
+ },
+ "order": [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5,
+  6,
+  7,
+  8,
+  9,
+  15,
+  10,
+  11,
+  12,
+  13,
+  17,
+  14,
+  16,
+  18,
+  19,
+  20,
+  21,
+  22,
+  23,
+  25,
+  28,
+  29,
+  24,
+  26,
+  27,
+  30,
+  31,
+  32,
+  34,
+  33
+ ],
+ "solved": true,
+ "policies": {
+  "buffers": "follow the buffers' occupants: the Target is the home of the piece in Buffer A, or in Buffer B when A holds a buffer's own piece; when both do, the lowest unfinished position breaks the cycle",
+  "id": "take Targets in position-id order: the lowest unfinished position each time"
+ },
+ "orbits": [
+  {
+   "orbit": 0,
+   "pieces": 1200,
+   "frames": 2,
+   "displaced": 1004,
+   "base_star": 2218,
+   "buffers": {
+    "stars": 1118,
+    "one_star": 886,
+    "two_stars": 116,
+    "wrong_frames": 341,
+    "buffer_stars": 0,
+    "primitives": 4030540,
+    "longest": 2258
+   },
+   "id": {
+    "stars": 1918,
+    "one_star": 62,
+    "two_stars": 928,
+    "wrong_frames": 341,
+    "buffer_stars": 0,
+    "primitives": 5822558,
+    "longest": 2258
+   }
+  },
+  {
+   "orbit": 1,
+   "pieces": 3600,
+   "frames": 1,
+   "displaced": 3458,
+   "base_star": 2212,
+   "buffers": {
+    "stars": 3436,
+    "one_star": 3378,
+    "two_stars": 29,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 7649866,
+    "longest": 2236
+   },
+   "id": {
+    "stars": 6708,
+    "one_star": 92,
+    "two_stars": 3308,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 14936290,
+    "longest": 2236
+   }
+  },
+  {
+   "orbit": 2,
+   "pieces": 2400,
+   "frames": 1,
+   "displaced": 2359,
+   "base_star": 9230,
+   "buffers": {
+    "stars": 2377,
+    "one_star": 2337,
+    "two_stars": 20,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 21968484,
+    "longest": 9250
+   },
+   "id": {
+    "stars": 4648,
+    "one_star": 44,
+    "two_stars": 2302,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 42959544,
+    "longest": 9250
+   }
+  },
+  {
+   "orbit": 3,
+   "pieces": 3600,
+   "frames": 2,
+   "displaced": 3561,
+   "base_star": 1110,
+   "buffers": {
+    "stars": 3567,
+    "one_star": 3543,
+    "two_stars": 12,
+    "wrong_frames": 1739,
+    "buffer_stars": 3,
+    "primitives": 7907732,
+    "longest": 1130
+   },
+   "id": {
+    "stars": 7058,
+    "one_star": 26,
+    "two_stars": 3516,
+    "wrong_frames": 1743,
+    "buffer_stars": 3,
+    "primitives": 11834790,
+    "longest": 1130
+   }
+  },
+  {
+   "orbit": 4,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7183,
+   "base_star": 562,
+   "buffers": {
+    "stars": 7039,
+    "one_star": 7003,
+    "two_stars": 18,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 4030246,
+    "longest": 578
+   },
+   "id": {
+    "stars": 13968,
+    "one_star": 44,
+    "two_stars": 6962,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 8003658,
+    "longest": 578
+   }
+  },
+  {
+   "orbit": 5,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7188,
+   "base_star": 562,
+   "buffers": {
+    "stars": 7077,
+    "one_star": 7059,
+    "two_stars": 9,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 4049888,
+    "longest": 578
+   },
+   "id": {
+    "stars": 14102,
+    "one_star": 38,
+    "two_stars": 7032,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 8076348,
+    "longest": 578
+   }
+  },
+  {
+   "orbit": 6,
+   "pieces": 720,
+   "frames": 10,
+   "displaced": 706,
+   "base_star": 398,
+   "buffers": {
+    "stars": 710,
+    "one_star": 698,
+    "two_stars": 6,
+    "wrong_frames": 638,
+    "buffer_stars": 11,
+    "primitives": 815274,
+    "longest": 416
+   },
+   "id": {
+    "stars": 1389,
+    "one_star": 13,
+    "two_stars": 688,
+    "wrong_frames": 638,
+    "buffer_stars": 11,
+    "primitives": 1092462,
+    "longest": 416
+   }
+  },
+  {
+   "orbit": 7,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7191,
+   "base_star": 298,
+   "buffers": {
+    "stars": 6635,
+    "one_star": 6539,
+    "two_stars": 48,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2042380,
+    "longest": 314
+   },
+   "id": {
+    "stars": 13046,
+    "one_star": 20,
+    "two_stars": 6513,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 4022828,
+    "longest": 314
+   }
+  },
+  {
+   "orbit": 8,
+   "pieces": 3600,
+   "frames": 2,
+   "displaced": 3595,
+   "base_star": 1544,
+   "buffers": {
+    "stars": 3592,
+    "one_star": 3584,
+    "two_stars": 4,
+    "wrong_frames": 1805,
+    "buffer_stars": 3,
+    "primitives": 11191940,
+    "longest": 1558
+   },
+   "id": {
+    "stars": 7133,
+    "one_star": 19,
+    "two_stars": 3557,
+    "wrong_frames": 1821,
+    "buffer_stars": 3,
+    "primitives": 16743356,
+    "longest": 1558
+   }
+  },
+  {
+   "orbit": 9,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7196,
+   "base_star": 394,
+   "buffers": {
+    "stars": 7189,
+    "one_star": 7175,
+    "two_stars": 7,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2897224,
+    "longest": 408
+   },
+   "id": {
+    "stars": 14332,
+    "one_star": 24,
+    "two_stars": 7154,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 5779868,
+    "longest": 408
+   }
+  },
+  {
+   "orbit": 15,
+   "pieces": 2400,
+   "frames": 1,
+   "displaced": 2399,
+   "base_star": 11574,
+   "buffers": {
+    "stars": 2398,
+    "one_star": 2394,
+    "two_stars": 2,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 27773916,
+    "longest": 11586
+   },
+   "id": {
+    "stars": 4767,
+    "one_star": 11,
+    "two_stars": 2378,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 55214732,
+    "longest": 11586
+   }
+  },
+  {
+   "orbit": 10,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7198,
+   "base_star": 776,
+   "buffers": {
+    "stars": 6528,
+    "one_star": 6410,
+    "two_stars": 59,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 5122262,
+    "longest": 790
+   },
+   "id": {
+    "stars": 12963,
+    "one_star": 15,
+    "two_stars": 6474,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 10179542,
+    "longest": 790
+   }
+  },
+  {
+   "orbit": 11,
+   "pieces": 3600,
+   "frames": 2,
+   "displaced": 3598,
+   "base_star": 776,
+   "buffers": {
+    "stars": 3606,
+    "one_star": 3584,
+    "two_stars": 11,
+    "wrong_frames": 1790,
+    "buffer_stars": 3,
+    "primitives": 5638600,
+    "longest": 788
+   },
+   "id": {
+    "stars": 7174,
+    "one_star": 10,
+    "two_stars": 3582,
+    "wrong_frames": 1798,
+    "buffer_stars": 0,
+    "primitives": 8448834,
+    "longest": 788
+   }
+  },
+  {
+   "orbit": 12,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7198,
+   "base_star": 776,
+   "buffers": {
+    "stars": 7192,
+    "one_star": 7172,
+    "two_stars": 10,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 5639550,
+    "longest": 788
+   },
+   "id": {
+    "stars": 14331,
+    "one_star": 17,
+    "two_stars": 7157,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 11241670,
+    "longest": 788
+   }
+  },
+  {
+   "orbit": 13,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7200,
+   "base_star": 152,
+   "buffers": {
+    "stars": 7189,
+    "one_star": 7177,
+    "two_stars": 6,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1151018,
+    "longest": 164
+   },
+   "id": {
+    "stars": 14350,
+    "one_star": 16,
+    "two_stars": 7167,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2302788,
+    "longest": 164
+   }
+  },
+  {
+   "orbit": 17,
+   "pieces": 1440,
+   "frames": 5,
+   "displaced": 1437,
+   "base_star": 1546,
+   "buffers": {
+    "stars": 1447,
+    "one_star": 1427,
+    "two_stars": 10,
+    "wrong_frames": 1184,
+    "buffer_stars": 3,
+    "primitives": 5930776,
+    "longest": 1558
+   },
+   "id": {
+    "stars": 2851,
+    "one_star": 7,
+    "two_stars": 1422,
+    "wrong_frames": 1179,
+    "buffer_stars": 3,
+    "primitives": 8097498,
+    "longest": 1558
+   }
+  },
+  {
+   "orbit": 14,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7198,
+   "base_star": 1544,
+   "buffers": {
+    "stars": 6718,
+    "one_star": 6656,
+    "two_stars": 31,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 10426420,
+    "longest": 1556
+   },
+   "id": {
+    "stars": 13395,
+    "one_star": 13,
+    "two_stars": 6691,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 20793458,
+    "longest": 1556
+   }
+  },
+  {
+   "orbit": 16,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7198,
+   "base_star": 296,
+   "buffers": {
+    "stars": 7133,
+    "one_star": 7125,
+    "two_stars": 4,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2166050,
+    "longest": 308
+   },
+   "id": {
+    "stars": 14230,
+    "one_star": 14,
+    "two_stars": 7108,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 4323172,
+    "longest": 308
+   }
+  },
+  {
+   "orbit": 18,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7200,
+   "base_star": 1546,
+   "buffers": {
+    "stars": 7170,
+    "one_star": 7162,
+    "two_stars": 4,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 11138680,
+    "longest": 1558
+   },
+   "id": {
+    "stars": 14319,
+    "one_star": 31,
+    "two_stars": 7144,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 22246236,
+    "longest": 1558
+   }
+  },
+  {
+   "orbit": 19,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7198,
+   "base_star": 152,
+   "buffers": {
+    "stars": 7206,
+    "one_star": 7188,
+    "two_stars": 9,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1150694,
+    "longest": 164
+   },
+   "id": {
+    "stars": 14371,
+    "one_star": 15,
+    "two_stars": 7178,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2300840,
+    "longest": 164
+   }
+  },
+  {
+   "orbit": 20,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7199,
+   "base_star": 152,
+   "buffers": {
+    "stars": 7199,
+    "one_star": 7189,
+    "two_stars": 5,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1148254,
+    "longest": 164
+   },
+   "id": {
+    "stars": 14372,
+    "one_star": 10,
+    "two_stars": 7181,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2298696,
+    "longest": 164
+   }
+  },
+  {
+   "orbit": 21,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7199,
+   "base_star": 104,
+   "buffers": {
+    "stars": 7206,
+    "one_star": 7184,
+    "two_stars": 11,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 802702,
+    "longest": 116
+   },
+   "id": {
+    "stars": 14364,
+    "one_star": 22,
+    "two_stars": 7171,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1605754,
+    "longest": 116
+   }
+  },
+  {
+   "orbit": 22,
+   "pieces": 3600,
+   "frames": 2,
+   "displaced": 3599,
+   "base_star": 776,
+   "buffers": {
+    "stars": 3602,
+    "one_star": 3592,
+    "two_stars": 5,
+    "wrong_frames": 1791,
+    "buffer_stars": 3,
+    "primitives": 5631526,
+    "longest": 788
+   },
+   "id": {
+    "stars": 7159,
+    "one_star": 19,
+    "two_stars": 3570,
+    "wrong_frames": 1784,
+    "buffer_stars": 3,
+    "primitives": 8410264,
+    "longest": 788
+   }
+  },
+  {
+   "orbit": 23,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7199,
+   "base_star": 56,
+   "buffers": {
+    "stars": 7199,
+    "one_star": 7193,
+    "two_stars": 3,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 457852,
+    "longest": 68
+   },
+   "id": {
+    "stars": 14367,
+    "one_star": 17,
+    "two_stars": 7175,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 920800,
+    "longest": 68
+   }
+  },
+  {
+   "orbit": 25,
+   "pieces": 3600,
+   "frames": 2,
+   "displaced": 3597,
+   "base_star": 56,
+   "buffers": {
+    "stars": 3598,
+    "one_star": 3594,
+    "two_stars": 2,
+    "wrong_frames": 1786,
+    "buffer_stars": 0,
+    "primitives": 451066,
+    "longest": 66
+   },
+   "id": {
+    "stars": 7174,
+    "one_star": 14,
+    "two_stars": 3580,
+    "wrong_frames": 1814,
+    "buffer_stars": 3,
+    "primitives": 681198,
+    "longest": 68
+   }
+  },
+  {
+   "orbit": 28,
+   "pieces": 1440,
+   "frames": 5,
+   "displaced": 1438,
+   "base_star": 3080,
+   "buffers": {
+    "stars": 1443,
+    "one_star": 1429,
+    "two_stars": 7,
+    "wrong_frames": 1146,
+    "buffer_stars": 0,
+    "primitives": 11529174,
+    "longest": 3092
+   },
+   "id": {
+    "stars": 2851,
+    "one_star": 15,
+    "two_stars": 1418,
+    "wrong_frames": 1119,
+    "buffer_stars": 3,
+    "primitives": 15718932,
+    "longest": 3092
+   }
+  },
+  {
+   "orbit": 29,
+   "pieces": 2400,
+   "frames": 1,
+   "displaced": 2400,
+   "base_star": 9220,
+   "buffers": {
+    "stars": 2401,
+    "one_star": 2391,
+    "two_stars": 5,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 22152744,
+    "longest": 9230
+   },
+   "id": {
+    "stars": 4757,
+    "one_star": 17,
+    "two_stars": 2370,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 43890814,
+    "longest": 9230
+   }
+  },
+  {
+   "orbit": 24,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7196,
+   "base_star": 56,
+   "buffers": {
+    "stars": 7207,
+    "one_star": 7189,
+    "two_stars": 9,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 455014,
+    "longest": 68
+   },
+   "id": {
+    "stars": 14365,
+    "one_star": 19,
+    "two_stars": 7173,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 914372,
+    "longest": 68
+   }
+  },
+  {
+   "orbit": 26,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7199,
+   "base_star": 56,
+   "buffers": {
+    "stars": 7207,
+    "one_star": 7189,
+    "two_stars": 9,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 453982,
+    "longest": 68
+   },
+   "id": {
+    "stars": 14374,
+    "one_star": 16,
+    "two_stars": 7179,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 909040,
+    "longest": 68
+   }
+  },
+  {
+   "orbit": 27,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7194,
+   "base_star": 104,
+   "buffers": {
+    "stars": 7208,
+    "one_star": 7188,
+    "two_stars": 10,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 800284,
+    "longest": 116
+   },
+   "id": {
+    "stars": 14358,
+    "one_star": 24,
+    "two_stars": 7167,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1601582,
+    "longest": 116
+   }
+  },
+  {
+   "orbit": 30,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7197,
+   "base_star": 104,
+   "buffers": {
+    "stars": 7203,
+    "one_star": 7189,
+    "two_stars": 7,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 798922,
+    "longest": 114
+   },
+   "id": {
+    "stars": 14374,
+    "one_star": 10,
+    "two_stars": 7182,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1598024,
+    "longest": 114
+   }
+  },
+  {
+   "orbit": 31,
+   "pieces": 7200,
+   "frames": 1,
+   "displaced": 7200,
+   "base_star": 152,
+   "buffers": {
+    "stars": 7211,
+    "one_star": 7185,
+    "two_stars": 13,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 1147872,
+    "longest": 164
+   },
+   "id": {
+    "stars": 14356,
+    "one_star": 18,
+    "two_stars": 7169,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 2293216,
+    "longest": 164
+   }
+  },
+  {
+   "orbit": 32,
+   "pieces": 3600,
+   "frames": 2,
+   "displaced": 3600,
+   "base_star": 106,
+   "buffers": {
+    "stars": 3601,
+    "one_star": 3593,
+    "two_stars": 4,
+    "wrong_frames": 1830,
+    "buffer_stars": 3,
+    "primitives": 817726,
+    "longest": 118
+   },
+   "id": {
+    "stars": 7171,
+    "one_star": 9,
+    "two_stars": 3581,
+    "wrong_frames": 1784,
+    "buffer_stars": 3,
+    "primitives": 1211226,
+    "longest": 118
+   }
+  },
+  {
+   "orbit": 34,
+   "pieces": 120,
+   "frames": 60,
+   "displaced": 120,
+   "base_star": 12294,
+   "buffers": {
+    "stars": 121,
+    "one_star": 115,
+    "two_stars": 3,
+    "wrong_frames": 117,
+    "buffer_stars": 11,
+    "primitives": 4501766,
+    "longest": 12304
+   },
+   "id": {
+    "stars": 226,
+    "one_star": 8,
+    "two_stars": 109,
+    "wrong_frames": 118,
+    "buffer_stars": 11,
+    "primitives": 5817874,
+    "longest": 12304
+   }
+  },
+  {
+   "orbit": 33,
+   "pieces": 2400,
+   "frames": 1,
+   "displaced": 2399,
+   "base_star": 56,
+   "buffers": {
+    "stars": 2405,
+    "one_star": 2391,
+    "two_stars": 7,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 150038,
+    "longest": 66
+   },
+   "id": {
+    "stars": 4775,
+    "one_star": 11,
+    "two_stars": 2382,
+    "wrong_frames": 0,
+    "buffer_stars": 0,
+    "primitives": 300104,
+    "longest": 66
+   }
+  }
+ ],
+ "totals": {
+  "pieces": 176520,
+  "displaced": 176001,
+  "expected_wrong_frames": 14470,
+  "buffers": {
+   "stars": 174138,
+   "wrong_frames": 14167,
+   "buffer_stars": 40,
+   "primitives": 194020462
+  },
+  "id": {
+   "stars": 346096,
+   "wrong_frames": 14139,
+   "buffer_stars": 43,
+   "primitives": 352592368
+  }
+ }
+}

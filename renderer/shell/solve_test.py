@@ -46,6 +46,16 @@ and it completes only when the attempt's dumps also show each part of the cycle 
 d03_e's `cycle_missing`, which the window script d03-e-star shares). The record names the parts that no dump shows
 (`cycle_missing`), so a unit that stopped half way says where.
 
+The estimate (E9; ADR-D03.62). The report carries Track B's estimate of a whole solve of the base puzzle: the sum over
+the 35 orbits of each orbit's stars at the human time for one star plus that orbit's machine time for one star, and a
+fixed overhead for each orbit (`estimate`). The stars are counted, per orbit and under each of the two targeting
+policies, by star_counts.py on the retained model and a real scramble (d03_estimate/star-counts.json). The human time
+is the keystroke-level model's for the fastest star cycle a unit of the run completed (`klm`, which every played unit's
+record carries, and one mental act for each part of the cycle). The machine time is a model with two ends until K2
+measures it. The result is the interval between the least and the greatest of eight cases, with a row for each orbit,
+and is labelled an estimate on sample data. With no completed cycle in the run, the report gives only the budget per
+star for the owner's bound and the counts. It holds no verdict in either case.
+
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
 defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
@@ -696,7 +706,143 @@ def score(script: dict, dumps: list[dict]) -> dict:
     return {"steps": len(steps), "operations": sum(1 for step in steps if "chord" in step or "text" in step),
             "keys": sorted(set(chords)), "recoveries": sum(1 for chord in chords if chord in RECOVERY_KEYS),
             "words": sum(len(text.split()) for dump in dumps for _, text in dump.get("lines", [])),
-            "dumps": len(dumps)}
+            "dumps": len(dumps), "klm": klm(script)}
+
+
+# E9 (ADR-D03.62): Track B's estimate. The operators are the keystroke-level model's (Card, Moran and Newell, 1980),
+# in seconds: K one key press by an average typist, P pointing at a target, H a hand moving between the keys and the
+# mouse, B a mouse button going down or going up, M one mental act.
+KLM = {"K": 0.28, "P": 1.10, "H": 0.40, "B": 0.10, "M": 1.35}
+# The count table that star_counts.py writes from the retained model, and the design's twist durations.
+STAR_COUNTS = HERE / "d03_estimate" / "star-counts.json"
+STAR_COUNTS_FORMAT = "magic600-d03-star-counts/1"
+MOTION = ROOT / "tools" / "looklab" / "data" / "design" / "system.json"
+# PreviewModel.Settle, in seconds: a commit sooner after the preview's last change is refused. It is shorter than the
+# mental act between the fill and the commit, so the model adds no wait for it (the model counts a system response
+# only where the solver must wait).
+SETTLE_S = 0.4
+# A declared allowance for changing the working orbit, its buffers and its protection. Thirty-five of them are 35
+# minutes, which neither end of the interval notices; K2 measures it.
+OVERHEAD_S = 60.0
+# The owner's bound (ADR-D03.62). It is used only to give a budget per star when no unit completed a cycle.
+BOUND_HOURS = 3000
+NO_VERDICT = "none: a verdict against the owner's bound is made on K2's measured run (ADR-D03.62)"
+NO_CYCLE = "no unit of this run completed a star cycle: the per-star budget and the table of counts only"
+ESTIMATED = ("estimated: the human time is the keystroke-level model of the fastest star cycle a unit of this run "
+             "completed; the machine time is a model until K2")
+# The two ends of the machine's model, by what the canvas does with a star's word after the commit.
+AT_ONCE, PLAYED = "applied at once", "every twist played"
+MACHINE = {AT_ONCE: "the word changes the state at once, as sample mode does today: no time",
+           PLAYED: "every twist of the orbit's longest star word is shown: the design's duration for a committed "
+                   "twist, then its duration for a queued twist for each further one"}
+SETUPS = {False: "setups that orient: no wrong frame", True: "with transfers: two stars for each wrong frame, and the "
+                                                             "stars that turn the buffers' own pieces"}
+
+
+def klm(script: dict) -> dict:
+    """The keystroke-level model's physical time of a unit's script: a key press for each key of a chord, each typed
+    character and each key held; for each click a hand to the mouse, a point, and the button down and up. A wait is the
+    window's and not the solver's, and a release ends a key already counted. Mental acts are not a script's to say:
+    the estimate adds them."""
+    keys = clicks = 0
+    for step in script["steps"]:
+        if "chord" in step or "hold" in step:
+            keys += len([key for key in step.get("chord", step.get("hold")).split("+") if key]) or 1
+        elif "text" in step:
+            keys += len(step["text"])
+        elif "click" in step:
+            clicks += 1
+    seconds = keys * KLM["K"] + clicks * (KLM["H"] + KLM["P"] + 2 * KLM["B"])
+    return {"keys": keys, "clicks": clicks, "seconds": round(seconds, 2)}
+
+
+def star_counts(path: Path = STAR_COUNTS) -> dict:
+    doc = load_json(path)
+    if doc.get("format") != STAR_COUNTS_FORMAT or doc.get("solved") is not True or len(doc.get("orbits", [])) != 35:
+        raise ValueError(f"the star counts are not a whole {STAR_COUNTS_FORMAT} table")
+    return doc
+
+
+def case_stars(row: dict, policy: str, transfers: bool) -> int:
+    """An orbit's stars under a policy: its insertions' stars, and with transfers two for each wrong frame and the
+    stars that turn the buffers' own pieces."""
+    counted = row[policy]
+    return counted["stars"] + (2 * counted["wrong_frames"] + counted["buffer_stars"] if transfers else 0)
+
+
+def machine_seconds(twists: int, machine: str, durations: dict) -> float:
+    if machine == AT_ONCE:
+        return 0.0
+    return (durations["twist"] + durations["twist.queued"] * (twists - 1)) / 1000
+
+
+def estimate(units: list[tuple[Path, dict]], counts_path: Path = STAR_COUNTS) -> dict:
+    """Track B's estimate (ADR-D03.62): the sum over the 35 orbits of each orbit's stars at the human time per star
+    plus that orbit's machine time per star, and a fixed overhead per orbit. The stars are the count table's, under
+    each targeting policy, with and without transfers; the human time is the model's for the fastest star cycle a unit
+    of the run completed. With no such unit it gives the budget per star and the counts only. It is an estimate on
+    sample data and holds no verdict."""
+    counts = star_counts(counts_path)
+    orbits, totals = counts["orbits"], counts["totals"]
+    cases = [(policy, transfers) for policy in counts["policies"] for transfers in (False, True)]
+    stars = {case: sum(case_stars(row, *case) for row in orbits) for case in cases}
+    doc = {"label": counts["label"], "verdict": NO_VERDICT,
+           "counts": {"table": STAR_COUNTS.relative_to(ROOT).as_posix(), "scramble": counts["inputs"]["scramble"],
+                      "model_id": counts["inputs"]["model_id"], "pieces": totals["pieces"],
+                      "expected_wrong_frames": totals["expected_wrong_frames"], "policies": counts["policies"],
+                      "setups": [SETUPS[False], SETUPS[True]],
+                      "stars": [{"policy": policy, "transfers": transfers, "stars": stars[policy, transfers],
+                                 "wrong_frames": totals[policy]["wrong_frames"] if transfers else 0,
+                                 "per_piece": round(stars[policy, transfers] / totals["pieces"], 3)}
+                                for policy, transfers in cases]}}
+    cycles = sorted(({"unit": record["unit"], "attempt": record.get("attempt"), **record["klm"]}
+                     for _, record in units
+                     if record.get("fixture") == d03_e.CYCLE_FIXTURE and record.get("status") == "played"
+                     and record.get("completed") is True and isinstance(record.get("klm"), dict)),
+                    key=lambda cycle: (cycle["seconds"], cycle["unit"], cycle["attempt"] or 0))
+    if not cycles:
+        seconds = BOUND_HOURS * 3600
+        doc.update(status=NO_CYCLE, human=None, hours=None,
+                   budget={"bound_hours": BOUND_HOURS,
+                           "seconds_per_star": [{"policy": policy, "transfers": transfers,
+                                                 "seconds": round(seconds / stars[policy, transfers], 1)}
+                                                for policy, transfers in cases],
+                           # A three-cycle solves at most two pieces.
+                           "three_cycle_floor": round(seconds / (totals["pieces"] / 2), 1)})
+        return doc
+    mental = len(d03_e.CYCLE_PARTS)
+    human = round(cycles[0]["seconds"] + mental * KLM["M"], 2)
+    durations = load_json(MOTION)["motion"]["durations"]
+
+    def hours(case: tuple, machine: str, rows: list[dict]) -> float:
+        policy, _ = case
+        total = sum(case_stars(row, *case) * (human + machine_seconds(row[policy]["longest"], machine, durations))
+                    for row in rows)
+        return round((total + OVERHEAD_S * len(rows)) / 3600, 1)
+
+    grid = [{"policy": policy, "transfers": transfers, "machine": machine, "stars": stars[policy, transfers],
+             "hours": hours((policy, transfers), machine, orbits)}
+            for policy, transfers in cases for machine in MACHINE]
+    low, high = (cases[0], AT_ONCE), (cases[-1], PLAYED)
+    doc.update(status=ESTIMATED,
+               human={"seconds": human, "cycle": cycles[0], "mental_acts": mental, "operators": KLM,
+                      "settle_seconds": SETTLE_S, "other_cycles": cycles[1:],
+                      "note": "one mental act for each part of the cycle; the settle interval adds no wait, because "
+                              "the mental act before the commit is longer"},
+               machine={"model": MACHINE, "twist_ms": durations["twist"], "queued_twist_ms": durations["twist.queued"]},
+               overhead_seconds_per_orbit=OVERHEAD_S,
+               hours={"low": min(row["hours"] for row in grid), "high": max(row["hours"] for row in grid), "cases": grid},
+               # Stratified by orbit, in solving order, at the two ends: the buffers' policy with setups that orient
+               # and the word applied at once, and position-id order with transfers and every twist played.
+               by_orbit_ends={name: {"policy": case[0], "transfers": case[1], "machine": machine}
+                              for name, (case, machine) in (("low", low), ("high", high))},
+               by_orbit=[{"orbit": f"O{row['orbit']:02d}", "pieces": row["pieces"],
+                          "low": {"stars": case_stars(row, *low[0]), "longest_star": row[low[0][0]]["longest"],
+                                  "hours": hours(low[0], low[1], [row])},
+                          "high": {"stars": case_stars(row, *high[0]), "longest_star": row[high[0][0]]["longest"],
+                                   "hours": hours(high[0], high[1], [row])}}
+                         for row in orbits])
+    return doc
 
 
 def friction(script: dict, unit: str) -> list[dict]:
@@ -1059,7 +1205,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
            "friction": frictions,
            "attempts_over_cap": sorted(key for key, seen in keys.items() if len(seen) > CAPS["attempts"]),
-           "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate",
+           # E9: Track B's estimate on sample data, or the budget per star when no unit completed a star cycle.
+           "estimate": estimate(units),
            # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
            "short": [profile for profile in PROFILES if not playable(profile)],
            "transferred": NOT_MEASURED,

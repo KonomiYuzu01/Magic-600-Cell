@@ -2690,6 +2690,54 @@ Block 6: 57 hours, 10 steps.
   scramble under each of the two targeting policies (follow the buffers' occupants, or take Targets in position-id
   order), stratified by orbit, and the sum is given as the interval between them. With no fixture from E12, only the
   per-star budget and the table of counts. It prints no verdict.
+- **As built** (`estimate` and `klm` in `renderer/shell/solve_test.py`; `renderer/shell/star_counts.py` and its table,
+  `renderer/shell/d03_estimate/star-counts.json`):
+  - The star counts are counted on the public model, not taken from the round's record.
+    - `star_counts.py` runs the retained 0.4 model headless on the package's own scramble of 1,000 twists, with the
+      model's own planner, and applies every star with its full collateral. It reads the model and writes only its
+      table.
+    - The orbits are solved in an order in which no star moves a piece of an orbit already solved. Each count ends
+      with the whole puzzle solved, which the tool checks against the model.
+    - The table gives, for each orbit and policy, the insertions' stars, the wrong frames left at Home, the stars
+      that turn the buffers' own pieces, the twists of all the star words together and the longest star word. It
+      names its inputs by digest and its production command.
+    - The whole count takes about twenty minutes. A test counts the first orbit again on the real model each time
+      the driver's tests run, and checks the table's inputs against the files.
+  - What the count gives on this scramble, for 176,520 pieces:
+    - following the buffers: 174,138 stars (0.99 a piece) and 14,167 wrong frames;
+    - position-id order: 346,096 stars (1.96 a piece) and 14,139 wrong frames;
+    - the expected number of wrong frames is 14,470, as the ADR says;
+    - a base star runs from 56 twists (O25) to 12,294 (O34), as the ADR says.
+  - For the owner's bound these counts give 62.0, 53.3, 31.2 and 28.8 seconds a star, and 122.4 at the three-cycle
+    floor. ADR-D03.62 carries the round's 61, 53, 31, 28 and 122 (a private record, not recomputed there). The
+    public count now stands beside them; the difference is the scramble's own.
+  - The human time for one star is the keystroke-level model's. Its operators have the published values (a key
+    press 0.28 s, a point 1.10 s, a hand between keys and mouse 0.40 s, a button down or up 0.10 s, a mental act
+    1.35 s).
+    - Every played unit's record carries the physical time of its script (`klm`): its keys and its clicks. A wait
+      is the window's, not the solver's.
+    - The estimate takes the fastest star cycle a unit of the run completed, and adds one mental act for each of
+      the cycle's six parts.
+    - The settle interval adds no wait: the mental act before the commit is longer than 0.4 s.
+  - The machine time for one star is a model with two ends, by what the canvas does with the word after the
+    commit: the word is applied at once (no time, as sample mode does today), or every twist of the orbit's longest
+    star word is shown at the design's durations (220 ms, then 110 ms a twist). K2 measures which holds.
+  - The overhead for an orbit is a declared minute. Thirty-five of them change neither end.
+  - The report's `estimate` carries the label "estimate on sample data", the counts, the human time with its
+    cycle, eight cases (two policies, with and without transfers, two machine ends), the interval between the least
+    and the greatest, and a row for each orbit at the two ends. It holds no verdict, and no branch that gives hours
+    names the bound.
+  - With no completed cycle in the run it gives only the budget per star for the bound, and the counts (the card's
+    other option).
+  - Two things decide the size of the result, and both are K2's to settle:
+    - the keys of the cycle. The reference unit types its five rows in the finder: 118 keys, 41 seconds with the
+      six mental acts. Three of the five rows have no key (E12).
+    - whether the canvas plays a long star word. A word of 12,294 twists shown at 110 ms a twist takes 22 minutes.
+  - Left for K2: the measured human and machine times, the Expert's declared policy, the overhead, and counts on
+    more than one scramble.
+  - Checks: the model's operators and the settle interval pinned to the product's source; the estimate with and
+    without a completed cycle, both ends recomputed by hand from the table; the table's inputs, order and sums; the
+    first orbit counted again on the real model.
 - **Machine:** L. 6 hours.
 
 **E10. The glance test's kit.** ADR-D03.63; T3-Q11 (A); D03-T-05.
