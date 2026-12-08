@@ -958,6 +958,22 @@ def friction(script: dict, unit: str) -> list[dict]:
     return entries
 
 
+# The outside review's B-5: a drive path, a network path, or a rooted path of two names or more, as the product's
+# error log reads one (ErrorLog.cs). A dump that holds one names a folder of the machine that played, which is on no
+# screen; a URL, a relative path and a fraction are left as written.
+ROOTED = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|(?<![\w:/.\\])/(?=[^\s/\\])[^\\/\n\"'<>|*?:]*[\\/]")
+ROOTED_DUMP = "a dump holds a rooted path: the dumps are withheld"
+
+
+def rooted(node) -> bool:
+    """Whether any text of a dump (a value or a key, at any depth) holds a rooted path."""
+    if isinstance(node, str):
+        return ROOTED.search(node) is not None
+    if isinstance(node, dict):
+        return any(rooted(key) or rooted(value) for key, value in node.items())
+    return isinstance(node, list) and any(rooted(item) for item in node)
+
+
 def withhold(folder: Path) -> list[str]:
     """Deletes each file under folder whose text holds a leak word; answers their names. Binary files are read as text
     with replacement, so a leak word in any file is found."""
@@ -1060,6 +1076,10 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if leaks(text):
         problems.append("a dump holds a leak word: the dumps are withheld")
         dumps = []
+    elif rooted(dumps):  # B-5: the unit's folder and the run's results name no folder of the machine that played
+        problems.append(ROOTED_DUMP)
+        dumps = []
+        (out / RUN / d02_run.SCREEN).unlink(missing_ok=True)
     # The shell's raw files go back whole: each one that holds a leak word is withheld too (CS minor 7).
     if withhold(out / RUN):
         problems.append(WITHHELD)

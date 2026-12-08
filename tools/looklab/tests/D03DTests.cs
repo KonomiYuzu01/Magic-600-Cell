@@ -41,7 +41,33 @@ internal static partial class Program
         (nameof(D03D18ADragFromTheSelectedPieceCarriesItsReference), D03D18ADragFromTheSelectedPieceCarriesItsReference),
         (nameof(D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses), D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses),
         (nameof(D03ReviewB3ANewDocumentTakesAnIdNoOpenDocumentHas), D03ReviewB3ANewDocumentTakesAnIdNoOpenDocumentHas),
+        (nameof(D03ReviewB5ADumpNamesADocumentWithoutItsFolder), D03ReviewB5ADumpNamesADocumentWithoutItsFolder),
     };
+
+    // The outside review of 8 December 2026, B-5: a dump wrote each tab's id, and a saved document's id is its path,
+    // which is on no screen. The dump's name of a document holds no folder.
+    private static void D03ReviewB5ADumpNamesADocumentWithoutItsFolder()
+    {
+        // The sample's ids have no folder, so the window scripts' expectations read them as before.
+        foreach (string id in new[] { "session", "untitled-3", "sweep.6cs", "mid.sample-log", "sweep.6cs#2" })
+            Equal(DocumentSet.ScreenId(id), id, "the dump's name of " + id);
+        foreach ((string id, string name) in new[] { ("C:/Users/someone/Documents/solves/sweep.6cs", "sweep.6cs"), ("/home/someone/solves/mid.sample-log", "mid.sample-log"),
+            ("//server/share/logs/a.sample-log", "a.sample-log"), ("notes/plan.6cs", "plan.6cs"), ("C:x.6cs", "x.6cs"), ("other\\mid.sample-log#2", "mid.sample-log#2") })
+        {
+            string said = DocumentSet.ScreenId(id);
+            Check(System.Text.RegularExpressions.Regex.IsMatch(said, "^" + System.Text.RegularExpressions.Regex.Escape(name) + "~[0-9a-f]{8}$"), "the dump's name of a document in a folder: " + said);
+            Check(!said.Contains('/') && !said.Contains('\\') && !said.Contains(':') && !said.Contains("someone", StringComparison.Ordinal), "the dump's name holds a folder: " + said);
+            Equal(DocumentSet.ScreenId(id), said, "the name is the same each time");
+        }
+        // Two files of one name in two folders stay two names.
+        Check(DocumentSet.ScreenId("a/mid.sample-log") != DocumentSet.ScreenId("b/mid.sample-log"), "two files of one name read as one");
+        // A document opened from a folder: its id is its path, and the dump's name of it is not.
+        var store = new MemoryDocumentStore();
+        store.Write("notes/plan.6cs", Encoding.UTF8.GetBytes("note\n"));
+        DocumentSet set = DocumentTestSet(store);
+        Document plan = set.Open("notes/plan.6cs") ?? throw new InvalidOperationException("the file did not open");
+        Check(plan.Id == "notes/plan.6cs" && DocumentSet.ScreenId(plan.Id).StartsWith("plan.6cs~", StringComparison.Ordinal), "the opened document's name in a dump: " + DocumentSet.ScreenId(plan.Id));
+    }
 
     // The outside review of 8 December 2026, B-3: an opened file's id is its path, and a file may be named as a new
     // tab's id would be. The new tab took the same id, and a command by id reached the first of the two.

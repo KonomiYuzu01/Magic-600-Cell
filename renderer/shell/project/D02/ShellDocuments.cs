@@ -345,13 +345,14 @@ internal static class ShellDocuments
         json.WriteBoolean("row", row != null && GodotObject.IsInstanceValid(row) && row.IsInsideTree());
         if (documents is { } set && row is { } tabs)
         {
-            json.WriteString("active", set.Active.Id);
+            // The outside review's B-5: a dump names a document by DocumentSet.ScreenId, never by its path.
+            json.WriteString("active", DocumentSet.ScreenId(set.Active.Id));
             json.WriteStartArray("tabs");
             foreach (Document document in set.Documents)
             {
                 DocumentSignature signature = tabs.Signature(document);
                 json.WriteStartObject();
-                json.WriteString("id", document.Id);
+                json.WriteString("id", DocumentSet.ScreenId(document.Id));
                 json.WriteString("kind", document.Kind.ToString());
                 json.WriteString("name", document.Name);
                 json.WriteBoolean("dirty", document.Dirty);
@@ -375,12 +376,12 @@ internal static class ShellDocuments
             foreach (DocumentProblem problem in set.Problems()) json.WriteStringValue(problem.Text);
             json.WriteEndArray();
             // ADR-D03 D10: the log the import asks about, whether its bar shows, and the log last imported.
-            json.WriteString("import", imports?.Asking);
+            json.WriteString("import", imports?.Asking is { } asking ? DocumentSet.ScreenId(asking) : null);
             json.WriteBoolean("import_bar", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.ImportAsked && body.IsVisibleInTree()));
-            json.WriteString("imported", imported);
+            json.WriteString("imported", imported is { } taken ? DocumentSet.ScreenId(taken) : null);
             // ADR-D03 D12: the log compared with the log shown, whether its block shows, and the result's lines.
             bool comparing = owner is { } frame && GodotObject.IsInstanceValid(frame) && Comparing(frame, set);
-            json.WriteString("compared", comparing ? compared : null);
+            json.WriteString("compared", comparing && compared is { } other ? DocumentSet.ScreenId(other) : null);
             json.WriteBoolean("compare_box", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.Compared && body.IsVisibleInTree()));
             json.WriteStartArray("compare");
             foreach (string line in comparing && comparison is { } result ? result.Lines : Array.Empty<string>()) json.WriteStringValue(line);
@@ -410,7 +411,7 @@ internal static class ShellDocuments
             else
             {
                 json.WriteStartObject("disk");
-                json.WriteString("document", set.Active.Id);
+                json.WriteString("document", DocumentSet.ScreenId(set.Active.Id));
                 json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);
                 json.WriteString("line", choosing.DiskLine);
                 json.WriteNumber("kept_chars", set.Active.Text.Length);

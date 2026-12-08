@@ -1794,6 +1794,38 @@ class OutsideReview(Sandbox):
                                            player=FakeShell(window=window(640, 480)))
         self.assertEqual((code, record["status"], record["resolution"]), (0, "played", None))
 
+    def test_b5_a_dump_that_holds_a_rooted_path_is_withheld(self):
+        # The review's case: a reopened document's id was its path, the dump wrote it for every tab, and the unit
+        # writer's filter knew only the leak words.
+        unit = "novice/lv5-wanted"
+        for n, path in enumerate(("C:\\Users\\someone\\solves\\mid.sample-log", "D:/solves/sweep.6cs", "\\\\server\\share\\a.sample-log",
+                                  "/home/someone/solves/sweep.6cs", "saved to /Users/someone/x.6cs")):
+            with self.subTest(path=path):
+                shell = FakeShell(["Target", "p3415"], extra={"documents": {"active": "session", "tabs": [{"id": path}]}})
+                out = self.out(f"p{n}")
+
+                def raw(*args, shell=shell):
+                    dumps, problems = shell(*args)
+                    (args[2] / solve_test.d02_run.SCREEN).parent.mkdir(parents=True, exist_ok=True)
+                    (args[2] / solve_test.d02_run.SCREEN).write_text(json.dumps(dumps[-1]) + "\n", encoding="utf-8")
+                    return dumps, problems
+                code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), out,
+                                                   "chrome", player=raw, ledgers=[])
+                self.assertEqual((code, record["status"], record["problems"]), (1, "failed", [solve_test.ROOTED_DUMP]))
+                self.assertEqual((out / "unit" / "dumps.jsonl").read_text(encoding="utf-8"), "")
+                self.assertFalse((out / solve_test.RUN / solve_test.d02_run.SCREEN).exists(), "the raw screens went back")
+                self.assertNotIn("someone", json.dumps(record))
+                shutil.rmtree(self.root / "work")
+        # What a screen may say is left as written: a URL, a relative path, a fraction, a pair of words.
+        for text in ("https://example.org/a/b", "notes/plan.6cs", "user://logs/a.txt", "2058/7200 not exact", "Global / Local", "and/or",
+                     "plan.6cs~1a2b3c4d", "c517.3+ c292.1-", "Target: p3415", "ratio 1:/2", "08/12/2026", "+/-"):
+            self.assertFalse(solve_test.rooted({"lines": [["frame", text]]}), text)
+        for text in ("C:\\x.6cs", "at C:/x", "//server/share/x".replace("/", "\\"), "/etc/passwd", "(/var/tmp/x)"):
+            self.assertTrue(solve_test.rooted([{"d03": {text: 1}}]) and solve_test.rooted({"a": [text]}), text)
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("ok"), "chrome",
+                                           player=FakeShell(["notes/plan.6cs", "https://example.org/a/b"]))
+        self.assertEqual((code, record["problems"]), (0, []))
+
     def test_b18_the_played_script_keeps_its_name(self):
         # The review's case: a second global PLAYED, the machine timing's label, renamed the script every unit plays.
         self.assertEqual((solve_test.PLAYED, solve_test.EVERY_TWIST), ("d03-unit", "every twist played"))

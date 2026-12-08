@@ -614,6 +614,19 @@ public sealed class DocumentSet
     }
 
     private Document? Find(string id) => opened.FirstOrDefault(doc => doc.Id == id);
+
+    /// <summary>The outside review's B-5: a document's id as a dump may name it. A saved document's id is its path,
+    /// which on a real store is a folder of the solver's machine and is on no screen. An id with a folder or a drive
+    /// in it reads as its file's name and eight hex digits of the id's SHA-256, so two files of one name stay apart
+    /// and no folder is named. Any other id (the session's, an unsaved document's, a file at the store's root) reads
+    /// as it is.</summary>
+    public static string ScreenId(string id)
+    {
+        string spelled = id.Replace('\\', '/');
+        int cut = spelled.LastIndexOfAny(new[] { '/', ':' });
+        if (cut < 0) return id;
+        return spelled[(cut + 1)..] + "~" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..8].ToLowerInvariant();
+    }
     private static bool SamePath(string? left, string right) => left != null && string.Equals(NormalPath(left), NormalPath(right), StringComparison.OrdinalIgnoreCase);
 
     // One spelling of a document's path: no outer spaces, "/" between its parts, no "." part, and ".." taken with

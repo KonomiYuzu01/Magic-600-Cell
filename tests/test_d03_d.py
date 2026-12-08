@@ -1053,7 +1053,8 @@ class D12LogCompare(unittest.TestCase):
         self.assertIn(": command == LogCompare.Row ? ShellDocuments.CompareReason(argument) : null;", rows)
         self.assertIn("else if (command == LogCompare.Row) ShellDocuments.Compare(argument);", rows)
         # The dump: the log compared, whether its block shows, and the result's lines.
-        for field in ('json.WriteString("compared", comparing ? compared : null);', 'json.WriteBoolean("compare_box",', 'json.WriteStartArray("compare");'):
+        for field in ('json.WriteString("compared", comparing && compared is { } other ? DocumentSet.ScreenId(other) : null);',
+                      'json.WriteBoolean("compare_box",', 'json.WriteStartArray("compare");'):
             self.assertIn(field, documents)
 
     def test_the_log_compares_script_and_its_expectation(self):
@@ -1748,7 +1749,7 @@ class D16Restore(unittest.TestCase):
             self.assertNotIn("DiskChoice", text(rows), rows.name)
         dump = documents.split("    public static void Dump(Utf8JsonWriter json)")[1]
         self.assertIn('            if (choosing == null) json.WriteNull("disk");\n', dump)
-        for line in ('json.WriteString("document", set.Active.Id);',
+        for line in ('json.WriteString("document", DocumentSet.ScreenId(set.Active.Id));',
                      'json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);',
                      'json.WriteString("line", choosing.DiskLine);',
                      'json.WriteNumber("kept_chars", set.Active.Text.Length);',
@@ -2186,6 +2187,40 @@ class D18ViewDrag(unittest.TestCase):
                       "no new gesture is listed for the owner", "Not built"):
             self.assertIn(words, step)
         self.assertIn("| 84 | With `--d02 --sample`: set the Script layout, so the editor is beside the views", framework)
+
+
+class OutsideReview(unittest.TestCase):
+    """The outside review of 8 December 2026 (one round on main 9ba082e1): its findings on the shell's documents and
+    views. The shell is compiled and not run here, so these pin the lines; the behaviour is the console tests'
+    (D03Review*)."""
+
+    def test_b5_a_dump_names_a_document_without_its_folder(self):
+        # A saved document's id is its path, and the dump wrote the id of every tab. Each id the dump writes now goes
+        # through DocumentSet.ScreenId, which names no folder.
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        dump = documents.split("    public static void Dump(Utf8JsonWriter json)")[1]
+        for line in ('json.WriteString("active", DocumentSet.ScreenId(set.Active.Id));',
+                     'json.WriteString("id", DocumentSet.ScreenId(document.Id));',
+                     'json.WriteString("import", imports?.Asking is { } asking ? DocumentSet.ScreenId(asking) : null);',
+                     'json.WriteString("imported", imported is { } taken ? DocumentSet.ScreenId(taken) : null);',
+                     'json.WriteString("compared", comparing && compared is { } other ? DocumentSet.ScreenId(other) : null);',
+                     'json.WriteString("document", DocumentSet.ScreenId(set.Active.Id));'):
+            self.assertIn(line, dump)
+        # No id and no path of a document is written any other way.
+        self.assertEqual([line for line in re.findall(r"json\.WriteString\w*\([^;]*;", dump)
+                          if re.search(r"\.(?:Id|Path)\b", line) and "DocumentSet.ScreenId(" not in line], [])
+        model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn("    public static string ScreenId(string id)\n", model)
+        self.assertIn("(nameof(D03ReviewB5ADumpNamesADocumentWithoutItsFolder), D03ReviewB5ADumpNamesADocumentWithoutItsFolder),",
+                      text(LAB / "tests" / "D03DTests.cs"))
+        # The sample's documents have no folder, so the window scripts read their ids as before.
+        sys.path.insert(0, str(SHELL))
+        try:
+            import d03_d
+        finally:
+            sys.path.remove(str(SHELL))
+        for name in d03_d.SAMPLE_DOCUMENTS + [d03_d.LAYOUT_LOG, d03_d.RESTORE_CHANGED, d03_d.RESTORE_OTHER]:
+            self.assertNotRegex(name, r"[/\\:]")
 
 
 if __name__ == "__main__":
