@@ -61,6 +61,16 @@ def load(path: Path = KIT) -> dict:
     return kit
 
 
+def presets(path: Path | None = None) -> dict | None:
+    """{preset id: its family} of the shipped tuning presets, or None where the file is missing or is no preset file
+    (the read of block 7's capture fix): the kit's check then names a problem and raises nothing."""
+    try:
+        rows = json.loads((path or PRESETS).read_text(encoding="utf-8"))["presets"]
+        return {row.get("id"): row.get("family") for row in rows}
+    except (OSError, ValueError, LookupError, TypeError, AttributeError):
+        return None
+
+
 def problems(kit: dict) -> list[str]:
     """The kit's own rules: the six questions in the experiment's order, one required answer, frames within the cap,
     every state with a whole truth, and a card of the kit's own frames."""
@@ -88,8 +98,10 @@ def problems(kit: dict) -> list[str]:
         if any(not (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)) for row in state.get("rows", [None])):
             found.append(f"{state.get('id')}: a row is not [command, argument]")
     # A family is shown by applying the shipped tuning preset of its own name (see steps), so each family has one.
-    shipped = {p.get("id"): p.get("family") for p in json.loads(PRESETS.read_text(encoding="utf-8")).get("presets", [])}
-    if kit.get("family_row") != "tuning.preset.apply" or any(shipped.get(f) != f for f in kit.get("families", [])):
+    shipped = presets()
+    if shipped is None:
+        found.append("the shipped tuning presets do not read: " + PRESETS.relative_to(ROOT).as_posix())
+    elif kit.get("family_row") != "tuning.preset.apply" or any(shipped.get(f) != f for f in kit.get("families", [])):
         found.append("a family is not the id of a shipped tuning preset of that family, applied by tuning.preset.apply")
     total = len(states) * len(kit.get("families", [])) * len(kit.get("conditions", []))
     if not 0 < total <= kit.get("frame_cap", 0) or kit.get("frame_cap") != 300:
@@ -205,7 +217,9 @@ def arm(dump: dict) -> dict:
 def played(script: str) -> list | None:
     """A committed window script's steps, or None where the file is missing or is no script. d02_run hands an
     expectation its own data (the draft rows, the table's rows and the sample states) and never the script, so an
-    expectation that holds its script to another file reads the script's file, as d02_run's own expectations do."""
+    expectation that holds its script to another file reads the script's file, as d02_run's own expectations do.
+    The scripts read here (the fixtures' and the glance kit's) are played by name from d02_scripts/ and never from
+    another path: d02_run.run's path= is for a driver that writes its own script, and no such driver plays these."""
     try:
         written = json.loads((SCRIPTS / (script + ".json")).read_text(encoding="utf-8"))
     except (OSError, ValueError):

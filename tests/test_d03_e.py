@@ -1191,6 +1191,22 @@ class E10GlanceKit(unittest.TestCase):
         self.assertIn("tuning.preset.apply", {row["id"] for row in load(LAB / "data" / "design" / "command-rows-d02.json")["commands"]})
         for wrong in ({**kit, "family_row": "theme.select"}, {**kit, "families": ["graphite", "graphite.dark"]}):
             self.assertTrue(any("shipped tuning preset" in found for found in glance.problems(wrong)))
+        # A preset file that is missing or is no preset file is a problem of the kit's check, and raises nothing
+        # (the read of the capture fix).
+        import tempfile
+        self.assertEqual(glance.presets(), {p: presets[p]["family"] for p in presets})
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "tuning-presets.json"
+            self.assertIsNone(glance.presets(bad))
+            for content in ("{", "[]", "{}", '{"presets": 3}', '{"presets": [3]}'):
+                bad.write_text(content, encoding="utf-8")
+                self.assertIsNone(glance.presets(bad), content)
+        with mock.patch.object(glance, "presets", return_value=None):
+            self.assertEqual(glance.problems(kit), ["the shipped tuning presets do not read: tools/looklab/data/design/tuning-presets.json"])
+        source = text(SHELL / "glance.py")
+        self.assertNotIn("json.loads(PRESETS.read_text", source)
+        self.assertIn("never from\n    another path", source)
+        self.assertIn("the one\n    place this script is played from (see glance.played)", text(SHELL / "d03_e.py"))
         self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
         # The compact density is the design's shipped one, which a fresh start has; the kit's scripts never change it.
         self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], kit["density"])

@@ -220,7 +220,8 @@ def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[
     """E11 in sample mode: every row that blocks a fixture is refused as a build gap and locks nothing, and the lock
     row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells. B15: the save
     row is refused while there is no preview, and after a preview it puts the fixture's name on the screen. `source`
-    is d02_run's data and holds no script, so the script's steps are read from its file."""
+    is d02_run's data and holds no script, so the script's steps are read from its file in d02_scripts/, the one
+    place this script is played from (see glance.played)."""
     steps = fixtures_steps()
     if glance.played(FIXTURES) != steps:
         return ["the script's steps are not the fixtures' rows: " + json.dumps(steps)]
