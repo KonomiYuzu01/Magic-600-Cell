@@ -1064,7 +1064,14 @@ class B15Promote(unittest.TestCase):
         save = solve[solve.index("            case LibraryModel.SaveRow:"):solve.index('            case "macro.filter":')]
         self.assertLess(save.index("session.Bar.AskName()"), save.index("Library.Save("))
         self.assertIn("                    session.Bar.LetNameGo();\n", save)
-        self.assertIn('if (frame.Model.Docks[DockSide.Left].Open != "library") { frame.Model.ShowDock(DockSide.Left, "library"); frame.Flush(); }', save)
+        # The saved row shows in the Library's dock, over the fold in a window that folds the dock to its rail (the
+        # solve test's chrome lane plays in one): the frame's Reveal, not a plain open.
+        self.assertIn('if (frame.Reveal(DockSide.Left, "library")) frame.Flush();', save)
+        self.assertNotIn("ShowDock(DockSide.Left", solve)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("    public bool Reveal(DockSide side, string id)\n", frame)
+        self.assertIn("        return !(dock.Open == id && (!folded || dock.Revealed == id)) && Model.RevealDock(side, id, folded);\n", frame)
+        self.assertIn('"in a narrow window the saved macro\'s row is not shown over the fold"', text(LAB / "app" / "Live" / "D03UiB.cs"))
         # Both hosts read the row's state before the press.
         self.assertIn("        LibraryModel.SaveRow => Solve.SaveReason(argument),\n", text(LAB / "app" / "Live" / "SampleMount.cs"))
         lab = text(LAB / "app" / "Live" / "LabFrame.cs")
@@ -1177,7 +1184,9 @@ class B16HistoryTools(unittest.TestCase):
         self.assertLess(save.index("session.History.AskName(argument!); return true;"), save.index("Library.Save("))
         self.assertIn('why ??= Library.Save(given, word, $"saved from history {HistoryWord.Said(entries)}");', save)
         self.assertIn("                    session.History.LetNameGo();\n", save)
-        self.assertIn("if (frame.Model.Docks[DockSide.Right].Open != session.HistoryDock) { frame.Model.ShowDock(DockSide.Right, session.HistoryDock); frame.Flush(); }", save)
+        # The name field and the saved row show over the fold in a narrow window (the frame's Reveal).
+        self.assertIn("if (frame.Reveal(DockSide.Right, session.HistoryDock)) frame.Flush();", save)
+        self.assertIn('if (frame.Reveal(DockSide.Left, "library")) frame.Flush();', save)
         # Both hosts read the rows' entries before the press, and the shell's sample dock is named to the session.
         mount = text(LAB / "app" / "Live" / "SampleMount.cs")
         for arm in ("        HistoryWord.CopyRow => Solve.CopyReason(argument),\n", '        "operation.preview" when HistoryWord.Names(argument) => Solve.ReplayReason(argument),\n',
