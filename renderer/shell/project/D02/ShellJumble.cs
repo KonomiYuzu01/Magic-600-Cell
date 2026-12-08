@@ -522,7 +522,7 @@ public static class ShellJumble
         }
         var state = System.Environment.GetEnvironmentVariable("M600_D02_STATE") is { Length: > 0 } named ? named : "no state";
         var chip = SessionWidgets.Chip(frame, "D02 · " + state, "accent.strong",
-            "ADR-D02's build: the Jumble and research surfaces; the palette marks the draft rows");
+            "The Jumble and research surfaces are on; the palette marks the draft rows");
         chip.Name = "D02Chip";
         frame.BarTools.AddChild(chip);
         var binding = SessionWidgets.Chip(frame, Unbound, "text.dim", "No sample state has this session's pose digests");

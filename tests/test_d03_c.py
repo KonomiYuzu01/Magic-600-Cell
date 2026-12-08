@@ -2437,9 +2437,11 @@ class C20LayoutPreview(unittest.TestCase):
         # U-13: the applied layout's notice goes with the undo; both hosts withdraw it when a layout step is taken.
         stale = self.good(); stale[10]["lines"] = [["frame", self.c.PREVIEW_SAID[9]]]
         self.assertEqual(expect(stale, {}, None), ["step 10: the frame still says 'Applied the layout Stacked' after layout.undo"])
-        self.assertIn("if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay();",
+        self.assertIn("if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); "
+                      "else frame.Unsay(LayoutPreviews.IsApplied);",
                       text(PROJECT / "ShellChrome.cs"))
-        self.assertIn("if (Tracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay();",
+        self.assertIn("if (Tracker.Execute(command, argument) is { } still) frame.Say(still, true); "
+                      "else frame.Unsay(LayoutPreviews.IsApplied);",
                       text(LAB / "app" / "Live" / "LabDemo.cs"))
         # U-14, U-32: the script player lays the frame out after its own step, so a frame of the capture does not
         # pair the step's notice with the layout before it.
@@ -2465,7 +2467,10 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertIn('public static string StaleReason(LayoutPreview preview) => "the layout changed after " + preview.Name + " was prepared; run " + preview.Id + " again";', previews)
         self.assertIn('Current == null ? NoPreview : id != null && id != Current.Id ? "no layout preview is named " + id : Stale ? StaleReason(Current) : null;', previews)
         self.assertIn('public static string PreparedLine(LayoutPreview preview) => preview.Name + ": a layout is prepared; its chip in the top bar opens it";', previews)
-        self.assertIn('public static string AppliedLine(LayoutPreview preview) => "Applied the layout " + preview.Name;', previews)
+        self.assertIn('public const string AppliedWords = "Applied the layout ";', previews)
+        self.assertIn("public static string AppliedLine(LayoutPreview preview) => AppliedWords + preview.Name;", previews)
+        # The read of U-13: a layout step withdraws the applied layout's line and no other.
+        self.assertIn("public static bool IsApplied(string notice) => notice.StartsWith(AppliedWords, StringComparison.Ordinal);", previews)
         self.assertIn('public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;', previews)
         scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
         self.assertIn('if (Prepared(command, entry, "Stacked", model => model.SetPairArrangement("stacked", .5))) break;', scripts)

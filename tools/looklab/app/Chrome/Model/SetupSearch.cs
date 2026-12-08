@@ -251,12 +251,17 @@ public sealed class SetupSearch
 
     public string? EmptyLine() => Current is { Rows.Count: 0 } r ? "No setup found. Examined: " + r.Coverage.Family + "." : null;
 
-    // The outside review's T-3 (8 December 2026): the slot is on a solving frame, so it shows the coverage without
-    // the list of the caps left out; CoverageLine, with each excluded cap and the buffer it moves, is the tooltip.
+    // The outside review's T-3 (8 December 2026): the slot is on a solving frame, so it shows the coverage in short:
+    // the caps left out by the buffer each moves, then the bound, the count and the order. A dump holds no tooltip,
+    // so the excluded caps stay on the line; CoverageLine, the whole sentence, is the tooltip.
     public string? CoverageShort() => Current is { Coverage: var c }
-        ? "Guarded alphabet: " + c.Alphabet.Count.ToString(CultureInfo.InvariantCulture) + " of " + Menu + " caps \u00b7 bound " + c.Bound.ToString(CultureInfo.InvariantCulture)
+        ? "Guarded alphabet: " + c.Alphabet.Count.ToString(CultureInfo.InvariantCulture) + " of " + Menu + " caps" + ExcludedShort(c) + " \u00b7 bound " + c.Bound.ToString(CultureInfo.InvariantCulture)
           + " \u00b7 " + c.Tried.ToString(CultureInfo.InvariantCulture) + " of " + c.Total.ToString(CultureInfo.InvariantCulture) + " tried \u00b7 order: " + TieRule + " (" + SolvingDemo.Mark + ")"
         : null;
+
+    // The caps left out, by the buffer each moves: " \u00b7 excluded c217, c442 (A), c367 (B)"; nothing when none is.
+    private static string ExcludedShort(SetupCoverage c) => c.Excluded.Count == 0 ? "" : " \u00b7 excluded " + string.Join(", ", c.Excluded.GroupBy(e => e.Moves).Select(group =>
+        string.Join(", ", group.Select(e => "c" + e.Cell.ToString(CultureInfo.InvariantCulture))) + " (" + group.Key.Substring(group.Key.LastIndexOf(' ') + 1) + ")"));
 
     public string? CoverageLine() => Current is { Coverage: var c }
         ? "Guarded alphabet: " + AlphabetText(c) + ". Length bound " + c.Bound.ToString(CultureInfo.InvariantCulture) + "; "

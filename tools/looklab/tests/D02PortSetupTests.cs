@@ -85,9 +85,14 @@ internal static partial class Program
                     Check(search.Slot.Result!.IsEmpty, "an empty answer shows rows");
                 }
                 Check(search.CoverageLine() is { } line && line.Contains(total + " of " + total + " words tried", StringComparison.Ordinal) && line.Contains(SolvingDemo.Mark, StringComparison.Ordinal), "the coverage line at " + place);
-                // The outside review's T-3: the slot's own line is the coverage without the excluded caps' list.
+                // The outside review's T-3: the slot's own line is the coverage in short. It names every cap left out,
+                // by the buffer each moves, and not "moves Buffer" for each; with no cap left out it says nothing of them.
                 Check(search.CoverageShort() is { } brief && brief.Contains(total + " of " + total + " tried", StringComparison.Ordinal) && brief.Contains(SetupSearch.TieRule, StringComparison.Ordinal)
-                    && brief.Contains(SolvingDemo.Mark, StringComparison.Ordinal) && !brief.Contains("excluded", StringComparison.Ordinal) && brief.Length < search.CoverageLine()!.Length, "the short coverage at " + place);
+                    && brief.Contains(SolvingDemo.Mark, StringComparison.Ordinal) && !brief.Contains("moves", StringComparison.Ordinal) && brief.Length < search.CoverageLine()!.Length, "the short coverage at " + place);
+                Check(result.Coverage.Excluded.All(e => search.CoverageShort()!.Contains("c" + e.Cell, StringComparison.Ordinal))
+                    && search.CoverageShort()!.Contains(" \u00b7 excluded ", StringComparison.Ordinal) == (result.Coverage.Excluded.Count > 0)
+                    && result.Coverage.Excluded.Select(e => e.Moves).Distinct().All(moves => search.CoverageShort()!.Contains("(" + moves.Substring(moves.LastIndexOf(' ') + 1) + ")", StringComparison.Ordinal)),
+                    "the short coverage's excluded caps at " + place + ": " + search.CoverageShort());
             }
         // The sample rule (demo data) gives an empty answer at p0005 with both buffers set, and rows at p0001.
         var empty = new SetupSearch(); empty.Run(SetupState(5, true), null);

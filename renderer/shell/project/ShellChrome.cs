@@ -520,7 +520,8 @@ public sealed class ShellChrome
                 case var layout when layoutTracker != null && LayoutTracker.Handles(layout):
                     // The outside review's U-13: a step that was taken withdraws the notice of the layout it left
                     // ("Applied the layout Stacked" beside the views side by side); the layout line says the rest.
-                    if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay();
+                    // Any other notice stays: a warning that stands is not the layout's to take away.
+                    if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true); else frame.Unsay(LayoutPreviews.IsApplied);
                     break;
                 case "workspace.set":
                     if (!frame.SelectWorkspace(argument!.Substring(argument.IndexOf(':') + 1))) frame.Say("No workspace is named " + argument, true);

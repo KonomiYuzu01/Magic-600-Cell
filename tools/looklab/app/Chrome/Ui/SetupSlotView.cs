@@ -90,7 +90,7 @@ public sealed partial class SetupSlotView : VBoxContainer
         scroll.Visible = lines.Count > 0;
         Fit();
         Set(verdict, Search.MinimalLine() ?? Search.EmptyLine());
-        // T-3: the short coverage on the slot; the whole sentence, with the caps left out, on hover.
+        // T-3: the short coverage on the slot, with the caps left out by the buffer each moves; the whole sentence on hover.
         Set(coverage, Search.CoverageShort()); coverage.TooltipText = Search.CoverageLine() ?? ""; coverage.MouseFilter = MouseFilterEnum.Pass;
         Set(declaration, Search.Tool.Line());
         coverage.AddThemeColorOverride("font_color", t.C("text.dim"));

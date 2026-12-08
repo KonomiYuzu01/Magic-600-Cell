@@ -2194,7 +2194,8 @@ SETUP_DECLARATION = "Boundary class: named-target setup search · Principle reco
 SETUP_ROWS = ["1  len 2  c517.3+ c292.0+", "2  len 3  c142.4- c517.3+ c292.0+", "3  len 3  c292.0+ c142.4+ c292.0+",
               "4  len 3  c517.3+ c292.0- c517.3+"]
 SETUP_RESULT = ["for p0334, the Target", "Length 2 is minimal within the guarded alphabet.",
-                "Guarded alphabet: 3 of 6 caps · bound 3 · 126 of 126 tried · order: length, then menu order (demo data)"]
+                "Guarded alphabet: 3 of 6 caps · excluded c217, c442 (A), c367 (B) · bound 3 · 126 of 126 tried · "
+                "order: length, then menu order (demo data)"]
 
 
 def expect_setup(dumps: list[dict], source: dict, state: str | None) -> list[str]:

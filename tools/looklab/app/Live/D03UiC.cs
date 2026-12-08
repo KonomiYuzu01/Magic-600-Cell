@@ -960,6 +960,12 @@ internal static class D03UiC
             Require(!frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);
             kit.Run("layout.redo", null); frame.Flush();
             Require(frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.redo did not maximise the pair again");
+            // The read of U-13: a notice that is not the applied layout's stays through a layout step.
+            frame.Say("a warning that stands", true);
+            kit.Run("layout.undo", null); frame.Flush();
+            Require(frame.Message == "a warning that stands" && frame.MessageWarns, fault, "layout.undo withdrew a notice that was not the applied layout's: " + frame.Message);
+            kit.Run("layout.redo", null); frame.Flush();
+            Require(frame.Message == "a warning that stands" && frame.Unsay() && frame.Message == null, fault, "layout.redo withdrew a notice that was not the applied layout's");
             kit.Run("layout.undo", null); frame.SelectWorkspace(layout); frame.Model.Apply(stored);
             if (!rearranged) frame.MarkBaseline();
             frame.Flush();
