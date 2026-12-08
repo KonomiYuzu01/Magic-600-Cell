@@ -240,12 +240,14 @@ public sealed class RowsC : IShellRows
         }
         if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
         ShellLocal.Linked = linked;
-        if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame) || ViewLink.Of(linked) is not { } mark) return;
+        // C24: where the mark takes a click its tooltip says so; the frame's line says the link alone.
+        if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame)
+            || ViewLink.Of(linked, frame.PressMarks.Contains(ViewLink.Glyph)) is not { } mark) return;
         var shown = new ViewMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
         bool marked = false;
         foreach (ViewFrame view in new[] { frame.Global, frame.Local })
             if (GodotObject.IsInstanceValid(view)) marked |= view.ReplaceMarks(ViewLink.Glyph, shown);
-        if (marked) frame.Say(mark.Tip);
+        if (marked) frame.Say(ViewLink.Of(linked)!.Tip);
     }
 
     /// <summary>

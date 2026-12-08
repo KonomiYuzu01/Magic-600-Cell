@@ -152,10 +152,30 @@ public sealed partial class ViewFrame : PanelContainer
     public Rect2 FooterRect => footerBox.GetGlobalRect();
     private readonly Control footerBox;
 
+    // ADR-D03 C24 (ADR-D01.41; D03-C-04): a mark that takes a click. The frame says which glyphs' marks do (none
+    // until a host asks, ChromeFrame.PressMarks) and hears the press. Such a mark stops the pointer, so a click on it
+    // is not the view's; it shows the pointing hand, and it has a name a window script finds it by.
+    public Func<string, bool>? Presses { get; set; }
+    public event Action<ViewMark>? MarkPressed;
+    public static string MarkName(string view, string glyph) => view + "Mark_" + glyph.Replace('.', '_');
+
+    private void Wire(PanelContainer chip, ViewMark mark)
+    {
+        if (Presses?.Invoke(mark.Glyph) != true) return;
+        chip.Name = MarkName(ViewName, mark.Glyph);
+        chip.MouseFilter = MouseFilterEnum.Stop; chip.MouseDefaultCursorShape = CursorShape.PointingHand;
+        chip.GuiInput += input =>
+        {
+            if (input is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) return;
+            chip.AcceptEvent(); Safe.Raise(MarkPressed, mark);
+        };
+    }
+
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
     {
         PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));
+        Wire(chip, new ViewMark(glyph, text, colourToken, tooltip));
         Marks.AddChild(chip);
         added.Add((chip, new ViewMark(glyph, text, colourToken, tooltip)));
         Safe.Raise(MarksChanged);
@@ -194,6 +214,7 @@ public sealed partial class ViewFrame : PanelContainer
         if (with != null)
         {
             PanelContainer chip = MarkChip(tokens, ShowLabels, with);
+            Wire(chip, with);
             Marks.AddChild(chip); Marks.MoveChild(chip, Math.Min(place, Marks.GetChildCount() - 1));
             added.Insert(Math.Min(at, added.Count), (chip, with));
         }
@@ -226,6 +247,10 @@ public sealed partial class ChromeFrame : Control
     public Label Health { get; } = ChromeWidgets.Text("", "DimLabel");
     public ViewFrame Global { get; private set; } = null!;
     public ViewFrame Local { get; private set; } = null!;
+    // ADR-D03 C24: the glyphs of the main views' marks that take a click (none until a host names one), and the
+    // press: the view's name and the mark.
+    public ISet<string> PressMarks { get; } = new HashSet<string>(StringComparer.Ordinal);
+    public event Action<string, ViewMark>? MarkPressed;
     public ViewFrame? HoveredView { get; private set; }
     public Label Notice { get; private set; } = null!;
     public event Action? Rebuilt;
@@ -848,6 +873,12 @@ public sealed partial class ChromeFrame : Control
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
         Global.MarksChanged += QueuePaneMarks;
+        // C24: the main views are made again at every rebuild, so the frame keeps which marks take a click.
+        foreach (ViewFrame view in new[] { Global, Local })
+        {
+            string name = view.ViewName;
+            view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);
+        }
         layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
         Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }

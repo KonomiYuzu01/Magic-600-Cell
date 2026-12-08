@@ -30,10 +30,14 @@ public static partial class ViewLink
         _ => null,
     };
 
-    public static LinkMark? Of(bool? linked) => linked switch
+    // ADR-D03 C24 (ADR-D01.41; D03-C-04): where a host answers a click on the mark (it carries the row), the mark's
+    // tooltip ends with what the click does. A host that answers none keeps the tooltip as it was.
+    public const string ClickUnlinks = " Click to unlink.", ClickLinks = " Click to link.";
+
+    public static LinkMark? Of(bool? linked, bool clicks = false) => linked switch
     {
         null => null,
-        true => new LinkMark(Glyph, Linked, "accent.strong", "Rotation linked: one camera turns Global and Local together."),
-        false => new LinkMark(Glyph, Unlinked, "text.dim", "Rotation unlinked: Global and Local each turn with their own camera."),
+        true => new LinkMark(Glyph, Linked, "accent.strong", "Rotation linked: one camera turns Global and Local together." + (clicks ? ClickUnlinks : "")),
+        false => new LinkMark(Glyph, Unlinked, "text.dim", "Rotation unlinked: Global and Local each turn with their own camera." + (clicks ? ClickLinks : "")),
     };
 }

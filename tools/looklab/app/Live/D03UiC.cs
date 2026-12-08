@@ -26,6 +26,7 @@ internal static class D03UiC
         ALayoutChangeSaysWhatChanged(frame, fault);
         LocateSelectsAndOutlinesAnObject(frame, fault);
         BlockMarksFollowWhatTheSampleSays(frame, fault);
+        TheLinkMarkTakesAClick(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -1000,6 +1001,84 @@ internal static class D03UiC
     // C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): the block marks are off until a host asks. On, each view's
     // block layer shows a block's attained, protected and selected marks beside the block, and the Library shows them
     // before the block row's name: each from what the sample says, and each alone.
+    // C24 (ADR-D01.41; D03-C-04): the camera link's mark takes a click where a host asks. Look Lab carries no
+    // camera.link row, so on its own frame the mark passes the pointer and its tooltip names no click. The check
+    // stands in for the host that carries the row: it names the link's glyph, hears the press and toggles a link of
+    // its own. Then each frame's mark stops the pointer, shows the pointing hand, has the name a window script finds
+    // it by and says what a click does; a left press on either frame is heard once with that frame's name; a right
+    // press and a release are no click; and the marks still take the click after the frame is built again, because
+    // the frame keeps which marks do. The lab's frame is left as it was.
+    private static void TheLinkMarkTakesAClick(ChromeFrame frame, string fault)
+    {
+        static void Press(Control chip, MouseButton button = MouseButton.Left, bool pressed = true) =>
+            chip.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = button, Pressed = pressed, Position = new Vector2(4, 4) });
+        static (Control Chip, ViewMark Mark)[] Links(ViewFrame view) =>
+            view.Shown.Where(shown => shown.Mark.Glyph == ViewLink.Glyph && GodotObject.IsInstanceValid(shown.Chip) && !shown.Chip.IsQueuedForDeletion()).ToArray();
+        ViewFrame[] Views() => new[] { frame.Global, frame.Local };
+        bool labels = frame.Labels;
+        foreach (ViewFrame view in Views())
+        {
+            var own = Links(view);
+            Require(own.Length == 1 && own[0].Chip.MouseFilter == Control.MouseFilterEnum.Pass && own[0].Mark.Tooltip == ViewLink.Of(true)!.Tip
+                && own[0].Chip.Name != ViewFrame.MarkName(view.ViewName, ViewLink.Glyph), fault, view.ViewName + ": Look Lab's link mark takes a click before a host asks");
+        }
+        Require(frame.PressMarks.Count == 0, fault, "Look Lab's frame names a mark that takes a click: " + string.Join(", ", frame.PressMarks));
+        var heard = new List<string>(); bool linked = true;
+        void Mark()
+        {
+            LinkMark mark = ViewLink.Of(linked, frame.PressMarks.Contains(ViewLink.Glyph))!;
+            foreach (ViewFrame view in Views()) view.ReplaceMarks(ViewLink.Glyph, new ViewMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip));
+        }
+        void Holds(string when)
+        {
+            foreach (ViewFrame view in Views())
+            {
+                var own = Links(view);
+                Require(own.Length == 1, fault, $"{when}: {view.ViewName} shows {own.Length} link marks");
+                Control chip = own[0].Chip;
+                Require(chip.Name == ViewFrame.MarkName(view.ViewName, ViewLink.Glyph) && chip.MouseFilter == Control.MouseFilterEnum.Stop
+                    && chip.MouseDefaultCursorShape == Control.CursorShape.PointingHand, fault, $"{when}: {view.ViewName}'s link mark does not take the pointer: {chip.Name}, {chip.MouseFilter}");
+                Require(own[0].Mark.Words == (linked ? ViewLink.Linked : ViewLink.Unlinked) && chip.TooltipText.EndsWith(linked ? ViewLink.ClickUnlinks : ViewLink.ClickLinks, StringComparison.Ordinal),
+                    fault, $"{when}: {view.ViewName}'s link mark reads {own[0].Mark.Words}: {chip.TooltipText}");
+            }
+        }
+        Action<string, ViewMark> hear = (view, mark) => { if (mark.Glyph != ViewLink.Glyph) return; heard.Add(view); linked = !linked; Mark(); };
+        frame.PressMarks.Add(ViewLink.Glyph); frame.MarkPressed += hear;
+        try
+        {
+            Mark(); Holds("asked");
+            Require(ViewFrame.MarkName("Global", ViewLink.Glyph) == "GlobalMark_mark_link" && ViewFrame.MarkName("Local", ViewLink.Glyph) == "LocalMark_mark_link", fault, "the marks' names are not the window script's");
+            Press(Links(frame.Global)[0].Chip);
+            Require(heard.SequenceEqual(new[] { "Global" }) && !linked, fault, "a click on Global's link mark was heard as " + string.Join(", ", heard));
+            Holds("unlinked");
+            // A right press and a release are no click.
+            Press(Links(frame.Local)[0].Chip, MouseButton.Right); Press(Links(frame.Local)[0].Chip, MouseButton.Left, false);
+            Require(heard.Count == 1 && !linked, fault, "a right press or a release on the link mark was taken as a click");
+            Press(Links(frame.Local)[0].Chip);
+            Require(heard.SequenceEqual(new[] { "Global", "Local" }) && linked, fault, "a click on Local's link mark was heard as " + string.Join(", ", heard));
+            Holds("linked again");
+            // The frame is built again (the labels switch): the main views are new, and the lab marks them itself.
+            ViewFrame before = frame.Global;
+            frame.Labels = !labels; frame.Flush();
+            Require(!ReferenceEquals(before, frame.Global), fault, "the labels switch did not build the frame again");
+            Holds("after a rebuild");
+            Press(Links(frame.Global)[0].Chip);
+            Require(heard.Count == 3 && heard[2] == "Global" && !linked, fault, "after a rebuild a click on Global's link mark was not heard");
+            GD.Print($"LOOKLAB_D03_LINK_MARK clicks={heard.Count} views={heard.Distinct().Count()}");
+        }
+        finally
+        {
+            frame.MarkPressed -= hear; frame.PressMarks.Remove(ViewLink.Glyph);
+            frame.Labels = !labels; frame.Flush(); frame.Labels = labels; frame.Flush();
+        }
+        foreach (ViewFrame view in Views())
+        {
+            var own = Links(view);
+            Require(own.Length == 1 && own[0].Chip.MouseFilter == Control.MouseFilterEnum.Pass && own[0].Mark.Tooltip == ViewLink.Of(true)!.Tip, fault,
+                view.ViewName + ": Look Lab's link mark is not as it was after the check");
+        }
+    }
+
     private static void BlockMarksFollowWhatTheSampleSays(ChromeFrame frame, string fault)
     {
         const string Corner = "Corner block";

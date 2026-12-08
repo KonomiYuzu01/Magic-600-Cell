@@ -677,7 +677,9 @@ class CameraLink(unittest.TestCase):
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
         self.assertIn("view.ReplaceMarks(ViewLink.Glyph, shown);", execute)
-        self.assertIn("frame.Say(mark.Tip);", execute)
+        # C24: where the mark takes a click its tooltip says so; the frame's line says the link alone.
+        self.assertIn("ViewLink.Of(linked, frame.PressMarks.Contains(ViewLink.Glyph)) is not { } mark) return;", execute)
+        self.assertIn("frame.Say(ViewLink.Of(linked)!.Tip);", execute)
         for forbidden in ("Session", "Commit", "Twist", "Execute(", "HostLibrary"):
             self.assertNotIn(forbidden, execute.split("{", 1)[1])
         constructor = re.findall(r"public RowsC\(", rows)
@@ -2984,6 +2986,144 @@ class C22BlockMarks(unittest.TestCase):
         sidecar = text(SHELL / "d03_c.py")
         self.assertEqual(sidecar.count("problems += block_mark_problems(step, dumps[step])"), 1)
         self.assertLess(sidecar.index("problems += block_problems(step, dumps[step])"), sidecar.index("problems += block_mark_problems(step, dumps[step])"))
+
+
+class C24LinkMarkClick(unittest.TestCase):
+    """C24 (ADR-D01.41; D03-C-04): the camera link's mark takes a click, on either frame, and the click runs the row
+    camera.link. The behaviour is the Look Lab check's and the console test's; these pin the lines they stand on,
+    that only a host that carries the row turns the click on, and what a window run reads of it."""
+
+    def test_a_view_mark_takes_a_click_only_where_the_frame_names_its_glyph(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        for line in ("public Func<string, bool>? Presses { get; set; }", "public event Action<ViewMark>? MarkPressed;",
+                     """public static string MarkName(string view, string glyph) => view + "Mark_" + glyph.Replace('.', '_');""",
+                     "if (Presses?.Invoke(mark.Glyph) != true) return;",
+                     "chip.MouseFilter = MouseFilterEnum.Stop; chip.MouseDefaultCursorShape = CursorShape.PointingHand;",
+                     "if (input is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) return;",
+                     "chip.AcceptEvent(); Safe.Raise(MarkPressed, mark);",
+                     # The main views are made again at every rebuild, so the frame keeps the glyphs and the press.
+                     "public ISet<string> PressMarks { get; } = new HashSet<string>(StringComparer.Ordinal);",
+                     "public event Action<string, ViewMark>? MarkPressed;",
+                     "view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);"):
+            self.assertIn(line, frame)
+        # Both ways a mark reaches a frame wire it: a mark added, and a mark replaced in place (the row's own way).
+        self.assertEqual(frame.count("Wire(chip, "), 2)
+        self.assertIn("        Wire(chip, new ViewMark(glyph, text, colourToken, tooltip));\n        Marks.AddChild(chip);\n", frame)
+        self.assertIn("            Wire(chip, with);\n            Marks.AddChild(chip);", frame)
+        # A free pane's head repeats Global's frame-wide marks with the plain chip: no copy takes a click.
+        fill = frame[frame.index("private void FillPaneMarks("):]
+        self.assertNotIn("Wire(", fill)
+        # Nothing in the shared library names a glyph: a host asks.
+        self.assertEqual(frame.count("PressMarks.Add("), 0)
+
+    def test_the_links_tooltip_says_the_click_and_only_a_host_with_the_row_asks(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewLink.cs")
+        self.assertIn('public const string ClickUnlinks = " Click to unlink.", ClickLinks = " Click to link.";', model)
+        self.assertIn("public static LinkMark? Of(bool? linked, bool clicks = false) => linked switch", model)
+        self.assertIn('"Rotation linked: one camera turns Global and Local together." + (clicks ? ClickUnlinks : "")),', model)
+        self.assertIn('"Rotation unlinked: Global and Local each turn with their own camera." + (clicks ? ClickLinks : "")),', model)
+        marks = text(LAB / "app" / "Chrome" / "Ui" / "ViewLinkMarks.cs")
+        self.assertIn("if (Of(linked(), view.Presses?.Invoke(Glyph) == true) is { } mark) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);", marks)
+        self.assertIn("public static void TakeClicks(ChromeFrame frame, Action run)", marks)
+        self.assertIn("frame.PressMarks.Add(Glyph);\n        frame.MarkPressed += (_, mark) => { if (mark.Glyph == Glyph) run(); };", marks)
+        # The shell asks where the row is registered (D02 on), and the click runs the row with no argument.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (d03Drafts.Contains(ViewLink.Row)) ViewLink.TakeClicks(frame, () => Execute(ViewLink.Row, null));", chrome)
+        self.assertLess(chrome.index("void Execute(string command, string? argument) => ExecuteAt(command, argument, null);"),
+                        chrome.index("ViewLink.TakeClicks(frame"))
+        # Look Lab carries no camera.link row and asks for no click: its only TakeClicks is none, and the check that
+        # stands in for a host takes its glyph back.
+        for path in sorted((LAB / "app" / "Live").glob("*.cs")):
+            self.assertNotIn("ViewLink.TakeClicks(", text(path), path.name)
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        TheLinkMarkTakesAClick(frame, fault);\n", check)
+        self.assertIn("frame.MarkPressed -= hear; frame.PressMarks.Remove(ViewLink.Glyph);", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_LINK_MARK clicks={heard.Count} views={heard.Distinct().Count()}");', check)
+        # The row keeps no key.
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn('"camera.link"', text(keymap), keymap.name)
+
+    def dumps(self) -> list[dict]:
+        c = imported("d03_c")
+        linked, out = True, []
+        for step, do in enumerate(c.LINK_STEPS):
+            linked = c.LINK_AT.get(step, linked)
+            mark = c.LINK_WORDS[linked] + " | " + c.LINK_SAID[linked] + c.LINK_CLICK[linked]
+            out.append({"do": do, "d03": {"c_views": {"linked": linked}},
+                        "global_marks": ["committed | This view shows the committed state.", mark],
+                        "local_marks": [mark],
+                        "lines": [["frame", c.LINK_SAID[linked] if step > 1 else "Ready"], ["view", c.LINK_WORDS[linked]]]})
+        return out
+
+    def test_the_script_and_its_expectation(self):
+        c = imported("d03_c")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-c-link-mark.json"))
+        self.assertEqual((script["name"], script["puzzle"], script["format"]), (c.LINK_MARK, "jumble-off", "magic600-d02-script/1"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step else f"click {step['click_control']}" if "click_control" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]]
+        self.assertEqual(steps, c.LINK_STEPS)
+        self.assertIn(c.LINK_MARK, c.IN_SAMPLE_MODE)
+        self.assertNotIn(c.LINK_MARK, c.ON_FIXTURE)
+        self.assertIs(c.EXPECT[c.LINK_MARK], c.expect_link_mark)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[c.LINK_MARK].__code__.co_code, c.expect_link_mark.__code__.co_code)
+        self.assertIn(c.LINK_MARK, run.IN_SAMPLE_MODE)
+        # The names the script clicks are the frame's names for the link's mark on each view, and its words are the
+        # model's; the driver's click on a named control is a left click at its centre.
+        self.assertEqual((c.LINK_GLOBAL, c.LINK_LOCAL), ("GlobalMark_mark_link", "LocalMark_mark_link"))
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewLink.cs")
+        self.assertIn('public const string Glyph = "mark.link";', model)
+        self.assertIn('public const string Linked = "rotation", Unlinked = "rotation unlinked";', model)
+        for linked in (True, False):
+            self.assertIn('"' + c.LINK_SAID[linked] + '"', model)
+            self.assertIn('"' + c.LINK_CLICK[linked] + '"', model)
+        self.assertIn('Global = View("Global", globalContent); Local = View("Local", ', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('if (_frame.FindChild(clicked.GetString()!, true, false) is Control control && control.IsVisibleInTree())', driver)
+        self.assertIn('json.WriteStringValue(string.Join(" ", words) + " | " + chip.TooltipText);', driver)
+        self.assertIn('["linked"] = ShellLocal.Linked,', text(PROJECT / "D03" / "RowsC.cs"))
+
+        self.assertEqual(c.expect_link_mark(self.dumps(), {}, None), [])
+        # With labels off a chip's words lie in its tooltip: the dump writes " | <word>: <tooltip>".
+        hidden = self.dumps()
+        for dump in hidden:
+            for place in ("global_marks", "local_marks"):
+                dump[place] = [" | " + mark.replace(" | ", ": ", 1) if "Rotation" in mark else mark for mark in dump[place]]
+        self.assertEqual(c.expect_link_mark(hidden, {}, None), [])
+
+        def fault(change) -> list[str]:
+            dumps = self.dumps()
+            change(dumps)
+            return c.expect_link_mark(dumps, {}, None)
+        self.assertTrue(fault(lambda d: d.pop())[0].startswith("the steps written were"))
+        # A click that changed nothing: the link, the marks and the frame's line all say so.
+        stuck = fault(lambda d: d.__setitem__(3, {**self.dumps()[1], "do": d[3]["do"]}))
+        self.assertTrue(any("step 3: the rotation's link is True, not False" in p for p in stuck))
+        self.assertTrue(any("step 3: global_marks names the link as" in p for p in stuck))
+        self.assertTrue(any("step 3: local_marks names the link as" in p for p in stuck))
+        self.assertTrue(any("step 3: the frame does not say" in p for p in stuck))
+        # A mark whose tooltip names no click, a frame with no link mark or two, and a mark with the other word.
+        self.assertTrue(any("step 0: local_marks names the link" in p
+                            for p in fault(lambda d: d[0].update(local_marks=[c.LINK_WORDS[True] + " | " + c.LINK_SAID[True]]))))
+        self.assertTrue(any("step 5: global_marks names the link as []" in p for p in fault(lambda d: d[5].update(global_marks=[]))))
+        self.assertTrue(any("step 7: local_marks names the link" in p for p in fault(lambda d: d[7]["local_marks"].append(d[7]["local_marks"][0]))))
+        self.assertTrue(any("step 9: global_marks names the link" in p
+                            for p in fault(lambda d: d[9].update(global_marks=["rotation unlinked | " + c.LINK_SAID[True] + c.LINK_CLICK[True]]))))
+        # The frame's line says the link alone: the click's words are the tooltip's.
+        self.assertTrue(any("step 3: the frame does not say" in p
+                            for p in fault(lambda d: d[3].update(lines=[["frame", c.LINK_SAID[False] + c.LINK_CLICK[False]]]))))
+        # A mark the driver did not find is a step the script did not write: the run fails on its steps.
+        missed = fault(lambda d: d[2].update(do="click GlobalMark_mark_link (not found)"))
+        self.assertEqual(len(missed), 1)
+        self.assertIn("click GlobalMark_mark_link (not found)", missed[0])
+
+    def test_the_checks_are_registered_and_the_step_is_recorded(self):
+        self.assertIn("ViewLink.Of(linked, true)!", text(LAB / "tests" / "D03CTests.cs"))
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**C24. The camera link's mark takes a click.**"):framework.index("**A23. ")]
+        for words in ("ADR-D01.41; D03-C-04", "- **As built:**", "`camera.link`", "`d03-c-link-mark`", "The row keeps no key", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 79 | With `--d02 --sample`: put the pointer on the mark \"rotation\" on Global's border", framework)
 
 
 if __name__ == "__main__":

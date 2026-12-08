@@ -2952,6 +2952,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 76 | With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry "selected" when no block is selected in the Library. | C22 |
 | 77 | With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen. | D17 |
 | 78 | With `--d02 --sample`: open the finder and run "Start or pause timer". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line | B17 |
+| 79 | With `--d02 --sample`: put the pointer on the mark "rotation" on Global's border. The pointer is a hand and the tooltip ends "Click to unlink." Click it: the mark on both borders reads "rotation unlinked", and a drag in Local turns Local alone. Click the mark on Local's border: both read "rotation" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have | C24 |
 
 ### 12.7 The second wave
 
@@ -3326,6 +3327,31 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
 - **Add:** a click on the link's mark, on either frame, runs `camera.link`, and the mark's tooltip says so. The
   row keeps no key.
 - **Machine:** L, F. 2 hours.
+- **As built:**
+  - A view frame's mark can take a click. The frame names the glyphs whose marks do (`ChromeFrame.PressMarks`,
+    empty until a host asks) and raises the press with the view's name (`ChromeFrame.MarkPressed`). Such a mark
+    stops the pointer, so a click on it is not the view's, and it shows the pointing hand. The frame keeps the
+    glyphs because the main views are made again at every rebuild.
+  - The shell asks for the link's mark where the row is registered, with D02 on (`ViewLink.TakeClicks`). A left
+    click on the mark, on Global's border or on Local's, runs `camera.link` with no argument, which toggles the
+    link as the row always did: both marks change and the frame's line says the link.
+  - The mark's tooltip ends with what the click does: "Click to unlink." on a linked mark and "Click to link."
+    on an unlinked one. The frame's line after a change says the link alone.
+  - Look Lab carries no `camera.link` row, so its mark takes no click and its tooltip is as it was. No other
+    mark takes a click, and the copies of Global's frame-wide marks on a free pane's head take none.
+  - The row keeps no key, in either key overlay.
+  - The window script `d03-c-link-mark` clicks Global's mark, then Local's, runs the row with `off` and clicks
+    Global's mark again. Its expectation holds the link, the one link mark on each frame with its word and its
+    click's words, and the frame's line, after every change. The marks have names a script finds them by
+    (`GlobalMark_mark_link`, `LocalMark_mark_link`).
+  - Checks: the Look Lab check's line `LOOKLAB_D03_LINK_MARK` (the check stands in for a host: both frames'
+    marks, a right press and a release, and the marks after a rebuild), the console test
+    `D03CCameraLinkRowSwitchesTheLink`, and the class `C24LinkMarkClick` in `tests/test_d03_c.py`. The click in
+    the shell has no Windows evidence until a full-tier run plays `d03-c-link-mark`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: Look Lab's marks are as they
+    were.
+  - Not built: a key for the row, a keyboard way to the mark (the row is in the finder), and a click on any other
+    mark.
 
 **A23. The orbit jump as a row.** ADR-D01.19, .64; D03-L-09.
 - **Add:** a draft row that arms the typed jump: the next two digits select the working orbit, Esc lets go, and

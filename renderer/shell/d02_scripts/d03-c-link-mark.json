@@ -1,0 +1,18 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-link-mark",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C24 in sample mode (ADR-D01.41): the camera link's mark takes a click. The rotation of Global and Local is linked, and the link's mark on each frame says in its tooltip that a click unlinks. A click on Global's mark unlinks: both frames' marks read rotation unlinked and say a click links. A click on Local's mark links again. The row camera.link off unlinks as before, and a click on Global's mark links. The click runs the row camera.link with no argument; the row keeps no key.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"click_control": "GlobalMark_mark_link"},
+    {"wait_ms": 500},
+    {"click_control": "LocalMark_mark_link"},
+    {"wait_ms": 500},
+    {"command": "camera.link", "argument": "off"},
+    {"wait_ms": 500},
+    {"click_control": "GlobalMark_mark_link"},
+    {"wait_ms": 500}
+  ]
+}

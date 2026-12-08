@@ -1118,6 +1118,56 @@ EXPECT[CHANGE] = expect_layout_change
 IN_SAMPLE_MODE.add(CHANGE)
 
 
+# C24 (ADR-D01.41; D03-C-04): the camera link's mark takes a click. The mark is on both frames; a click on either
+# runs the row camera.link with no argument, which toggles the link, and where the mark takes a click its tooltip
+# ends with what the click does. The dump has the link (`d03.c_views.linked`) and each frame's marks as drawn
+# (`global_marks`, `local_marks`: a chip's words, " | ", its tooltip).
+LINK_MARK = "d03-c-link-mark"
+LINK_GLOBAL, LINK_LOCAL = "GlobalMark_mark_link", "LocalMark_mark_link"
+LINK_STEPS = ["start", "wait 2500 ms", f"click {LINK_GLOBAL}", "wait 500 ms", f"click {LINK_LOCAL}", "wait 500 ms",
+              "command camera.link off", "wait 500 ms", f"click {LINK_GLOBAL}", "wait 500 ms"]
+# Whether the rotation is linked: at the start, and at the wait after each click and after the row.
+LINK_AT = {0: True, 1: True, 3: False, 5: True, 7: False, 9: True}
+# What the frame's line says after a change (the link alone), and what a mark's tooltip adds where it takes a click.
+LINK_SAID = {True: "Rotation linked: one camera turns Global and Local together.",
+             False: "Rotation unlinked: Global and Local each turn with their own camera."}
+LINK_CLICK = {True: " Click to unlink.", False: " Click to link."}
+LINK_WORDS = {True: "rotation", False: "rotation unlinked"}
+
+
+def link_marks(dump: dict, place: str) -> list[str]:
+    """A frame's marks that name the rotation's link, as the dump writes them."""
+    return [mark for mark in dump.get(place) or [] if isinstance(mark, str) and any(said in mark for said in LINK_SAID.values())]
+
+
+def expect_link_mark(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps != LINK_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    for step, linked in LINK_AT.items():
+        dump = dumps[step]
+        if views(dump).get("linked") is not linked:
+            problems.append(f"step {step}: the rotation's link is {views(dump).get('linked')!r}, not {linked!r}")
+        tip = LINK_SAID[linked] + LINK_CLICK[linked]
+        for place in ("global_marks", "local_marks"):
+            marks = link_marks(dump, place)
+            # One mark for the link on each frame: its word (or, with labels off, its word in the tooltip) and the
+            # tooltip that ends with what a click does.
+            if len(marks) != 1 or not marks[0].endswith(tip) or not (marks[0].startswith(LINK_WORDS[linked] + " | ")
+                                                                  or f" | {LINK_WORDS[linked]}: " in marks[0]):
+                problems.append(f"step {step}: {place} names the link as {marks!r}")
+        # A change is said on the frame's line, without the click's words.
+        if step > 1 and not any(group == "frame" and LINK_SAID[linked] in str(text) and "Click to" not in str(text)
+                                for group, text in dump.get("lines") or []):
+            problems.append(f"step {step}: the frame does not say {LINK_SAID[linked]!r}")
+    return problems
+
+
+EXPECT[LINK_MARK] = expect_link_mark
+IN_SAMPLE_MODE.add(LINK_MARK)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

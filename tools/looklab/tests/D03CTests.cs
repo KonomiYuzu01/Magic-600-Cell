@@ -737,6 +737,19 @@ internal static partial class Program
         Equal(ViewLink.Of(true)!.Text, ViewLink.Linked, "the linked mark's word");
         Equal(ViewLink.Of(false)!.Text, ViewLink.Unlinked, "the unlinked mark's word");
         Check(ViewLink.Of(false)!.Glyph == ViewLink.Of(true)!.Glyph, "the mark changes its glyph with the link");
+        // C24 (ADR-D01.41; D03-C-04): where a host answers a click on the mark, the tooltip ends with what the click
+        // does, and nothing else of the mark changes; a host that answers none has the tooltip it had.
+        foreach (bool linked in new[] { true, false })
+        {
+            LinkMark plain = ViewLink.Of(linked)!, same = ViewLink.Of(linked, false)!, clicked = ViewLink.Of(linked, true)!;
+            Equal(same, plain, "the mark with no click");
+            Equal(clicked.Tip, plain.Tip + (linked ? ViewLink.ClickUnlinks : ViewLink.ClickLinks), "the tooltip where the mark takes a click");
+            Equal(clicked with { Tip = plain.Tip }, plain, "the click changed more than the tooltip");
+            Check(!plain.Tip.Contains("Click", StringComparison.Ordinal), "a mark that takes no click names one");
+        }
+        Equal(ViewLink.ClickUnlinks, " Click to unlink.", "what a click on a linked mark does");
+        Equal(ViewLink.ClickLinks, " Click to link.", "what a click on an unlinked mark does");
+        Check(ViewLink.Of(null, true) == null, "a host with no Local view shows a link mark");
         using var rows = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
         var row = rows.RootElement.GetProperty("commands").EnumerateArray().Single(r => r.GetProperty("id").GetString() == ViewLink.Row);
         Check(!row.TryGetProperty("key", out _) && !row.TryGetProperty("keys", out _), "camera.link carries a default key");

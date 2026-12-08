@@ -406,6 +406,9 @@ public sealed class ShellChrome
         }
         void NextDensity() => appearance.Edit(a => a.SetDensity(design.Densities[(design.Densities.ToList().IndexOf(a.Density) + 1) % design.Densities.Count]), true, false);
         void Execute(string command, string? argument) => ExecuteAt(command, argument, null);
+        // ADR-D03 C24 (ADR-D01.41; D03-C-04): a click on the link's mark, on either frame, runs camera.link. Only
+        // where the row is registered (D02 on): without it the mark takes no click and is as it was.
+        if (d03Drafts.Contains(ViewLink.Row)) ViewLink.TakeClicks(frame, () => Execute(ViewLink.Row, null));
         // ADR-D01.74: a key set change never changes a key's meaning silently: the status line names each key it gave
         // another meaning, and the key map marks them until it has been shown with them.
         void UseKeySet(string? name)

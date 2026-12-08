@@ -199,7 +199,8 @@ class LinkMark(unittest.TestCase):
 
     def test_one_copy_of_the_mark(self):
         model = text(CHROME / "Model" / "ViewLink.cs")
-        self.assertIn("public static LinkMark? Of(bool? linked) => linked switch", model)
+        # ADR-D03 C24: the mark's tooltip names a click only where a host answers one; the default is as it was.
+        self.assertIn("public static LinkMark? Of(bool? linked, bool clicks = false) => linked switch", model)
         self.assertIn('public const string Glyph = "mark.link";', model)
         ui = text(CHROME / "Ui" / "ViewLinkMarks.cs")
         self.assertIn("public static void Mark(ViewFrame view, Func<bool?> linked)", ui)
