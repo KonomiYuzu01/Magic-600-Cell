@@ -2709,8 +2709,9 @@ Block 6: 57 hours, 10 steps.
     - the expected number of wrong frames is 14,470, as the ADR says;
     - a base star runs from 56 twists (O25) to 12,294 (O34), as the ADR says.
   - For the owner's bound these counts give 62.0, 53.3, 31.2 and 28.8 seconds a star, and 122.4 at the three-cycle
-    floor. ADR-D03.62 carries the round's 61, 53, 31, 28 and 122 (a private record, not recomputed there). The
-    public count now stands beside them; the difference is the scramble's own.
+    floor. ADR-D03.62 carries the round's 61, 53, 31, 28 and 122 (a private record) and, since the second wave's
+    first commit, cites this table beside them with the public numbers (the integrator's answer of 8 December
+    2026). The difference is the scramble's own.
   - The human time for one star is the keystroke-level model's. Its operators have the published values (a key
     press 0.28 s, a point 1.10 s, a hand between keys and mouse 0.40 s, a button down or up 0.10 s, a mental act
     1.35 s).
@@ -2868,6 +2869,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
 | CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
 | CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
+| CR-D03-21 | `history.copy`, "Copy history entries as script" (kind app): copies entries of the move history to the clipboard as .6cs text, a comment that names each entry and one statement for each move; it reads the history and changes nothing; the argument is `history:` and the entries' ids with commas between them, and none takes the History dock's selected entry | B16 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2937,7 +2939,9 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 | 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
 | 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
-| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Save as macro", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11 |
+| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15 |
+| 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
+| 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field "Macro name" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have | B16 |
 
 ### 12.7 The second wave
 
@@ -3007,7 +3011,172 @@ One more joins it from E10, so that the glance test can compare what ADR-D03.27 
   scripts are written again, and the frame list stays under the cap of 300.
 - **Machine:** L, F; the frames are window rows. 4 hours.
 
-At A1's size midpoints the second wave and the commit-key step are about 45 agent hours, and C22 and D17 add about 9.
+The eleven rows A3 did not address get a step each. The rules of the wave:
+- Each step builds the frozen form ADR-D01 gives the row, on sample data, by the seams the build has.
+- A key ADR-D01 does not fix is not bound. Where a row is needed for it, the row is a draft row in
+  `command-rows-d03.json` with no key, its request is listed in section 12.5, and the key is a row of the owner's
+  sitting.
+- A fixture of the ladder whose row a step carries out is built in that step, with its unit in the reference batch.
+- The wave begins with the three minors that the read of block 7 left for it (a path's root, an inventory under a
+  raw spelling, and a glance kit that does not load). The fourth, a real Windows dump kept as a regression fixture,
+  is not done: the capture lane publishes pictures and its index only, and the window expectations run on each
+  capture play and name the step that fails, which covers it.
+- The read of the wave's first part left two more, built with its fixes: a server and its share are a path's root,
+  so nothing climbs above the share and three slashes name no server; and an inventory that a hand gave one id
+  twice restores both documents and keeps the first as the active one.
+
+The order puts first what the reduced solve test needs first (the gap list's closing note names D03-P-27 and
+D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
+
+**B15. Promote saves the preview as a macro.** ADR-D01.11, .69; D03-P-21.
+- **Add:** the commit bar's Promote opens a name field in the bar; Enter saves and Esc closes the field. The sample
+  carries out `macro.save` with the name: the preview's word becomes a macro record of the Library, and the
+  Library dock shows its row. Saving does not select, insert or execute (the command table's note on the row). A
+  name in use is refused with its reason. Nothing is written to a file: the record lives with the sample, as the
+  sample's other records do.
+- **Then:** LV7's fixture is built if this row is all it waited for.
+- **Machine:** L, F. 4 hours.
+- **As built:**
+  - `LibraryModel.Save` adds the record, opens the Macros branch and leaves the selection and the filter as they
+    were; `Unsave` takes a save back by its name, and never a record the Library started with. A name is 1 to 40
+    letters, digits, spaces, hyphens, underscores or full stops, begins with a letter or a digit, and is one
+    record's whatever its kind and its letters' case.
+  - The sample's host (`LabSolve`) saves the pending preview's word with its origins. With no preview, a whole
+    repair or a word of no twists the row is refused with its reason, and in the shell the bar's Promote reads
+    that before the press. A preview that is impossible, stale or refused is refused too, with its status in the
+    reason (the read of the second wave's first part): a macro is a word the check has passed, and the bar's Commit
+    is off for the same three (ADR-D01.11). A name of spaces alone is no name, and the row asks for one. The
+    Library dock opens if it was closed, and the keyboard stays where it was.
+  - Promote raises the row and never acts by itself (the A6 re-check's rule for a solving surface). The row with
+    no name asks for the name: the host opens the bar's field, so the finder's "Save as macro" and a typed
+    `macro.save` open it too. Enter raises the row with the name. The bar keeps the typed name while it repaints,
+    keeps the field on a name the host refuses, lets it go when the host has saved, and lets it go with its
+    preview.
+  - Outside sample mode the shell carries out no `macro.save`, so Promote still reads "not in this build yet".
+  - LV7's fixture `lv7-macro` is built: "Save a preview of your own to the Library under the name First cycle."
+    Its predicate reads the Library's row of that name. The task names no move. Eight fixtures are built and seven
+    are blocked. The window script `d03-e-fixtures` now also runs the save row with no preview (refused), previews
+    a Library record alone and saves it. `renderer/shell/d03_reference/` gains ref20, the practitioner's unit: 20
+    units.
+  - Not built: the save has no undo. The table gives the row the undo class "workspace", and the sample has no
+    workspace history; K2's session gives it one.
+  - Checks: the console test `D03B15PromoteSavesThePreviewsWordAsAMacro`, the Look Lab check's line
+    `LOOKLAB_D03_PROMOTE`, and the pins in `tests/test_d03_b.py`, `tests/test_d03_e.py` and
+    `tests/test_solve_test.py`. The window script and ref20 have no Windows evidence until a full-tier run and the
+    cloud rehearsal play them.
+  - The cloud rehearsal's finding (8 December 2026): ref20 did not complete in the chrome lane, while the window
+    script passed. The chrome lane plays the shell headless, where the engine's `--resolution` sizes no window
+    (on Linux a headless window is 64 by 64 whatever it asks), so both side docks are folded to their rails and
+    the saved row was on no screen. The save now shows the Library over the fold (`ChromeFrame.Reveal`, the
+    explicit open of B31), and so do the Library's other openers and the History dock's name field. The Look
+    Lab check saves in a window of 1280 by 720 and reads the row there. Still open: the chrome lane's records
+    name 1880 by 1080, which a headless window is not; the question is with the integrator.
+  - The A5 sweep's trace now lists the texts it counts for each workspace, so that two builds' counts can be told
+    apart word by word. On Linux the sweep counts 136, 235, 220, 194 and 277 words with 779 clicks, against 136,
+    236, 227, 194 and 278 before the step: the sweep's press of Promote used to leave "Save as macro: not in this
+    sample" on the status line at three counts, and now it opens the name field, which no count has in view. No
+    layout gains a word.
+
+**B16. The History dock's copy, save and replay.** ADR-D01.15; D03-P-27.
+- **Add:** three buttons on the History dock, for the selected entries, in their order in the history: Copy as
+  .6cs (the entries' statements on the clipboard), Save as macro (`macro.save`, B15's row, with the entries' word)
+  and Replay as preview (`operation.preview` with the entries' word). With nothing selected each says so. Copy is a
+  draft row with no key.
+- **Machine:** L, F. 6 hours.
+- **As built:**
+  - An open entry of the History dock carries three tools under its header: Copy, Save as macro and Replay as
+    preview. Each raises a row with the entry as `history:<id>` and never acts by itself: `history.copy`,
+    `macro.save` and `operation.preview`.
+  - The reference is `history:` and an entry's id, or several ids with commas between them. A comma may have
+    spaces on either side, and a macro's name begins at the first word that no comma leads to: `history:t-0001,
+    t-0003 Name` names two entries and the name. A word after a comma is always an id, so `history:t-0001, Name`
+    is refused for the entry "Name" (the read of the second wave's first part: the first build ended the list at
+    the first space and saved one entry under the next id as its name). The entries are read
+    in their order in the history, whatever order they are named in. An undone entry is an entry of the line
+    still. An entry on a kept branch is none: its branch's own replay row reaches it. A row that names no entry of
+    the line is refused with its reason, and the hosts read that before the press.
+  - `history.copy` is a draft row with no key, "Copy history entries as script" (CR-D03-21). The text is a comment
+    that names each entry (id, name, origin, time) and then one statement for each of its moves. It goes to the
+    system clipboard where the display has one; a headless run has none, and the sample keeps the last copy for
+    the checks. With no entry named the row takes the dock's selected entry, and with none selected it says so.
+  - `macro.save history:<ids> <name>` saves the entries' word as a macro, as B15 saves a preview's. With no name
+    the host asks for it in the dock: a field takes the Save tool's place in the last of the entries, Enter raises
+    the row with the name, and Esc lets go. A name the Library refuses keeps the field. Another row of the dock
+    lets it go, and so does closing the entry. The history, the preview and the Library's selection stay as they
+    were.
+  - `operation.preview history:<ids>` brings the entries' moves back as one preview, checked like any other, with
+    the source "history" and the ids. It never commits. A commit of one entry's replay is named as the entry was,
+    and a commit of several entries' replay is named by their ids.
+  - Different from the step's text: the tools act on the open entry and not on a selection of several lines. The
+    dock has no gesture that selects several lines, and ADR-D01 fixes none, so a typed row names several entries
+    and the gesture is a row of the owner's sitting. A move line alone is not a reference: the entry is the unit.
+  - In the shell's sample mode the sample's own History dock carries the tools; its controls are not read before
+    the press, so a refused row says why on the status line. Outside sample mode the shell's History dock has no
+    entry, and `history.copy` answers as a draft row the build does not carry out.
+  - Not built: the save has no undo, as B15's has none.
+  - Checks: the console test `D03B16HistoryEntriesAreAWordAndScriptText`, the Look Lab check's line
+    `LOOKLAB_D03_HISTORY_TOOLS`, and the pins in `tests/test_d03_b.py`. The clipboard itself has no evidence here:
+    a headless run has none, and it is a row of the owner's sitting. The A5 sweep's counts are B15's (136, 235,
+    220, 194 and 277 words, 779 clicks on Linux): the sweep opens no entry, so no layout gains a word.
+
+**A22. The palette's selection filter.** ADR-D01.18; D03-L-08.
+- **Add:** opened over a selection, the palette lists the rows that are valid for it, names the selection in its
+  query line, and carries a "Show all" switch that lists every row again. The selection is what the sample has
+  selected (a piece, an orbit of the rail, a Library record). The switch is a control of the palette and a draft
+  row with no key: ADR-D01 says "one key" and names none.
+- **Machine:** L, F. 6 hours.
+
+**C25. LV1's camera rows.** The learning sequence's LV1 (its rows and its check); D03-C-17.
+- **Add:** in the shell, `camera.zoom` with in, out or a factor, through the wheel's own zoom steps, and
+  `camera.center` on the routed view. In sample mode, `object.locate` with a piece or a position: it is selected
+  and outlined in both views at once, by the single outline role C8's layer draws; `object.inspect` names the
+  identity and the position of what is selected on the status line. No key is bound.
+- **Then:** LV1's fixture is built if `object.locate` is all it waited for.
+- **Machine:** L, F; the outline in the two views is a window row. 6 hours.
+
+**B17. The Timer's one row.** ADR-D01.71; D03-S-14.
+- **Add:** a draft row that starts the Timer when it is stopped and pauses it when it runs, so that one key can
+  carry both. No key is bound: ADR-D01.71 says "one key" and names none.
+- **Machine:** L. 2 hours.
+
+**C24. The camera link's mark takes a click.** ADR-D01.41; D03-C-04.
+- **Add:** a click on the link's mark, on either frame, runs `camera.link`, and the mark's tooltip says so. The
+  row keeps no key.
+- **Machine:** L, F. 2 hours.
+
+**A23. The orbit jump as a row.** ADR-D01.19, .64; D03-L-09.
+- **Add:** a draft row that arms the typed jump: the next two digits select the working orbit, Esc lets go, and
+  the rail says so beside its label while it is armed, as it does while its key is held. With the row a key map can
+  bind the jump, and the finder finds it. The rail's own held key stays as the sample's host key, and the row
+  keeps no key.
+- **Machine:** L, F. 3 hours.
+
+**A20. Rows that load a theme and a layout file.** ADR-D01.2; D03-P-02.
+- **Add:** `theme.select` with a family's id selects that family, and with none steps to the next as before. A
+  draft row applies a layout file: the file is checked whole as `file.layout.check` checks it, and its layouts
+  become the frame's as one step of the layout history. No key.
+- **Leaves:** token overrides and a theme file by its path. Recordings are K2's.
+- **Machine:** L, F. 5 hours.
+
+**A21. A shortened label's full text in the status line.** ADR-D01.7; D03-P-13.
+- **Add:** while the pointer is on a label that is drawn shortened, the routed view's status line shows the
+  label's full text, and it goes when the pointer leaves. A label that fits writes nothing.
+- **Machine:** L, F. 2 hours.
+
+**C23. The view status line's gestures and values.** ADR-D01.36, .45; D03-F-02.
+- **Add:** each main view's line shows its gestures as icons with their words, and the view's set and effective
+  values where the two differ (the zoom asked for against the zoom the view's limit allows), under the line's cap.
+  Local gets its own line.
+- **Machine:** L, F. 5 hours.
+
+**D18. A drag out of a view into the editor.** ADR-D01.58; D03-E-07.
+- **Add:** a sticker kind of typed reference beside the cell's. A drag that starts on the selected piece in a view
+  carries its reference to the editor; a drag that starts anywhere else turns the camera as before. If the two
+  cannot be told apart without a new gesture, the step builds the reference kind and its drop, and lists the
+  gesture for the owner.
+- **Machine:** L, F; the drag is a window row. 5 hours.
+
+At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17 add about 9.
 
 ### 12.8 Estimate
 
@@ -3023,7 +3192,7 @@ At A1's size midpoints the second wave and the commit-key step are about 45 agen
 | **Part 2** | **50** | **271** | **7** |
 
 - **How large the remaining build is:** about 271 agent hours in 50 steps, so 50 commits plus 7 failing-check
-  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 54 hours
+  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 55 hours
   after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.
 - **At the measured pace.** D02's build was estimated at about 210 agent hours in 36 steps and ran in about five

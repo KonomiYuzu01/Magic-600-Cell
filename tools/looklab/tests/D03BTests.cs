@@ -29,7 +29,93 @@ internal static partial class Program
         ("D03B12OneCommitBar", D03B12OneCommitBar),
         (nameof(D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows), D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows),
         (nameof(D03B14EachBuiltInToolFillsItsSlotAndOnlyReads), D03B14EachBuiltInToolFillsItsSlotAndOnlyReads),
+        (nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),
+        (nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),
     };
+
+    // B16 (ADR-D01.15; D03-P-27): entries of the move history as a reference a row names ("history:<ids>"), as a word
+    // and as script text. The entries are read in their order in the history, an undone entry is an entry of the
+    // line still, an entry on a kept branch is none, and reading changes nothing. The lab's registry takes the one
+    // copy row from ADR-D03's draft file, and no key is bound to it.
+    private static void D03B16HistoryEntriesAreAWordAndScriptText()
+    {
+        var moves = new MoveHistory();
+        string a = Twist(117, 2, 1), b = Twist(4, 0, -1), c = Twist(30, 5, 2);
+        HistoryEntry one = moves.Commit("hand", "first", "10:00", "commit first", new[] { a })!;
+        HistoryEntry two = moves.Commit("macro", "Three-cycle A", "10:01", "commit Three-cycle A", new[] { b, c, a })!;
+        HistoryEntry three = moves.Commit("script", "sweep", "10:02", "commit sweep", new[] { c })!;
+        int revision = moves.Revision, actions = moves.Actions.Count;
+
+        // The reference: the prefix, the ids with commas between them, and a name that may follow.
+        Check(HistoryWord.Names("history:t-0001") && HistoryWord.Names("  history:t-0001 Name") && !HistoryWord.Names(null) && !HistoryWord.Names("macro:x") && !HistoryWord.Names("t-0001"),
+            "what names entries of the history");
+        Equal(HistoryWord.Of(two), "history:" + two.Id); Equal(HistoryWord.Of(new[] { one.Id, three.Id }), $"history:{one.Id},{three.Id}");
+        (IReadOnlyList<string> ids, string? name) = HistoryWord.Split($" history:{three.Id},{one.Id},{three.Id}   My macro 2 ");
+        Sequence(ids, new[] { three.Id, one.Id }, "the ids, each once"); Equal(name, "My macro 2", "the name after the ids");
+        Check(HistoryWord.Split("history:" + one.Id) is { Ids.Count: 1, Name: null } && HistoryWord.Split("history:") is { Ids.Count: 0, Name: null } && HistoryWord.Split(null).Ids.Count == 0
+            && HistoryWord.Split(one.Id).Ids.SequenceEqual(new[] { one.Id }), "a reference with no name, with no ids, and ids alone");
+        // The read's major of #513: a comma may have spaces on either side, and the name begins only at a word that no
+        // comma leads to. Before, "t-0001, t-0003" read as the entry t-0001 with the name "t-0003".
+        (string Text, string[] Ids, string? Name)[] spaced =
+        {
+            ($"history:{one.Id}, {three.Id} name", new[] { one.Id, three.Id }, "name"),
+            ($"history:{one.Id} ,{three.Id}", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id} , {three.Id}  My macro 2", new[] { one.Id, three.Id }, "My macro 2"),
+            ($"history: {one.Id},{three.Id}", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id}, {three.Id}", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id},", new[] { one.Id }, null),
+            ($"history:{one.Id}, ,{three.Id},  ", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id} A name, with a comma", new[] { one.Id }, "A name, with a comma"),
+            ($"history:{one.Id}, Name", new[] { one.Id, "Name" }, null),
+            ("history:   ", Array.Empty<string>(), null),
+        };
+        foreach ((string text, string[] wanted, string? rest) in spaced)
+        {
+            (IReadOnlyList<string> read, string? named) = HistoryWord.Split(text);
+            Check(read.SequenceEqual(wanted) && named == rest, $"\"{text}\" reads as [{string.Join(" ", read)}] and the name \"{named}\"");
+        }
+        Check(HistoryWord.Find(moves, $"history:{one.Id}, {three.Id}").Select(entry => entry.Id).SequenceEqual(new[] { one.Id, three.Id })
+            && HistoryWord.Word(HistoryWord.Find(moves, $"history:{one.Id} ,{three.Id} Both")).Count == one.Moves.Count + three.Moves.Count
+            && HistoryWord.Reason(moves, $"history:{one.Id}, Name") == HistoryWord.NoSuch("Name"), "a spaced list does not name both entries, or a word after a comma is not an id");
+
+        // Why a reference names no entries: none named, or one the line does not have.
+        Equal(HistoryWord.Reason(moves, null), HistoryWord.NoEntry); Equal(HistoryWord.Reason(moves, "history:"), HistoryWord.NoEntry);
+        Equal(HistoryWord.Reason(moves, $"history:{one.Id},t-0099 Name"), HistoryWord.NoSuch("t-0099")); Equal(HistoryWord.NoSuch("t-0099"), "the move history has no entry t-0099");
+        Equal(HistoryWord.Reason(moves, HistoryWord.Of(two)), null);
+        Check(HistoryWord.Find(moves, "history:t-0099").Count == 0 && HistoryWord.Find(moves, $"history:{one.Id},t-0099").Count == 0 && HistoryWord.Find(moves, null).Count == 0,
+            "entries found for a reference that names none");
+
+        // The entries come in their order in the history, whatever order they are named in.
+        Sequence(HistoryWord.Find(moves, $"history:{three.Id},{one.Id} Name"), new[] { one, three }, "the entries' order");
+        Sequence(HistoryWord.Word(HistoryWord.Find(moves, $"history:{three.Id},{two.Id}")), new[] { b, c, a, c }, "the entries' word");
+        Equal(HistoryWord.Said(new[] { one, three }), $"{one.Id}, {three.Id}");
+
+        // Script text: for each entry a comment that names it, then one statement for each move.
+        Equal(HistoryWord.Script(two), $"# {two.Id}: Three-cycle A (macro, 10:01)\n{b};\n{c};\n{a};\n");
+        Equal(HistoryWord.Script(new[] { one, three }), $"# {one.Id}: first (hand, 10:00)\n{a};\n# {three.Id}: sweep (script, 10:02)\n{c};\n");
+        Check(HistoryWord.Script(new[] { one, two, three }).Split('\n', StringSplitOptions.RemoveEmptyEntries).All(line => line.StartsWith("# ", StringComparison.Ordinal) || line.EndsWith(");", StringComparison.Ordinal)),
+            "a line of the script text is neither a comment nor a statement");
+        Check(moves.Revision == revision && moves.Actions.Count == actions && moves.Entries.Count == 3, "reading the history changed it");
+
+        // An undone entry is an entry of the line still; after a commit in its place it is on a kept branch, and none.
+        Check(moves.Undo() && HistoryWord.Reason(moves, HistoryWord.Of(three)) == null && HistoryWord.Find(moves, HistoryWord.Of(three)).Single() == three, "an undone entry is not found");
+        HistoryEntry other = moves.Commit("hand", "other", "10:03", "commit other", new[] { b })!;
+        Check(moves.Branches.Count == 1 && HistoryWord.Reason(moves, HistoryWord.Of(three)) == HistoryWord.NoSuch(three.Id) && HistoryWord.Find(moves, HistoryWord.Of(other)).Single() == other,
+            "an entry on a kept branch is still found, or the new entry is not");
+
+        // The lab's registry takes the copy row, and only it, from ADR-D03's draft file. It has no key.
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        int rows = registry.Order.Count;
+        Check(!registry.Commands.ContainsKey(HistoryWord.CopyRow), "the table has history.copy: take the draft row out of command-rows-d03.json");
+        HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json")); HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
+        Check(registry.Order.Count == rows + 1 && registry.Commands[HistoryWord.CopyRow] is { Label: "Copy history entries as script", Kind: "app" }, "the registry did not take the one copy row");
+        Refuse(() => HistoryRows.AddDrafts(new CommandRegistry(), "{\"commands\": []}"), HistoryWord.CopyRow);
+        CommandRegistry lab = LabRegistry();
+        Equal(Keymap.Parse(Read("data/design/keymap.json"), lab).KeysFor(HistoryWord.CopyRow, null), "", "a key is bound to the copy row");
+        IconSet icons = IconSet.Parse(Read("data/design/icons.json"));
+        Check(icons.Icons["history.copy"] is { Glyph: "copy", Fallback: "C" } && icons.Icons["history.replay"] is { Glyph: "repeat-2", Fallback: "R" }, "the two tools' icons");
+        Equal(CommandIcons.Parse(Read("data/design/command-icons.json")).Icons[HistoryWord.CopyRow], "history.copy");
+    }
 
     // B14 (ADR-D01.76; ADR-D01.61; ADR-D01.70; D03-S-17, D03-S-02, D03-S-13): Residuals, Protection check, Macro facts,
     // Compare macros and Structure on sample results. With Setup search and Cycles they are the seven shipped tools.
@@ -386,6 +472,63 @@ internal static partial class Program
     // short of the end, the prefix is rechecked as its own preview (the sample rule, as LabDemo's Recheck), takes its own
     // release and keeps the chain and the class. A Library record saved from research output is refused at a solving
     // preview, through the same hook.
+    // B15 (ADR-D01.11, .69; D03-P-21): Promote. macro.save puts a preview's word in the Library as a macro under the
+    // name the solver gives, and opens its branch. Saving does not select, insert or execute: the selection, the filter
+    // and the preview stay. A name in use, a name that is no name and a word of no twists are refused with their
+    // reasons. LV7's fixture reads the saved record's row, by the name its task gives.
+    private static void D03B15PromoteSavesThePreviewsWordAsAMacro()
+    {
+        var library = new LibraryModel();
+        var history = new MoveHistory();
+        var preview = new PreviewModel { Head = () => history.Revision, SolvingSession = () => true, SourceOf = D03BSourceOf(library) };
+        var (macro, _) = library.Macro("Swap pair B");
+        PreviewCheck whole = SampleCheck.Check(macro!.Word);
+        Preview shown = preview.Show(Origin.Solver, LibraryModel.Statement(macro.Name), LibraryModel.Source, macro.Word, whole.Status, whole.Reason, whole.Effects, whole.Protection, 0);
+        int records = library.Records.Count;
+        library.Fold("Macros");
+        Check(!library.IsOpen("Macros"), "the fixture: the Macros branch did not fold");
+        string? selected = library.Selected; int changes = 0; library.Changed += () => changes++;
+
+        Equal(library.Save(" First cycle ", shown.Moves, "saved from preview #" + shown.Id, shown.Provenance), null, "the save");
+        LibraryRecord saved = library.Records[^1];
+        Check(library.Records.Count == records + 1 && saved is { Name: "First cycle", Kind: LibraryKind.Macro, IsMacro: true } && saved.Word.SequenceEqual(macro.Word),
+            "the saved record is not the preview's word under the name");
+        Sequence(saved.Provenance, shown.Provenance, "the saved record lost the word's origins");
+        Check(library.Selected == selected && library.Filter == "" && changes == 1, "saving selected, filtered or raised no change");
+        Check(library.IsOpen("Macros") && library.Shown.Any(r => r.Name == "First cycle"), "the saved macro is not shown in its branch");
+        Check(ReferenceEquals(preview.Pending, shown), "saving took the preview");
+        // The record is a macro like any other, found by its name whatever the letters' case.
+        Check(library.Macro("first cycle") is ({ Name: "First cycle" }, null), "the saved macro is not found by its name");
+        // The sample's shipped records are not changed: another Library starts without it.
+        Check(new LibraryModel().Records.Count == records && LibraryModel.Sample.Count == records, "the save changed the sample's records");
+
+        foreach ((string? name, string why) in new (string?, string)[] { (null, LibraryModel.NoName), ("  ", LibraryModel.NoName), ("first CYCLE", "the library already has a macro named First cycle"),
+            ("Corner block", "the library already has a block named Corner block"), ("-dash", LibraryModel.NameRule), ("a|b", LibraryModel.NameRule), ("a(b)", LibraryModel.NameRule),
+            (new string('n', LibraryModel.NameLength + 1), LibraryModel.NameRule) })
+        {
+            Equal(library.NameReason(name), why, "the name " + (name ?? "(none)"));
+            Equal(library.Save(name, shown.Moves, "x"), why, "a save under " + (name ?? "(none)"));
+        }
+        Equal(library.Save("Empty", Array.Empty<string>(), "x"), LibraryModel.NoWord, "a word of no twists");
+        Equal(library.Save("Empty", null, "x"), LibraryModel.NoWord, "no word");
+        Equal(library.NameReason(new string('n', LibraryModel.NameLength)), null, "a name of the full length");
+        Equal(library.Records.Count, records + 1, "a refused save added a record");
+        // A save is taken back by its name; a record the Library started with is not.
+        Check(!library.Unsave("Swap pair B") && !library.Unsave(null) && !library.Unsave("No such record") && library.Records.Count == records + 1, "a record that no save added was taken back");
+        var other = new LibraryModel();
+        Check(other.Save("Kept", shown.Moves, "x") == null && other.Select("Kept") == null && other.Unsave(" kept ") && other.Records.Count == records && other.Selected == other.Shown[0].Name
+            && !other.Unsave("Kept") && other.NameReason("Kept") == null, "a save was not taken back whole");
+
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        LearnFixture fixture = ladder.Fixtures["lv7-macro"];
+        Check(fixture.Built && fixture.Level == "LV7" && fixture.State == "mid-solve" && fixture.Kind == LearnAnswerKind.Predicate && fixture.Predicate.Count == 1 &&
+            fixture.Predicate["screen"] == "First cycle" && fixture.Task!.EndsWith(" under the name First cycle.", StringComparison.Ordinal), "lv7-macro is not built on the name its task gives");
+        Check(ladder.Level("LV7")!.Fixture == "lv7-macro" && ladder.Blocked("LV7") == null && ladder.Try("LV7") && ladder.OpenFixture?.Id == "lv7-macro", "Try on LV7 does not open its fixture");
+        Check(new LibraryModel().Records.All(r => r.Name != fixture.Predicate["screen"]), "the sample starts with a record of the fixture's name");
+        Equal(ladder.Check("lv7-macro", LearnReading.State(new Dictionary<string, string> { ["screen"] = "Three-cycle A" }))?.Passed, false, "before the save");
+        Equal(ladder.Check("lv7-macro", LearnReading.State(new Dictionary<string, string> { ["screen"] = library.Shown.First(r => r.Name == "First cycle").Name }))?.Passed, true, "after the save");
+    }
+
     private static void D03LibraryMacroPreviewChainAndPrefix()
     {
         var library = new LibraryModel();

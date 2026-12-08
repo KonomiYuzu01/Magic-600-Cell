@@ -152,7 +152,7 @@ internal static partial class Program
 
         var blocked = ladder.Fixtures.Values.Where(f => !f.Built).ToList();
         Sequence(blocked.Select(f => f.Id).OrderBy(id => id, StringComparer.Ordinal),
-            new[] { "lv1-locate", "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv7-macro", "lv9-reuse" }, "the blocked fixtures changed");
+            new[] { "lv1-locate", "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv9-reuse" }, "the blocked fixtures changed");
         foreach (LearnFixture f in blocked)
             Check(registry.Commands.ContainsKey(f.Blocked!) && !D03ESolvingCommands.Contains(f.Blocked!) && !BlockKeys.Handles(f.Blocked!) && !SetupSearch.Ids.Contains(f.Blocked!),
                 $"{f.Id} is blocked by {f.Blocked}, which the sample carries out");
@@ -262,9 +262,10 @@ internal static partial class Program
         Check(ladder.Levels.All(level => !ladder.Passed(level.Id) && !ladder.Transferred(level.Id)), "the sample store starts with a mark");
         Check(ladder.Selected == null && ladder.LastCheck == null, "a card or a check is open on load");
         // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
-        // E12: a sixth, the star cycle, which LV8 owns and does not name. E11: a seventh, LV4's, once blocked.
-        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 7);
-        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 8);
+        // E12: a sixth, the star cycle, which LV8 owns and does not name. E11: a seventh, LV4's, once blocked. B15: an
+        // eighth, LV7's, once blocked.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 8);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 7);
         Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
         Check(ladder.Blocked("LV6")?.Blocked == "operation.check" && ladder.Blocked("LV4") == null && !ladder.Passed("LV3"), "LV6 is not blocked by its row");
         // A repeated level, an over-long card and a fixture its level does not name are refused.
@@ -564,7 +565,7 @@ internal static partial class Program
             foreach (JsonElement f in fixtures.RootElement.GetProperty("fixtures").EnumerateArray())
                 if (f.GetProperty("state").ValueKind == JsonValueKind.String)
                     tasks[f.GetProperty("id").GetString()!] = (f.GetProperty("task").GetString()!, f.GetProperty("answer").GetProperty("value").ToString());
-        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star" }, "the built fixtures changed: walk the new ones too");
+        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star" }, "the built fixtures changed: walk the new ones too");
         int Named(string id, string pattern) => int.Parse(Regex.Match(tasks[id].Task, pattern).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         int Orbit(string id) => Named(id, @"\bO(\d\d)\b");
         int Position(string id) => Named(id, @"\bp(\d{4})\b");
@@ -596,6 +597,14 @@ internal static partial class Program
                 Check(!(s.Orbit == working && s.BufferB == Position("lv5-buffer")), $"{at} names lv5-buffer's position as Buffer B");
                 Check(!(s.Orbit == working && s.Target == Position("lv8-star")), $"{at} names lv8-star's position as the Target");
             }
+
+        // B15: lv7-macro's name reaches the Library only by a save that gives it: the save row without its argument,
+        // run one to five times, saves nothing.
+        string saveName = Regex.Match(tasks["lv7-macro"].Task, @"under the name (.+)\.$").Groups[1].Value;
+        var library = new LibraryModel();
+        for (int presses = 1; presses <= 5; presses++)
+            Check(library.Save(null, LibraryModel.Sample[0].Word, "walk") == LibraryModel.NoName, $"macro.save without its argument, run {presses} time(s), saved a record");
+        Check(saveName.Length > 0 && library.Records.Count == LibraryModel.Sample.Count && library.Records.All(r => r.Name != saveName), "the walk put lv7-macro's name in the Library");
 
         string Cell(SolvingDemo d, string slot, bool detail) { StripCell c = d.State.Cells().First(x => x.Slot == slot); return detail ? c.Detail : c.Value; }
         foreach (string id in new[] { "lv3-residual", "lv3-unknown" })

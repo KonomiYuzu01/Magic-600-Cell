@@ -183,10 +183,30 @@ def built_lock() -> tuple[str, str]:
     return re.search(r"\bO\d\d\b", row["task"]).group(0), row["answer"]["value"]["screen"]
 
 
+# B15 (ADR-D01.11; D03-P-21): LV7's fixture is built since sample mode carries out macro.save. The script saves under
+# the name the fixture's predicate reads: first with no preview, which is refused for want of one, then after it
+# previews a Library record alone. The name is on no screen until the save.
+MACRO_BUILT = "lv7-macro"
+SAVE_ROW = "macro.save"
+PREVIEW_ROW = "operation.preview"
+PREVIEW_OF = "macro:Three-cycle A"
+NO_PREVIEW = "there is no preview to save"
+
+
+def built_macro() -> str:
+    """The name the built save fixture's predicate reads on the screen."""
+    row = next(row for row in _load("fixtures.json")["fixtures"] if row["id"] == MACRO_BUILT)
+    return row["answer"]["value"]["screen"]
+
+
 def fixtures_steps() -> list[dict]:
-    """The script's steps, from the fixtures' file: each blocking row with no argument, then the lock row."""
+    """The script's steps, from the fixtures' file: each blocking row with no argument, then the lock row, then the
+    save row with no preview, a preview, and the save row again."""
+    name = built_macro()
     return [{"wait_ms": 1500}, *({"command": row} for row in blocking_rows()),
-            {"command": LOCK_ROW, "argument": built_lock()[0]}, {"wait_ms": 500}]
+            {"command": LOCK_ROW, "argument": built_lock()[0]}, {"wait_ms": 500},
+            {"command": SAVE_ROW, "argument": name}, {"command": PREVIEW_ROW, "argument": PREVIEW_OF},
+            {"command": SAVE_ROW, "argument": name}, {"wait_ms": 500}]
 
 
 def row_labels() -> dict[str, str]:
@@ -198,8 +218,10 @@ def row_labels() -> dict[str, str]:
 
 def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """E11 in sample mode: every row that blocks a fixture is refused as a build gap and locks nothing, and the lock
-    row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells. `source` is
-    d02_run's data and holds no script, so the script's steps are read from its file."""
+    row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells. B15: the save
+    row is refused while there is no preview, and after a preview it puts the fixture's name on the screen. `source`
+    is d02_run's data and holds no script, so the script's steps are read from its file in d02_scripts/, the one
+    place this script is played from (see glance.played)."""
     steps = fixtures_steps()
     if glance.played(FIXTURES) != steps:
         return ["the script's steps are not the fixtures' rows: " + json.dumps(steps)]
@@ -214,28 +236,55 @@ def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[
     def cell(dump: dict) -> dict:
         rail = ((dump.get("d03") or {}).get("d") or {}).get("rail") or []
         return next((c for c in rail if isinstance(c, dict) and c.get("id") == orbit), {})
+
+    def said(dump: dict) -> list[str]:
+        return [text for group, text in dump.get("lines", []) if group == "frame"]
+    # The steps by their dumps: step 1 waits, the blocking rows follow, then the lock row and its wait, then the save
+    # row with no preview, the preview, the save row and the last wait.
+    lock_at = len(blocking_rows()) + 2
+    refused_at, save_at = lock_at + 2, lock_at + 4
     problems = []
-    for at, step in enumerate(steps, start=1):
-        dump = dumps[at]
-        if step.get("command") in (None, LOCK_ROW):
-            continue
-        said = [text for group, text in dump.get("lines", []) if group == "frame"]
-        label = labels[step["command"]]
-        if not any(text.startswith(label + ": ") and BUILD_GAP.search(text) for text in said):
-            problems.append(f"step {at}: {step['command']} is not refused as a build gap: build its fixture, or name "
+    for at in range(2, lock_at):
+        row = steps[at - 1]["command"]
+        if not any(text.startswith(labels[row] + ": ") and BUILD_GAP.search(text) for text in said(dumps[at])):
+            problems.append(f"step {at}: {row} is not refused as a build gap: build its fixture, or name "
                             f"the row that blocks it now")
-    for at, dump in enumerate(dumps[:-2]):
+    for at, dump in enumerate(dumps[:lock_at]):
         if line in screen(dump) or f"{orbit} lock: none" not in screen(dump) or cell(dump).get("lock") is not None:
             problems.append(f"step {at}: {orbit} does not read as unlocked before its lock row")
-    for at in (len(dumps) - 2, len(dumps) - 1):
+    for at in range(lock_at, len(dumps)):
         if line not in screen(dumps[at]) or cell(dumps[at]).get("lock") != "whole orbit":
             problems.append(f"step {at}: after {LOCK_ROW} {orbit} the screen does not say {line!r}")
+    name = built_macro()
+    for at, dump in enumerate(dumps[:save_at]):
+        if name in screen(dump):
+            problems.append(f"step {at}: {name!r} is on the screen before {SAVE_ROW} saves it")
+    if f"{labels[SAVE_ROW]}: {NO_PREVIEW}" not in said(dumps[refused_at]):
+        problems.append(f"step {refused_at}: {SAVE_ROW} with no preview is not refused for want of one")
+    for at in range(save_at, len(dumps)):
+        if name not in screen(dumps[at]):
+            problems.append(f"step {at}: after {SAVE_ROW} the screen does not show {name!r}")
     return problems
+
+
+def glance_expectations(load=glance.expectations, scripts: Path = glance.SCRIPTS) -> dict:
+    """The glance scripts' expectations. A kit that does not load must not take the driver down with it (the read
+    of block 7, its minor 3): each committed glance script then fails and says why, and every other script of the
+    driver still runs."""
+    try:
+        return load()
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+        why = f"the glance kit does not load: {error}"
+
+        def failing(dumps: list[dict], source: dict, state: dict) -> list[str]:
+            return [why]
+
+        return {path.stem: failing for path in sorted(scripts.glob(glance.PREFIX + "*.json"))}
 
 
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 # E10 (ADR-D03.63): the glance kit's scripts, one for each state of the kit, each with the kit's own expectation.
-GLANCE = glance.expectations()
+GLANCE = glance_expectations()
 EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, FIXTURES: expect_fixtures, **GLANCE}
 IN_SAMPLE_MODE = {"d03-e-ladder", STAR, FIXTURES, *GLANCE}
 ON_FIXTURE: set = set()

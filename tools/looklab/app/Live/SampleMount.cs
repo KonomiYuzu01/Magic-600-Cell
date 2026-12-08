@@ -68,6 +68,7 @@ internal sealed class SampleMount
         this.frame = frame; this.registry = registry;
         Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo!, run), layout);
         frame.AddDockPanel(DockSide.Right, HistoryPanel, "History (sample)", "panel.history", Demo.History);
+        Demo.HistoryDock = HistoryPanel;
         frame.SetContent(LabDemo.PreviewPane, Demo.PreviewView);
         ViewFields? views = null;
         Func<string, string, double> start = ViewStart();
@@ -249,6 +250,11 @@ internal sealed class SampleMount
     {
         "panel.mount" or "panel.unmount" => argument != null ? null : "it needs the id of a script panel",
         _ when command.StartsWith("script.", StringComparison.Ordinal) => Scripts.Unavailable(command),
+        // ADR-D03 B15: Promote's row reads its state before the press: no preview, a whole repair, or a name in use.
+        LibraryModel.SaveRow => Solve.SaveReason(argument),
+        // ADR-D03 B16: the history rows name their entries, and a row that names none of the line says so.
+        HistoryWord.CopyRow => Solve.CopyReason(argument),
+        "operation.preview" when HistoryWord.Names(argument) => Solve.ReplayReason(argument),
         _ => null,
     };
 

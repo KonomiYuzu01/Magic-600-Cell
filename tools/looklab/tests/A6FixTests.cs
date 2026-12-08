@@ -13,6 +13,8 @@ internal static partial class Program
     {
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         registry.AddRows(Read("data/design/command-rows-draft.json"));
+        // ADR-D03 B16: the lab takes the History dock's copy row from ADR-D03's draft file.
+        HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
         registry.Relabel(Read("data/design/command-labels.json"));
         return registry;
     }

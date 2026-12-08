@@ -117,14 +117,16 @@ public sealed class LibraryModel
     });
 
     private readonly HashSet<string> folded = new(StringComparer.Ordinal) { "Templates", "Sets", "Blocks", "Saved states", "Built-in" };
-    public IReadOnlyList<LibraryRecord> Records { get; }
+    private readonly List<LibraryRecord> records;
+    private readonly HashSet<string> saved = new(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<LibraryRecord> Records => records;
     public string Filter { get; private set; } = "";
     public string? Selected { get; private set; }
     public event Action? Changed;
 
     public LibraryModel(IReadOnlyList<LibraryRecord>? records = null)
     {
-        Records = records ?? Sample;
+        this.records = (records ?? Sample).ToList();
         if (Records.Select(r => r.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != Records.Count) throw J.Error("library", "two library records share a name");
         Selected = Shown.FirstOrDefault()?.Name;
     }
@@ -191,6 +193,45 @@ public sealed class LibraryModel
     }
 
     public const string NoSelection = "no library record is selected";
+
+    // ADR-D03 B15 (ADR-D01.11, .69; D03-P-21): macro.save. A word the solver names becomes a macro record of the
+    // Library, and its branch opens so that the dock shows it. Saving does not select, insert or execute (the command
+    // table's note): the selection and the filter stay as they were. The record lives with the sample's records: the
+    // lab has no store, and nothing is written to a file.
+    public const string SaveRow = "macro.save";
+    public const int NameLength = 40;
+    public const string NoName = "give the macro a name";
+    public const string NoWord = "there are no twists to save";
+    public const string NameRule = "a macro's name is 1 to 40 letters, digits, spaces, hyphens, underscores or full stops, and begins with a letter or a digit";
+
+    // Why the Library cannot take a new macro under the name, or null. One name is one record, whatever its kind and
+    // its letters' case.
+    public string? NameReason(string? name)
+    {
+        string text = (name ?? "").Trim();
+        if (text.Length == 0) return NoName;
+        if (text.Length > NameLength || !char.IsLetterOrDigit(text[0]) || text.Any(c => !(char.IsLetterOrDigit(c) || c is ' ' or '-' or '_' or '.'))) return NameRule;
+        return Find(text) is { } taken ? $"the library already has a {Word(taken.Kind)} named {taken.Name}" : null;
+    }
+
+    public string? Save(string? name, IReadOnlyList<string>? word, string note, IReadOnlyList<Origin>? provenance = null)
+    {
+        if (word == null || word.Count == 0) return NoWord;
+        if (NameReason(name) is { } why) return why;
+        records.Add(new LibraryRecord(name!.Trim(), LibraryKind.Macro, Array.AsReadOnly(word.ToArray()), note) { Provenance = provenance ?? Array.Empty<Origin>() });
+        saved.Add(name.Trim()); folded.Remove(BranchOf(LibraryKind.Macro));
+        Safe.Raise(Changed); return null;
+    }
+
+    // Takes a save back: the record a save added under the name goes, and a selection that was on it moves to the
+    // first row shown. The records the Library started with never go this way.
+    public bool Unsave(string? name)
+    {
+        if (name == null || !saved.Remove(name.Trim()) || Find(name) is not { } record) return false;
+        records.Remove(record);
+        if (Current == null) Selected = Shown.FirstOrDefault()?.Name;
+        Safe.Raise(Changed); return true;
+    }
 
     // The named record, or the selected one, as a macro: a macro as it is, a Template bound to the roles of the
     // strip; or why it is not one.

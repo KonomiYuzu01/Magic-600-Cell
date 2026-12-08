@@ -121,6 +121,8 @@ internal static class LabFrame
         registry.AddRows(File.ReadAllText(Path.Combine(folder, "command-rows-draft.json")));
         // The setup slot's draft rows (ADR-D01.68), from ADR-D02's draft file.
         SetupRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d02.json")));
+        // The History dock's copy row (ADR-D03 B16), from ADR-D03's draft file.
+        HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));
         // The lab shows the solving commands in the owner's words; the table's ids and labels are not edited.
         registry.Relabel(File.ReadAllText(Path.Combine(folder, "command-labels.json")));
         Keymap keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
@@ -161,6 +163,10 @@ internal static class LabFrame
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" => null,
             _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
+            LibraryModel.SaveRow => Solves.TryGetValue(frame, out LabSolve? surface) ? surface.SaveReason(argument) : NotInSample,
+            // ADR-D03 B16: the history rows name their entries, and a row that names none of the line says so.
+            HistoryWord.CopyRow => Solves.TryGetValue(frame, out LabSolve? copying) ? copying.CopyReason(argument) : NotInSample,
+            "operation.preview" when HistoryWord.Names(argument) => Solves.TryGetValue(frame, out LabSolve? replaying) ? replaying.ReplayReason(argument) : NotInSample,
             _ when LabDemo.Handles(command) || LabSolve.Handles(command) => null,
             _ => NotInSample,
         };

@@ -748,6 +748,14 @@ public sealed partial class ChromeFrame : Control
     public bool Folds(DockSide side) => side != DockSide.Bottom && Window.X > 0
         && FrameFit.SideDockFolds(Tokens.Px("dock.width"), Window.X, Window.Y, side == DockSide.Right ? RightDockBelow : LeftDockBelow);
 
+    // A row whose result shows in a dock's panel opens that panel, over the fold where the window folds the dock to
+    // its rail (B31: an explicit open). False when the panel shows already, so a caller lays out again only on a change.
+    public bool Reveal(DockSide side, string id)
+    {
+        bool folded = Folds(side); DockState dock = Model.Docks[side];
+        return !(dock.Open == id && (!folded || dock.Revealed == id)) && Model.RevealDock(side, id, folded);
+    }
+
     public void RevealAndFocus(DockSide side, string id, Control target)
     {
         if (!Model.RevealDock(side, id, Folds(side))) return;

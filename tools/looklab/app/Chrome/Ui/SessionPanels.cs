@@ -96,6 +96,13 @@ public sealed partial class CommitBar : PanelContainer
     public event Action<int, int>? Parameter;
     public IReadOnlyList<StatementParameter> Parameters { get; private set; } = Array.Empty<StatementParameter>();
     public HBoxContainer ParameterRow { get; private set; } = new();
+    // ADR-D03 B15 (ADR-D01.11; D03-P-21): Promote raises the save row, and the host asks for the macro's name in the
+    // bar (AskName) when the row names none. Enter raises the row with the name, Escape lets go, and the field goes
+    // with its preview or when the host lets it go after a save. The typed text is kept while the bar repaints.
+    public const string PromoteField = "PromoteName";
+    public bool Naming => naming != null;
+    private Preview? naming;
+    private string named = "";
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer row = new();
     private Preview? painted;
@@ -161,6 +168,26 @@ public sealed partial class CommitBar : PanelContainer
 
     private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
 
+    // The host's answer to the save row with no name: the name field opens for the pending preview.
+    public void AskName()
+    {
+        if (Model.Pending is { WholeOnly: false } p) { naming = p; named = ""; }
+        Refresh();
+    }
+
+    // Enter in the name field raises the row with the name. A name the host refuses keeps the field, so that another
+    // can follow: the host says why where it says every refusal.
+    public void SubmitName(string text)
+    {
+        if (naming != null && text.Trim() is { Length: > 0 } name) Safe.Raise(Command, LibraryModel.SaveRow, name);
+    }
+
+    public void LetNameGo()
+    {
+        if (naming == null) return;
+        naming = null; named = ""; Refresh();
+    }
+
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
@@ -169,6 +196,7 @@ public sealed partial class CommitBar : PanelContainer
         CustomMinimumSize = new Vector2(0, t.Px("bar.height"));
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
         Preview? p = painted = Model.Pending;
+        if (!ReferenceEquals(naming, p)) { naming = null; named = ""; }
         position = null; lamp = null; shownSettling = null;
         State = ChromeWidgets.Text("", "MicroLabel"); Reason = ChromeWidgets.Text("", "DimLabel", true);
         if (p == null)
@@ -220,8 +248,18 @@ public sealed partial class CommitBar : PanelContainer
                 Reason.AddThemeColorOverride("font_color", t.C(colour)); row.AddChild(Reason);
             }
             row.AddChild(Gate(SessionWidgets.Tool("preview.moves", "Open the preview view with the move strip", t, () => Send("view.preview.open")), "view.preview.open"));
-            if (!p.WholeOnly)
-                row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: save this preview as a macro", t, () => Send("macro.save")), "macro.save"));
+            if (!p.WholeOnly && naming != null)
+            {
+                var field = new LineEdit { Name = PromoteField, Text = named, CaretColumn = named.Length, PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength,
+                    CustomMinimumSize = new Vector2(t.Px("control.height") * 5, 0), SizeFlagsVertical = SizeFlags.ShrinkCenter,
+                    TooltipText = "Save this preview as a macro: Enter saves it, Escape lets go" };
+                field.TextChanged += text => named = text;
+                field.TextSubmitted += SubmitName;
+                field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { field.AcceptEvent(); Callable.From(LetNameGo).CallDeferred(); } };
+                row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
+            }
+            else if (!p.WholeOnly)
+                row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
             row.AddChild(Gate(SessionWidgets.Tool("preview.discard", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), "Discard"), "operation.preview.cancel"));
             string label = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : "Commit";
             Commit = SessionWidgets.Tool("preview.commit", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,
@@ -544,13 +582,69 @@ public sealed partial class HistoryPanel : VBoxContainer
 
     public void Show(bool layout) { ShowLayout = layout; Refresh(); }
     public void SetPlainList(bool plain) { PlainList = plain; Refresh(); }
-    public void Toggle(string entry) { if (!open.Add(entry)) open.Remove(entry); Refresh(); }
+    public void Toggle(string entry)
+    {
+        if (!open.Add(entry)) { open.Remove(entry); if (NamingAt(entry)) { Naming = null; named = ""; } }
+        Refresh();
+    }
     public bool IsOpen(string entry) => open.Contains(entry);
+
+    // ADR-D03 B16 (D03-P-27; ADR-D01.15 to ADR-D01.17): an open entry carries three tools, and each raises a row with
+    // the entry as "history:<id>" (HistoryWord): Copy raises history.copy, Save raises macro.save and Replay raises
+    // operation.preview. The save row with no name has the host ask for one here (AskName): the field takes the
+    // tool's place, Enter raises the row with the name, Escape lets go, and the host lets the field go once it has
+    // saved. A name the host refuses keeps the field, so that another can follow. A reference of several entries
+    // (a typed row) is named in the last of them. Any other row the dock raises lets the field go.
+    public const string ToolsName = "EntryTools", NameField = "EntryMacroName";
+    // The ids being named, as the reference spells them ("t-0002" or "t-0002,t-0004"), or null.
+    public string? Naming { get; private set; }
+    private string named = "";
+    private bool NamingAt(string entry) => Naming != null && HistoryWord.Split(Naming).Ids[^1] == entry;
+    private bool NamesTheLine(string ids) => HistoryWord.Reason(Moves, ids) == null;
+    public void AskName(string ids)
+    {
+        if (!NamesTheLine(ids)) return;
+        IReadOnlyList<string> asked = HistoryWord.Find(Moves, ids).Select(e => e.Id).ToArray();
+        open.Add(asked[^1]); Naming = string.Join(",", asked); named = ""; Refresh();
+    }
+    public void SubmitName(string text)
+    {
+        if (Naming is { } ids && text.Trim() is { Length: > 0 } name) Send(LibraryModel.SaveRow, $"{HistoryWord.Prefix}{ids} {name}");
+    }
+    public void LetNameGo()
+    {
+        if (Naming == null) return;
+        Naming = null; named = ""; Refresh();
+    }
+
+    private Control EntryTools(TokenSet t, HistoryEntry entry)
+    {
+        string word = HistoryWord.Of(entry);
+        var row = new HBoxContainer { Name = ToolsName }; row.SetMeta("tools_of", entry.Id);
+        row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.4"), 0) });
+        row.AddChild(Gate(SessionWidgets.Tool("history.copy", "Copy this entry's moves as script text", t, () => Send(HistoryWord.CopyRow, word)), HistoryWord.CopyRow, word));
+        if (NamingAt(entry.Id))
+        {
+            var field = new LineEdit { Name = NameField, Text = named, CaretColumn = named.Length, PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength,
+                SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkCenter,
+                TooltipText = "Save this entry's moves as a macro: Enter saves it, Escape lets go" };
+            field.TextChanged += text => named = text;
+            field.TextSubmitted += SubmitName;
+            field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { field.AcceptEvent(); Callable.From(LetNameGo).CallDeferred(); } };
+            row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
+        }
+        else
+            row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Save this entry's moves as a macro: it asks for the name", t, () => Send(LibraryModel.SaveRow, word)), LibraryModel.SaveRow, word));
+        row.AddChild(Gate(SessionWidgets.Tool("history.replay", "Bring this entry's moves back as a preview you commit; the replay itself never commits", t, () => Send("operation.preview", word)), "operation.preview", word));
+        return row;
+    }
 
     // A press raises its row when the host can carry it out (RowGate); otherwise the dock shows the row's state again.
     private void Send(string command, string? argument = null)
     {
         if (RowGate.Why(Unavailable, command, argument) != null) { Refresh(); return; }
+        // B16: the name field is one question; another row from the dock lets it go.
+        if (Naming != null && command != LibraryModel.SaveRow) { Naming = null; named = ""; Refresh(); }
         Safe.Raise(Command, command, argument);
     }
 
@@ -561,6 +655,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         if (!IsInstanceValid(this)) return;
         TokenSet t = tokens();
         DropStaleSelection();
+        if (Naming is { } asked && !NamesTheLine(asked)) { Naming = null; named = ""; }
         SessionWidgets.Clear(head); SessionWidgets.Clear(List);
         foreach ((bool layout, string title, string tip) in new[] { (false, "Moves", "The move history: committed transactions"), (true, "Layout", "The layout history: views, workspaces and appearance") })
         {
@@ -612,6 +707,7 @@ public sealed partial class HistoryPanel : VBoxContainer
                 foreach (CompletionEntry completion in completedAfter[entry.Id]) List.AddChild(CompletionRow(t, completion));
             bool partial = i == Moves.Cursor - 1 && Moves.Inner > 0;
             List.AddChild(EntryRow(t, i, undone, order));
+            if (!PlainList && IsOpen(entry.Id)) List.AddChild(EntryTools(t, entry));
             if (PlainList || !(IsOpen(entry.Id) || partial)) continue;
             for (int m = 0; m < entry.Moves.Count; m++)
             {

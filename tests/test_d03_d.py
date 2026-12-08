@@ -1130,7 +1130,7 @@ class D12LogCompare(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d12(self):
         name = "D03D12TwoLogsCompareAtTheLevelNamed"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk", "history.copy" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
@@ -1729,7 +1729,8 @@ class D16Restore(unittest.TestCase):
         rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
         row = next(r for r in rows if r["id"] == "file.document.disk")
         self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Choose document version", "app", ["any"], "CR-D03-20"))
-        self.assertEqual(rows[-1], row)
+        # The row was the file's last when D16 added it; the second wave's rows follow it (B16's history.copy).
+        self.assertEqual(rows[22], row)
         table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
         self.assertNotIn("file.document.disk", [r["id"] for r in table["commands"]])
         # Its kind is that of the table's row that drops a document's contents and touches no file.
@@ -1811,7 +1812,7 @@ class D16Restore(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d16(self):
         name = "D03D16BothVersionsAreKeptUntilTheSolverChooses"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.compare", "file.document.disk" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.compare", "file.document.disk", "history.copy" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");', lane)
@@ -1829,9 +1830,29 @@ class Block6Read(unittest.TestCase):
         model = text(self.MODEL / "Documents.cs")
         self.assertIn("    private static bool SamePath(string? left, string right) => left != null && string.Equals(NormalPath(left), NormalPath(right), "
                       "StringComparison.OrdinalIgnoreCase);\n", model)
-        self.assertIn("        foreach (string part in path.Trim().Replace('\\\\', '/').Split('/'))\n", model)
-        self.assertIn('            if (part == "." || (part.Length == 0 && parts.Count > 0)) continue;\n', model)
-        self.assertIn('            if (part == ".." && parts.Count > 0 && parts[^1].Length > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
+        # The read of block 7 (its minor 1): the root stays as spelled (a server's double slash, one leading slash, a
+        # drive's letter), every empty part after it goes, and ".." never climbs above a root.
+        self.assertIn("        string text = path.Trim().Replace('\\\\', '/');\n", model)
+        # The read of the second wave's first part: a server and its share belong to the root (two held parts), so
+        # ".." stops at the share, and three slashes or more are one slash and name no server.
+        self.assertIn('        if (text.StartsWith("//", StringComparison.Ordinal) && !text.StartsWith("///", StringComparison.Ordinal)) { root = "//"; held = 2; }\n', model)
+        self.assertIn("        else if (text.StartsWith('/')) root = \"/\";\n", model)
+        self.assertIn("        else if (text.Length >= 2 && char.IsAsciiLetter(text[0]) && text[1] == ':') root = text.Length > 2 && text[2] == '/' ? text[..3] : text[..2];\n", model)
+        self.assertIn('            if (part.Length == 0 || part == ".") continue;\n', model)
+        self.assertIn('            if (part != "..") parts.Add(part);\n', model)
+        self.assertIn('            else if (parts.Count > held && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
+        self.assertIn("            else if (!root.EndsWith('/')) parts.Add(part);\n", model)
+        self.assertIn('        return parts.Count <= held ? "" : root + string.Join("/", parts);\n', model)
+        self.assertNotIn('root = "//";\n', model)
+        # Its minor 2: an inventory written under a raw spelling restores under the one spelling, the active
+        # document's identity with it.
+        restore = model[model.index("    public static DocumentSet Restore("):model.index("    public static bool Handles(string command)")]
+        self.assertIn("            if (at != null && NormalPath(at) is { Length: > 0 } one && one != at)\n", restore)
+        # One id twice in a hand-edited inventory: the active id names the first of the two.
+        self.assertIn("            renamed.TryAdd(entry.Id, unique);\n", restore)
+        self.assertNotIn("renamed[entry.Id] =", restore)
+        self.assertIn("                if (id == at) id = one;\n", restore)
+        self.assertIn("        set.Activate(renamed.GetValueOrDefault(saved.Active, saved.Active));\n", restore)
         # A save writes under the one spelling, and a path that names nothing is refused before it.
         write = model[model.index("    private void Write(Document doc, string path)"):]
         self.assertIn("        path = NormalPath(path);\n", write[:write.index("store.Write(")])

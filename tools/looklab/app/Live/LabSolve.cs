@@ -96,7 +96,36 @@ internal sealed class LabSolve
     public static bool Handles(string command) => command is "target.current.set" or "target.next.set" or "target.next.activate" or "target.next.clear" or
         "buffer.assign" or "target.frame.set" or "orbit.switch" or "input.destination.set" or "intent.set" or "operation.phase.select" or "operation.phase.edit" or "operation.phase.append_twist" or
         "macro.add" or "macro.select" or "macro.filter" or "macro.base.open" or "library.branch.toggle" or "protection.policy.set" or
-        SetupSearch.Search or SetupSearch.Use;
+        LibraryModel.SaveRow or SetupSearch.Search or SetupSearch.Use;
+
+    // ADR-D03 B15 (ADR-D01.11; D03-P-21): why macro.save cannot run now, or null. It saves the pending preview's word,
+    // so it needs a ready preview with twists that is not a whole repair, and a name the Library can take. A preview
+    // that is impossible, stale or refused is not saved: a macro is a word the check has passed (a finite legal
+    // witness), and the bar's Commit is off for the same three (ADR-D01.11). With no name, or one of spaces alone,
+    // the row is open: it asks for the name in the commit bar, where the preview is.
+    public const string NoPreview = "there is no preview to save", WholeRepair = "a whole repair is not saved as a macro";
+    public static string NotReady(Preview preview) => $"the preview is {SessionWidgets.Status[preview.Status].Text}, and only a ready preview is saved as a macro";
+    public string? SaveReason(string? name) => HistoryWord.Names(name) ? SaveFromHistoryReason(name) : session.Preview.Pending switch
+    {
+        null => NoPreview,
+        { WholeOnly: true } => WholeRepair,
+        { Moves.Count: 0 } => LibraryModel.NoWord,
+        { Status: not PreviewStatus.Ready } unready => NotReady(unready),
+        _ => string.IsNullOrWhiteSpace(name) ? null : Library.NameReason(name),
+    };
+
+    // ADR-D03 B16 (D03-P-27; ADR-D01.15): the row with entries of the move history, "history:<ids> [name]", saves their
+    // word instead, whatever the preview is. It needs entries of the line with twists and a name the Library can
+    // take. With no name the row is open: it asks for the name in the History dock, where the entries are.
+    // The copy row's and the replay's reasons, for a host's gate: each reads its entries before the press.
+    public string? CopyReason(string? reference) => session.CopyReason(reference);
+    public string? ReplayReason(string? reference) => HistoryWord.Reason(session.Moves, reference);
+    private string? SaveFromHistoryReason(string? reference)
+    {
+        if (HistoryWord.Reason(session.Moves, reference) is { } why) return why;
+        if (HistoryWord.Word(HistoryWord.Find(session.Moves, reference)).Count == 0) return LibraryModel.NoWord;
+        return HistoryWord.Split(reference).Name is { } name ? Library.NameReason(name) : null;
+    }
 
     // The two views' projections of a position of an orbit, for the anchors (LabFrame reads them from the views).
     private readonly Func<int, int, (double X, double Y)?>? globalPlace, localPlace;
@@ -210,6 +239,43 @@ internal sealed class LabSolve
                 string? adding = Library.Macro(argument, Demo.State).Macro?.Name ?? argument ?? Library.Current?.Name; why = Library.Insert(Draft, argument, Demo.State);
                 said = $"{OperationDraft.Phases[Draft.Active]}: {adding} added ({Draft.Count} twists in the draft)"; break;
             case "macro.select": why = Library.Select(argument); said = "Library: " + Library.Selected; break;
+            // ADR-D03 B15: Promote. The pending preview's word becomes a macro of the Library under the name given; the
+            // preview stays as it is, and nothing is selected, inserted or executed.
+            // ADR-D03 B16: the entries' word becomes a macro under the name that follows them. The history and the
+            // preview stay as they are, and nothing is selected, inserted or executed.
+            case LibraryModel.SaveRow when HistoryWord.Names(argument):
+                why = SaveReason(argument);
+                if (why == null && HistoryWord.Split(argument).Name == null)
+                {
+                    if (frame.Reveal(DockSide.Right, session.HistoryDock)) frame.Flush();
+                    session.History.AskName(argument!); return true;
+                }
+                IReadOnlyList<HistoryEntry> entries = HistoryWord.Find(session.Moves, argument); IReadOnlyList<string> word = HistoryWord.Word(entries);
+                string? given = HistoryWord.Split(argument).Name;
+                why ??= Library.Save(given, word, $"saved from history {HistoryWord.Said(entries)}");
+                said = $"Library: saved {given} as a macro ({word.Count} twists, from history {HistoryWord.Said(entries)})";
+                if (why == null)
+                {
+                    session.History.LetNameGo();
+                    if (frame.Reveal(DockSide.Left, "library")) frame.Flush();
+                }
+                break;
+            case LibraryModel.SaveRow:
+                Preview? kept = session.Preview.Pending;
+                why = SaveReason(argument);
+                // The row with no name asks for one where the preview is: the commit bar's name field (Promote's press,
+                // the finder's row and a typed line with no name all come here). Nothing is saved yet.
+                if (why == null && string.IsNullOrWhiteSpace(argument)) { session.Bar.AskName(); return true; }
+                why ??= Library.Save(argument, kept!.Moves, $"saved from preview #{kept.Id} ({kept.Source})", kept.Provenance);
+                said = $"Library: saved {argument?.Trim()} as a macro ({kept?.Moves.Count} twists, from preview #{kept?.Id})";
+                if (why == null)
+                {
+                    session.Bar.LetNameGo();
+                    // Where the saved macro shows: the Library dock, opened if it is closed and shown over the fold in
+                    // a window that folds it to its rail. The keyboard stays where it was.
+                    if (frame.Reveal(DockSide.Left, "library")) frame.Flush();
+                }
+                break;
             case "macro.filter": Library.SetFilter(argument ?? ""); OpenLibrary(); said = Library.Filtering ? $"Library: {Library.Shown.Count} records match" : "Library: no filter"; break;
             case "macro.base.open": OpenLibrary(); said = "Library"; break;
             case "library.branch.toggle": why = Library.Toggle(argument); said = "Library: " + argument; break;
@@ -234,10 +300,10 @@ internal sealed class LabSolve
         frame.Say(why != null ? $"{label}: {why}" : said, why != null); return true;
     }
 
-    // The Library dock opens on the left with its filter ready for the keyboard.
+    // The Library dock opens on the left, over the fold in a narrow window, with its filter ready for the keyboard.
     private void OpenLibrary()
     {
-        if (frame.Model.Docks[DockSide.Left].Open != "library") frame.Model.ShowDock(DockSide.Left, "library");
+        frame.Reveal(DockSide.Left, "library");
         frame.Flush(); LibraryView.Focus();
     }
 

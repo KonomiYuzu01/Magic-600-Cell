@@ -546,6 +546,8 @@ class Fixtures(unittest.TestCase):
             "lv4-protect": {"screen": f"O{orbit('lv4-protect'):02d} lock: whole orbit"},
             # E12: the star cycle's predicate reads the named Target on the last screen.
             "lv8-star": {"screen": f"p{position(tasks['lv8-star']):04d}"},
+            # B15: the save fixture's predicate reads the Library's row of the name its task gives.
+            "lv7-macro": {"screen": re.search(r"under the name (.+)\.$", tasks["lv7-macro"]).group(1)},
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
@@ -649,9 +651,10 @@ class Fixtures(unittest.TestCase):
         levels = load(LEARN / "levels.json")["levels"]
         built = {row["level"] for row in self.rows if row["state"] is not None}
         blocked = {row["level"] for row in self.rows if row["state"] is None}
-        # LV8 owns the star cycle (E12) and names none; LV4's fixture is built since sample mode locks an orbit (E11).
-        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV4", "LV5", "LV8"])
-        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
+        # LV8 owns the star cycle (E12) and names none; LV4's fixture is built since sample mode locks an orbit (E11),
+        # and LV7's since it saves a preview as a macro (B15).
+        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV4", "LV5", "LV7", "LV8"])
+        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV6", "LV9", "LV11", "LV12", "LV13"]))
         self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
 
@@ -799,7 +802,7 @@ class E12StarCycle(unittest.TestCase):
         unit = next(row for row in manifest["units"] if row["id"] == "ref18")
         self.assertEqual(unit, {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star",
                                 "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": False})
-        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 20)])
+        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 21)])
         script = load(SHELL / "d03_reference" / "scripts" / "ref18.json")
         self.assertEqual((script["format"], script["unit"], script["attempt"]), ("magic600-d03-unit-script/1", "practitioner/lv8-star", 1))
         self.assertNotIn("answer", script)
@@ -967,26 +970,39 @@ class E11FixturesAndDumps(unittest.TestCase):
         cls.runner = d02_run.data()
         cls.rows = load(LEARN / "fixtures.json")["fixtures"]
 
-    def dumps(self, said=None, locked_from: int | None = None) -> tuple[dict, list[dict]]:
-        """A synthetic run of the script: each blocking row refused as a build gap, then the lock row carried out."""
+    def dumps(self, said=None, locked_from: int | None = None, saved_from: int | None = None,
+              no_preview: str | None = None) -> tuple[dict, list[dict]]:
+        """A synthetic run of the script: each blocking row refused as a build gap, the lock row carried out, the save
+        row refused for want of a preview, a Library record previewed, and the save row carried out."""
         d03_e = self.sidecar
         source = load(SHELL / "d02_scripts" / "d03-e-fixtures.json")
         orbit, _ = d03_e.built_lock()
+        name = d03_e.built_macro()
         labels = d03_e.row_labels()
         steps = source["steps"]
-        lock_at = len(steps) - 1 if locked_from is None else locked_from
+        lock_step = len(d03_e.blocking_rows()) + 2
+        lock_at = lock_step if locked_from is None else locked_from
+        save_at = lock_step + 4 if saved_from is None else saved_from
 
         def dump(at: int) -> dict:
             step = steps[at - 1] if at else {}
+            command = step.get("command")
             locked = ("O00", orbit) if at >= lock_at else ("O00",)
             rail = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in locked else 'none'}" for n in range(35))
             cells = [{"id": f"O{n:02d}", "lock": "whole orbit" if f"O{n:02d}" in locked else None} for n in range(35)]
             status = []
-            if step.get("command") == d03_e.LOCK_ROW:
+            if command == d03_e.LOCK_ROW:
                 status = [f"Locked {orbit}: whole orbit"]
-            elif "command" in step:
-                status = [(said or {}).get(step["command"], labels[step["command"]] + ": not in this build yet")]
-            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]], "d03": {"d": {"rail": cells}}}
+            elif command == d03_e.SAVE_ROW and at == lock_step + 2:
+                status = [no_preview or f"{labels[command]}: {d03_e.NO_PREVIEW}"]
+            elif command == d03_e.SAVE_ROW:
+                status = [f"Library: saved {name} as a macro (4 twists, from preview #1)"]
+            elif command == d03_e.PREVIEW_ROW:
+                status = ["Library: Three-cycle A alone is preview #1"]
+            elif command:
+                status = [(said or {}).get(command, labels[command] + ": not in this build yet")]
+            library = [["library", "Three-cycle A"], *([["library", name]] if at >= save_at else [])]
+            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]] + library, "d03": {"d": {"rail": cells}}}
         return source, [dump(at) for at in range(len(steps) + 1)]
 
     def test_lv4s_fixture_is_built_and_the_rest_name_a_row_that_still_blocks(self):
@@ -999,7 +1015,8 @@ class E11FixturesAndDumps(unittest.TestCase):
         solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
         self.assertIn("ProtectionKinds.Orbit", solving)
         self.assertEqual(self.sidecar.built_lock(), ("O12", "O12 lock: whole orbit"))
-        self.assertEqual(self.sidecar.blocking_rows(), ["object.locate", "twist.apply", "operation.check", "macro.save",
+        # B15: macro.save left the list when sample mode carried it out and LV7's fixture was built.
+        self.assertEqual(self.sidecar.blocking_rows(), ["object.locate", "twist.apply", "operation.check",
                                                         "operation.reuse", "set.save", "keymap.edit"])
         tests = text(LAB / "tests" / "D03ETests.cs")
         self.assertIn('("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),', tests)
@@ -1020,8 +1037,12 @@ class E11FixturesAndDumps(unittest.TestCase):
         source, good = self.dumps()
         self.assertEqual((source["format"], source["name"], source["puzzle"]), ("magic600-d02-script/1", "d03-e-fixtures", "jumble-off"))
         self.assertEqual(source["steps"], d03_e.fixtures_steps())
-        self.assertEqual([step.get("command") for step in source["steps"][1:-1]], [*d03_e.blocking_rows(), "protection.orbit.set"])
-        self.assertEqual(source["steps"][-2], {"command": "protection.orbit.set", "argument": "O12"})
+        self.assertEqual([step.get("command") for step in source["steps"][1:-1]],
+                         [*d03_e.blocking_rows(), "protection.orbit.set", None, "macro.save", "operation.preview", "macro.save"])
+        self.assertEqual(source["steps"][7:], [{"command": "protection.orbit.set", "argument": "O12"}, {"wait_ms": 500},
+                                               {"command": "macro.save", "argument": "First cycle"},
+                                               {"command": "operation.preview", "argument": "macro:Three-cycle A"},
+                                               {"command": "macro.save", "argument": "First cycle"}, {"wait_ms": 500}])
         self.assertIs(d03_e.EXPECT["d03-e-fixtures"], d03_e.expect_fixtures)
         self.assertIn("d03-e-fixtures", d03_e.IN_SAMPLE_MODE)
         runner = self.runner
@@ -1032,18 +1053,50 @@ class E11FixturesAndDumps(unittest.TestCase):
         for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
             _, carried = self.dumps({"set.save": words})
             self.assertEqual(d03_e.expect_fixtures(carried, runner, None),
-                             ["step 7: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
+                             ["step 6: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
         # A blocking row that locks the orbit, and a lock row that locks nothing.
         _, early = self.dumps(locked_from=3)
         self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, runner, None)))
         _, never = self.dumps(locked_from=99)
-        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 2)
+        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 6)
+        # B15: the save row with no preview must be refused for want of one; the name must not show before the save,
+        # and must show after it.
+        _, open_row = self.dumps(no_preview="Library: saved First cycle as a macro (0 twists, from preview #0)")
+        self.assertEqual(d03_e.expect_fixtures(open_row, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
+        _, gap = self.dumps(no_preview="Save as macro: not in this build yet")
+        self.assertEqual(d03_e.expect_fixtures(gap, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
+        _, early_save = self.dumps(saved_from=10)
+        self.assertEqual(d03_e.expect_fixtures(early_save, runner, None),
+                         [f"step {at}: 'First cycle' is on the screen before macro.save saves it" for at in (10, 11)])
+        _, no_row = self.dumps(saved_from=99)
+        self.assertEqual(d03_e.expect_fixtures(no_row, runner, None),
+                         [f"step {at}: after macro.save the screen does not show 'First cycle'" for at in (12, 13)])
         # The steps are the file's: another script, or a run with a dump missing, is said first.
         with mock.patch.object(d03_e.glance, "played", return_value=source["steps"][:-1]):
             self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
         with mock.patch.object(d03_e.glance, "played", return_value=None):
             self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
-        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["10 dumps for 10 steps"])
+        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["13 dumps for 13 steps"])
+
+    def test_lv7s_fixture_is_built_on_the_save_row(self):
+        """B15 (ADR-D01.11; D03-P-21): LV7's fixture, built since sample mode carries out macro.save."""
+        row = next(row for row in self.rows if row["id"] == "lv7-macro")
+        self.assertEqual((row["level"], row["state"], row["digest"]), ("LV7", "mid-solve", sample_digest()))
+        self.assertEqual(row["answer"], {"kind": "predicate", "value": {"screen": "First cycle"}})
+        self.assertTrue(row["task"].endswith(" under the name First cycle."))
+        self.assertIsNone(MOVE_WORDS.search(row["task"]))
+        self.assertEqual(next(level for level in load(LEARN / "levels.json")["levels"] if level["id"] == "LV7")["fixture"], "lv7-macro")
+        d03_e = self.sidecar
+        self.assertEqual((d03_e.MACRO_BUILT, d03_e.built_macro(), d03_e.SAVE_ROW, d03_e.PREVIEW_OF), ("lv7-macro", "First cycle", "macro.save", "macro:Three-cycle A"))
+        # The sample's Library starts with no record of the name, and the record previewed is one of its macros.
+        library = text(LAB / "app" / "Chrome" / "Model" / "Library.cs")
+        self.assertNotIn('"First cycle"', library)
+        self.assertIn('M("Three-cycle A", ', library)
+        # The refusal's words are the host's, and the row's label is the table's.
+        self.assertIn(f'public const string NoPreview = "{d03_e.NO_PREVIEW}"', text(LAB / "app" / "Live" / "LabSolve.cs"))
+        self.assertEqual(d03_e.row_labels()["macro.save"], "Save as macro")
+        tests = text(LAB / "tests" / "D03BTests.cs")
+        self.assertIn("(nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),", tests)
 
     def test_the_runner_hands_an_expectation_its_data_and_no_script(self):
         """A capture play of block 7 on Windows found it: d02_run calls an expectation with its own data (the draft
@@ -1138,6 +1191,22 @@ class E10GlanceKit(unittest.TestCase):
         self.assertIn("tuning.preset.apply", {row["id"] for row in load(LAB / "data" / "design" / "command-rows-d02.json")["commands"]})
         for wrong in ({**kit, "family_row": "theme.select"}, {**kit, "families": ["graphite", "graphite.dark"]}):
             self.assertTrue(any("shipped tuning preset" in found for found in glance.problems(wrong)))
+        # A preset file that is missing or is no preset file is a problem of the kit's check, and raises nothing
+        # (the read of the capture fix).
+        import tempfile
+        self.assertEqual(glance.presets(), {p: presets[p]["family"] for p in presets})
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "tuning-presets.json"
+            self.assertIsNone(glance.presets(bad))
+            for content in ("{", "[]", "{}", '{"presets": 3}', '{"presets": [3]}'):
+                bad.write_text(content, encoding="utf-8")
+                self.assertIsNone(glance.presets(bad), content)
+        with mock.patch.object(glance, "presets", return_value=None):
+            self.assertEqual(glance.problems(kit), ["the shipped tuning presets do not read: tools/looklab/data/design/tuning-presets.json"])
+        source = text(SHELL / "glance.py")
+        self.assertNotIn("json.loads(PRESETS.read_text", source)
+        self.assertIn("never from\n    another path", source)
+        self.assertIn("the one\n    place this script is played from (see glance.played)", text(SHELL / "d03_e.py"))
         self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
         # The compact density is the design's shipped one, which a fresh start has; the kit's scripts never change it.
         self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], kit["density"])
@@ -1214,6 +1283,38 @@ class E10GlanceKit(unittest.TestCase):
             table |= {row["id"] for row in load(LAB / "data" / "design" / name)["commands"]}
         ran = {step["command"] for state in kit["states"] for step in glance.steps(kit, state)[0] if "command" in step}
         self.assertEqual(ran - table, set())
+
+    def test_a_kit_that_does_not_load_fails_its_scripts_and_not_the_driver(self):
+        """The read of block 7 (its minor 3): the sidecar builds the glance expectations when it is imported, so a
+        kit that does not load would take every script of the driver down with it. It fails the glance scripts."""
+        import tempfile
+        glance, sidecar = self.glance, self.sidecar
+        names = sorted(p.stem for p in (SHELL / "d02_scripts").glob("d03-e-glance-*.json"))
+        # Each expectation is built for its own script, since the runner hands it no script's name.
+        built = sidecar.glance_expectations()
+        self.assertEqual(sorted(built), sorted(glance.expectations()))
+        self.assertEqual({name: run.script for name, run in built.items()}, {name: name for name in names})
+        self.assertIn("GLANCE = glance_expectations()\n", text(SHELL / "d03_e.py"))
+        self.assertNotIn("= glance.expectations()", text(SHELL / "d03_e.py"))
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "glance.json"
+            cases = {"missing": None, "not JSON": "{", "a list": "[]", "another format": '{"format": "other"}',
+                     "no states": json.dumps({k: v for k, v in self.kit.items() if k != "states"})}
+            for case, content in cases.items():
+                with self.subTest(kit=case):
+                    if content is not None:
+                        bad.write_text(content, encoding="utf-8")
+                    kept = sidecar.glance_expectations(
+                        lambda: {glance.name(state["id"]): glance.expectation(glance.name(state["id"]))
+                                 for state in glance.load(bad)["states"]})
+                    self.assertEqual(sorted(kept), names)
+                    for name in names:
+                        problems = kept[name]([], {}, {})
+                        self.assertEqual(len(problems), 1)
+                        self.assertTrue(problems[0].startswith("the glance kit does not load: "), problems)
+        # With no script of the kit beside it, a kit that does not load registers nothing and still does not raise.
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(sidecar.glance_expectations(lambda: [][0], Path(folder)), {})
 
     def test_a_frames_dump_reads_as_the_kit_states(self):
         glance, kit = self.glance, self.kit
