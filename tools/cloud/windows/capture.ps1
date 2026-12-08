@@ -174,12 +174,18 @@ function Get-Safe([string]$Line) {
   return $line
 }
 
-# The driver's last output line, made safe.
+# The driver's reason, made safe: its result line and first mismatches, or its last output line.
 function Get-Reason([string[]]$Files) {
   foreach ($file in $Files) {
     if (-not (Test-Path -LiteralPath $file)) { continue }
     $lines = @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
-    if ($lines.Count -gt 0) { return (Get-Safe "$($lines[-1])") }
+    if ($lines.Count -eq 0) { continue }
+    # A played script's reason is its result line and the mismatches after it (capture_play.py prints at most five,
+    # first mismatch first); any other output's reason is its last line.
+    $at = -1
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ("$($lines[$i])".Trim().StartsWith('M600_D02_RUN_')) { $at = $i; break } }
+    if ($at -lt 0) { return (Get-Safe "$($lines[-1])") }
+    return ((@($lines[$at..($lines.Count - 1)]) | Select-Object -First 6 | ForEach-Object { Get-Safe "$_" }) -join ' | ')
   }
   return ''
 }
