@@ -19,6 +19,29 @@ public static class ChromeWidgets
         return label;
     }
 
+    /// <summary>ADR-D03 A21 (ADR-D01.7; D03-P-13): the full text of a label or a button that is drawn shortened, or
+    /// null: a control that is neither, a label that wraps, and one whose text fits the width it is drawn in.</summary>
+    public static string? Shortened(Control? control)
+    {
+        if (control == null || !GodotObject.IsInstanceValid(control)) return null;
+        switch (control)
+        {
+            case Label label when label.AutowrapMode == TextServer.AutowrapMode.Off && (label.ClipText || label.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming):
+                return FullText.Of(label.Text, TextWidth(label.GetThemeFont("font"), label.GetThemeFontSize("font_size"), label.Text),
+                    label.Size.X - label.GetThemeStylebox("normal").GetMinimumSize().X);
+            case Button button when button.ClipText || button.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming:
+                int most = button.GetThemeConstant("icon_max_width");
+                float icon = button.Icon is { } drawn ? (most > 0 ? Math.Min(most, drawn.GetWidth()) : drawn.GetWidth()) + button.GetThemeConstant("h_separation") : 0;
+                return FullText.Of(button.Text, TextWidth(button.GetThemeFont("font"), button.GetThemeFontSize("font_size"), button.Text),
+                    button.Size.X - button.GetThemeStylebox("normal").GetMinimumSize().X - icon);
+            default:
+                return null;
+        }
+    }
+
+    private static float TextWidth(Font font, int size, string text) =>
+        text.Split('\n').Max(line => font.GetStringSize(line, HorizontalAlignment.Left, -1, size).X);
+
     public static Button Tool(string text, string tooltip, bool toggle = false, string variation = "ToolButton") =>
         new() { Text = text, TooltipText = tooltip, ToggleMode = toggle, ThemeTypeVariation = variation, FocusMode = Control.FocusModeEnum.None };
 
@@ -118,8 +141,8 @@ public sealed partial class ViewFrame : PanelContainer
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
         // ADR-D03.19: the present pick layer is named after the view's gestures.
         IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();
-        Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);
-        Status.TooltipText = keyNote ?? StatusLine.Compose(head, gestures, status.Values, 4096);
+        Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, gestures, status.Values));
+        Status.TooltipText = FullText.Line(keyNote, fullText, StatusLine.Compose(head, gestures, status.Values, 4096));
     }
 
     // ADR-D03.19 (C12): the pick layer's mark in the slot pick.layer, and the layer named on the status line. A change
@@ -147,6 +170,11 @@ public sealed partial class ViewFrame : PanelContainer
     // frame's notice clears; null shows the status line again.
     public string? KeyNote { get => keyNote; set { if (keyNote == value) return; keyNote = value; RefreshStatus(); } }
     private string? keyNote;
+
+    // ADR-D03 A21 (ADR-D01.7; D03-P-13): the full text of the shortened label under the pointer takes the status
+    // line's place while the pointer is on it; a key's notice comes first. Null shows the status line again.
+    public string? FullLabel { get => fullText; set { if (fullText == value) return; fullText = value; RefreshStatus(); } }
+    private string? fullText;
 
     // ADR-D03 D6 (ADR-D03.36): the footer's rectangle on screen: where the command bar opens, in the status line's place.
     public Rect2 FooterRect => footerBox.GetGlobalRect();
@@ -688,6 +716,23 @@ public sealed partial class ChromeFrame : Control
         noted = null;
     }
 
+    // ADR-D03 A21 (ADR-D01.7; D03-P-13): while the pointer is on a label or a button of this frame that is drawn
+    // shortened, the routed view's status line shows its full text. It goes when the pointer leaves, when the text
+    // fits again, and when the routed view changes. The frame asks at each process step, with the control under the
+    // pointer; a control that is not this frame's, or is not on screen, writes nothing.
+    public string? FullTextShown { get; private set; }
+    private ViewFrame? fullIn;
+
+    public void ShowFullText(Control? under)
+    {
+        string? full = under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;
+        ViewFrame? view = full == null ? null : RoutedView;
+        if (full == FullTextShown && ReferenceEquals(view, fullIn)) return;
+        if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;
+        FullTextShown = full; fullIn = view;
+        if (view != null) view.FullLabel = full;
+    }
+
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
     // (ADR-D01.19). A key typed into a text field never arrives here.
     public IReadOnlyList<string> KeyContexts() =>
@@ -840,6 +885,7 @@ public sealed partial class ChromeFrame : Control
         if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
+        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
         if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
         // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows

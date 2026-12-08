@@ -43,7 +43,32 @@ internal static partial class Program
         (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),
         (nameof(D03A23TheOrbitJumpAsARow), D03A23TheOrbitJumpAsARow),
         (nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),
+        (nameof(D03A21AShortenedLabelsFullText), D03A21AShortenedLabelsFullText),
     };
+
+    // A21 (ADR-D01.7; D03-P-13): a label drawn shortened gives its full text, on one line; a label that fits gives
+    // none. The status line shows a key's notice first, then that full text, then the line the view composes.
+    private static void D03A21AShortenedLabelsFullText()
+    {
+        Equal(FullText.Of("Corner block, first pass", 180, 120), "Corner block, first pass", "a label 60 px short of its text");
+        Equal(FullText.Of("Corner block", 120, 120), null, "a label that fits exactly");
+        Equal(FullText.Of("Corner block", 120.4, 120), null, "a label under half a pixel short");
+        Equal(FullText.Of("Corner block", 120.6, 120), "Corner block", "a label over half a pixel short");
+        Equal(FullText.Of("Corner block", 90, 120), null, "a label with room to spare");
+        Equal(FullText.Of("", 10, 0), null, "an empty label"); Equal(FullText.Of("   ", 10, 0), null, "a blank label"); Equal(FullText.Of(null, 10, 0), null, "no label");
+        Equal(FullText.Of("  Corner block  ", 200, 100), "Corner block", "the text without its outer spaces");
+        Equal(FullText.Of("first line\n  second line\r\n\nthird", 200, 100), "first line second line third", "a text of several lines is one line");
+        Equal(FullText.Of("Corner block", 200, -4), "Corner block", "a label drawn in no width");
+        // The status line: a key's notice, then the full text, then the composed line.
+        string composed = StatusLine.Compose(null, new[] { "drag turns" }, null);
+        Equal(FullText.Line(null, null, composed), composed, "with neither, the view's own line");
+        Equal(FullText.Line(null, "Corner block, first pass", composed), "Corner block, first pass", "the full text takes the line's place");
+        Equal(FullText.Line("E: Next block member", "Corner block, first pass", composed), "E: Next block member", "a key's notice comes first");
+        Equal(FullText.Line("E: Next block member", null, composed), "E: Next block member", "a key's notice alone");
+        // The full text is not cut at the status line's cap: the line wraps (ADR-D03 C6).
+        string wide = new string('w', StatusLine.Cap + 40);
+        Equal(FullText.Line(null, FullText.Of(wide, 2000, 100), composed).Length, StatusLine.Cap + 40, "a full text past the cap");
+    }
 
     // A20 (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. theme.select with a family's id selects
     // that family and with none (or the key map's "next") steps to the next, as before; an id that names no family is

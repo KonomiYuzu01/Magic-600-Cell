@@ -27,6 +27,81 @@ internal static class D03UiA
         PaletteOpensOverASelection(host, frame, fault);
         TheOrbitJumpRowArmsTheRail(host, frame, fault);
         AThemeByItsFamilyAndALayoutFile(host, frame, fault);
+        AShortenedLabelsFullTextInTheStatusLine(host, frame, fault);
+    }
+
+    // A21 (ADR-D01.7; D03-P-13), on the lab's frame, with a label of the frame's that shortens (the lane's window is
+    // small, so the frame's own labels are all short of room). With a text far wider than the label, the pointer on
+    // it puts the full text in the routed view's status line, and the other view's line is its own; a key's notice
+    // comes first; a text that fits writes nothing; and the status line is the view's own again when the pointer
+    // leaves. A label that wraps and a control outside the frame write nothing. Last, the pointer itself: a motion
+    // over the label and the frame's own process step.
+    private static void AShortenedLabelsFullTextInTheStatusLine(Node host, ChromeFrame frame, string fault)
+    {
+        string wide = "A text far wider than its label: " + string.Join(", ", Enumerable.Repeat("no text slot has a fixed width", 24));
+        Label probe = ChromeWidgets.Text(wide, "", true), outside = ChromeWidgets.Text(wide, "", true);
+        var room = new Vector2(48, 20); var covers = new List<CanvasItem>();
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.ShowFullText(null);
+            ViewFrame view = frame.RoutedView, other = ReferenceEquals(view, frame.Global) ? frame.Local : frame.Global;
+            string own = view.Status.Text, others = other.Status.Text;
+            frame.AddChild(probe); probe.Position = Vector2.Zero; probe.Size = room;
+            Require(probe.IsVisibleInTree() && ChromeWidgets.Shortened(probe) == wide, fault, $"the fixture: the label is not drawn shortened at {probe.Size.X} px");
+            frame.ShowFullText(probe);
+            Require(frame.FullTextShown == wide && view.Status.Text == wide && view.Status.TooltipText == wide, fault, "the routed view's status line does not show the shortened label's full text: " + view.Status.Text);
+            Require(other.Status.Text == others, fault, "the view that is not routed changed its status line");
+            view.KeyNote = "a key's notice";
+            Require(view.Status.Text == "a key's notice", fault, "a key's notice does not come before the full text");
+            view.KeyNote = null;
+            Require(view.Status.Text == wide, fault, "the full text is not back after the key's notice");
+            // A text that fits writes nothing, with the pointer still on the label.
+            probe.Text = "ok"; frame.ShowFullText(probe);
+            Require(ChromeWidgets.Shortened(probe) == null && frame.FullTextShown == null && view.Status.Text == own, fault, "a label that fits wrote in the status line: " + view.Status.Text);
+            probe.Text = wide; frame.ShowFullText(probe);
+            Require(view.Status.Text == wide, fault, "the full text is not shown again when the label is short of room again");
+            // The pointer leaves.
+            frame.ShowFullText(null);
+            Require(frame.FullTextShown == null && view.Status.Text == own && view.Status.TooltipText != wide, fault, "the full text stays after the pointer left");
+            // The status line wraps and is never shortened; a control that is not the frame's writes nothing.
+            frame.ShowFullText(view.Status);
+            Require(frame.FullTextShown == null, fault, "the status line's own label reads as shortened");
+            host.AddChild(outside); outside.Size = room;
+            Require(ChromeWidgets.Shortened(outside) == wide, fault, "the fixture: the label outside the frame is not shortened");
+            frame.ShowFullText(outside);
+            Require(frame.FullTextShown == null && view.Status.Text == own, fault, "a label outside the frame wrote in the status line");
+            outside.Visible = false;
+            // The pointer itself: a motion over the label, which is the frame's last child and so its topmost
+            // control there, and then the frame's own process step.
+            Vector2 at = probe.GetGlobalRect().GetCenter(); Control? hovered = null;
+            for (int tries = 0; tries < 8; tries++)
+            {
+                frame.GetViewport().PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at });
+                hovered = frame.GetViewport().GuiGetHoveredControl();
+                if (hovered == null || ReferenceEquals(hovered, frame) || frame.IsAncestorOf(hovered) || hovered.IsAncestorOf(frame)) break;
+                // A panel that another check left over the frame, in the lane's small window: out of the way, and
+                // back when this check ends.
+                Node top = hovered;
+                while (top.GetParent() is { } parent && !parent.IsAncestorOf(frame)) top = parent;
+                if (top is not CanvasItem cover || !cover.Visible) break;
+                cover.Visible = false; covers.Add(cover);
+            }
+            Require(ReferenceEquals(hovered, probe), fault, "the fixture: the label does not take the pointer: under " + (hovered == null ? "nothing" : hovered.GetType().Name + " " + hovered.Name));
+            frame._Process(0);
+            Require(frame.FullTextShown == wide && frame.RoutedView.Status.Text == wide, fault, $"the pointer on the label does not show its full text: shown \"{frame.FullTextShown}\"");
+            Vector2 away = new(-50, -50);
+            frame.GetViewport().PushInput(new InputEventMouseMotion { Position = away, GlobalPosition = away });
+            frame._Process(0);
+            Require(frame.FullTextShown == null && frame.RoutedView.Status.Text == own, fault, "the full text stays after the pointer moved off the label");
+            GD.Print("LOOKLAB_D03_FULL_TEXT shown=3 fits=1 pointer=1 chars=" + wide.Length);
+        }
+        finally
+        {
+            probe.QueueFree(); outside.QueueFree();
+            foreach (CanvasItem cover in covers) if (GodotObject.IsInstanceValid(cover)) cover.Visible = true;
+            frame.ShowFullText(null); frame.Notification((int)Node.NotificationWMMouseExit);
+        }
     }
 
     // A20 (ADR-D01.2; D03-P-02), on the lab's frame. theme.select with a family's id selects that family as one step

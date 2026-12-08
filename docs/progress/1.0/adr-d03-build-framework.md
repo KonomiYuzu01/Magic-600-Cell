@@ -2957,6 +2957,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 79 | With `--d02 --sample`: put the pointer on the mark "rotation" on Global's border. The pointer is a hand and the tooltip ends "Click to unlink." Click it: the mark on both borders reads "rotation unlinked", and a drag in Local turns Local alone. Click the mark on Local's border: both read "rotation" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have | C24 |
 | 80 | With `--d02 --sample`: open the finder and run "Jump to orbit by number". The rail shows "O__" beside its label. Type 1 and 2: the working orbit becomes O12 and the "O__" goes. Run the row again, type 0 and press Esc: nothing changes and the "O__" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row. | A23 |
 | 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, "Wide views" and "Plain", join the layout bar, the window shows Wide views, and the line says "Loaded 2 layouts". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is. | A20 |
+| 82 | With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in "…" (a move under a History entry does). Rest the pointer on that line: the status line of the view the keys go to reads the line's whole text, and the other view's line does not change. Move the pointer off: the status line is the view's own again. A line that is drawn whole changes nothing. Say whether the status line is the right place beside the tooltip, which shows the same text a moment later, and whether a long text that wraps the status line over several rows moves the view too much. | A21 |
 
 ### 12.7 The second wave
 
@@ -3451,6 +3452,33 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
 - **Add:** while the pointer is on a label that is drawn shortened, the routed view's status line shows the
   label's full text, and it goes when the pointer leaves. A label that fits writes nothing.
 - **Machine:** L, F. 2 hours.
+- **As built:**
+  - The shared frame does it, so both hosts have it and the shell adds no code. At each process step the frame
+    asks the window which control is under the pointer. If it is a label or a button of the frame's own that is
+    drawn shortened, the status line of the view the keys go to shows its whole text, and so does that line's
+    tooltip. The other view's line does not change.
+  - Shortened is measured, not assumed: the text's width in the control's own font against the width the
+    control is drawn in, less its style's margins and, for a button, its icon. A label that wraps is never
+    shortened. A text that fits, an empty text and a control that is not on screen write nothing
+    (`ChromeWidgets.Shortened`, `FullText.Of`).
+  - A text of several lines is shown on one line. A key's notice comes before the full text, and the full text
+    before the view's own line (`FullText.Line`). The view's line is back when the pointer leaves the control,
+    when the text fits again, and it moves to the other view when the keys go there.
+  - The labels that shorten take the pointer already and keep their tooltip, which shows the same text a moment
+    later. A shortened label that lets the pointer through (the gallery's readouts) writes nothing, because the
+    control under the pointer is then another.
+  - The window script `d03-a-full-text` has the frame's line say a refusal far wider than the window, moves the
+    pointer onto that line, off it and onto it again. Its expectation holds that one view's status line reads
+    the whole refusal while the pointer is on the line, and that no view's does otherwise.
+  - Checks: the console test `D03A21AShortenedLabelsFullText`, the Look Lab check's line
+    `LOOKLAB_D03_FULL_TEXT` (a label of its own on the frame, a real pointer motion and the frame's process
+    step) and the class `A21FullText` in `tests/test_d03_a.py`. The step has no Windows evidence until a
+    full-tier run plays `d03-a-full-text`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks, as before: no pointer rests on
+    a shortened label while the sweep counts a screen's words.
+  - Not built: a cap on the full text's length (a long text wraps the status line over several rows), the full
+    text of a control outside the frame (a menu or a tooltip window), and a full text for a label that lets
+    the pointer through.
 
 **C23. The view status line's gestures and values.** ADR-D01.36, .45; D03-F-02.
 - **Add:** each main view's line shows its gestures as icons with their words, and the view's set and effective

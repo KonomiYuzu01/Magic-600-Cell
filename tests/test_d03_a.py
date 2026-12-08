@@ -681,7 +681,10 @@ class A10(unittest.TestCase):
         has(self, "public void SayKey(string line, bool warning = false)", frame)
         has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
         has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
-        has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);", frame)
+        # A21: a key's notice still comes first; a shortened label's full text is next (FullText.Line).
+        has(self, "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, gestures, status.Values));", frame)
+        has(self, "public static string Line(string? keyNote, string? full, string composed) => keyNote ?? full ?? composed;",
+            text(LAB / "app" / "Chrome" / "Model" / "FullText.cs"))
         has(self, "message = null; ClearKeyNote(); }", frame)
 
     def test_the_line_is_in_labels_and_about_twelve_words(self):
@@ -1893,6 +1896,118 @@ class A20ThemeAndLayoutFile(unittest.TestCase):
             self.assertIn(words, step)
         self.assertIn('| CR-D03-25 | `file.layout.apply`, "Apply layout file" (kind workspace)', framework)
         self.assertIn("| 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it.", framework)
+
+
+class A21FullText(unittest.TestCase):
+    """ADR-D01.7; D03-P-13: while the pointer is on a label that is drawn shortened, the routed view's status line
+    shows its full text; it goes when the pointer leaves, and a label that fits writes nothing."""
+
+    FRAME = LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"
+    MODEL = LAB / "app" / "Chrome" / "Model" / "FullText.cs"
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-full-text.json"))
+
+    def good(self) -> list[dict]:
+        said = "Check layout file: " + self.a.FULL_REFUSAL
+        dumps = []
+        for step, (do, says, shown) in enumerate(zip(self.a.FULL_STEPS, self.a.FULL_SAID, self.a.FULL_SHOWN)):
+            lines = [["frame", "Solve"], ["view:Global", "nothing hovered"], ["view:Local", "nothing hovered"]]
+            if says:
+                lines.append(["frame", said])
+            if shown:
+                lines[1] = ["view:Global", said]
+            dumps.append({"step": step, "do": do, "lines": lines})
+        return dumps
+
+    def test_the_model_gives_a_full_text_only_to_a_label_short_of_room(self):
+        model = text(self.MODEL)
+        self.assertIn("        if (string.IsNullOrWhiteSpace(text) || needed <= drawn + Slack) return null;\n", model)
+        self.assertIn("    public static string Line(string? keyNote, string? full, string composed) => keyNote ?? full ?? composed;\n", model)
+
+    def test_the_frame_measures_the_label_under_the_pointer_and_writes_the_routed_views_line(self):
+        frame = text(self.FRAME)
+        measure = frame[frame.index("    public static string? Shortened(Control? control)"):frame.index("    private static float TextWidth(Font font, int size, string text)")]
+        # A label that wraps is never shortened; a label or a button that clips or trims is measured against its width.
+        self.assertIn("case Label label when label.AutowrapMode == TextServer.AutowrapMode.Off && (label.ClipText || label.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming):", measure)
+        self.assertIn("case Button button when button.ClipText || button.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming:", measure)
+        self.assertEqual(measure.count("return FullText.Of("), 2)
+        self.assertIn("            default:\n                return null;\n", measure)
+        show = frame[frame.index("    public void ShowFullText(Control? under)"):]
+        show = show[:show.index("\n    }\n") + 7]
+        # Only a control of this frame that is on screen; the routed view; and the view that showed it lets go.
+        self.assertIn("under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;", show)
+        self.assertIn("        ViewFrame? view = full == null ? null : RoutedView;\n", show)
+        self.assertIn("        if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;\n", show)
+        # The frame asks at each process step, right after it reads the hovered view, with the control under the pointer.
+        process = frame[frame.index("    public override void _Process(double delta)"):]
+        process = process[:process.index("\n    }\n")]
+        self.assertLess(process.index("        Hover(pointer is not { } mouse ? null"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
+        self.assertEqual(frame.count("ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());"), 1)
+        # The view's line: a key's notice, then the full text, then its own line; the tooltip follows.
+        self.assertEqual(frame.count("FullText.Line(keyNote, fullText, StatusLine.Compose("), 2)
+        self.assertIn("    public string? FullLabel { get => fullText; set { if (fullText == value) return; fullText = value; RefreshStatus(); } }\n", frame)
+        # The status line itself wraps (C6), so it never reads as shortened.
+        self.assertIn("        Status.AutowrapMode = TextServer.AutowrapMode.WordSmart; Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;\n", frame)
+        # The shell adds nothing: the shared frame does it for every host.
+        for path in sorted(PROJECT.rglob("*.cs")):
+            self.assertNotIn("ShowFullText", text(path), path.name)
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        played = ["start"]
+        for step in self.script["steps"]:
+            played.append("hover " + step["hover_control"] if "hover_control" in step else "command " + step["command"] + " " + step["argument"])
+        self.assertEqual(played, self.a.FULL_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"], self.script["resolution"]), ("d03-a-full-text", "jumble-off", "2000x1200"))
+        self.assertIn("d03-a-full-text", self.run.IN_SAMPLE_MODE)
+        self.assertEqual((len(self.a.FULL_SAID), len(self.a.FULL_SHOWN)), (len(self.a.FULL_STEPS),) * 2)
+        # The refusal is far longer than a 2000 px window can show on one line, at any font the design system has.
+        self.assertGreater(len(self.a.FULL_REFUSAL), 400)
+        self.assertNotIn(" ", self.a.FULL_FILE)
+        # The two controls the pointer goes to have the names the script gives.
+        frame = text(self.FRAME)
+        self.assertIn('Notice.Name = "FrameNotice";', frame)
+        self.assertIn('ChromeWidgets.Text(Model.Refusal ?? message ?? "", "DimLabel", true); Notice.Name = "FrameNotice";', frame)
+        self.assertIn('Name = "OrbitRail"', text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
+        # A step whose control is not there, or has no area on screen, says so in its name, so the steps differ.
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('else _doing += " (clipped)";', driver)
+        self.assertIn('else _doing += " (not found)";', driver)
+
+    def test_the_expectation_holds_the_status_lines_copy_of_the_frames_line(self):
+        expect = self.run.EXPECT["d03-a-full-text"]
+        self.assertEqual((expect.__name__, expect.__code__.co_code), ("expect_full_text", self.a.expect_full_text.__code__.co_code))
+        self.assertEqual(expect(self.good(), {}, None), [])
+        clipped = self.good(); clipped[2]["do"] += " (clipped)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(clipped, {}, None)))
+        missing = self.good(); missing[2]["lines"][1] = ["view:Global", "nothing hovered"]
+        self.assertEqual(expect(missing, {}, None), ["step 2: the views whose status line shows the full text are [], not one with the whole line"])
+        both = self.good(); both[2]["lines"][2] = ["view:Local", both[2]["lines"][1][1]]
+        self.assertTrue(any(problem.startswith("step 2: the views whose status line shows the full text are ['view:Global', 'view:Local']") for problem in expect(both, {}, None)))
+        cut = self.good(); cut[5]["lines"][1] = ["view:Global", self.a.FULL_REFUSAL]
+        self.assertTrue(any(problem.startswith("step 5: the views whose status line shows the full text are ['view:Global']") for problem in expect(cut, {}, None)))
+        stays = self.good(); stays[3]["lines"][1] = ["view:Global", stays[2]["lines"][1][1]]
+        self.assertEqual(expect(stays, {}, None), ["step 3: ['view:Global'] shows the frame's line in its status line"])
+        early = self.good(); early[1]["lines"][2] = ["view:Local", early[2]["lines"][1][1]]
+        self.assertEqual(expect(early, {}, None), ["step 1: ['view:Local'] shows the frame's line in its status line"])
+        unsaid = self.good(); unsaid[4]["lines"] = unsaid[4]["lines"][:3]
+        self.assertEqual(expect(unsaid, {}, None), ["step 4: the frame's line says the refusal in 0 lines"])
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn("(nameof(D03A21AShortenedLabelsFullText), D03A21AShortenedLabelsFullText),", text(LAB / "tests" / "D03ATests.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("AShortenedLabelsFullTextInTheStatusLine(host, frame, fault);"), 1)
+        self.assertIn('GD.Print("LOOKLAB_D03_FULL_TEXT shown=3 fits=1 pointer=1 chars="', ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A21. A shortened label's full text in the status line.**"):framework.index("**C23.")]
+        for words in ("ADR-D01.7; D03-P-13", "- **As built:**", "`d03-a-full-text`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 82 | With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in", framework)
 
 
 class CaptureMenus(unittest.TestCase):

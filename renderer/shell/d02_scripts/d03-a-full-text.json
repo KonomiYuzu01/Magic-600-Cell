@@ -1,0 +1,14 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-a-full-text",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 A21 in sample mode (ADR-D01.7; D03-P-13): a shortened label's full text in the status line. file.layout.check with a file name far longer than the window is wide is refused, and the line above the views says so, drawn shortened. With the pointer on that line the routed view's status line shows the full line. It goes when the pointer moves to the orbit rail. The refusal is said again with the pointer on the rail, which writes nothing, and the full line is back when the pointer is on the line again.",
+  "steps": [
+    {"command": "file.layout.check", "argument": "a-layout-file-whose-name-is-much-longer-than-the-line-above-the-views-can-show-at-any-width-this-script-is-played-at-so-that-the-line-is-drawn-shortened-and-its-full-text-is-what-the-status-line-of-the-routed-view-shows-while-the-pointer-is-on-it-and-only-then-as-the-design-system-says-of-every-text-slot-that-has-no-fixed-width-and-shortens-what-does-not-fit-and-keeps-the-whole-text-for-the-pointer.json"},
+    {"hover_control": "FrameNotice"},
+    {"hover_control": "OrbitRail"},
+    {"command": "file.layout.check", "argument": "a-layout-file-whose-name-is-much-longer-than-the-line-above-the-views-can-show-at-any-width-this-script-is-played-at-so-that-the-line-is-drawn-shortened-and-its-full-text-is-what-the-status-line-of-the-routed-view-shows-while-the-pointer-is-on-it-and-only-then-as-the-design-system-says-of-every-text-slot-that-has-no-fixed-width-and-shortens-what-does-not-fit-and-keeps-the-whole-text-for-the-pointer.json"},
+    {"hover_control": "FrameNotice"}
+  ]
+}

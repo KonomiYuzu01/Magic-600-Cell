@@ -156,6 +156,47 @@ EXPECT[FILES] = expect_files
 IN_SAMPLE_MODE.add(FILES)
 
 
+# A21 (ADR-D01.7; D03-P-13): a shortened label's full text in the status line. The line above the views is a label
+# that shortens. A refusal far longer than the window is wide is drawn shortened there, and while the pointer is on
+# it the routed view's status line shows the whole line; it goes when the pointer leaves, and comes back with the
+# pointer. The dump's lines hold each label's whole text under its group, so the status line's copy is the line of
+# a view's group. That a label which fits writes nothing is the Look Lab check's and the console test's.
+FULL = "d03-a-full-text"
+FULL_FILE = ("a-layout-file-whose-name-is-much-longer-than-the-line-above-the-views-can-show-at-any-width-this-script-is-played-at-"
+             "so-that-the-line-is-drawn-shortened-and-its-full-text-is-what-the-status-line-of-the-routed-view-shows-while-the-pointer-"
+             "is-on-it-and-only-then-as-the-design-system-says-of-every-text-slot-that-has-no-fixed-width-and-shortens-what-does-not-fit-"
+             "and-keeps-the-whole-text-for-the-pointer.json")
+FULL_STEPS = ["start", f"command file.layout.check {FULL_FILE}", "hover FrameNotice", "hover OrbitRail",
+              f"command file.layout.check {FULL_FILE}", "hover FrameNotice"]
+FULL_REFUSAL = "no file is named " + FULL_FILE
+# After each step: whether the line above the views says the refusal, and whether a view's status line shows it whole.
+FULL_SAID = [False, True, True, True, True, True]
+FULL_SHOWN = [False, False, True, False, False, True]
+
+
+def expect_full_text(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps != FULL_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    for step, (dump, said, shown) in enumerate(zip(dumps, FULL_SAID, FULL_SHOWN)):
+        lines = [(str(group), str(text)) for group, text in dump.get("lines") or []]
+        notices = sorted({text for group, text in lines if group == "frame" and FULL_REFUSAL in text})
+        if len(notices) != (1 if said else 0):
+            problems.append(f"step {step}: the frame's line says the refusal in {len(notices)} lines")
+            continue
+        views = sorted(group for group, text in lines if group.startswith("view:") and FULL_REFUSAL in text)
+        if shown and (len(views) != 1 or (views[0], notices[0]) not in lines):
+            problems.append(f"step {step}: the views whose status line shows the full text are {views!r}, not one with the whole line")
+        if not shown and views:
+            problems.append(f"step {step}: {views!r} shows the frame's line in its status line")
+    return problems
+
+
+EXPECT[FULL] = expect_full_text
+IN_SAMPLE_MODE.add(FULL)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     run.EXPECT.update(EXPECT)
