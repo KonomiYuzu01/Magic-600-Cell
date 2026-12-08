@@ -415,6 +415,15 @@ class B7(unittest.TestCase):
                       '{ Reading = ResidualReading(Orbit) });', 'return name + " \\u00b7 unknown";',
                       '" not at Home, not exact" : " not exact"'):
             self.assertIn(needs, solving)
+        # The outside review's A-2: n counts pieces not exact, a piece at Home in a wrong orientation among them. The
+        # state's provider gives that count, and where it is not known the words state positions.
+        self.assertIn("(nameof(D03ReviewA2TheResidualCountsPiecesNotExact), D03ReviewA2TheResidualCountsPiecesNotExact),", text(TESTS))
+        for needs in ("public int? HomeNotExact { get; set; }", "public int? Quantity => NotExact ?? NotHome;",
+                      "public int? Solved(int pieces) => NotExact is { } n ? pieces - n : null;",
+                      "public double? Level(int pieces) => Quantity is { } n ? Math.Clamp(n / (double)pieces, 0, 1) : null;",
+                      "bool positions = r.NotExact == null || n == 0 && !r.ExactlySolved;",
+                      "if (residual.NotHome != null) residual.HomeNotExact = 0;"):
+            self.assertIn(needs, solving)
         view = text(CHROME / "Ui" / "SolvingSurface.cs")
         self.assertIn("value.Text = undefined ? Numeral.Undefined.Word : reads ? cell.Reading! : cell.Value;", view)
         self.assertIn("detail.Visible = !reads;", view)
