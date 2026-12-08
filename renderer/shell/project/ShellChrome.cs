@@ -284,7 +284,9 @@ public sealed class ShellChrome
             // ADR-D03 A17 (ADR-D03.49): with D02 on, radial.edit is a row of the D03 list, which gives its refusals.
             _ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,
             // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
-            "theme.select" or "density.preset.set" when ShellJumble.On => null,
+            // ADR-D03 A20 (D03-P-02): theme.select also takes a family's id, and an id that names none is refused.
+            ThemeRows.Row when ShellJumble.On => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),
+            "density.preset.set" when ShellJumble.On => null,
             // ADR-D03 C19 (ADR-D03.4, .5): the record write's two layout forms, "Save as" and the session's switch.
             "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),
             "workspace.set" when frame.Keeps is { } kept && argument != null && argument.StartsWith(LayoutKeeps.SessionArgument, StringComparison.Ordinal) => kept.SwitchReason(argument),
@@ -523,7 +525,7 @@ public sealed class ShellChrome
                     break;
                 case "motion.reduced.set": appearance.Edit(a => a.ReducedMotion = argument == null ? !a.ReducedMotion : argument == "on", true, false); break;
                 case "theme.select" when argument == "preset.next": NextPreset(); break;
-                case "theme.select": appearance.Edit(a => a.SetTheme(themes[(Array.FindIndex(themes, t => t.Id == a.Theme) + 1) % themes.Length].Id), true, true); break;
+                case "theme.select": appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;
                 case "density.preset.set": NextDensity(); break;
                 // The reset row also takes role=reset. The tuning panel appends =reset to the role it receives.
                 case "token.override.reset" when Tuning != null && argument?.Trim() is { } reset && reset.EndsWith("=reset", StringComparison.Ordinal):

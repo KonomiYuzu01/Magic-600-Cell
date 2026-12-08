@@ -244,8 +244,8 @@ class A4(unittest.TestCase):
         dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
         dump = dump[:dump.index("\n    }") + 6]
         # E11 (D03-T-08): the dump writes one object, `a`, of what the frame draws and no word says: the density, high
-        # contrast and the Draft line's lit route mark. Nothing undrawn joins it.
-        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', dump), ["density", "high_contrast", "route", "a"],
+        # contrast, the theme family (A20) and the Draft line's lit route mark. Nothing undrawn joins it.
+        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', dump), ["density", "high_contrast", "theme", "route", "a"],
                          "track A's dump writes a field that is not drawn")
         for undrawn in ("Opened", "Used", "UseCounts", "Pins", "Palette", "Disclosure"):
             lacks(self, undrawn, dump, f"the dump reads {undrawn}, which no control draws")
@@ -791,7 +791,9 @@ class A13(unittest.TestCase):
         # The overlay is in force before sample mode and the key sets take the keys as their defaults.
         self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("sample = Sample = new SampleMount("))
         self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("keySets = KeySets.Load("))
-        has(self, '"theme.select" or "density.preset.set" when ShellJumble.On => null,', chrome)
+        # A20: theme.select also takes a family's id, so its arm gives a reason; density's is as it was.
+        has(self, "ThemeRows.Row when ShellJumble.On => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),", chrome)
+        has(self, '"density.preset.set" when ShellJumble.On => null,', chrome)
         rows = text(PROJECT / "D03" / "RowsA.cs")
         has(self, 'public const string LayoutRow = "work.layout.set", FocusRow = "layout.focus.toggle", MaximiseRow = "layout.maximise.toggle";', rows)
         has(self, 'public const string KeyOverlay = "keymap-d03.json";', rows)
@@ -1737,6 +1739,160 @@ class A23OrbitJumpRow(unittest.TestCase):
             self.assertIn(words, step)
         self.assertIn('| CR-D03-24 | `orbit.jump`, "Jump to orbit by number" (kind workspace)', framework)
         self.assertIn("| 80 | With `--d02 --sample`: open the finder and run \"Jump to orbit by number\".", framework)
+
+
+class A20ThemeAndLayoutFile(unittest.TestCase):
+    """ADR-D01.2; D03-P-02: rows that load a theme and a layout file. theme.select takes a family's id, and the draft
+    row file.layout.apply (CR-D03-25) loads a layout file's layouts as one step of the layout history."""
+
+    KEEPS = LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs"
+    THEMES = LAB / "app" / "Chrome" / "Model" / "ThemeRows.cs"
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-files.json"))
+
+    def good(self, opened: str = "graphite") -> list[dict]:
+        dumps, count = [], 1
+        for step, (do, theme, (in_use, saved, writes)) in enumerate(zip(self.a.FILES_STEPS, self.a.FILES_THEME, self.a.FILES_KEPT)):
+            theme = theme or opened
+            if step == 1 and opened != "paper":
+                count += 1
+            if step == 2:
+                count += 1
+            more, name = self.a.FILES_HISTORY.get(step, (0, "Appearance: theme paper" if step == 1 and opened != "paper" else "Opened"))
+            lines = [["frame", "Ready"]]
+            if step in self.a.FILES_SAID:
+                lines.append(["frame", "A row: " + self.a.FILES_SAID[step]])
+            base = count if step >= 2 else None
+            dumps.append({"step": step, "do": do, "sample": True, "lines": lines, "errors": {"lamp": True, "count": 0, "failures": 0},
+                          "d03": {"a": {"theme": theme, "density": "standard", "high_contrast": False},
+                                  "c_views": {"layouts": {"in_use": in_use, "rearranged": False, "saved": list(saved), "writes": writes, "session": True},
+                                              "layout_steps": [count + more if base is not None else count, name]}}})
+        return dumps
+
+    def test_the_theme_row_takes_a_familys_id(self):
+        rows = text(self.THEMES)
+        self.assertIn('    public const string Row = "theme.select", Next = "next", NextPreset = "preset.next";\n', rows)
+        self.assertIn("        argument is null or Next or NextPreset || Names(families, argument) ? null\n", rows)
+        self.assertIn('        : $"no theme family is named {argument}; the families are {string.Join(", ", families)}";\n', rows)
+        # The families are the theme files, and the table's argument is the optional family.
+        self.assertEqual(sorted(path.stem for path in (LAB / "data" / "design" / "themes").glob("*.json")), ["graphite", "paper"])
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["theme.select"]["arguments"], {"family": "ThemeFamilyId?"})
+        # The lab and the shell select through the one helper; the shell's reason is the helper's with D02 on.
+        select = "appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;"
+        for host in (LAB / "app" / "Live" / "LabFrame.cs", PROJECT / "ShellChrome.cs"):
+            self.assertEqual(text(host).count('                case "theme.select": ' + select), 1, host.name)
+            self.assertEqual(text(host).count('case "theme.select" when argument == "preset.next": NextPreset(); break;'), 1, host.name)
+        shell = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("            ThemeRows.Row when ShellJumble.On => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),\n", shell)
+        self.assertIn('            "density.preset.set" when ShellJumble.On => null,\n', shell)
+        self.assertIn("            ThemeRows.Row when argument != null => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),\n",
+                      text(LAB / "app" / "Live" / "LabFrame.cs"))
+        # The key map's two arguments are the two the helper keeps.
+        bound = [binding.get("argument") for binding in json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"] if binding["command"] == "theme.select"]
+        self.assertEqual(sorted(bound), ["next", "preset.next"])
+
+    def test_the_layout_file_row_is_one_draft_row_with_no_key(self):
+        rows = [row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"] if row["id"] == "file.layout.apply"]
+        self.assertEqual(rows, [{"id": "file.layout.apply", "label": "Apply layout file", "kind": "workspace", "contexts": ["any"],
+                                 "note": "Loads a layout file's layouts as saved layouts and shows the first, as one layout-history step. "
+                                         "A file that fails its check loads nothing. Argument: the file's name.",
+                                 "request": "CR-D03-25"}])
+        table = [row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]]
+        self.assertEqual([row for row in table if row.startswith("file.layout")], [])
+        self.assertIn("file.keymap.apply", table)
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn("file.layout.apply", text(keymap), keymap.name)
+
+    def test_the_file_is_read_whole_and_loaded_as_save_as_writes(self):
+        keeps = text(self.KEEPS)
+        self.assertIn('    public const string ApplyRow = "file.layout.apply", ApplyStep = "Layout file";\n', keeps)
+        self.assertIn("        layouts.Select(layout => Save(layout.Name, layout.Arrangement)).ToArray();\n", keeps)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        load = frame[frame.index("    public string? LoadLayouts(string path, string text)"):frame.index("    // A workspace the solver has rearranged is marked on its tab")]
+        # Read first, and nothing is written before the file passed.
+        self.assertLess(load.index("LayoutKeeps.Read(text, PresetNames)"), load.index("keeps.Load(layouts)"))
+        self.assertLess(load.index("if (reason != null) return LayoutKeeps.Refused(path, reason);"), load.index("keeps.Load(layouts)"))
+        self.assertLess(load.index("if (layouts.Count == 0) return LayoutKeeps.NoLayouts(path);"), load.index("keeps.Load(layouts)"))
+        self.assertIn("        else SelectWorkspace(first);\n", load)
+        self.assertIn("{ Workspace = first; ResetWorkspace(first); }", load)
+
+    def test_the_shell_loads_the_file_as_one_named_layout_step(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)", rows)
+        self.assertIn("        LayoutKeeps.CheckRow or LayoutKeeps.ApplyRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),\n", rows)
+        arm = rows[rows.index("        if (command == LayoutKeeps.ApplyRow)\n"):]
+        arm = arm[:arm.index("            return;\n        }\n") + 30]
+        self.assertIn("            void Load() => refused = loading.LoadLayouts(argument, System.Text.Encoding.UTF8.GetString(file));\n", arm)
+        self.assertIn("            if (LayoutStep != null) LayoutStep(LayoutKeeps.ApplyStep, Load); else Load();\n", arm)
+        self.assertIn("            if (refused != null) loading.Say(refused, true);\n", arm)
+        # The dump states the theme family in use, which the frame draws in.
+        self.assertIn('            ["theme"] = frame.Tokens.Theme.Id,\n', text(PROJECT / "D03" / "RowsA.cs"))
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        played = ["start"] + ["command " + step["command"] + (" " + step["argument"] if "argument" in step else "") for step in self.script["steps"]]
+        self.assertEqual(played, self.a.FILES_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"], self.script["resolution"]), ("d03-a-files", "jumble-off", "2000x1200"))
+        self.assertIn("d03-a-files", self.run.IN_SAMPLE_MODE)
+        self.assertEqual((len(self.a.FILES_THEME), len(self.a.FILES_KEPT)), (len(self.a.FILES_STEPS),) * 2)
+        # The files are the sample store's two, and one that is not there.
+        keeps = text(self.KEEPS)
+        self.assertIn('SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";', keeps)
+        self.assertIn('[SampleFile] = File(("Wide views", wide), ("Plain", first)),', keeps)
+
+    def test_the_expectation_holds_the_theme_the_layouts_and_the_one_step(self):
+        expect = self.run.EXPECT["d03-a-files"]
+        self.assertEqual((expect.__name__, expect.__code__.co_code), ("expect_files", self.a.expect_files.__code__.co_code))
+        self.assertEqual(expect(self.good(), {}, None), [])
+        self.assertEqual(expect(self.good("paper"), {}, None), [])
+        self.assertTrue(any("the steps written were" in problem for problem in expect(self.good()[:-1], {}, None)))
+        stayed = self.good(); stayed[1]["d03"]["a"]["theme"] = "graphite"
+        self.assertEqual(expect(stayed, {}, None), ["step 1: the theme family is 'graphite', not 'paper'"])
+        took = self.good(); took[3]["d03"]["a"]["theme"] = "slate"
+        self.assertEqual(expect(took, {}, None), ["step 3: the theme family is 'slate', not 'graphite'"])
+        quiet = self.good(); quiet[3]["lines"] = [["frame", "Ready"]]
+        self.assertEqual(expect(quiet, {}, None), [f"step 3: the frame does not say {self.a.FILES_SAID[3]!r}"])
+        # The load: both layouts saved, the first shown as it was saved, and one step by its name.
+        half = self.good(); half[5]["d03"]["c_views"]["layouts"]["saved"] = ["Wide views"]
+        self.assertTrue(any(problem.startswith("step 5: the layouts are ('user:Wide views', ['Wide views'], 2)") for problem in expect(half, {}, None)))
+        edited = self.good(); edited[5]["d03"]["c_views"]["layouts"]["rearranged"] = True
+        self.assertEqual(expect(edited, {}, None), ["step 5: the loaded layout user:Wide views reads as rearranged"])
+        base = self.good()[2]["d03"]["c_views"]["layout_steps"][0]
+        two = self.good(); two[5]["d03"]["c_views"]["layout_steps"] = [base + 2, "Layout file"]
+        self.assertEqual(expect(two, {}, None), [f"step 5: the layout history is {[base + 2, 'Layout file']!r}, not {[base + 1, 'Layout file']!r}"])
+        named = self.good(); named[5]["d03"]["c_views"]["layout_steps"] = [base + 1, "Workspace: Wide views"]
+        self.assertTrue(any("step 5: the layout history is" in problem for problem in expect(named, {}, None)))
+        # The undo keeps the saved layouts; a refused file writes nothing and makes no step.
+        lost = self.good(); lost[6]["d03"]["c_views"]["layouts"]["saved"] = []
+        self.assertTrue(any(problem.startswith("step 6: the layouts are") for problem in expect(lost, {}, None)))
+        wrote = self.good(); wrote[7]["d03"]["c_views"]["layouts"]["writes"] = 3
+        self.assertTrue(any(problem.startswith("step 7: the layouts are") for problem in expect(wrote, {}, None)))
+        stepped = self.good(); stepped[7]["d03"]["c_views"]["layout_steps"] = [base + 2, "Layout file"]
+        self.assertTrue(any("step 7: the layout history is" in problem for problem in expect(stepped, {}, None)))
+        lit = self.good(); lit[8]["errors"] = {"lamp": True, "count": 1, "failures": 1}
+        self.assertTrue(any("step 8: the error lamp" in problem for problem in expect(lit, {}, None)))
+        outside = self.good(); outside[0]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        untold = self.good(); untold[2]["d03"]["c_views"]["layout_steps"] = [base, "Opened"]
+        self.assertTrue(any("the layout history is" in problem and "after graphite" in problem for problem in expect(untold, {}, None)))
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn("(nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),", text(LAB / "tests" / "D03ATests.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("AThemeByItsFamilyAndALayoutFile(host, frame, fault);"), 1)
+        self.assertIn('GD.Print("LOOKLAB_D03_FILE_ROWS theme="', ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A20. Rows that load a theme and a layout file.**"):framework.index("**A21.")]
+        for words in ("ADR-D01.2; D03-P-02", "- **As built:**", "`theme.select`", "`file.layout.apply`", "CR-D03-25", "`d03-a-files`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-25 | `file.layout.apply`, "Apply layout file" (kind workspace)', framework)
+        self.assertIn("| 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it.", framework)
 
 
 class CaptureMenus(unittest.TestCase):

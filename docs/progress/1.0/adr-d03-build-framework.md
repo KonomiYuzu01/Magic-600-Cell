@@ -2875,6 +2875,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-22 | `palette.show_all`, "Show all commands" (kind app): in a palette opened over a selection, lists every command, or only the selection's commands again; it changes nothing else and takes no argument; ADR-D01.18 asks for one key and names none, so the row has no key | A22 |
 | CR-D03-23 | `session.timer.toggle`, "Start or pause timer" (kind workspace): starts the timer when it is paused and pauses it when it runs, so that one key can carry both; it is never refused, takes no argument and certifies nothing, as the table's `session.timer.start` and `session.timer.stop` do not; ADR-D01.71 asks for one key and names none, so the row has no key | B17 |
 | CR-D03-24 | `orbit.jump`, "Jump to orbit by number" (kind workspace): arms the typed orbit jump, so that the next two digits select the working orbit as `orbit.switch` does with that orbit, and Esc lets go; it selects nothing by itself and takes no argument; ADR-D01.64 gives the jump to a held key, which a key map cannot bind and the finder cannot find, so the row is asked for with no key | A23 |
+| CR-D03-25 | `file.layout.apply`, "Apply layout file" (kind workspace): reads a layout file whole as `file.layout.check` does and, when it passes, writes its layouts into the user's layouts as "Save as" writes one and shows the first, as one layout-history step; a file that fails loads nothing; the table has `file.keymap.apply` for a key map file and no row for a layout file, so the row is asked for beside CR-D03-8's two, with no key | A20 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2955,6 +2956,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 78 | With `--d02 --sample`: open the finder and run "Start or pause timer". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line | B17 |
 | 79 | With `--d02 --sample`: put the pointer on the mark "rotation" on Global's border. The pointer is a hand and the tooltip ends "Click to unlink." Click it: the mark on both borders reads "rotation unlinked", and a drag in Local turns Local alone. Click the mark on Local's border: both read "rotation" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have | C24 |
 | 80 | With `--d02 --sample`: open the finder and run "Jump to orbit by number". The rail shows "O__" beside its label. Type 1 and 2: the working orbit becomes O12 and the "O__" goes. Run the row again, type 0 and press Esc: nothing changes and the "O__" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row. | A23 |
+| 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, "Wide views" and "Plain", join the layout bar, the window shows Wide views, and the line says "Loaded 2 layouts". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is. | A20 |
 
 ### 12.7 The second wave
 
@@ -3413,6 +3415,37 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   become the frame's as one step of the layout history. No key.
 - **Leaves:** token overrides and a theme file by its path. Recordings are K2's.
 - **Machine:** L, F. 5 hours.
+- **As built:**
+  - `theme.select` with a family's id (`graphite`, `paper`) selects that family, as one appearance step of the
+    layout history. The family in use, selected again, changes nothing and makes no step. With no argument, or
+    with the key map's `next`, the row steps to the next family as before, and `preset.next` still steps through
+    the six presets.
+  - An id that names no family is refused, and the reason lists the families. The shell refuses it with D02 on;
+    Look Lab refuses it whenever an argument is given. Both hosts select through one helper (`ThemeRows`).
+  - `file.layout.apply` is a draft row with no key, "Apply layout file" (CR-D03-25), beside `file.layout.export`
+    and `file.layout.check`. Its argument is the file's name.
+  - The file is read whole first, as `file.layout.check` reads it. One layout that fails refuses the file with
+    the check's own words, and nothing is loaded. A file of no layout is refused too.
+  - A file that passes is loaded as "Save as" writes: each of its layouts becomes a saved layout of the user's
+    store, in the file's order, and a name that is saved already is written over, whatever its case. The frame
+    then shows the file's first layout at its own arrangement, and its line says how many layouts were loaded,
+    how many were saved over and which is shown. The layout it leaves keeps its edits.
+  - The load is one step of the layout history, named "Layout file", where a layout history runs (the sample
+    session's, in sample mode). Its undo shows the layout that was left. The saved layouts stay in the store, as
+    they do after an undone "Save as": the store is not part of a layout step.
+  - The row lives with its two sisters (`RowsC`), on the sample store's layout files. The dump's `a` object now
+    states the theme family in use.
+  - The window script `d03-a-files` selects paper and graphite, is refused slate, checks and loads the sample
+    file, undoes the step, is refused the damaged file and a file that is not there, and opens the second
+    loaded layout by its name. Its expectation holds the family, the layouts, the store's writes, the layout
+    history's count and step name, and the frame's line.
+  - Checks: the console test `D03A20AThemeByItsFamilyAndALayoutFile`, the Look Lab check's line
+    `LOOKLAB_D03_FILE_ROWS` and the class `A20ThemeAndLayoutFile` in `tests/test_d03_a.py`. The rows in the
+    shell have no Windows evidence until a full-tier run plays `d03-a-files`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: Look Lab's frame keeps no
+    layouts, and its theme keys are as they were.
+  - Not built: token overrides and a theme file by its path (the step leaves them), a file picker, a real file
+    on disk (the files are the sample store's), and the removal of the loaded layouts by the step's undo.
 
 **A21. A shortened label's full text in the status line.** ADR-D01.7; D03-P-13.
 - **Add:** while the pointer is on a label that is drawn shortened, the routed view's status line shows the

@@ -1,0 +1,18 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-a-files",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 A20 in sample mode (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. theme.select with a family's id selects paper and then graphite, each one step of the layout history; slate names no family and is refused. file.layout.check passes the sample file, and file.layout.apply loads its two layouts as saved layouts and shows the first, as the one step Layout file. layout.undo shows Solve again and the saved layouts stay. The damaged file is refused whole and loads nothing; a file that is not there is refused. The second loaded layout then opens by its name.",
+  "steps": [
+    {"command": "theme.select", "argument": "paper"},
+    {"command": "theme.select", "argument": "graphite"},
+    {"command": "theme.select", "argument": "slate"},
+    {"command": "file.layout.check", "argument": "sample-layouts.json"},
+    {"command": "file.layout.apply", "argument": "sample-layouts.json"},
+    {"command": "layout.undo"},
+    {"command": "file.layout.apply", "argument": "damaged-layouts.json"},
+    {"command": "file.layout.apply", "argument": "none.json"},
+    {"command": "work.layout.set", "argument": "layout:user:Plain"}
+  ]
+}

@@ -169,6 +169,8 @@ internal static class LabFrame
             _ when command.StartsWith("script.", StringComparison.Ordinal) => scripts?.Unavailable(command),
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" => null,
             _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
+            // ADR-D03 A20: theme.select also takes a family's id, and an id that names none is refused.
+            ThemeRows.Row when argument != null => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
             LibraryModel.SaveRow => Solves.TryGetValue(frame, out LabSolve? surface) ? surface.SaveReason(argument) : NotInSample,
             // ADR-D03 B16: the history rows name their entries, and a row that names none of the line says so.
@@ -232,7 +234,7 @@ internal static class LabFrame
                     frame.Say(look.ReducedMotion ? "Reduced motion: every motion shows its still picture at once" : "Motion on");
                     break;
                 case "theme.select" when argument == "preset.next": NextPreset(); break;
-                case "theme.select": appearance.Edit(a => a.SetTheme(Next(themes.Select(t => t.Id).ToArray(), a.Theme)), true, true); break;
+                case "theme.select": appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;
                 case "density.preset.set": appearance.Edit(a => a.SetDensity(Next(design.Densities, a.Density)), true, false); break;
                 case "operation.preview" when argument != null && argument.StartsWith(LabSolve.MacroPreview, StringComparison.Ordinal): solve.PreviewMacro(argument.Substring(LabSolve.MacroPreview.Length)); break;
                 case "operation.preview" when argument != null && argument.StartsWith(SetupSearch.PreviewArgument, StringComparison.Ordinal): solve.PreviewSetup(argument.Substring(SetupSearch.PreviewArgument.Length)); break;

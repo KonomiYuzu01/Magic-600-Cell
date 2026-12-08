@@ -2280,7 +2280,8 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn("if (LayoutKeeps.SampleSession(frame.Workspaces) is { } left) layoutKeeps.SetSession(LayoutKeeps.SampleLayout, left);", chrome)
         c = text(PROJECT / "D03" / "RowsC.cs")
         self.assertIn('public const string LayoutResetRow = "work.layout.reset";', c)
-        self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)\n", c)
+        # ADR-D03 A20: the row that loads a layout file is carried beside the two.
+        self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)\n", c)
         self.assertIn("LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),", c)
         self.assertIn("Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));", c)
         self.assertIn("framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);", c)

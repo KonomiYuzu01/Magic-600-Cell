@@ -345,6 +345,18 @@ internal static partial class Program
             return null;
         }
         public string? ResetReason(string? argument) => Keeps.ResetReason(argument, Layout!, Rearranged, id => Own(id) != null, Name, Presets.Stored.ContainsKey);
+        // ADR-D03 A20: a layout file's layouts, as ChromeFrame.LoadLayouts loads them. What was said, or the refusal.
+        public (string? Said, string? Refused) Load(string path, string text)
+        {
+            var (layouts, reason) = LayoutKeeps.Read(text, PresetNames);
+            if (reason != null) return (null, LayoutKeeps.Refused(path, reason));
+            if (layouts.Count == 0) return (null, LayoutKeeps.NoLayouts(path));
+            int over = layouts.Count(layout => Keeps.IsSaved(layout.Name));
+            string first = Keeps.Load(layouts)[0];
+            if (string.Equals(first, Layout, StringComparison.OrdinalIgnoreCase)) { Layout = first; Reset(first); }
+            else Select(first);
+            return (LayoutKeeps.LoadedLine(path, layouts.Count, over, Name(first)), null);
+        }
     }
 
     // C19 (ADR-D03.4): each layout keeps its own working arrangement in the session. An edit is never lost by selecting

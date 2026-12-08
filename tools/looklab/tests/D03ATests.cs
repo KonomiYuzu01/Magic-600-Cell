@@ -42,7 +42,87 @@ internal static partial class Program
         (nameof(D03A19TheSettingsGroup), D03A19TheSettingsGroup),
         (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),
         (nameof(D03A23TheOrbitJumpAsARow), D03A23TheOrbitJumpAsARow),
+        (nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),
     };
+
+    // A20 (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. theme.select with a family's id selects
+    // that family and with none (or the key map's "next") steps to the next, as before; an id that names no family is
+    // refused. A layout file's layouts become saved layouts, written as Save as writes them, and the file's first
+    // layout is the one shown; the file is read whole first, so a damaged file loads nothing.
+    private static void D03A20AThemeByItsFamilyAndALayoutFile()
+    {
+        string[] families = Themes().Select(theme => theme.Id).ToArray();
+        Sequence(families, new[] { "graphite", "paper" }, "the theme families");
+        foreach (string? fine in new[] { null, "next", "preset.next", "graphite", "paper" }) Equal(ThemeRows.Reason(families, fine), null, "theme.select " + (fine ?? "with no argument"));
+        Equal(ThemeRows.Reason(families, "slate"), "no theme family is named slate; the families are graphite, paper", "a family that is not there");
+        Equal(ThemeRows.Reason(families, "Paper"), "no theme family is named Paper; the families are graphite, paper", "a family's id in another case");
+        Equal(ThemeRows.Family(families, "graphite", "paper"), "paper", "a family by its id");
+        Equal(ThemeRows.Family(families, "paper", "paper"), "paper", "the family in use by its id");
+        Equal(ThemeRows.Family(families, "paper", "graphite"), "graphite", "the other family by its id");
+        Equal(ThemeRows.Family(families, "graphite", null), "paper", "no argument steps to the next family");
+        Equal(ThemeRows.Family(families, "paper", null), "graphite", "the step wraps");
+        Equal(ThemeRows.Family(families, "paper", "next"), "graphite", "the key map's argument steps as before");
+        Equal(ThemeRows.Family(families, "graphite", "slate"), "paper", "an argument that names no family steps, where no reason refused it");
+        // The appearance takes the family the row gives, and the row is the table's own.
+        var look = new Appearance(Design, Themes());
+        look.SetTheme(ThemeRows.Family(families, look.Theme, "paper")); Equal(look.Theme, "paper", "the appearance after theme.select paper");
+        look.SetTheme(ThemeRows.Family(families, look.Theme, null)); Equal(look.Theme, "graphite", "the appearance after a step");
+        Equal(ThemeRows.Row, "theme.select", "the theme row's id");
+        using (var table = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "docs", "progress", "1.0", "command-table.json"))))
+        {
+            JsonElement row = table.RootElement.GetProperty("commands").EnumerateArray().Single(r => r.GetProperty("id").GetString() == ThemeRows.Row);
+            Equal(row.GetProperty("arguments").GetProperty("family").GetString(), "ThemeFamilyId?", "the table's argument of theme.select");
+        }
+
+        // The layout file. The sample file holds two layouts; the desk stands in the Solve layout, rearranged.
+        var desk = new LayoutDesk();
+        var files = LayoutKeeps.SampleFiles(desk.Presets);
+        Check(desk.Select("solve") && desk.Model.SetFocusMode(true) && desk.Rearranged, "the fixture: the desk is not in a rearranged Solve layout");
+        string edited = desk.Model.Store();
+        var (said, refused) = desk.Load(LayoutKeeps.SampleFile, files[LayoutKeeps.SampleFile]);
+        Equal(refused, null, "the sample file's load");
+        Equal(said, "Loaded 2 layouts from sample-layouts.json; showing Wide views", "what the load says");
+        Sequence(desk.Keeps.Saved, new[] { "user:Wide views", "user:Plain" }, "the saved layouts after the load");
+        Check(desk.Layout == "user:Wide views" && !desk.Rearranged && desk.Keeps.Writes == 2, $"the frame does not show the file's first layout as it was saved: {desk.Layout}, writes {desk.Keeps.Writes}");
+        var (read, _) = LayoutKeeps.Read(files[LayoutKeeps.SampleFile], desk.PresetNames);
+        foreach (var (name, arrangement) in read)
+        {
+            var own = new FrameModel(); var kept = new FrameModel();
+            Check(own.Apply(arrangement) && kept.Apply(desk.Keeps.Stored("user:" + name)!) && own.Store() == kept.Store(), name + " is not the arrangement the file holds");
+        }
+        Equal(desk.Keeps.Working("solve"), edited, "the layout that was left keeps its edits");
+        // A damaged file loads nothing: the store, the layout shown and its arrangement are as they were.
+        string shown = desk.Model.Store();
+        (said, refused) = desk.Load(LayoutKeeps.DamagedFile, files[LayoutKeeps.DamagedFile]);
+        Equal(refused, "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views", "the damaged file's refusal");
+        Check(said == null && desk.Keeps.Writes == 2 && desk.Keeps.Saved.Count == 2 && desk.Layout == "user:Wide views" && desk.Model.Store() == shown, "a damaged file loaded something");
+        // A file of no layout is refused, and so is one that names a preset.
+        const string none = "{\"format\":\"magic600-layouts\",\"version\":1,\"layouts\":[]}";
+        Equal(desk.Load("empty.json", none), ((string?)null, (string?)"empty.json holds no layout"), "a file of no layout");
+        string preset = "{\"format\":\"magic600-layouts\",\"version\":1,\"layouts\":[{\"name\":\"Solve\",\"arrangement\":" + desk.Presets.Stored["solve"] + "}]}";
+        Check(desk.Load("preset.json", preset).Refused is { } named && named.StartsWith("preset.json is refused whole: ", StringComparison.Ordinal) && named.Contains("preset's name", StringComparison.Ordinal),
+            "a file that names a preset was loaded");
+        Check(desk.Keeps.Writes == 2, "a refused file wrote the store");
+        // Loading again writes over both, whatever the case, and the layout in use shows what the file holds.
+        Check(desk.Model.SetFocusMode(true) && desk.Rearranged, "the fixture: the loaded layout was not edited");
+        string again = files[LayoutKeeps.SampleFile].Replace("\"Wide views\"", "\"wide views\"", StringComparison.Ordinal);
+        (said, refused) = desk.Load("again.json", again);
+        Equal(said, "Loaded 2 layouts from again.json, 2 saved over; showing wide views", "what a load over saved layouts says");
+        Check(refused == null && desk.Layout == "user:wide views" && !desk.Rearranged && desk.Model.Store() == shown && desk.Keeps.Saved.Count == 2 && desk.Keeps.Writes == 4,
+            $"a load over the layout in use does not show the file's arrangement: {desk.Layout}, writes {desk.Keeps.Writes}");
+        // The reasons before the file is read: a name, and a file of that name.
+        Equal(LayoutKeeps.CheckReason(null, false), LayoutKeeps.NoPath, "the row without a file name");
+        Equal(LayoutKeeps.CheckReason("none.json", false), "no file is named none.json", "the row with no such file");
+        Equal(LayoutKeeps.ApplyStep, "Layout file", "the layout-history step's name");
+
+        // The row: one draft row beside its two sisters, with its request and no key.
+        Equal(LayoutKeeps.ApplyRow, "file.layout.apply", "the row's id");
+        using var drafts = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
+        JsonElement[] rows = drafts.RootElement.GetProperty("commands").EnumerateArray().Where(r => r.GetProperty("id").GetString() == LayoutKeeps.ApplyRow).ToArray();
+        Check(rows.Length == 1 && rows[0].GetProperty("label").GetString() == "Apply layout file" && rows[0].GetProperty("kind").GetString() == "workspace"
+            && rows[0].GetProperty("request").GetString() == "CR-D03-25" && !rows[0].TryGetProperty("key", out _), "the load is not one draft row with its request and no key");
+        Check(!Read("data/design/keymap-d03.json").Contains(LayoutKeeps.ApplyRow, StringComparison.Ordinal), "the D03 key overlay binds the layout file's row");
+    }
 
     // A23 (ADR-D01.19, .64; D03-L-09): the typed orbit jump as a row. The row arms the jump that the rail's held key
     // holds: two digits name the working orbit and the armed jump lets go, a pair that names no orbit is dropped and
@@ -231,7 +311,7 @@ internal static partial class Program
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
             "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show", "view.local.plan.default", "view.preset.radial", "view.committed", "view.compare.flip", "pane.move",
-            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump" }, "the D03 draft rows differ");
+            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {

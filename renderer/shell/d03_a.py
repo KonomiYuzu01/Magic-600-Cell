@@ -88,6 +88,74 @@ EXPECT[JUMP] = expect_jump
 IN_SAMPLE_MODE.add(JUMP)
 
 
+# A20 (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. `theme.select` with a family's id selects that
+# family, as one step of the layout history, and an id that names no family is refused. `file.layout.apply` is a
+# draft row with no key (CR-D03-25): the file is checked whole, its layouts become saved layouts, the frame shows the
+# first of them, and the layout history gains the one step "Layout file". A file that fails loads nothing.
+FILES = "d03-a-files"
+FILES_STEPS = ["start", "command theme.select paper", "command theme.select graphite", "command theme.select slate",
+               "command file.layout.check sample-layouts.json", "command file.layout.apply sample-layouts.json", "command layout.undo",
+               "command file.layout.apply damaged-layouts.json", "command file.layout.apply none.json",
+               "command work.layout.set layout:user:Plain"]
+# The theme family in use after each step (None: the family the sample opens in).
+FILES_THEME = [None, "paper"] + ["graphite"] * 8
+# After each step: the layout in use, the saved layouts and the writes of the user's store.
+FILES_LOADED = ["Wide views", "Plain"]
+FILES_KEPT = [("solve", [], 0)] * 5 + [("user:Wide views", FILES_LOADED, 2)] + [("solve", FILES_LOADED, 2)] * 3 + [("user:Plain", FILES_LOADED, 2)]
+# The layout history after each step from the second theme on: its step count past that step's, and the name of the
+# step it stands at. The load is one step; its undo stands at the theme's step again; a refusal makes none.
+FILES_THEME_STEP, FILES_STEP = "Appearance: theme graphite", "Layout file"
+FILES_HISTORY = {2: (0, FILES_THEME_STEP), 3: (0, FILES_THEME_STEP), 4: (0, FILES_THEME_STEP), 5: (1, FILES_STEP), 6: (1, FILES_THEME_STEP),
+                 7: (1, FILES_THEME_STEP), 8: (1, FILES_THEME_STEP), 9: (1, "Workspace: Plain")}
+FILES_SAID = {3: "no theme family is named slate; the families are graphite, paper",
+              4: "sample-layouts.json: 2 layouts, each a legal arrangement",
+              5: "Loaded 2 layouts from sample-layouts.json; showing Wide views",
+              7: "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views",
+              8: "no file is named none.json"}
+
+
+def expect_files(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps != FILES_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    opened = ((dumps[0].get("d03") or {}).get("a") or {}).get("theme")
+    if opened not in ("graphite", "paper"):
+        problems.append(f"the sample opens in the theme family {opened!r}")
+    history = [list(((dump.get("d03") or {}).get("c_views") or {}).get("layout_steps") or [None, None]) for dump in dumps]
+    base = history[2][0]
+    # Graphite after paper is always a change, so it is always one step.
+    if not isinstance(base, int) or history[1][0] != base - 1 or history[2][1] != FILES_THEME_STEP:
+        problems.append(f"the layout history is {history[1]!r} after paper and {history[2]!r} after graphite")
+        base = None
+    for step, (dump, theme, (in_use, saved, writes)) in enumerate(zip(dumps, FILES_THEME, FILES_KEPT)):
+        found = ((dump.get("d03") or {}).get("a") or {}).get("theme")
+        if found != (theme or opened):
+            problems.append(f"step {step}: the theme family is {found!r}, not {theme or opened!r}")
+        kept = ((dump.get("d03") or {}).get("c_views") or {}).get("layouts") or {}
+        shown = (kept.get("in_use"), kept.get("saved"), kept.get("writes"))
+        if shown != (in_use, saved, writes):
+            problems.append(f"step {step}: the layouts are {shown!r}, not {(in_use, saved, writes)!r}")
+        if in_use.startswith("user:") and kept.get("rearranged") is not False:
+            problems.append(f"step {step}: the loaded layout {in_use} reads as rearranged")
+        if base is not None and step in FILES_HISTORY:
+            more, name = FILES_HISTORY[step]
+            if history[step] != [base + more, name]:
+                problems.append(f"step {step}: the layout history is {history[step]!r}, not {[base + more, name]!r}")
+        if step in FILES_SAID and not any(FILES_SAID[step] in str(text) for _, text in dump.get("lines") or []):
+            problems.append(f"step {step}: the frame does not say {FILES_SAID[step]!r}")
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {step}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[FILES] = expect_files
+IN_SAMPLE_MODE.add(FILES)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     run.EXPECT.update(EXPECT)

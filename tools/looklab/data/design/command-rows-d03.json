@@ -275,6 +275,16 @@
    ],
    "note": "Arms the typed orbit jump: the next two digits select the working orbit, as orbit.switch does, and Esc lets go. The row selects nothing by itself. Argument: none.",
    "request": "CR-D03-24"
+  },
+  {
+   "id": "file.layout.apply",
+   "label": "Apply layout file",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Loads a layout file's layouts as saved layouts and shows the first, as one layout-history step. A file that fails its check loads nothing. Argument: the file's name.",
+   "request": "CR-D03-25"
   }
  ]
 }

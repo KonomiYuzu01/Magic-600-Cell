@@ -621,6 +621,25 @@ public sealed partial class ChromeFrame : Control
         return null;
     }
 
+    // ADR-D03 A20 (CR-D03-25): a layout file's layouts become saved layouts of the user's store, and the frame shows
+    // the file's first layout at its own arrangement. The file is read whole first, as file.layout.check reads it:
+    // one layout that fails refuses the file, and nothing is loaded. The layout the frame leaves keeps its edits.
+    // Why the file was refused, or null.
+    public string? LoadLayouts(string path, string text)
+    {
+        if (keeps == null) return "this window keeps no layouts";
+        var (layouts, reason) = LayoutKeeps.Read(text, PresetNames);
+        if (reason != null) return LayoutKeeps.Refused(path, reason);
+        if (layouts.Count == 0) return LayoutKeeps.NoLayouts(path);
+        int over = layouts.Count(layout => keeps.IsSaved(layout.Name));
+        string first = keeps.Load(layouts)[0];
+        // A file that wrote over the layout in use: that layout shows what the file holds.
+        if (entered && string.Equals(first, Workspace, StringComparison.OrdinalIgnoreCase)) { Workspace = first; ResetWorkspace(first); }
+        else SelectWorkspace(first);
+        Say(LayoutKeeps.LoadedLine(path, layouts.Count, over, WorkspaceName(first)));
+        return null;
+    }
+
     // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
     public bool WorkspaceModified => Model.Store() != baseline;
     public void MarkBaseline() { baseline = Model.Store(); dirty = true; }

@@ -54,7 +54,7 @@ public sealed class RowsC : IShellRows
         command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
         || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
         || (command == PaneMoves.Row && Frame?.Invoke() != null)
-        || ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)
+        || ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)
         || (command == PreviewFlips.Row && Compared != null)
         || command == CameraRows.ZoomRow || command == CameraRows.CenterRow
         || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
@@ -121,7 +121,7 @@ public sealed class RowsC : IShellRows
         PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,
         LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),
         LayoutKeeps.ExportRow => Keeps?.ExportReason(argument),
-        LayoutKeeps.CheckRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),
+        LayoutKeeps.CheckRow or LayoutKeeps.ApplyRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),
         CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),
         CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),
         _ => null,
@@ -192,6 +192,17 @@ public sealed class RowsC : IShellRows
             {
                 framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);
             }
+            return;
+        }
+        // A20 (ADR-D01.2; D03-P-02; CR-D03-25): a layout file's layouts become the frame's, as one step of the layout
+        // history where one runs. The file is checked whole first, and a file that fails loads nothing and makes no step.
+        if (command == LayoutKeeps.ApplyRow)
+        {
+            if (Frame?.Invoke() is not { Keeps: not null } loading || argument == null || LayoutFiles.Read(argument) is not { } file) return;
+            string? refused = null;
+            void Load() => refused = loading.LoadLayouts(argument, System.Text.Encoding.UTF8.GetString(file));
+            if (LayoutStep != null) LayoutStep(LayoutKeeps.ApplyStep, Load); else Load();
+            if (refused != null) loading.Say(refused, true);
             return;
         }
         // ADR-D03.17 by a key: the preview view's stage shows its other state. A key holds it (the frame's key hold

@@ -205,6 +205,8 @@ public sealed class RowsA : IShellRows
         {
             ["density"] = frame.Tokens.Density,
             ["high_contrast"] = frame.Tokens.HighContrast,
+            // A20: the theme family in use, which the frame draws in and no word says.
+            ["theme"] = frame.Tokens.Theme.Id,
         };
         if (RowsC.Sample?.Invoke() is { } mount && mount.Solve.Line.IsVisibleInTree())
         {

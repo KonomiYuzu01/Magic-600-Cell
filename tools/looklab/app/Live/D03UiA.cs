@@ -26,6 +26,65 @@ internal static class D03UiA
         SettingsGroupAndMarks(host, frame, fault);
         PaletteOpensOverASelection(host, frame, fault);
         TheOrbitJumpRowArmsTheRail(host, frame, fault);
+        AThemeByItsFamilyAndALayoutFile(host, frame, fault);
+    }
+
+    // A20 (ADR-D01.2; D03-P-02), on the lab's frame. theme.select with a family's id selects that family as one step
+    // of the layout history, the family in use again is no step, and an id that names no family is refused. With a
+    // LayoutKeeps on the frame and the sample session's tracker: a layout file's layouts become saved layouts, each
+    // with its tab, the frame shows the first, and the layout history gains one step, "Layout file". Its undo shows
+    // the layout that was left and the saved layouts stay. A damaged file loads nothing and makes no step.
+    private static void AThemeByItsFamilyAndALayoutFile(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        string theme = frame.Tokens.Theme.Id, other = theme == "paper" ? "graphite" : "paper";
+        string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified; LayoutKeeps? before = frame.Keeps;
+        string Newest() => demo.Layout.Steps[demo.Layout.Cursor].Name;
+        bool Tab(string id) => frame.FindChildren("*", "Button", true, false).OfType<Button>().Any(button => button.HasMeta("workspace") && (string)button.GetMeta("workspace") == id);
+        try
+        {
+            Require(before == null, fault, "the fixture: Look Lab's own frame keeps layouts");
+            int steps = demo.Layout.Steps.Count;
+            kit.Run(ThemeRows.Row, other); frame.Flush();
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && Newest() == "Appearance: theme " + other, fault,
+                $"theme.select {other} is not one step to that family: {frame.Tokens.Theme.Id}, {Newest()}");
+            kit.Run(ThemeRows.Row, other); frame.Flush();
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1, fault, "the family in use, selected again, made a step");
+            kit.Run(ThemeRows.Row, "slate"); frame.Flush();
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && frame.MessageWarns
+                && frame.Message == "Select theme family: no theme family is named slate; the families are graphite, paper", fault, "a family that is not there was not refused: " + frame.Message);
+            kit.Run(ThemeRows.Row, theme); frame.Flush();
+            Require(frame.Tokens.Theme.Id == theme && demo.Layout.Steps.Count == steps + 2, fault, "theme.select did not come back to " + theme);
+
+            var keeps = new LayoutKeeps(); frame.Keeps = keeps;
+            IReadOnlyDictionary<string, string> files = LayoutKeeps.SampleFiles(frame.Workspaces);
+            frame.SelectWorkspace("solve"); frame.Flush();
+            steps = demo.Layout.Steps.Count; string? refused = "unset";
+            demo.Tracker.Run(LayoutKeeps.ApplyStep, () => refused = frame.LoadLayouts(LayoutKeeps.SampleFile, files[LayoutKeeps.SampleFile]));
+            Require(refused == null && frame.Workspace == "user:Wide views" && !frame.WorkspaceModified && keeps.Writes == 2 && string.Join("|", keeps.Saved) == "user:Wide views|user:Plain", fault,
+                $"the sample file's layouts are not the frame's: {refused}, {frame.Workspace}, {string.Join("|", keeps.Saved)}");
+            Require(frame.Message == "Loaded 2 layouts from sample-layouts.json; showing Wide views" && !frame.MessageWarns, fault, "the load says: " + frame.Message);
+            Require(demo.Layout.Steps.Count == steps + 1 && Newest() == LayoutKeeps.ApplyStep, fault, $"the load is not one layout step: {demo.Layout.Steps.Count - steps} steps, {Newest()}");
+            Require(Tab("user:Wide views") && Tab("user:Plain"), fault, "a loaded layout has no tab");
+            string shown = frame.Model.Store();
+            kit.Run("layout.undo", null); frame.Flush();
+            Require(frame.Workspace == "solve" && keeps.Saved.Count == 2 && Tab("user:Plain"), fault, "the step's undo does not show the layout that was left, or took a saved layout: " + frame.Workspace);
+            kit.Run("layout.redo", null); frame.Flush();
+            Require(frame.Workspace == "user:Wide views" && frame.Model.Store() == shown, fault, "the step's redo does not show the file's first layout: " + frame.Workspace);
+            // A damaged file loads nothing: no layout, no step, and the frame is as it was.
+            steps = demo.Layout.Steps.Count;
+            demo.Tracker.Run(LayoutKeeps.ApplyStep, () => refused = frame.LoadLayouts(LayoutKeeps.DamagedFile, files[LayoutKeeps.DamagedFile]));
+            Require(refused == "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views", fault, "the damaged file's refusal: " + refused);
+            Require(demo.Layout.Steps.Count == steps && keeps.Writes == 2 && keeps.Saved.Count == 2 && frame.Workspace == "user:Wide views" && frame.Model.Store() == shown, fault, "a damaged file loaded something or made a step");
+            GD.Print("LOOKLAB_D03_FILE_ROWS theme=" + other + " layouts=" + keeps.Saved.Count + " steps=1 refused=1");
+        }
+        finally
+        {
+            frame.Keeps = before; frame.SelectWorkspace(layout); frame.Model.Apply(stored);
+            if (!rearranged) frame.MarkBaseline();
+            if (frame.Tokens.Theme.Id != theme) kit.Run(ThemeRows.Row, theme);
+            frame.Flush();
+        }
     }
 
     // A23 (ADR-D01.19, .64; D03-L-09), on the lab's rail. The row's arm shows beside the rail's label as the held key
