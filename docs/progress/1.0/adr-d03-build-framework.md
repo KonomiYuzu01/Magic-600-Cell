@@ -3019,7 +3019,11 @@ The eleven rows A3 did not address get a step each. The rules of the wave:
 - A fixture of the ladder whose row a step carries out is built in that step, with its unit in the reference batch.
 - The wave begins with the three minors that the read of block 7 left for it (a path's root, an inventory under a
   raw spelling, and a glance kit that does not load). The fourth, a real Windows dump kept as a regression fixture,
-  waits for a Windows run.
+  is not done: the capture lane publishes pictures and its index only, and the window expectations run on each
+  capture play and name the step that fails, which covers it.
+- The read of the wave's first part left two more, built with its fixes: a server and its share are a path's root,
+  so nothing climbs above the share and three slashes name no server; and an inventory that a hand gave one id
+  twice restores both documents and keeps the first as the active one.
 
 The order puts first what the reduced solve test needs first (the gap list's closing note names D03-P-27 and
 D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.

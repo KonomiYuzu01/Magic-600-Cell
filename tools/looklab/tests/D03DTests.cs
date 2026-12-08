@@ -51,7 +51,12 @@ internal static partial class Program
             ("a//b/./c.6cs", "a/b/c.6cs"), ("../up.6cs", "../up.6cs"), ("/root/x.6cs", "/root/x.6cs"), ("C:\\logs\\x.sample-log", "C:/logs/x.sample-log"), (".", ""), ("./", ""),
             // The read of block 7 (its minor 1): a root stays as spelled, and nothing climbs above it.
             ("\\\\server\\share\\a.log", "//server/share/a.log"), ("//server//share/./a.log", "//server/share/a.log"), ("C:\\logs\\..\\..\\x.6cs", "C:/x.6cs"),
-            ("C:x.6cs", "C:x.6cs"), ("C:/", ""), ("/", ""), ("//", ""), ("/../x.6cs", "/x.6cs"), ("a/b/../../../x.6cs", "../x.6cs") })
+            ("C:x.6cs", "C:x.6cs"), ("C:/", ""), ("/", ""), ("//", ""), ("/../x.6cs", "/x.6cs"), ("a/b/../../../x.6cs", "../x.6cs"),
+            // The read of the second wave's first part (its later minors): a server and its share are the root, so
+            // nothing climbs above the share, and three slashes are one slash and name no server.
+            ("//server/share/../../x.log", "//server/share/x.log"), ("//server/share/a/../../../b.log", "//server/share/b.log"), ("//server/share/../..", ""),
+            ("//server/share", ""), ("//server", ""), ("\\\\server\\share\\..\\up.log", "//server/share/up.log"), ("///x.log", "/x.log"), ("////a//b/../x.log", "/a/x.log"),
+            ("a/../../b.6cs", "../b.6cs"), ("../../b.6cs", "../../b.6cs") })
             Equal(DocumentSet.NormalPath(spelled), normal, "the one spelling of " + spelled);
 
         var (store, compiler, demo) = D03DSample();
@@ -83,6 +88,14 @@ internal static partial class Program
         DocumentSet both = DocumentSet.Restore(twice, store, compiler);
         Check(both.Documents.Count(d => d.Path == "notes/plan.6cs") == 2 && both.Documents.Select(d => d.Id).Distinct().Count() == both.Documents.Count
             && both.Documents.Any(d => d.Id == "notes/plan.6cs#2"), "two spellings of one path did not restore as two documents");
+        // A hand-edited inventory with one id twice (the same read): the two restore as two documents, and the active
+        // id names the first of them, not the one that took a number.
+        string same = raw.Replace("\"census.6cs\"", "\".\\\\notes\\\\plan.6cs\"");
+        DocumentSet doubled = DocumentSet.Restore(same, store, compiler);
+        Document[] pair = doubled.Documents.Where(d => d.Path == "notes/plan.6cs").ToArray();
+        Check(pair.Length == 2 && pair.Select(d => d.Id).OrderBy(id => id, StringComparer.Ordinal).SequenceEqual(new[] { "notes/plan.6cs", "notes/plan.6cs#2" })
+            && doubled.Active.Id == "notes/plan.6cs" && doubled.Documents.Select(d => d.Id).Distinct().Count() == doubled.Documents.Count,
+            "an inventory with one id twice does not keep the first as the active document");
 
         // A log that holds two versions waits for the choice in all three of its rows.
         var (logs, checker, _) = D03DSample();

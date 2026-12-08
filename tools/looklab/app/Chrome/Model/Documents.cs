@@ -534,7 +534,8 @@ public sealed class DocumentSet
             }
             string unique = id;
             for (int n = 2; set.Find(unique) != null; n++) unique = id + "#" + n.ToString(CultureInfo.InvariantCulture);
-            renamed[entry.Id] = unique;
+            // A hand-edited inventory may give two documents one id: the active id names the first of them.
+            renamed.TryAdd(entry.Id, unique);
             string name = at == null ? UntitledName(entry.Id, kind) : Path.GetFileName(at);
             var doc = new Document(unique, kind, name)
             {
@@ -611,14 +612,17 @@ public sealed class DocumentSet
 
     // One spelling of a document's path: no outer spaces, "/" between its parts, no "." part, and ".." taken with
     // the part before it. Two spellings of one file compare as the same path, and a save writes under the one.
-    // The one spelling of a path. Its root stays as spelled: the double slash before a server's name, one leading
-    // slash, or a drive's letter with its slash. After the root every empty part and every "." goes, and ".." takes
-    // the part before it but never climbs above a root. A path that names nothing below its root is empty.
+    // The one spelling of a path. Its root stays as spelled: the double slash before a server's name with the server
+    // and its share, one leading slash, or a drive's letter with its slash. Three slashes or more at the start are
+    // one slash and name no server. After the root every empty part and every "." goes, and ".." takes the part
+    // before it but never climbs above a root, a server's share included. A path that names nothing below its root
+    // is empty.
     internal static string NormalPath(string path)
     {
         string text = path.Trim().Replace('\\', '/');
         string root = "";
-        if (text.StartsWith("//", StringComparison.Ordinal)) root = "//";
+        int held = 0;   // the parts after the root's slashes that belong to the root: a server and its share
+        if (text.StartsWith("//", StringComparison.Ordinal) && !text.StartsWith("///", StringComparison.Ordinal)) { root = "//"; held = 2; }
         else if (text.StartsWith('/')) root = "/";
         else if (text.Length >= 2 && char.IsAsciiLetter(text[0]) && text[1] == ':') root = text.Length > 2 && text[2] == '/' ? text[..3] : text[..2];
 
@@ -626,10 +630,11 @@ public sealed class DocumentSet
         foreach (string part in text[root.Length..].Split('/'))
         {
             if (part.Length == 0 || part == ".") continue;
-            if (part == ".." && parts.Count > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);
-            else if (part != ".." || !root.EndsWith('/')) parts.Add(part);
+            if (part != "..") parts.Add(part);
+            else if (parts.Count > held && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);
+            else if (!root.EndsWith('/')) parts.Add(part);
         }
-        return parts.Count == 0 ? "" : root + string.Join("/", parts);
+        return parts.Count <= held ? "" : root + string.Join("/", parts);
     }
     private static string KindWord(DocumentKind kind) => kind == DocumentKind.Log ? "log" : "script";
     private static string UntitledName(string id, DocumentKind kind) => $"Untitled {KindWord(kind)} {id[UntitledPrefix.Length..]}";

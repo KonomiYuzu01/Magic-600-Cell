@@ -1833,16 +1833,24 @@ class Block6Read(unittest.TestCase):
         # The read of block 7 (its minor 1): the root stays as spelled (a server's double slash, one leading slash, a
         # drive's letter), every empty part after it goes, and ".." never climbs above a root.
         self.assertIn("        string text = path.Trim().Replace('\\\\', '/');\n", model)
-        self.assertIn('        if (text.StartsWith("//", StringComparison.Ordinal)) root = "//";\n', model)
+        # The read of the second wave's first part: a server and its share belong to the root (two held parts), so
+        # ".." stops at the share, and three slashes or more are one slash and name no server.
+        self.assertIn('        if (text.StartsWith("//", StringComparison.Ordinal) && !text.StartsWith("///", StringComparison.Ordinal)) { root = "//"; held = 2; }\n', model)
+        self.assertIn("        else if (text.StartsWith('/')) root = \"/\";\n", model)
         self.assertIn("        else if (text.Length >= 2 && char.IsAsciiLetter(text[0]) && text[1] == ':') root = text.Length > 2 && text[2] == '/' ? text[..3] : text[..2];\n", model)
         self.assertIn('            if (part.Length == 0 || part == ".") continue;\n', model)
-        self.assertIn('            if (part == ".." && parts.Count > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
-        self.assertIn("            else if (part != \"..\" || !root.EndsWith('/')) parts.Add(part);\n", model)
-        self.assertIn('        return parts.Count == 0 ? "" : root + string.Join("/", parts);\n', model)
+        self.assertIn('            if (part != "..") parts.Add(part);\n', model)
+        self.assertIn('            else if (parts.Count > held && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
+        self.assertIn("            else if (!root.EndsWith('/')) parts.Add(part);\n", model)
+        self.assertIn('        return parts.Count <= held ? "" : root + string.Join("/", parts);\n', model)
+        self.assertNotIn('root = "//";\n', model)
         # Its minor 2: an inventory written under a raw spelling restores under the one spelling, the active
         # document's identity with it.
         restore = model[model.index("    public static DocumentSet Restore("):model.index("    public static bool Handles(string command)")]
         self.assertIn("            if (at != null && NormalPath(at) is { Length: > 0 } one && one != at)\n", restore)
+        # One id twice in a hand-edited inventory: the active id names the first of the two.
+        self.assertIn("            renamed.TryAdd(entry.Id, unique);\n", restore)
+        self.assertNotIn("renamed[entry.Id] =", restore)
         self.assertIn("                if (id == at) id = one;\n", restore)
         self.assertIn("        set.Activate(renamed.GetValueOrDefault(saved.Active, saved.Active));\n", restore)
         # A save writes under the one spelling, and a path that names nothing is refused before it.
