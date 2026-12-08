@@ -323,8 +323,11 @@ public sealed class DocumentSet
     public Document New(DocumentKind kind)
     {
         if (kind is not (DocumentKind.Log or DocumentKind.Script)) throw new ArgumentOutOfRangeException(nameof(kind));
-        string number = (++untitledNumber).ToString(CultureInfo.InvariantCulture);
-        string id = UntitledPrefix + number;
+        // The outside review's B-3: a file may be named as a new tab's id would be, and an opened file's id is its
+        // path. A new document takes the next number whose id no open document has.
+        string id;
+        do id = UntitledPrefix + (++untitledNumber).ToString(CultureInfo.InvariantCulture);
+        while (Find(id) != null);
         var doc = new Document(id, kind, UntitledName(id, kind));
         opened.Add(doc);
         return Active = doc;

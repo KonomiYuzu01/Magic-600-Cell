@@ -40,7 +40,39 @@ internal static partial class Program
         (nameof(D03DAPathHasOneSpellingAndALogOneVersion), D03DAPathHasOneSpellingAndALogOneVersion),
         (nameof(D03D18ADragFromTheSelectedPieceCarriesItsReference), D03D18ADragFromTheSelectedPieceCarriesItsReference),
         (nameof(D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses), D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses),
+        (nameof(D03ReviewB3ANewDocumentTakesAnIdNoOpenDocumentHas), D03ReviewB3ANewDocumentTakesAnIdNoOpenDocumentHas),
     };
+
+    // The outside review of 8 December 2026, B-3: an opened file's id is its path, and a file may be named as a new
+    // tab's id would be. The new tab took the same id, and a command by id reached the first of the two.
+    private static void D03ReviewB3ANewDocumentTakesAnIdNoOpenDocumentHas()
+    {
+        var store = new MemoryDocumentStore();
+        DocumentSet set = DocumentTestSet(store);
+        // The review's case: a document saved as untitled-1, closed and reopened (a file of that name opens as a
+        // log); then a new script, saved as draft.6cs.
+        Document saved = set.New(DocumentKind.Script);
+        Equal(set.Edit(saved.Id, "the log's text"), null);
+        Equal(set.SaveAs(saved.Id, "untitled-1"), null);
+        Equal(set.Close(saved.Id, false), null);
+        var reopened = new DocumentSet(store, new SampleDocumentCompiler(DocumentTestModel, Array.Empty<SolvingState>()));
+        Document opened = reopened.Open("untitled-1") ?? throw new InvalidOperationException("the file did not open");
+        Equal(opened.Id, "untitled-1");
+        Document script = reopened.New(DocumentKind.Script);
+        Check(script.Id != opened.Id && script.Id == "untitled-2" && script.Name == "Untitled script 2", "the new document took the opened file's id: " + script.Id);
+        Equal(reopened.Edit(script.Id, "the script's text"), null);
+        Check(script.Text == "the script's text" && opened.Text == "the log's text", "the edit reached the other document");
+        Equal(reopened.SaveAs(script.Id, "draft.6cs"), null);
+        Equal(Encoding.UTF8.GetString(store.Read("draft.6cs")!), "the script's text", "the text saved as draft.6cs");
+        Equal(Encoding.UTF8.GetString(store.Read("untitled-1")!), "the log's text", "the log's file");
+        Check(reopened.Documents.Select(d => d.Id).Distinct().Count() == reopened.Documents.Count, "two open documents share an id");
+        // The other order: the new tab first, then a file of its id's name. The file takes a suffix, as a path reused
+        // after Save as does.
+        var other = new DocumentSet(store, new SampleDocumentCompiler(DocumentTestModel, Array.Empty<SolvingState>()));
+        Document first = other.New(DocumentKind.Script);
+        Document file = other.Open("untitled-1") ?? throw new InvalidOperationException("the file did not open");
+        Check(first.Id == "untitled-1" && file.Id == "untitled-1#2" && file.Path == "untitled-1", "the opened file took the new document's id: " + file.Id);
+    }
 
     // The outside review of 8 December 2026, B-2: a document that was clean at the exit and whose file changed since
     // holds both versions and is not dirty, so closing it dropped the contents at exit without a word.
