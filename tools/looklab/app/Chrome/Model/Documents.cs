@@ -576,6 +576,9 @@ public sealed class DocumentSet
         CompileRow when doc.Kind == DocumentKind.Session => "the session records live",
         CloseRow when doc.Kind == DocumentKind.Session => "the session stays open",
         CloseRow when doc.Dirty && argument != "discard" => "unsaved changes · save or discard before closing",
+        // The outside review's B-2: a document clean at exit whose file changed since holds two versions and reads
+        // as saved, so closing it dropped the contents at exit. The solver chooses first, or discards by name.
+        CloseRow when doc.DiskText != null && argument != "discard" => DiskChoice.ChooseFirst,
         _ when !Handles(command) => "unknown document command",
         _ => null,
     };

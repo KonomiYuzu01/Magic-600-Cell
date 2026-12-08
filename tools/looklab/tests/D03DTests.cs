@@ -39,7 +39,41 @@ internal static partial class Program
         (nameof(D03D16BothVersionsAreKeptUntilTheSolverChooses), D03D16BothVersionsAreKeptUntilTheSolverChooses),
         (nameof(D03DAPathHasOneSpellingAndALogOneVersion), D03DAPathHasOneSpellingAndALogOneVersion),
         (nameof(D03D18ADragFromTheSelectedPieceCarriesItsReference), D03D18ADragFromTheSelectedPieceCarriesItsReference),
+        (nameof(D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses), D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses),
     };
+
+    // The outside review of 8 December 2026, B-2: a document that was clean at the exit and whose file changed since
+    // holds both versions and is not dirty, so closing it dropped the contents at exit without a word.
+    private static void D03ReviewB2ACloseKeepsBothVersionsUntilTheSolverChooses()
+    {
+        var (store, compiler, _) = D03DSample();
+        var atExit = new DocumentSet(store, compiler);
+        foreach (string path in SampleDocuments.OpenAtExit) atExit.Open(path);
+        string inventory = atExit.ExitInventory();
+        string exit = Encoding.UTF8.GetString(store.Read("sweep.6cs")!);
+        store.Write("sweep.6cs", Encoding.UTF8.GetBytes("edition on disk"));
+        DocumentSet set = DocumentSet.Restore(inventory, store, compiler);
+        Document sweep = set.Documents.Single(d => d.Id == "sweep.6cs");
+        Check(!sweep.Dirty && sweep.Text == exit && sweep.DiskText == "edition on disk", "the clean document did not come back clean with both versions");
+        // The review's case: activate it and close it without choosing.
+        set.Activate(sweep.Id);
+        Equal(set.Unavailable("file.document.close", null), DiskChoice.ChooseFirst, "a close while both versions are kept");
+        Equal(set.Close(sweep.Id, false), DiskChoice.ChooseFirst, "a close while both versions are kept");
+        Check(set.Documents.Contains(sweep) && sweep.Text == exit && sweep.DiskText == "edition on disk", "the refused close changed the document");
+        // After the choice it closes: here the contents at exit are kept, so it is unsaved until it is saved.
+        set.Execute(DiskChoice.Row, DiskChoice.KeepWord);
+        Check(sweep.DiskText == null && sweep.Text == exit && sweep.Dirty, "keeping the contents at exit did not leave them unsaved");
+        Equal(set.Close(sweep.Id, false), "unsaved changes · save or discard before closing");
+        Equal(set.Save(sweep.Id), null);
+        Equal(set.Close(sweep.Id, false), null);
+        Check(Encoding.UTF8.GetString(store.Read("sweep.6cs")!) == exit, "the kept version was not the one saved");
+        // A discard by name closes it with both versions still held: that drops the contents at exit knowingly.
+        store.Write("census.6cs", Encoding.UTF8.GetBytes("census on disk"));
+        DocumentSet again = DocumentSet.Restore(inventory, store, compiler);
+        Document census = again.Documents.Single(d => d.Id == "census.6cs");
+        Check(census.DiskText == "census on disk" && again.Close(census.Id, false) == DiskChoice.ChooseFirst && again.Close(census.Id, true) == null && !again.Documents.Contains(census),
+            "a discard did not close the document that holds both versions");
+    }
 
     // D18 (ADR-D01.58; D03-E-07): a drag out of a view. The press carries a reference only on a sticker of the
     // selected piece, and the reference names the sticker under the pointer. An armed press that moves under three
