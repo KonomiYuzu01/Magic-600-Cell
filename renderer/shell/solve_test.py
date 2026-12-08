@@ -667,7 +667,8 @@ def cycled(fixture: dict, dumps: list[dict]) -> bool:
 
 def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
     """Whether the unit met its fixture's answer: a value the agent read (the script's answer), or a predicate on the
-    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows); a fixture that names
+    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows, alone or as one line
+    of a text of several, as the rail's lock lines are); a fixture that names
     an item also needs a dump that shows it named (shown, E-F11), and the star cycle's fixture needs a dump for each
     part of the cycle (cycled, E12)."""
     answer = fixture.get("answer")
@@ -680,7 +681,7 @@ def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
     last = dumps[-1]
     for field, wanted in answer["value"].items():
         if field == "screen":
-            if not any(same(text, wanted) for text in screen_lines(last)):
+            if not any(same(line, wanted) for text in screen_lines(last) for line in [text, *str(text).splitlines()]):
                 return False
             continue
         node = last

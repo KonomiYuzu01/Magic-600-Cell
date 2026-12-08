@@ -56,7 +56,7 @@ SCRIPT_FORMAT = "magic600-d03-unit-script/1"
 UNITS = [
     {"id": "u01", "kind": "solve", "profile": "novice", "fixture": "lv5-wanted", "script": "scripts/u01.json",
      "seed": 7001, "lane": "chrome", "sealed": False},
-    {"id": "u02", "kind": "solve", "profile": "novice", "fixture": "lv4-protect", "script": "scripts/u02.json",
+    {"id": "u02", "kind": "solve", "profile": "novice", "fixture": "lv6-draft", "script": "scripts/u02.json",
      "seed": 7003, "lane": "chrome", "sealed": True},
     {"id": "u03", "kind": "solve", "profile": "novice", "fixture": "lv3-residual", "script": "scripts/u03.json",
      "seed": 7002, "lane": "chrome", "sealed": True},

@@ -244,9 +244,9 @@ class Driver(Sandbox):
         with self.assertRaises(ValueError):  # the newcomer is not asked to do LV5
             solve_test.run_unit("newcomer/lv5-wanted", self.script(unit_script("newcomer/lv5-wanted",
                                 [{"chord": "A"}])), self.out("l3"), "chrome", player=shell)
-        code, record = solve_test.run_unit("novice/lv4-protect", self.script(unit_script(
-            "novice/lv4-protect", [{"chord": "A"}])), self.out("l4"), "chrome", player=shell)
-        self.assertEqual((code, record["status"], record["blocked"]), (0, "not_built", "protection.orbit.set"))
+        code, record = solve_test.run_unit("novice/lv6-draft", self.script(unit_script(
+            "novice/lv6-draft", [{"chord": "A"}])), self.out("l4"), "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["blocked"]), (0, "not_built", "operation.check"))
         self.assertEqual(len(shell.calls), 1, "a blocked fixture never starts the shell")
 
     def test_a_sealed_unit_plays_on_its_planted_copy_and_only_the_report_names_the_defect(self):
@@ -366,14 +366,14 @@ class Driver(Sandbox):
     def test_a_not_built_unit_exits_3_so_the_runner_counts_it_apart(self):
         """Runner package A6 (integrator, 6 December 2026): a unit whose fixture is not built is neither passed nor
         failed. The driver exits 3, and run.ps1 reports it as "not built"."""
-        script = self.script(unit_script("novice/lv4-protect", [{"chord": "A"}]))
+        script = self.script(unit_script("novice/lv6-draft", [{"chord": "A"}]))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = solve_test.main(["--unit", "novice/lv4-protect", "--script", str(script), "--out",
+            code = solve_test.main(["--unit", "novice/lv6-draft", "--script", str(script), "--out",
                                     str(self.out("nb")), "--lane", "chrome"])
         self.assertEqual(code, solve_test.NOT_BUILT_EXIT)
         self.assertEqual(solve_test.NOT_BUILT_EXIT, 3)
-        self.assertIn("M600_D03_UNIT_NOT_BUILT unit=novice/lv4-protect", out.getvalue())
+        self.assertIn("M600_D03_UNIT_NOT_BUILT unit=novice/lv6-draft", out.getvalue())
 
     def test_the_driver_calls_no_model(self):
         source = (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8")
@@ -389,11 +389,12 @@ class Review(Sandbox):
         # own levels' fixtures. A profile also takes the built fixtures of the levels it has passed, as practice.
         self.assertEqual({profile: solve_test.playable(profile) for profile in solve_test.PROFILES}, {
             "newcomer": [],
-            "novice": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            # E11: LV4's fixture is built: the novice's own level, and a passed level of the three after it.
+            "novice": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted"],
             # E12: the star cycle is LV8's, the practitioner's own level and a passed level of the two after it.
-            "practitioner": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star"],
-            "solver": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star"],
-            "expert": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star"],
+            "practitioner": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star"],
+            "solver": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star"],
+            "expert": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star"],
             "researcher": ["lj1-cap"]})
         shell = FakeShell()
         unit = "practitioner/lv3-residual"
@@ -405,7 +406,7 @@ class Review(Sandbox):
                                            "chrome", player=shell)
         self.assertEqual((code, record["practice"]), (0, False))
         with self.assertRaises(ValueError):  # a passed level's fixture that is not built is still not a practice unit
-            solve_test.unit_fixture("practitioner", "lv4-protect")
+            solve_test.unit_fixture("practitioner", "lv6-draft")
         self.assertEqual(solve_test.report(self.root)["short"], ["newcomer"])
 
     def test_m4_a_unit_whose_data_cannot_be_prepared_carries_no_leak_word(self):
@@ -684,9 +685,9 @@ class Fix(Sandbox):
         with self.assertRaises(ValueError):
             solve_test.answer_unit(unit, self.answer(unit, 1, "pc2226"), self.out("a5"), ledgers=[ledger])
         # Not built, not played: nothing to answer. A malformed or leaking answer file is refused.
-        solve_test.run_unit("novice/lv4-protect", self.script(unit_script("novice/lv4-protect", [{"chord": "A"}])),
+        solve_test.run_unit("novice/lv6-draft", self.script(unit_script("novice/lv6-draft", [{"chord": "A"}])),
                             self.out("u5"), "chrome", player=FakeShell())
-        for path in (self.answer("novice/lv4-protect", 1, 1), self.answer("novice/lv3-unknown", 1, "unknown"),
+        for path in (self.answer("novice/lv6-draft", 1, 1), self.answer("novice/lv3-unknown", 1, "unknown"),
                      self.answer("novice/lv3-residual", 1, 2058, extra=1)):
             with self.subTest(path=path.name), self.assertRaises(ValueError):
                 solve_test.answer_unit(json.loads(path.read_text())["unit"], path, self.out(f"x{path.stem}"),
@@ -1129,6 +1130,51 @@ class CycleSandbox(Sandbox):
         # Each play is a first attempt in a ledger of its own.
         return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps, **more)),
                                    self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
+
+
+class LockFixture(Sandbox):
+    """E11 (D03-L-06; PV-4): LV4's fixture, built since sample mode carries out the orbit's lock row. Its predicate is
+    one line of the rail's screen text, which the screen gives as one text of 35 lines."""
+
+    UNIT = "novice/lv4-protect"
+
+    def rail(self, locked: tuple[str, ...]) -> str:
+        return "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in locked else 'none'}" for n in range(35))
+
+    def play(self, last: list[list[str]], name: str, **more) -> dict:
+        def shell(name_, script, out, build, state, lane, data, sample):
+            return [{"do": "start", "lines": [["frame", "Solve"], ["rail", self.rail(("O00", "O06"))]]},
+                    {"do": "step", "lines": last}], []
+        return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, [{"chord": "Space", "dump": True}], **more)),
+                                   self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
+
+    def test_the_predicate_reads_the_named_orbits_line_of_the_rail(self):
+        fixture = solve_test.unit_fixture("novice", "lv4-protect")
+        self.assertEqual((fixture["level"], fixture["answer"]), ("LV4", {"kind": "predicate", "value": {"screen": "O12 lock: whole orbit"}}))
+        self.assertEqual(solve_test.fixture_lane(fixture), "chrome")
+        locked = self.play([["frame", "Locked O12: whole orbit"], ["rail", self.rail(("O00", "O06", "O12"))]], "k1")
+        self.assertEqual((locked["status"], locked["completed"]), ("played", True))
+        self.assertNotIn("cycle_missing", locked)
+        # The status line alone, another orbit's lock, or the line typed in the finder completes nothing.
+        for name, last in (("k2", [["frame", "Locked O12: whole orbit"], ["rail", self.rail(("O00", "O06"))]]),
+                           ("k3", [["rail", self.rail(("O00", "O06", "O13"))]]),
+                           ("k4", [["rail", self.rail(("O00", "O06"))], [solve_test.PALETTE, "O12 lock: whole orbit"]])):
+            with self.subTest(play=name):
+                self.assertIs(self.play(last, name)["completed"], False)
+        # An answer written into the script completes nothing: the fixture reads the screen.
+        self.assertIs(self.play([["rail", self.rail(("O00", "O06"))]], "k5", answer="O12 lock: whole orbit")["completed"], False)
+        # The profiles that have passed LV4 take it as practice; the newcomer is not asked to.
+        self.assertEqual(solve_test.unit_fixture("practitioner", "lv4-protect")["id"], "lv4-protect")
+        with self.assertRaises(ValueError):
+            solve_test.unit_fixture("newcomer", "lv4-protect")
+
+    def test_the_reference_unit_types_the_lock_row(self):
+        path = solve_test.HERE / "d03_reference" / "scripts" / "ref19.json"
+        script = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((script["unit"], script["attempt"]), (self.UNIT, 1))
+        self.assertNotIn("answer", script)
+        self.assertEqual([step["text"] for step in script["steps"] if "text" in step], ["> protection.orbit.set O12"])
+        self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
 
 
 class StarCycle(CycleSandbox):

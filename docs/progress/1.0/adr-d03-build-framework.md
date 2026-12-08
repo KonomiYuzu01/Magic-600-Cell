@@ -2791,6 +2791,50 @@ Block 6: 57 hours, 10 steps.
 **E11. Fixtures and dumps for what the build now carries.** D03-L-06, D03-T-08.
 - **Add:** fixtures for the levels whose surfaces blocks 1 to 6 built, and the dump fields each new surface needs.
   The acceptance run's sealed list is written after the build, and the binding rule of section 0.5 holds.
+- **As built:**
+  - **Which fixtures could be built.** Nine fixtures were blocked, each by the row its level's task needs. Each row
+    was traced through the shell's sample mode. One is carried out now: `protection.orbit.set`, which the shell
+    routes to the sample's lock rows (A14). The other seven rows (`object.locate`, `twist.apply`, `operation.check`,
+    `macro.save`, `operation.reuse`, `set.save`, `keymap.edit`) have no handler in the shell or the sample, and are
+    answered "not in this build yet". So one fixture is built and eight stay blocked: lv1-locate, lv2-return,
+    lv6-draft, lv7-macro, lv9-reuse, lv11-sets, lv12-keys and lv13-orient. Rows near them are carried out (the
+    Draft line's route, phase, policy, preview and commit; position protection), but none completes a blocked
+    level's task, and no part-fixture is invented for one (PV-4).
+  - **lv4-protect** is built on the mid-solve state: "Lock orbit O12 as a whole orbit." Its answer is a predicate
+    on the last screen, the named orbit's line of the rail's screen text, which reads "none" at the start and
+    "whole orbit" after the row. LV4's Try now opens it. The fixtures' file holds seven built fixtures and eight
+    blocked ones.
+  - **The driver.** A screen predicate now matches one line of a text of several, because the rail gives its 35
+    lock lines as one text. The novice takes lv4-protect as its own level's unit, and the three profiles after it
+    take it as practice. `renderer/shell/d03_reference/` gains ref19, the novice's unit, which types the lock row
+    in the finder: 19 units. The driver's tests and the cloud rehearsal's unit on a fixture that is not built
+    (u02, one line of `tools/cloud/windows/rehearsal_d03.py`) now name lv6-draft, which still is not.
+  - **The build marks are held to the product** by one window script in sample mode, `d03-e-fixtures`, whose
+    steps are the fixtures' file's: each blocking row is run and must be refused as a build gap, in the words the
+    driver counts as one, and must lock nothing; then the lock row must make lv4-protect's predicate true on the
+    screen and in the rail's cells. When a later build carries out a blocking row, the script fails and says to
+    build that fixture.
+  - **Dump fields.** `d03.a` is new, for what the frame draws and no word says: the density and high contrast
+    that the frame's tokens were resolved with, and the Draft line's lit route mark, written only while the
+    sample's Draft line is shown. The glance scripts' expectations now hold each frame to its density, to high
+    contrast on or off, and to the kit's route, which closes E10's first limit. Track A's dump still writes
+    nothing that no control draws (part 1's read). The other surfaces of blocks 1 to 6 were checked against the
+    dump: the views' arrangement, the whole-orbit locks and the check chip's words are in it already. The
+    protected positions, the Library's records that are not shown and the key map's edits are not, and no
+    expectation reads them, so no field is added for them.
+  - **A finding of the learning curve**, from E12, with no row or key added here. LV8's card discloses no rows.
+    Of the star cycle's five rows, `setup.search`, `macro.add` and `setup.row.use` have no key, so a unit that
+    reads only its card finds them through the finder alone. The sitting's row 68 asks the owner about both.
+  - **The sealed list** is not written here. The acceptance run's list is Fable's to write after the build,
+    outside a build session's reach, and section 0.5's binding rule holds: a binding may reword a defect and may
+    never weaken it. What it binds to is now in place: the fixtures' file, the levels' file and the glance kit.
+  - **Known limits.** The refusal words of the seven blocking rows were read from the shell's source and not
+    from a run. The window script, ref19 and the new dump fields have no Windows evidence until CI's full tier
+    and the cloud rehearsal's reference mode play them.
+  - Checks: one console test (the fixture on the sample's model, the rows that cannot lock the orbit without it,
+    the typed row, the eight blocked rows); `tests/test_d03_e.py` (the fixture, the script from the file, its
+    expectation on synthetic dumps, the dump's pins); `tests/test_solve_test.py` (the predicate on a rail text,
+    the reference unit); `tests/test_d03_a.py` (track A's dump). The shell's C# compiles offline on Linux.
 - **Machine:** L, F. 8 hours.
 
 Block 7: 24 hours, 4 steps.
@@ -2885,6 +2929,8 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 | 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
+| 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
+| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Save as macro", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11 |
 
 ### 12.7 The second wave
 

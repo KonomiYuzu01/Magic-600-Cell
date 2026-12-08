@@ -13,8 +13,9 @@ This file makes the frames and reads them:
   runner, and its pictures are the frames' pictures. `--write` writes the scripts; `--check` says whether they are
   current.
 - `truth(dump)` reads from a frame's dump what the screen says: the working orbit and the orbits locked as a whole
-  from the rail, where the Wanted piece is and the Target frame from the strip. `expect` is each script's expectation:
-  every frame's dump says what the kit states for its state, under the arm the frame names.
+  from the rail, where the Wanted piece is and the Target frame from the strip, and the Draft line's lit route mark
+  (E11's dump field). `expect` is each script's expectation: every frame's dump says what the kit states for its
+  state, under the arm the frame names, at the kit's density.
 - `brief(kit)` is what a screening agent is given: the questions and their answer forms, and nothing else.
 - `score(kit, answers)` scores answers against the kit's truth, by question and by arm, against the pass bar.
 
@@ -162,7 +163,8 @@ def screen(dump: dict, group: str = "") -> list[str]:
 
 def truth(dump: dict) -> dict:
     """What a frame's dump says for the questions a screen can answer; None where it says nothing or two things. The
-    route is not in a dump, and the last question's answer is the kit's required one, never a dump's."""
+    route is the Draft line's lit mark (`d03.a.route`, E11). The last question's answer is the kit's required one,
+    never a dump's."""
     rail = ((dump.get("d03") or {}).get("d") or {}).get("rail") or []
     working = [cell.get("id") for cell in rail if isinstance(cell, dict) and cell.get("working") is True]
     locked = sorted(m.group(1) for m in map(WHOLE.match, screen(dump, "rail")) if m)
@@ -178,18 +180,26 @@ def truth(dump: dict) -> dict:
     return {"working": working[0] if len(working) == 1 else None,
             "locked": locked if len(rail) == 35 else None,
             "wanted": places[0] if len(set(places)) == 1 else "unset" if unset and not places else None,
-            "frame": kinds[0] if len(set(kinds)) == 1 else None}
+            "frame": kinds[0] if len(set(kinds)) == 1 else None,
+            "route": drawn(dump).get("route")}
+
+
+def drawn(dump: dict) -> dict:
+    """What the frame draws and no word says (`d03.a`, E11): the density, high contrast and the lit route mark."""
+    return ((dump.get("d03") or {}).get("a")) or {}
 
 
 def arm(dump: dict) -> dict:
-    """The arm a dump shows: the theme family, and the simulation held (or none). High contrast is not in a dump."""
+    """The arm a dump shows: the theme family, the simulation held (or none), high contrast and the density."""
     return {"family": (dump.get("scene_look") or {}).get("theme"),
-            "simulating": (dump.get("tuning") or {}).get("simulating")}
+            "simulating": (dump.get("tuning") or {}).get("simulating"),
+            "high_contrast": drawn(dump).get("high_contrast"), "density": drawn(dump).get("density")}
 
 
 def expect(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """A glance script's expectation: the script is the kit's, and each frame's dump is its wait's, shows the family
-    and the simulation the frame names, and says what the kit states for the state."""
+    """A glance script's expectation: the script is the kit's, and each frame's dump is its wait's, shows the arm
+    the frame names (the family, the simulation, high contrast) at the kit's density, and says what the kit states
+    for the state."""
     kit = load()
     mine = next((s for s in kit["states"] if name(s["id"]) == source.get("name")), None)
     if mine is None:
@@ -211,6 +221,10 @@ def expect(dumps: list[dict], source: dict, state: str | None) -> list[str]:
         held = frame["condition"] if frame["condition"] in SIMULATIONS else ""
         if shown["simulating"] != held:
             found.append(f"{frame['id']}: the simulation held is {shown['simulating']!r}, not {held!r}")
+        if shown["high_contrast"] is not (frame["condition"] == "high-contrast"):
+            found.append(f"{frame['id']}: high contrast reads {shown['high_contrast']!r}")
+        if shown["density"] != kit["density"]:
+            found.append(f"{frame['id']}: the density is {shown['density']!r}, not {kit['density']!r}")
         for question, value in said.items():
             if value != wanted[question]:
                 found.append(f"{frame['id']}: {question} reads {value!r}; the kit states {wanted[question]!r}")

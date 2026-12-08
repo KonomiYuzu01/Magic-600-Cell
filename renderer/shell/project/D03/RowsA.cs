@@ -184,10 +184,26 @@ public sealed class RowsA : IShellRows
         }
     }
 
-    /// <summary>Track A writes no dump field. A dump holds only what is on screen (section 2, D1), and D1's screen
-    /// text already reads what the key map and the palette draw, the disclosed key's word "new" included. The opened
-    /// commands, the used keys and the palette's use counts are drawn nowhere, so they stay out of the dump.</summary>
+    /// <summary>E11 (D03-T-08): what the frame draws and no word says. A dump holds only what is on screen (section 2,
+    /// D1): the density and high contrast are the ones the frame's tokens were resolved with, and the route is the
+    /// Draft line's lit mark, written only while the sample's Draft line is shown. D1's screen text already reads
+    /// what the key map and the palette draw, the disclosed key's word "new" included. The opened commands, the used
+    /// keys and the palette's use counts are drawn nowhere, so they stay out of the dump.</summary>
     public void Dump(IDictionary<string, object?> line)
     {
+        if (Frame is not { } frame)
+        {
+            return;
+        }
+        var drawn = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
+        {
+            ["density"] = frame.Tokens.Density,
+            ["high_contrast"] = frame.Tokens.HighContrast,
+        };
+        if (RowsC.Sample?.Invoke() is { } mount && mount.Solve.Line.IsVisibleInTree())
+        {
+            drawn["route"] = mount.Solve.Draft.Route == InputRoute.Draft ? "Draft" : "Direct";
+        }
+        line["a"] = drawn;
     }
 }

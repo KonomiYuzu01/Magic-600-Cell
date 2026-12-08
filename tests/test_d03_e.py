@@ -541,6 +541,8 @@ class Fixtures(unittest.TestCase):
             "lv5-wanted": mid.wanted_place(position(tasks["lv5-wanted"])),
             "lv5-buffer": f"pc{mid.held[position(tasks['lv5-buffer'])]:04d}",
             "lj1-cap": rim[91]["N_c"],
+            # E11: the lock fixture's predicate reads the named orbit's line of the rail's screen text.
+            "lv4-protect": {"screen": f"O{orbit('lv4-protect'):02d} lock: whole orbit"},
             # E12: the star cycle's predicate reads the named Target on the last screen.
             "lv8-star": {"screen": f"p{position(tasks['lv8-star']):04d}"},
         }
@@ -646,8 +648,9 @@ class Fixtures(unittest.TestCase):
         levels = load(LEARN / "levels.json")["levels"]
         built = {row["level"] for row in self.rows if row["state"] is not None}
         blocked = {row["level"] for row in self.rows if row["state"] is None}
-        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV5", "LV8"])  # LV8 owns the star cycle (E12) and names none
-        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV4", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
+        # LV8 owns the star cycle (E12) and names none; LV4's fixture is built since sample mode locks an orbit (E11).
+        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV4", "LV5", "LV8"])
+        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
         self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
 
@@ -795,7 +798,7 @@ class E12StarCycle(unittest.TestCase):
         unit = next(row for row in manifest["units"] if row["id"] == "ref18")
         self.assertEqual(unit, {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star",
                                 "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": False})
-        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 19)])
+        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 20)])
         script = load(SHELL / "d03_reference" / "scripts" / "ref18.json")
         self.assertEqual((script["format"], script["unit"], script["attempt"]), ("magic600-d03-unit-script/1", "practitioner/lv8-star", 1))
         self.assertNotIn("answer", script)
@@ -868,9 +871,9 @@ class LadderScript(unittest.TestCase):
         self.assertEqual((script["format"], script["name"], script["puzzle"]),
                          ("magic600-d02-script/1", "d03-e-ladder", "jumble-off"))
         sidecar = text(SHELL / "d03_e.py")
-        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, **GLANCE}', sidecar)
+        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, FIXTURES: expect_fixtures, **GLANCE}', sidecar)
         self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
-        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder", STAR, *GLANCE}', sidecar)
+        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder", STAR, FIXTURES, *GLANCE}', sidecar)
         self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
 
     def test_the_expectation_passes_a_good_run_and_names_each_fault(self):
@@ -948,6 +951,110 @@ class LadderGate(unittest.TestCase):
         self.assertIn("findLadder ? FindLadder(catalog.Folder) : (null, null);", help_)
 
 
+class E11FixturesAndDumps(unittest.TestCase):
+    """E11 (D03-L-06, D03-T-08; PV-4): the fixture of the level whose row sample mode now carries out, the window
+    script that holds every fixture's build mark to the product, and the dump fields for what the frame draws and no
+    word says."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(SHELL))
+        import d03_e
+        cls.sidecar = d03_e
+        cls.rows = load(LEARN / "fixtures.json")["fixtures"]
+
+    def dumps(self, said=None, locked_from: int | None = None) -> tuple[dict, list[dict]]:
+        """A synthetic run of the script: each blocking row refused as a build gap, then the lock row carried out."""
+        d03_e = self.sidecar
+        source = load(SHELL / "d02_scripts" / "d03-e-fixtures.json")
+        orbit, _ = d03_e.built_lock()
+        labels = d03_e.row_labels()
+        steps = source["steps"]
+        lock_at = len(steps) - 1 if locked_from is None else locked_from
+
+        def dump(at: int) -> dict:
+            step = steps[at - 1] if at else {}
+            locked = ("O00", orbit) if at >= lock_at else ("O00",)
+            rail = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in locked else 'none'}" for n in range(35))
+            cells = [{"id": f"O{n:02d}", "lock": "whole orbit" if f"O{n:02d}" in locked else None} for n in range(35)]
+            status = []
+            if step.get("command") == d03_e.LOCK_ROW:
+                status = [f"Locked {orbit}: whole orbit"]
+            elif "command" in step:
+                status = [(said or {}).get(step["command"], labels[step["command"]] + ": not in this build yet")]
+            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]], "d03": {"d": {"rail": cells}}}
+        return source, [dump(at) for at in range(len(steps) + 1)]
+
+    def test_lv4s_fixture_is_built_and_the_rest_name_a_row_that_still_blocks(self):
+        row = next(row for row in self.rows if row["id"] == "lv4-protect")
+        self.assertEqual((row["level"], row["state"], row["digest"]), ("LV4", "mid-solve", sample_digest()))
+        self.assertEqual(row["answer"], {"kind": "predicate", "value": {"screen": "O12 lock: whole orbit"}})
+        self.assertIsNone(MOVE_WORDS.search(row["task"]))
+        self.assertEqual(next(level for level in load(LEARN / "levels.json")["levels"] if level["id"] == "LV4")["fixture"], "lv4-protect")
+        # The orbit is not one the sample starts with a whole lock on, so the predicate is false at the start.
+        solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn("ProtectionKinds.Orbit", solving)
+        self.assertEqual(self.sidecar.built_lock(), ("O12", "O12 lock: whole orbit"))
+        self.assertEqual(self.sidecar.blocking_rows(), ["object.locate", "twist.apply", "operation.check", "macro.save",
+                                                        "operation.reuse", "set.save", "keymap.edit"])
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),', tests)
+        # The shell routes the lock rows to the sample, and nothing in it carries out a blocking row.
+        shell = "".join(text(path) for path in sorted((PROJECT).rglob("*.cs")))
+        self.assertIn("case var blockKey when BlockKeys.Handles(blockKey): RowsC.Sample?.Invoke()?.BlockKey(command, argument); break;",
+                      text(PROJECT / "D03" / "RowsA.cs"))
+        for blocking in self.sidecar.blocking_rows():
+            with self.subTest(row=blocking):
+                self.assertNotIn(f'"{blocking}"', shell)
+        # The cloud rehearsal's unit on a fixture that is not built names one that still is not.
+        rehearsal = text(ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py")
+        unbuilt = re.search(r'"id": "u02", "kind": "solve", "profile": "novice", "fixture": "([a-z0-9-]+)"', rehearsal).group(1)
+        self.assertIsNone(next(row for row in self.rows if row["id"] == unbuilt)["state"])
+
+    def test_the_script_is_the_fixtures_rows_and_its_expectation_names_each_fault(self):
+        d03_e = self.sidecar
+        source, good = self.dumps()
+        self.assertEqual((source["format"], source["name"], source["puzzle"]), ("magic600-d02-script/1", "d03-e-fixtures", "jumble-off"))
+        self.assertEqual(source["steps"], d03_e.fixtures_steps())
+        self.assertEqual([step.get("command") for step in source["steps"][1:-1]], [*d03_e.blocking_rows(), "protection.orbit.set"])
+        self.assertEqual(source["steps"][-2], {"command": "protection.orbit.set", "argument": "O12"})
+        self.assertIs(d03_e.EXPECT["d03-e-fixtures"], d03_e.expect_fixtures)
+        self.assertIn("d03-e-fixtures", d03_e.IN_SAMPLE_MODE)
+        self.assertEqual(d03_e.expect_fixtures(good, source, None), [])
+        # A draft row's refusal is a build gap too; any other answer means the row is carried out or refused for another reason.
+        _, draft = self.dumps({"set.save": "Save frozen set: a draft row: this build does not carry it out yet"})
+        self.assertEqual(d03_e.expect_fixtures(draft, source, None), [])
+        for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
+            _, carried = self.dumps({"set.save": words})
+            self.assertEqual(d03_e.expect_fixtures(carried, source, None),
+                             ["step 7: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
+        # A blocking row that locks the orbit, and a lock row that locks nothing.
+        _, early = self.dumps(locked_from=3)
+        self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, source, None)))
+        _, never = self.dumps(locked_from=99)
+        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, source, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 2)
+        # The steps are the file's: another script, or a run with a dump missing, is said first.
+        self.assertTrue(d03_e.expect_fixtures(good, {**source, "steps": source["steps"][:-1]}, None)[0].startswith("the script's steps"))
+        self.assertEqual(d03_e.expect_fixtures(good[:-1], source, None), ["10 dumps for 10 steps"])
+
+    def test_the_dump_says_what_the_frame_draws_and_no_word_says(self):
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        for pin in ('["density"] = frame.Tokens.Density,', '["high_contrast"] = frame.Tokens.HighContrast,',
+                    'if (RowsC.Sample?.Invoke() is { } mount && mount.Solve.Line.IsVisibleInTree())',
+                    'drawn["route"] = mount.Solve.Draft.Route == InputRoute.Draft ? "Draft" : "Direct";', 'line["a"] = drawn;'):
+            self.assertIn(pin, rows)
+        # The palette's use counts, the opened commands and the used keys stay out: no control draws them.
+        dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
+        for word in ("Opened", "Used", "Uses", "Counts"):
+            self.assertNotIn(word, dump)
+        import glance
+        self.assertEqual(glance.drawn({"d03": {"a": {"density": "compact", "high_contrast": False, "route": "Draft"}}}),
+                         {"density": "compact", "high_contrast": False, "route": "Draft"})
+        self.assertEqual(glance.drawn({}), {})
+        # The design's shipped density is the kit's.
+        self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], glance.load()["density"])
+
+
 class E10GlanceKit(unittest.TestCase):
     """E10 (ADR-D03.63; ADR-D01 revision 4, section 6, experiment 1): the glance test's kit. The card's six questions,
     the frames (each state under each arm, within the cap), the window scripts written from the kit, the reader of a
@@ -961,7 +1068,7 @@ class E10GlanceKit(unittest.TestCase):
         cls.sidecar, cls.glance = d03_e, glance
         cls.kit = glance.load()
 
-    def dump(self, state: dict, family: str, simulating: str, do: str) -> dict:
+    def dump(self, state: dict, family: str, simulating: str, do: str, contrast: bool = False) -> dict:
         """A synthetic dump that says a state's truth as the window spells it."""
         truth = state["truth"]
         place = {"unset": []}.get(truth["wanted"], ["pc1707", ("at " if truth["wanted"].startswith("p") else "in ") + truth["wanted"]])
@@ -973,7 +1080,8 @@ class E10GlanceKit(unittest.TestCase):
                  "level": 0.5} for n in range(35)]
         locks = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in truth['locked'] else 'none'}" for n in range(35))
         return {"do": do, "lines": [["frame", line] for line in strip] + [["rail", locks]],
-                "d03": {"d": {"rail": rail}}, "scene_look": {"theme": family, "look": "studio"},
+                "d03": {"a": {"density": "compact", "high_contrast": contrast, "route": truth["route"]}, "d": {"rail": rail}},
+                "scene_look": {"theme": family, "look": "studio"},
                 "tuning": {"simulating": simulating, "filter": bool(simulating)}}
 
     def run_of(self, state: dict) -> tuple[dict, list[dict]]:
@@ -984,7 +1092,8 @@ class E10GlanceKit(unittest.TestCase):
                 [self.dump(state, kit["families"][0], "", "step") for _ in source["steps"]]
         for frame in (f for f in glance.frames(kit) if f["state"] == state["id"]):
             held = frame["condition"] if frame["condition"] in glance.SIMULATIONS else ""
-            dumps[frame["dump"]] = self.dump(state, frame["family"], held, f"wait {kit['wait_ms']} ms")
+            dumps[frame["dump"]] = self.dump(state, frame["family"], held, f"wait {kit['wait_ms']} ms",
+                                             frame["condition"] == "high-contrast")
         return source, dumps
 
     def test_the_kit_keeps_its_own_rules(self):
@@ -995,10 +1104,10 @@ class E10GlanceKit(unittest.TestCase):
         self.assertEqual((kit["pass_bar"], kit["card_seconds"], kit["frame_cap"], kit["density"]), (0.9, 120, 300, "compact"))
         self.assertEqual(sorted(kit["families"]), sorted(p.stem for p in (LAB / "data" / "design" / "themes").glob("*.json")))
         self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
-        # The compact density is the design's first, the one a fresh start has; the kit's scripts never change it.
-        self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["default"]
-                         if isinstance(load(LAB / "data" / "design" / "system.json").get("density"), dict)
-                         and "default" in load(LAB / "data" / "design" / "system.json")["density"] else "compact", "compact")
+        # The compact density is the design's shipped one, which a fresh start has; the kit's scripts never change it.
+        self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], kit["density"])
+        self.assertFalse(any(step.get("command") == "density.preset.set" for state in kit["states"]
+                             for step in glance.script(kit, state)["steps"]))
         frames = glance.frames(kit)
         self.assertEqual(len(frames), len(kit["states"]) * 2 * 5)
         self.assertEqual(len({frame["id"] for frame in frames}), len(frames))
@@ -1070,7 +1179,7 @@ class E10GlanceKit(unittest.TestCase):
                 source, dumps = self.run_of(state)
                 frame = next(f for f in glance.frames(kit) if f["state"] == state["id"])
                 said = glance.truth(dumps[frame["dump"]])
-                self.assertEqual(said, {key: state["truth"][key] for key in ("working", "locked", "wanted", "frame")})
+                self.assertEqual(said, state["truth"])
                 self.assertEqual(glance.expect(dumps, source, None), [])
                 self.assertEqual(glance.stated(kit, state["id"]), {**state["truth"], "next": "none"})
         state = kit["states"][3]
@@ -1084,6 +1193,13 @@ class E10GlanceKit(unittest.TestCase):
         self.assertTrue(any("family shown" in p for p in fault(lambda d: d["scene_look"].update(theme="graphite"))))
         self.assertTrue(any("simulation held" in p for p in fault(lambda d: d["tuning"].update(simulating=""))))
         self.assertTrue(any("not its wait" in p for p in fault(lambda d: d.update(do="command theme.select"))))
+        # E11's fields: what the frame draws and no word says. A dump without them fails the frame.
+        self.assertTrue(any("high contrast reads True" in p for p in fault(lambda d: d["d03"]["a"].update(high_contrast=True))))
+        self.assertTrue(any("the density is 'comfortable'" in p for p in fault(lambda d: d["d03"]["a"].update(density="comfortable"))))
+        self.assertTrue(any("route reads 'Direct'" in p for p in fault(lambda d: d["d03"]["a"].update(route="Direct"))))
+        bare = fault(lambda d: d["d03"].pop("a"))
+        self.assertTrue(any("route reads None" in p for p in bare) and any("high contrast reads None" in p for p in bare)
+                        and any("the density is None" in p for p in bare))
         self.assertTrue(any("locked reads" in p for p in fault(lambda d: d["lines"].__setitem__(-1, ["rail", "O00 lock: whole orbit"]))))
         self.assertTrue(any("working reads" in p for p in fault(lambda d: d["d03"]["d"]["rail"][25].update(working=False))))
         self.assertTrue(any("wanted reads" in p for p in fault(

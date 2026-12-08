@@ -156,11 +156,87 @@ def expect_star(dumps: list[dict], source: dict, state: str | None) -> list[str]
     return problems
 
 
+# E11 (D03-L-06; PV-4): the fixtures' build marks, held on the product. In sample mode each row that blocks a fixture
+# is answered as a build gap, in the words the driver counts as one, and the row of the fixture that E11 built is
+# carried out: the named orbit's lock line reads "none" until that row and the fixture's predicate after it.
+FIXTURES = "d03-e-fixtures"
+FIXTURE_BUILT = "lv4-protect"
+LOCK_ROW = "protection.orbit.set"
+BUILD_GAP = re.compile(r"not in this build yet|a draft row: this build does not carry it out yet")
+ROOT = Path(__file__).resolve().parents[2]
+TABLE = ROOT / "docs" / "progress" / "1.0" / "command-table.json"
+DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
+
+
+def blocking_rows() -> list[str]:
+    """The rows that block a fixture, in the file's order, each once."""
+    rows: list[str] = []
+    for row in _load("fixtures.json")["fixtures"]:
+        if row.get("blocked") and row["blocked"] not in rows:
+            rows.append(row["blocked"])
+    return rows
+
+
+def built_lock() -> tuple[str, str]:
+    """The orbit the built lock fixture names, and the screen line its predicate reads."""
+    row = next(row for row in _load("fixtures.json")["fixtures"] if row["id"] == FIXTURE_BUILT)
+    return re.search(r"\bO\d\d\b", row["task"]).group(0), row["answer"]["value"]["screen"]
+
+
+def fixtures_steps() -> list[dict]:
+    """The script's steps, from the fixtures' file: each blocking row with no argument, then the lock row."""
+    return [{"wait_ms": 1500}, *({"command": row} for row in blocking_rows()),
+            {"command": LOCK_ROW, "argument": built_lock()[0]}, {"wait_ms": 500}]
+
+
+def row_labels() -> dict[str, str]:
+    """Each row's label as the status line says it: the table's, or command-labels.json's word where it has one."""
+    relabel = json.loads((DESIGN / "command-labels.json").read_text(encoding="utf-8"))["labels"]
+    table = json.loads(TABLE.read_text(encoding="utf-8"))["commands"]
+    return {row["id"]: relabel.get(row["id"], row["label"]) for row in table}
+
+
+def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """E11 in sample mode: every row that blocks a fixture is refused as a build gap and locks nothing, and the lock
+    row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells."""
+    steps = fixtures_steps()
+    if source.get("steps") != steps:
+        return ["the script's steps are not the fixtures' rows: " + json.dumps(steps)]
+    if len(dumps) != len(steps) + 1:
+        return [f"{len(dumps)} dumps for {len(steps)} steps"]
+    orbit, line = built_lock()
+    labels = row_labels()
+
+    def screen(dump: dict) -> list[str]:
+        return [part for group, text in dump.get("lines", []) if group != glance.FINDER for part in str(text).splitlines()]
+
+    def cell(dump: dict) -> dict:
+        rail = ((dump.get("d03") or {}).get("d") or {}).get("rail") or []
+        return next((c for c in rail if isinstance(c, dict) and c.get("id") == orbit), {})
+    problems = []
+    for at, step in enumerate(steps, start=1):
+        dump = dumps[at]
+        if step.get("command") in (None, LOCK_ROW):
+            continue
+        said = [text for group, text in dump.get("lines", []) if group == "frame"]
+        label = labels[step["command"]]
+        if not any(text.startswith(label + ": ") and BUILD_GAP.search(text) for text in said):
+            problems.append(f"step {at}: {step['command']} is not refused as a build gap: build its fixture, or name "
+                            f"the row that blocks it now")
+    for at, dump in enumerate(dumps[:-2]):
+        if line in screen(dump) or f"{orbit} lock: none" not in screen(dump) or cell(dump).get("lock") is not None:
+            problems.append(f"step {at}: {orbit} does not read as unlocked before its lock row")
+    for at in (len(dumps) - 2, len(dumps) - 1):
+        if line not in screen(dumps[at]) or cell(dumps[at]).get("lock") != "whole orbit":
+            problems.append(f"step {at}: after {LOCK_ROW} {orbit} the screen does not say {line!r}")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 # E10 (ADR-D03.63): the glance kit's scripts, one for each state of the kit, each with the kit's own expectation.
 GLANCE = glance.expectations()
-EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, **GLANCE}
-IN_SAMPLE_MODE = {"d03-e-ladder", STAR, *GLANCE}
+EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, FIXTURES: expect_fixtures, **GLANCE}
+IN_SAMPLE_MODE = {"d03-e-ladder", STAR, FIXTURES, *GLANCE}
 ON_FIXTURE: set = set()
 
 

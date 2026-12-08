@@ -26,6 +26,7 @@ internal static partial class Program
         ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
         ("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),
         ("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),
+        ("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -102,6 +103,59 @@ internal static partial class Program
             && new[] { "Home", "Captured" }.All(f => states.Any(s => s.GetProperty("truth").GetProperty("frame").GetString() == f))
             && new[] { "Draft", "Direct" }.All(r => states.Any(s => s.GetProperty("truth").GetProperty("route").GetString() == r)),
             "the states do not vary the working orbit, the locks, the frame and the route");
+    }
+
+    // E11 (D03-L-06; PV-4): the fixture of the level whose row the sample now carries out. lv4-protect names an orbit
+    // and its predicate is that orbit's line of the rail's screen text. The line is not on the start's rail; no lock,
+    // block or solving row run without its argument, one to five times, makes it true, and X locks only the rail
+    // cell it is hovered on; the orbit's lock row with the named orbit makes it true and says so. The finder reads
+    // the typed row. Every fixture still blocked names a row that neither the solving surface, the lock rows nor the
+    // setup rows carry out.
+    private static void D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked()
+    {
+        OrbitAtlas atlas = Atlas;
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        Check(ladder.Fixtures.TryGetValue("lv4-protect", out LearnFixture? fixture) && fixture.Built && fixture.Level == "LV4" && fixture.State == "mid-solve"
+            && fixture.Kind == LearnAnswerKind.Predicate && fixture.Predicate.Count == 1, "lv4-protect is not a built predicate fixture of LV4 on the mid-solve state");
+        Check(ladder.Level("LV4")!.Fixture == "lv4-protect" && ladder.Blocked("LV4") == null && ladder.Try("LV4") && ladder.OpenFixture?.Id == "lv4-protect", "Try on LV4 does not open its fixture");
+        string name = Regex.Match(fixture!.Task!, @"\bO\d\d\b").Value; int orbit = int.Parse(name.Substring(1), System.Globalization.CultureInfo.InvariantCulture);
+        string line = fixture.Predicate["screen"];
+        Equal(line, name + " lock: whole orbit", "the predicate is not the named orbit's whole-orbit line");
+        string Line(SolvingDemo d) => OrbitRailModel.Lines(OrbitRailModel.Cells(d.State, true), true).First(l => l.StartsWith(name + " ", StringComparison.Ordinal));
+        Equal(Line(new SolvingDemo(atlas)), name + " lock: none", "the named orbit is not open at the start");
+
+        foreach (string row in new[] { BlockKeys.OrbitSetRow, BlockKeys.OrbitUnlockRow, BlockKeys.ProtectRow, BlockKeys.ReleaseRow, BlockKeys.AddRow, BlockKeys.RemoveRow, BlockKeys.NextRow })
+            for (int presses = 1; presses <= 5; presses++)
+            {
+                var d = new SolvingDemo(atlas); var blocks = new BlockSet(atlas); var locks = new PositionLocks();
+                for (int i = 0; i < presses; i++) BlockKeys.Run(row, null, d, blocks, locks, null, out _);
+                Check(Line(d) != line, $"{row} without its argument, run {presses} time(s), locks {name}");
+            }
+        foreach (string command in D03ESolvingCommands)
+            for (int presses = 1; presses <= 5; presses++)
+            {
+                var d = new SolvingDemo(atlas);
+                for (int i = 0; i < presses; i++) D03ESolve(d, command, null);
+                Check(Line(d) != line, $"{command} without its argument, run {presses} time(s), locks {name}");
+            }
+        var demo = new SolvingDemo(atlas);
+        Check(BlockKeys.OnRail(BlockKeys.ProtectRow, null, null, demo.State) == null, "X with no rail cell hovered runs an orbit's lock");
+        Check(BlockKeys.OnRail(BlockKeys.ProtectRow, null, orbit, demo.State) == (BlockKeys.OrbitSetRow, name), "X on the named orbit's cell is not its lock row");
+        Equal(BlockKeys.Run(BlockKeys.OrbitSetRow, name, demo, new BlockSet(atlas), new PositionLocks(), null, out string said), null, "the lock row with the named orbit");
+        Equal(said, $"Locked {name}: whole orbit");
+        Equal(Line(demo), line, "after its lock row the named orbit's line is not the predicate's");
+        Equal(ladder.Check("lv4-protect", LearnReading.State(new Dictionary<string, string> { ["screen"] = Line(demo) }))?.Passed, true);
+
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        TypedCall? call = CallLine.Read("> " + BlockKeys.OrbitSetRow + " " + name, registry);
+        Check(call != null && call.Command == BlockKeys.OrbitSetRow && call.Argument == name, $"the typed lock row reads as {call?.Command} with {call?.Argument ?? "no argument"}");
+
+        var blocked = ladder.Fixtures.Values.Where(f => !f.Built).ToList();
+        Sequence(blocked.Select(f => f.Id).OrderBy(id => id, StringComparer.Ordinal),
+            new[] { "lv1-locate", "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv7-macro", "lv9-reuse" }, "the blocked fixtures changed");
+        foreach (LearnFixture f in blocked)
+            Check(registry.Commands.ContainsKey(f.Blocked!) && !D03ESolvingCommands.Contains(f.Blocked!) && !BlockKeys.Handles(f.Blocked!) && !SetupSearch.Ids.Contains(f.Blocked!),
+                $"{f.Id} is blocked by {f.Blocked}, which the sample carries out");
     }
 
     // E12 (ADR-D03.62; T3-Q10): one whole star cycle on the sample's model, part by part, as the fixture lv8-star asks.
@@ -208,11 +262,11 @@ internal static partial class Program
         Check(ladder.Levels.All(level => !ladder.Passed(level.Id) && !ladder.Transferred(level.Id)), "the sample store starts with a mark");
         Check(ladder.Selected == null && ladder.LastCheck == null, "a card or a check is open on load");
         // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
-        // E12: a sixth, the star cycle, which LV8 owns and does not name.
-        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 6);
-        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 9);
+        // E12: a sixth, the star cycle, which LV8 owns and does not name. E11: a seventh, LV4's, once blocked.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 7);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 8);
         Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
-        Check(ladder.Blocked("LV4")?.Blocked == "protection.orbit.set" && !ladder.Passed("LV3"), "LV4 is not blocked by its row");
+        Check(ladder.Blocked("LV6")?.Blocked == "operation.check" && ladder.Blocked("LV4") == null && !ladder.Passed("LV3"), "LV6 is not blocked by its row");
         // A repeated level, an over-long card and a fixture its level does not name are refused.
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"id\":\"LV3\"", "\"id\":\"LV0\""), D03EFixtures.Replace("\"level\":\"LV3\"", "\"level\":\"LV0\""), D03EProgress), "LV0");
         Refuse(() => new LearnLadder(D03ELevels.Replace("Find any command.", string.Join(' ', Enumerable.Repeat("word", 51))), D03EFixtures, D03EProgress), "LV0");
@@ -510,7 +564,7 @@ internal static partial class Program
             foreach (JsonElement f in fixtures.RootElement.GetProperty("fixtures").EnumerateArray())
                 if (f.GetProperty("state").ValueKind == JsonValueKind.String)
                     tasks[f.GetProperty("id").GetString()!] = (f.GetProperty("task").GetString()!, f.GetProperty("answer").GetProperty("value").ToString());
-        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star" }, "the built fixtures changed: walk the new ones too");
+        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star" }, "the built fixtures changed: walk the new ones too");
         int Named(string id, string pattern) => int.Parse(Regex.Match(tasks[id].Task, pattern).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         int Orbit(string id) => Named(id, @"\bO(\d\d)\b");
         int Position(string id) => Named(id, @"\bp(\d{4})\b");
