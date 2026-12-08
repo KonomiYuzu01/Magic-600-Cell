@@ -2765,6 +2765,13 @@ Block 6: 57 hours, 10 steps.
     name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump is the wait's, shows the
     family and the simulation the frame names, and says the kit's working orbit, whole-orbit locks, Wanted place and
     Target frame.
+  - **Found by the first capture play** (a light Windows runner, 8 December 2026). The product starts in the
+    family of the system's light or dark setting (ADR-D01.50), so a script that only stepped to the next family
+    showed the families in an order that depends on the machine. A script now names each family before its arms,
+    the first one too, by applying the shipped tuning preset of the family's name (`tuning.preset.apply`), and the
+    kit's own rules hold each family to such a preset. The runner hands an expectation its own data and never the
+    script, so the glance scripts' and `d03-e-fixtures`' expectations read their script from its file; the tests
+    call both as the runner calls them.
   - **The screening.** `glance.py --brief` prints what a screening agent is given with one picture: the six
     questions and their answer forms, with no truth, no required answer, no state and no file's name. `glance.py
     --score FILE` scores a file of answers by question, by family and by condition against the 90% bar. A question

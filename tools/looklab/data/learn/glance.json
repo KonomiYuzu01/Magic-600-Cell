@@ -23,7 +23,7 @@
     {"id": "tritan", "rows": [["tuning.simulate.hold", "tritan"]], "after": [["tuning.simulate.hold", "off"]]},
     {"id": "high-contrast", "rows": [["appearance.high_contrast.set", "on"]], "after": [["appearance.high_contrast.set", "off"]]}
   ],
-  "family_row": ["theme.select", null],
+  "family_row": "tuning.preset.apply",
   "states": [
     {"id": "s1", "rows": [], "truth": {"working": "O25", "locked": ["O00", "O06", "O08", "O09", "O17", "O23", "O29"], "wanted": "A", "frame": "Home", "route": "Draft"}},
     {"id": "s2", "rows": [["orbit.switch", "O06"], ["target.current.set", "p0100"], ["target.frame.set", "captured"]], "truth": {"working": "O06", "locked": ["O00", "O06", "O08", "O09", "O17", "O23", "O29"], "wanted": "Target", "frame": "Captured", "route": "Draft"}},

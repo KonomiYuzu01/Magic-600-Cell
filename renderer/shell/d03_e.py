@@ -198,9 +198,10 @@ def row_labels() -> dict[str, str]:
 
 def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """E11 in sample mode: every row that blocks a fixture is refused as a build gap and locks nothing, and the lock
-    row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells."""
+    row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells. `source` is
+    d02_run's data and holds no script, so the script's steps are read from its file."""
     steps = fixtures_steps()
-    if source.get("steps") != steps:
+    if glance.played(FIXTURES) != steps:
         return ["the script's steps are not the fixtures' rows: " + json.dumps(steps)]
     if len(dumps) != len(steps) + 1:
         return [f"{len(dumps)} dumps for {len(steps)} steps"]

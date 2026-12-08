@@ -6,6 +6,7 @@
   "note": "ADR-D03 E10 in sample mode (ADR-D03.63): the glance kit's state s1, shown under each appearance arm in turn (both families; normal, the three colour-vision simulations and high contrast). Written by renderer/shell/glance.py from tools/looklab/data/learn/glance.json; each arm's wait is a frame, and its dump says what the kit states for the state.",
   "steps": [
     {"wait_ms": 2000},
+    {"command": "tuning.preset.apply", "argument": "graphite"},
     {"wait_ms": 1500},
     {"command": "tuning.simulate.hold", "argument": "protan"},
     {"wait_ms": 1500},
@@ -19,7 +20,7 @@
     {"command": "appearance.high_contrast.set", "argument": "on"},
     {"wait_ms": 1500},
     {"command": "appearance.high_contrast.set", "argument": "off"},
-    {"command": "theme.select"},
+    {"command": "tuning.preset.apply", "argument": "paper"},
     {"wait_ms": 1500},
     {"command": "tuning.simulate.hold", "argument": "protan"},
     {"wait_ms": 1500},
@@ -32,7 +33,6 @@
     {"command": "tuning.simulate.hold", "argument": "off"},
     {"command": "appearance.high_contrast.set", "argument": "on"},
     {"wait_ms": 1500},
-    {"command": "appearance.high_contrast.set", "argument": "off"},
-    {"command": "theme.select"}
+    {"command": "appearance.high_contrast.set", "argument": "off"}
   ]
 }

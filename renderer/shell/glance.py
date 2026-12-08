@@ -38,6 +38,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 KIT = ROOT / "tools" / "looklab" / "data" / "learn" / "glance.json"
+PRESETS = ROOT / "tools" / "looklab" / "data" / "design" / "tuning-presets.json"
 SCRIPTS = HERE / "d02_scripts"
 FORMAT = "magic600-d03-glance-kit/1"
 QUESTIONS = ("working", "locked", "wanted", "frame", "route", "next")
@@ -86,6 +87,10 @@ def problems(kit: dict) -> list[str]:
             found.append(f"{state.get('id')}: its truth is not whole")
         if any(not (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)) for row in state.get("rows", [None])):
             found.append(f"{state.get('id')}: a row is not [command, argument]")
+    # A family is shown by applying the shipped tuning preset of its own name (see steps), so each family has one.
+    shipped = {p.get("id"): p.get("family") for p in json.loads(PRESETS.read_text(encoding="utf-8")).get("presets", [])}
+    if kit.get("family_row") != "tuning.preset.apply" or any(shipped.get(f) != f for f in kit.get("families", [])):
+        found.append("a family is not the id of a shipped tuning preset of that family, applied by tuning.preset.apply")
     total = len(states) * len(kit.get("families", [])) * len(kit.get("conditions", []))
     if not 0 < total <= kit.get("frame_cap", 0) or kit.get("frame_cap") != 300:
         found.append(f"{total} frames against the cap of 300")
@@ -103,22 +108,23 @@ def name(state: str) -> str:
 
 def steps(kit: dict, state: dict) -> tuple[list[dict], dict[str, int]]:
     """A state's steps, and for each frame of it the dump that is the frame's: the dump of the arm's wait. A script
-    writes one dump at its start and one after each step, so a step's dump has the step's number."""
+    writes one dump at its start and one after each step, so a step's dump has the step's number.
+
+    Each family is named before its arms, the first one too: the product starts in the family of the system's light
+    or dark setting (ADR-D01.50), so a script that only stepped to the next family would show the families in an
+    order that depends on the machine. The row that names a family is the shipped tuning preset of its name."""
     def row(pair: list) -> dict:
         return {"command": pair[0]} if pair[1] is None else {"command": pair[0], "argument": pair[1]}
 
     out = [{"wait_ms": START_MS}] + [row(pair) for pair in state["rows"]]
     at: dict[str, int] = {}
-    for n, family in enumerate(kit["families"]):
-        if n:
-            out.append(row(kit["family_row"]))
+    for family in kit["families"]:
+        out.append(row([kit["family_row"], family]))
         for condition in kit["conditions"]:
             out += [row(pair) for pair in condition["rows"]]
             out.append({"wait_ms": kit["wait_ms"]})
             at[f"{state['id']}-{family}-{condition['id']}"] = len(out)
             out += [row(pair) for pair in condition["after"]]
-    # Back to the first family, so the script leaves the appearance as it found it.
-    out += [row(kit["family_row"])] * (len(kit["families"]) - 1)
     return out, at
 
 
@@ -196,18 +202,30 @@ def arm(dump: dict) -> dict:
             "high_contrast": drawn(dump).get("high_contrast"), "density": drawn(dump).get("density")}
 
 
-def expect(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+def played(script: str) -> list | None:
+    """A committed window script's steps, or None where the file is missing or is no script. d02_run hands an
+    expectation its own data (the draft rows, the table's rows and the sample states) and never the script, so an
+    expectation that holds its script to another file reads the script's file, as d02_run's own expectations do."""
+    try:
+        written = json.loads((SCRIPTS / (script + ".json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return written.get("steps") if isinstance(written, dict) else None
+
+
+def expect(script: str, dumps: list[dict]) -> list[str]:
     """A glance script's expectation: the script is the kit's, and each frame's dump is its wait's, shows the arm
     the frame names (the family, the simulation, high contrast) at the kit's density, and says what the kit states
     for the state."""
     kit = load()
-    mine = next((s for s in kit["states"] if name(s["id"]) == source.get("name")), None)
+    mine = next((s for s in kit["states"] if name(s["id"]) == script), None)
     if mine is None:
-        return [f"{source.get('name')} is no state of the glance kit"]
-    if source.get("steps") != steps(kit, mine)[0]:
+        return [f"{script} is no state of the glance kit"]
+    wanted_steps = steps(kit, mine)[0]
+    if played(script) != wanted_steps:
         return ["the script is not the kit's: run renderer/shell/glance.py --write"]
-    if len(dumps) != len(source["steps"]) + 1:
-        return [f"{len(dumps)} dumps for {len(source['steps'])} steps"]
+    if len(dumps) != len(wanted_steps) + 1:
+        return [f"{len(dumps)} dumps for {len(wanted_steps)} steps"]
     found = []
     wanted = stated(kit, mine["id"])
     for frame in (f for f in frames(kit) if f["state"] == mine["id"]):
@@ -301,8 +319,17 @@ def score(kit: dict, answers: dict) -> dict:
 
 
 # The window scripts' registration, as renderer/shell/d03_e.py passes it on to d02_run.
+def expectation(script: str):
+    """The expectation d02_run registers under a script's name. d02_run calls it with the run's dumps, its own data and
+    the sample state, and with nothing that names the script, so the script's name is bound here."""
+    def run(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+        return expect(script, dumps)
+    run.script = script
+    return run
+
+
 def expectations() -> dict:
-    return {name(state["id"]): expect for state in load()["states"]}
+    return {name(state["id"]): expectation(name(state["id"])) for state in load()["states"]}
 
 
 def main(argv: list[str] | None = None) -> int:
