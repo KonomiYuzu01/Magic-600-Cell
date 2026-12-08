@@ -260,7 +260,7 @@ internal sealed class LabSolve
                 why = SaveReason(argument);
                 if (why == null && HistoryWord.Split(argument).Name == null)
                 {
-                    if (frame.Model.Docks[DockSide.Right].Open != session.HistoryDock) { frame.Model.ShowDock(DockSide.Right, session.HistoryDock); frame.Flush(); }
+                    if (frame.Reveal(DockSide.Right, session.HistoryDock)) frame.Flush();
                     session.History.AskName(argument!); return true;
                 }
                 IReadOnlyList<HistoryEntry> entries = HistoryWord.Find(session.Moves, argument); IReadOnlyList<string> word = HistoryWord.Word(entries);
@@ -270,7 +270,7 @@ internal sealed class LabSolve
                 if (why == null)
                 {
                     session.History.LetNameGo();
-                    if (frame.Model.Docks[DockSide.Left].Open != "library") { frame.Model.ShowDock(DockSide.Left, "library"); frame.Flush(); }
+                    if (frame.Reveal(DockSide.Left, "library")) frame.Flush();
                 }
                 break;
             case LibraryModel.SaveRow:
@@ -284,8 +284,9 @@ internal sealed class LabSolve
                 if (why == null)
                 {
                     session.Bar.LetNameGo();
-                    // Where the saved macro shows: the Library dock, opened if it is closed. The keyboard stays where it was.
-                    if (frame.Model.Docks[DockSide.Left].Open != "library") { frame.Model.ShowDock(DockSide.Left, "library"); frame.Flush(); }
+                    // Where the saved macro shows: the Library dock, opened if it is closed and shown over the fold in
+                    // a window that folds it to its rail. The keyboard stays where it was.
+                    if (frame.Reveal(DockSide.Left, "library")) frame.Flush();
                 }
                 break;
             case "macro.filter": Library.SetFilter(argument ?? ""); OpenLibrary(); said = Library.Filtering ? $"Library: {Library.Shown.Count} records match" : "Library: no filter"; break;
@@ -312,10 +313,10 @@ internal sealed class LabSolve
         frame.Say(why != null ? $"{label}: {why}" : said, why != null); return true;
     }
 
-    // The Library dock opens on the left with its filter ready for the keyboard.
+    // The Library dock opens on the left, over the fold in a narrow window, with its filter ready for the keyboard.
     private void OpenLibrary()
     {
-        if (frame.Model.Docks[DockSide.Left].Open != "library") frame.Model.ShowDock(DockSide.Left, "library");
+        frame.Reveal(DockSide.Left, "library");
         frame.Flush(); LibraryView.Focus();
     }
 

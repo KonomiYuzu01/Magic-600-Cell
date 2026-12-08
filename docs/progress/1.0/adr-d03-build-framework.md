@@ -3066,6 +3066,13 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
     `LOOKLAB_D03_PROMOTE`, and the pins in `tests/test_d03_b.py`, `tests/test_d03_e.py` and
     `tests/test_solve_test.py`. The window script and ref20 have no Windows evidence until a full-tier run and the
     cloud rehearsal play them.
+  - The cloud rehearsal's finding (8 December 2026): ref20 did not complete in the chrome lane, while the window
+    script passed. The chrome lane plays the shell headless, where the engine's `--resolution` sizes no window
+    (on Linux a headless window is 64 by 64 whatever it asks), so both side docks are folded to their rails and
+    the saved row was on no screen. The save now shows the Library over the fold (`ChromeFrame.Reveal`, the
+    explicit open of B31), and so do the Library's other openers and the History dock's name field. The Look
+    Lab check saves in a window of 1280 by 720 and reads the row there. Still open: the chrome lane's records
+    name 1880 by 1080, which a headless window is not; the question is with the integrator.
   - The A5 sweep's trace now lists the texts it counts for each workspace, so that two builds' counts can be told
     apart word by word. On Linux the sweep counts 136, 235, 220, 194 and 277 words with 779 clicks, against 136,
     236, 227, 194 and 278 before the step: the sweep's press of Promote used to leave "Save as macro: not in this

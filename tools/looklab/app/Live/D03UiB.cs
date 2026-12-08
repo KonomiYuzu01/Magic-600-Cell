@@ -174,6 +174,20 @@ internal static class D03UiB
                 "Enter did not save the preview's word under the name");
             Require(solve.Library.Selected == selected && ReferenceEquals(demo.Preview.Pending, shown), fault, "saving selected a record or took the preview");
             Require(frame.Model.Docks[DockSide.Left].Open == "library" && ScreenText.Of(frame).Any(line => line.Text == name), fault, "the Library's dock does not show the saved macro's row");
+            // A window that folds the left dock to its rail: the save shows the Library over the fold, so the saved
+            // macro's row is on the screen there too (a unit of the solve test plays in such a window).
+            Window root = frame.GetTree().Root; Vector2I wide = root.Size;
+            try
+            {
+                solve.Library.Unsave(name);
+                root.Size = new Vector2I(1280, 720); frame.Invalidate(); frame.Flush();
+                Require(frame.Folds(DockSide.Left) && frame.Model.Docks[DockSide.Left].Revealed == null && !solve.LibraryView.IsVisibleInTree(), fault,
+                    "the fixture: a narrow window does not fold the Library to its rail");
+                kit.Run(LibraryModel.SaveRow, name); frame.Flush();
+                Require(solve.Library.Records.Count == records + 1 && frame.Model.Docks[DockSide.Left].Revealed == "library" && solve.LibraryView.IsVisibleInTree()
+                    && ScreenText.Of(frame).Any(line => line.Text == name), fault, "in a narrow window the saved macro's row is not shown over the fold");
+            }
+            finally { frame.Model.Docks[DockSide.Left].Revealed = null; root.Size = wide; frame.Invalidate(); frame.Flush(); }
             // The field lets go without saving, and it goes with its preview. The row with no name opens it, as the
             // finder's row and a typed line do; so does Promote's press, which raises that row.
             kit.Run(LibraryModel.SaveRow, null); frame.Flush();
