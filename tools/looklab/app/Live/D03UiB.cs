@@ -15,6 +15,64 @@ internal static class D03UiB
         ScriptTablesTreesAndPlaceholder(host, frame, fault);
         CyclesDrawsThreePanesOnOneLayout(host, frame, fault);
         EachToolFillsItsSlotInItsPanel(host, frame, fault);
+        PromoteNamesAndSavesThePreview(host, frame, fault);
+    }
+
+    // B15 (ADR-D01.11, .69; D03-P-21): Promote. With no preview macro.save is refused. With one, the bar's Promote
+    // raises macro.save, and the row with no name opens a name field in Promote's place (the finder's row does the
+    // same); Enter raises macro.save with the name, and the preview's word is a macro of the Library, whose dock
+    // shows its row. Saving selects nothing and keeps the preview. A name in use is refused and keeps the field;
+    // the field lets go without saving. The sample's Library is left as it was.
+    private static void PromoteNamesAndSavesThePreview(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        string layout = frame.Model.Store(); string? selected = solve.Library.Selected; int records = solve.Library.Records.Count;
+        CommitBar bar = demo.Bar; const string name = "First cycle";
+        Button Promote() => Find<Button>(bar).SingleOrDefault(b => b.TooltipText.StartsWith("Promote", StringComparison.Ordinal)) ?? throw Fail(fault, "the bar has no Promote");
+        LineEdit Field() => bar.FindChild(CommitBar.PromoteField, true, false) as LineEdit ?? throw Fail(fault, "the bar has no name field");
+        void Enter(string text) { LineEdit field = Field(); field.Text = text; field.EmitSignal(LineEdit.SignalName.TextSubmitted, text); frame.Flush(); }
+        try
+        {
+            Require(demo.Preview.Pending == null && !bar.Naming, fault, "the fixture: a preview is pending");
+            Require(solve.SaveReason(null) == LabSolve.NoPreview && solve.SaveReason(name) == LabSolve.NoPreview, fault, "macro.save is open with no preview");
+            kit.Run(LibraryModel.SaveRow, name); frame.Flush();
+            Require(solve.Library.Records.Count == records, fault, "macro.save saved with no preview");
+            kit.Run("operation.preview", LibraryModel.PreviewRequest("Three-cycle A")); frame.Flush();
+            Preview shown = demo.Preview.Pending ?? throw Fail(fault, "the Library macro did not preview");
+            Require(solve.SaveReason(null) == null && solve.SaveReason(name) == null && solve.SaveReason("Swap pair B") != null, fault, "macro.save does not read its state before the press");
+            Require(!Promote().Disabled, fault, "Promote is off for a pending preview");
+            Promote().EmitSignal(BaseButton.SignalName.Pressed);
+            Require(bar.Naming && Field().PlaceholderText == "Macro name" && !Find<Button>(bar).Any(b => b.TooltipText.StartsWith("Promote", StringComparison.Ordinal)), fault,
+                "the name field does not take Promote's place");
+            Enter("Swap pair B");
+            Require(bar.Naming && Field().Text == "Swap pair B" && solve.Library.Records.Count == records, fault, "a name in use was saved, or closed the field");
+            Enter("  ");
+            Require(bar.Naming && solve.Library.Records.Count == records, fault, "an empty name was saved, or closed the field");
+            Enter(name);
+            LibraryRecord saved = solve.Library.Records[^1];
+            Require(!bar.Naming && solve.Library.Records.Count == records + 1 && saved.Name == name && saved.IsMacro && saved.Word.SequenceEqual(shown.Moves), fault,
+                "Enter did not save the preview's word under the name");
+            Require(solve.Library.Selected == selected && ReferenceEquals(demo.Preview.Pending, shown), fault, "saving selected a record or took the preview");
+            Require(frame.Model.Docks[DockSide.Left].Open == "library" && ScreenText.Of(frame).Any(line => line.Text == name), fault, "the Library's dock does not show the saved macro's row");
+            // The field lets go without saving, and it goes with its preview. The row with no name opens it, as the
+            // finder's row and a typed line do; so does Promote's press, which raises that row.
+            kit.Run(LibraryModel.SaveRow, null); frame.Flush();
+            Require(bar.Naming && solve.Library.Records.Count == records + 1, fault, "macro.save with no name did not ask for one, or saved");
+            bar.LetNameGo();
+            Require(!bar.Naming && !Promote().Disabled && solve.Library.Records.Count == records + 1, fault, "letting the field go saved, or left it open");
+            Promote().EmitSignal(BaseButton.SignalName.Pressed);
+            Require(bar.Naming, fault, "Promote did not open the field again");
+            kit.Run("operation.preview.cancel", null); frame.Flush();
+            Require(!bar.Naming && demo.Preview.Pending == null && bar.FindChild(CommitBar.PromoteField, true, false) == null, fault, "the name field outlived its preview");
+            GD.Print("LOOKLAB_D03_PROMOTE records=" + solve.Library.Records.Count + " twists=" + saved.Word.Count);
+        }
+        finally
+        {
+            if (demo.Preview.Pending != null) kit.Run("operation.preview.cancel", null);
+            solve.Library.Unsave(name);
+            if (selected != null) solve.Library.Select(selected);
+            frame.Model.Apply(layout); frame.Flush();
+        }
     }
 
     // B14 (ADR-D01.76; ADR-D01.61; ADR-D01.70; D03-S-17, D03-S-02, D03-S-13): Residuals, Protection check, Macro facts,

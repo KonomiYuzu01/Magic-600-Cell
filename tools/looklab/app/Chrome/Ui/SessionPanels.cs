@@ -96,6 +96,13 @@ public sealed partial class CommitBar : PanelContainer
     public event Action<int, int>? Parameter;
     public IReadOnlyList<StatementParameter> Parameters { get; private set; } = Array.Empty<StatementParameter>();
     public HBoxContainer ParameterRow { get; private set; } = new();
+    // ADR-D03 B15 (ADR-D01.11; D03-P-21): Promote raises the save row, and the host asks for the macro's name in the
+    // bar (AskName) when the row names none. Enter raises the row with the name, Escape lets go, and the field goes
+    // with its preview or when the host lets it go after a save. The typed text is kept while the bar repaints.
+    public const string PromoteField = "PromoteName";
+    public bool Naming => naming != null;
+    private Preview? naming;
+    private string named = "";
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer row = new();
     private Preview? painted;
@@ -161,6 +168,26 @@ public sealed partial class CommitBar : PanelContainer
 
     private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
 
+    // The host's answer to the save row with no name: the name field opens for the pending preview.
+    public void AskName()
+    {
+        if (Model.Pending is { WholeOnly: false } p) { naming = p; named = ""; }
+        Refresh();
+    }
+
+    // Enter in the name field raises the row with the name. A name the host refuses keeps the field, so that another
+    // can follow: the host says why where it says every refusal.
+    public void SubmitName(string text)
+    {
+        if (naming != null && text.Trim() is { Length: > 0 } name) Safe.Raise(Command, LibraryModel.SaveRow, name);
+    }
+
+    public void LetNameGo()
+    {
+        if (naming == null) return;
+        naming = null; named = ""; Refresh();
+    }
+
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
@@ -169,6 +196,7 @@ public sealed partial class CommitBar : PanelContainer
         CustomMinimumSize = new Vector2(0, t.Px("bar.height"));
         row.AddChild(new Control { CustomMinimumSize = new Vector2(t.Px("space.2"), 0) });
         Preview? p = painted = Model.Pending;
+        if (!ReferenceEquals(naming, p)) { naming = null; named = ""; }
         position = null; lamp = null; shownSettling = null;
         State = ChromeWidgets.Text("", "MicroLabel"); Reason = ChromeWidgets.Text("", "DimLabel", true);
         if (p == null)
@@ -220,8 +248,18 @@ public sealed partial class CommitBar : PanelContainer
                 Reason.AddThemeColorOverride("font_color", t.C(colour)); row.AddChild(Reason);
             }
             row.AddChild(Gate(SessionWidgets.Tool("preview.moves", "Open the preview view with the move strip", t, () => Send("view.preview.open")), "view.preview.open"));
-            if (!p.WholeOnly)
-                row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: save this preview as a macro", t, () => Send("macro.save")), "macro.save"));
+            if (!p.WholeOnly && naming != null)
+            {
+                var field = new LineEdit { Name = PromoteField, Text = named, CaretColumn = named.Length, PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength,
+                    CustomMinimumSize = new Vector2(t.Px("control.height") * 5, 0), SizeFlagsVertical = SizeFlags.ShrinkCenter,
+                    TooltipText = "Save this preview as a macro: Enter saves it, Escape lets go" };
+                field.TextChanged += text => named = text;
+                field.TextSubmitted += SubmitName;
+                field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { field.AcceptEvent(); Callable.From(LetNameGo).CallDeferred(); } };
+                row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
+            }
+            else if (!p.WholeOnly)
+                row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));
             row.AddChild(Gate(SessionWidgets.Tool("preview.discard", "Discard the preview (Esc)", t, () => Send("operation.preview.cancel"), "Discard"), "operation.preview.cancel"));
             string label = Model.AtPrefix && Model.Scrub > 0 ? $"Commit {Model.Scrub}" : "Commit";
             Commit = SessionWidgets.Tool("preview.commit", p.Status == PreviewStatus.Ready ? $"Commit one labelled entry ({CommitKeys})" : "Commit is off: " + p.Reason, t,

@@ -392,9 +392,10 @@ class Review(Sandbox):
             # E11: LV4's fixture is built: the novice's own level, and a passed level of the three after it.
             "novice": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted"],
             # E12: the star cycle is LV8's, the practitioner's own level and a passed level of the two after it.
-            "practitioner": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star"],
-            "solver": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star"],
-            "expert": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star"],
+            # B15: LV7's fixture is built: the practitioner's own level, and a passed level of the two after it.
+            "practitioner": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
+            "solver": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
+            "expert": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
             "researcher": ["lj1-cap"]})
         shell = FakeShell()
         unit = "practitioner/lv3-residual"
@@ -1175,6 +1176,51 @@ class LockFixture(Sandbox):
         self.assertNotIn("answer", script)
         self.assertEqual([step["text"] for step in script["steps"] if "text" in step], ["> protection.orbit.set O12"])
         self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
+
+
+class SaveFixture(Sandbox):
+    """B15 (ADR-D01.11; D03-P-21): LV7's fixture, built since sample mode carries out macro.save. Its predicate is the
+    Library's row of the name the task gives."""
+
+    UNIT = "practitioner/lv7-macro"
+
+    def play(self, last: list[list[str]], name: str, **more) -> dict:
+        def shell(name_, script, out, build, state, lane, data, sample):
+            return [{"do": "start", "lines": [["frame", "Solve"], ["library", "Three-cycle A"]]}, {"do": "step", "lines": last}], []
+        return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, [{"chord": "Space", "dump": True}], **more)),
+                                   self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
+
+    def test_the_predicate_reads_the_librarys_row_of_the_name(self):
+        fixture = solve_test.unit_fixture("practitioner", "lv7-macro")
+        self.assertEqual((fixture["level"], fixture["answer"]), ("LV7", {"kind": "predicate", "value": {"screen": "First cycle"}}))
+        self.assertEqual(solve_test.fixture_lane(fixture), "chrome")
+        saved = self.play([["frame", "Library: saved First cycle as a macro (4 twists, from preview #1)"], ["library", "Three-cycle A"], ["library", "First cycle"]], "s1")
+        self.assertEqual((saved["status"], saved["completed"]), ("played", True))
+        self.assertNotIn("cycle_missing", saved)
+        # The status line alone, another name, or the name typed in the finder completes nothing.
+        for name, last in (("s2", [["frame", "Library: saved First cycle as a macro (4 twists, from preview #1)"], ["library", "Three-cycle A"]]),
+                           ("s3", [["library", "Three-cycle A"], ["library", "First cycles"]]),
+                           ("s4", [["library", "Three-cycle A"], [solve_test.PALETTE, "First cycle"]])):
+            with self.subTest(play=name):
+                self.assertIs(self.play(last, name)["completed"], False)
+        # An answer written into the script completes nothing: the fixture reads the screen.
+        self.assertIs(self.play([["library", "Three-cycle A"]], "s5", answer="First cycle")["completed"], False)
+        # The novice has not reached LV7; the profiles after the practitioner take it as practice.
+        self.assertEqual(solve_test.unit_fixture("solver", "lv7-macro")["id"], "lv7-macro")
+        with self.assertRaises(ValueError):
+            solve_test.unit_fixture("novice", "lv7-macro")
+
+    def test_the_reference_unit_previews_a_record_and_saves_it_under_the_name(self):
+        path = solve_test.HERE / "d03_reference" / "scripts" / "ref20.json"
+        script = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((script["unit"], script["attempt"]), (self.UNIT, 1))
+        self.assertNotIn("answer", script)
+        self.assertEqual([step["text"] for step in script["steps"] if "text" in step], ["> operation.preview macro:Three-cycle A", "> macro.save First cycle"])
+        self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
+        manifest = json.loads((solve_test.HERE / "d03_reference" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["units"][-1], {"id": "ref20", "kind": "solve", "profile": "practitioner", "fixture": "lv7-macro", "script": "scripts/ref20.json",
+                                                 "seed": 0, "lane": "chrome", "sealed": False})
+        self.assertEqual(len(manifest["units"]), 20)
 
 
 class StarCycle(CycleSandbox):

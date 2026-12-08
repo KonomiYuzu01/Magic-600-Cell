@@ -1,0 +1,21 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "practitioner/lv7-macro",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 2000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> operation.preview macro:Three-cycle A"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> macro.save First cycle"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800}
+  ],
+  "note": "Reference for practitioner/lv7-macro: the finder's typed mode previews a Library record alone and saves the preview under the name the task gives; the last dump's Library shows a row of that name."
+}

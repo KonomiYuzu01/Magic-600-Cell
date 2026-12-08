@@ -1018,5 +1018,83 @@ class B14Tools(unittest.TestCase):
         self.assertIn('GD.Print("LOOKLAB_D03_TOOLS tools=" + results + " signatures=" + signatures);', lane)
 
 
+class B15Promote(unittest.TestCase):
+    """B15 (ADR-D01.11, .69; D03-P-21): Promote saves the preview as a macro. The behaviour is the console test's
+    (D03B15PromoteSavesThePreviewsWordAsAMacro) and the Look Lab check's; these pin the row's note in the table, the
+    model's rule, the host's arm and its state before the press, the bar's name field and the step's record."""
+
+    def test_saving_does_not_select_insert_or_execute(self):
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        row = table["macro.save"]
+        self.assertEqual((row["label"], row["key_0_4"], row["arguments"]), ("Save as macro", None, {"word": "WordRef", "name": "Text"}))
+        self.assertTrue(row["note"].startswith("Saving does not select, insert or execute."))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Library.cs")
+        save = model[model.index("    public string? Save(string? name"):model.index("    public bool Unsave(string? name)")]
+        self.assertIn("        if (word == null || word.Count == 0) return NoWord;\n        if (NameReason(name) is { } why) return why;\n", save)
+        self.assertIn("saved.Add(name.Trim()); folded.Remove(BranchOf(LibraryKind.Macro));", save)
+        for word in ("Selected", "Filter", "Insert"):
+            self.assertNotIn(word, save)
+        self.assertIn('    public const string SaveRow = "macro.save";\n', model)
+        self.assertIn("        if (name == null || !saved.Remove(name.Trim()) || Find(name) is not { } record) return false;\n", model)
+        # The sample's shipped list is never the Library's own list.
+        self.assertIn("        this.records = (records ?? Sample).ToList();\n", model)
+        self.assertNotIn("Records = records ?? Sample;", model)
+
+    def test_the_sample_saves_the_pending_previews_word(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("        LibraryModel.SaveRow or SetupSearch.Search or SetupSearch.Use;\n", solve)
+        self.assertIn('    public const string NoPreview = "there is no preview to save", WholeRepair = "a whole repair is not saved as a macro";\n', solve)
+        reason = solve[solve.index("    public string? SaveReason(string? name)"):]
+        reason = reason[:reason.index("    };") + 6]
+        for arm in ("        null => NoPreview,\n", "        { WholeOnly: true } => WholeRepair,\n", "        { Moves.Count: 0 } => LibraryModel.NoWord,\n",
+                    "        _ => name == null ? null : Library.NameReason(name),\n"):
+            self.assertIn(arm, reason)
+        self.assertIn('why ??= Library.Save(argument, kept!.Moves, $"saved from preview #{kept.Id} ({kept.Source})", kept.Provenance);', solve)
+        # The row with no name asks for one in the bar and saves nothing; after a save the host lets the field go.
+        self.assertIn("if (why == null && string.IsNullOrWhiteSpace(argument)) { session.Bar.AskName(); return true; }", solve)
+        save = solve[solve.index("            case LibraryModel.SaveRow:"):solve.index('            case "macro.filter":')]
+        self.assertLess(save.index("session.Bar.AskName()"), save.index("Library.Save("))
+        self.assertIn("                    session.Bar.LetNameGo();\n", save)
+        self.assertIn('if (frame.Model.Docks[DockSide.Left].Open != "library") { frame.Model.ShowDock(DockSide.Left, "library"); frame.Flush(); }', save)
+        # Both hosts read the row's state before the press.
+        self.assertIn("        LibraryModel.SaveRow => Solve.SaveReason(argument),\n", text(LAB / "app" / "Live" / "SampleMount.cs"))
+        lab = text(LAB / "app" / "Live" / "LabFrame.cs")
+        self.assertIn("            LibraryModel.SaveRow => Solves.TryGetValue(frame, out LabSolve? surface) ? surface.SaveReason(argument) : NotInSample,\n", lab)
+        # The lab's bar is not gated by the lab: its rows answer after the press, as before this step.
+        self.assertNotIn("demo.Bar.Unavailable", lab)
+        # The shell's own code names no macro.save: outside sample mode the row is a build gap.
+        for path in sorted(PROJECT.rglob("*.cs")):
+            self.assertNotIn('"macro.save"', text(path), path.name)
+            self.assertNotIn("LibraryModel.SaveRow", text(path), path.name)
+
+    def test_promote_asks_for_the_name_in_the_bar(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        bar = panels[panels.index("public sealed partial class CommitBar"):panels.index("public sealed partial class PreviewPanel")]
+        self.assertIn('    public const string PromoteField = "PromoteName";\n', bar)
+        # Promote raises the row (A6 re-check N-7: a control sends a row and never acts by itself); the host asks for
+        # the name through AskName, and Enter raises the row with the name. The field stays until the host lets it go.
+        self.assertIn('row.AddChild(Gate(SessionWidgets.Tool("preview.promote", "Promote: name this preview and save it as a macro", t, () => Send(LibraryModel.SaveRow)), LibraryModel.SaveRow));', bar)
+        self.assertNotIn(", t, AskName)", bar)
+        self.assertIn("        if (Model.Pending is { WholeOnly: false } p) { naming = p; named = \"\"; }\n", bar)
+        self.assertIn("        if (naming != null && text.Trim() is { Length: > 0 } name) Safe.Raise(Command, LibraryModel.SaveRow, name);\n", bar)
+        submit = bar[bar.index("    public void SubmitName(string text)"):bar.index("    public void LetNameGo()")]
+        self.assertNotIn("naming = null", submit)
+        self.assertIn('        if (!ReferenceEquals(naming, p)) { naming = null; named = ""; }\n', bar)
+        self.assertIn("field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { field.AcceptEvent(); Callable.From(LetNameGo).CallDeferred(); } };", bar)
+        self.assertIn("MaxLength = LibraryModel.NameLength", bar)
+
+    def test_the_checks_are_registered_and_the_step_is_recorded(self):
+        self.assertIn("(nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),", text(LAB / "tests" / "D03BTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiB.cs")
+        self.assertIn("        PromoteNamesAndSavesThePreview(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PROMOTE records=" + solve.Library.Records.Count + " twists=" + saved.Word.Count);', lane)
+        self.assertIn("            solve.Library.Unsave(name);\n", lane)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**B15. Promote saves the preview as a macro.**"):framework.index("**B16. ")]
+        for words in ("ADR-D01.11, .69; D03-P-21", "Saving does not select, insert or execute", "- **As built:**", "`lv7-macro` is built", "ref20", "the save has no undo"):
+            self.assertIn(words, step)
+        self.assertIn("| 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter", framework)
+
+
 if __name__ == "__main__":
     unittest.main()

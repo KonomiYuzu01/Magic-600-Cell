@@ -29,6 +29,7 @@ internal static partial class Program
         ("D03B12OneCommitBar", D03B12OneCommitBar),
         (nameof(D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows), D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows),
         (nameof(D03B14EachBuiltInToolFillsItsSlotAndOnlyReads), D03B14EachBuiltInToolFillsItsSlotAndOnlyReads),
+        (nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),
     };
 
     // B14 (ADR-D01.76; ADR-D01.61; ADR-D01.70; D03-S-17, D03-S-02, D03-S-13): Residuals, Protection check, Macro facts,
@@ -386,6 +387,63 @@ internal static partial class Program
     // short of the end, the prefix is rechecked as its own preview (the sample rule, as LabDemo's Recheck), takes its own
     // release and keeps the chain and the class. A Library record saved from research output is refused at a solving
     // preview, through the same hook.
+    // B15 (ADR-D01.11, .69; D03-P-21): Promote. macro.save puts a preview's word in the Library as a macro under the
+    // name the solver gives, and opens its branch. Saving does not select, insert or execute: the selection, the filter
+    // and the preview stay. A name in use, a name that is no name and a word of no twists are refused with their
+    // reasons. LV7's fixture reads the saved record's row, by the name its task gives.
+    private static void D03B15PromoteSavesThePreviewsWordAsAMacro()
+    {
+        var library = new LibraryModel();
+        var history = new MoveHistory();
+        var preview = new PreviewModel { Head = () => history.Revision, SolvingSession = () => true, SourceOf = D03BSourceOf(library) };
+        var (macro, _) = library.Macro("Swap pair B");
+        PreviewCheck whole = SampleCheck.Check(macro!.Word);
+        Preview shown = preview.Show(Origin.Solver, LibraryModel.Statement(macro.Name), LibraryModel.Source, macro.Word, whole.Status, whole.Reason, whole.Effects, whole.Protection, 0);
+        int records = library.Records.Count;
+        library.Fold("Macros");
+        Check(!library.IsOpen("Macros"), "the fixture: the Macros branch did not fold");
+        string? selected = library.Selected; int changes = 0; library.Changed += () => changes++;
+
+        Equal(library.Save(" First cycle ", shown.Moves, "saved from preview #" + shown.Id, shown.Provenance), null, "the save");
+        LibraryRecord saved = library.Records[^1];
+        Check(library.Records.Count == records + 1 && saved is { Name: "First cycle", Kind: LibraryKind.Macro, IsMacro: true } && saved.Word.SequenceEqual(macro.Word),
+            "the saved record is not the preview's word under the name");
+        Sequence(saved.Provenance, shown.Provenance, "the saved record lost the word's origins");
+        Check(library.Selected == selected && library.Filter == "" && changes == 1, "saving selected, filtered or raised no change");
+        Check(library.IsOpen("Macros") && library.Shown.Any(r => r.Name == "First cycle"), "the saved macro is not shown in its branch");
+        Check(ReferenceEquals(preview.Pending, shown), "saving took the preview");
+        // The record is a macro like any other, found by its name whatever the letters' case.
+        Check(library.Macro("first cycle") is ({ Name: "First cycle" }, null), "the saved macro is not found by its name");
+        // The sample's shipped records are not changed: another Library starts without it.
+        Check(new LibraryModel().Records.Count == records && LibraryModel.Sample.Count == records, "the save changed the sample's records");
+
+        foreach ((string? name, string why) in new (string?, string)[] { (null, LibraryModel.NoName), ("  ", LibraryModel.NoName), ("first CYCLE", "the library already has a macro named First cycle"),
+            ("Corner block", "the library already has a block named Corner block"), ("-dash", LibraryModel.NameRule), ("a|b", LibraryModel.NameRule), ("a(b)", LibraryModel.NameRule),
+            (new string('n', LibraryModel.NameLength + 1), LibraryModel.NameRule) })
+        {
+            Equal(library.NameReason(name), why, "the name " + (name ?? "(none)"));
+            Equal(library.Save(name, shown.Moves, "x"), why, "a save under " + (name ?? "(none)"));
+        }
+        Equal(library.Save("Empty", Array.Empty<string>(), "x"), LibraryModel.NoWord, "a word of no twists");
+        Equal(library.Save("Empty", null, "x"), LibraryModel.NoWord, "no word");
+        Equal(library.NameReason(new string('n', LibraryModel.NameLength)), null, "a name of the full length");
+        Equal(library.Records.Count, records + 1, "a refused save added a record");
+        // A save is taken back by its name; a record the Library started with is not.
+        Check(!library.Unsave("Swap pair B") && !library.Unsave(null) && !library.Unsave("No such record") && library.Records.Count == records + 1, "a record that no save added was taken back");
+        var other = new LibraryModel();
+        Check(other.Save("Kept", shown.Moves, "x") == null && other.Select("Kept") == null && other.Unsave(" kept ") && other.Records.Count == records && other.Selected == other.Shown[0].Name
+            && !other.Unsave("Kept") && other.NameReason("Kept") == null, "a save was not taken back whole");
+
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        LearnFixture fixture = ladder.Fixtures["lv7-macro"];
+        Check(fixture.Built && fixture.Level == "LV7" && fixture.State == "mid-solve" && fixture.Kind == LearnAnswerKind.Predicate && fixture.Predicate.Count == 1 &&
+            fixture.Predicate["screen"] == "First cycle" && fixture.Task!.EndsWith(" under the name First cycle.", StringComparison.Ordinal), "lv7-macro is not built on the name its task gives");
+        Check(ladder.Level("LV7")!.Fixture == "lv7-macro" && ladder.Blocked("LV7") == null && ladder.Try("LV7") && ladder.OpenFixture?.Id == "lv7-macro", "Try on LV7 does not open its fixture");
+        Check(new LibraryModel().Records.All(r => r.Name != fixture.Predicate["screen"]), "the sample starts with a record of the fixture's name");
+        Equal(ladder.Check("lv7-macro", LearnReading.State(new Dictionary<string, string> { ["screen"] = "Three-cycle A" }))?.Passed, false, "before the save");
+        Equal(ladder.Check("lv7-macro", LearnReading.State(new Dictionary<string, string> { ["screen"] = library.Shown.First(r => r.Name == "First cycle").Name }))?.Passed, true, "after the save");
+    }
+
     private static void D03LibraryMacroPreviewChainAndPrefix()
     {
         var library = new LibraryModel();

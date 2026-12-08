@@ -125,6 +125,8 @@ internal static class Sweep
                 {
                     // Words per screen: what a person reads in labels and on buttons, against the screen's limit.
                     int words = ScreenWords(frame, session.App);
+                    // The trace lists what was counted, so that two builds' counts can be told apart word by word.
+                    Trace("words " + workspace + ": " + string.Join(" | ", ScreenTexts(frame, session.App).Where(text => text.Length > 0)));
                     if (!wordLimits.TryGetValue(workspace, out int limit)) throw new Exception($"{Mode}: the {workspace} screen has no word limit in screen-words.json");
                     GD.Print($"LOOKLAB_A5_WORDS workspace={workspace} words={words} limit={limit}");
                     if (words > limit) throw new Exception($"{Mode}: the {workspace} screen shows {words} words, over its limit of {limit}");
@@ -185,12 +187,14 @@ internal static class Sweep
 
     // The words on screen: the text of every label, button and empty field that is shown inside the window. Text
     // drawn by an instrument itself (rail ids, keycaps) and tooltips are not counted.
-    private static int ScreenWords(ChromeFrame frame, LabApp app)
+    private static int ScreenWords(ChromeFrame frame, LabApp app) => TokenLint.Words(ScreenTexts(frame, app));
+
+    private static string[] ScreenTexts(ChromeFrame frame, LabApp app)
     {
         Rect2 window = frame.GetViewport().GetVisibleRect();
-        return TokenLint.Words(frame.FindChildren("*", "Control", true, false).OfType<Control>()
+        return frame.FindChildren("*", "Control", true, false).OfType<Control>()
             .Where(c => c.IsVisibleInTree() && c.Size.X >= 2 && c.Size.Y >= 2 && window.HasPoint(c.GetGlobalRect().GetCenter()) && !app.ParameterPanel.IsAncestorOf(c) && !app.Greybox.Canvas.IsAncestorOf(c))
-            .Select(c => c switch { Label l => l.Text, Button b => b.Text, LineEdit e => e.Text.Length == 0 ? e.PlaceholderText : "", _ => "" }));
+            .Select(c => c switch { Label l => l.Text, Button b => b.Text, LineEdit e => e.Text.Length == 0 ? e.PlaceholderText : "", _ => "" }).ToArray();
     }
 
     private static Button[] Visible(ChromeFrame frame, LabApp app)

@@ -169,7 +169,8 @@ class A1(unittest.TestCase):
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "history.Unavailable = ", chrome)
         has(self, "bar.Unavailable = ", chrome)
-        # macro.save keeps no handler on sample data: Promote reads unavailable (section 5).
+        # macro.save is the sample's row since B15 (the Library takes the preview's word); the shell's own rows
+        # carry no arm for it, so outside sample mode Promote still reads unavailable.
         lacks(self, '"macro.save"', text(PROJECT / "D03" / "RowsA.cs"))
 
     def test_the_commit_bar_commits_through_operation_execute(self):

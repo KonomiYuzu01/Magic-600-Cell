@@ -2931,7 +2931,8 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 | 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
 | 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
-| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Save as macro", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11 |
+| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15 |
+| 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
 
 ### 12.7 The second wave
 
@@ -3016,11 +3017,43 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
 
 **B15. Promote saves the preview as a macro.** ADR-D01.11, .69; D03-P-21.
 - **Add:** the commit bar's Promote opens a name field in the bar; Enter saves and Esc closes the field. The sample
-  carries out `macro.save` with the name: the preview's word becomes a macro record of the Library, selected there,
-  so the Library dock shows it. A name in use is refused with its reason. Nothing is written to a file: the record
-  lives with the sample, as the sample's other records do.
+  carries out `macro.save` with the name: the preview's word becomes a macro record of the Library, and the
+  Library dock shows its row. Saving does not select, insert or execute (the command table's note on the row). A
+  name in use is refused with its reason. Nothing is written to a file: the record lives with the sample, as the
+  sample's other records do.
 - **Then:** LV7's fixture is built if this row is all it waited for.
 - **Machine:** L, F. 4 hours.
+- **As built:**
+  - `LibraryModel.Save` adds the record, opens the Macros branch and leaves the selection and the filter as they
+    were; `Unsave` takes a save back by its name, and never a record the Library started with. A name is 1 to 40
+    letters, digits, spaces, hyphens, underscores or full stops, begins with a letter or a digit, and is one
+    record's whatever its kind and its letters' case.
+  - The sample's host (`LabSolve`) saves the pending preview's word with its origins. With no preview, a whole
+    repair or a word of no twists the row is refused with its reason, and in the shell the bar's Promote reads
+    that before the press. A preview that is refused or stale is still saved: a macro is a word, and it is checked
+    again when it is previewed. The Library dock opens if it was closed, and the keyboard stays where it was.
+  - Promote raises the row and never acts by itself (the A6 re-check's rule for a solving surface). The row with
+    no name asks for the name: the host opens the bar's field, so the finder's "Save as macro" and a typed
+    `macro.save` open it too. Enter raises the row with the name. The bar keeps the typed name while it repaints,
+    keeps the field on a name the host refuses, lets it go when the host has saved, and lets it go with its
+    preview.
+  - Outside sample mode the shell carries out no `macro.save`, so Promote still reads "not in this build yet".
+  - LV7's fixture `lv7-macro` is built: "Save a preview of your own to the Library under the name First cycle."
+    Its predicate reads the Library's row of that name. The task names no move. Eight fixtures are built and seven
+    are blocked. The window script `d03-e-fixtures` now also runs the save row with no preview (refused), previews
+    a Library record alone and saves it. `renderer/shell/d03_reference/` gains ref20, the practitioner's unit: 20
+    units.
+  - Not built: the save has no undo. The table gives the row the undo class "workspace", and the sample has no
+    workspace history; K2's session gives it one.
+  - Checks: the console test `D03B15PromoteSavesThePreviewsWordAsAMacro`, the Look Lab check's line
+    `LOOKLAB_D03_PROMOTE`, and the pins in `tests/test_d03_b.py`, `tests/test_d03_e.py` and
+    `tests/test_solve_test.py`. The window script and ref20 have no Windows evidence until a full-tier run and the
+    cloud rehearsal play them.
+  - The A5 sweep's trace now lists the texts it counts for each workspace, so that two builds' counts can be told
+    apart word by word. On Linux the sweep counts 136, 235, 220, 194 and 277 words with 779 clicks, against 136,
+    236, 227, 194 and 278 before the step: the sweep's press of Promote used to leave "Save as macro: not in this
+    sample" on the status line at three counts, and now it opens the name field, which no count has in view. No
+    layout gains a word.
 
 **B16. The History dock's copy, save and replay.** ADR-D01.15; D03-P-27.
 - **Add:** three buttons on the History dock, for the selected entries, in their order in the history: Copy as

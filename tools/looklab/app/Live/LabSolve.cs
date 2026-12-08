@@ -96,7 +96,19 @@ internal sealed class LabSolve
     public static bool Handles(string command) => command is "target.current.set" or "target.next.set" or "target.next.activate" or "target.next.clear" or
         "buffer.assign" or "target.frame.set" or "orbit.switch" or "input.destination.set" or "intent.set" or "operation.phase.select" or "operation.phase.edit" or "operation.phase.append_twist" or
         "macro.add" or "macro.select" or "macro.filter" or "macro.base.open" or "library.branch.toggle" or "protection.policy.set" or
-        SetupSearch.Search or SetupSearch.Use;
+        LibraryModel.SaveRow or SetupSearch.Search or SetupSearch.Use;
+
+    // ADR-D03 B15 (ADR-D01.11; D03-P-21): why macro.save cannot run now, or null. It saves the pending preview's word,
+    // so it needs a preview with twists that is not a whole repair, and a name the Library can take. With no name the
+    // row is open: it asks for the name in the commit bar, where the preview is.
+    public const string NoPreview = "there is no preview to save", WholeRepair = "a whole repair is not saved as a macro";
+    public string? SaveReason(string? name) => session.Preview.Pending switch
+    {
+        null => NoPreview,
+        { WholeOnly: true } => WholeRepair,
+        { Moves.Count: 0 } => LibraryModel.NoWord,
+        _ => name == null ? null : Library.NameReason(name),
+    };
 
     // The two views' projections of a position of an orbit, for the anchors (LabFrame reads them from the views).
     private readonly Func<int, int, (double X, double Y)?>? globalPlace, localPlace;
@@ -210,6 +222,23 @@ internal sealed class LabSolve
                 string? adding = Library.Macro(argument, Demo.State).Macro?.Name ?? argument ?? Library.Current?.Name; why = Library.Insert(Draft, argument, Demo.State);
                 said = $"{OperationDraft.Phases[Draft.Active]}: {adding} added ({Draft.Count} twists in the draft)"; break;
             case "macro.select": why = Library.Select(argument); said = "Library: " + Library.Selected; break;
+            // ADR-D03 B15: Promote. The pending preview's word becomes a macro of the Library under the name given; the
+            // preview stays as it is, and nothing is selected, inserted or executed.
+            case LibraryModel.SaveRow:
+                Preview? kept = session.Preview.Pending;
+                why = SaveReason(argument);
+                // The row with no name asks for one where the preview is: the commit bar's name field (Promote's press,
+                // the finder's row and a typed line with no name all come here). Nothing is saved yet.
+                if (why == null && string.IsNullOrWhiteSpace(argument)) { session.Bar.AskName(); return true; }
+                why ??= Library.Save(argument, kept!.Moves, $"saved from preview #{kept.Id} ({kept.Source})", kept.Provenance);
+                said = $"Library: saved {argument?.Trim()} as a macro ({kept?.Moves.Count} twists, from preview #{kept?.Id})";
+                if (why == null)
+                {
+                    session.Bar.LetNameGo();
+                    // Where the saved macro shows: the Library dock, opened if it is closed. The keyboard stays where it was.
+                    if (frame.Model.Docks[DockSide.Left].Open != "library") { frame.Model.ShowDock(DockSide.Left, "library"); frame.Flush(); }
+                }
+                break;
             case "macro.filter": Library.SetFilter(argument ?? ""); OpenLibrary(); said = Library.Filtering ? $"Library: {Library.Shown.Count} records match" : "Library: no filter"; break;
             case "macro.base.open": OpenLibrary(); said = "Library"; break;
             case "library.branch.toggle": why = Library.Toggle(argument); said = "Library: " + argument; break;

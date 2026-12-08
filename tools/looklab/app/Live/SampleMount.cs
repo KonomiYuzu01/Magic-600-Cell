@@ -249,6 +249,8 @@ internal sealed class SampleMount
     {
         "panel.mount" or "panel.unmount" => argument != null ? null : "it needs the id of a script panel",
         _ when command.StartsWith("script.", StringComparison.Ordinal) => Scripts.Unavailable(command),
+        // ADR-D03 B15: Promote's row reads its state before the press: no preview, a whole repair, or a name in use.
+        LibraryModel.SaveRow => Solve.SaveReason(argument),
         _ => null,
     };
 

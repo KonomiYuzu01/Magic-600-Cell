@@ -1,6 +1,6 @@
 {
   "format": "magic600-d03-fixtures/1",
-  "note": "ADR-D03's level fixtures (build framework, part 1, steps E1 and E3; provisional choice PV-4). Each is a recorded state at a recorded digest, opened by Try in the practice copy, with a task and its answer: a value the learner reads, or a state predicate a read-side check evaluates. A task never names a move and an answer is never a word of twists (the sequence's B-7). The base puzzle's fixtures read the sample solving surface's demo state mid-solve; their digest is the SHA-256 of tools/looklab/app/Chrome/Model/Solving.cs and assets/seed_atlas.json with Unix newlines, which define it. Jumble fixtures read a D02 sample state at its digest in states.json. A level's fixture field names the one Try opens; a level may own more fixtures, each its own unit. A fixture whose surface sample mode does not carry out has state, digest, task and answer null and names the row that blocks it; the run counts it as not built. Levels whose check is transfer only or none (LV0, LV10, LV14, LV15) and the Jumble levels after LJ1 have no fixture yet. lv8-star is the star cycle of ADR-D03.62 (build step E12): LV8's own check stays transfer only, so the level names no fixture and Try opens its card; the fixture is a unit of the solve test. Its predicate reads the last screen, and the driver also needs a screen of the attempt for each part of the cycle (renderer/shell/d03_e.py, cycle_missing). lv4-protect (build step E11) is built since sample mode carries out the orbit's lock row: its predicate reads the named orbit's line of the rail's screen text, which says \"none\" at the start.",
+  "note": "ADR-D03's level fixtures (build framework, part 1, steps E1 and E3; provisional choice PV-4). Each is a recorded state at a recorded digest, opened by Try in the practice copy, with a task and its answer: a value the learner reads, or a state predicate a read-side check evaluates. A task never names a move and an answer is never a word of twists (the sequence's B-7). The base puzzle's fixtures read the sample solving surface's demo state mid-solve; their digest is the SHA-256 of tools/looklab/app/Chrome/Model/Solving.cs and assets/seed_atlas.json with Unix newlines, which define it. Jumble fixtures read a D02 sample state at its digest in states.json. A level's fixture field names the one Try opens; a level may own more fixtures, each its own unit. A fixture whose surface sample mode does not carry out has state, digest, task and answer null and names the row that blocks it; the run counts it as not built. Levels whose check is transfer only or none (LV0, LV10, LV14, LV15) and the Jumble levels after LJ1 have no fixture yet. lv8-star is the star cycle of ADR-D03.62 (build step E12): LV8's own check stays transfer only, so the level names no fixture and Try opens its card; the fixture is a unit of the solve test. Its predicate reads the last screen, and the driver also needs a screen of the attempt for each part of the cycle (renderer/shell/d03_e.py, cycle_missing). lv4-protect (build step E11) is built since sample mode carries out the orbit's lock row: its predicate reads the named orbit's line of the rail's screen text, which says \"none\" at the start. lv7-macro (build step B15) is built since sample mode carries out macro.save on the pending preview: its predicate reads the Library's row of the name the task gives, which no screen shows before the save.",
   "fixtures": [
     {
       "id": "lv1-locate",
@@ -89,11 +89,15 @@
     {
       "id": "lv7-macro",
       "level": "LV7",
-      "state": null,
-      "digest": null,
-      "task": null,
-      "answer": null,
-      "blocked": "macro.save"
+      "state": "mid-solve",
+      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "task": "Save a preview of your own to the Library under the name First cycle.",
+      "answer": {
+        "kind": "predicate",
+        "value": {
+          "screen": "First cycle"
+        }
+      }
     },
     {
       "id": "lv8-star",
