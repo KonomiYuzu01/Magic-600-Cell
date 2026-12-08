@@ -182,8 +182,17 @@ internal static class D03UiE
             // Add: the star's word joins Core, and the screen says which Target it is bound to.
             kit.Run("macro.add", "Three-cycle on roles");
             string added = frame.Message ?? "";
-            Require(Matches(added, "^Core: .+\\(Target " + position + ", A p\\d{4}, B p\\d{4}\\) added \\(4 twists in the draft\\)$") && Screen().Contains(added), fault,
+            Require(Matches(added, "^Core: Three-cycle on roles\\(Target " + position + ", A p\\d{4}, B p\\d{4}\\) added \\(4 twists in the draft\\)$") && Screen().Contains(added), fault,
                 "the screen does not say the star's word joined Core for the named Target: " + added);
+            // The draft line reads the word that joined: the star's four twists alone in Core. The driver's rule reads
+            // these cells (d03_e.py, STAR_WORD and draft_cells), so the lab's screen is held to the same words.
+            const string Mark = "^(\u25b8 )?";
+            string? Cell(List<string> words, string phase) => words.FirstOrDefault(line => Matches(line, Mark + phase + "  .+$")) is { } cell ? cell.Substring(cell.IndexOf("  ", StringComparison.Ordinal) + 2) : null;
+            int Count(string? cell) => cell is null or "empty" ? 0 : cell.Split("; ").Length;
+            string? core = Cell(Screen(), "Core");
+            Require(core != null && Matches(core, @"^twist\(cell (\d+), axis 1, \+1\); twist\(cell \d+, axis 2, -1\); twist\(cell \1, axis 1, -1\); twist\(cell \d+, axis 2, \+1\)$")
+                && Cell(Screen(), "Prepare") == "empty" && Cell(Screen(), "Cleanup") == "empty", fault,
+                "the draft line's Core cell does not read the star's four twists alone: " + core);
             // Fill and check: the row around Core; the draft line's chip reads the check in force, passed; the draft is
             // staged as the preview, ready.
             kit.Run(SetupSearch.Use, "1");
@@ -191,6 +200,9 @@ internal static class D03UiE
             string filled = "Setup row 1: Prepare and Cleanup set around Core (" + twists + " twists in the draft)";
             List<string> staged = Screen();
             Require(frame.Message == filled && staged.Contains(filled) && twists > 4, fault, "the row did not fill Prepare and Cleanup around Core: " + frame.Message);
+            Require(Cell(staged, "Core") == core && Count(Cell(staged, "Prepare")) > 0 && Count(Cell(staged, "Prepare")) == Count(Cell(staged, "Cleanup"))
+                && Count(Cell(staged, "Prepare")) + 4 + Count(Cell(staged, "Cleanup")) == twists, fault,
+                "the draft line does not read the row around the star's word: " + Cell(staged, "Prepare") + " | " + Cell(staged, "Core") + " | " + Cell(staged, "Cleanup"));
             Require(staged.Contains("Net \u00b7 passed") && demo.Preview.Pending is { Source: "draft", Status: PreviewStatus.Ready } pending && pending.Moves.Count == twists, fault,
                 "the screen does not read the check as passed on the staged draft");
             // Commit: not while the preview has just changed; after the settle interval it is one History entry, named

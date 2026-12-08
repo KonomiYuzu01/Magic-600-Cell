@@ -65,56 +65,106 @@ def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[st
 # read from the attempt's dumps in order, and each part needs a dump of its own moment:
 # - named: the strip's Target cell reads the position (the cell's word, then its value);
 # - set up: the setup slot answers for it ("for <position>, the Target");
-# - added: the frame says that a word bound to that Target joined Core;
-# - filled: the frame says that a setup row set Prepare and Cleanup around Core, with the draft's count of twists;
+# - added: the frame says that the star's Template, bound to that Target, joined Core, and on the same dump the draft
+#   line's Core cell reads the Template's four twists and nothing else;
+# - filled: the frame says that a setup row set Prepare and Cleanup around Core, with the draft's count of twists, and
+#   the draft line reads that draft: the same Core, a Prepare and a Cleanup of one length, the count in all;
 # - checked: the draft line's chip reads the check in force as passed, on a dump at or after the fill;
-# - committed: the last dump, a later one than the check's, says in the frame that the operation was committed, with
-#   the same count of twists.
+# - committed: a later dump than the check's, and the last dump too, say in the frame that the operation was
+#   committed, with the same count of twists; every dump from the fill to the first that says so reads the draft the
+#   row filled; and no row typed since the dump before it is another than the commit's.
 # The setup search may come before or after the add; a row fills only a Core that holds a word. The command finder's
 # own lines are not the state's screen and are left out.
+# The outside review of 8 December 2026 (B-14): the add was any word whose name ended in the roles, and the commit was
+# tied to the fill by its count alone, so a wrong word of the same count passed. What the rule still cannot see: keys
+# or clicks after the last dump before the commit that change the draft and keep its count. The commit's line names
+# no word, so a unit that edits the draft there is not caught.
 CYCLE_FIXTURE = "lv8-star"
 CYCLE_PARTS = ("named", "set up", "added", "filled", "checked", "committed")
-CYCLE_CHECKED = ("Net \u00b7 passed", "Strict \u00b7 passed")
+CYCLE_CHECKED = ("Net · passed", "Strict · passed")
 CYCLE_FILLED = re.compile(r"^Setup row \d+: Prepare and Cleanup set around Core \((\d+) twists in the draft\)$")
 FINDER = "overlay:CommandPalette"
+STAR_MACRO = "Three-cycle on roles"
+# The star Template's word as the draft line's Core cell reads it (Library.cs: the Target's cell turned, Buffer A's,
+# the Target's turned back, Buffer B's), and a phase cell of the draft line (DraftLine: the phase's name, two spaces,
+# its twists joined by "; " or the word "empty"; the active phase's cell begins with a mark).
+STAR_WORD = re.compile(r"^twist\(cell (\d+), axis 1, \+1\); twist\(cell \d+, axis 2, -1\); "
+                       r"twist\(cell \1, axis 1, -1\); twist\(cell \d+, axis 2, \+1\)$")
+DRAFT_CELL = re.compile(r"^(?:▸ )?(Prepare|Core|Cleanup)  (.+)$")
+COMMIT_ROW = "operation.execute"
+
+
+def draft_cells(lines: list[str]) -> dict[str, list[str]] | None:
+    """The draft as a screen's draft line reads it: each phase's twists. None where the screen does not show the
+    three cells with their twists (in Direct the cells read their names alone)."""
+    cells: dict[str, list[str]] = {}
+    for text in lines:
+        match = DRAFT_CELL.match(text)
+        if match:
+            cells.setdefault(match.group(1), [] if match.group(2) == "empty" else match.group(2).split("; "))
+    return cells if len(cells) == 3 else None
 
 
 def cycle_missing(position: str, dumps: list[dict]) -> list[str]:
     """The parts of one star cycle for the named Target that the dumps do not show, in the cycle's order; none when
     the cycle is whole. A part that cannot be placed after the parts before it is missing, and so is every later one."""
     screens = [[text for group, text in dump.get("lines", []) if group != FINDER] for dump in dumps]
+    drafts = [draft_cells(lines) for lines in screens]
 
-    def first(test, start: int, stop: int | None = None):
-        for index in range(start, len(screens) if stop is None else stop):
-            found = test(screens[index])
-            if found:
+    def first(test, start: int):
+        for index in range(start, len(screens)):
+            found = test(index)
+            if found is not None and found is not False:
                 return index, found
         return None, None
 
-    def target(lines: list[str]) -> bool:
-        return any((word == "Target" or word.startswith("Target \u00b7 ")) and value == position
+    def target(index: int) -> bool:
+        lines = screens[index]
+        return any((word == "Target" or word.startswith("Target · ")) and value == position
                    for word, value in zip(lines, lines[1:]))
-    core = re.compile(rf"^Core: .+\(Target {re.escape(position)}, A p\d{{4}}, B p\d{{4}}\) added \(\d+ twists in the draft\)$")
+    core = re.compile(rf"^Core: {re.escape(STAR_MACRO)}\(Target {re.escape(position)}, A p\d{{4}}, B p\d{{4}}\) "
+                      r"added \(\d+ twists in the draft\)$")
+
+    def joined(index: int) -> bool:
+        cells = drafts[index]
+        return (any(core.match(text) for text in screens[index]) and cells is not None
+                and STAR_WORD.match("; ".join(cells["Core"])) is not None)
     named, _ = first(target, 0)
     if named is None:
         return list(CYCLE_PARTS)
-    setup, _ = first(lambda lines: f"for {position}, the Target" in lines, named)
-    added, _ = first(lambda lines: any(core.match(text) for text in lines), named)
+    setup, _ = first(lambda index: f"for {position}, the Target" in screens[index], named)
+    added, _ = first(joined, named)
     if setup is None or added is None:
         return [part for part, at in (("set up", setup), ("added", added)) if at is None] + list(CYCLE_PARTS[3:])
-    filled, count = first(lambda lines: next((match.group(1) for match in map(CYCLE_FILLED.match, lines) if match), None),
-                          max(setup, added + 1))
+
+    def fill(index: int) -> str | None:
+        count = next((match.group(1) for match in map(CYCLE_FILLED.match, screens[index]) if match), None)
+        cells = drafts[index]
+        if count is None or cells is None or cells["Core"] != drafts[added]["Core"]:
+            return None
+        around = 0 < len(cells["Prepare"]) == len(cells["Cleanup"])
+        return count if around and int(count) == sum(len(twists) for twists in cells.values()) else None
+    filled, count = first(fill, max(setup, added + 1))
     if filled is None:
         return list(CYCLE_PARTS[3:])
-    checked, _ = first(lambda lines: any(text in CYCLE_CHECKED for text in lines), filled)
+    checked, _ = first(lambda index: any(text in CYCLE_CHECKED for text in screens[index]), filled)
     if checked is None:
         return list(CYCLE_PARTS[4:])
     done = re.compile(rf"^Committed \S+: operation \({count} twists\) \({count} moves\)$")
-    return [] if checked < len(screens) - 1 and any(done.match(text) for text in screens[-1]) else ["committed"]
+
+    def says(index: int) -> bool:
+        return any(done.match(text) for text in screens[index])
+    commit, _ = first(says, checked + 1)
+    if commit is None or not says(len(screens) - 1):
+        return ["committed"]
+    kept = all(drafts[index] == drafts[filled] for index in range(filled, commit))
+    typed = [str(step.get("text", "")).strip() for step in dumps[commit].get("since") or []
+             if isinstance(step, dict) and step.get("kind") == "text"]
+    rows = [text[1:].split()[0] for text in typed if text.startswith(">") and text[1:].split()]
+    return [] if kept and all(row == COMMIT_ROW for row in rows) else ["committed"]
 
 
 STAR = "d03-e-star"
-STAR_MACRO = "Three-cycle on roles"
 
 
 def star_position() -> str:

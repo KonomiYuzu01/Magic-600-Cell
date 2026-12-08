@@ -674,6 +674,14 @@ class E12StarCycle(unittest.TestCase):
 
     POSITION = "p2561"
     LAMP = {"lamp": True, "count": 0, "failures": 0}
+    # The star Template's word on the cells its roles bind to, as the draft line's Core cell reads it.
+    WORD = "twist(cell 527, axis 1, +1); twist(cell 349, axis 2, -1); twist(cell 527, axis 1, -1); twist(cell 26, axis 2, +1)"
+
+    @staticmethod
+    def draft(core="empty", around=False):
+        """The draft line's three phase cells: Core's twists, and row 1 around it or nothing."""
+        return [f"Prepare  {'c517.3+; c292.1+' if around else 'empty'}", f"\u25b8 Core  {core}",
+                f"Cleanup  {'c292.1-; c517.3-' if around else 'empty'}"]
 
     def sidecar(self):
         sys.path.insert(0, str(SHELL))
@@ -691,14 +699,15 @@ class E12StarCycle(unittest.TestCase):
         core = f"Core: Three-cycle on roles(Target {position}, A p1707, B p0518) added (4 twists in the draft)"
         filled = f"Setup row 1: Prepare and Cleanup set around Core ({twists} twists in the draft)"
         done = committed or f"Committed t-0006: operation ({twists} twists) ({twists} moves)"
-        return [["Target", "p0334", "Net \u00b7 unchecked"], ["Target", "p0334", "Net \u00b7 unchecked"],
-                strip + [f"Target {position}", "Net \u00b7 unchecked"],
-                strip + rows + [f"Setup search: 6 rows for {position} (demo data)", "Net \u00b7 unchecked"],
-                strip + rows + [core, "Net \u00b7 passed"],
-                strip + rows + [filled, check],
-                strip + rows + [filled, check],
-                strip + [done, "Net \u00b7 unchecked"],
-                strip + [done, "Net \u00b7 unchecked"]]
+        empty, joined, around = self.draft(), self.draft(self.WORD), self.draft(self.WORD, True)
+        return [["Target", "p0334", "Net \u00b7 unchecked"] + empty, ["Target", "p0334", "Net \u00b7 unchecked"] + empty,
+                strip + [f"Target {position}", "Net \u00b7 unchecked"] + empty,
+                strip + rows + [f"Setup search: 6 rows for {position} (demo data)", "Net \u00b7 unchecked"] + empty,
+                strip + rows + [core, "Net \u00b7 passed"] + joined,
+                strip + rows + [filled, check] + around,
+                strip + rows + [filled, check] + around,
+                strip + [done, "Net \u00b7 unchecked"] + empty,
+                strip + [done, "Net \u00b7 unchecked"] + empty]
 
     def dumps(self, screens=None, **changes):
         d03_e = self.sidecar()
@@ -777,6 +786,65 @@ class E12StarCycle(unittest.TestCase):
             dump["lines"] = [[d03_e.FINDER if text_ == self.POSITION else group, text_] for group, text_ in dump["lines"]]
         self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), parts)
         self.assertEqual(d03_e.FINDER, "overlay:CommandPalette")
+
+    def test_review_b14_the_word_committed_is_the_stars_word_around_its_row(self):
+        # The outside review of 8 December 2026, B-14: the add was any word whose name ended in the roles, and the
+        # commit was tied to the fill by its count alone, so a wrong word of the same count passed.
+        d03_e, good = self.dumps()
+        parts = list(d03_e.CYCLE_PARTS)
+        missing = lambda screens: d03_e.cycle_missing(self.POSITION, self.dumps(screens)[1])
+
+        def changed(index, old, new):
+            screens = self.screens()
+            self.assertTrue(any(old in line for line in screens[index]), (index, old))
+            screens[index] = [line.replace(old, new) for line in screens[index]]
+            return screens
+        # Another Template bound to the Target is not the star's.
+        other = [[line.replace("Core: Three-cycle on roles(", "Core: Five-cycle on roles(") for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(other), ["added"] + parts[3:])
+        # The star's line over a Core that holds more than the star's word, or another word, is not the add.
+        self.assertEqual(missing(changed(4, "Core  " + self.WORD, "Core  c1.1+; " + self.WORD)), ["added"] + parts[3:])
+        self.assertEqual(missing(changed(4, "Core  " + self.WORD, "Core  " + self.WORD.replace("axis 2, -1", "axis 3, -1"))), ["added"] + parts[3:])
+        # In Direct the cells read their names alone: no draft is read, so nothing joined.
+        self.assertEqual(missing(changed(4, "Core  " + self.WORD, "Core")), ["added"] + parts[3:])
+        # The review's case: after the add, Core is one other twist, the row fills around it, and its count is committed.
+        wrong = self.screens(twists=5)
+        for index in (5, 6):
+            wrong[index] = [line.replace("Core  " + self.WORD, "Core  c1.1+") for line in wrong[index]]
+        self.assertEqual(missing(wrong), parts[3:])
+        # A fill whose count is not its cells', and a Prepare and Cleanup of two lengths.
+        self.assertEqual(missing(self.screens(twists=10)), parts[3:])
+        lopsided = self.screens(twists=7)
+        for index in (5, 6):
+            lopsided[index] = [line.replace("Cleanup  c292.1-; c517.3-", "Cleanup  c292.1-") for line in lopsided[index]]
+        self.assertEqual(missing(lopsided), parts[3:])
+        # After the fill and its check, the draft is another of the same count before the commit.
+        self.assertEqual(missing(changed(6, "Core  " + self.WORD, "Core  c1.1+; c2.2+; c3.3+; c4.4+")), ["committed"])
+        # A row typed between the last look and the commit, other than the commit's own.
+        d03_e, typed = self.dumps()
+        typed[7]["since"] = [{"kind": "chord", "key": "Space"}, {"kind": "text", "text": "> operation.execute"}, {"kind": "chord", "key": "Enter"}]
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), [])
+        typed[7]["since"].insert(0, {"kind": "text", "text": "> operation.phase.edit clear"})
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), ["committed"])
+        # The lines the rule stands on: the Template's word, and the draft line's phase cells.
+        library = text(LAB / "app" / "Chrome" / "Model" / "Library.cs")
+        record = library[library.index(f'new LibraryRecord("{d03_e.STAR_MACRO}", LibraryKind.Template,'):]
+        word = re.findall(r'"(twist\([^"]+\))"', record[:record.index("{ Roles = RoleNames }")])
+        self.assertEqual(len(word), 4)
+        bound = "; ".join(word).replace("{Target}", "527").replace("{Buffer A}", "349").replace("{Buffer B}", "26")
+        self.assertEqual(bound, self.WORD)
+        self.assertIsNotNone(d03_e.STAR_WORD.match(bound))
+        line = text(LAB / "app" / "Chrome" / "Ui" / "DraftLine.cs")
+        self.assertIn('Text = (active ? "\\u25b8 " : "") + name + (draft ? "  " + PhaseText(i) : ""),', line)
+        self.assertIn('public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase));', line)
+        self.assertEqual(d03_e.draft_cells(self.draft(self.WORD, True)),
+                         {"Prepare": ["c517.3+", "c292.1+"], "Core": self.WORD.split("; "), "Cleanup": ["c292.1-", "c517.3-"]})
+        self.assertIsNone(d03_e.draft_cells(["Prepare", "Core", "Cleanup"]))
+        # The Look Lab check reads the same cells on the lab's screen.
+        lane = text(LAB / "app" / "Live" / "D03UiE.cs")
+        self.assertIn('"^Core: Three-cycle on roles\\\\(Target " + position + ", A p\\\\d{4}, B p\\\\d{4}\\\\) added \\\\(4 twists in the draft\\\\)$"', lane)
+        self.assertIn('"the draft line\'s Core cell does not read the star\'s four twists alone: "', lane)
+        self.assertIn('"the draft line does not read the row around the star\'s word: "', lane)
 
     def test_the_window_script_and_its_expectation(self):
         d03_e, good = self.dumps()

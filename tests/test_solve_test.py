@@ -1134,9 +1134,13 @@ class CycleSandbox(Sandbox):
     def screens(self) -> list[list[str]]:
         strip = ["Target", self.P, "Wanted", "at p3415"]
         rows = [f"for {self.P}, the Target", "1  len 2  c517.3+ c292.1+"]
+        # The draft line's phase cells: the star's word in Core, and row 1 around it after the fill.
+        word = "twist(cell 527, axis 1, +1); twist(cell 349, axis 2, -1); twist(cell 527, axis 1, -1); twist(cell 26, axis 2, +1)"
+        joined = ["Prepare  empty", "\u25b8 Core  " + word, "Cleanup  empty"]
+        around = ["Prepare  c517.3+; c292.1+", "\u25b8 Core  " + word, "Cleanup  c292.1-; c517.3-"]
         return [["Target", "p0334"], strip, strip + rows,
-                strip + rows + [f"Core: Three-cycle on roles(Target {self.P}, A p1707, B p0518) added (4 twists in the draft)"],
-                strip + rows + ["Setup row 1: Prepare and Cleanup set around Core (8 twists in the draft)", "Net \u00b7 passed"],
+                strip + rows + joined + [f"Core: Three-cycle on roles(Target {self.P}, A p1707, B p0518) added (4 twists in the draft)"],
+                strip + rows + around + ["Setup row 1: Prepare and Cleanup set around Core (8 twists in the draft)", "Net \u00b7 passed"],
                 strip + ["Committed t-0006: operation (8 twists) (8 moves)"]]
 
     def play(self, screens: list[list[str]], name: str, **more) -> dict:
