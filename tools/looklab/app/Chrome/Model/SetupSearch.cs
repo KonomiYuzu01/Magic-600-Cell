@@ -260,6 +260,19 @@ public sealed class SetupSearch
 // The setup slot's draft rows, in ADR-D02's draft file data/design/command-rows-d02.json (request ADR-D01.68): they
 // are registered wherever the solving surface is mounted, D02 on or off; a row the registry holds already (D02 on
 // registers the whole file) is not added again. Gives the rows, for the palette's draft mark.
+// ADR-D03 B16: the History dock's copy row is a draft row of ADR-D03's file (CR-D03-21). A host whose registry does not
+// load that file whole takes the one row from it.
+public static class HistoryRows
+{
+    public static void AddDrafts(CommandRegistry registry, string d03Rows)
+    {
+        using JsonDocument d = J.Parse(d03Rows);
+        JsonElement[] rows = d.RootElement.GetProperty("commands").EnumerateArray().Where(r => J.Text(r, "id") == HistoryWord.CopyRow).ToArray();
+        if (rows.Length != 1) throw J.Error(HistoryWord.CopyRow, "the draft row missing from command-rows-d03.json");
+        if (!registry.Commands.ContainsKey(HistoryWord.CopyRow)) registry.AddRows(JsonSerializer.Serialize(new { commands = rows }));
+    }
+}
+
 public static class SetupRows
 {
     public static IReadOnlyList<string> AddDrafts(CommandRegistry registry, string d02Rows)

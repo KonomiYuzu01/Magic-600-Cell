@@ -23,6 +23,7 @@
     "layout.redo": "history.redo",
     "view.preview.scrub": "step.forward",
     "session.branch.replay": "history.branch",
+    "history.copy": "history.copy",
     "view.reset": "view.reset",
     "view.names": "view.names",
     "view.findings": "view.findings",

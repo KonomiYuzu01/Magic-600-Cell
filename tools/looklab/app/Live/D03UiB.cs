@@ -16,6 +16,99 @@ internal static class D03UiB
         CyclesDrawsThreePanesOnOneLayout(host, frame, fault);
         EachToolFillsItsSlotInItsPanel(host, frame, fault);
         PromoteNamesAndSavesThePreview(host, frame, fault);
+        HistoryEntriesCopySaveAndReplay(host, frame, fault);
+    }
+
+    // B16 (ADR-D01.15; D03-P-27): an open entry of the History dock carries three tools, and each raises a row with
+    // the entry as "history:<id>". Copy puts the entry's script text on the clipboard; Replay brings its moves back as
+    // a preview and commits nothing; Save asks for a name in the entry and saves the entry's word as a macro of the
+    // Library. A typed row names several entries, read in their order in the history. A row that names no entry of
+    // the line is refused with its reason. The history is read and never written, and the sample is left as it was.
+    private static void HistoryEntriesCopySaveAndReplay(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        string layout = frame.Model.Store(); string? selected = solve.Library.Selected; int records = solve.Library.Records.Count;
+        HistoryPanel dock = demo.History; MoveHistory moves = demo.Moves; int revision = moves.Revision, count = moves.Entries.Count;
+        HistoryEntry hand = moves.Entries.First(e => e.Origin == "hand"), macro = moves.Entries.First(e => e.Origin == "macro");
+        bool wasOpen = dock.IsOpen(macro.Id); string? chosen = dock.Selected;
+        Action<string>? clipboard = demo.Clipboard; var copies = new List<string>(); demo.Clipboard = copies.Add;
+        const string name = "From history", both = "From two entries", label = "Copy history entries as script";
+        HBoxContainer? Row() => Find<HBoxContainer>(dock).SingleOrDefault(row => row.HasMeta("tools_of") && (string)row.GetMeta("tools_of") == macro.Id);
+        Button Tool(string starts) => Find<Button>(Row() ?? throw Fail(fault, "the open entry has no tools")).SingleOrDefault(b => b.TooltipText.StartsWith(starts, StringComparison.Ordinal))
+            ?? throw Fail(fault, "the entry has no tool: " + starts);
+        void Press(string starts) { Tool(starts).EmitSignal(BaseButton.SignalName.Pressed); frame.Flush(); }
+        LineEdit Field() => dock.FindChild(HistoryPanel.NameField, true, false) as LineEdit ?? throw Fail(fault, "the entry has no name field");
+        void Enter(string text) { LineEdit field = Field(); field.Text = text; field.EmitSignal(LineEdit.SignalName.TextSubmitted, text); frame.Flush(); }
+        try
+        {
+            Require(demo.Preview.Pending == null && dock.Naming == null && !dock.ShowLayout && !dock.PlainList, fault, "the fixture: a preview is pending, or the dock is not on its moves");
+            Require(moves.Entries.ToList().IndexOf(hand) < moves.Entries.ToList().IndexOf(macro), fault, "the fixture: the sample's hand entry is not before its macro entry");
+            if (frame.Model.Docks[DockSide.Right].Open != demo.HistoryDock) { frame.Model.ShowDock(DockSide.Right, demo.HistoryDock); frame.Flush(); }
+            dock.Select(null);
+            if (wasOpen) { kit.Run("history.entry.toggle", macro.Id); frame.Flush(); }
+            Require(Row() == null, fault, "a closed entry carries the tools");
+            kit.Run("history.entry.toggle", macro.Id); frame.Flush();
+            Require(Row() != null && Find<Button>(Row()!).Count() == 3 && Find<Button>(Row()!).All(b => !b.Disabled), fault, "the open entry does not carry its three tools");
+
+            // Copy: the entry's script text, by the tool and by a typed row of two entries in their order in the history.
+            Press("Copy");
+            Require(copies.Count == 1 && copies[0] == HistoryWord.Script(macro) && demo.Copied == copies[0] && frame.Message == $"History: copied {macro.Id} as script text ({macro.Moves.Count} moves)", fault,
+                "Copy did not put the entry's script text on the clipboard: " + frame.Message);
+            kit.Run(HistoryWord.CopyRow, $"history:{macro.Id},{hand.Id}"); frame.Flush();
+            Require(copies.Count == 2 && copies[1] == HistoryWord.Script(hand) + HistoryWord.Script(macro), fault, "two entries were not copied in their order in the history");
+            // With no entry named the row takes the dock's selected entry, and with none selected it says so.
+            kit.Run(HistoryWord.CopyRow, null); frame.Flush();
+            Require(copies.Count == 2 && frame.Message == label + ": " + HistoryWord.NoEntry, fault, "history.copy with nothing named or selected was not refused: " + frame.Message);
+            kit.Run(HistoryWord.CopyRow, "history:t-0099"); frame.Flush();
+            Require(copies.Count == 2 && frame.Message == label + ": " + HistoryWord.NoSuch("t-0099"), fault, "history.copy of an entry the line has not was not refused: " + frame.Message);
+            dock.Select(hand.Id); kit.Run(HistoryWord.CopyRow, null); frame.Flush(); dock.Select(null);
+            Require(copies.Count == 3 && copies[2] == HistoryWord.Script(hand), fault, "history.copy with no entry named did not take the selected entry");
+
+            // Replay: the entry's moves as a preview, checked like any other; nothing is committed.
+            Press("Bring");
+            Preview shown = demo.Preview.Pending ?? throw Fail(fault, "Replay did not bring the entry back as a preview");
+            Require(shown.Moves.SequenceEqual(macro.Moves) && shown.Source == "history " + macro.Id && moves.Entries.Count == count && moves.Revision == revision, fault,
+                "the replay is not the entry's moves, or it wrote the history");
+            kit.Run("operation.preview", "history:t-0099"); frame.Flush();
+            Require(ReferenceEquals(demo.Preview.Pending, shown) && frame.Message?.EndsWith(": " + HistoryWord.NoSuch("t-0099"), StringComparison.Ordinal) == true, fault,
+                "a replay of an entry the line has not was not refused, or took the preview: " + frame.Message);
+
+            // Save: the name field takes the tool's place; a name in use keeps it; Enter saves the entry's word.
+            Press("Save");
+            Require(dock.Naming == macro.Id && Field().PlaceholderText == "Macro name" && Find<Button>(Row()!).Count() == 2 && !demo.Bar.Naming, fault, "the name field does not take the Save tool's place in the entry");
+            Enter("Swap pair B");
+            Require(dock.Naming == macro.Id && Field().Text == "Swap pair B" && solve.Library.Records.Count == records, fault, "a name in use was saved, or closed the field");
+            Enter(name);
+            LibraryRecord saved = solve.Library.Records[^1];
+            Require(dock.Naming == null && solve.Library.Records.Count == records + 1 && saved.Name == name && saved.IsMacro && saved.Word.SequenceEqual(macro.Moves), fault,
+                "Enter did not save the entry's word under the name");
+            Require(solve.Library.Selected == selected && ReferenceEquals(demo.Preview.Pending, shown) && moves.Revision == revision, fault, "saving selected a record, took the preview or wrote the history");
+            Require(frame.Model.Docks[DockSide.Left].Open == "library" && ScreenText.Of(frame).Any(line => line.Text == name), fault, "the Library's dock does not show the saved macro's row");
+            // A typed row of two entries and a name saves their word in the history's order.
+            kit.Run(LibraryModel.SaveRow, $"history:{macro.Id},{hand.Id} {both}"); frame.Flush();
+            Require(solve.Library.Records.Count == records + 2 && solve.Library.Records[^1] is { Name: both } two && two.Word.SequenceEqual(hand.Moves.Concat(macro.Moves)), fault,
+                "two entries were not saved as one word in their order in the history");
+            // With no name the typed row asks in the last of its entries; another row of the dock lets the field go, and
+            // so does closing the entry.
+            kit.Run(LibraryModel.SaveRow, $"history:{macro.Id},{hand.Id}"); frame.Flush();
+            Require(dock.Naming == $"{hand.Id},{macro.Id}" && Field().GetParent() == Row() && solve.Library.Records.Count == records + 2, fault, "the row with no name did not ask in the last of its entries");
+            Press("Copy");
+            Require(dock.Naming == null && dock.FindChild(HistoryPanel.NameField, true, false) == null && copies.Count == 4, fault, "another row of the dock did not let the name field go");
+            Press("Save"); kit.Run("history.entry.toggle", macro.Id); frame.Flush();
+            Require(dock.Naming == null && Row() == null && !dock.IsOpen(macro.Id), fault, "the name field outlived its entry's closing");
+            Require(moves.Revision == revision && moves.Entries.Count == count && solve.Library.Records.Count == records + 2, fault, "the tools wrote the history, or a field's closing saved");
+            GD.Print("LOOKLAB_D03_HISTORY_TOOLS copies=" + copies.Count + " saved=" + (solve.Library.Records.Count - records) + " twists=" + saved.Word.Count);
+        }
+        finally
+        {
+            demo.Clipboard = clipboard;
+            if (demo.Preview.Pending != null) kit.Run("operation.preview.cancel", null);
+            solve.Library.Unsave(name); solve.Library.Unsave(both);
+            if (selected != null) solve.Library.Select(selected);
+            dock.LetNameGo(); dock.Select(chosen);
+            if (dock.IsOpen(macro.Id) != wasOpen) kit.Run("history.entry.toggle", macro.Id);
+            frame.Model.Apply(layout); frame.Flush();
+        }
     }
 
     // B15 (ADR-D01.11, .69; D03-P-21): Promote. With no preview macro.save is refused. With one, the bar's Promote

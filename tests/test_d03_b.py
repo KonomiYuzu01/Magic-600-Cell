@@ -223,6 +223,8 @@ SHOW_CALLS = {
 # The sources LabDemo's ShowChecked calls name, and where each word's chain comes from.
 SHOWCHECKED_SOURCES = {
     '"kept branch"': "none: the committed moves of an old line",
+    # B16: entries of the line replayed as a preview, as a kept branch's are.
+    '"history " + HistoryWord.Said(entries)': "none: the committed moves of entries of the line",
     "p.Source": "the edited preview's own source, through the hook; a rebuilt word is a typed twist",
     '"typed twist"': "none: a typed twist has no inputs",
     '"library"': "the hook: the Library and the record's own inputs (LibraryModel.OriginOf)",
@@ -1094,6 +1096,108 @@ class B15Promote(unittest.TestCase):
         for words in ("ADR-D01.11, .69; D03-P-21", "Saving does not select, insert or execute", "- **As built:**", "`lv7-macro` is built", "ref20", "the save has no undo"):
             self.assertIn(words, step)
         self.assertIn("| 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter", framework)
+
+
+class B16HistoryTools(unittest.TestCase):
+    """B16 (ADR-D01.15; D03-P-27): the History dock's copy, save and replay. The behaviour is the console test's
+    (D03B16HistoryEntriesAreAWordAndScriptText) and the Look Lab check's; these pin the draft row, the reference's
+    spelling, the dock's three tools, the hosts' arms and the step's record."""
+
+    def test_the_copy_row_is_a_draft_row_with_no_key(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["history.copy"]
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Copy history entries as script", "app", ["any"], "CR-D03-21"))
+        self.assertIn("and changes nothing. Argument: history: and entry ids with commas between;", row["note"])
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("history.copy", table)
+        # ADR-D01 fixes no key for it, so none is bound, in the lab's key map or in a key set.
+        for path in sorted((LAB / "data" / "design").rglob("*.json")):
+            if "keymap" in path.name or path.parent.name == "keymaps":
+                self.assertNotIn("history.copy", text(path), path.name)
+        icons = json.loads(text(LAB / "data" / "design" / "icons.json"))["icons"]
+        self.assertEqual((icons["history.copy"], icons["history.replay"]), ({"glyph": "copy", "fallback": "C"}, {"glyph": "repeat-2", "fallback": "R"}))
+        self.assertEqual(json.loads(text(LAB / "data" / "design" / "command-icons.json"))["icons"]["history.copy"], "history.copy")
+        # The lab's registry takes the one row from ADR-D03's file; the shell registers the file whole with D02 on.
+        self.assertIn('        HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));\n', text(LAB / "app" / "Live" / "LabFrame.cs"))
+        self.assertIn("Where(r => J.Text(r, \"id\") == HistoryWord.CopyRow)", text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs"))
+
+    def test_a_reference_names_entries_of_the_line_in_their_order(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
+        word = model[model.index("public static class HistoryWord"):model.index("public sealed class MoveHistory")]
+        for line in ('    public const string CopyRow = "history.copy";\n', '    public const string Prefix = "history:";\n',
+                     '    public const string NoEntry = "it needs an entry of the move history, such as history:t-0001";\n',
+                     '    public static string NoSuch(string id) => $"the move history has no entry {id}";\n',
+                     "        return moves.Entries.Where(entry => ids.Contains(entry.Id)).ToArray();\n",
+                     "        return ids.FirstOrDefault(id => moves.Entries.All(entry => entry.Id != id)) is { } missing ? NoSuch(missing) : null;\n",
+                     '        $"# {entry.Id}: {entry.Name} ({entry.Origin}, {entry.Time})\\n" + string.Concat(entry.Moves.Select(move => move + ";\\n"));\n'):
+            self.assertIn(line, word)
+        # Reading only: the reference's class calls nothing that writes the history, and never looks into a kept branch.
+        for writes in ("Commit(", "Undo(", "Redo(", "RollTo(", "StepBack(", ".Branches"):
+            self.assertNotIn(writes, word)
+
+    def test_an_open_entry_carries_three_tools_that_raise_rows(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        dock = panels[panels.index("public sealed partial class HistoryPanel"):panels.index("    private static Control CursorLine")]
+        self.assertIn("            if (!PlainList && IsOpen(entry.Id)) List.AddChild(EntryTools(t, entry));\n", dock)
+        tools = dock[dock.index("    private Control EntryTools(TokenSet t, HistoryEntry entry)"):dock.index("    // A press raises its row when the host can carry it out")]
+        for raised in ('t, () => Send(HistoryWord.CopyRow, word)), HistoryWord.CopyRow, word));', 't, () => Send(LibraryModel.SaveRow, word)), LibraryModel.SaveRow, word));',
+                       't, () => Send("operation.preview", word)), "operation.preview", word));'):
+            self.assertIn(raised, tools)
+        self.assertEqual(tools.count("() =>"), 3)
+        self.assertIn('PlaceholderText = "Macro name", MaxLength = LibraryModel.NameLength', tools)
+        # The name is asked by the host and sent as the row's argument; the dock saves nothing by itself.
+        self.assertIn('        if (Naming is { } ids && text.Trim() is { Length: > 0 } name) Send(LibraryModel.SaveRow, $"{HistoryWord.Prefix}{ids} {name}");\n', dock)
+        self.assertIn('        if (Naming != null && command != LibraryModel.SaveRow) { Naming = null; named = ""; Refresh(); }\n', dock)
+        self.assertIn('        if (!open.Add(entry)) { open.Remove(entry); if (NamingAt(entry)) { Naming = null; named = ""; } }\n', dock)
+        self.assertIn('        if (Naming is { } asked && !NamesTheLine(asked)) { Naming = null; named = ""; }\n', dock)
+        self.assertNotIn("Library.", dock.replace("LibraryModel.", ""))
+
+    def test_the_sample_carries_out_the_three_rows(self):
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        self.assertIn('"preview.side.next"\n        or HistoryWord.CopyRow;\n', demo)
+        self.assertIn('            case "operation.preview" when HistoryWord.Names(argument): ReplayEntries(argument); break;\n            case "operation.preview":\n', demo)
+        self.assertIn("            case HistoryWord.CopyRow: CopyEntries(argument); break;\n", demo)
+        replay = demo[demo.index("    public void ReplayEntries(string? reference)"):demo.index("    // B16: the id of the dock panel that shows History")]
+        self.assertIn('ShowChecked("preview " + name, "history " + HistoryWord.Said(entries), moves, SampleCheck.Check(moves),', replay)
+        for writes in ("Moves.Commit(", "Preview.Take("):
+            self.assertNotIn(writes, replay)
+        copy = demo[demo.index("    public void CopyEntries(string? reference)"):demo.index("    // A host part that owns a preview's source rebuilds it itself")]
+        self.assertIn("        else if (DisplayServer.HasFeature(DisplayServer.Feature.Clipboard)) DisplayServer.ClipboardSet(Copied);\n", copy)
+        self.assertNotIn("Moves.Commit(", copy)
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("    public string? SaveReason(string? name) => HistoryWord.Names(name) ? SaveFromHistoryReason(name) : session.Preview.Pending switch\n", solve)
+        save = solve[solve.index("            case LibraryModel.SaveRow when HistoryWord.Names(argument):"):solve.index("            case LibraryModel.SaveRow:\n")]
+        self.assertLess(save.index("session.History.AskName(argument!); return true;"), save.index("Library.Save("))
+        self.assertIn('why ??= Library.Save(given, word, $"saved from history {HistoryWord.Said(entries)}");', save)
+        self.assertIn("                    session.History.LetNameGo();\n", save)
+        self.assertIn("if (frame.Model.Docks[DockSide.Right].Open != session.HistoryDock) { frame.Model.ShowDock(DockSide.Right, session.HistoryDock); frame.Flush(); }", save)
+        # Both hosts read the rows' entries before the press, and the shell's sample dock is named to the session.
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        for arm in ("        HistoryWord.CopyRow => Solve.CopyReason(argument),\n", '        "operation.preview" when HistoryWord.Names(argument) => Solve.ReplayReason(argument),\n',
+                    "        Demo.HistoryDock = HistoryPanel;\n"):
+            self.assertIn(arm, mount)
+        lab = text(LAB / "app" / "Live" / "LabFrame.cs")
+        for arm in ("            HistoryWord.CopyRow => Solves.TryGetValue(frame, out LabSolve? copying) ? copying.CopyReason(argument) : NotInSample,\n",
+                    '            "operation.preview" when HistoryWord.Names(argument) => Solves.TryGetValue(frame, out LabSolve? replaying) ? replaying.ReplayReason(argument) : NotInSample,\n'):
+            self.assertIn(arm, lab)
+        # The shell's own code names no history.copy: outside sample mode the row is a draft row it does not carry out.
+        for path in sorted(PROJECT.rglob("*.cs")):
+            self.assertNotIn('"history.copy"', text(path), path.name)
+            self.assertNotIn("HistoryWord", text(path), path.name)
+
+    def test_the_checks_are_registered_and_the_step_is_recorded(self):
+        self.assertIn("(nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),", text(LAB / "tests" / "D03BTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiB.cs")
+        self.assertIn("        HistoryEntriesCopySaveAndReplay(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_HISTORY_TOOLS copies=" + copies.Count + " saved=" + (solve.Library.Records.Count - records) + " twists=" + saved.Word.Count);', lane)
+        self.assertIn("            solve.Library.Unsave(name); solve.Library.Unsave(both);\n", lane)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**B16. The History dock's copy, save and replay.**"):framework.index("**A22. ")]
+        for words in ("ADR-D01.15; D03-P-27", "- **As built:**", "`history.copy` is a draft row with no key", "CR-D03-21", "It never commits", "Different from the step's text",
+                      "the save has no undo"):
+            self.assertIn(words, step)
+        self.assertIn("| CR-D03-21 | `history.copy`, \"Copy history entries as script\" (kind app)", framework)
+        self.assertIn("| 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header", framework)
 
 
 if __name__ == "__main__":

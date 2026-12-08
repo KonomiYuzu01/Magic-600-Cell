@@ -2869,6 +2869,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
 | CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
 | CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
+| CR-D03-21 | `history.copy`, "Copy history entries as script" (kind app): copies entries of the move history to the clipboard as .6cs text, a comment that names each entry and one statement for each move; it reads the history and changes nothing; the argument is `history:` and the entries' ids with commas between them, and none takes the History dock's selected entry | B16 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2940,6 +2941,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
 | 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15 |
 | 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
+| 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field "Macro name" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have | B16 |
 
 ### 12.7 The second wave
 
@@ -3068,6 +3070,37 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   and Replay as preview (`operation.preview` with the entries' word). With nothing selected each says so. Copy is a
   draft row with no key.
 - **Machine:** L, F. 6 hours.
+- **As built:**
+  - An open entry of the History dock carries three tools under its header: Copy, Save as macro and Replay as
+    preview. Each raises a row with the entry as `history:<id>` and never acts by itself: `history.copy`,
+    `macro.save` and `operation.preview`.
+  - The reference is `history:` and an entry's id, or several ids with commas between them. The entries are read
+    in their order in the history, whatever order they are named in. An undone entry is an entry of the line
+    still. An entry on a kept branch is none: its branch's own replay row reaches it. A row that names no entry of
+    the line is refused with its reason, and the hosts read that before the press.
+  - `history.copy` is a draft row with no key, "Copy history entries as script" (CR-D03-21). The text is a comment
+    that names each entry (id, name, origin, time) and then one statement for each of its moves. It goes to the
+    system clipboard where the display has one; a headless run has none, and the sample keeps the last copy for
+    the checks. With no entry named the row takes the dock's selected entry, and with none selected it says so.
+  - `macro.save history:<ids> <name>` saves the entries' word as a macro, as B15 saves a preview's. With no name
+    the host asks for it in the dock: a field takes the Save tool's place in the last of the entries, Enter raises
+    the row with the name, and Esc lets go. A name the Library refuses keeps the field. Another row of the dock
+    lets it go, and so does closing the entry. The history, the preview and the Library's selection stay as they
+    were.
+  - `operation.preview history:<ids>` brings the entries' moves back as one preview, checked like any other, with
+    the source "history" and the ids. It never commits. A commit of one entry's replay is named as the entry was,
+    and a commit of several entries' replay is named by their ids.
+  - Different from the step's text: the tools act on the open entry and not on a selection of several lines. The
+    dock has no gesture that selects several lines, and ADR-D01 fixes none, so a typed row names several entries
+    and the gesture is a row of the owner's sitting. A move line alone is not a reference: the entry is the unit.
+  - In the shell's sample mode the sample's own History dock carries the tools; its controls are not read before
+    the press, so a refused row says why on the status line. Outside sample mode the shell's History dock has no
+    entry, and `history.copy` answers as a draft row the build does not carry out.
+  - Not built: the save has no undo, as B15's has none.
+  - Checks: the console test `D03B16HistoryEntriesAreAWordAndScriptText`, the Look Lab check's line
+    `LOOKLAB_D03_HISTORY_TOOLS`, and the pins in `tests/test_d03_b.py`. The clipboard itself has no evidence here:
+    a headless run has none, and it is a row of the owner's sitting. The A5 sweep's counts are B15's (136, 235,
+    220, 194 and 277 words, 779 clicks on Linux): the sweep opens no entry, so no layout gains a word.
 
 **A22. The palette's selection filter.** ADR-D01.18; D03-L-08.
 - **Add:** opened over a selection, the palette lists the rows that are valid for it, names the selection in its

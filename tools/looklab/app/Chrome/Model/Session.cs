@@ -248,6 +248,60 @@ public sealed class PreviewModel
 public sealed record HistoryEntry(string Id, string Origin, string Name, string Time, string Statement, IReadOnlyList<string> Moves);
 public sealed record HistoryBranch(string From, IReadOnlyList<HistoryEntry> Entries);
 
+// ADR-D03 B16 (D03-P-27; ADR-D01.15 to ADR-D01.17): entries of the move history as a word a row names, and as script
+// text. The reference is "history:<entry id>", or several ids with commas between them: the dock's tools and a typed
+// line spell it the same way. The entries are read in their order in the history, whatever order they are named in.
+// Reading an entry changes nothing: a copy is text, a saved macro is a Library record, and a replay is a preview the
+// solver commits.
+public static class HistoryWord
+{
+    public const string CopyRow = "history.copy";
+    public const string Prefix = "history:";
+    public const string NoEntry = "it needs an entry of the move history, such as history:t-0001";
+    public static string NoSuch(string id) => $"the move history has no entry {id}";
+
+    public static bool Names(string? argument) => argument != null && argument.TrimStart().StartsWith(Prefix, StringComparison.Ordinal);
+    public static string Of(HistoryEntry entry) => Prefix + entry.Id;
+    public static string Of(IEnumerable<string> ids) => Prefix + string.Join(",", ids);
+
+    // "history:<ids>" or "history:<ids> <rest>": the entries' ids, each once, and what follows them (a macro's name),
+    // or null for none. An argument without the prefix is ids alone.
+    public static (IReadOnlyList<string> Ids, string? Name) Split(string? argument)
+    {
+        string text = (argument ?? "").Trim();
+        if (text.StartsWith(Prefix, StringComparison.Ordinal)) text = text[Prefix.Length..].TrimStart();
+        int space = text.IndexOf(' ');
+        string rest = space < 0 ? "" : text[(space + 1)..].Trim();
+        string[] ids = (space < 0 ? text : text[..space]).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToArray();
+        return (ids, rest.Length == 0 ? null : rest);
+    }
+
+    // Why a reference names no entries of the line, or null. An entry on a kept branch is reached through its branch
+    // (session.branch.replay), so it is none here.
+    public static string? Reason(MoveHistory moves, string? argument)
+    {
+        IReadOnlyList<string> ids = Split(argument).Ids;
+        if (ids.Count == 0) return NoEntry;
+        return ids.FirstOrDefault(id => moves.Entries.All(entry => entry.Id != id)) is { } missing ? NoSuch(missing) : null;
+    }
+
+    // The entries a reference names, applied or undone, in their order in the history; none where Reason says why.
+    public static IReadOnlyList<HistoryEntry> Find(MoveHistory moves, string? argument)
+    {
+        if (Reason(moves, argument) != null) return Array.Empty<HistoryEntry>();
+        IReadOnlyList<string> ids = Split(argument).Ids;
+        return moves.Entries.Where(entry => ids.Contains(entry.Id)).ToArray();
+    }
+
+    public static IReadOnlyList<string> Word(IEnumerable<HistoryEntry> entries) => entries.SelectMany(entry => entry.Moves).ToArray();
+    public static string Said(IEnumerable<HistoryEntry> entries) => string.Join(", ", entries.Select(entry => entry.Id));
+
+    // The entries as script text: for each, a comment that names it, then one statement for each move, in order.
+    public static string Script(HistoryEntry entry) =>
+        $"# {entry.Id}: {entry.Name} ({entry.Origin}, {entry.Time})\n" + string.Concat(entry.Moves.Select(move => move + ";\n"));
+    public static string Script(IEnumerable<HistoryEntry> entries) => string.Concat(entries.Select(Script));
+}
+
 // The move history (ADR-D01.14 to ADR-D01.16): committed transactions in order with a rollback cursor. Nothing
 // is rewritten: abandoned redo steps stay as a recoverable branch, and every undo, redo, roll and partial undo
 // is one recorded action.

@@ -30,7 +30,69 @@ internal static partial class Program
         (nameof(D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows), D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows),
         (nameof(D03B14EachBuiltInToolFillsItsSlotAndOnlyReads), D03B14EachBuiltInToolFillsItsSlotAndOnlyReads),
         (nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),
+        (nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),
     };
+
+    // B16 (ADR-D01.15; D03-P-27): entries of the move history as a reference a row names ("history:<ids>"), as a word
+    // and as script text. The entries are read in their order in the history, an undone entry is an entry of the
+    // line still, an entry on a kept branch is none, and reading changes nothing. The lab's registry takes the one
+    // copy row from ADR-D03's draft file, and no key is bound to it.
+    private static void D03B16HistoryEntriesAreAWordAndScriptText()
+    {
+        var moves = new MoveHistory();
+        string a = Twist(117, 2, 1), b = Twist(4, 0, -1), c = Twist(30, 5, 2);
+        HistoryEntry one = moves.Commit("hand", "first", "10:00", "commit first", new[] { a })!;
+        HistoryEntry two = moves.Commit("macro", "Three-cycle A", "10:01", "commit Three-cycle A", new[] { b, c, a })!;
+        HistoryEntry three = moves.Commit("script", "sweep", "10:02", "commit sweep", new[] { c })!;
+        int revision = moves.Revision, actions = moves.Actions.Count;
+
+        // The reference: the prefix, the ids with commas between them, and a name that may follow.
+        Check(HistoryWord.Names("history:t-0001") && HistoryWord.Names("  history:t-0001 Name") && !HistoryWord.Names(null) && !HistoryWord.Names("macro:x") && !HistoryWord.Names("t-0001"),
+            "what names entries of the history");
+        Equal(HistoryWord.Of(two), "history:" + two.Id); Equal(HistoryWord.Of(new[] { one.Id, three.Id }), $"history:{one.Id},{three.Id}");
+        (IReadOnlyList<string> ids, string? name) = HistoryWord.Split($" history:{three.Id},{one.Id},{three.Id}   My macro 2 ");
+        Sequence(ids, new[] { three.Id, one.Id }, "the ids, each once"); Equal(name, "My macro 2", "the name after the ids");
+        Check(HistoryWord.Split("history:" + one.Id) is { Ids.Count: 1, Name: null } && HistoryWord.Split("history:") is { Ids.Count: 0, Name: null } && HistoryWord.Split(null).Ids.Count == 0
+            && HistoryWord.Split(one.Id).Ids.SequenceEqual(new[] { one.Id }), "a reference with no name, with no ids, and ids alone");
+
+        // Why a reference names no entries: none named, or one the line does not have.
+        Equal(HistoryWord.Reason(moves, null), HistoryWord.NoEntry); Equal(HistoryWord.Reason(moves, "history:"), HistoryWord.NoEntry);
+        Equal(HistoryWord.Reason(moves, $"history:{one.Id},t-0099 Name"), HistoryWord.NoSuch("t-0099")); Equal(HistoryWord.NoSuch("t-0099"), "the move history has no entry t-0099");
+        Equal(HistoryWord.Reason(moves, HistoryWord.Of(two)), null);
+        Check(HistoryWord.Find(moves, "history:t-0099").Count == 0 && HistoryWord.Find(moves, $"history:{one.Id},t-0099").Count == 0 && HistoryWord.Find(moves, null).Count == 0,
+            "entries found for a reference that names none");
+
+        // The entries come in their order in the history, whatever order they are named in.
+        Sequence(HistoryWord.Find(moves, $"history:{three.Id},{one.Id} Name"), new[] { one, three }, "the entries' order");
+        Sequence(HistoryWord.Word(HistoryWord.Find(moves, $"history:{three.Id},{two.Id}")), new[] { b, c, a, c }, "the entries' word");
+        Equal(HistoryWord.Said(new[] { one, three }), $"{one.Id}, {three.Id}");
+
+        // Script text: for each entry a comment that names it, then one statement for each move.
+        Equal(HistoryWord.Script(two), $"# {two.Id}: Three-cycle A (macro, 10:01)\n{b};\n{c};\n{a};\n");
+        Equal(HistoryWord.Script(new[] { one, three }), $"# {one.Id}: first (hand, 10:00)\n{a};\n# {three.Id}: sweep (script, 10:02)\n{c};\n");
+        Check(HistoryWord.Script(new[] { one, two, three }).Split('\n', StringSplitOptions.RemoveEmptyEntries).All(line => line.StartsWith("# ", StringComparison.Ordinal) || line.EndsWith(");", StringComparison.Ordinal)),
+            "a line of the script text is neither a comment nor a statement");
+        Check(moves.Revision == revision && moves.Actions.Count == actions && moves.Entries.Count == 3, "reading the history changed it");
+
+        // An undone entry is an entry of the line still; after a commit in its place it is on a kept branch, and none.
+        Check(moves.Undo() && HistoryWord.Reason(moves, HistoryWord.Of(three)) == null && HistoryWord.Find(moves, HistoryWord.Of(three)).Single() == three, "an undone entry is not found");
+        HistoryEntry other = moves.Commit("hand", "other", "10:03", "commit other", new[] { b })!;
+        Check(moves.Branches.Count == 1 && HistoryWord.Reason(moves, HistoryWord.Of(three)) == HistoryWord.NoSuch(three.Id) && HistoryWord.Find(moves, HistoryWord.Of(other)).Single() == other,
+            "an entry on a kept branch is still found, or the new entry is not");
+
+        // The lab's registry takes the copy row, and only it, from ADR-D03's draft file. It has no key.
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        int rows = registry.Order.Count;
+        Check(!registry.Commands.ContainsKey(HistoryWord.CopyRow), "the table has history.copy: take the draft row out of command-rows-d03.json");
+        HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json")); HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
+        Check(registry.Order.Count == rows + 1 && registry.Commands[HistoryWord.CopyRow] is { Label: "Copy history entries as script", Kind: "app" }, "the registry did not take the one copy row");
+        Refuse(() => HistoryRows.AddDrafts(new CommandRegistry(), "{\"commands\": []}"), HistoryWord.CopyRow);
+        CommandRegistry lab = LabRegistry();
+        Equal(Keymap.Parse(Read("data/design/keymap.json"), lab).KeysFor(HistoryWord.CopyRow, null), "", "a key is bound to the copy row");
+        IconSet icons = IconSet.Parse(Read("data/design/icons.json"));
+        Check(icons.Icons["history.copy"] is { Glyph: "copy", Fallback: "C" } && icons.Icons["history.replay"] is { Glyph: "repeat-2", Fallback: "R" }, "the two tools' icons");
+        Equal(CommandIcons.Parse(Read("data/design/command-icons.json")).Icons[HistoryWord.CopyRow], "history.copy");
+    }
 
     // B14 (ADR-D01.76; ADR-D01.61; ADR-D01.70; D03-S-17, D03-S-02, D03-S-13): Residuals, Protection check, Macro facts,
     // Compare macros and Structure on sample results. With Setup search and Cycles they are the seven shipped tools.

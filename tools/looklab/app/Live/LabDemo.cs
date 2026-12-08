@@ -31,7 +31,8 @@ internal sealed class LabDemo
 
     public static bool Handles(string command) => command is "operation.preview" or "operation.execute" or "operation.preview.commit" or "operation.preview.cancel" or "view.preview.open" or
         "view.preview.scrub" or "session.undo" or "session.redo" or "session.undo.partial" or "session.branch.select" or "session.branch.replay" or "session.rollback" or
-        "layout.undo" or "layout.redo" or "layout.roll" or "history.dock.mode" or "history.show" or "history.entry.toggle" or "preview.side.both" or "preview.side.before" or "preview.side.after" or "preview.side.next";
+        "layout.undo" or "layout.redo" or "layout.roll" or "history.dock.mode" or "history.show" or "history.entry.toggle" or "preview.side.both" or "preview.side.before" or "preview.side.after" or "preview.side.next"
+        or HistoryWord.CopyRow;
 
     // Where the command being carried out came from: a typed line never writes the move history.
     public InputSurface Surface { get; set; } = InputSurface.Key;
@@ -106,6 +107,36 @@ internal sealed class LabDemo
         string name = $"replay of the branch after {kept.From}";
         Preview shown = ShowChecked("preview " + name, "kept branch", moves, SampleCheck.Check(moves), "macro", name);
         frame.Say($"{moves.Length} moves of the old line are back as preview #{shown.Id}" + (shown.Status == PreviewStatus.Ready ? "" : ": " + shown.Reason), shown.Status != PreviewStatus.Ready);
+    }
+
+    // ADR-D03 B16 (D03-P-27; ADR-D01.15): entries of the history come back as a preview the solver commits, as a
+    // kept branch's do. The replay never commits, and its effects are evaluated like any other preview's.
+    public void ReplayEntries(string? reference)
+    {
+        if (HistoryWord.Reason(Moves, reference) is { } why) { frame.Say("Replay: " + why, true); return; }
+        IReadOnlyList<HistoryEntry> entries = HistoryWord.Find(Moves, reference); IReadOnlyList<string> moves = HistoryWord.Word(entries);
+        string name = entries.Count == 1 ? entries[0].Name : $"replay of {HistoryWord.Said(entries)}";
+        Preview shown = ShowChecked("preview " + name, "history " + HistoryWord.Said(entries), moves, SampleCheck.Check(moves), entries.Count == 1 ? entries[0].Origin : "macro", name);
+        frame.Say($"History: {HistoryWord.Said(entries)} ({moves.Count} moves) is back as preview #{shown.Id}" + (shown.Status == PreviewStatus.Ready ? "" : ": " + shown.Reason), shown.Status != PreviewStatus.Ready);
+    }
+
+    // B16: the id of the dock panel that shows History; a host that mounts it under another id says so.
+    public string HistoryDock { get; set; } = "history";
+    // B16: the entries a copy names, or the dock's selected entry when the row names none; why there is none, or null.
+    private string? CopyOf(string? reference) => reference ?? (History.Selected is { } id ? HistoryWord.Prefix + id : null);
+    public string? CopyReason(string? reference) => HistoryWord.Reason(Moves, CopyOf(reference));
+    // The text of the last copy, and where a copy goes: a host's own sink, or the system clipboard where the display
+    // has one (a headless run has none). The copy is text and changes nothing of the session.
+    public string? Copied { get; private set; }
+    public Action<string>? Clipboard { get; set; }
+    public void CopyEntries(string? reference)
+    {
+        if (CopyReason(reference) is { } why) { frame.Say("History: " + why, true); return; }
+        IReadOnlyList<HistoryEntry> entries = HistoryWord.Find(Moves, CopyOf(reference));
+        Copied = HistoryWord.Script(entries);
+        if (Clipboard != null) Clipboard(Copied);
+        else if (DisplayServer.HasFeature(DisplayServer.Feature.Clipboard)) DisplayServer.ClipboardSet(Copied);
+        frame.Say($"History: copied {HistoryWord.Said(entries)} as script text ({HistoryWord.Word(entries).Count} moves)");
     }
 
     // A host part that owns a preview's source rebuilds it itself and answers true.
@@ -191,6 +222,7 @@ internal sealed class LabDemo
         {
             // D02-CU-02: the argument is resolved first. A research reference is refused with Research's sentence and any
             // other unknown argument is refused; neither stages a sample, and the previous preview stays as it was.
+            case "operation.preview" when HistoryWord.Names(argument): ReplayEntries(argument); break;
             case "operation.preview":
                 PreviewRequest request = PreviewRequest.Of(argument);
                 if (request.Refusal is { } refused) { frame.Say(refused, true); break; }
@@ -261,6 +293,7 @@ internal sealed class LabDemo
             case "history.show": History.Show(argument == "layout"); break;
             case "history.entry.toggle": if (argument == null) frame.Say("History: it needs the id of an entry", true); else History.Toggle(argument); break;
             case "history.dock.mode": History.SetPlainList(!History.PlainList); break;
+            case HistoryWord.CopyRow: CopyEntries(argument); break;
         }
     }
 }

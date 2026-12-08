@@ -235,6 +235,16 @@
    ],
    "note": "Chooses a version of a document whose file changed on disk since the last exit. It writes no file. Argument: show, keep (exit contents) or file (file on disk).",
    "request": "CR-D03-20"
+  },
+  {
+   "id": "history.copy",
+   "label": "Copy history entries as script",
+   "kind": "app",
+   "contexts": [
+    "any"
+   ],
+   "note": "Copies entries of the move history as .6cs text and changes nothing. Argument: history: and entry ids with commas between; none takes the selected entry.",
+   "request": "CR-D03-21"
   }
  ]
 }

@@ -164,6 +164,14 @@
       "glyph": "git-branch",
       "fallback": "Y"
     },
+    "history.copy": {
+      "glyph": "copy",
+      "fallback": "C"
+    },
+    "history.replay": {
+      "glyph": "repeat-2",
+      "fallback": "R"
+    },
     "mark.jumble": {"glyph": "square-dashed-bottom", "fallback": "J"},
     "panel.capmap": {"glyph": "map", "fallback": "Cm"},
     "mark.pending": {
