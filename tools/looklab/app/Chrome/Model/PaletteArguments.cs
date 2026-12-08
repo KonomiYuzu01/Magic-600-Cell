@@ -1,0 +1,86 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Magic600.Chrome;
+
+// The acceptance run of 8 December 2026 (A1): the argument a palette row takes. Words: what the help line names and
+// argument entry asks for. Example: one argument of that form, as typed after the row's id. Kinds: the command table's
+// kinds of its words, in order, which read the last words of a filter as the argument (ArgumentReader). Needed: the
+// row never runs without it; a row that also runs bare (orbit.switch steps to the next orbit) is not Needed.
+public sealed record ArgumentForm(string Words, string Example, IReadOnlyList<string> Kinds, bool Needed = true);
+
+// The acceptance run of 8 December 2026 (A1 b): one word read as an argument of a kind: a position (p0412), a piece
+// (pc0012), an object (either of them), an orbit (O12), a cap number (91), or one value of a choice (A|B). The word comes
+// back spelled as the row's handler reads it, or null where it is no such argument. It reads; it never runs a row.
+public static class ArgumentReader
+{
+    // The cap naming row is a draft row with no typed arguments: its number is this kind.
+    public const string CapNumber = "CapNumber";
+
+    public static string? Read(string kind, string word)
+    {
+        string clean = word.Trim();
+        if (clean.Length == 0) return null;
+        switch (kind.TrimEnd('?'))
+        {
+            case "PositionId": return Numbered(clean, "p");
+            case "PieceId": return Numbered(clean, "pc");
+            case "CanonicalObjectRef": return Numbered(clean, "pc") ?? Numbered(clean, "p");
+            case "OrbitId": return Numbered(clean, "O");
+            case CapNumber: return Digits(clean) ? clean : null;
+        }
+        // A choice between listed values; a union of references is no choice (CallLine reads it the same way).
+        string[] values = kind.Split('|').Select(value => value.Trim()).ToArray();
+        if (values.Length < 2 || values.All(value => value.EndsWith("Ref", StringComparison.Ordinal))) return null;
+        return values.FirstOrDefault(value => string.Equals(value, clean, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // A prefix and digits, the prefix in either case; it comes back as the handlers spell it ("P0412" is p0412).
+    private static string? Numbered(string word, string prefix) =>
+        word.Length > prefix.Length && word.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && Digits(word.Substring(prefix.Length))
+            ? prefix + word.Substring(prefix.Length) : null;
+
+    private static bool Digits(string text) => text.Length > 0 && text.All(c => c is >= '0' and <= '9');
+}
+
+// The acceptance run of 8 December 2026 (A1, A2, A4): the argument forms of the rows the sample carries out. Set Target
+// takes one position (the sample reads its Wanted piece from the position), Assign Buffer a role and a position, Locate
+// a piece or a position of the working orbit, the orbit switch an orbit, and the cap naming row of the shell's sample
+// mode a cap number. The switch and the cap row also run bare: the switch steps and the cap row opens its prompt.
+public static class SampleArguments
+{
+    private static readonly IReadOnlyDictionary<string, ArgumentForm> Forms = new Dictionary<string, ArgumentForm>(StringComparer.Ordinal)
+    {
+        ["target.current.set"] = new("a position such as p0412", "p0412", new[] { "PositionId" }),
+        ["buffer.assign"] = new("the role A or B and a position such as p3599", "B p3599", new[] { "A|B", "PositionId" }),
+        [ObjectRows.LocateRow] = new("a piece such as pc0012 or a position such as p0012 of the working orbit", "pc0012", new[] { "CanonicalObjectRef" }),
+        ["orbit.switch"] = new("an orbit such as O12", "O12", new[] { "OrbitId" }, false),
+        ["jumble.cap.name"] = new("a cap number such as 91", "91", new[] { ArgumentReader.CapNumber }, false),
+    };
+
+    public static ArgumentForm? Form(string command) => Forms.TryGetValue(command, out ArgumentForm? form) ? form : null;
+}
+
+// The acceptance run of 8 December 2026 (A4): the A and B keys' step (buffer.assign with a role alone) passes the Target
+// and the other buffer, as the Target's own step (E) passes both buffers (T3-M2-2), so a step never makes an ill-formed
+// tuple; where every unfinished position is one of them it refuses and says so. A position the solver names outright,
+// and any other argument, goes to AssignBuffer as it was, and is taken as named.
+public static class BufferSteps
+{
+    public static string? AssignBufferPassing(this SolvingDemo demo, string? argument)
+    {
+        string role = (argument ?? "").Trim().ToUpperInvariant();
+        if (role is not ("A" or "B")) return demo.AssignBuffer(argument);
+        SolvingState state = demo.State;
+        int? now = role == "A" ? state.BufferA : state.BufferB, other = role == "A" ? state.BufferB : state.BufferA;
+        IReadOnlyList<int> unfinished = state.Unfinished();
+        int[] open = unfinished.Where(p => p != state.Target && p != other).ToArray();
+        if (open.Length == 0)
+            return unfinished.Count == 0 ? "no unfinished position is listed in this orbit"
+                : "every unfinished position in this orbit is the Target or Buffer " + (role == "A" ? "B" : "A");
+        // The next unfinished position after the buffer's own, in position-id order, round and round (SolvingDemo.Step).
+        int to = open.FirstOrDefault(p => now == null || p > now, open[0]);
+        return demo.AssignBuffer(role + CallLine.Join + OrbitAtlas.Position(to));
+    }
+}
