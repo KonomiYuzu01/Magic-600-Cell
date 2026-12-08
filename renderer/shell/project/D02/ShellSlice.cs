@@ -198,8 +198,9 @@ public static class ShellSlice
         return _code = HostLibrary.Ok;
     }
 
-    public static string? Line(int? cap) => cap == null ? null
-        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null);
+    // The acceptance run of 8 December 2026 (A10): `named` is false while Local draws its default cap and no cap is named.
+    public static string? Line(int? cap, bool named) => cap == null ? null
+        : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named);
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>
     public static unsafe void Style(ref HostLibrary.ViewStyle style, uint slot, float[]? palette)

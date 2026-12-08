@@ -178,6 +178,8 @@ internal static class LabFrame
             "operation.preview" when HistoryWord.Names(argument) => Solves.TryGetValue(frame, out LabSolve? replaying) ? replaying.ReplayReason(argument) : NotInSample,
             // ADR-D03 C25: the three object rows read the working orbit and the selection before the press.
             ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,
+            // The acceptance run of 8 December 2026 (A11): a switch that names the working orbit is refused before it runs.
+            "orbit.switch" => Solves.TryGetValue(frame, out LabSolve? switching) ? OrbitSwitch.Reason(switching.Demo.State, argument) : null,
             _ when LabDemo.Handles(command) || LabSolve.Handles(command) => null,
             _ => NotInSample,
         };

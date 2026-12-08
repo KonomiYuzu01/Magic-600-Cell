@@ -28,6 +28,9 @@ public sealed partial class ReadoutRow : HFlowContainer
     private readonly HashSet<int> shownMarked = new();
     private TokenSet? shownTokens;
 
+    // The acceptance run of 8 December 2026 (A10): the row's screen words, each value with its name (ScreenText).
+    public string Words => ReadoutSlot.Line(shownSlots);
+
     // The slots, with the positions whose numeral changed at this revision marked (ReadoutChanges).
     public void Show(IReadOnlyList<ReadoutSlot> slots, IReadOnlySet<int> marked)
     {

@@ -59,6 +59,15 @@ public sealed class CommandRegistry
             string words = label.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(label.Name, "an empty label");
             commands[label.Name] = command with { Label = words };
         }
+        // The acceptance run of 8 December 2026 (A9): a row's help may be shipped beside its label, where the table's
+        // note is empty, so the lock rows say which lock kind they set.
+        if (d.RootElement.TryGetProperty("help", out JsonElement helps))
+            foreach (JsonProperty help in helps.EnumerateObject())
+            {
+                if (!commands.TryGetValue(help.Name, out ChromeCommand? command)) throw J.Error(help.Name, "help for an unknown command");
+                string words = help.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(help.Name, "empty help");
+                commands[help.Name] = command with { Help = words };
+            }
     }
 
     public static string Location(string id) => id.Contains('.') ? id.Substring(0, id.IndexOf('.')) : id;
@@ -263,7 +272,8 @@ public static class SampleSelections
         string name = OrbitAtlas.Name(orbit);
         return new PaletteSelection(PaletteSelection.Orbit, name, "orbit " + name)
         {
-            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow ? name : null,
+            // The acceptance run of 8 December 2026 (A11): view.residuals takes the orbit too, so it is not "not taken".
+            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow or ResidualsView.Row ? name : null,
         };
     }
 

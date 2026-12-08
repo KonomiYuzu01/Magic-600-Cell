@@ -35,8 +35,12 @@ public static class ScreenText
             SignatureMarks marks => marks.TooltipText,
             // ADR-D01.65: the rail's locks are drawn; their words are the cells' lock lines.
             RailCells cells => cells.LockWords,
+            // The acceptance run of 8 December 2026 (A12): each cell's state, in the rail's own group, not the locks'.
+            OrbitRail rail => rail.StateWords,
             // ADR-D03 D15: an instrument's glyph is drawn; its words are its tooltip, the value's word and its letter.
             InstrumentMark mark => mark.TooltipText,
+            // The acceptance run of 8 December 2026 (A10): a readout row's values each with its name, before its labels.
+            ReadoutRow readout => readout.Words,
             _ => null,
         };
         if (!string.IsNullOrWhiteSpace(text)) lines.Add((group, text.Trim()));

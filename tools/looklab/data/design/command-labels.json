@@ -27,7 +27,8 @@
     "filter.preset": "Stage focus layer preset",
     "filter.save": "Save focus layer",
     "filter.load": "Load focus layer for review",
-    "structure.filter.compose": "Compose focus layer"
+    "structure.filter.compose": "Compose focus layer",
+    "protection.orbit.set": "Lock orbit"
   },
   "aliases": {
     "target.current.set": "wanted \u00b7 position",
@@ -40,6 +41,11 @@
     "filter.preset": "piece filter · Piece Filter · filter",
     "filter.save": "piece filter · Piece Filter · filter",
     "filter.load": "piece filter · Piece Filter · filter",
-    "structure.filter.compose": "piece filter · Piece Filter · filter"
+    "structure.filter.compose": "piece filter · Piece Filter · filter",
+    "protection.orbit.set": "set protected orbits · protect orbit"
+  },
+  "help": {
+    "protection.orbit.set": "Sets the whole-orbit lock on the orbit named. Its position, identity and block locks stay as they are.",
+    "protection.orbit.unlock": "Lifts the whole-orbit lock from the orbit named. Its position, identity and block locks stay as they are."
   }
 }

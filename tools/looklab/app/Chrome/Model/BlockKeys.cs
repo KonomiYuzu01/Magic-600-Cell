@@ -59,6 +59,16 @@ public static class BlockKeys
         : command is ProtectRow or ReleaseRow ? (Position(argument) == null ? BadPosition : null)
         : "nothing to do for " + argument;
 
+    // The acceptance run of 8 December 2026 (A9): an orbit row is unavailable, with its reason, before it runs where
+    // the orbit already has the lock it sets or lacks the lock it lifts. Other rows read their argument alone here.
+    public static string? StateReason(string command, string? argument, SolvingState state)
+    {
+        if (ArgumentReason(command, argument) is { } bad) return bad;
+        if (command is not (OrbitSetRow or OrbitUnlockRow)) return null;
+        int orbit = Orbit(argument)!.Value; bool whole = state.Residuals[orbit].Protection.HasFlag(ProtectionKinds.Orbit);
+        return whole == (command == OrbitSetRow) ? $"{OrbitAtlas.Name(orbit)} is {(whole ? "already locked" : "not locked")}" : null;
+    }
+
     private static int? Position(string? text) =>
         text != null && text.Length > 1 && text[0] == 'p' && int.TryParse(text.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
 
@@ -78,12 +88,11 @@ public static class BlockKeys
     public static string? Run(string command, string? argument, SolvingDemo demo, BlockSet blocks, PositionLocks locks, string? selected, out string said)
     {
         SolvingState state = demo.State; int orbit = state.Orbit; said = "";
-        if (ArgumentReason(command, argument) is { } bad) return bad;
+        if (StateReason(command, argument, state) is { } bad) return bad;
         if (command is OrbitSetRow or OrbitUnlockRow)
         {
             // The whole-orbit kind alone changes: the kinds the orbit has besides stay, and show again after an unlock.
-            int locked = Orbit(argument)!.Value; OrbitResidual residual = state.Residuals[locked]; bool whole = residual.Protection.HasFlag(ProtectionKinds.Orbit);
-            if (whole == (command == OrbitSetRow)) return $"{OrbitAtlas.Name(locked)} is {(whole ? "already locked" : "not locked")}";
+            int locked = Orbit(argument)!.Value; OrbitResidual residual = state.Residuals[locked];
             residual.Protection = command == OrbitSetRow ? residual.Protection | ProtectionKinds.Orbit : residual.Protection & ~ProtectionKinds.Orbit;
             said = $"{(command == OrbitSetRow ? "Locked" : "Unlocked")} {OrbitAtlas.Name(locked)}: {Protections.Words(residual.Protection)}";
             return null;

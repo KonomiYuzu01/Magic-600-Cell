@@ -59,8 +59,10 @@ public sealed class SessionTimer
     }
 }
 
+// Sample: the facts are a sample session's (the acceptance run of 8 December 2026, A15), where a fact with no row of
+// its own reads "sample" in place of "waits for its row"; it still counts as waiting.
 public sealed record SessionFacts(int Entries, int Moves, int Completions, string? LogHead, int? Revision,
-    string? StateHash, string? Session, string? Model, string? Build);
+    string? StateHash, string? Session, string? Model, string? Build, bool Sample = false);
 public sealed record SessionFact(string Name, string Value, bool Waiting);
 public sealed record SessionLamp(string Slot, string Word, bool Lit, string Tip);
 
@@ -119,7 +121,8 @@ public sealed class SessionCellModel
         Fact("build", facts.Build),
     };
 
-    private static SessionFact Fact(string name, string? value) => new(name, value ?? "waits for its row", value == null);
+    public const string Waits = "waits for its row", SampleWord = "sample";
+    private SessionFact Fact(string name, string? value) => new(name, value ?? (facts.Sample ? SampleWord : Waits), value == null);
 
     // ADR-D03 B4 (D03-S-15, R4 .71): the state hash the cell shows on sample data. In sample mode on the base puzzle
     // (600-cell-Full, the state the shell opens with), it is the head's full-state digest as the host reads it at each

@@ -84,8 +84,10 @@ internal sealed class SampleMount
         Solve = new LabSolve(frame, root, seconds, run, Demo, Places?.Projector(Global), Places is { } local ? LocalPlace(local) : null);
         frame.SetContent("library", Solve.LibraryView);
         frame.SetStrip(Solve.Bars(Demo.Bar));
-        // The key map: shown while the help key is held, pinned by a short press.
-        Keys = new KeyMapPanel(frame, registry); frame.Overlays.AddChild(Keys); Keys.List += sheet.Open;
+        // The key map: shown while its key is held, pinned by a short press. The acceptance run of 8 December 2026 (A13):
+        // its key is the key list's (Shift+/), as keymap.json binds help.open "keys", so F1 reads contextual help here
+        // too (ADR-D01.73), as it does outside sample mode.
+        Keys = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys }; frame.Overlays.AddChild(Keys); Keys.List += sheet.Open;
         foreach ((string key, string label) in new[] { ("O", "Orbit jump: hold, then two digits"), ("F4", "Command bar"), ("F10", "Inactive cells"), ("F11", "Next demo state"),
             ("F12", "Panel states (demo)"), ("6", "Pick layer"), ("7", "Pick layer"), ("8", "Pick layer"), ("9", "Pick layer"), ("0", "Pick layer") }) Keys.Host[key] = label;
         scripts = new LabScripts(frame, Demo, Inspect, registry, keymap, root, run, k =>
@@ -265,6 +267,8 @@ internal sealed class SampleMount
         "operation.preview" when HistoryWord.Names(argument) => Solve.ReplayReason(argument),
         // ADR-D03 C25: the three object rows read the working orbit and the selection before the press.
         ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),
+        // The acceptance run of 8 December 2026 (A11): a switch that names the working orbit is refused before it runs.
+        "orbit.switch" => OrbitSwitch.Reason(Solve.Demo.State, argument),
         _ => null,
     };
 

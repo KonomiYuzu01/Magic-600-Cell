@@ -194,7 +194,8 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
         if (classes != null)
         {
             foreach (Node child in classes.GetChildren()) { classes.RemoveChild(child); child.QueueFree(); }
-            foreach ((string name, string numeral) in state.Classes(state.Orbit))
+            // The acceptance run of 8 December 2026 (A11): no wrong buffer occupant is counted while no buffer is set.
+            foreach ((string name, string numeral) in ResidualClasses.Of(state, state.Orbit))
             {
                 var row = new HBoxContainer(); Label words = ChromeWidgets.Text(name, "MicroLabel"); words.SizeFlagsHorizontal = SizeFlags.ExpandFill; row.AddChild(words);
                 Label number = ChromeWidgets.Text(Undefined ? Numeral.Undefined.Word : numeral, "ReadoutLabel");

@@ -1587,8 +1587,9 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn("        for (Node? at = GetViewport()?.GuiGetHoveredControl(); at != null && at != this; at = at.GetParent())\n", on)
         self.assertIn('            if (at.HasMeta("library_record")) return at.GetMeta("library_record").AsString() == name && IsAncestorOf(at);\n', on)
         self.assertNotIn("GetGlobalMousePosition", on)
-        # The sample's spelling: the orbit for the switch and the two locks, the macro for its preview and selection.
-        self.assertIn('            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow ? name : null,\n', model)
+        # The sample's spelling: the orbit for the switch, the two locks and the residual view (the acceptance run of
+        # 8 December 2026, A11), the macro for its preview and selection.
+        self.assertIn('            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow or ResidualsView.Row ? name : null,\n', model)
         self.assertIn('            Spell = command => command switch { "macro.select" => record.Name, "operation.preview" => LibraryModel.PreviewRequest(record.Name), _ => null },\n', model)
 
     def test_the_checks_and_the_record(self):

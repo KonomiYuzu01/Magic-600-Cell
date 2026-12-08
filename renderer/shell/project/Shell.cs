@@ -901,7 +901,7 @@ public partial class Shell : Control
         // ADR-D01's view.local: a hidden Local keeps its cap and the shared camera; the host stops drawing it.
         var hidden = _chrome?.Frame.LocalHide.Hidden == true;
         _chrome?.LocalLine(hidden ? HiddenLocalWords : D02.ShellRaw.Line(cap) ?? D02.ShellLocal.Plan.Words);
-        _chrome?.SliceLine(!hidden && _session && D02.ShellLocal.Plan.Jumble && !D02.ShellRaw.On ? D02.ShellSlice.Line(cap) : null);
+        _chrome?.SliceLine(!hidden && _session && D02.ShellLocal.Plan.Jumble && !D02.ShellRaw.On ? D02.ShellSlice.Line(cap, _chrome?.Jumble?.Naming.Named != null) : null);
         if (cap == _localCap && _localRaw == D02.ShellRaw.Focus && hidden == _localHidden)
         {
             return;

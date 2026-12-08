@@ -318,6 +318,9 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         frame.Overlays.AddChild(palette);
+        // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
+        // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
+        palette.Closed += () => frame.Unsay(line => line.EndsWith(KeyNotice.Separator + registry.Commands["command.find"].Label, StringComparison.Ordinal));
         var sheet = new ShortcutSheet(registry, keymap, () => frame.Tokens);
         frame.Overlays.AddChild(sheet);
         var helpCard = new HelpCard(() => frame.Tokens);
@@ -812,13 +815,15 @@ public sealed class ShellChrome
                 frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);
             // B6: the Jumble host in Solve, fed at each shown revision; Local shows its sections.
             var (names, empty, nothing) = ShellJumble.Words(folder);
-            // B32 findings: in sample mode the key map holds the help key (ADR-D01.74), so Local's hint names the key
-            // that opens the palette there; outside sample mode F1 with no help topic opens the palette (PR 446's reading).
-            // The cap map's refusal ("F1 › jumble.cap.unname") is routed the same way.
+            // B32 findings: in sample mode Local's hint names the key that opens the palette; outside sample mode F1 with
+            // no help topic opens the palette (PR 446's reading). The cap map's refusal ("F1 › jumble.cap.unname") is
+            // routed the same way. The acceptance run of 8 December 2026 (A13): the sample's key map is on Shift+/ now,
+            // and F1 is contextual help, which opens the palette only off every help topic, so the hint keeps the
+            // palette's own key.
             Func<string, string>? paletteWords = null;
             if (sample != null)
             {
-                string? taken = sample.Keys.ShowKey ?? keymap.Bindings.FirstOrDefault(b => b.Command == "help.open")?.Key;
+                string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == "help.open" && b.Argument == null)?.Key;
                 string paletteKeys = keymap.KeysFor("command.find", null);
                 paletteWords = words => ShellJumble.PaletteRoute(words, taken, paletteKeys);
                 empty = paletteWords(empty);

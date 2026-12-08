@@ -20,6 +20,7 @@ public sealed record StripChange(string Slot, string Word, string Before, string
 public sealed record StripDelta(string? By, string OrbitBefore, string OrbitAfter, IReadOnlyList<StripChange> Cells)
 {
     public const string Unset = "unset", Arrow = " → ", Nothing = "the strip did not change", Someone = "a command";
+    public const string NoUndo = "not undoable";
     public bool OrbitChanged => OrbitBefore != OrbitAfter;
 
     // The state's word beside a cell's name: said in words, never by colour alone (the strip's view shows the same).
@@ -61,7 +62,11 @@ public sealed record StripDelta(string? By, string OrbitBefore, string OrbitAfte
             int unset = Cells.Count(c => c.Unset), other = Cells.Count - unset;
             var parts = new List<string>();
             if (unset > 0) parts.Add(Cell(unset) + " unset");
-            if (other > 0) parts.Add(unset > 0 ? other + " changed" : Cell(other) + " changed");
+            // The acceptance run of 8 December 2026 (A11): Undo read unavailable after a switch had unset roles, so the
+            // notice says the switch is not undone, in place of the other cells' count, which keeps a key line's words;
+            // those cells keep their edge and their hover readout.
+            if (unset > 0) parts.Add(NoUndo);
+            else if (other > 0) parts.Add(Cell(other) + " changed");
             return "Orbit " + OrbitBefore + Arrow + OrbitAfter + (parts.Count > 0 ? "; " + string.Join(", ", parts) : "");
         }
         if (Cells.Count == 0) return Nothing;

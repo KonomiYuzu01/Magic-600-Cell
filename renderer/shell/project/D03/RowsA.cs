@@ -145,6 +145,9 @@ public sealed class RowsA : IShellRows
         SettingsList.Row => SettingsList.Reason(Settings?.Invoke(), argument),
         // A17: the edit's own refusal, on the keys the sample store keeps; without that store there is nowhere to keep it.
         RadialEdits.Row => RowsC.Sample?.Invoke() is { } keeper ? keeper.RadialEditReason(argument) : RadialEdits.NoStore,
+        // The acceptance run of 8 December 2026 (A9): an orbit lock row reads unavailable, with its reason, where the
+        // sample's orbit already has the lock it sets or lacks the lock it lifts.
+        _ when BlockKeys.Handles(command) && BlockKeys.ArgumentReason(command, argument) == null && RowsC.Sample?.Invoke() is { } held => BlockKeys.StateReason(command, argument, held.Solve.Demo.State),
         _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
         // A23: the rail says an armed jump, so the row needs the rail on screen.
         ArmedJump.Row => ArmedJump.Reason(argument, RowsC.Sample?.Invoke()?.Solve.Rail is { } shown && shown.IsVisibleInTree()),

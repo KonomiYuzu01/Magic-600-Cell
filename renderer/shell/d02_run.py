@@ -53,7 +53,8 @@ LOCAL_EMPTY = "Name a cap: click a numbered cap on the cap map, or F1 › jumble
 # Local is never empty (owner, 26 November 2026): with a state bound and no cap named it draws the lowest cap, cap 0,
 # and its readout says so with the empty sentence as the hint (LocalCap.Words); the default is never named.
 LOCAL_DEFAULT = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY
-# B32 findings: in sample mode the key map holds F1 (ADR-D01.74), so the hint names the palette's Space there.
+# B32 findings: in sample mode the hint names the palette's Space (F1 is contextual help, which opens the palette only off
+# every help topic; the acceptance run of 8 December 2026, A13, moved the sample's key map to Shift+/).
 LOCAL_EMPTY_SAMPLE = LOCAL_EMPTY.replace("F1 ›", "Space ›")
 LOCAL_DEFAULT_SAMPLE = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY_SAMPLE
 RECORD = "d02-run.json"
