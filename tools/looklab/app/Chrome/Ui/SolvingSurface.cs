@@ -244,6 +244,9 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
             if (cell.Slot == "target" && Demo.Setup is { } setup)
             {
                 var slot = new SetupSlotView(setup, tokens);
+                // The acceptance run of 8 December 2026 (A8): the slot reads the draft, so a row's fill button is off
+                // with its reason before any press.
+                slot.Draft = Demo.Draft;
                 slot.Command += (command, argument) => Safe.Raise(Command, command, argument);
                 box.AddChild(slot);
             }

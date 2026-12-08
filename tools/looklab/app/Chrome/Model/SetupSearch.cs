@@ -143,15 +143,33 @@ public sealed class SetupSearch
     public string? Fill(string? argument, OperationDraft draft, UserEvent? asked)
     {
         if (Pick(argument, out SetupRow? row) is { } why) return why;
-        if (draft.Route == InputRoute.Direct) return "the draft is in Direct: a setup row fills the draft's Prepare and Cleanup";
-        if (draft.Twists(1).Count == 0) return "Core is empty: place your macro in Core first; a setup row fills Prepare and Cleanup around it, never a whole placement";
-        string[] prepare = draft.Twists(0).ToArray(), cleanup = draft.Twists(2).ToArray();
-        bool ours = filled is { } f && f.Prepare.SequenceEqual(prepare) && f.Cleanup.SequenceEqual(cleanup);
-        if ((prepare.Length > 0 || cleanup.Length > 0) && !ours) return "Prepare or Cleanup holds your own twists: clear them first; a setup row never replaces them";
+        if (FillReason(draft) is { } refused) return refused;
         Ledger.Record("apply", "setup row " + row!.Number + " into Prepare and Cleanup", asked);
         filled = (row.Word.ToArray(), row.Inverse.ToArray());
         draft.Surround(row.Word, row.Inverse);
         return null;
+    }
+
+    // The acceptance run of 8 December 2026 (A8): the Fill buttons looked ready while Core was empty and refused only
+    // after a press. Why the draft takes no row now, whichever row, or null: the slot reads it before any press.
+    public string? FillReason(OperationDraft draft)
+    {
+        if (draft.Route == InputRoute.Direct) return "the draft is in Direct: a setup row fills the draft's Prepare and Cleanup";
+        if (draft.Twists(1).Count == 0) return "Core is empty: place your macro in Core first; a setup row fills Prepare and Cleanup around it, never a whole placement";
+        string[] prepare = draft.Twists(0).ToArray(), cleanup = draft.Twists(2).ToArray();
+        bool ours = filled is { } f && f.Prepare.SequenceEqual(prepare) && f.Cleanup.SequenceEqual(cleanup);
+        return (prepare.Length > 0 || cleanup.Length > 0) && !ours ? "Prepare or Cleanup holds your own twists: clear them first; a setup row never replaces them" : null;
+    }
+
+    // The acceptance run of 8 December 2026 (A8): four buttons were titled "Fill" and four "Alone". Each title says what
+    // the button does with its row, so no two buttons of the slot share one.
+    public static string FillTitle(int row) => "Row " + row.ToString(CultureInfo.InvariantCulture) + " around Core";
+    public static string AloneTitle(int row) => "Row " + row.ToString(CultureInfo.InvariantCulture) + " alone";
+    // A row's fill button's tooltip: what it does, or why it is off (RowGate's words).
+    public static string FillTip(int row, string? why)
+    {
+        string n = row.ToString(CultureInfo.InvariantCulture);
+        return why != null ? RowGate.Prefix + why : "Prepare and Cleanup around your Core: row " + n + " and its inverse (setup.row.use " + n + ")";
     }
 
     // operation.preview setup:n: row n's setup alone as the preview; the draft keeps its twists.

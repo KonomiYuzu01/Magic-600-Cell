@@ -13,12 +13,15 @@ namespace Magic600.Chrome;
 public static class SampleCheck
 {
     public static readonly IReadOnlyList<string> Orbits = Array.AsReadOnly(new[] { "sample orbit 1", "sample orbit 2", "sample orbit 3", "sample orbit 4", "sample orbit 5" });
-    public static readonly IReadOnlyList<int> Totals = Array.AsReadOnly(new[] { 120, 720, 1200, 600, 2400 });
+    public static readonly IReadOnlyList<int> Totals = Array.AsReadOnly(new[] { 120, 1440, 3600, 1440, 2400 });
     // The protected orbit of the samples: sample orbit 4 is locked.
     public const int Locked = 3;
     // Where the five sample orbits are drawn on the orbit rail, for the effect signature (sample mapping, demo
-    // data): O34, O06, O00 and O02 have the sample orbit's piece count, and O17 stands for the locked one.
-    public static readonly IReadOnlyList<int> RailOrbits = Array.AsReadOnly(new[] { 34, 6, 0, 17, 2 });
+    // data): each has its rail orbit's piece count. O17, locked in the mid-solve state, stands for the locked one.
+    // The acceptance run of 8 December 2026 (A14): the free sample orbits were drawn on O06, O00 and O02, which the
+    // mid-solve state locks, so a signature moved locked orbits while the check said they were untouched. They are
+    // drawn on O28, O11 and O33, which no lock holds there (nor in the fresh state).
+    public static readonly IReadOnlyList<int> RailOrbits = Array.AsReadOnly(new[] { 34, 28, 11, 17, 33 });
     public const string LockedReason = "it moves a protected orbit: sample orbit 4 is locked";
     public const string NotTwists = "a move is not a typed twist, and Look Lab has no engine to check it";
     public const string Mark = " (sample rule, demo data)";
@@ -135,6 +138,18 @@ public static class PreviewSamples
     // Samples that share a source share its author class.
     public static PreviewOrigin? OriginOf(string source) =>
         All.FirstOrDefault(s => s.Source == source) is { } sample ? new PreviewOrigin(sample.Provenance, sample.Author) : null;
+}
+
+// The acceptance run of 8 December 2026 (A14): a preview asked for with every phase empty staged the next sample,
+// labelled "own macro", and the save kept that word with own-macro provenance. A sample's word is no word of the
+// solver's: a host notes which preview a sample staged, and that preview is never saved as a macro.
+public sealed class SampleStaging
+{
+    public const string NothingToSave = "the preview was made from no input of yours: it shows a sample word, so there is nothing to save";
+    private int? staged;
+    public void Staged(Preview preview) => staged = preview.Id;
+    public bool Holds(Preview? pending) => pending != null && pending.Id == staged;
+    public string? SaveReason(Preview? pending) => Holds(pending) ? NothingToSave : null;
 }
 
 // Where a command came from. A typed line (the command bar, the console and the palette's typed mode) never

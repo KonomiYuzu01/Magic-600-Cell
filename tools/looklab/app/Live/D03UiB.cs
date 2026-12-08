@@ -300,12 +300,12 @@ internal static class D03UiB
             ScriptPanelHost slot = Find<ScriptPanelHost>(frame).Single(h => h.PanelId == CyclesTool.PanelId);
             Require(slot.Author == AuthorClass.BuiltIn && slot.Spec?.Title == CyclesTool.Name && slot.Spec.Program == CyclesTool.Program, fault, "the panel is not mounted as a built-in tool's");
             // An orbit's button shows that orbit.
-            Part<Button>(Part<CyclesPanel>(frame, CyclesPanel.PanelName), CyclesPanel.OrbitName(6)).EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            Part<Button>(Part<CyclesPanel>(frame, CyclesPanel.PanelName), CyclesPanel.OrbitName(28)).EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
             CyclesPanel panel = Part<CyclesPanel>(frame, CyclesPanel.PanelName);
             CyclesShown shown = panel.Shown;
-            CyclesRead read = shown.Drawn ?? throw new Exception("d03-ui B: the sample macro has no cycles on O06: " + shown.Refusal);
-            Require(shown.Orbit == 6 && Part<Label>(panel, CyclesPanel.TitleName).Text == "Three-cycle A on O06" && Part<Button>(panel, CyclesPanel.OrbitName(6)).ButtonPressed
-                && !Part<Button>(panel, CyclesPanel.OrbitName(0)).ButtonPressed, fault, "an orbit's button did not show its orbit");
+            CyclesRead read = shown.Drawn ?? throw new Exception("d03-ui B: the sample macro has no cycles on O28: " + shown.Refusal);
+            Require(shown.Orbit == 28 && Part<Label>(panel, CyclesPanel.TitleName).Text == "Three-cycle A on O28" && Part<Button>(panel, CyclesPanel.OrbitName(28)).ButtonPressed
+                && !Part<Button>(panel, CyclesPanel.OrbitName(11)).ButtonPressed, fault, "an orbit's button did not show its orbit");
             Require(Part<Control>(panel, CyclesPanel.OrbitsName).GetChildren().Select(child => child.Name.ToString()).SequenceEqual(shown.Orbits.Select(o => CyclesPanel.OrbitName(o.Orbit)))
                 && shown.Orbits.All(o => Part<Button>(panel, CyclesPanel.OrbitName(o.Orbit)).TooltipText == CyclesTool.OrbitTip(o.Orbit, o.Moved)), fault,
                 "the orbits' buttons are not the orbits the read covers, each with what the operation does to it");
@@ -334,7 +334,7 @@ internal static class D03UiB
             // It follows the Library's selection and keeps its orbit.
             Require(solve.Library.Select("Swap pair B") == null, fault, "the second sample macro is not in the Library"); frame.Flush();
             panel = Part<CyclesPanel>(frame, CyclesPanel.PanelName);
-            Require(panel.Shown.Operation == "Swap pair B" && panel.Shown.Orbit == 6 && Part<Label>(panel, CyclesPanel.TitleName).Text == "Swap pair B on O06", fault,
+            Require(panel.Shown.Operation == "Swap pair B" && panel.Shown.Orbit == 28 && Part<Label>(panel, CyclesPanel.TitleName).Text == "Swap pair B on O28", fault,
                 "the panel does not follow the Library's selection, or lost its orbit");
             Require(state.Revision == revision && solve.Demo.State == state, fault, "the Cycles panel changed the state");
             GD.Print("LOOKLAB_D03_CYCLES panes=" + panes.Count + " arrows=" + panes[1].Arrows.Count + " cycles=" + read.Cycles.Count);

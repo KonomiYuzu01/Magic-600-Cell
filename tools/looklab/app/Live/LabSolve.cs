@@ -164,6 +164,8 @@ internal sealed class LabSolve
         null => NoPreview,
         { WholeOnly: true } => WholeRepair,
         { Moves.Count: 0 } => LibraryModel.NoWord,
+        // The acceptance run of 8 December 2026 (A14): a sample's word is not the solver's; it is refused, and says so.
+        { } fromSample when session.SampleShown.Holds(fromSample) => SampleStaging.NothingToSave,
         { Status: not PreviewStatus.Ready } unready => NotReady(unready),
         _ => string.IsNullOrWhiteSpace(name) ? null : Library.NameReason(name),
     };

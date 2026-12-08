@@ -31,11 +31,15 @@ public sealed class CommandRegistry
     // A radial entry's tooltip: an entry with its own label (an argument's item, such as one workspace) shows that label,
     // which its button already draws; one without keeps the command's help.
     public string TipOf(RadialEntry entry) => entry.Label ?? commands[entry.Command].Help;
+    // The acceptance run of 8 December 2026 (A14): a row's help showed the table's spec text ("H5: atomic workspace
+    // edit ..."). The host's display words give such rows plain help, and a row added after they were read takes it too.
+    private readonly Dictionary<string, string> helps = new(StringComparer.Ordinal);
 
     public void Add(ChromeCommand command)
     {
         if (string.IsNullOrWhiteSpace(command.Id) || string.IsNullOrWhiteSpace(command.Label)) throw J.Error("command", "an id and a label required");
         if (!Kinds.Contains(command.Kind)) throw J.Error(command.Id, "unknown command kind");
+        if (helps.TryGetValue(command.Id, out string? plain)) command = command with { Help = plain };
         if (!commands.TryAdd(command.Id, command)) throw J.Error(command.Id, "repeated command");
         order.Add(command.Id);
     }
@@ -53,21 +57,21 @@ public sealed class CommandRegistry
                 string words = alias.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(alias.Name, "an empty alias");
                 shipped[alias.Name] = words;
             }
+        // Plain help, {"help": {id: words}}: a row the host has not added yet takes it when it is added (Add). The lock
+        // rows' help says which lock kind they set (A9).
+        if (d.RootElement.TryGetProperty("help", out JsonElement helpWords))
+            foreach (JsonProperty help in helpWords.EnumerateObject())
+            {
+                string words = help.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(help.Name, "empty help");
+                helps[help.Name] = words;
+                if (commands.TryGetValue(help.Name, out ChromeCommand? row)) commands[help.Name] = row with { Help = words };
+            }
         foreach (JsonProperty label in d.RootElement.GetProperty("labels").EnumerateObject())
         {
             if (!commands.TryGetValue(label.Name, out ChromeCommand? command)) throw J.Error(label.Name, "a label for an unknown command");
             string words = label.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(label.Name, "an empty label");
             commands[label.Name] = command with { Label = words };
         }
-        // The acceptance run of 8 December 2026 (A9): a row's help may be shipped beside its label, where the table's
-        // note is empty, so the lock rows say which lock kind they set.
-        if (d.RootElement.TryGetProperty("help", out JsonElement helps))
-            foreach (JsonProperty help in helps.EnumerateObject())
-            {
-                if (!commands.TryGetValue(help.Name, out ChromeCommand? command)) throw J.Error(help.Name, "help for an unknown command");
-                string words = help.Value.GetString() ?? ""; if (string.IsNullOrWhiteSpace(words)) throw J.Error(help.Name, "empty help");
-                commands[help.Name] = command with { Help = words };
-            }
     }
 
     public static string Location(string id) => id.Contains('.') ? id.Substring(0, id.IndexOf('.')) : id;

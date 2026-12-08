@@ -7,7 +7,7 @@ namespace Magic600.Chrome;
 
 // The setup slot under the Target cell (ADR-D01.68): the tool slot and its word, the target it was named for, two
 // buttons that name the target (the Target, or Wanted's present place), the rows in their neutral order with their
-// lengths, each with Fill (Prepare and Cleanup around Core) and Alone (the setup alone as the preview), then the
+// lengths, each with "Row n around Core" (Prepare and Cleanup around Core) and "Row n alone" (the setup alone as the preview), then the
 // coverage line, the minimal or empty line and the tool's declaration. Nothing here picks, orders or stages a row:
 // each button asks for its command, and the host carries it out.
 public sealed partial class SetupSlotView : VBoxContainer
@@ -22,7 +22,22 @@ public sealed partial class SetupSlotView : VBoxContainer
     private readonly Label named, coverage, verdict, declaration;
     private readonly VBoxContainer rows = new() { Name = "SetupRows" };
     private readonly ScrollContainer scroll = new() { Name = "SetupRowsScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-    private readonly Action changed;
+    private readonly Action changed, follow;
+    // The acceptance run of 8 December 2026 (A8): each row's fill button is off, with the reason as its tooltip, while
+    // the draft cannot take a row (SetupSearch.FillReason), and it follows the draft's changes before any press.
+    private readonly List<(Button Fill, int Row)> fills = new();
+    private OperationDraft? draft;
+    public OperationDraft? Draft
+    {
+        get => draft;
+        set
+        {
+            if (draft != null) draft.Changed -= follow;
+            draft = value;
+            if (draft != null) draft.Changed += follow;
+            FollowDraft();
+        }
+    }
 
     public SetupSlotView(SetupSearch search, Func<TokenSet> tokens)
     {
@@ -44,11 +59,27 @@ public sealed partial class SetupSlotView : VBoxContainer
         coverage = Line("SetupCoverage", "MicroLabel"); AddChild(coverage);
         declaration = Line("SetupDeclaration", "MicroLabel"); AddChild(declaration);
         changed = () => { if (IsInstanceValid(this)) Refresh(); };
+        follow = () => { if (IsInstanceValid(this)) FollowDraft(); };
         search.Changed += changed;
         Refresh();
     }
 
-    public override void _ExitTree() => Search.Changed -= changed;
+    public override void _ExitTree()
+    {
+        Search.Changed -= changed;
+        if (draft != null) draft.Changed -= follow;
+    }
+
+    // The buttons change in place: a press that changes the draft keeps its own button in the tree.
+    private void FollowDraft()
+    {
+        string? why = draft is { } d ? Search.FillReason(d) : null;
+        foreach ((Button fill, int row) in fills)
+        {
+            if (!IsInstanceValid(fill)) continue;
+            fill.Disabled = why != null; fill.TooltipText = SetupSearch.FillTip(row, why);
+        }
+    }
 
     private static Label Line(string name, string variation)
     {
@@ -70,6 +101,7 @@ public sealed partial class SetupSlotView : VBoxContainer
         TokenSet t = tokens();
         Set(named, Search.NamedLine());
         foreach (Node child in rows.GetChildren()) { rows.RemoveChild(child); child.QueueFree(); }
+        fills.Clear();
         IReadOnlyList<string> lines = Search.RowLines();
         for (int i = 0; i < lines.Count; i++)
         {
@@ -81,12 +113,14 @@ public sealed partial class SetupSlotView : VBoxContainer
             line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             var act = new HBoxContainer { Name = "SetupRowButtons", Alignment = BoxContainer.AlignmentMode.End };
             row.AddChild(line); row.AddChild(act);
-            Button fill = ChromeWidgets.Tool("Fill", "Prepare and Cleanup around your Core: row " + n + " and its inverse (setup.row.use " + n + ")"); fill.Name = "Fill";
+            Button fill = ChromeWidgets.Tool(SetupSearch.FillTitle(i + 1), SetupSearch.FillTip(i + 1, null)); fill.Name = "Fill";
             fill.Pressed += () => Safe.Raise(Command, SetupSearch.Use, n);
-            Button alone = ChromeWidgets.Tool("Alone", "Row " + n + "'s setup alone as the preview (operation.preview " + SetupSearch.PreviewArgument + n + ")"); alone.Name = "Alone";
+            fills.Add((fill, i + 1));
+            Button alone = ChromeWidgets.Tool(SetupSearch.AloneTitle(i + 1), "Row " + n + "'s setup alone as the preview (operation.preview " + SetupSearch.PreviewArgument + n + ")"); alone.Name = "Alone";
             alone.Pressed += () => Safe.Raise(Command, "operation.preview", SetupSearch.PreviewArgument + n);
             act.AddChild(fill); act.AddChild(alone); rows.AddChild(row);
         }
+        FollowDraft();
         scroll.Visible = lines.Count > 0;
         Fit();
         Set(verdict, Search.MinimalLine() ?? Search.EmptyLine());

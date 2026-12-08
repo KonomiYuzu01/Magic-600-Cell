@@ -1398,8 +1398,10 @@ class A19SettingsSearch(unittest.TestCase):
         palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
         self.assertIn('heading.Name = "PaletteSettingsHead"', palette)
         self.assertIn("if (row.Changed) { Label changed = ChromeWidgets.Text(SettingsList.Mark, \"AccentLabel\");", palette)
-        # Without settings the count line reads as it did.
-        self.assertIn('(settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings")', palette)
+        # Without settings the count line reads as it did; a count of one is singular (the acceptance run of 8 December
+        # 2026, A15: "1 commands").
+        self.assertIn('(settingRows == 0 ? Plural(Rows.Count, "command") : Plural(Rows.Count - settingRows, "command") + ", " + Plural(settingRows, "setting"))', palette)
+        self.assertIn('internal static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";', palette)
 
     def test_the_row_is_one_draft_row(self):
         rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]

@@ -284,6 +284,9 @@ public sealed partial class CommandPalette : ChromeOverlay
         Help.Text = row.Unavailable == null ? help : $"Unavailable: {row.Unavailable}\n{help}";
     }
 
+    // The acceptance run of 8 December 2026 (A15): the footer read "1 commands"; a count takes the plural only when not one.
+    internal static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
+
     private void Refresh(bool search = true)
     {
         if (search) Rows = Find();
@@ -342,7 +345,7 @@ public sealed partial class CommandPalette : ChromeOverlay
             list.AddChild(menu);
         }
         int settingRows = Rows.Count(SettingsList.IsRow);
-        count.Text = (settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings") + "   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";
+        count.Text = (settingRows == 0 ? Plural(Rows.Count, "command") : Plural(Rows.Count - settingRows, "command") + ", " + Plural(settingRows, "setting")) + "   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";
         Describe();
     }
 }

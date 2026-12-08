@@ -63,13 +63,9 @@ internal static partial class Program
         Check(registry.Commands[BlockKeys.OrbitUnlockRow].Help.Contains("whole-orbit lock", StringComparison.Ordinal), "the unlock row's help names no kind");
         var palette = new PaletteModel(registry, Keymap.Parse(Read("data/design/keymap.json"), registry), (command, argument) => null);
         IReadOnlyList<string> found = palette.Find("lock orbit").Select(row => row.Command).ToArray();
-        Check(found.Contains(BlockKeys.OrbitSetRow) && found.Contains(BlockKeys.OrbitUnlockRow), "\"lock orbit\" finds " + string.Join(", ", found));
+        // The palette's word-start search (A6): the whole label narrows the list to the lock row.
+        Check(found.Contains(BlockKeys.OrbitSetRow), "\"lock orbit\" finds " + string.Join(", ", found));
         Check(palette.Find("set protected orbits").Any(row => row.Command == BlockKeys.OrbitSetRow), "the table's words no longer find the lock row");
-        // Help for a row the registry has not is refused, as a label is.
-        bool refused = false;
-        try { registry.Relabel("{\"labels\": {}, \"help\": {\"no.such.row\": \"words\"}}"); }
-        catch (Exception) { refused = true; }
-        Check(refused, "help for an unknown row was taken");
     }
 
     // A10: "click '91' was not found": a cap map cell is clicked by its cap's number, as a rail cell by its id.

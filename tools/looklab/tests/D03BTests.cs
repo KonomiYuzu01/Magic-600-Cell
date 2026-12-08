@@ -280,7 +280,7 @@ internal static partial class Program
         Equal(library.Selected, "Three-cycle A", "the Library's first selection");
         Check(tools.Run(BuiltInTool.MacroFacts, state, library) == null, "Macro facts did not run");
         ToolShown facts = Shown(BuiltInTool.MacroFacts);
-        Check(facts.Lines[0] == "Three-cycle A: 4 twists, 4 after reduction" && facts.Lines.Contains("O06: 12 of 720 pieces moved") && facts.Lines.Contains("O17: no piece moved")
+        Check(facts.Lines[0] == "Three-cycle A: 4 twists, 4 after reduction" && facts.Lines.Contains("O28: 12 of 1440 pieces moved") && facts.Lines.Contains("O17: no piece moved")
             && facts.Lines.Contains(BuiltInTools.OtherOrbits) && facts.Lines[^1] == SampleCheck.Mark.Trim(), "Macro facts reads " + string.Join(" | ", facts.Lines));
         LibraryRecord macro = LibraryModel.Sample.First(record => record.IsMacro);
         Check(facts.Signatures.Count == 1 && facts.Signatures[0].Macro == macro.Name
@@ -309,7 +309,7 @@ internal static partial class Program
         Check(tools.Compare("Swap pair B", library) == null && tools.Run(BuiltInTool.CompareMacros, state, library) == null, "Compare macros did not run with two macros");
         ToolShown compare = Shown(BuiltInTool.CompareMacros);
         string[] orbits = compare.Lines.Where(line => line.Length > 4 && line[0] == 'O' && char.IsDigit(line[1]) && line[3] == ':').Select(line => line.Substring(0, 3)).ToArray();
-        Check(compare.Lines[0] == "Three-cycle A and Swap pair B" && compare.Lines[1] == "Twists: 4 and 3" && orbits.SequenceEqual(new[] { "O00", "O02", "O06", "O17", "O34" })
+        Check(compare.Lines[0] == "Three-cycle A and Swap pair B" && compare.Lines[1] == "Twists: 4 and 3" && orbits.SequenceEqual(new[] { "O11", "O17", "O28", "O33", "O34" })
             && compare.Lines.Contains("O17: no piece moved by either") && compare.Lines.Count(line => line.StartsWith("Effect signatures: ", StringComparison.Ordinal)) == 1
             && compare.Lines.Contains(BuiltInTools.OtherOrbits) && compare.Other == "Swap pair B", "Compare macros reads " + string.Join(" | ", compare.Lines));
         Check(compare.Signatures.Select(s => s.Macro).SequenceEqual(new[] { "Three-cycle A", "Swap pair B" }), "Compare macros does not show both macros' signatures");
@@ -396,10 +396,10 @@ internal static partial class Program
         CyclesShown nothing = CyclesTool.Of(null, null, state, null);
         Check(nothing.Drawn == null && nothing.Title == CyclesTool.Name && nothing.Lines.Single() == CyclesTool.Refused + CyclesTool.NoOperation, "no operation is not refused with its reason");
 
-        // Three-cycle A on O06: twelve pieces in four cycles of three.
-        CyclesShown shown = CyclesTool.Of(macro.Name, macro.Word, state, 6);
-        CyclesRead six = shown.Drawn ?? throw new InvalidOperationException("the sample macro has no read on O06: " + shown.Refusal);
-        Equal(shown.Title, "Three-cycle A on O06", "the panel's title");
+        // Three-cycle A on O28: twelve pieces in four cycles of three.
+        CyclesShown shown = CyclesTool.Of(macro.Name, macro.Word, state, 28);
+        CyclesRead six = shown.Drawn ?? throw new InvalidOperationException("the sample macro has no read on O28: " + shown.Refusal);
+        Equal(shown.Title, "Three-cycle A on O28", "the panel's title");
         Equal(six.Summary, "12 pieces in 4 cycles: 4 of length 3", "the read's summary");
         Check(shown.Lines[0] == six.Summary + SampleCycles.Mark && shown.Lines.Skip(1).Take(4).SequenceEqual(Enumerable.Range(0, 4).Select(six.CycleLine))
             && shown.Lines[^1] == CyclesTool.Legend && shown.Lines.Count == 6, "the panel's words: " + string.Join(" | ", shown.Lines));
@@ -418,7 +418,7 @@ internal static partial class Program
         var arrows = CyclesTool.Arrows(six, CyclesPane.Operation);
         Check(arrows.Count == six.Moved && arrows.Select(a => a.From).Distinct().Count() == six.Moved && arrows.Select(a => a.To).Distinct().Count() == six.Moved,
             "Operation does not have one arrow from each slot and one to each");
-        IReadOnlyDictionary<int, int> before = six.Before ?? throw new InvalidOperationException("the state does not know O06's pieces"), after = six.After!;
+        IReadOnlyDictionary<int, int> before = six.Before ?? throw new InvalidOperationException("the state does not know O28's pieces"), after = six.After!;
         Check(arrows.All(a => after[a.To] == before[a.From]), "After is not Before carried along the arrows");
         int slot = six.Cycles[0][0];
         Check(CyclesTool.Text(six, CyclesPane.Before, slot) == CyclesTool.N(before[slot]) && CyclesTool.Text(six, CyclesPane.After, slot) == CyclesTool.N(after[slot])
@@ -426,10 +426,10 @@ internal static partial class Program
         Check(CyclesTool.Panes.Select(p => p.Word).SequenceEqual(new[] { "Before", "Operation", "After" }), "the panes' names and order");
 
         // Pieces that are unknown: the slots show without them, and the panel says so. Unknown is no piece number.
-        CyclesRead blind = SampleCycles.Read(macro.Name, macro.Word, 6, null)!;
+        CyclesRead blind = SampleCycles.Read(macro.Name, macro.Word, 28, null)!;
         Check(blind.Before == null && blind.After == null && blind.Cycles.Count == six.Cycles.Count && CyclesTool.Text(blind, CyclesPane.Before, slot) == CyclesTool.UnknownPiece
             && CyclesTool.Text(blind, CyclesPane.After, slot) == CyclesTool.UnknownPiece && CyclesTool.Arrows(blind, CyclesPane.Operation).Count == blind.Moved, "unknown pieces do not show as unknown");
-        Check((shown with { Read = blind }).Lines.Contains(CyclesTool.PiecesUnknown(6)), "the panel does not say that the pieces are unknown");
+        Check((shown with { Read = blind }).Lines.Contains(CyclesTool.PiecesUnknown(28)), "the panel does not say that the pieces are unknown");
 
         // A read that is no set of cycles is refused with its reason, and nothing is drawn from it.
         IReadOnlyList<IReadOnlyList<int>> Of(params int[][] cycles) => cycles;
@@ -444,24 +444,24 @@ internal static partial class Program
         Check(CyclesTool.Places(many).Select(p => p.Cycle).Distinct().Count() == CyclesTool.Shown && CyclesTool.Arrows(many, CyclesPane.Operation).Count == 2 * CyclesTool.Shown
             && (shown with { Read = many }).Lines.Contains("3 more cycles are not shown"), "cycles past the layout are dropped in silence");
         // A piece turned in place is in no cycle, and the summary counts it.
-        Equal((six with { Cycles = Of(), InPlace = 1 }).Summary, "No piece of O06 goes to another slot; 1 piece turned in place", "a piece turned in place");
+        Equal((six with { Cycles = Of(), InPlace = 1 }).Summary, "No piece of O28 goes to another slot; 1 piece turned in place", "a piece turned in place");
 
         // The tool ships with its class and its record; without them it refuses every read.
         Check(CyclesTool.Declared.Refusal() == null && CyclesTool.Declared.Class == BoundaryClass.Analysis && CyclesTool.SamplePrinciple.Sample, "the tool's declaration");
-        CyclesShown undeclared = CyclesTool.Of(macro.Name, macro.Word, state, 6, new ToolDeclaration(CyclesTool.Name, null, null));
+        CyclesShown undeclared = CyclesTool.Of(macro.Name, macro.Word, state, 28, new ToolDeclaration(CyclesTool.Name, null, null));
         Check(undeclared.Drawn == null && undeclared.Lines.Single() == CyclesTool.Refused + "Cycles ships without its BoundaryClass and its PrincipleRecord", "a tool without its declaration draws");
 
         // The operation is the Library's selection: a macro as it is, and any record that is no word is no operation.
         // The selection is read and never changed.
         var library = new LibraryModel();
         Equal(library.Selected, macro.Name, "the Library's first selection");
-        Check(CyclesTool.For(library, state, 6).Title == "Three-cycle A on O06", "the panel does not show the selected macro");
-        Check(library.Select("Swap pair B") == null && CyclesTool.For(library, state, 6).Title == "Swap pair B on O06" && CyclesTool.For(library, state, 6).Drawn != null, "the panel does not follow the selection");
+        Check(CyclesTool.For(library, state, 28).Title == "Three-cycle A on O28", "the panel does not show the selected macro");
+        Check(library.Select("Swap pair B") == null && CyclesTool.For(library, state, 28).Title == "Swap pair B on O28" && CyclesTool.For(library, state, 28).Drawn != null, "the panel does not follow the selection");
         Check(library.Select("Corner block") == null, "the sample block is not in the Library");
-        CyclesShown block = CyclesTool.For(library, state, 6);
+        CyclesShown block = CyclesTool.For(library, state, 28);
         Check(block.Drawn == null && block.Operation == null && block.Lines.Single() == CyclesTool.Refused + CyclesTool.NoOperation && library.Selected == "Corner block", "a record that is no word is drawn as an operation");
         Check(library.Select("Three-cycle on roles") == null, "the sample Template is not in the Library");
-        CyclesShown template = CyclesTool.For(library, state, 6);
+        CyclesShown template = CyclesTool.For(library, state, 28);
         Check(template.Operation != null && template.Operation.StartsWith("Three-cycle on roles", StringComparison.Ordinal) && (template.Drawn != null || template.Refusal != null) && library.Selected == "Three-cycle on roles",
             "a Template is neither bound nor refused: " + template.Title);
 

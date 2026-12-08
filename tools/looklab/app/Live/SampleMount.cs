@@ -269,6 +269,8 @@ internal sealed class SampleMount
         ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),
         // The acceptance run of 8 December 2026 (A11): a switch that names the working orbit is refused before it runs.
         "orbit.switch" => OrbitSwitch.Reason(Solve.Demo.State, argument),
+        // The acceptance run of 8 December 2026 (A8): a setup row's fill reads the draft before the press, as its button does.
+        SetupSearch.Use => Solve.Setup.FillReason(Solve.Draft),
         _ => null,
     };
 

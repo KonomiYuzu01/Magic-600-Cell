@@ -461,6 +461,8 @@ internal static partial class Program
         tests.AddRange(D03RunFixTests());
         // The acceptance run of 8 December 2026 (A9 to A13, A15): the lock rows, cap map, readouts and sample text.
         tests.AddRange(D03RunFixCTests());
+        // The acceptance run of 8 December 2026 (A8, A14): the fixes' own list.
+        tests.AddRange(D03RunFixBTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

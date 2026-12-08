@@ -180,6 +180,8 @@ internal static class LabFrame
             ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,
             // The acceptance run of 8 December 2026 (A11): a switch that names the working orbit is refused before it runs.
             "orbit.switch" => Solves.TryGetValue(frame, out LabSolve? switching) ? OrbitSwitch.Reason(switching.Demo.State, argument) : null,
+            // The acceptance run of 8 December 2026 (A8): a setup row's fill reads the draft before the press, as its button does.
+            SetupSearch.Use => Solves.TryGetValue(frame, out LabSolve? filling) ? filling.Setup.FillReason(filling.Draft) : NotInSample,
             _ when LabDemo.Handles(command) || LabSolve.Handles(command) => null,
             _ => NotInSample,
         };
