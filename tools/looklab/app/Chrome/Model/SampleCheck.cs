@@ -145,7 +145,8 @@ public static class PreviewSamples
 // solver's: a host notes which preview a sample staged, and that preview is never saved as a macro.
 public sealed class SampleStaging
 {
-    public const string NothingToSave = "the preview was made from no input of yours: it shows a sample word, so there is nothing to save";
+    // Short, as the commit bar shows it in full beside Save (the script screen's word limit, screen-words.json).
+    public const string NothingToSave = "the preview is a sample word, not yours";
     private int? staged;
     public void Staged(Preview preview) => staged = preview.Id;
     public bool Holds(Preview? pending) => pending != null && pending.Id == staged;
