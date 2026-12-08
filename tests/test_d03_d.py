@@ -2212,6 +2212,25 @@ class OutsideReview(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
         self.assertIn("        return opened.FirstOrDefault(doc => SamePath(doc.Path, name))\n", model)
 
+    def test_b6_the_press_reads_a_hover_of_the_revision_and_the_view_it_is_in(self):
+        # The review's case: hover, twist so that another piece is at the pixel, then drag before the new hover's
+        # reply. The hover in hand was of the revision before, and the press carried its sticker.
+        shell = text(PROJECT / "Shell.cs")
+        follow = shell.split("    private bool FollowViewDrag(InputEvent input)\n")[1].split("\n    /// <summary>")[0]
+        read = "                var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;\n"
+        held = ("                if (pressed is not null && (pressed.Revision != _adoptedRevision || pressed.View != ViewAt(button.Position))) "
+                "pressed = null;\n")
+        self.assertEqual(follow.count(held), 1)
+        self.assertLess(follow.index(read), follow.index(held))
+        self.assertLess(follow.index(held), follow.index("_viewDrag.Press("))
+        # The pick carries both: the view it was picked in and the revision its frame drew, and the shell adopts a
+        # frame's revision as it submits the frame. A grip's click holds its pick to the adopted revision the same way.
+        pick = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertIn("    public sealed record Picked(uint Piece, uint Sticker, uint? Slot, bool Lattice, ulong View, ulong Revision)\n", pick)
+        self.assertIn("                    pick.View, pick.EngineRevision)\n", pick)
+        self.assertIn("            _adoptedRevision = frame.EngineRevision;\n", shell)
+        self.assertIn("            if (!D02.ShellGrip.ClickHits(pick, revision)) return false;\n", shell)
+
     def test_b7_a_press_under_an_open_overlay_arms_no_drag(self):
         # The review's case: a drag inside the command finder armed the reference drag of the sticker beneath it,
         # because the drag's handler stood aside only for the context menu.

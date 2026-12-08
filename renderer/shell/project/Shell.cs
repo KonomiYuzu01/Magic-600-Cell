@@ -796,6 +796,10 @@ public partial class Shell : Control
                 // overlay's, as a grip's click is (CanClickGrip). It arms no drag out of the view beneath it.
                 if (_chrome.Frame.OpenOverlay != null) return false;
                 var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;
+                // The outside review's B-6: the hover in hand names a sticker for this press only when its frame drew
+                // the revision adopted now, in the view under the press. After a twist the pixel may show another
+                // piece until a later hover returns, and the press is the camera's until then.
+                if (pressed is not null && (pressed.Revision != _adoptedRevision || pressed.View != ViewAt(button.Position))) pressed = null;
                 return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),
                     button.CtrlPressed, button.Position.X, button.Position.Y);
             case InputEventMouseMotion motion when _viewDrag.Holds && (motion.ButtonMask & MouseButtonMask.Left) != 0:
