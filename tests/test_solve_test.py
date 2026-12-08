@@ -1423,10 +1423,13 @@ class ChromeWindow(Sandbox):
                 dump["window"] = {"foreground": False, "topmost": False, "gave_back": 0, "owner_acted": False,
                                   "size": [self.window["width"], self.window["height"]],
                                   "display_server": self.window["display_server"], "folded": list(self.window["folded"])}
+                if self.window["initial"] is not None:
+                    dump["window"]["initial"] = list(self.window["initial"])
             return dumps, problems
 
-    FULL = {"width": 1880, "height": 1080, "display_server": "headless", "folded": []}
-    TINY = {"width": 64, "height": 64, "display_server": "headless", "folded": ["left", "right"]}
+    # FULL: the engine gave a 64 by 64 window and the driver sized it. TINY: the sizing did not take.
+    FULL = {"width": 1880, "height": 1080, "initial": [64, 64], "display_server": "headless", "folded": []}
+    TINY = {"width": 64, "height": 64, "initial": [64, 64], "display_server": "headless", "folded": ["left", "right"]}
 
     def unit(self, name, shell, lane="chrome"):
         steps = [{"text": "> target.current.set p3415"}, {"chord": "Enter"}]
@@ -1464,11 +1467,16 @@ class ChromeWindow(Sandbox):
         self.assertEqual((code, record["window"], record["problems"]), (0, None, []))
         self.assertIsNone(solve_test.played_window([]))
         self.assertIsNone(solve_test.played_window([{"window": {"foreground": False, "topmost": False}}]))
+        # A dump with the size and no initial size: the line says so and the check is the same.
+        bare = solve_test.played_window([{"window": {"size": [1880, 1080], "display_server": "headless", "folded": []}}])
+        self.assertEqual(bare, {**self.FULL, "initial": None})
+        self.assertEqual(solve_test.window_line(bare), "size=1880x1080 initial=unstated display=headless folded=none")
+        self.assertIsNone(solve_test.window_problem(bare, "1880x1080"))
         self.assertIsNone(solve_test.window_problem(None, "1880x1080"))
 
     def test_the_window_lane_records_its_window_and_is_not_judged_on_it(self):
         # The window lane plays in a real window on the runner's desktop; the check is the chrome lane's.
-        real = {"width": 1500, "height": 1080, "display_server": "Windows", "folded": ["right"]}
+        real = {"width": 1500, "height": 1080, "initial": [1500, 1080], "display_server": "Windows", "folded": ["right"]}
         code, record = self.unit("w4", self.Windowed(real, lines=["at p1188"]), lane="window")
         self.assertEqual((code, record["window"], record["problems"]), (0, real, []))
 
@@ -1477,8 +1485,10 @@ class ChromeWindow(Sandbox):
         try:
             # One unit each: a second play of a unit in one batch is its second attempt.
             for name, unit, window, code, line in (
-                    ("m1", "novice/lv5-wanted", self.FULL, 0, "size=1880x1080 display=headless folded=none record=1880x1080"),
-                    ("m2", "practitioner/lv5-wanted", self.TINY, 1, "size=64x64 display=headless folded=left,right record=1880x1080"),
+                    ("m1", "novice/lv5-wanted", self.FULL, 0,
+                     "size=1880x1080 initial=64x64 display=headless folded=none record=1880x1080"),
+                    ("m2", "practitioner/lv5-wanted", self.TINY, 1,
+                     "size=64x64 initial=64x64 display=headless folded=left,right record=1880x1080"),
                     ("m3", "expert/lv5-wanted", None, 0, "size=unstated record=1880x1080")):
                 solve_test.play = FakeShell(lines=["at p1188"]) if window is None else self.Windowed(window, lines=["at p1188"])
                 steps = [{"text": "> target.current.set p3415"}, {"chord": "Enter"}]
@@ -1501,6 +1511,7 @@ class ChromeWindow(Sandbox):
         stated = driver[driver.index('json.WriteStartObject("window");'):]
         stated = stated[:stated.index("json.WriteEndObject();")]
         for pin in ("var windowSize = GetWindow().Size;", 'json.WriteStartArray("size");',
+                    'json.WriteStartArray("initial");', "json.WriteNumberValue(_initial.X);",
                     'json.WriteString("display_server", DisplayServer.GetName());', 'json.WriteStartArray("folded");',
                     'if (_frame.Folds(DockSide.Left)) json.WriteStringValue("left");',
                     'if (_frame.Folds(DockSide.Right)) json.WriteStringValue("right");'):
@@ -1516,6 +1527,9 @@ class ChromeWindow(Sandbox):
         # engine's own window, which --resolution sizes.
         ready = driver[driver.index("public override void _Ready()"):driver.index("public override void _Process(double delta)")]
         self.assertLess(ready.index("GetWindow().Size = size;"), ready.index("D02Window.Settle();"))
+        # The engine's size is read first, before the driver sizes anything, and written nowhere else.
+        self.assertLess(ready.index("_initial = GetWindow().Size;"), ready.index("if (_resolution is { } size"))
+        self.assertEqual(driver.count("_initial = "), 1)
         self.assertEqual(driver.count("GetWindow().Size = "), 1)
         # The played script carries the resolution the record names, which is what the driver reads.
         played = solve_test.played_script(None, [{"chord": "Enter"}])

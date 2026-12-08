@@ -3072,8 +3072,9 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
     Lab check saves in a window of 1280 by 720 and reads the row there.
   - The chrome lane's window (the integrator's ruling on that finding, 8 December 2026). Evidence: every dump
     states the window it was laid out in, in its own `window` object (`size`, the root window's width and
-    height; `display_server`, its name; `folded`, the side docks the window folds), and the driver writes the
-    first dump's into the unit's record (`window`) and into the unit's log as one line,
+    height; `initial`, the size the engine gave it before the driver sized it, which is what a run before this
+    fix was laid out in; `display_server`, its name; `folded`, the side docks the window folds), and the
+    driver writes the first dump's into the unit's record (`window`) and into the unit's log as one line,
     `M600_D03_UNIT_WINDOW`, so a run on Windows says whether its headless window is as small. Track A's dump
     object is unchanged: it holds only what the frame draws. Fix: under the headless display server the
     shell's script driver gives the root window the played script's own resolution, which is the value the
@@ -3085,7 +3086,8 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
     folded, so a dock's panel was on screen only when an agent opened it. Their findings stand as recorded,
     with this condition named. The acceptance run plays after this fix. The shell is not run in a Linux
     session, so the sizing has no evidence until the Windows rehearsal's log lines state 1880 by 1080 with no
-    dock folded. Checks: the class `ChromeWindow` in `tests/test_solve_test.py`.
+    dock folded; the same lines' `initial` settles what the earlier runs were laid out in. Checks: the class
+    `ChromeWindow` in `tests/test_solve_test.py`.
   - The A5 sweep's trace now lists the texts it counts for each workspace, so that two builds' counts can be told
     apart word by word. On Linux the sweep counts 136, 235, 220, 194 and 277 words with 779 clicks, against 136,
     236, 227, 194 and 278 before the step: the sweep's press of Promote used to leave "Save as macro: not in this

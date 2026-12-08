@@ -598,8 +598,11 @@ internal sealed partial class D02Driver : Node
     // frame lays out for a window far narrower than the one the run's record names, and folds both side docks. Under
     // that display server the driver gives the root window the script's own resolution, which is the value the
     // runner passes as --resolution. Under a real display server the engine's window stands and nothing is set.
+    // The dump states both sizes: the one the engine gave the root window (initial), which is what a run before this
+    // sizing was laid out in, and the one the frame is laid out in now (size).
     public const string HeadlessServer = "headless";
     private Vector2I? _resolution;
+    private Vector2I _initial;
 
     /// <summary>A script's resolution ("1880x1080") as a window size, or null for none or a text that is not one.</summary>
     public static Vector2I? Resolution(string? text)
@@ -646,6 +649,7 @@ internal sealed partial class D02Driver : Node
 
     public override void _Ready()
     {
+        _initial = GetWindow().Size;
         if (_resolution is { } size && DisplayServer.GetName() == HeadlessServer)
         {
             GetWindow().Size = size;
@@ -1312,13 +1316,17 @@ internal sealed partial class D02Driver : Node
             json.WriteBoolean("topmost", D02Window.Topmost());
             json.WriteNumber("gave_back", D02Window.GaveBack);
             json.WriteBoolean("owner_acted", D02Window.OwnerActed);
-            // The window the run plays in (the cloud rehearsal's finding on ref20): the root window's size, the
-            // display server's name and the side docks the window folds to their rails. A run's record names a
-            // resolution; this is what the frame was laid out in.
+            // The window the run plays in (the cloud rehearsal's finding on ref20): the root window's size, the size
+            // the engine gave it before the driver sized it, the display server's name and the side docks the window
+            // folds to their rails. A run's record names a resolution; this is what the frame was laid out in.
             var windowSize = GetWindow().Size;
             json.WriteStartArray("size");
             json.WriteNumberValue(windowSize.X);
             json.WriteNumberValue(windowSize.Y);
+            json.WriteEndArray();
+            json.WriteStartArray("initial");
+            json.WriteNumberValue(_initial.X);
+            json.WriteNumberValue(_initial.Y);
             json.WriteEndArray();
             json.WriteString("display_server", DisplayServer.GetName());
             json.WriteStartArray("folded");

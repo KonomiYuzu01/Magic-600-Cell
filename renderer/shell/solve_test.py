@@ -294,10 +294,11 @@ PLAYED_RESOLUTION = "1880x1080"
 # (64 by 64), far below both dock breakpoints, so both side docks fold to their rails and a dock's panel is on screen
 # only when a step opens it. The shell now gives the root window the played script's resolution under that display
 # server (D02Driver), every dump states the window it was laid out in (window.size, .display_server and .folded,
-# beside the window's other run facts and outside what the frame draws), each unit's record and log line
-# carry the first dump's, and a chrome-lane unit that played in another size or with a folded dock fails
-# (window_problem). The limit this leaves on earlier records: a chrome-lane unit played before this fix names
-# 1880x1080 with no statement of its window; if a Windows rehearsal's log line shows that Windows headless is as small,
+# beside the window's other run facts and outside what the frame draws) and the size the engine gave the window
+# before the driver sized it (window.initial), each unit's record and log line carry the first dump's, and a
+# chrome-lane unit that played in another size or with a folded dock fails (window_problem). The limit this leaves on
+# earlier records: a chrome-lane unit played before this fix names 1880x1080 with no statement of its window, and it
+# was laid out in the engine's size. If a Windows rehearsal's log line states an initial size as small as Linux's,
 # those units played with both side docks folded, and their findings stand as recorded with that condition named.
 # Section 0.6's table: the D02 state a Jumble fixture opens on runs with the Jumble on.
 RECOVERY_KEYS = {"Escape", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y"}
@@ -543,22 +544,27 @@ def step_name(step: dict) -> dict:
 
 
 def played_window(dumps: list[dict]) -> dict | None:
-    """The window a unit played in, as its first dump states it (window.size, .display_server and .folded): the root
-    window's width and height, the display server's name and the side docks the window folds. None where the dump
-    states none (a shell built before the fields, or no dump)."""
+    """The window a unit played in, as its first dump states it (window.size, .initial, .display_server and .folded):
+    the root window's width and height, the size the engine gave it before the driver sized it, the display server's
+    name and the side docks the window folds. None where the dump states none (a shell built before the fields, or
+    no dump)."""
     window = dumps[0].get("window") if dumps and isinstance(dumps[0], dict) else None
     size = window.get("size") if isinstance(window, dict) else None
     if not (isinstance(size, list) and len(size) == 2):
         return None
-    return {"width": size[0], "height": size[1], "display_server": window.get("display_server"),
-            "folded": list(window.get("folded") or [])}
+    initial = window.get("initial")
+    return {"width": size[0], "height": size[1],
+            "initial": list(initial) if isinstance(initial, list) and len(initial) == 2 else None,
+            "display_server": window.get("display_server"), "folded": list(window.get("folded") or [])}
 
 
 def window_line(window: dict | None) -> str:
     """The window in one line, for the unit's log."""
     if window is None:
         return "size=unstated"
-    return (f"size={window['width']}x{window['height']} display={window['display_server']} "
+    initial = window.get("initial")
+    return (f"size={window['width']}x{window['height']} "
+            f"initial={f'{initial[0]}x{initial[1]}' if initial else 'unstated'} display={window['display_server']} "
             f"folded={','.join(window['folded']) or 'none'}")
 
 
