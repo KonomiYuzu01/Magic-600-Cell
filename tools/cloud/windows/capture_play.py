@@ -8,7 +8,8 @@ A GitHub-hosted runner has no GPU and its software D3D12 device does not carry t
 30 s and plays no script), so the chrome lane is how the lane gets pictures of a played script. A chrome-lane picture
 shows no 4D picture, and its run is not evidence of anything but that the chrome opened and the script played.
 
-Exit and output are d02_run.py's: 0 on a pass, 1 on a failure, 2 for a usage error.
+Exit and output are d02_run.py's: 0 on a pass, 1 on a failure, 2 for a usage error. The output ends with the result
+line and at most five mismatches, first mismatch first, which capture.ps1 keeps as the scene's reason.
 """
 from __future__ import annotations
 
@@ -19,7 +20,16 @@ sys.dont_write_bytecode = True
 from pathlib import Path
 
 
+# The mismatches the result line is followed by, each cut to this many characters.
+SHOWN, WIDTH = 5, 200
+
+
 def main(argv: list[str]) -> int:
+    # A mismatch can quote a screen line with a character the runner's code page lacks (the draft line's mark). The
+    # log is a redirected file in that code page, so such a character is written escaped and the line still reaches
+    # the log, and the scene's reason, in place of a UnicodeEncodeError.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     if len(argv) != 5 or argv[4] not in ("core", "chrome"):
         print("capture_play: <renderer/shell> <script> <out> <state> core|chrome")
         return 2
@@ -43,9 +53,9 @@ def main(argv: list[str]) -> int:
         return 2
     print(f"M600_D02_RUN_{'PASS' if code == 0 else 'FAIL'} script={script} lane={lane} steps={record['steps']} "
           f"mismatches={len(record['mismatches'])}")
-    # The first mismatch last: capture.ps1 reads the last line as the scene's reason.
-    for problem in reversed(record["mismatches"]):
-        print("  " + problem)
+    # capture.ps1 keeps the result line and the lines after it as the scene's reason.
+    for problem in record["mismatches"][:SHOWN]:
+        print("  " + str(problem)[:WIDTH])
     return code
 
 
