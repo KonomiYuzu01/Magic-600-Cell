@@ -66,7 +66,57 @@ internal static partial class Program
         ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
         (nameof(D03ReviewA7ALayoutFileTakesANameOnce), D03ReviewA7ALayoutFileTakesANameOnce),
         (nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),
+        (nameof(D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive), D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive),
     };
+
+    // The outside review of 8 December 2026, A-9 (ADR-D03.6): one validator checks a layout on every route, a drag
+    // as the layout the drop would give. A drop, and the keyboard's move, published their centre without the check a
+    // stored arrangement gets (a pane twice, the pair left out, a pane tabbed over the pair). Both now ask the one
+    // check, and the reason before the release is still the drop's own.
+    private static void D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive()
+    {
+        static PaneNode Group(PaneNode node, string pane) => !node.IsSplit ? node : node.A!.Panes().Contains(pane) ? Group(node.A!, pane) : Group(node.B!, pane);
+        FrameModel Arranged()
+        {
+            var made = new FrameModel();
+            Check(made.Drop("editor", FrameModel.Pair, DropZone.Right) && made.Drop("log", "editor", DropZone.Tab), "the arrangement could not be made");
+            return made;
+        }
+        // Every drop and every move the model makes gives a centre that the stored form's check accepts.
+        foreach (string pane in new[] { "editor", "log", "canvas" })
+            foreach (string target in new[] { FrameModel.Pair, "editor", "log" })
+                foreach (DropZone zone in PaneDrops.Zones)
+                {
+                    FrameModel model = Arranged();
+                    if (!model.Drop(pane, target, zone)) continue;
+                    Check(new FrameModel().Apply(model.Store()), $"{pane} on {target} at {zone} gave an arrangement its own check refuses");
+                }
+        foreach (string pane in new[] { FrameModel.Pair, "editor", "log" })
+            foreach (DropZone zone in PaneDrops.Zones.Where(zone => zone != DropZone.Tab))
+            {
+                FrameModel model = Arranged();
+                Check(model.MoveToEdge(pane, zone) && new FrameModel().Apply(model.Store()), $"{pane} moved {zone} gave an arrangement its own check refuses");
+            }
+        // A centre that the check refuses is never published by a drop or a move. The tree is public, so a host's
+        // fault can break it: a pane twice, and a pane tabbed over the pair.
+        foreach (var (damage, part) in new (Action<FrameModel>, string)[] {
+            (model => Group(model.Centre, "editor").Tabs.Add("log"), " opens a pane twice"),
+            (model => Group(model.Centre, FrameModel.Pair).Tabs.Add("notes"), " tabs a pane over the Global and Local views") })
+        {
+            FrameModel model = Arranged(); damage(model);
+            string before = model.Store();
+            Equal(model.DropReason("canvas", "editor", DropZone.Bottom), FrameModel.DropGives + part, "the reason before the release");
+            Check(!model.Drop("canvas", "editor", DropZone.Bottom) && model.Refusal == FrameModel.DropGives + part && model.Store() == before && model.LastFree != "canvas",
+                "a drop published a centre the layout check refuses: " + (model.Refusal ?? "it was made"));
+            Equal(model.EdgeReason("editor", DropZone.Left), FrameModel.MoveGives + part, "the move's reason");
+            Check(!model.MoveToEdge("editor", DropZone.Left) && model.Refusal == FrameModel.MoveGives + part && model.Store() == before, "a move published a centre the layout check refuses");
+            Check(!new FrameModel().Apply(before), "the stored form of the damaged centre was accepted");
+        }
+        // The stored form's own reasons are as they were.
+        var read = new FrameModel();
+        Check(!read.Apply("{\"docks\":{\"left\":null,\"right\":null,\"bottom\":null},\"pair\":{\"arrangement\":\"side\",\"ratio\":0.5},\"focus\":false,\"centre\":{\"tabs\":[\"editor\"],\"active\":0}}")
+            && read.Refusal == "the stored arrangement leaves out the Global and Local views", "a stored arrangement without the pair: " + read.Refusal);
+    }
 
     // The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): maximise made no step of the layout history,
     // because no stored arrangement holds the maximised pair. So after a layout switch and a maximise, layout.undo

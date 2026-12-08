@@ -2240,7 +2240,14 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn('return Switch + ": " + (on ? "on; a layout first opens as the session left it" : "off; a layout opens at its own arrangement");', keeps)
         self.assertIn('public const string SampleLayout = "gallery", SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";', keeps)
         self.assertIn('[DamagedFile] = File(("Wide views", wide), ("Editor over views", tabbed.ToJsonString())),', keeps)
-        self.assertIn('if (pairGroup.Tabs.Count != 1) return Refuse("the stored arrangement tabs a pane over the Global and Local views");', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
+        # The frame's one check of a whole centre says the words, after the route's name (the outside review's A-9).
+        frame = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn('if (pairGroup.Tabs.Count != 1) return what + " tabs a pane over the Global and Local views";', frame)
+        self.assertIn('public const string StoredGives = "the stored arrangement", DropGives = "the layout the drop would give", '
+                      'MoveGives = "the layout the move would give";', frame)
+        self.assertIn("if (CentreReason(centre, StoredGives) is { } broken) return Refuse(broken);", frame)
+        self.assertIn(": CentreReason(Dropped(pane, target, zone), DropGives);", frame)
+        self.assertIn(": CentreReason(Moved(pane, zone), MoveGives);", frame)
         # The sample session's layout is on a layout that no other sample-mode script measures.
         gallery = {w["id"]: w for w in json.loads(text(LAB / "data" / "design" / "workspaces.json"))["workspaces"]}["gallery"]
         self.assertEqual((gallery["name"], gallery["arrangement"]["centre"]["ratio"]), ("Gallery", 0.3))
