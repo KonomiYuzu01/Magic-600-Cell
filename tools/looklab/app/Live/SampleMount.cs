@@ -103,6 +103,10 @@ internal sealed class SampleMount
         // raises its row to the host.
         palette.Over = () => Solve.PaletteOver();
         palette.Command += run;
+        // The acceptance run of 8 December 2026 (A1, A5): the sample rows' argument forms, so that a row that needs its
+        // argument asks for it, and the frame's notices, so that a run its handler refuses keeps the palette open.
+        palette.Model.Forms = SampleArguments.Form;
+        palette.Notices = () => (frame.Said, frame.Message, frame.MessageWarns);
         frame.HostKeys["F4"] = () => run("script.bar", null);
         // The five panel states, on every dock panel at once: demo states, said so in their words.
         frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);

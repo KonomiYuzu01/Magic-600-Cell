@@ -185,6 +185,10 @@ internal static class LabFrame
         var palette = new CommandPalette(commands, () => frame.Tokens);
         // ADR-D03 A22: what the palette opens over is the sample's selection under the pointer or the keyboard.
         palette.Over = () => Solves.TryGetValue(frame, out LabSolve? over) ? over.PaletteOver() : null;
+        // The acceptance run of 8 December 2026 (A1, A5): the sample rows' argument forms, so that a row that needs its
+        // argument asks for it, and the frame's notices, so that a run its handler refuses keeps the palette open.
+        commands.Forms = SampleArguments.Form;
+        palette.Notices = () => (frame.Said, frame.Message, frame.MessageWarns);
         frame.Overlays.AddChild(palette);
         var sheet = new ShortcutSheet(registry, keymap, () => frame.Tokens); frame.Overlays.AddChild(sheet);
         var radial = new RadialOverlay(registry, Unavailable, () => frame.Tokens); frame.Overlays.AddChild(radial);

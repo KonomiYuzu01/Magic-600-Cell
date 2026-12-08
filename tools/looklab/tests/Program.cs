@@ -457,6 +457,8 @@ internal static partial class Program
         tests.AddRange(D03CTests());
         tests.AddRange(D03DTests());
         tests.AddRange(D03ETests());
+        // The acceptance run of 8 December 2026 (A1, A2, A4, A6): the palette's fixes, across tracks A and E.
+        tests.AddRange(D03RunFixTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

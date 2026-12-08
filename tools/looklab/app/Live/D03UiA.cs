@@ -370,8 +370,10 @@ internal static class D03UiA
             panel.Edit(a => a.HighContrast = false, false, false);
             Require(!Marks(panel).Contains(AppearancePanel.MarkPrefix + "HighContrast") && Marks(panel).Length == 2, fault, "a value back at its default keeps its mark: " + string.Join(", ", Marks(panel)));
 
-            // The palette: the group under its heading, after the commands; a changed setting carries the mark.
-            palette.Open(); palette.Type("settings");
+            // The palette: the group under its heading, after the commands; a changed setting carries the mark. The
+            // acceptance run of 8 December 2026 (A6): a plain word no longer matches a row's id, so "settings" lists the
+            // group alone (no label starts with it); "setting" finds settings.show by its label "Show a setting" too.
+            palette.Open(); palette.Type("setting");
             int group = palette.Rows.ToList().FindIndex(SettingsList.IsRow);
             Require(group > 0 && palette.Rows.Count - group == SettingsList.Of(look).Count && palette.Rows.Skip(group).All(SettingsList.IsRow), fault,
                 $"the Settings group is not every setting after the commands: it starts at {group} of {palette.Rows.Count}");

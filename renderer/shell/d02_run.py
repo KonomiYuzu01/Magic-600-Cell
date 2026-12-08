@@ -80,16 +80,30 @@ def data() -> dict:
 
 
 def palette_matches(query: str, rows: list[dict], table: list[dict]) -> list[str]:
-    """The palette's rows for a query, in registry order (a fresh session has no pins or uses): every term in the
-    label or the command id (PaletteModel.Rows). The labels shown are the D02 rows' own; table rows keep theirs."""
-    terms = query.lower().split()
+    """The palette's rows for a query, in registry order (a fresh session has no pins or uses): each word of the query
+    starts a word of its own in the label, and a word in id form (it holds a dot) may instead be part of the command id
+    (PaletteModel.Rows since the acceptance run of 8 December 2026, A6; aliases and whole-label narrowing are left
+    out). The labels shown are the D02 rows' own; table rows keep theirs."""
+    def words(text: str) -> list[str]:
+        return re.findall(r"[^\W_]+", text.lower())
+
+    def matches(row: dict) -> bool:
+        wanted = [w for term in query.lower().split() if not ("." in term and term in row["id"].lower()) for w in words(term)]
+        pool, taken = words(row["label"]), set()
+        for want in sorted(wanted, key=len, reverse=True):
+            at = next((i for i, word in enumerate(pool) if i not in taken and word.startswith(want)), None)
+            if at is None:
+                return False
+            taken.add(at)
+        return True
+
     found = []
     seen = set()
     for row in table + rows:
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        if all(term in row["label"].lower() or term in row["id"].lower() for term in terms):
+        if matches(row):
             found.append(row["label"])
     return found
 

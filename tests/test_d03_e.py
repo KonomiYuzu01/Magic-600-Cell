@@ -467,7 +467,9 @@ PRESSES = 5
 def stepped(model: MidSolve, start: int, presses: int = PRESSES, passed: tuple[int, ...] = ()) -> list[int]:
     """The positions a run of up to `presses` presses of E, A or B walks through from `start`: SolvingDemo.Step, the
     next unfinished position after a place in position-id order, round and round. The Target's step (E) passes Buffer A
-    and Buffer B (T3-M2-2), which a run of E alone leaves where they are; a buffer's step passes nothing."""
+    and Buffer B (T3-M2-2), which a run of E alone leaves where they are; since the acceptance run of 8 December 2026
+    (A4) a buffer's step (A or B, BufferSteps in Model/PaletteArguments.cs) passes the Target and the other buffer, which
+    a run of that key alone leaves where they are too."""
     open_, at, walked = [p for p in sorted(model.held) if p not in passed], start, []
     for _ in range(presses):
         at = next((p for p in open_ if p > at), open_[0])
@@ -599,8 +601,8 @@ class Fixtures(unittest.TestCase):
         mid, tasks = MidSolve(), {row["id"]: row["task"] for row in self.rows}
         reached = {mid.target, mid.a, mid.b}
         reached.update(stepped(mid, mid.target, passed=(mid.a, mid.b)))
-        for start in (mid.a, mid.b):
-            reached.update(stepped(mid, start))
+        reached.update(stepped(mid, mid.a, passed=(mid.target, mid.b)))
+        reached.update(stepped(mid, mid.b, passed=(mid.target, mid.a)))
         wanted, buffer = position(tasks["lv5-wanted"]), position(tasks["lv5-buffer"])
         for named in (wanted, buffer):
             with self.subTest(position=named):

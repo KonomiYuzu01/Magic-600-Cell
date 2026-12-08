@@ -122,6 +122,9 @@ internal sealed class LabSolve
     public const string NotSelected = "nothing is selected";
     public string? ObjectReason(string command, string? argument) => command switch
     {
+        // The acceptance run of 8 December 2026 (A2): Locate without its object is no longer unavailable. The palette
+        // asks for the object (argument entry, PaletteModel.Lacks), and the row run without one is refused with its form.
+        ObjectRows.LocateRow when argument == null => null,
         ObjectRows.LocateRow => ObjectRows.Reason(Demo.State, argument),
         ObjectRows.InspectRow => argument != null ? ObjectRows.Reason(Demo.State, argument) : Located == null ? ObjectRows.Nothing : null,
         _ => Located == null ? NotSelected : null,
@@ -331,7 +334,9 @@ internal sealed class LabSolve
             // at once; object.inspect names what is selected, or the object its argument names, on the status line;
             // object.inspect.clear lets the selection go. None of the three touches the puzzle's state.
             case ObjectRows.LocateRow:
-                why = ObjectReason(command, argument);
+                // The acceptance run of 8 December 2026 (A2): the row's own reason, which names the object's form where
+                // there is none; ObjectReason no longer refuses it for the gate.
+                why = ObjectRows.Reason(Demo.State, argument);
                 if (why == null) { Located = ObjectRows.Read(Demo.State, argument); said = ObjectRows.Said(Demo.State, Located!); GlobalBlocks?.Again(); LocalBlocks?.Again(); }
                 break;
             case ObjectRows.InspectRow:
@@ -444,12 +449,14 @@ internal sealed class LabSolve
         // ADR-D03 B8: the change's record names who asked: the key, where the host named one, and the row's label.
         string? key = Demo.By; StripDelta? last = Demo.Delta; string? why;
         Demo.By = key == null ? label : key + KeyNotice.Separator + label;
+        // The acceptance run of 8 December 2026 (A4): a buffer's step (the A and B keys) passes the Target and the other
+        // buffer (BufferSteps), so it never makes an ill-formed tuple; E's step stays SetTarget's own.
         try
         {
             why = command switch
             {
                 "target.current.set" => Demo.SetTarget(argument),
-                "buffer.assign" => Demo.AssignBuffer(argument),
+                "buffer.assign" => Demo.AssignBufferPassing(argument),
                 "target.frame.set" => Demo.SetFrame(argument),
                 "orbit.switch" => Demo.SwitchOrbit(argument),
                 "target.next.set" => Demo.SetNext(argument),

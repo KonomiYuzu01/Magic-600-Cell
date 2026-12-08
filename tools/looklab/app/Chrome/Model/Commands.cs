@@ -367,10 +367,11 @@ public sealed class PaletteModel
 
     private IReadOnlyList<PaletteRow> Ranked(List<PaletteRow> rows, string query)
     {
+        // The acceptance run of 8 December 2026 (A6): the query's words match the starts of the words of a row's label and
+        // aliases, and its id only in id form; a query that is one row's whole label or id lists that row alone. The
+        // match only filters (ADR-D01.18, ADR-D01.4 item 6): the order is the solver's own use, then the list's own.
         string[] terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        bool Matches(PaletteRow r) => terms.All(t => r.Label.Contains(t, StringComparison.OrdinalIgnoreCase) || r.Command.Contains(t, StringComparison.OrdinalIgnoreCase) || (r.Alias?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false)
-            || (r.Shipped?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false));
-        return rows.Where(Matches).Select((row, index) => (row, index))
+        return Exactly(rows, terms).Where(row => Matches(row, terms)).Select((row, index) => (row, index))
             .OrderByDescending(x => x.row.Pinned)
             .ThenBy(x => Settings != null && SettingsList.IsRow(x.row) ? 1 : 0)
             .ThenByDescending(x => uses.TryGetValue(x.row.Id, out var u) ? u.Last : 0)
@@ -379,6 +380,55 @@ public sealed class PaletteModel
     }
 
     public void Used(PaletteRow row) { uses[row.Id] = ((uses.TryGetValue(row.Id, out var u) ? u.Count : 0) + 1, ++clock); }
+
+    // The acceptance run of 8 December 2026 (A6): a query that is a row's whole label, or a row's whole id, lists those
+    // rows alone, and an id its row without an argument where it has one. Any other query keeps every row for the match.
+    private static List<PaletteRow> Exactly(List<PaletteRow> rows, string[] terms)
+    {
+        string whole = string.Join(' ', terms);
+        if (whole.Length == 0) return rows;
+        List<PaletteRow> exact = rows.Where(r => r.Command == whole
+            || string.Equals(string.Join(' ', r.Label.Split(' ', StringSplitOptions.RemoveEmptyEntries)), whole, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (exact.Any(r => r.Command == whole && r.Argument == null)) exact.RemoveAll(r => r.Command == whole && r.Argument != null);
+        return exact.Count > 0 ? exact : rows;
+    }
+
+    // The acceptance run of 8 December 2026 (A6): each word of the query starts a word of its own in the row's label, the
+    // solver's alias or the shipped search words; a word in id form (it holds a dot) may instead be part of the row's id.
+    // Before, any part of a label or an id matched, so "assign" found every row whose id held it.
+    private static bool Matches(PaletteRow row, IEnumerable<string> terms)
+    {
+        var wanted = new List<string>();
+        foreach (string term in terms)
+            if (!(term.Contains('.') && row.Command.Contains(term, StringComparison.OrdinalIgnoreCase))) wanted.AddRange(Words(term));
+        List<string> words = Words(row.Label); words.AddRange(Words(row.Alias)); words.AddRange(Words(row.Shipped));
+        // The longest first: two words that both start a word of the row are one the other's start, so the longer one's
+        // words are among the shorter one's, and taking them first never leaves a word without one that it could have had.
+        var taken = new bool[words.Count];
+        foreach (string want in wanted.OrderByDescending(w => w.Length))
+        {
+            int at = 0;
+            while (at < words.Count && (taken[at] || !words[at].StartsWith(want, StringComparison.OrdinalIgnoreCase))) at++;
+            if (at == words.Count) return false;
+            taken[at] = true;
+        }
+        return true;
+    }
+
+    // The words of a text: its runs of letters and digits ("Set Target frame: Home" is Set, Target, frame and Home).
+    private static List<string> Words(string? text)
+    {
+        var words = new List<string>();
+        if (text == null) return words;
+        int start = -1;
+        for (int i = 0; i <= text.Length; i++)
+        {
+            if (i < text.Length && char.IsLetterOrDigit(text[i])) { if (start < 0) start = i; }
+            else if (start >= 0) { words.Add(text.Substring(start, i - start)); start = -1; }
+        }
+        return words;
+    }
+
     // ADR-D03 A4 (D03-L-08): what the session holds of the solver's own use, read only: the pinned rows and each used
     // row's count, by row id (command|argument). Ranking reads these and nothing else (ADR-D01.4, ADR-D01.18).
     public IReadOnlyCollection<string> Pins => pins;
@@ -393,6 +443,47 @@ public sealed class PaletteModel
     // Typed mode names a command and an argument of the solver's own: a row that is in no list.
     public PaletteRow? Typed(string command, string? argument) =>
         registry.Commands.ContainsKey(command) ? Row(command, argument, argument == null ? null : registry.Commands[command].Label + ": " + argument) : null;
+
+    // The acceptance run of 8 December 2026 (A1): the argument forms of the rows the host carries out, by command. A row
+    // whose form is Needed and that has no argument never runs from the palette: Enter asks for its argument. With no
+    // forms given the palette is as it was.
+    public Func<string, ArgumentForm?>? Forms { get; set; }
+    public ArgumentForm? Form(string command) => Forms?.Invoke(command);
+    public bool Lacks(PaletteRow row) => row.Argument == null && Form(row.Command) is { Needed: true };
+    // The command of a typed call that names a row which needs its argument and gives none ("target.current.set();").
+    public string? Lacking(string line) => CallLine.Read(line, registry) is { Argument: null } call && Form(call.Command) is { Needed: true } ? call.Command : null;
+    // A command's own label, which its handler's refusal begins with ("Set Target: ...").
+    public string Label(string command) => registry.Commands.TryGetValue(command, out ChromeCommand? row) ? row.Label : command;
+    // Argument entry: typed mode with the row's id, waiting for its argument.
+    public static string Entry(string command) => "> " + command + " ";
+
+    // The acceptance run of 8 December 2026 (A1 b): a filter the search does not match, whose last words read as the
+    // argument a row's form takes and whose other words find that row, lists the row with that argument, so that Enter
+    // runs it, as "<row id> <argument>" does (fix 5): "Set Target p3415", "assign buffer B p3599", "locate pc1372". Where
+    // the other words are a row's whole label, that row alone. Null with no forms, or where no row reads so.
+    private IReadOnlyList<PaletteRow>? WithArgument(string text)
+    {
+        if (Forms == null) return null;
+        string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        IReadOnlyList<PaletteRow> every = All("");
+        var found = new List<(PaletteRow Row, bool Whole)>();
+        foreach (PaletteRow row in every)
+        {
+            if (row.Argument != null || Form(row.Command) is not { } form) continue;
+            for (int count = Math.Min(form.Kinds.Count, words.Length - 1); count >= 1; count--)
+            {
+                string[] head = words[..^count];
+                string?[] read = words[^count..].Select((word, i) => ArgumentReader.Read(form.Kinds[i], word)).ToArray();
+                if (read.Any(word => word == null) || !Matches(row, head)) continue;
+                string argument = string.Join(CallLine.Join, read);
+                if ((every.FirstOrDefault(r => r.Command == row.Command && r.Argument == argument) ?? Typed(row.Command, argument)) is { } named)
+                    found.Add((named, string.Equals(string.Join(' ', row.Label.Split(' ', StringSplitOptions.RemoveEmptyEntries)), string.Join(' ', head), StringComparison.OrdinalIgnoreCase)));
+                break;
+            }
+        }
+        if (found.Count == 0) return null;
+        return (found.Any(f => f.Whole) ? found.Where(f => f.Whole) : found).Select(f => f.Row).ToArray();
+    }
 
     // ADR-D03 fix 5: a filter whose first word is exactly a row id, with an argument after it and no search hit, reads as
     // typed mode, "> row argument", so the Local view's frozen hint (ADR-D02.12) works as written. A filter the search
@@ -410,7 +501,13 @@ public sealed class PaletteModel
     public IReadOnlyList<PaletteRow> Find(string text)
     {
         text = AsTyped(text) ?? text;
-        if (!text.StartsWith('>')) return Rows(text);
+        if (!text.StartsWith('>'))
+        {
+            // The acceptance run of 8 December 2026 (A1 b): where the search finds nothing, a filter that ends in the
+            // argument of a row it names lists that row with its argument (WithArgument).
+            IReadOnlyList<PaletteRow> found = Rows(text);
+            return found.Count > 0 ? found : WithArgument(text) ?? found;
+        }
         // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
         if (CallLine.Read(text, registry) is { } call)
         {
