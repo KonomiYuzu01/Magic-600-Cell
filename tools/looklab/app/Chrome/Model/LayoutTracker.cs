@@ -6,14 +6,20 @@ using System.Linq;
 namespace Magic600.Chrome;
 
 // The layout history's recorder (ADR-D01.14): the frame's own arrangement (appearance, workspace, pane layout, view
-// labels and key bindings, FrameLayout's parts) is one step per change, made by hand or by a script, with its own
-// undo, redo and roll (layout.undo, layout.redo, layout.roll). It never holds a move, and a move never moves it. One
-// copy, shared by Look Lab's sample session (LabDemo) and the product (owner, 26 November 2026); it was Look Lab's
-// own before, so the product's layout history stayed empty.
+// labels, key bindings and the maximised pair, FrameLayout's parts) is one step per change, made by hand or by a
+// script, with its own undo, redo and roll (layout.undo, layout.redo, layout.roll). It never holds a move, and a
+// move never moves it. One copy, shared by Look Lab's sample session (LabDemo) and the product (owner, 26 November
+// 2026); it was Look Lab's own before, so the product's layout history stayed empty.
 public sealed class LayoutTracker
 {
     // The parts of a step, joined into one stored state.
     public const string Cut = "\n\u001e\n";
+    // The sixth part: the maximised pair (ADR-D03.7). A stored arrangement does not hold it, so it is a part of its
+    // own: maximising is a step that layout.undo takes back, and a restored step puts the pair back as it was.
+    public const string Maximised = "maximised", MaximiseStep = "Maximise pair", RestoreStep = "Restore panes";
+    public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";
+    // Puts back a step's pane layout and its maximised pair as one change of the frame model.
+    public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);
     public LayoutHistory Layout { get; }
     // A step was put back or a named run recorded: the host draws its History panel again.
     public event Action? Restored;
@@ -54,6 +60,7 @@ public sealed class LayoutTracker
         }
         else if (now[1] != before[1]) name = "Workspace: " + workspaceName(now[1]);
         else if (now.Count > 4 && before.Length > 4 && now[4] != before[4]) name = "Key bindings";
+        else if (now.Count > 5 && before.Length > 5 && now[5] != before[5] && now[2] == before[2]) name = now[5] == Maximised ? MaximiseStep : RestoreStep;
         Layout.Record(name, string.Join(Cut, now), merge);
     }
 

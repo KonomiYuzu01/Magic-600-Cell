@@ -179,6 +179,25 @@ class Split(unittest.TestCase):
         # Re-check minor 1: the plantable kind is back, in the brief's own terms.
         self.assertIn("a key that does not do what your brief says it does", text)
 
+    def test_review_a16_the_rules_teach_the_pointer_step_the_driver_takes(self):
+        # The outside review's A-16: a unit's script takes the player's pointer step, so the agent's rules say how one
+        # is written, and a script that uses it passes the agent's check as it passes the driver's.
+        text = d03_agent.first(BRIEF)
+        for words in ('"pointer": the mouse, one act a step: "move", "press" or "release"', '{"pointer": "move", "at": [x, y]}',
+                      '"in": "local"', '{"pointer": "move", "to": "Code"}', '{"pointer": "press"}', '{"pointer": "release"}'):
+            self.assertIn(words, text)
+        drag = [{"pointer": "move", "at": [0.5, 0.5]}, {"pointer": "press"}, {"pointer": "move", "at": [0.2, 0.3], "in": "local"},
+                {"pointer": "move", "to": "Code"}, {"pointer": "release", "dump": True}]
+        written = d03_agent.split(json.dumps({**script(), "steps": drag}), UNIT, 0, self.out / "drag")
+        doc, _ = solve_test.load_script(written["script"], UNIT)
+        self.assertEqual([step["pointer"] for step in doc["steps"]], ["move", "press", "move", "move", "release"])
+        for name, steps in (("a place on a press", [{"pointer": "press", "at": [0.5, 0.5]}]),
+                            ("two places", [{"pointer": "move", "at": [0.5, 0.5], "to": "Code"}]),
+                            ("no place", [{"pointer": "move"}]), ("outside the view", [{"pointer": "move", "at": [1.5, 0.5]}]),
+                            ("another act", [{"pointer": "wheel"}])):
+            with self.subTest(name), self.assertRaises(d03_agent.Refused):
+                d03_agent.split(json.dumps({**script(), "steps": steps}), UNIT, 0, self.out / "refused")
+
     def test_f_3_the_click_rule_says_what_matches_and_where_its_outcome_shows(self):
         # F-3: the outcome of a click shows in the next record's "since", not in a record of its own; and what a click
         # can match is named exactly: buttons, tabs and orbit rail cells, not the strip's cells.

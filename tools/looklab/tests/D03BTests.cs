@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using Magic600.Chrome;
@@ -32,7 +33,81 @@ internal static partial class Program
         (nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),
         (nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),
         (nameof(D03B17TheTimersOneRowStartsAndPauses), D03B17TheTimersOneRowStartsAndPauses),
+        (nameof(D03ReviewA4AToolReadsOnlyTheMacroTheSolverSelected), D03ReviewA4AToolReadsOnlyTheMacroTheSolverSelected),
+        (nameof(D03ReviewA2TheResidualCountsPiecesNotExact), D03ReviewA2TheResidualCountsPiecesNotExact),
     };
+
+    // The outside review of 8 December 2026, A-2 (ADR-D03.28): the Residual said "n of N not exact" with n the
+    // positions not at Home, so a piece at Home in a wrong orientation was missed, and the expansion's "Exactly
+    // solved" was N less that n. n is the count of pieces not exact: those not at Home and those at Home that are not
+    // exact, a count the state's provider gives. Where it is not given and a class says there may be some, the words
+    // state positions and "Exactly solved" is unknown.
+    private static void D03ReviewA2TheResidualCountsPiecesNotExact()
+    {
+        var demo = new SolvingDemo(Atlas); Check(demo.Show("mid"), "the mid-solve state");
+        SolvingState state = demo.State; int orbit = state.Orbit; OrbitResidual r = state.Residual;
+        int pieces = state.Atlas.Orbits[orbit].Pieces; string name = OrbitAtlas.Name(orbit);
+        string Row(string row) => state.Classes(orbit).Single(found => found.Class == row).Numeral;
+        string Cell() => state.Cells().Single(cell => cell.Slot == "residual").Value;
+        // The review's example: 3 displaced and 2 misoriented at Home are 5 pieces not exact.
+        (r.NotHome, r.WrongBuffer, r.Orientation, r.UnknownFrames, r.HomeNotExact) = (3, 0, 2, 0, 2);
+        Equal(state.ResidualReading(orbit), $"{name} \u00b7 5 of {pieces} not exact", "3 displaced and 2 misoriented at Home");
+        Check(r.NotExact == 5 && r.Quantity == 5 && r.Solved(pieces) == pieces - 5 && r.Level(pieces) == 5 / (double)pieces && Cell() == "5", "the numeral, the rail's length and the reading are not the one count");
+        Check(Row("Exactly solved") == (pieces - 5).ToString(CultureInfo.InvariantCulture) && Row("Positions not at Home") == "3" && Row("Orientation errors") == "2", "the expansion's classes");
+        // The count is not given and a class says there may be such pieces: the words state positions.
+        r.HomeNotExact = null;
+        Equal(state.ResidualReading(orbit), $"{name} \u00b7 3 of {pieces} not at Home, not exact", "a count that is not known");
+        Check(r.NotExact == null && r.Quantity == 3 && r.Solved(pieces) == null && Row("Exactly solved") == "unknown" && Cell() == "3" && r.Level(pieces) == 3 / (double)pieces, "an unknown count of pieces was stated");
+        r.Orientation = 0; r.UnknownFrames = null;
+        Equal(state.ResidualReading(orbit), $"{name} \u00b7 3 of {pieces} not at Home, not exact", "an unknown class");
+        // No class says more: the positions not at Home are the pieces not exact.
+        r.UnknownFrames = 0;
+        Equal(state.ResidualReading(orbit), $"{name} \u00b7 3 of {pieces} not exact", "no orientation error and no unknown frame");
+        Check(r.NotExact == 3 && Row("Exactly solved") == (pieces - 3).ToString(CultureInfo.InvariantCulture), "the pieces not exact with no class beside");
+        // Every position at Home and two pieces misoriented there: two pieces are not exact, and the orbit is not solved.
+        (r.NotHome, r.Orientation, r.HomeNotExact) = (0, 2, 2);
+        Equal(state.ResidualReading(orbit), $"{name} \u00b7 2 of {pieces} not exact", "two pieces at Home, misoriented");
+        Check(!r.ExactlySolved && r.Level(pieces) > 0, "an orbit with misoriented pieces reads solved");
+        (r.Orientation, r.HomeNotExact) = (0, 0);
+        Check(r.ExactlySolved && state.ResidualReading(orbit) == $"{name} \u00b7 0 of {pieces} not exact", "an exact orbit");
+        // The sample gives its count: its orientation errors are of pieces not at Home, so its screens read as before.
+        foreach (string id in new[] { "mid", "endgame", "fresh" })
+        {
+            var fresh = new SolvingDemo(Atlas); Check(fresh.Show(id), "no demo state " + id);
+            foreach (OrbitResidual sample in fresh.State.Residuals.Values)
+                Check(sample.NotHome == null ? sample.HomeNotExact == null && sample.NotExact == null : sample.HomeNotExact == 0 && sample.NotExact == sample.NotHome, id + ": the sample's count of pieces not exact");
+        }
+    }
+
+    // The outside review of 8 December 2026, A-4 (the human-solve boundary, analysis only): with no selection in the
+    // Library, the tools that read an operation reported on the Library's first macro, which the solver never
+    // selected. They are refused with the words that ask for a selection, as Cycles is.
+    private static void D03ReviewA4AToolReadsOnlyTheMacroTheSolverSelected()
+    {
+        SolvingState state = new SolvingDemo(Atlas).State;
+        var library = new LibraryModel();
+        var tools = new BuiltInTools(new ReleaseRecord());
+        Equal(library.Selected, "Three-cycle A", "the Library's first selection");
+        Equal(BuiltInTools.Operation(library, state).Macro?.Name, "Three-cycle A", "the operation the tools read");
+        // The review's case: the Library filtered to no row, then Protection check.
+        library.SetFilter("no record has these words");
+        Check(library.Shown.Count == 0 && library.Current == null, "the filter left a selection");
+        (LibraryRecord? macro, string? name, string? why) = BuiltInTools.Operation(library, state);
+        Check(macro == null && name == null && why == BuiltInTools.NeedsMacro && why == CyclesTool.NoOperation, "an operation was read with no selection: " + name);
+        foreach (BuiltInTool kind in new[] { BuiltInTool.ProtectionCheck, BuiltInTool.MacroFacts, BuiltInTool.CompareMacros })
+        {
+            Equal(tools.Run(kind, state, library), BuiltInTools.NeedsMacro, kind + " with no selection");
+            ToolShown shown = tools.Shown(kind, state, library);
+            Check(tools.Slot(kind).State == SlotState.Refused && shown.Lines.Count == 0 && shown.Signatures.Count == 0, kind + " shows a macro the solver did not select");
+        }
+        Check(tools.Shown(BuiltInTool.CompareMacros, state, library).Others.SequenceEqual(new[] { "Three-cycle A", "Swap pair B", "Orient twin" }), "the macros to compare with, with none selected");
+        // The tools that read the state and the orbit need no selection.
+        Check(tools.Run(BuiltInTool.Residuals, state, library) == null && tools.Run(BuiltInTool.Structure, state, library) == null, "a tool that reads no operation was refused");
+        // With the filter gone the Library selects its first row again, and the tools read that selection.
+        library.SetFilter("");
+        Check(library.Selected == "Three-cycle A" && tools.Run(BuiltInTool.ProtectionCheck, state, library) == null
+            && tools.Shown(BuiltInTool.ProtectionCheck, state, library).Lines[0].StartsWith("Three-cycle A: ", StringComparison.Ordinal), "the selection's check did not run");
+    }
 
     // B17 (ADR-D01.71; D03-S-14): the Timer's one row. The toggle starts a paused timer and pauses a running one, so
     // it is never refused; it keeps the time as the table's two rows do, raises one change each time, and the two

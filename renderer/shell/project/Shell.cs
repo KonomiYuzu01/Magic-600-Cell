@@ -315,6 +315,9 @@ public partial class Shell : Control
             }
             _globalShape = shape;
             _globalProjection = projection;
+            // ADR-D03 D18: the view fields changed Global's picture, so the hover pick in hand shows the one before.
+            // Local's fields are sent where its cap and its panes are laid again, and say so there.
+            D02.ShellPick.ViewMoved();
         }
         else if (view == "Local" && _localOpen && _localShape is { } local)
         {
@@ -792,7 +795,14 @@ public partial class Shell : Control
                 if (!button.Pressed) return _viewDrag.Release();
                 // With no chrome there is no frame to start the drag from, so the press stays the click's.
                 if (_chrome is null) return false;
+                // The outside review's B-7: under an open overlay (the command finder, a card) the press is the
+                // overlay's, as a grip's click is (CanClickGrip). It arms no drag out of the view beneath it.
+                if (_chrome.Frame.OpenOverlay != null) return false;
                 var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;
+                // The outside review's B-6: the hover in hand names a sticker for this press only when its frame drew
+                // the revision adopted now, in the view under the press. After a twist the pixel may show another
+                // piece until a later hover returns, and the press is the camera's until then.
+                if (pressed is not null && (pressed.Revision != _adoptedRevision || pressed.View != ViewAt(button.Position))) pressed = null;
                 return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),
                     button.CtrlPressed, button.Position.X, button.Position.Y);
             case InputEventMouseMotion motion when _viewDrag.Holds && (motion.ButtonMask & MouseButtonMask.Left) != 0:
@@ -906,6 +916,7 @@ public partial class Shell : Control
             : (shape.Projection, cell == HostLibrary.FocusNone ? -1 : D02.ShellLocal.FocusCos);
         Require(library, "m6h_set_view_focus", library.SetViewFocus(_host, HostLibrary.Local, projection, cell, focusCos, shape.Spread));
         Require(library, "m6h_set_view_visible", library.SetViewVisible(_host, HostLibrary.Local, cell != HostLibrary.FocusNone && !hidden));
+        D02.ShellPick.ViewMoved();
         if (_chrome is { } chrome)
         {
             chrome.Frame.LocalOpeningShown = cell != HostLibrary.FocusNone;
@@ -1006,6 +1017,7 @@ public partial class Shell : Control
             {
                 Require(library, "m6h_set_view_shape", D02.ShellShape.Set(library, _host, HostLibrary.Local, D02.ShellLocal.ViewShape(shape, aspect, raw != null)));
                 Require(library, "m6h_set_view_shape", D02.ShellShape.ApplyZoom(library, _host, HostLibrary.Local, D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));
+                D02.ShellPick.ViewMoved();
             }
         }
         else if (previewPanes.Length > 0)
@@ -1880,7 +1892,10 @@ public partial class Shell : Control
     {
         if (!_localOpen || _localShape is not { } shape || _hostLibrary is not { } library) return;
         if (D02.ShellMotion.StepRawClip(_localCap, _localRaw) is float h && _localCap is int cell)
+        {
             Require(library, "m6h_set_view_focus", library.SetViewFocus(_host, HostLibrary.Local,
                 HostLibrary.ProjectionStereographic, (uint)cell, h, shape.Spread));
+            D02.ShellPick.ViewMoved();
+        }
     }
 }

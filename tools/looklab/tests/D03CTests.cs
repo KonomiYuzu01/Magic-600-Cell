@@ -64,7 +64,129 @@ internal static partial class Program
         ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
         ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
         ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
+        (nameof(D03ReviewA7ALayoutFileTakesANameOnce), D03ReviewA7ALayoutFileTakesANameOnce),
+        (nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),
+        (nameof(D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive), D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive),
     };
+
+    // The outside review of 8 December 2026, A-9 (ADR-D03.6): one validator checks a layout on every route, a drag
+    // as the layout the drop would give. A drop, and the keyboard's move, published their centre without the check a
+    // stored arrangement gets (a pane twice, the pair left out, a pane tabbed over the pair). Both now ask the one
+    // check, and the reason before the release is still the drop's own.
+    private static void D03ReviewA9ADropIsCheckedAsTheLayoutItWouldGive()
+    {
+        static PaneNode Group(PaneNode node, string pane) => !node.IsSplit ? node : node.A!.Panes().Contains(pane) ? Group(node.A!, pane) : Group(node.B!, pane);
+        FrameModel Arranged()
+        {
+            var made = new FrameModel();
+            Check(made.Drop("editor", FrameModel.Pair, DropZone.Right) && made.Drop("log", "editor", DropZone.Tab), "the arrangement could not be made");
+            return made;
+        }
+        // Every drop and every move the model makes gives a centre that the stored form's check accepts.
+        foreach (string pane in new[] { "editor", "log", "canvas" })
+            foreach (string target in new[] { FrameModel.Pair, "editor", "log" })
+                foreach (DropZone zone in PaneDrops.Zones)
+                {
+                    FrameModel model = Arranged();
+                    if (!model.Drop(pane, target, zone)) continue;
+                    Check(new FrameModel().Apply(model.Store()), $"{pane} on {target} at {zone} gave an arrangement its own check refuses");
+                }
+        foreach (string pane in new[] { FrameModel.Pair, "editor", "log" })
+            foreach (DropZone zone in PaneDrops.Zones.Where(zone => zone != DropZone.Tab))
+            {
+                FrameModel model = Arranged();
+                Check(model.MoveToEdge(pane, zone) && new FrameModel().Apply(model.Store()), $"{pane} moved {zone} gave an arrangement its own check refuses");
+            }
+        // A centre that the check refuses is never published by a drop or a move. The tree is public, so a host's
+        // fault can break it: a pane twice, and a pane tabbed over the pair.
+        foreach (var (damage, part) in new (Action<FrameModel>, string)[] {
+            (model => Group(model.Centre, "editor").Tabs.Add("log"), " opens a pane twice"),
+            (model => Group(model.Centre, FrameModel.Pair).Tabs.Add("notes"), " tabs a pane over the Global and Local views") })
+        {
+            FrameModel model = Arranged(); damage(model);
+            string before = model.Store();
+            Equal(model.DropReason("canvas", "editor", DropZone.Bottom), FrameModel.DropGives + part, "the reason before the release");
+            Check(!model.Drop("canvas", "editor", DropZone.Bottom) && model.Refusal == FrameModel.DropGives + part && model.Store() == before && model.LastFree != "canvas",
+                "a drop published a centre the layout check refuses: " + (model.Refusal ?? "it was made"));
+            Equal(model.EdgeReason("editor", DropZone.Left), FrameModel.MoveGives + part, "the move's reason");
+            Check(!model.MoveToEdge("editor", DropZone.Left) && model.Refusal == FrameModel.MoveGives + part && model.Store() == before, "a move published a centre the layout check refuses");
+            Check(!new FrameModel().Apply(before), "the stored form of the damaged centre was accepted");
+        }
+        // The stored form's own reasons are as they were.
+        var read = new FrameModel();
+        Check(!read.Apply("{\"docks\":{\"left\":null,\"right\":null,\"bottom\":null},\"pair\":{\"arrangement\":\"side\",\"ratio\":0.5},\"focus\":false,\"centre\":{\"tabs\":[\"editor\"],\"active\":0}}")
+            && read.Refusal == "the stored arrangement leaves out the Global and Local views", "a stored arrangement without the pair: " + read.Refusal);
+    }
+
+    // The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): maximise made no step of the layout history,
+    // because no stored arrangement holds the maximised pair. So after a layout switch and a maximise, layout.undo
+    // took back the switch. The maximised pair is a part of the history's state: maximising and restoring are each a
+    // step, and an undone or redone step puts the pair back as that step had it.
+    private static void D03ReviewA8MaximiseIsAStepOfTheLayoutHistory()
+    {
+        var model = new FrameModel(); string workspace = "solve";
+        var layout = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, layout);
+        tracker.Track(() => new[] { "look", workspace, model.Store(), "off", "keys", LayoutTracker.MaximisedPart(model) },
+            parts => { workspace = parts[1]; LayoutTracker.ApplyPanes(model, parts); });
+        model.Changed += tracker.Record;
+        string[] Names() => layout.Steps.Select(step => step.Name).ToArray();
+        // The review's example: switch the layout, maximise, undo.
+        workspace = "analyse"; model.SetPairArrangement("stacked", .5);
+        Sequence(Names(), new[] { "Opened", "Workspace: analyse" }, "the steps after a layout switch");
+        string switched = model.Store();
+        Check(model.SetPairMaximised(true), "the pair was not maximised");
+        Sequence(Names(), new[] { "Opened", "Workspace: analyse", LayoutTracker.MaximiseStep }, "the steps after maximise");
+        Equal(tracker.Execute("layout.undo", null), null, "layout.undo after maximise");
+        Check(!model.PairMaximised && workspace == "analyse" && model.Store() == switched && layout.Cursor == 1, "layout.undo after maximise took back the layout switch, or left the pair maximised");
+        Equal(tracker.Execute("layout.redo", null), null, "layout.redo");
+        Check(model.PairMaximised && workspace == "analyse" && model.Store() == switched && layout.Steps.Count == 3, "layout.redo did not maximise the pair again");
+        // Restoring the other panes is a step too, and each undo takes one back.
+        Check(model.SetPairMaximised(false), "the panes were not restored");
+        Sequence(Names(), new[] { "Opened", "Workspace: analyse", LayoutTracker.MaximiseStep, LayoutTracker.RestoreStep }, "the steps after the panes are restored");
+        Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && tracker.Execute("layout.undo", null) == null && !model.PairMaximised && workspace == "analyse", "two undos did not take back the restore and then the maximise");
+        Check(tracker.Execute("layout.undo", null) == null && workspace == "solve" && !model.PairMaximised, "the third undo did not take back the layout switch");
+        // A pane change made while the pair is maximised is named as a pane change, and its step keeps the pair maximised.
+        Check(tracker.Execute("layout.roll", "2") == null && model.PairMaximised, "rolling to the maximise step did not maximise the pair");
+        model.SetPairArrangement("side", .4);
+        Check(layout.Steps[^1].Name == "Arrange panes" && model.PairMaximised, "a pane change under a maximised pair is not named as one");
+        Check(tracker.Execute("layout.undo", null) == null && model.PairMaximised && model.Store() == switched, "undoing the pane change ended the maximise");
+        // A stored arrangement still never holds the maximised pair: applying one ends it.
+        Check(model.Apply(switched) && !model.PairMaximised, "a stored arrangement kept the pair maximised");
+        // The History panel lists each step by name and A5's sweep counts the words: both names are two words, as "Arrange panes" is.
+        Check(new[] { LayoutTracker.MaximiseStep, LayoutTracker.RestoreStep }.All(name => name.Split(' ').Length == 2), "a maximise step's name is longer than a pane change's (it took the Script screen over A5's word limit)");
+        // A host that keeps the five older parts records and restores as before, with no maximise step.
+        var plain = new FrameModel(); var older = new LayoutHistory(); var five = new LayoutTracker(id => id, () => { }, older);
+        five.Track(() => new[] { "look", "solve", plain.Store(), "off", "keys" }, parts => LayoutTracker.ApplyPanes(plain, parts));
+        plain.Changed += five.Record;
+        plain.SetPairMaximised(true); plain.SetPairArrangement("stacked", .5);
+        Check(older.Steps.Count == 2 && older.Steps[1].Name == "Arrange panes" && five.Execute("layout.undo", null) == null && !plain.PairMaximised, "a five-part host's history changed");
+    }
+
+    // The outside review of 8 December 2026, A-7: a layout file's names were validated trimmed and compared untrimmed,
+    // so "Study" and " Study " passed the check as two layouts and the load wrote Study twice, keeping the second.
+    // A file's name is read as Save as takes it, so the two are one name and the file is refused whole.
+    private static void D03ReviewA7ALayoutFileTakesANameOnce()
+    {
+        var desk = new LayoutDesk();
+        desk.Select("solve"); string solve = desk.Baseline;
+        desk.Model.SetFocusMode(true); string focus = desk.Model.Store(); desk.Reset();
+        string File(params (string Name, string Arrangement)[] entries) => "{\"format\":\"" + LayoutKeeps.Format + "\",\"version\":1,\"layouts\":["
+            + string.Join(",", entries.Select(entry => "{\"name\":\"" + entry.Name + "\",\"arrangement\":" + entry.Arrangement + "}")) + "]}";
+        foreach (string second in new[] { " Study ", "Study ", " study" })
+        {
+            string twice = File(("Study", solve), (second, focus));
+            var (none, why) = LayoutKeeps.Read(twice, desk.PresetNames);
+            Check(none.Count == 0 && why == second.Trim() + ": repeated layout", "a name given twice passed the check: " + (why ?? "no reason") + " [" + second + "]");
+            Equal(LayoutKeeps.CheckLine("twice.json", twice, desk.PresetNames, out bool refused), LayoutKeeps.Refused("twice.json", why!), "what the check says");
+            var (said, reason) = desk.Load("twice.json", twice);
+            Check(refused && said == null && reason != null && desk.Keeps.Writes == 0 && desk.Keeps.Saved.Count == 0, "a file that names a layout twice wrote the store");
+        }
+        // One name with spaces around it is the name without them, as Save as has it.
+        var (read, clean) = LayoutKeeps.Read(File((" Study ", focus)), desk.PresetNames);
+        Check(clean == null && read.Count == 1 && read[0].Name == "Study", "a name is not read trimmed");
+        var (loaded, refusal) = desk.Load("one.json", File((" Study ", focus)));
+        Check(refusal == null && loaded != null && desk.Keeps.Saved.SequenceEqual(new[] { "user:Study" }) && desk.Keeps.Writes == 1 && desk.Keeps.Stored("user:Study") != null, "the load did not write the one layout under its trimmed name");
+    }
 
     // C20: a frame's model with the docks' panels, in the Solve preset with an editor beside the pair and a canvas
     // under the editor.
@@ -212,7 +334,8 @@ internal static partial class Program
     // C21 (ADR-D03.8): every layout, focus, maximise, density or labels step that the pointer did not make is named:
     // the kind of change, what changed and the key that made it; each cell whose place changed carries the mark, once.
     // The solver's own pointer step is not named and clears the line and the marks. Density and labels change every
-    // cell alike and mark none; maximise is not a step of the layout history, so its line never shows the undo key.
+    // cell alike and mark none. Maximise is a step of the layout history as the others are (the outside review's A-8),
+    // so its line shows the undo key too.
     private static void D03C21AChangeThePointerDidNotMakeIsNamed()
     {
         const string Undo = "Ctrl+Alt+Z";
@@ -245,12 +368,13 @@ internal static partial class Program
         Check(desk.Step(() => model.SetFocusMode(false), "F"), "leaving focus mode was not seen");
         Equal(changes.Line!.What, "off", "leaving focus mode");
         Sequence(changes.Marked, new[] { "dock:library", "dock:history", "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the cells that come back");
-        // Maximise is no step of the layout history: its line never carries the undo key.
+        // Maximise is a step of the layout history (ADR-D03.7): its line carries the undo key while it is the newest.
         desk.Pause();
         Check(desk.Step(() => model.SetPairMaximised(true), "M"), "maximise was not seen");
-        Equal(changes.Text(Undo, true), "Maximise: on by M", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
+        Equal(changes.Text(Undo, true), "Maximise: on by M; undo Ctrl+Alt+Z", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
+        Equal(changes.Text(Undo, false), "Maximise: on by M", "maximise once its step is not the newest");
         desk.Pause();
-        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && !changes.Line.Undoable, "restoring the panes was not named");
+        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && changes.Line.Undoable, "restoring the panes was not named");
         // Density and labels: the line, and no cell marked.
         desk.Pause();
         Check(desk.Step(() => { desk.Density = "comfortable"; changes.Note(); }), "a density step was not seen");

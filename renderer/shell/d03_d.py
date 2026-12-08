@@ -293,6 +293,30 @@ def lamp_problems(i: int, dump: dict) -> list[str]:
     return [] if errors.get("count") == 0 and errors.get("failures") == 0 else [f"step {i}: error lamp is {errors!r}"]
 
 
+# The frame has one notice line (ChromeFrame.Say; ADR-D01.24), and a dump holds what is on the screen. In sample mode
+# the sample session's task says its end on that line too, ten seconds after the chrome is built (SampleInspect: a
+# clock of 0.2 s, fifty ticks), which is where a script's later steps fall. A step's own line that the task's end
+# replaced before the step's dump is on no screen. The capture of 8 December 2026 showed it on the log comparison's
+# step 16: the run that passed read the task's end 0.4 s before the step's line, and the run that failed read it
+# after. The task ends once in a run, so its end may stand in the place of one step's line and no more.
+SAMPLE_TASK_END = "Task ok: orbit census (sample)"
+
+
+def said_problems(dumps: list[dict], said: dict[int, str]) -> list[str]:
+    """The steps whose frame does not say the step's line. One step of a run is passed over where the frame reads
+    the sample task's end in its place; a second one is a problem like any other."""
+    problems, taken = [], False
+    for i, line in sorted(said.items()):
+        lines = frame_lines(dumps[i])
+        if any(line in text for text in lines):
+            continue
+        if not taken and SAMPLE_TASK_END in lines:
+            taken = True
+            continue
+        problems.append(f"step {i}: the frame does not say {line!r}: {lines!r}")
+    return problems
+
+
 def expect_compile_key(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """D9 in sample mode (ADR-D03.39): Ctrl+B is the compile row's key. On the Session tab nothing compiles: the
     Session tab stays active and no document's lamp changes. On sweep.6cs the key compiles the script: the tab's lamp
@@ -391,9 +415,7 @@ def expect_import(dumps: list[dict], source: dict, state: str | None) -> list[st
         done = IMPORTED if i >= IMPORT_DONE else None
         if docs.get("imported") != done:
             problems.append(f"step {i}: the log imported is {docs.get('imported')!r}, expected {done!r}")
-    for i, said in IMPORT_SAID.items():
-        if not any(said in line for line in frame_lines(dumps[i])):
-            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    problems += said_problems(dumps, IMPORT_SAID)
     before, after = ((dumps[i].get("d03") or {}).get("d") or {} for i in (IMPORT_DONE - 1, IMPORT_DONE))
     if [before.get(key) for key in LAYOUT_FIELDS] != [after.get(key) for key in LAYOUT_FIELDS]:
         problems.append(f"step {IMPORT_DONE}: the import changed the layout the frame shows")
@@ -448,9 +470,7 @@ def expect_log_layout(dumps: list[dict], source: dict, state: str | None) -> lis
             problems.append(f"step {i}: an import is asked or made: {docs.get('import')!r}, {docs.get('imported')!r}")
         if i in LOG_LAYOUT_SHOWN and docs.get("active") != LOG_LAYOUT_SHOWN[i]:
             problems.append(f"step {i}: the document shown is {docs.get('active')!r}, not {LOG_LAYOUT_SHOWN[i]!r}")
-    for i, said in LOG_LAYOUT_SAID.items():
-        if not any(said in line for line in frame_lines(dumps[i])):
-            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    problems += said_problems(dumps, LOG_LAYOUT_SAID)
     done = LOG_LAYOUT_DONE
     # The log's pane stays at the right of the views, before the row, after it and after layout.undo.
     for i in (done - 1, done, done + 1, done + 2):
@@ -573,9 +593,7 @@ def expect_log_compare(dumps: list[dict], source: dict, state: str | None) -> li
                 problems.append(f"step {i}: two logs of one saved state read {lines!r}")
         if i in LOG_COMPARE_CENTRE and views[i].get("centre") != LOG_COMPARE_CENTRE[i]:
             problems.append(f"step {i}: the centre is {views[i].get('centre')!r}, not {LOG_COMPARE_CENTRE[i]!r}")
-    for i, said in LOG_COMPARE_SAID.items():
-        if not any(said in line for line in frame_lines(dumps[i])):
-            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    problems += said_problems(dumps, LOG_COMPARE_SAID)
     counts = [list(view.get("layout_steps") or [None, None]) for view in views]
     for i, (after, name) in LOG_COMPARE_ADDS.items():
         if counts[after][0] is None or counts[i] != [counts[after][0] + 1, name]:
@@ -942,9 +960,7 @@ def expect_restore(dumps: list[dict], source: dict, state: str | None) -> list[s
         for word in (RESTORE_LINE[other], RESTORE_SHOW[other]):
             if word in words:
                 problems.append(f"step {i}: {word!r} is on screen while the pane shows {shows!r}")
-    for i, said in RESTORE_SAID.items():
-        if not any(said in line for line in frame_lines(dumps[i])):
-            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    problems += said_problems(dumps, RESTORE_SAID)
     return problems
 
 

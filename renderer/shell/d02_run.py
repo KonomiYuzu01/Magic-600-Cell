@@ -3740,6 +3740,10 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
         # A line with "stopped" is the shell's own end of a run that could not go on (D02Driver.Stop); it is no dump.
         stops = [line for line in written_lines if STOPPED in line]
         dumps = [line for line in written_lines if STOPPED not in line]
+        if not dumps and not stops and not timed_out:
+            # The outside review's B-10: with no dump there is nothing to hold to the script's expectation, so a
+            # screen file that is there and empty passed.
+            problems.append("the shell wrote no dump: d02-screen.jsonl is empty")
     else:
         problems.append("the shell wrote no d02-screen.jsonl")
     if dumps:

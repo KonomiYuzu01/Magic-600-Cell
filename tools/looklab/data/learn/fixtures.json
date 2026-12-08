@@ -6,7 +6,7 @@
       "id": "lv1-locate",
       "level": "LV1",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Locate piece pc1372 of the working orbit and read the position it is at now.",
       "answer": {
         "kind": "value",
@@ -26,7 +26,7 @@
       "id": "lv3-residual",
       "level": "LV3",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Make O33 the working orbit and read the strip's Residual: how many of its positions are not at Home.",
       "answer": {
         "kind": "value",
@@ -37,7 +37,7 @@
       "id": "lv3-unknown",
       "level": "LV3",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Make O14 the working orbit and read the strip's Residual.",
       "answer": {
         "kind": "value",
@@ -48,7 +48,7 @@
       "id": "lv4-protect",
       "level": "LV4",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Lock orbit O12 as a whole orbit.",
       "answer": {
         "kind": "predicate",
@@ -61,7 +61,7 @@
       "id": "lv5-wanted",
       "level": "LV5",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Name p3415 as the Target and read from the strip where its Wanted piece is now.",
       "answer": {
         "kind": "value",
@@ -72,7 +72,7 @@
       "id": "lv5-buffer",
       "level": "LV5",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Assign p3599 as Buffer B and read from the strip which piece it holds.",
       "answer": {
         "kind": "value",
@@ -92,7 +92,7 @@
       "id": "lv7-macro",
       "level": "LV7",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Save a preview of your own to the Library under the name First cycle.",
       "answer": {
         "kind": "predicate",
@@ -105,7 +105,7 @@
       "id": "lv8-star",
       "level": "LV8",
       "state": "mid-solve",
-      "digest": "d019e2f0aee15df4fc2b547339163c19a7d9867ac64cadcba4dc02200144a204",
+      "digest": "de7ee2f613ffe90022a8e974f60198ae8ca82f66cc76b1de81c97af94e8d3f3e",
       "task": "Complete one star cycle for p2561: name it as the Target, read from the strip where its Wanted piece is, set up for it, add the star's word, read the check, and commit.",
       "answer": {
         "kind": "predicate",

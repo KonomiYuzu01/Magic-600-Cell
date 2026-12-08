@@ -95,11 +95,22 @@ public sealed class OrbitResidual
     // In the endgame: the last buffer as identity, permitted or impossible. Null outside the endgame.
     public string? LastBuffer { get; set; }
     public bool Known => NotHome != null && WrongBuffer != null && Orientation != null && UnknownFrames != null;
+    // ADR-D03.28 (the outside review's A-2): the pieces at Home that are not exact, by a wrong orientation or an
+    // unknown frame. The positions not at Home do not count them and no class states them apart, so whoever gives
+    // the state gives this count. Null is "not given".
+    public int? HomeNotExact { get; set; }
+    // The pieces that are not exactly solved: those not at Home, and those at Home that are not exact. Where the
+    // second count is not given, it is zero only while the classes say no more (no orientation error and no unknown
+    // frame); otherwise the count is not known, and the strip reads positions, not pieces.
+    public int? NotExact => NotHome is not { } away ? null : HomeNotExact is { } home ? away + home : Orientation == 0 && UnknownFrames == 0 ? away : null;
+    // The one quantity that the strip's numeral, the rail's length and the reading state: the pieces not exact, or
+    // the positions not at Home where that count is not known.
+    public int? Quantity => NotExact ?? NotHome;
     // Stated only when every class is known and zero.
-    public bool ExactlySolved => Known && NotHome == 0 && WrongBuffer == 0 && Orientation == 0 && UnknownFrames == 0;
-    public int? Solved(int pieces) => NotHome is { } n ? pieces - n : null;
+    public bool ExactlySolved => Known && NotHome == 0 && WrongBuffer == 0 && Orientation == 0 && UnknownFrames == 0 && (HomeNotExact ?? 0) == 0;
+    public int? Solved(int pieces) => NotExact is { } n ? pieces - n : null;
     // The residual level: a quantity drawn as a length. Null when unknown.
-    public double? Level(int pieces) => NotHome is { } n ? Math.Clamp(n / (double)pieces, 0, 1) : null;
+    public double? Level(int pieces) => Quantity is { } n ? Math.Clamp(n / (double)pieces, 0, 1) : null;
     public static string Numeral(int? value) => value is { } v ? v.ToString(CultureInfo.InvariantCulture) : "unknown";
 }
 
@@ -215,23 +226,26 @@ public sealed class SolvingState
         cells.Add(new StripCell("buffer_b", "Buffer B", Place(BufferB), Held(BufferB), Bad("buffer_b") ? "invalid" : BufferB == null ? "unset" : "set"));
         cells.Add(new StripCell("target_frame", "Target frame", Frame == TargetFrameKind.Home ? "Home" : "Captured", Frame == TargetFrameKind.Captured && CapturedWanted != null ? "r " + CapturedRevision.ToString(CultureInfo.InvariantCulture) : "",
             Bad("target_frame") ? "invalid" : "set"));
-        cells.Add(new StripCell("residual", "Residual", OrbitResidual.Numeral(Residual.NotHome), OrbitAtlas.Name(Orbit), Residual.Known ? "set" : "unset") { Reading = ResidualReading(Orbit) });
+        cells.Add(new StripCell("residual", "Residual", OrbitResidual.Numeral(Residual.Quantity), OrbitAtlas.Name(Orbit), Residual.Known ? "set" : "unset") { Reading = ResidualReading(Orbit) });
         cells.Add(new StripCell("next", "Next", Next is { } n ? OrbitAtlas.Piece(n.Piece) : "unset", Next is { } m && m.Orbit != Orbit ? OrbitAtlas.Name(m.Orbit) : "",
             Next == null ? "unset" : Next.Value.Orbit != Orbit ? "other_orbit" : "set"));
         return cells;
     }
 
     // ADR-D03 B7 (ADR-D03.28; T3-Q2 (i)): how the strip's Residual reads: "<orbit> · <n> of <N> not exact". n is the count
-    // the cell's value and the rail's length both state (OrbitResidual.NotHome and Level), N the orbit's positions, and
-    // zero means exactly solved. Where every position is at Home and another class is not zero or not known, the words
-    // say so, because the orbit is not exact then. Unknown is said and is never zero. The bare "Residual 14" is
-    // withdrawn: it has no unit and reads as an orbit id.
+    // the cell's value and the rail's length both state (OrbitResidual.Quantity and Level), N the orbit's positions, and
+    // zero means exactly solved. n counts pieces that are not exact, a piece at Home in a wrong orientation among them
+    // (OrbitResidual.NotExact). Where that count is not known, n is the positions not at Home and the words say so; and
+    // where every position is at Home and another class is not zero or not known, the words say so too, because the
+    // orbit is not exact then. Unknown is said and is never zero. The bare "Residual 14" is withdrawn: it has no unit
+    // and reads as an orbit id.
     public string ResidualReading(int orbit)
     {
         OrbitResidual r = Residuals[orbit]; string name = OrbitAtlas.Name(orbit);
-        if (r.NotHome is not { } n) return name + " \u00b7 unknown";
+        if (r.Quantity is not { } n) return name + " \u00b7 unknown";
         string count = n.ToString(CultureInfo.InvariantCulture) + " of " + Atlas.Orbits[orbit].Pieces.ToString(CultureInfo.InvariantCulture);
-        return name + " \u00b7 " + count + (n == 0 && !r.ExactlySolved ? " not at Home, not exact" : " not exact");
+        bool positions = r.NotExact == null || n == 0 && !r.ExactlySolved;
+        return name + " \u00b7 " + count + (positions ? " not at Home, not exact" : " not exact");
     }
 
     // The exact residual classes of an orbit, in a fixed order, with exact numerals.
@@ -298,7 +312,16 @@ public sealed class SolvingDemo
         Draft.Load(drafts.TryGetValue((State.Id, State.Orbit), out DraftSnapshot? back) ? back : null);
     }
 
-    public void Reset() { States = new[] { MidSolve(Atlas), Endgame(Atlas), Fresh(Atlas) }; Index = 0; }
+    public void Reset() { States = new[] { Counted(MidSolve(Atlas)), Counted(Endgame(Atlas)), Counted(Fresh(Atlas)) }; Index = 0; }
+
+    // Demo data: the sample's orientation errors and unknown frames are of pieces that are not at Home, so no piece at
+    // Home is counted apart and the Residual's count is the positions not at Home (ADR-D03.28). A state with an
+    // engine gives its own count.
+    private static SolvingState Counted(SolvingState state)
+    {
+        foreach (OrbitResidual residual in state.Residuals.Values) if (residual.NotHome != null) residual.HomeNotExact = 0;
+        return state;
+    }
 
     private static SolvingState MidSolve(OrbitAtlas atlas)
     {

@@ -2240,7 +2240,14 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn('return Switch + ": " + (on ? "on; a layout first opens as the session left it" : "off; a layout opens at its own arrangement");', keeps)
         self.assertIn('public const string SampleLayout = "gallery", SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";', keeps)
         self.assertIn('[DamagedFile] = File(("Wide views", wide), ("Editor over views", tabbed.ToJsonString())),', keeps)
-        self.assertIn('if (pairGroup.Tabs.Count != 1) return Refuse("the stored arrangement tabs a pane over the Global and Local views");', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
+        # The frame's one check of a whole centre says the words, after the route's name (the outside review's A-9).
+        frame = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn('if (pairGroup.Tabs.Count != 1) return what + " tabs a pane over the Global and Local views";', frame)
+        self.assertIn('public const string StoredGives = "the stored arrangement", DropGives = "the layout the drop would give", '
+                      'MoveGives = "the layout the move would give";', frame)
+        self.assertIn("if (CentreReason(centre, StoredGives) is { } broken) return Refuse(broken);", frame)
+        self.assertIn(": CentreReason(Dropped(pane, target, zone), DropGives);", frame)
+        self.assertIn(": CentreReason(Moved(pane, zone), MoveGives);", frame)
         # The sample session's layout is on a layout that no other sample-mode script measures.
         gallery = {w["id"]: w for w in json.loads(text(LAB / "data" / "design" / "workspaces.json"))["workspaces"]}["gallery"]
         self.assertEqual((gallery["name"], gallery["arrangement"]["centre"]["ratio"]), ("Gallery", 0.3))
@@ -2332,8 +2339,8 @@ class C20LayoutPreview(unittest.TestCase):
         for index, step in enumerate(self.c.PREVIEW_STEPS):
             held = None
             if index in self.c.PREVIEW_HELD or index == 7:
-                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": [],
-                        "opens": self.c.PREVIEW_OPENS.get(index, []), "sheet": False}
+                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": None,
+                        "opens": None, "sheet": False}
             said = self.c.PREVIEW_SAID.get(index)
             rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
                          "lines": [["frame", said]] if said else [],
@@ -2359,12 +2366,22 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertTrue(any("step 3: the layout preview is (None," in problem for problem in expect(none, {}, None)))
         fresh = self.good(); fresh[5]["d03"]["c_views"]["layout_preview"]["stale"] = False
         self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(fresh, {}, None)))
-        # The stale preview was prepared with the history view open, so it would open that view again.
-        self.assertEqual(self.c.PREVIEW_OPENS, {5: ["history.view"], 6: ["history.view"]})
-        shut = self.good(); shut[5]["d03"]["c_views"]["layout_preview"]["opens"] = []
-        self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(shut, {}, None)))
-        opening = self.good(); opening[8]["d03"]["c_views"]["layout_preview"]["opens"] = ["history.view"]
-        self.assertTrue(any("step 8: the layout preview is" in problem for problem in expect(opening, {}, None)))
+        # The outside review of 8 December 2026, B-8: the panes a preview would close and open are its sheet's
+        # lists, and the script never opens the sheet, so a dump that lists them holds what no screen showed.
+        self.assertFalse(hasattr(self.c, "PREVIEW_OPENS"))
+        for field, listed in (("opens", ["history.view"]), ("opens", []), ("closes", [])):
+            shut = self.good(); shut[5]["d03"]["c_views"]["layout_preview"][field] = listed
+            self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(shut, {}, None)), (field, listed))
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        for field, lists in (("closes", "Closes"), ("opens", "Opens")):
+            self.assertIn(f'                ["{field}"] = previewing.PreviewSheet is {{ IsOpen: true }} ? previews.{lists}(preview.Value).ToArray() : null,\n', rows)
+            self.assertEqual(rows.count(f"previews.{lists}("), 1)
+        self.assertIn('                ["sheet"] = previewing.PreviewSheet is { IsOpen: true },\n', rows)
+        # The chip shows the name and whether the preview is stale; the sheet shows the lists.
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("Button chip = ChromeWidgets.Tool(LayoutPreviews.ChipText(prepared, stale), LayoutPreviews.ChipTip(prepared, stale)); chip.Name = PreviewChip;", frame)
+        self.assertIn("PreviewSheet.Show(preview, previews.Boxes(preview.Value), previews.Closes(preview.Value), previews.Opens(preview.Value), "
+                      "previews.Stale ? LayoutPreviews.StaleReason(preview) : null, LayoutTitle);", frame)
         applied = self.good(); applied[6]["d03"]["c_views"]["pair"] = "stacked"
         self.assertTrue(any("step 6: the pair is 'stacked'" in problem for problem in expect(applied, {}, None)))
         early = self.good(); early[4]["d03"]["c_views"]["layout_steps"] = [3, self.c.PREVIEW_STEP]
@@ -2546,8 +2563,10 @@ class C21LayoutChange(unittest.TestCase):
         self.assertTrue(any("step 1: the line is 'Layout: Analyse; undo Ctrl+Alt+Z'" in problem for problem in expect(nokey, {}, None)))
         noburst = self.good(); noburst[3]["d03"]["c_views"]["layout_change"]["others"] = 0
         self.assertTrue(any("step 3: the line's parts are ('Focus', 'off', 0, 'F')" in problem for problem in expect(noburst, {}, None)))
-        undo = self.good(); undo[5]["d03"]["c_views"]["layout_change"]["line"] = "Maximise: on by M; undo Ctrl+Alt+Z"
-        self.assertTrue(any("step 5: the line is" in problem for problem in expect(undo, {}, None)))
+        # Maximise is a step of the layout history (ADR-D03.7; the outside review's A-8): its line carries the undo key.
+        self.assertEqual(self.good()[5]["d03"]["c_views"]["layout_change"]["line"], "Maximise: on by M; undo Ctrl+Alt+Z")
+        undo = self.good(); undo[5]["d03"]["c_views"]["layout_change"]["line"] = "Maximise: on by M"
+        self.assertTrue(any("step 5: the line is 'Maximise: on by M', not" in problem for problem in expect(undo, {}, None)))
         named = self.good(); named[9]["d03"]["c_views"]["layout_change"]["line"] = "Labels: on"
         self.assertTrue(any("step 9: the line is 'Labels: on', not None" in problem for problem in expect(named, {}, None)))
         stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z; undo Ctrl+Alt+Z"
@@ -2582,11 +2601,11 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("public string? Text(string? undoKey, bool newest) => Line is not { } line ? null : Words(line, line.Undoable && newest ? undoKey : null);", model)
         self.assertIn('public static string OnOff(bool on) => on ? "on" : "off";', model)
         self.assertIn('public static string CellId(LayoutBox box) => box.Kind + ":" + string.Join("+", box.Panes);', model)
-        # The order of the facts: another layout, focus, maximise, the arrangement, density, labels. Maximise is the
-        # one change layout.undo does not take back; density and labels mark no cell.
+        # The order of the facts: another layout, focus, maximise, the arrangement, density, labels. layout.undo takes
+        # each back (maximise too: the outside review's A-8); density and labels mark no cell.
         order = ["if (now.Layout != before.Layout) return new Found(LayoutKind, now.Name, cells, true);",
                  "if (now.Focus != before.Focus) return new Found(FocusKind, OnOff(now.Focus), cells, true);",
-                 "if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, false);",
+                 "if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, true);",
                  "if (now.Arrangement != before.Arrangement) return new Found(LayoutKind, Arranged(before, now), cells, true);",
                  "if (now.Density != before.Density) return new Found(DensityKind, now.Density, Array.Empty<string>(), true);",
                  "if (now.Labels != before.Labels) return new Found(LabelsKind, OnOff(now.Labels), Array.Empty<string>(), true);"]
@@ -2601,6 +2620,37 @@ class C21LayoutChange(unittest.TestCase):
         # The maximised pair takes the centre in the cells; a stored layout never holds it.
         boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
         self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
+
+    def test_review_a8_maximise_is_a_step_of_the_layout_history(self):
+        """The outside review of 8 December 2026, A-8 (ADR-D03.7, CR-D03-5): maximise made no step of the layout
+        history, so layout.undo after it took back the step before. The maximised pair is the history's sixth part;
+        the console test D03ReviewA8MaximiseIsAStepOfTheLayoutHistory runs the model, the lane check runs the frame,
+        and these lines hold the frame's glue to it."""
+        glue = text(LAB / "app" / "Chrome" / "Ui" / "FrameLayout.cs")
+        self.assertIn('() => new[] { appearance(), frame.Workspace, frame.Model.Store(), frame.Labels ? "on" : "off", keys(), '
+                      'LayoutTracker.MaximisedPart(frame.Model) };', glue)
+        self.assertIn("        LayoutTracker.ApplyPanes(frame.Model, parts);\n", glue)
+        self.assertNotIn("frame.Model.Apply(", glue)
+        tracker = text(LAB / "app" / "Chrome" / "Model" / "LayoutTracker.cs")
+        self.assertIn('public static string MaximisedPart(FrameModel model) => model.PairMaximised ? Maximised : "";', tracker)
+        self.assertIn("public static bool ApplyPanes(FrameModel model, IReadOnlyList<string> parts) => "
+                      "model.Apply(parts[2], parts.Count > 5 && parts[5] == Maximised);", tracker)
+        self.assertIn("else if (now.Count > 5 && before.Length > 5 && now[5] != before[5] && now[2] == before[2]) "
+                      "name = now[5] == Maximised ? MaximiseStep : RestoreStep;", tracker)
+        frame = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("    public bool Apply(string stored) => Apply(stored, false);\n", frame)
+        self.assertIn("FocusMode = focus; PairMaximised = maximised;", frame)
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertIn("(nameof(D03ReviewA8MaximiseIsAStepOfTheLayoutHistory), D03ReviewA8MaximiseIsAStepOfTheLayoutHistory),", tests)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn('fault, "maximise is not a step of the layout history");', lane)
+        self.assertIn('fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);', lane)
+        # The shell's two hosts of the history take the glue as it is, so the product's history has the part too.
+        chrome = text(SHELL / "project" / "ShellChrome.cs")
+        self.assertIn("tracker.Track(FrameLayout.State(frame, ", chrome)
+        self.assertIn("FrameLayout.Apply(frame, ", chrome)
+        self.assertEqual(self.c.CHANGE_LINES[5], "Maximise: on by M; undo Ctrl+Alt+Z")
+        self.assertEqual(self.c.CHANGE_LINES[6], "Maximise: off (+1 more) by M; undo Ctrl+Alt+Z")
 
     def test_the_frame_names_a_change_only_for_a_host_that_gives_it_the_model(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")

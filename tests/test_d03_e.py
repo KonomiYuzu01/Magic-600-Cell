@@ -674,6 +674,14 @@ class E12StarCycle(unittest.TestCase):
 
     POSITION = "p2561"
     LAMP = {"lamp": True, "count": 0, "failures": 0}
+    # The star Template's word on the cells its roles bind to, as the draft line's Core cell reads it.
+    WORD = "twist(cell 527, axis 1, +1); twist(cell 349, axis 2, -1); twist(cell 527, axis 1, -1); twist(cell 26, axis 2, +1)"
+
+    @staticmethod
+    def draft(core="empty", around=False):
+        """The draft line's three phase cells: Core's twists, and row 1 around it or nothing."""
+        return [f"Prepare  {'c517.3+; c292.1+' if around else 'empty'}", f"\u25b8 Core  {core}",
+                f"Cleanup  {'c292.1-; c517.3-' if around else 'empty'}"]
 
     def sidecar(self):
         sys.path.insert(0, str(SHELL))
@@ -691,14 +699,15 @@ class E12StarCycle(unittest.TestCase):
         core = f"Core: Three-cycle on roles(Target {position}, A p1707, B p0518) added (4 twists in the draft)"
         filled = f"Setup row 1: Prepare and Cleanup set around Core ({twists} twists in the draft)"
         done = committed or f"Committed t-0006: operation ({twists} twists) ({twists} moves)"
-        return [["Target", "p0334", "Net \u00b7 unchecked"], ["Target", "p0334", "Net \u00b7 unchecked"],
-                strip + [f"Target {position}", "Net \u00b7 unchecked"],
-                strip + rows + [f"Setup search: 6 rows for {position} (demo data)", "Net \u00b7 unchecked"],
-                strip + rows + [core, "Net \u00b7 passed"],
-                strip + rows + [filled, check],
-                strip + rows + [filled, check],
-                strip + [done, "Net \u00b7 unchecked"],
-                strip + [done, "Net \u00b7 unchecked"]]
+        empty, joined, around = self.draft(), self.draft(self.WORD), self.draft(self.WORD, True)
+        return [["Target", "p0334", "Net \u00b7 unchecked"] + empty, ["Target", "p0334", "Net \u00b7 unchecked"] + empty,
+                strip + [f"Target {position}", "Net \u00b7 unchecked"] + empty,
+                strip + rows + [f"Setup search: 6 rows for {position} (demo data)", "Net \u00b7 unchecked"] + empty,
+                strip + rows + [core, "Net \u00b7 passed"] + joined,
+                strip + rows + [filled, check] + around,
+                strip + rows + [filled, check] + around,
+                strip + [done, "Net \u00b7 unchecked"] + empty,
+                strip + [done, "Net \u00b7 unchecked"] + empty]
 
     def dumps(self, screens=None, **changes):
         d03_e = self.sidecar()
@@ -777,6 +786,106 @@ class E12StarCycle(unittest.TestCase):
             dump["lines"] = [[d03_e.FINDER if text_ == self.POSITION else group, text_] for group, text_ in dump["lines"]]
         self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), parts)
         self.assertEqual(d03_e.FINDER, "overlay:CommandPalette")
+
+    def test_review_b14_the_word_committed_is_the_stars_word_around_its_row(self):
+        # The outside review of 8 December 2026, B-14: the add was any word whose name ended in the roles, and the
+        # commit was tied to the fill by its count alone, so a wrong word of the same count passed.
+        d03_e, good = self.dumps()
+        parts = list(d03_e.CYCLE_PARTS)
+        missing = lambda screens: d03_e.cycle_missing(self.POSITION, self.dumps(screens)[1])
+
+        def changed(index, old, new):
+            screens = self.screens()
+            self.assertTrue(any(old in line for line in screens[index]), (index, old))
+            screens[index] = [line.replace(old, new) for line in screens[index]]
+            return screens
+        # Another Template bound to the Target is not the star's.
+        other = [[line.replace("Core: Three-cycle on roles(", "Core: Five-cycle on roles(") for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(other), ["added"] + parts[3:])
+        # The star's line over a Core that holds more than the star's word, or another word, is not the add.
+        self.assertEqual(missing(changed(4, "Core  " + self.WORD, "Core  c1.1+; " + self.WORD)), ["added"] + parts[3:])
+        self.assertEqual(missing(changed(4, "Core  " + self.WORD, "Core  " + self.WORD.replace("axis 2, -1", "axis 3, -1"))), ["added"] + parts[3:])
+        # In Direct the cells read their names alone: no draft is read, so nothing joined.
+        self.assertEqual(missing(changed(4, "Core  " + self.WORD, "Core")), ["added"] + parts[3:])
+        # The review's case: after the add, Core is one other twist, the row fills around it, and its count is committed.
+        wrong = self.screens(twists=5)
+        for index in (5, 6):
+            wrong[index] = [line.replace("Core  " + self.WORD, "Core  c1.1+") for line in wrong[index]]
+        self.assertEqual(missing(wrong), parts[3:])
+        # A fill whose count is not its cells', and a Prepare and Cleanup of two lengths.
+        self.assertEqual(missing(self.screens(twists=10)), parts[3:])
+        lopsided = self.screens(twists=7)
+        for index in (5, 6):
+            lopsided[index] = [line.replace("Cleanup  c292.1-; c517.3-", "Cleanup  c292.1-") for line in lopsided[index]]
+        self.assertEqual(missing(lopsided), parts[3:])
+        # After the fill and its check, the draft is another of the same count before the commit.
+        self.assertEqual(missing(changed(6, "Core  " + self.WORD, "Core  c1.1+; c2.2+; c3.3+; c4.4+")), ["committed"])
+        # A row typed between the last look and the commit, other than the commit's own.
+        d03_e, typed = self.dumps()
+        typed[7]["since"] = [{"kind": "chord", "key": "Space"}, {"kind": "text", "text": "> operation.execute"}, {"kind": "chord", "key": "Enter"}]
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), [])
+        typed[7]["since"].insert(0, {"kind": "text", "text": "> operation.phase.edit clear"})
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), ["committed"])
+        # The lines the rule stands on: the Template's word, and the draft line's phase cells.
+        library = text(LAB / "app" / "Chrome" / "Model" / "Library.cs")
+        record = library[library.index(f'new LibraryRecord("{d03_e.STAR_MACRO}", LibraryKind.Template,'):]
+        word = re.findall(r'"(twist\([^"]+\))"', record[:record.index("{ Roles = RoleNames }")])
+        self.assertEqual(len(word), 4)
+        bound = "; ".join(word).replace("{Target}", "527").replace("{Buffer A}", "349").replace("{Buffer B}", "26")
+        self.assertEqual(bound, self.WORD)
+        self.assertIsNotNone(d03_e.STAR_WORD.match(bound))
+        line = text(LAB / "app" / "Chrome" / "Ui" / "DraftLine.cs")
+        self.assertIn('Text = (active ? "\\u25b8 " : "") + name + (draft ? "  " + PhaseText(i) : ""),', line)
+        self.assertIn('public string PhaseText(int phase) => Draft.Twists(phase).Count == 0 ? "empty" : string.Join("; ", Draft.Twists(phase));', line)
+        self.assertEqual(d03_e.draft_cells(self.draft(self.WORD, True)),
+                         {"Prepare": ["c517.3+", "c292.1+"], "Core": self.WORD.split("; "), "Cleanup": ["c292.1-", "c517.3-"]})
+        self.assertIsNone(d03_e.draft_cells(["Prepare", "Core", "Cleanup"]))
+
+    def test_read_of_517_a_covered_draft_and_an_abbreviated_row_keep_the_cycle_whole(self):
+        # The read of #517 (8 December 2026): two ways the B-14 rule failed a whole cycle.
+        d03_e, dumps = self.dumps()
+        missing = lambda rows: d03_e.cycle_missing(self.POSITION, rows)
+        self.assertEqual(missing(dumps), [])
+        # A look between the fill and the commit, taken while another panel covers the draft line, shows no draft.
+        covered = {**dumps[6], "lines": [row for row in dumps[6]["lines"] if d03_e.DRAFT_CELL.match(row[1]) is None]}
+        self.assertIsNone(d03_e.draft_cells([line for _, line in covered["lines"]]))
+        self.assertEqual(missing(dumps[:6] + [covered] + dumps[7:]), [])
+        self.assertEqual(missing(dumps[:6] + [covered] + dumps[6:]), [])
+        # It hides no look that does show the draft: another draft of the same count there is still not the commit's.
+        other = {**dumps[6], "lines": [[group, line.replace("Core  " + self.WORD, "Core  c1.1+; c2.2+; c3.3+; c4.4+")]
+                                       for group, line in dumps[6]["lines"]]}
+        self.assertNotEqual(other["lines"], dumps[6]["lines"])
+        self.assertEqual(missing(dumps[:6] + [covered, other] + dumps[7:]), ["committed"])
+        self.assertEqual(missing(dumps[:6] + [other, covered] + dumps[7:]), ["committed"])
+        # The fill itself is read from a dump that shows the draft.
+        self.assertEqual(missing(dumps[:5] + [covered, covered] + dumps[7:]), list(d03_e.CYCLE_PARTS[3:]))
+
+        def typed(row):
+            rows = [dict(dump) for dump in dumps]
+            rows[7]["since"] = [{"kind": "chord", "key": "Space"}, {"kind": "text", "text": row}, {"kind": "chord", "key": "Enter"}]
+            return missing(rows)
+        # The finder runs an abbreviated row and the call form the program echoes: each can be the commit's.
+        for row in ("> operation.execute", ">operation.execute", "> operation.exe", "> operation.e", "> operation.execute();"):
+            self.assertEqual(typed(row), [], row)
+        # A row the commit's id does not begin with is another row.
+        for row in ("> operation.phase.edit clear", "> operation.new", "> operation.executes", "> orbit.switch O05",
+                    "> twist(cell 3, axis 1, +1);"):
+            self.assertEqual(typed(row), ["committed"], row)
+        # The finder's rule the reading stands on, and the table it is read against: no other row's whole id begins
+        # the commit's, so a whole id typed for another row is never taken for it.
+        finder = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("// No whole id: typed mode lists the rows whose id begins with the typed word.", finder)
+        self.assertIn("return All(\"\").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();", finder)
+        ids = set()
+        for path in [TABLE, *sorted(DESIGN.glob("command-rows*.json"))]:
+            ids |= set(re.findall(r'"id": "([a-z0-9_.]+)"', text(path)))
+        self.assertIn(d03_e.COMMIT_ROW, ids)
+        self.assertEqual([row for row in sorted(ids) if row != d03_e.COMMIT_ROW and d03_e.COMMIT_ROW.startswith(row)], [])
+        # The Look Lab check reads the same cells on the lab's screen.
+        lane = text(LAB / "app" / "Live" / "D03UiE.cs")
+        self.assertIn('"^Core: Three-cycle on roles\\\\(Target " + position + ", A p\\\\d{4}, B p\\\\d{4}\\\\) added \\\\(4 twists in the draft\\\\)$"', lane)
+        self.assertIn('"the draft line\'s Core cell does not read the star\'s four twists alone: "', lane)
+        self.assertIn('"the draft line does not read the row around the star\'s word: "', lane)
 
     def test_the_window_script_and_its_expectation(self):
         d03_e, good = self.dumps()
@@ -1183,7 +1292,9 @@ class E11FixturesAndDumps(unittest.TestCase):
         # The solve test needs a dump that names the piece as the located object (E-F11's rule for a value fixture).
         solve = text(SHELL / "solve_test.py")
         self.assertIn('SHOWN = {"lv1-locate": "located",', solve)
-        self.assertIn('(((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece', solve)
+        self.assertIn('found = [((dump.get("d03") or {}).get("c_views") or {}).get("located") or {} for dump in dumps]', solve)
+        # The outside review's B-13: the dump names the place the answer gives too.
+        self.assertIn('return any(located.get("object") == piece and same(located.get("at"), place) for located in found)', solve)
         self.assertIn('views["located"] = looking.Solve.Located is { } located ?', text(PROJECT / "D03" / "RowsC.cs"))
         tests = text(LAB / "tests" / "D03CTests.cs")
         self.assertIn('("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),', tests)

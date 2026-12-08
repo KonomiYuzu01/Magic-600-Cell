@@ -993,9 +993,10 @@ class Fix(Sandbox):
                 solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
                                        self.out(f"b{self.n}"), ledgers=[ledger])
 
-    def test_f_2_the_catch_rate_counts_only_defects_an_agent_saw(self):
+    def test_f_2_a_defect_no_agent_saw_is_listed_as_unseen(self):
         # F-2 (Fable, gate 6): a planted defect whose attempts returned no dump to the agent cannot be caught, so it is
-        # not in the catch rate's denominator; it is listed as unseen. With the minors: catch_rate is null with no
+        # listed as unseen and is not in the rate over the defects an agent saw (catch_rate_seen). The gate's rate
+        # (catch_rate, the outside review's A-13) counts it as not found. With the minors: both are null with no
         # verdict; a judged file must cover every played attempt; completion is reported per unit with the attempt
         # that completed, clean and planted units apart; a profile's units count played attempts only.
         defects = self.root / "list.json"
@@ -1033,13 +1034,16 @@ class Fix(Sandbox):
         verdicts[f"{unseen}#1"] = {"found": [], "false_alarms": 0}
         judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": verdicts}), encoding="utf-8")
         doc = solve_test.report(self.root, defects, judged)
-        self.assertEqual((doc["defects"]["found"], doc["defects"]["catch_rate"], doc["defects"]["false_alarms"]),
-                         (["fable-91"], 1.0, 1))
+        # The outside review's A-13: the gate's rate is over every planted defect (ADR-D03.56), so the unseen one is
+        # not found; the rate over the defects an attempt saw stands beside it.
+        self.assertEqual((doc["defects"]["found"], doc["defects"]["catch_rate"], doc["defects"]["catch_rate_seen"],
+                          doc["defects"]["false_alarms"]), (["fable-91"], 0.5, 1.0, 1))
         # No verdicts at all (nothing played): null, not 0.0.
         empty = self.root / "empty"
         empty.mkdir()
         judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}), encoding="utf-8")
-        self.assertIsNone(solve_test.report(empty, defects, judged)["defects"]["catch_rate"])
+        none = solve_test.report(empty, defects, judged)["defects"]
+        self.assertEqual((none["catch_rate"], none["catch_rate_seen"]), (None, None))
 
     def test_minors_a_late_answer_and_a_short_dump_count(self):
         # Fable's gate-6 minors. An answer to attempt N is refused once attempt N+1 has a record: the agent has seen
@@ -1134,9 +1138,13 @@ class CycleSandbox(Sandbox):
     def screens(self) -> list[list[str]]:
         strip = ["Target", self.P, "Wanted", "at p3415"]
         rows = [f"for {self.P}, the Target", "1  len 2  c517.3+ c292.1+"]
+        # The draft line's phase cells: the star's word in Core, and row 1 around it after the fill.
+        word = "twist(cell 527, axis 1, +1); twist(cell 349, axis 2, -1); twist(cell 527, axis 1, -1); twist(cell 26, axis 2, +1)"
+        joined = ["Prepare  empty", "\u25b8 Core  " + word, "Cleanup  empty"]
+        around = ["Prepare  c517.3+; c292.1+", "\u25b8 Core  " + word, "Cleanup  c292.1-; c517.3-"]
         return [["Target", "p0334"], strip, strip + rows,
-                strip + rows + [f"Core: Three-cycle on roles(Target {self.P}, A p1707, B p0518) added (4 twists in the draft)"],
-                strip + rows + ["Setup row 1: Prepare and Cleanup set around Core (8 twists in the draft)", "Net \u00b7 passed"],
+                strip + rows + joined + [f"Core: Three-cycle on roles(Target {self.P}, A p1707, B p0518) added (4 twists in the draft)"],
+                strip + rows + around + ["Setup row 1: Prepare and Cleanup set around Core (8 twists in the draft)", "Net \u00b7 passed"],
                 strip + ["Committed t-0006: operation (8 twists) (8 moves)"]]
 
     def play(self, screens: list[list[str]], name: str, **more) -> dict:
@@ -1266,6 +1274,12 @@ class LocateFixture(Sandbox):
         self.assertIs(self.play({**here, "object": "pc2745"}, "l3")["completed"], False)
         self.assertIs(self.play(here, "l4", answer="p1372")["completed"], False)
         self.assertIs(self.play(here, "l5", answer=None)["completed"], False)
+        # The outside review's B-13: the screen says the piece is at p0002 (a defect's screen, say), and the answer
+        # gives the key's place, which no screen showed. It completes nothing; the place the screen shows, answered,
+        # is a wrong answer.
+        self.assertIs(self.play({**here, "at": "p0002"}, "l6")["completed"], False)
+        self.assertIs(self.play({**here, "at": "p0002"}, "l7", answer="p0002")["completed"], False)
+        self.assertIs(self.play({**here, "at": None}, "l8")["completed"], False)
         # Every profile of the sample's ladder takes it: the newcomer as its own level, the rest as practice.
         for profile in ("novice", "practitioner", "solver", "expert"):
             self.assertEqual(solve_test.unit_fixture(profile, "lv1-locate")["id"], "lv1-locate")
@@ -1361,7 +1375,7 @@ class Estimate(CycleSandbox):
         durations = load(solve_test.MOTION)["motion"]["durations"]
         self.assertEqual((durations["twist"], durations["twist.queued"]), (220, 110))
         self.assertEqual(solve_test.machine_seconds(56, solve_test.AT_ONCE, durations), 0.0)
-        self.assertEqual(solve_test.machine_seconds(56, solve_test.PLAYED, durations), (220 + 110 * 55) / 1000)
+        self.assertEqual(solve_test.machine_seconds(56, solve_test.EVERY_TWIST, durations), (220 + 110 * 55) / 1000)
 
     def test_with_no_completed_cycle_the_report_gives_the_budget_and_the_counts_only(self):
         # A run with a unit of another fixture, and a star cycle that stopped before its commit.
@@ -1424,7 +1438,7 @@ class Estimate(CycleSandbox):
         self.assertEqual(low["hours"], doc["hours"]["low"])
         # The high end by hand: position-id order with transfers, every twist of each orbit's longest word played.
         high = next(row for row in grid if (row["policy"], row["transfers"], row["machine"]) ==
-                    ("id", True, solve_test.PLAYED))
+                    ("id", True, solve_test.EVERY_TWIST))
         total = sum((row["id"]["stars"] + 2 * row["id"]["wrong_frames"] + row["id"]["buffer_stars"]) *
                     (human["seconds"] + (220 + 110 * (row["id"]["longest"] - 1)) / 1000) for row in table["orbits"])
         self.assertEqual(high["hours"], round((total + 35 * 60) / 3600, 1))
@@ -1450,7 +1464,7 @@ class Estimate(CycleSandbox):
         steps = [{"chord": "Space", "dump": True} for _ in screens[1:]]
         record = solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps)),
                                      self.root / "bad" / "work" / "batch-1" / "u" / "out", "chrome", player=broken)[1]
-        self.assertEqual((record["status"], record["completed"]), ("failed", True))
+        self.assertEqual((record["status"], record["completed"]), ("failed", False))
         self.assertEqual(solve_test.report(self.root / "bad")["estimate"]["status"], solve_test.NO_CYCLE)
         # A table that is not whole is refused, not read in part.
         table = load(solve_test.STAR_COUNTS)
@@ -1710,6 +1724,278 @@ class StarCounts(unittest.TestCase):
             self.tool.main(["--write", "--orbits", "1"])
 
 
+class OutsideReview(Sandbox):
+    """The outside review of 8 December 2026 (one round on main 9ba082e1): its findings on the driver, each with the
+    case the review gave."""
+
+    answer = Fix.answer
+
+    def test_a14_b12_a_failed_play_completes_nothing(self):
+        # The review's case: a unit whose play failed (here its chrome window was the wrong size) showed the fixture's
+        # answer in its dumps, so its record said completed and the report credited the attempt.
+        unit = "novice/lv5-buffer"
+        small = {"size": [1280, 720], "initial": [64, 64], "display_server": "headless", "folded": []}
+        shell = FakeShell(["Buffer B", "p3599", "pc2226"], window=small)
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="pc2226")),
+                                           self.out("u1"), "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["completed"]), (1, "failed", False))
+        doc = solve_test.report(self.root)
+        self.assertEqual((doc["profiles"]["novice"]["completed"], doc["profiles"]["novice"]["failed"]), (0, 1))
+        self.assertIsNone(doc["per_unit"][unit]["completed_attempt"])
+        # The same play in the record's window completes.
+        code, good = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], attempt=2, answer="pc2226")),
+                                         self.out("u2"), "chrome", player=FakeShell(["Buffer B", "p3599", "pc2226"]))
+        self.assertEqual((code, good["status"], good["completed"]), (0, "played", True))
+        self.assertEqual(solve_test.report(self.root)["per_unit"][unit]["completed_attempt"], 2)
+        # An answer after a failed play is recorded, and it completes nothing in the report either.
+        unit = "novice/lv3-residual"
+        failing = FakeShell(["Residual", "O33 \u00b7 2058 of 7200 not exact"], problems=["the shell stopped"])
+        code, failed = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u3"),
+                                           "chrome", player=failing)
+        self.assertEqual((code, failed["status"], failed["completed"]), (1, "failed", False))
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("a1"), ledgers=[self.root / "work"])
+        self.assertEqual((code, answered["completed"]), (0, True))
+        doc = solve_test.report(self.root)
+        self.assertIsNone(doc["per_unit"][unit]["completed_attempt"])
+        self.assertEqual(doc["profiles"]["novice"]["completed"], 1, "only the attempt that played is credited")
+        # A fixture that is judged on nothing stays unjudged when its play fails.
+        self.assertIsNone(solve_test.completed({"id": "x"}, {}, []))
+
+
+    def test_b11_a_chrome_check_plays_in_the_window_its_script_names(self):
+        # The review's case: a glance check in the chrome lane at 1999x1200 recorded "played", because the check
+        # branch dropped the player's dumps. Its script names 2000x1200.
+        name = "help-card"
+        script = ROOT / "renderer" / "shell" / "d02_scripts" / f"{name}.json"
+        named = load(script)["resolution"]
+        width, height = (int(n) for n in named.split("x"))
+
+        def window(w, h, folded=()):
+            return {"size": [w, h], "initial": [64, 64], "display_server": "headless", "folded": list(folded)}
+        code, record = solve_test.run_unit(f"check/{name}", script, self.out("k1"), "chrome",
+                                           player=FakeShell(window=window(width - 1, height)))
+        self.assertEqual((code, record["status"]), (1, "failed"))
+        self.assertEqual(record["problems"], [f"the check played in a {width - 1}x{height} window (headless), and its "
+                                              f"script names {named}"])
+        self.assertEqual((record["resolution"], record["window"]["width"]), (named, width - 1))
+        # In the script's own window it plays, folded or not: a D02 script may name a window that folds a dock.
+        for n, folded in enumerate(((), ("left", "right"))):
+            code, record = solve_test.run_unit(f"check/{name}", script, self.out(f"k2{n}"), "chrome",
+                                               player=FakeShell(window=window(width, height, folded)))
+            self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        # A start that states no window cannot be held to the script's.
+        code, record = solve_test.run_unit(f"check/{name}", script, self.out("k3"), "chrome", player=FakeShell(window=None))
+        self.assertEqual((code, record["status"], record["window"]), (1, "failed", None))
+        self.assertIn("states no window", record["problems"][0])
+        # The window lane's window is recorded and not judged.
+        code, record = solve_test.run_unit(f"check/{name}", script, self.out("k4"), "window",
+                                           player=FakeShell(window=window(width - 1, height)))
+        self.assertEqual((code, record["status"], record["window"]["width"]), (0, "played", width - 1))
+        # A script that names no resolution gives the shell none to size its window to: recorded, not judged.
+        bare = ROOT / "renderer" / "shell" / "d02_scripts" / "cap-hover.json"
+        self.assertNotIn("resolution", load(bare))
+        code, record = solve_test.run_unit("check/cap-hover", bare, self.out("k5"), "chrome",
+                                           player=FakeShell(window=window(640, 480)))
+        self.assertEqual((code, record["status"], record["resolution"]), (0, "played", None))
+
+    def test_a16_a_unit_script_takes_the_players_pointer_step(self):
+        # The review's case: the validator refused D18's pointer step, so a unit could not move to a grip, pick with
+        # the pointer or drag out of a view, and the acceptance run could count no pick.
+        unit = "novice/lv5-wanted"
+        steps = [{"pointer": "move", "at": [0.02, 0.02]}, {"wait_ms": 800}, {"pointer": "press"},
+                 {"pointer": "move", "at": [0.5, 0.25], "in": "local", "dump": True}, {"pointer": "move", "to": "Code"},
+                 {"pointer": "release"}, {"chord": "Escape"}]
+        shell = FakeShell(["Target", "p3415"])
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, steps)), self.out("m1"), "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        played = shell.calls[0]["played"]["steps"]
+        self.assertEqual(played, [{"pointer": "move", "at": [0.02, 0.02], "quiet": True}, {"wait_ms": 800, "quiet": True},
+                                  {"pointer": "press", "quiet": True}, {"pointer": "move", "at": [0.5, 0.25], "in": "local"},
+                                  {"pointer": "move", "to": "Code", "quiet": True}, {"pointer": "release", "quiet": True}, {"chord": "Escape"}])
+        # The steps are the player's own: its script for D18 uses the same fields.
+        d18 = load(ROOT / "renderer" / "shell" / "d02_scripts" / "d03-d-view-drag.json")["steps"]
+        fields = {key for step in d18 if "pointer" in step for key in step}
+        self.assertEqual(fields, {"pointer", "at", "to"})
+        self.assertEqual({step["pointer"] for step in d18 if "pointer" in step}, set(solve_test.POINTER_ACTS))
+        driver = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        for field in ('step.TryGetProperty("pointer", out var pointer)', 'step.TryGetProperty("at", out var fractions)',
+                      'step.TryGetProperty("in", out var pointerView) && pointerView.GetString() == "local"', 'step.TryGetProperty("to", out var target)'):
+            self.assertIn(field, driver)
+        # A dump names the steps since the last one, a pointer step by its act and its place; the record counts the
+        # presses, and the keystroke model a hand to the mouse, three points and two button acts.
+        dumps = [json.loads(line) for line in (self.out("m1") / "unit" / "dumps.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(dumps[1]["since"][0], {"kind": "pointer", "act": "move", "at": [0.02, 0.02]})
+        self.assertEqual(dumps[1]["since"][2:], [{"kind": "pointer", "act": "press"}, {"kind": "pointer", "act": "move", "at": [0.5, 0.25], "in": "local"}])
+        self.assertEqual(dumps[2]["since"][0], {"kind": "pointer", "act": "move", "to": "Code"})
+        self.assertEqual(record["pointer_presses"], 1)
+        K = solve_test.KLM
+        self.assertEqual(record["klm"], {"keys": 1, "clicks": 0, "pointer_moves": 3, "pointer_buttons": 2,
+                                         "seconds": round(K["K"] + K["H"] + 3 * K["P"] + 2 * K["B"], 2)})
+        # A script without one reads as before.
+        self.assertEqual(solve_test.klm({"steps": [{"chord": "A"}, {"click": "Commit"}]}),
+                         {"keys": 1, "clicks": 1, "seconds": round(K["K"] + K["H"] + K["P"] + 2 * K["B"], 2)})
+        # What the player would not play is refused before anything starts.
+        for n, (bad, word) in enumerate(((({"pointer": "drag"}), "pointer is one of move, press, release"),
+                                         ({"pointer": "press", "at": [0.1, 0.1]}, "carries no place"),
+                                         ({"pointer": "move"}, "one of the two"),
+                                         ({"pointer": "move", "at": [0.1, 0.1], "to": "Code"}, "one of the two"),
+                                         ({"pointer": "move", "at": [0.1, 1.5]}, "two fractions"),
+                                         ({"pointer": "move", "at": [0.1]}, "two fractions"),
+                                         ({"pointer": "move", "at": [0.1, True]}, "two fractions"),
+                                         ({"pointer": "move", "at": [0.1, 0.1], "in": "global"}, '"in" is "local"'),
+                                         ({"pointer": "move", "to": ""}, "a control's name"),
+                                         ({"pointer": "move", "to": "Code", "in": "local"}, "a control's name"),
+                                         ({"pointer": "move", "at": [0.1, 0.1], "ctrl": True}, "is one of chord"),
+                                         ({"chord": "A", "at": [0.1, 0.1]}, "is one of chord"))):
+            with self.subTest(step=bad):
+                with self.assertRaises(ValueError) as refused:
+                    solve_test.run_unit(unit, self.script(unit_script(unit, [bad], attempt=2)), self.out(f"bad{n}"), "chrome", player=FakeShell())
+                self.assertIn(word, str(refused.exception))
+                self.assertFalse(self.out(f"bad{n}").exists(), "a refused unit started")
+
+    def test_b5_a_dump_that_holds_a_rooted_path_is_withheld(self):
+        # The review's case: a reopened document's id was its path, the dump wrote it for every tab, and the unit
+        # writer's filter knew only the leak words.
+        unit = "novice/lv5-wanted"
+        for n, path in enumerate(("C:\\Users\\someone\\solves\\mid.sample-log", "D:/solves/sweep.6cs", "\\\\server\\share\\a.sample-log",
+                                  "/home/someone/solves/sweep.6cs", "saved to /Users/someone/x.6cs")):
+            with self.subTest(path=path):
+                shell = FakeShell(["Target", "p3415"], extra={"documents": {"active": "session", "tabs": [{"id": path}]}})
+                out = self.out(f"p{n}")
+
+                def raw(*args, shell=shell):
+                    dumps, problems = shell(*args)
+                    (args[2] / solve_test.d02_run.SCREEN).parent.mkdir(parents=True, exist_ok=True)
+                    (args[2] / solve_test.d02_run.SCREEN).write_text(json.dumps(dumps[-1]) + "\n", encoding="utf-8")
+                    return dumps, problems
+                code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), out,
+                                                   "chrome", player=raw, ledgers=[])
+                # The record says where the path is, never what it is.
+                self.assertEqual((code, record["status"], record["problems"]),
+                                 (1, "failed", [f"{solve_test.ROOTED_DUMP} (in documents.tabs.id)"]))
+                self.assertEqual((out / "unit" / "dumps.jsonl").read_text(encoding="utf-8"), "")
+                self.assertFalse((out / solve_test.RUN / solve_test.d02_run.SCREEN).exists(), "the raw screens went back")
+                self.assertNotIn("someone", json.dumps(record))
+                shutil.rmtree(self.root / "work")
+        # What a screen may say is left as written: a URL, a relative path, a fraction, a pair of words.
+        for text in ("https://example.org/a/b", "notes/plan.6cs", "user://logs/a.txt", "2058/7200 not exact", "Global / Local", "and/or",
+                     "plan.6cs~1a2b3c4d", "c517.3+ c292.1-", "Target: p3415", "ratio 1:/2", "08/12/2026", "+/-"):
+            self.assertFalse(solve_test.rooted({"lines": [["frame", text]]}), text)
+        for text in ("C:\\x.6cs", "at C:/x", "//server/share/x".replace("/", "\\"), "/etc/passwd", "(/var/tmp/x)",
+                     "/tmp/m600/out", "/root/.cache/x", "/private/var/folders/x", "/Volumes/disk/solves", "/mnt/c/x"):
+            self.assertTrue(solve_test.rooted([{"d03": {text: 1}}]) and solve_test.rooted({"a": [text]}), text)
+        # The place a record names: the keys down to the text, a list's items unnumbered; a key that is a path is
+        # named by the place it is in, and the top of a dump by no key.
+        for dumps, place in (([{"a": 1}, {"d03": {"documents": [{"n": 1}, {"id": "C:\\x.6cs"}]}}], "d03.documents.id"),
+                             ([{"d03": {"C:\\x.6cs": 1}}], "d03"), ([{"/home/someone/x": 1}], ""), (["D:/x"], ""),
+                             ([{"lines": [["frame", "saved to /Users/someone/x.6cs"]]}], "lines"),
+                             ([{"a": {"b": "c"}}], None)):
+            self.assertEqual(solve_test.rooted_at(dumps), place, dumps)
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("ok"), "chrome",
+                                           player=FakeShell(["notes/plan.6cs", "https://example.org/a/b"]))
+        self.assertEqual((code, record["problems"]), (0, []))
+
+    def test_b5_a_json_pointer_of_the_sample_references_names_no_folder(self):
+        # The cloud rehearsal of 8 December 2026: all 21 reference units failed with exit 1. The rule read any rooted
+        # name of two names or more as a path. The sample references name a place in a document by its JSON pointer,
+        # the Research panel shows them, and so every dump of the product held one: the dumps were withheld and the
+        # unit failed. These are the texts of a dump that a Windows runner wrote (research.lines and
+        # error_overlay.diagnostics), and the lines the panel builds from the same sample data.
+        said = "composed-s18c.json #/steps/0,/steps/1,/steps/2"
+        ref = "research.claim/18/composed:sample/stage-18/composed-s18c.json#/steps/0,/steps/1,/steps/2"
+        gate = "historical_gate: sample/stage-18/composed-s18c.json /steps/1"
+        for text in ("\u25b8 " + said, said, ref, gate, "/steps/1", "missing: /steps/1, sample/stage-18/d1-tail.json",
+                     "#/steps/0", "a.json#/claims/3/steps/0", "(/steps/1)"):
+            self.assertFalse(solve_test.rooted({"research": {"lines": [{"text": text, "ref": text}]}}), text)
+        # The sample data and the panel still write them so.
+        samples = ROOT / "tools" / "looklab" / "data" / "samples"
+        panel = (samples / "research" / "panel.json").read_text(encoding="utf-8")
+        self.assertIn('"group": "18/composed:sample/stage-18/composed-s18c.json#/steps/0,/steps/1,/steps/2"', panel)
+        self.assertIn('"pointer": "/steps/1"', panel)
+        research = (ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Research.cs").read_text(encoding="utf-8")
+        self.assertIn('return claim.Pointer.Length > 0 ? name + " #" + claim.Pointer : name;', research)
+        self.assertIn('"historical_gate" => "historical_gate: " + J.Text(d, "source") + " " + J.Text(d, "pointer"),',
+                      research)
+        # A unit whose every dump holds them plays and keeps its dumps and its raw screens.
+        unit = "novice/lv5-wanted"
+        shell = FakeShell(["Target", "p3415", "\u25b8 " + said, gate], extra={
+            "research": {"lines": [{"text": "\u25b8 " + said, "ref": ref}]},
+            "error_overlay": {"diagnostics": [{"source": ref, "label": said}]}})
+        out = self.out("pointers")
+
+        def raw(*args, shell=shell):
+            dumps, problems = shell(*args)
+            (args[2] / solve_test.d02_run.SCREEN).parent.mkdir(parents=True, exist_ok=True)
+            (args[2] / solve_test.d02_run.SCREEN).write_text(json.dumps(dumps[-1]) + "\n", encoding="utf-8")
+            return dumps, problems
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), out, "chrome",
+                                           player=raw, ledgers=[])
+        self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        self.assertEqual(len((out / "unit" / "dumps.jsonl").read_text(encoding="utf-8").splitlines()), 2)
+        self.assertTrue((out / solve_test.RUN / solve_test.d02_run.SCREEN).is_file(), "the raw screens were taken away")
+
+    def test_b18_the_played_script_keeps_its_name(self):
+        # The review's case: a second global PLAYED, the machine timing's label, renamed the script every unit plays.
+        self.assertEqual((solve_test.PLAYED, solve_test.EVERY_TWIST), ("d03-unit", "every twist played"))
+        self.assertEqual(solve_test.played_script(None, [{"chord": "A"}])["name"], "d03-unit")
+        shell = FakeShell()
+        unit = "novice/lv5-wanted"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n1"), "chrome", player=shell)
+        self.assertEqual(shell.calls[0]["name"], "d03-unit")
+
+    def test_b9_a_cut_off_write_keeps_the_attempt_counted(self):
+        # The review's case: the result was written over the started record in place, a write cut off part way left it
+        # unreadable, discovery skipped it, and a new run took attempt 1 again.
+        unit = "novice/lv5-wanted"
+        script = self.script(unit_script(unit, [{"chord": "A"}]))
+
+        def crash(*args):
+            raise RuntimeError("the shell died")
+        with self.assertRaises(RuntimeError):
+            solve_test.run_unit(unit, script, self.out("q1"), "chrome", player=crash)
+        path = self.out("q1") / solve_test.RECORD
+        started = path.read_text(encoding="utf-8")
+        # A write cut off before the rename leaves the record as it was: the part file is all it touched.
+        real = solve_test.os.replace
+        solve_test.os.replace = lambda *args: (_ for _ in ()).throw(OSError("killed"))
+        self.addCleanup(lambda: setattr(solve_test.os, "replace", real))
+        with self.assertRaises(OSError):
+            solve_test.write_record(self.out("q1"), {**json.loads(started), "status": "played"})
+        solve_test.os.replace = real
+        self.assertEqual(path.read_text(encoding="utf-8"), started)
+        self.assertEqual(solve_test.attempts(self.out("q2"), json.loads(started)["key"]), 1)
+        # The read of the fix: a rename that raises, and a write that raises part way, take the part file away again.
+        beside = lambda: sorted(p.name for p in self.out("q1").glob(solve_test.RECORD + "*"))
+        self.assertEqual(beside(), [solve_test.RECORD])
+        whole = Path.write_text
+
+        def cut(file, data, **how):
+            whole(file, data[: len(data) // 2], **how)
+            raise OSError("the disk is full")
+        Path.write_text = cut
+        self.addCleanup(lambda: setattr(Path, "write_text", whole))
+        with self.assertRaises(OSError):
+            solve_test.write_record(self.out("q1"), {**json.loads(started), "status": "played"})
+        Path.write_text = whole
+        self.assertEqual((beside(), path.read_text(encoding="utf-8")), ([solve_test.RECORD], started))
+        # A writer that is let through leaves nothing beside the record.
+        solve_test.write_record(self.out("q1"), json.loads(started))
+        self.assertEqual(sorted(p.name for p in self.out("q1").glob(solve_test.RECORD + "*")), [solve_test.RECORD])
+        # A record that cannot be read (written by an older driver, or cut off on a file system with no atomic
+        # rename) is an attempt nobody can count: the cap fails closed, and nothing of the refused unit starts.
+        path.write_text(started[: len(started) // 2], encoding="utf-8")
+        with self.assertRaises(ValueError) as refused:
+            solve_test.run_unit(unit, script, self.out("q2"), "chrome", player=FakeShell())
+        self.assertIn("cannot be read", str(refused.exception))
+        self.assertFalse(self.out("q2").exists(), "a refused unit started")
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 1, "at p1188"), self.out("a1"), ledgers=[self.root / "work"])
+        # The report cannot count it, so it names it.
+        self.assertEqual(solve_test.report(self.root)["unreadable"], ["work/batch-1/q1/out"])
+        path.write_text(started, encoding="utf-8")
+        self.assertEqual(solve_test.report(self.root)["unreadable"], [])
+
+
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
     --ledger, rooted at every run's pushed results so that a relaunch with a new run_id still sees earlier attempts."""
@@ -1724,6 +2010,57 @@ class Runner(unittest.TestCase):
         self.assertIn("--ledger <private clone>\\adr-d03\\<tree>", runner)
         self.assertIn("check units only", runner)
         self.assertIn("passes its own ledger root", runner)
+
+    def test_a_failed_reference_unit_names_its_reason_in_the_gates_line(self):
+        """The cloud rehearsal of 8 December 2026: REFERENCE read "fail: exit 1" for 21 units, and no uploaded log said
+        why. The gate's line carries the driver's first reason: the first problem of a unit that played and failed, or
+        else the driver's last line; a drive path is not in it, and the verdict reads the line as before."""
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        gate = runner[runner.index("function Invoke-ReferenceGate"):runner.index("function Push-Stopped")]
+        exit_code = 'if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }'
+        named = "if ($first) { $why = '{0}: {1}' -f $why, $first }"
+        self.assertLess(gate.index(exit_code), gate.index(named))
+        self.assertIn("if ($code -ne 0 -and $code -ne 4) {", gate)  # a unit not run (exit 4) keeps its own line
+        self.assertIn('$first = Get-ReferenceReason $out "$RefRoot\\$($u.id)\\unit.log"', gate)
+        reason = runner[runner.index("function Get-ReferenceReason"):runner.index("function Invoke-ReferenceGate")]
+        self.assertIn('Get-Content -Raw -LiteralPath "$Out\\solve-test.json" -Encoding UTF8 | ConvertFrom-Json', reason)
+        self.assertIn("if ($record.status -eq 'failed' -and $problems.Count -gt 0) { $line = \"$($problems[0])\" }",
+                      reason)
+        self.assertIn('if ($said.Count -gt 0) { $line = "$($said[$said.Count - 1])" }', reason)
+        self.assertLess(reason.index("$record.status -eq 'failed'"), reason.index("Get-Content -LiteralPath $UnitLog"))
+        self.assertIn("$line = ($line -replace '\\s+', ' ').Trim()", reason)  # one line: REFERENCE is read by lines
+        self.assertIn("'<path>'", reason)
+        self.assertIn("if ($line.Length -gt 200) { $line = $line.Substring(0, 200) }", reason)
+        # What the gate reads is there on a failure: the record of a unit that played and failed holds its problems,
+        # first the play's; a refusal and a stop print one fixed line last.
+        sandbox = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(sandbox))
+        unit = "novice/lv5-wanted"
+        script = sandbox / "s.json"
+        script.write_text(json.dumps(unit_script(unit, [{"chord": "A"}])), encoding="utf-8")
+        out = sandbox / "work" / "batch-1" / "u" / "out"
+        said = "step 1: the frame does not say 'x'"
+        code, _ = solve_test.run_unit(unit, script, out, "chrome", ledgers=[],
+                                      player=FakeShell(["Target", "p3415"], problems=[said]))
+        record = json.loads((out / solve_test.RECORD).read_text(encoding="utf-8"))
+        self.assertEqual((code, record["status"], record["problems"][0]), (1, "failed", said))
+        # The verdict's reader takes the longer line: the unit's line still parses, and its reason is the whole of it.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rehearsal_d03",
+                                                      ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py")
+        rehearsal = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rehearsal)
+        units = rehearsal.reference_units()
+        failed = next(u for u in units if u["lane"] == "chrome")
+        why = "fail: exit 1: a dump holds a rooted path: the dumps are withheld (in research.lines.text)"
+        lines = [f"reference: {len(units)} units, {len(units) - 1} passed, 0 not run"]
+        lines += [f"{u['id']} {u['profile']}/{u['fixture']} {u['lane']} 8 s: {why if u is failed else 'pass'}"
+                  for u in units]
+        run = sandbox / "adr-d03" / "run" / "r1"
+        run.mkdir(parents=True)
+        (run / rehearsal.GATE).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        self.assertEqual(rehearsal.gate_problems(run, units, False),
+                         [f"REFERENCE: {failed['id']} (chrome lane) did not pass: {why}"])
 
     def test_the_report_runs_after_end_never_from_a_batch_and_on_the_runs_own_folder(self):
         """The integrator's ruling on --report (6 December 2026): run.ps1 itself writes the report once, after END,

@@ -149,18 +149,25 @@ public sealed class FrameModel
         : pane == target ? "a pane cannot be dropped on itself"
         : Find(Centre, target) == null ? $"{target} is not open"
         : zone == DropZone.Tab && target == Pair ? "a tab here would hide the Global and Local views; drop beside the pair instead"
-        : null;
+        : CentreReason(Dropped(pane, target, zone), DropGives);
 
-    // ADR-D03.3: the free pane the solver opened, activated or moved last. "Move pane" moves it where it names none.
-    // It is not part of a stored arrangement.
-    public string? LastFree { get; private set; }
-
-    // Opens a pane, or moves an open one, beside or into the group that holds the target pane.
-    public bool Drop(string pane, string target, DropZone zone)
+    // ADR-D03.6: the one check of a whole centre, on every route that gives the frame one: a stored arrangement
+    // (Apply: a script, a preview, a load, an import, an undo), and a drag or a keyboard move, as the layout it
+    // would give (the outside review's A-9: a drop published its centre unchecked). The reason, or null.
+    public const string StoredGives = "the stored arrangement", DropGives = "the layout the drop would give", MoveGives = "the layout the move would give";
+    private static string? CentreReason(PaneNode centre, string what)
     {
-        if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
-        if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);
-        LastFree = pane;
+        string[] panes = centre.Panes().ToArray();
+        if (panes.Distinct().Count() != panes.Length) return what + " opens a pane twice";
+        PaneNode? pairGroup = Find(centre, Pair);
+        if (pairGroup == null) return what + " leaves out the Global and Local views";
+        if (pairGroup.Tabs.Count != 1) return what + " tabs a pane over the Global and Local views";
+        return null;
+    }
+
+    // The centre a drop would give; DropReason's own lines hold before it is asked. The frame's centre is not touched.
+    private PaneNode Dropped(string pane, string target, DropZone zone)
+    {
         PaneNode centre = Centre.Clone();
         centre = Without(centre, pane) ?? PaneNode.Group(Pair);
         PaneNode group = Find(centre, target)!;
@@ -172,7 +179,20 @@ public sealed class FrameModel
             PaneNode split = PaneNode.Split(zone is DropZone.Left or DropZone.Right, first ? .4 : .6, first ? added : group, first ? group : added);
             if (ReferenceEquals(centre, group)) centre = split; else Replace(centre, group, split);
         }
-        Centre = centre;
+        return centre;
+    }
+
+    // ADR-D03.3: the free pane the solver opened, activated or moved last. "Move pane" moves it where it names none.
+    // It is not part of a stored arrangement.
+    public string? LastFree { get; private set; }
+
+    // Opens a pane, or moves an open one, beside or into the group that holds the target pane.
+    public bool Drop(string pane, string target, DropZone zone)
+    {
+        if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
+        if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);
+        LastFree = pane;
+        Centre = Dropped(pane, target, zone);
         return Accept();
     }
 
@@ -184,16 +204,22 @@ public sealed class FrameModel
         zone == DropZone.Tab ? "a pane moves to an edge: left, right, up or down"
         : Find(Centre, pane) == null ? $"{pane} is not open"
         : !Centre.IsSplit && Centre.Tabs.Count == 1 ? "no other pane is open: the views fill the centre"
-        : null;
+        : CentreReason(Moved(pane, zone), MoveGives);
+
+    // The centre the keyboard's move would give; EdgeReason's own lines hold before it is asked.
+    private PaneNode Moved(string pane, DropZone zone)
+    {
+        PaneNode rest = Without(Centre.Clone(), pane)!, moved = PaneNode.Group(pane);
+        bool first = zone is DropZone.Left or DropZone.Top;
+        double share = pane == Pair ? 1 - MovedShare : MovedShare;
+        return PaneNode.Split(zone is DropZone.Left or DropZone.Right, first ? share : 1 - share, first ? moved : rest, first ? rest : moved);
+    }
 
     public bool MoveToEdge(string pane, DropZone zone)
     {
         if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
         if (EdgeReason(pane, zone) is { } reason) return Refuse(reason);
-        PaneNode rest = Without(Centre.Clone(), pane)!, moved = PaneNode.Group(pane);
-        bool first = zone is DropZone.Left or DropZone.Top;
-        double share = pane == Pair ? 1 - MovedShare : MovedShare;
-        Centre = PaneNode.Split(zone is DropZone.Left or DropZone.Right, first ? share : 1 - share, first ? moved : rest, first ? rest : moved);
+        Centre = Moved(pane, zone);
         if (pane != Pair) LastFree = pane;
         return Accept();
     }
@@ -268,7 +294,11 @@ public sealed class FrameModel
 
     // Applies a stored arrangement. A dock panel this build does not have is left closed; a centre that breaks
     // the locked-pair rule is refused whole and the current arrangement stays.
-    public bool Apply(string stored)
+    public bool Apply(string stored) => Apply(stored, false);
+
+    // The same, with the maximised pair as a step of the layout history had it (LayoutTracker.ApplyPanes): no stored
+    // arrangement holds it, so every other caller leaves the pair unmaximised.
+    public bool Apply(string stored, bool maximised)
     {
         PaneNode centre; string arrangement; double ratio; bool focus;
         var open = new Dictionary<DockSide, string?>();
@@ -291,14 +321,10 @@ public sealed class FrameModel
             centre = Read(root.GetProperty("centre"));
         }
         catch (Exception ex) when (ex is FormatException or JsonException or KeyNotFoundException) { return Refuse("the stored arrangement cannot be read: " + ex.Message); }
-        string[] panes = centre.Panes().ToArray();
-        if (panes.Distinct().Count() != panes.Length) return Refuse("the stored arrangement opens a pane twice");
-        PaneNode? pairGroup = Find(centre, Pair);
-        if (pairGroup == null) return Refuse("the stored arrangement leaves out the Global and Local views");
-        if (pairGroup.Tabs.Count != 1) return Refuse("the stored arrangement tabs a pane over the Global and Local views");
+        if (CentreReason(centre, StoredGives) is { } broken) return Refuse(broken);
         if (!PairArrangements.Contains(arrangement) || !(ratio >= .2 && ratio <= .8)) return Refuse("the stored arrangement gives a main view less than a fifth of the pair");
         foreach (DockSide side in Docks.Keys) Docks[side].Open = open[side] is { } id && Docks[side].Panels.Contains(id) ? id : null;
-        Centre = centre; PairArrangement = arrangement; PairRatio = ratio; FocusMode = focus; PairMaximised = false;
+        Centre = centre; PairArrangement = arrangement; PairRatio = ratio; FocusMode = focus; PairMaximised = maximised;
         return Accept();
     }
 

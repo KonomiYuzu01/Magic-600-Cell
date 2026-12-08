@@ -250,7 +250,7 @@ internal static class ShellDocuments
         (DropZone zone, string? name) = LogCompare.Read(argument);
         // No name closes the comparison shown; with none shown the row needs the other log's name.
         if (name == null) return Comparing(frame, set) ? null : LogCompare.Reason(set.Active, null, zone);
-        Document? other = set.Named(name);
+        Document? other = Other(set, name);
         if (LogCompare.Reason(set.Active, other, zone) is { } why) return why;
         if (!Comparing(frame, set) || other!.Id != compared) return null;
         FrameModel probe = LayoutPreviews.CopyOf(frame.Model);
@@ -273,7 +273,7 @@ internal static class ShellDocuments
             return;
         }
         Document shown = set.Active;
-        if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;
+        if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;
         if (PaneOf(shown) is not { } beside || PaneOf(other) is not { } pane) return;
         DocumentBody body = BodyOf(pane);
         body.Show(other, set.Problems());
@@ -334,10 +334,28 @@ internal static class ShellDocuments
                 frame.Say(why, true);
                 return false;
             }
-            Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));
+            // The row's argument is the name the solver reads; the handler takes the dragged document itself.
+            draggedLog = dragged;
+            try
+            {
+                Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));
+            }
+            finally
+            {
+                draggedLog = null;
+            }
             return compared == dragged.Id;
         });
     }
+
+    // The outside review's B-4: two open logs may have one file name (the same name in two folders), and a name
+    // finds the first of them. A dragged tab is its own document, so while its drop runs the row, the row's handler
+    // takes that document for its name. A typed row names a log as before: its path first, then its id or name.
+    private static Document? draggedLog;
+
+    private static Document? Other(DocumentSet set, string name) =>
+        draggedLog is { } dragged && set.Documents.Contains(dragged) && string.Equals(dragged.Name, name, StringComparison.OrdinalIgnoreCase)
+            ? dragged : set.Named(name);
 
     public static void Dump(Utf8JsonWriter json)
     {
@@ -345,13 +363,14 @@ internal static class ShellDocuments
         json.WriteBoolean("row", row != null && GodotObject.IsInstanceValid(row) && row.IsInsideTree());
         if (documents is { } set && row is { } tabs)
         {
-            json.WriteString("active", set.Active.Id);
+            // The outside review's B-5: a dump names a document by DocumentSet.ScreenId, never by its path.
+            json.WriteString("active", DocumentSet.ScreenId(set.Active.Id));
             json.WriteStartArray("tabs");
             foreach (Document document in set.Documents)
             {
                 DocumentSignature signature = tabs.Signature(document);
                 json.WriteStartObject();
-                json.WriteString("id", document.Id);
+                json.WriteString("id", DocumentSet.ScreenId(document.Id));
                 json.WriteString("kind", document.Kind.ToString());
                 json.WriteString("name", document.Name);
                 json.WriteBoolean("dirty", document.Dirty);
@@ -375,12 +394,12 @@ internal static class ShellDocuments
             foreach (DocumentProblem problem in set.Problems()) json.WriteStringValue(problem.Text);
             json.WriteEndArray();
             // ADR-D03 D10: the log the import asks about, whether its bar shows, and the log last imported.
-            json.WriteString("import", imports?.Asking);
+            json.WriteString("import", imports?.Asking is { } asking ? DocumentSet.ScreenId(asking) : null);
             json.WriteBoolean("import_bar", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.ImportAsked && body.IsVisibleInTree()));
-            json.WriteString("imported", imported);
+            json.WriteString("imported", imported is { } taken ? DocumentSet.ScreenId(taken) : null);
             // ADR-D03 D12: the log compared with the log shown, whether its block shows, and the result's lines.
             bool comparing = owner is { } frame && GodotObject.IsInstanceValid(frame) && Comparing(frame, set);
-            json.WriteString("compared", comparing ? compared : null);
+            json.WriteString("compared", comparing && compared is { } other ? DocumentSet.ScreenId(other) : null);
             json.WriteBoolean("compare_box", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.Compared && body.IsVisibleInTree()));
             json.WriteStartArray("compare");
             foreach (string line in comparing && comparison is { } result ? result.Lines : Array.Empty<string>()) json.WriteStringValue(line);
@@ -410,7 +429,7 @@ internal static class ShellDocuments
             else
             {
                 json.WriteStartObject("disk");
-                json.WriteString("document", set.Active.Id);
+                json.WriteString("document", DocumentSet.ScreenId(set.Active.Id));
                 json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);
                 json.WriteString("line", choosing.DiskLine);
                 json.WriteNumber("kept_chars", set.Active.Text.Length);

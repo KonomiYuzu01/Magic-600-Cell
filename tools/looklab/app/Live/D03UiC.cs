@@ -900,6 +900,21 @@ internal static class D03UiC
         try
         {
             Require(before == null && Line() == null && frame.ChangeMarks == null && frame.LayoutLine == null, fault, "Look Lab's own frame names its layout changes");
+            // The outside review's A-8 (ADR-D03.7), on the lab's own layout history: maximise is one step of it, and
+            // layout.undo takes that step back and leaves the layout switch before it.
+            LabKit kit = LabFrame.KitOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+            string switched = frame.Workspaces.Order.First(id => id != frame.Workspace);
+            Require(frame.SelectWorkspace(switched), fault, "the layout was not switched"); frame.Flush();
+            int steps = demo.Layout.Steps.Count;
+            frame.Model.SetPairMaximised(true); frame.Flush();
+            Require(demo.Layout.Steps.Count == steps + 1 && demo.Layout.Steps[demo.Layout.Cursor].Name == LayoutTracker.MaximiseStep, fault, "maximise is not a step of the layout history");
+            kit.Run("layout.undo", null); frame.Flush();
+            Require(!frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.undo after maximise did not restore the panes, or took back the layout switch: " + frame.Workspace);
+            kit.Run("layout.redo", null); frame.Flush();
+            Require(frame.Model.PairMaximised && frame.Workspace == switched, fault, "layout.redo did not maximise the pair again");
+            kit.Run("layout.undo", null); frame.SelectWorkspace(layout); frame.Model.Apply(stored);
+            if (!rearranged) frame.MarkBaseline();
+            frame.Flush();
             frame.Model.SetPairArrangement(frame.Model.PairArrangement == "side" ? "stacked" : "side", .5); frame.Flush();
             Require(Line() == null && frame.ChangeMarks == null, fault, "a frame without the model wrote a line for a layout change");
 

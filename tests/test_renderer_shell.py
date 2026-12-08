@@ -1337,6 +1337,19 @@ class D02Launch(unittest.TestCase):
             d02_run.run("smoke", self.temp / "other", None, "no-such-state", desktop=Desktop([5, 5]),
                         launcher=launcher)
 
+        # The outside review of 8 December 2026, B-10: a screen file that is there and empty held no dump to compare,
+        # so the run passed with no step played.
+        def silent(arguments, popen, out_stream):
+            out = Path(arguments[arguments.index("--out") + 1])
+            out.mkdir()
+            popen([sys.executable, "-c", "pass"], cwd=str(self.temp), env=None).wait()
+            (out / d02_run.SCREEN).write_text("", encoding="utf-8")
+            return 0
+        code, record = d02_run.run("smoke", self.temp / "empty", None, None, desktop=Desktop([5, 5]),
+                                   launcher=silent, sleep=lambda seconds: None)
+        self.assertEqual((code, record["steps"]), (1, 0))
+        self.assertEqual(record["mismatches"], ["the shell wrote no dump: d02-screen.jsonl is empty"])
+
     def test_the_watch_command_starts_a_watched_window_and_follows(self):
         watch = shell_module("watch_d02")
         place = {"position": [10, 20], "size": [800, 600], "topmost": False, "gave_back": 0}

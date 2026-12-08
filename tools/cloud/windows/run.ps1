@@ -649,6 +649,32 @@ function Test-ReferenceRun([string]$Out) {
   return $null
 }
 
+# Why a reference unit's driver did not exit 0, in one line, or $null: the first problem of its record when the unit
+# played and failed, else the driver's own last line (a refusal or a stop writes no problem). The cloud rehearsal of
+# 8 December 2026 read "fail: exit 1" for all 21 units and nothing in the uploaded logs said why. A drive or network
+# path is written as <path>, up to its first space, and the line is cut to 200 characters: REFERENCE is pushed, and
+# reference.txt is uploaded.
+function Get-ReferenceReason([string]$Out, [string]$UnitLog) {
+  $line = $null
+  try {
+    $record = Get-Content -Raw -LiteralPath "$Out\solve-test.json" -Encoding UTF8 | ConvertFrom-Json
+    $problems = @($record.problems)
+    if ($record.status -eq 'failed' -and $problems.Count -gt 0) { $line = "$($problems[0])" }
+  } catch { $line = $null }
+  if (-not $line) {
+    try {
+      $said = @(Get-Content -LiteralPath $UnitLog -Encoding UTF8 -ErrorAction Stop | Where-Object { "$_".Trim() })
+      if ($said.Count -gt 0) { $line = "$($said[$said.Count - 1])" }
+    } catch { $line = $null }
+  }
+  if (-not $line) { return $null }
+  $line = ($line -replace '\s+', ' ').Trim()
+  $line = $line -replace '(?<![A-Za-z])[A-Za-z]:[\\/][^\s"''|]*|\\\\[^\\/\s]+[\\/][^\s"''|]*', '<path>'
+  if ($line.Length -gt 200) { $line = $line.Substring(0, 200) }
+  if (-not $line) { return $null }
+  return $line
+}
+
 function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
   $refDir = "$Repo\renderer\shell\d03_reference"
   $lines = New-Object System.Collections.Generic.List[string]
@@ -682,6 +708,11 @@ function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
                     '--out', $out, '--lane', $u.lane, '--ledger', "$RefRoot\ledger")
           $code = Invoke-Program $Py $argv "$RefRoot\$($u.id)\unit.log" 30
           if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }
+          # A failed unit's line names its reason (exit 4, not run, has its own line below).
+          if ($code -ne 0 -and $code -ne 4) {
+            $first = Get-ReferenceReason $out "$RefRoot\$($u.id)\unit.log"
+            if ($first) { $why = '{0}: {1}' -f $why, $first }
+          }
         }
       } catch { $why = $_.Exception.Message }
       $watch.Stop()

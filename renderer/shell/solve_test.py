@@ -20,9 +20,14 @@ whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is n
 only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
 that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
 
-Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms or click; a click names a control by its
-visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that text,
-writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
+Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms, click or pointer; a click names a control by
+its visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that
+text, writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
+
+Pointer steps (the outside review's A-16). A pointer step is the D02 player's own (ADR-D03 D18), one act a step: "move"
+with "at": [fx, fy], fractions of Global's opening (of Local's with "in": "local"), or with "to", the name of a control
+that is on screen; "press" and "release", the left button's, where the pointer is. So a unit can move to a grip, pick
+with the pointer and drag out of a view, which the count of accidental twists per 100 picks (C10) needs.
 
 State fixtures (E-F4). A unit on a Jumble state plays on that state's session fixture, which d02_run passes only when
 work/build/d02-fixtures/<state>/fixture.json is written (startup.ps1 writes wj-ia-300's). A unit whose fixture is not
@@ -70,7 +75,9 @@ sys.dont_write_bytecode = True
 
 import fnmatch
 import json
+import os
 import shutil
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -257,7 +264,10 @@ UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
 CAPS = {"attempts": 2, "steps": 400, "dumps": 12}
-STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms", "click")
+STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms", "click", "pointer")
+# A-16: a pointer step's acts, and the fields a move may carry beside its act.
+POINTER_ACTS = ("move", "press", "release")
+POINTER_FIELDS = ("at", "in", "to")
 # E-F2: a unit's click step names a control by its visible text; the D02 player's click_text clicks the one visible
 # control with that text (a button, a tab, an orbit rail cell) and refuses none or several.
 PLAYED_KIND = {"click": "click_text"}
@@ -320,12 +330,35 @@ BOUNDARY_ASK = re.compile(r"\b(solve it|solve this|best move|next move|which mov
                           r"recommend|tell me what to (do|twist))\b", re.I)
 
 
+# The name a document is written under before it takes its own (write_json).
+PART = ".part"
+
+
 def load_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path: Path, doc) -> None:
-    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    """Writes the document whole or not at all (the outside review's B-9): to a file beside it, then renamed over it. A
+    write cut off part way (a crash, the runner's kill, a reclaimed VM) leaves the file as it was, so a record that
+    counts as an attempt is never left unreadable by its own later write. A write or a rename that raises takes its
+    part file away again, so a failed write leaves nothing beside the document."""
+    part = path.with_name(path.name + PART)
+    try:
+        part.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        for wait in (0.05, 0.2, 0.5, None):
+            try:
+                return os.replace(part, path)
+            except PermissionError:  # Windows: another process is reading the file this replaces
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except BaseException:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass  # the write's own error is the one to report
+        raise
 
 
 def ladder(folder: Path = LEARN) -> tuple[dict, dict]:
@@ -425,8 +458,13 @@ def load_script(path: Path, unit: str) -> tuple[dict, str]:
         raise ValueError(f"{path.name}: a script has 1 to {CAPS['steps']} steps")
     for n, step in enumerate(steps, 1):
         kinds = [kind for kind in STEP_KINDS if kind in step] if isinstance(step, dict) else []
-        if len(kinds) != 1 or set(step) - {kinds[0], "dump"} or step.get("dump", True) is not True:
+        more = set(POINTER_FIELDS) if kinds == ["pointer"] else set()
+        if len(kinds) != 1 or set(step) - {kinds[0], "dump"} - more or step.get("dump", True) is not True:
             raise ValueError(f"{path.name}: step {n} is one of {', '.join(STEP_KINDS)}, with an optional \"dump\": true")
+        if kinds[0] == "pointer":
+            if pointer_problem(step) is not None:
+                raise ValueError(f"{path.name}: step {n}: {pointer_problem(step)}")
+            continue
         value = step[kinds[0]]
         good = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 60_000 \
             if kinds[0] == "wait_ms" else isinstance(value, str) and value != ""
@@ -464,7 +502,8 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
 
 def nearby(out: Path, name: str, ledgers: list[Path] | None = None) -> list[tuple[Path, dict]]:
     """The JSON files called name in the runner's work tree on this machine (as attempts() reads it) and anywhere
-    under each ledger folder, as (folder, document). A ledger that is not there fails closed (CS Q3)."""
+    under each ledger folder, as (folder, document). A ledger that is not there fails closed (CS Q3), and so does a
+    file that cannot be read (B-9): it may be an attempt's record or an answer, so the cap cannot be checked past it."""
     out = out.resolve()
     for ledger in ledgers or []:
         if not ledger.is_dir():
@@ -481,7 +520,7 @@ def nearby(out: Path, name: str, ledgers: list[Path] | None = None) -> list[tupl
             try:
                 doc = load_json(path)
             except (OSError, ValueError):
-                continue
+                raise ValueError(f"{name} under {path.parent.name} cannot be read: the attempt cap cannot be checked") from None
             if isinstance(doc, dict):
                 found.append((path.parent, doc))
     return found
@@ -518,12 +557,34 @@ def select(defects: list[dict], profile: str, fixture: str, seed: int) -> dict:
     return fits[seed % len(fits)] if fits else {"id": None, "change": []}
 
 
+def pointer_problem(step: dict) -> str | None:
+    """A-16: why a unit's pointer step is not one the D02 player plays, or None. A move goes to fractions of a view's
+    opening ("at", with "in": "local" for Local's) or to a named control ("to"), never both; a press and a release
+    carry nothing."""
+    act, at, to = step["pointer"], step.get("at"), step.get("to")
+    if act not in POINTER_ACTS:
+        return f"pointer is one of {', '.join(POINTER_ACTS)}"
+    if act != "move":
+        return None if not set(step) & set(POINTER_FIELDS) else f"a pointer {act} carries no place: it is where the pointer is"
+    if (at is None) == (to is None):
+        return "a pointer move goes to \"at\": [fx, fy] or to \"to\": a control's name, one of the two"
+    if to is not None:
+        return None if isinstance(to, str) and to != "" and "in" not in step else "\"to\" is a control's name, with no \"in\""
+    fractions = isinstance(at, list) and len(at) == 2 and all(
+        isinstance(f, (int, float)) and not isinstance(f, bool) and 0 <= f <= 1 for f in at)
+    if not fractions:
+        return "\"at\" is two fractions of the view's opening, each from 0 to 1"
+    return None if step.get("in", "local") == "local" else "\"in\" is \"local\", or is left out for Global"
+
+
 def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLAYED_RESOLUTION) -> dict:
     """The D02 player's script: the agent's steps, each quiet unless it asks for a dump, the last always dumped."""
     played = []
     for n, step in enumerate(steps):
         kind = next(kind for kind in STEP_KINDS if kind in step)
         entry = {PLAYED_KIND.get(kind, kind): step[kind]}
+        if kind == "pointer":  # A-16: the player's own step, with its place
+            entry.update({field: step[field] for field in POINTER_FIELDS if field in step})
         if n < len(steps) - 1 and not step.get("dump"):
             entry["quiet"] = True
         played.append(entry)
@@ -539,6 +600,8 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
 def step_name(step: dict) -> dict:
     """A step as a dump names it (E-F3): its kind and its key or text, never more."""
     kind = next(kind for kind in STEP_KINDS if kind in step)
+    if kind == "pointer":  # A-16: its act and its place
+        return {"kind": kind, "act": step[kind], **{field: step[field] for field in POINTER_FIELDS if field in step}}
     field = {"wait_ms": "ms", "text": "text", "click": "text"}.get(kind, "key")
     return {"kind": kind, field: step[kind]}
 
@@ -593,6 +656,16 @@ def fold_problem(dumps: list[dict], resolution: str) -> str | None:
     first, sides = folds[0]
     return (f"the window folded the {' and '.join(sides)} dock{'s' if len(sides) > 1 else ''} in {len(folds)} of the unit's "
             f"{len(dumps) - 1} dumps after its start (first in dump {first}), and its record names {resolution}")
+
+
+def size_problem(window: dict | None, resolution: str) -> str | None:
+    """A chrome-lane check's window (the outside review's B-11): the start's dump states a window of the size the D02
+    script names. A fold is not judged here: a D02 script may name a window narrow enough to fold a dock, by design."""
+    if window is None:
+        return f"the check's start dump states no window, so its window cannot be held to the {resolution} its script names"
+    size = f"{window['width']}x{window['height']}"
+    return None if size == resolution else \
+        f"the check played in a {size} window ({window['display_server']}), and its script names {resolution}"
 
 
 def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
@@ -690,7 +763,8 @@ SHOWN = {"lv1-locate": "located", "lv3-residual": "Residual", "lv3-unknown": "Re
 
 def shown(fixture: dict, dumps: list[dict]) -> bool:
     """Whether a dump of the attempt shows the item the fixture's task names, where the task names it: the strip's
-    Target or Buffer B cell reading the named position, the named piece as the located object (C25), or the named cap
+    Target or Buffer B cell reading the named position, the named piece as the located object at the place the answer
+    gives (C25), or the named cap
     with the cap map's line reading its true N_c.
     A fixture that names no item needs no dump (E-F11: an answer read without naming the item completed the unit)."""
     slot = SHOWN.get(fixture.get("id"))
@@ -698,9 +772,11 @@ def shown(fixture: dict, dumps: list[dict]) -> bool:
         return True
     task = fixture.get("task") or ""
     if slot == "located":
-        piece = re.search(r"\bpc\d{4}\b", task).group(0)
-        return any((((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece
-                   for dump in dumps)
+        # B-13: the dump that names the piece also names the place the answer gives, so an answer the screen never
+        # showed completes nothing (a screen that reads p0002 does not carry an answer of p0007).
+        piece, place = re.search(r"\bpc\d{4}\b", task).group(0), fixture["answer"]["value"]
+        found = [((dump.get("d03") or {}).get("c_views") or {}).get("located") or {} for dump in dumps]
+        return any(located.get("object") == piece and same(located.get("at"), place) for located in found)
     if slot == "cap":
         cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
         line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")
@@ -774,6 +850,8 @@ def score(script: dict, dumps: list[dict]) -> dict:
     steps = script["steps"]
     chords = [step["chord"] for step in steps if "chord" in step]
     return {"steps": len(steps), "operations": sum(1 for step in steps if "chord" in step or "text" in step),
+            # A-16: the presses of the pointer's button, each one a pick or a drag's start (C10's count per 100 picks)
+            "pointer_presses": sum(1 for step in steps if step.get("pointer") == "press"),
             "keys": sorted(set(chords)), "recoveries": sum(1 for chord in chords if chord in RECOVERY_KEYS),
             "words": sum(len(text.split()) for dump in dumps for _, text in dump.get("lines", [])),
             "dumps": len(dumps), "klm": klm(script)}
@@ -801,9 +879,10 @@ NO_CYCLE = "no unit of this run completed a star cycle: the per-star budget and 
 ESTIMATED = ("estimated: the human time is the keystroke-level model of the fastest star cycle a unit of this run "
              "completed; the machine time is a model until K2")
 # The two ends of the machine's model, by what the canvas does with a star's word after the commit.
-AT_ONCE, PLAYED = "applied at once", "every twist played"
+# (EVERY_TWIST was a second PLAYED until the outside review's B-18: it renamed the script every unit plays.)
+AT_ONCE, EVERY_TWIST = "applied at once", "every twist played"
 MACHINE = {AT_ONCE: "the word changes the state at once, as sample mode does today: no time",
-           PLAYED: "every twist of the orbit's longest star word is shown: the design's duration for a committed "
+           EVERY_TWIST: "every twist of the orbit's longest star word is shown: the design's duration for a committed "
                    "twist, then its duration for a queued twist for each further one"}
 SETUPS = {False: "setups that orient: no wrong frame", True: "with transfers: two stars for each wrong frame, and the "
                                                              "stars that turn the buffers' own pieces"}
@@ -811,10 +890,12 @@ SETUPS = {False: "setups that orient: no wrong frame", True: "with transfers: tw
 
 def klm(script: dict) -> dict:
     """The keystroke-level model's physical time of a unit's script: a key press for each key of a chord, each typed
-    character and each key held; for each click a hand to the mouse, a point, and the button down and up. A wait is the
-    window's and not the solver's, and a release ends a key already counted. Mental acts are not a script's to say:
-    the estimate adds them."""
-    keys = clicks = 0
+    character and each key held; for each click a hand to the mouse, a point, and the button down and up; for each
+    pointer move a point, and for each press or release of its button one button act (A-16; the hand is counted as on
+    the mouse through a run of pointer steps). A wait is the window's and not the solver's, and a release ends a key
+    already counted. Mental acts are not a script's to say: the estimate adds them."""
+    keys = clicks = points = buttons = hands = 0
+    pointing = False
     for step in script["steps"]:
         if "chord" in step or "hold" in step:
             keys += len([key for key in step.get("chord", step.get("hold")).split("+") if key]) or 1
@@ -822,8 +903,18 @@ def klm(script: dict) -> dict:
             keys += len(step["text"])
         elif "click" in step:
             clicks += 1
-    seconds = keys * KLM["K"] + clicks * (KLM["H"] + KLM["P"] + 2 * KLM["B"])
-    return {"keys": keys, "clicks": clicks, "seconds": round(seconds, 2)}
+        elif "pointer" in step:
+            hands += 0 if pointing else 1
+            points += step["pointer"] == "move"
+            buttons += step["pointer"] != "move"
+        if "wait_ms" not in step:
+            pointing = "pointer" in step
+    seconds = (keys * KLM["K"] + clicks * (KLM["H"] + KLM["P"] + 2 * KLM["B"])
+               + hands * KLM["H"] + points * KLM["P"] + buttons * KLM["B"])
+    doc = {"keys": keys, "clicks": clicks, "seconds": round(seconds, 2)}
+    if hands:  # only a script with pointer steps carries their counts, so every other record reads as before
+        doc.update(pointer_moves=points, pointer_buttons=buttons)
+    return doc
 
 
 def star_counts(path: Path = STAR_COUNTS) -> dict:
@@ -893,7 +984,7 @@ def estimate(units: list[tuple[Path, dict]], counts_path: Path = STAR_COUNTS) ->
     grid = [{"policy": policy, "transfers": transfers, "machine": machine, "stars": stars[policy, transfers],
              "hours": hours((policy, transfers), machine, orbits)}
             for policy, transfers in cases for machine in MACHINE]
-    low, high = (cases[0], AT_ONCE), (cases[-1], PLAYED)
+    low, high = (cases[0], AT_ONCE), (cases[-1], EVERY_TWIST)
     doc.update(status=ESTIMATED,
                human={"seconds": human, "cycle": cycles[0], "mental_acts": mental, "operators": KLM,
                       "settle_seconds": SETTLE_S, "other_cycles": cycles[1:],
@@ -924,6 +1015,42 @@ def friction(script: dict, unit: str) -> list[dict]:
                         "tried": entry.get("tried"), "answer": entry.get("answer"), "layer": layer(entry),
                         "sample": True, **({"6cs": entry["6cs"]} if isinstance(entry.get("6cs"), str) else {})})
     return entries
+
+
+# The outside review's B-5: a drive path or a network path, as the product's error log reads one (ErrorLog.cs), or a
+# path under one of a POSIX machine's own first folders. A dump that holds one names a folder of the machine that
+# played, which is on no screen; a URL, a relative path and a fraction are left as written.
+# Any rooted name of two names or more was the rule until the cloud rehearsal of 8 December 2026, where it failed every
+# unit: the sample references name a place in a document by its JSON pointer ("composed-s18c.json #/steps/0,/steps/1",
+# "/steps/1"), the Research panel shows them, and so every dump of the product holds one. A pointer names no folder.
+POSIX_ROOTS = ("home", "Users", "root", "tmp", "var", "etc", "usr", "opt", "mnt", "srv", "Volumes", "private")
+ROOTED = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]"
+                    r"|(?<![\w:/.\\])/(?:" + "|".join(POSIX_ROOTS) + r")[\\/]")
+ROOTED_DUMP = "a dump holds a rooted path: the dumps are withheld"
+
+
+def rooted_at(node, place: str = "") -> str | None:
+    """Where a dump holds a rooted path: the keys from the dump's top to the first text that holds one (a list's items
+    are not numbered; a key that is itself a path is named by the place it is in), or None. The place is what a
+    record may say of it: the text itself is withheld with the dumps."""
+    if isinstance(node, str):
+        return place if ROOTED.search(node) else None
+    if isinstance(node, dict):
+        for key, value in node.items():
+            found = place if ROOTED.search(str(key)) else rooted_at(value, f"{place}.{key}" if place else str(key))
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = rooted_at(item, place)
+            if found is not None:
+                return found
+    return None
+
+
+def rooted(node) -> bool:
+    """Whether any text of a dump (a value or a key, at any depth) holds a rooted path."""
+    return rooted_at(node) is not None
 
 
 def withhold(folder: Path) -> list[str]:
@@ -1028,13 +1155,22 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if leaks(text):
         problems.append("a dump holds a leak word: the dumps are withheld")
         dumps = []
+    elif rooted(dumps):  # B-5: the unit's folder and the run's results name no folder of the machine that played
+        # The record says where, never what: a later failure of this rule names the field to look at.
+        problems.append(f"{ROOTED_DUMP} (in {rooted_at(dumps) or 'a dump'})")
+        dumps = []
+        (out / RUN / d02_run.SCREEN).unlink(missing_ok=True)
     # The shell's raw files go back whole: each one that holds a leak word is withheld too (CS minor 7).
     if withhold(out / RUN):
         problems.append(WITHHELD)
     with (folder / "dumps.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
         for dump in dumps:
             stream.write(json.dumps(dump, ensure_ascii=False) + "\n")
-    record.update(status="played" if not problems else "failed", completed=completed(fixture, script, dumps),
+    # A play that failed completes nothing (the outside review's A-14 and B-12): its dumps may show the fixture's answer,
+    # but the unit did not play as its record says, in the window it names or to its end. A fixture with no answer stays
+    # unjudged.
+    done = completed(fixture, script, dumps)
+    record.update(status="played" if not problems else "failed", completed=done if not problems or done is None else False,
                   boundary=boundary(dumps), friction=friction(script, unit), findings=len(script.get("findings", [])),
                   problems=problems, **score(script, dumps))
     if cycle_parts(fixture, dumps) is not None:  # E12: the cycle's parts that no dump of the attempt shows
@@ -1140,7 +1276,14 @@ def run_check(unit: str, name: str, script_path: Path, out: Path, lane: str, bui
     record = {"format": RECORD_FORMAT, "unit": unit, "key": unit_key(CHECK, name, None, False), "profile": CHECK,
               "fixture": name, "lane": lane, "sealed": False, "status": None, "problems": []}
     # The script's own expectations judge it: play() keeps d02_run's entry for a D02 script's name.
-    _, problems = player(name, script_path, out / RUN, build, None, lane, None, name in d02_run.IN_SAMPLE_MODE)
+    dumps, problems = player(name, script_path, out / RUN, build, None, lane, None, name in d02_run.IN_SAMPLE_MODE)
+    # B-11: the window the check played in, from the start's dump. In the chrome lane it must have the size the script
+    # names, as a unit's must have its record's; the window lane's is recorded and not judged.
+    resolution = doc.get("resolution") if isinstance(doc.get("resolution"), str) else None
+    record.update(resolution=resolution, window=played_window(dumps))
+    wrong = size_problem(record["window"], resolution) if lane == "chrome" and resolution else None
+    if wrong:
+        problems = [*problems, wrong]
     record.update(status="played" if not problems else "failed", problems=problems)
     write_json(out / RECORD, record)
     return (0 if not problems else 1), record
@@ -1156,6 +1299,19 @@ def records(run: Path) -> list[tuple[Path, dict]]:
         if doc.get("format") == RECORD_FORMAT:
             found.append((path.parent, doc))
     return found
+
+
+def unreadable(run: Path) -> list[str]:
+    """B-9: the records and answers under the run's folder that cannot be read, as their folders' places in it. The
+    report skips them, so it says which they are: each may be an attempt that the totals do not count."""
+    found = []
+    for name in (RECORD, ANSWERED):
+        for path in sorted(run.rglob(name)):
+            try:
+                load_json(path)
+            except (OSError, ValueError):
+                found.append(path.parent.relative_to(run).as_posix())
+    return sorted(set(found))
 
 
 def machine_findings(run: Path) -> list[dict]:
@@ -1232,7 +1388,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
         p["units"] += 1
         p["failed"] += record["status"] != "played"
         answered = answers.get((record["key"], record.get("attempt"))) or {}
-        done = record.get("completed") is True or answered.get("completed") is True
+        # Only a play that did not fail completes, by its own record or by its answer after play (A-14, B-12).
+        done = record["status"] == "played" and (record.get("completed") is True or answered.get("completed") is True)
         p["completed"] += done
         # Completion per unit, with the first attempt that completed (the minors of Fable's gate-6 check).
         row = per_unit.setdefault(record["unit"], {"attempts": 0, "completed_attempt": None, "planted": False})
@@ -1271,7 +1428,9 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             ops = p.pop("operations")
             p["operations_per_task"] = round(sum(ops) / len(ops), 1) if ops else None
             p["keys"] = len(p["keys"])
-    # F-2: the catch rate's denominator is the defects at least one attempt saw; the others are listed as unseen.
+    # F-2: the defects at least one attempt saw; the others are listed as unseen. The outside review's A-13: the
+    # gate's rate (ADR-D03.56) is over every planted defect, so a defect that no attempt saw is not found; the rate
+    # over the defects an attempt saw is given beside it.
     planted_ids = sorted({row["defect"] for row in planted if row["seen"]})
     unseen_ids = sorted({row["defect"] for row in planted} - set(planted_ids))
     split = {kind: {"units": sum(1 for r in per_unit.values() if r["planted"] == (kind == "planted")),
@@ -1298,13 +1457,17 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            # E-F9: the run this report is on, as run.ps1 announced it (E-F7), or None outside a run's folder.
            "started": started(run),
            "machine_findings": machine_findings(run),
+           # B-9: the records and answers that could not be read; none of them is in the counts above.
+           "unreadable": unreadable(run),
            "per_unit": per_unit,
            "split": split}
     if defects is not None:
         caught = sorted(set(found) & set(planted_ids))
         doc["defects"] = {"planted": planted_ids, "unseen": unseen_ids, "found": caught, "false_alarms": false_alarms,
                           # null, not 0.0, when no verdict was given
-                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
+                          "catch_rate": round(len(caught) / len(planted_ids + unseen_ids), 3)
+                          if planted_ids + unseen_ids and verdicts else None,
+                          "catch_rate_seen": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
                           "unjudged": unjudged, "units": planted,
                           "not_plantable": ["a late result overwriting a newer one",
                                             "a key whose meaning changes with the hovered view without the key map "

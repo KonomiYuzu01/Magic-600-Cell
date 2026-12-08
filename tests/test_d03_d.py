@@ -1033,7 +1033,7 @@ class D12LogCompare(unittest.TestCase):
         self.assertIn('private const string CompareWaiting = "waits for K2\'s replay of two logs (ADR-D03.42)";', documents)
         self.assertIn("if (!sampleOn) return CompareWaiting;", documents)
         handler = documents[documents.index("internal static void Compare(string? argument)"):documents.index("private static void ShowCompare()")]
-        self.assertIn("if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
+        self.assertIn("if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
         self.assertIn("dropped = LogCompare.Lay(frame.Model, pane, beside, zone);", handler)
         # The row is refused where the same drop would change nothing, by the same lay on a copy of the frame.
         self.assertIn("LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);", documents)
@@ -1053,7 +1053,8 @@ class D12LogCompare(unittest.TestCase):
         self.assertIn(": command == LogCompare.Row ? ShellDocuments.CompareReason(argument) : null;", rows)
         self.assertIn("else if (command == LogCompare.Row) ShellDocuments.Compare(argument);", rows)
         # The dump: the log compared, whether its block shows, and the result's lines.
-        for field in ('json.WriteString("compared", comparing ? compared : null);', 'json.WriteBoolean("compare_box",', 'json.WriteStartArray("compare");'):
+        for field in ('json.WriteString("compared", comparing && compared is { } other ? DocumentSet.ScreenId(other) : null);',
+                      'json.WriteBoolean("compare_box",', 'json.WriteStartArray("compare");'):
             self.assertIn(field, documents)
 
     def test_the_log_compares_script_and_its_expectation(self):
@@ -1128,6 +1129,35 @@ class D12LogCompare(unittest.TestCase):
             broken = json.loads(json.dumps(dumps))
             break_it(broken)
             self.assertTrue(any(word in p for p in d.expect_log_compare(broken, {}, None)), word)
+        # The capture of 8 December 2026: the sample task's end took the frame's one notice line after step 16 said
+        # its own, and the step failed on a line that was said. Where the task's end stands, one step is passed over.
+        end_of_task = ["frame", d.SAMPLE_TASK_END]
+
+        def task_ends_at(*steps):
+            run = json.loads(json.dumps(dumps))
+            for i in steps:
+                self.assertEqual(run[i]["lines"][-1], ["frame", d.LOG_COMPARE_SAID[i]])
+                run[i]["lines"][-1] = list(end_of_task)
+            return d.expect_log_compare(run, {}, None)
+        for i in d.LOG_COMPARE_SAID:
+            self.assertEqual(task_ends_at(i), [], i)
+        # The task ends once: a second step that reads its end has not said its own line.
+        second = task_ends_at(16, 17)
+        self.assertEqual(len(second), 1)
+        self.assertIn("step 17: the frame does not say", second[0])
+        # A step that says nothing is still a problem, with or without the task's end elsewhere.
+        silent = json.loads(json.dumps(dumps))
+        silent[16]["lines"].pop()
+        self.assertTrue(any("step 16: the frame does not say" in p for p in d.expect_log_compare(silent, {}, None)))
+        silent[12]["lines"][-1] = list(end_of_task)
+        self.assertEqual([p[:8] for p in d.expect_log_compare(silent, {}, None)], ["step 16:"])
+        # The words the rule stands on: the task's name, its end's words, and the line that says them in the frame.
+        inspect = text(LAB / "app" / "Live" / "SampleInspect.cs")
+        self.assertIn('public const string SampleTask = "orbit census (sample)";', inspect)
+        self.assertIn("Feedback.Ended += task => frame.Say(TaskFlash.Words(task), task.State != TaskState.Ok);", inspect)
+        self.assertIn('public static string Words(TaskItem task) => $"Task {task.State.ToString().ToLowerInvariant()}: {task.Name}";',
+                      text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs"))
+        self.assertEqual(d.SAMPLE_TASK_END, "Task ok: orbit census (sample)")
 
     def test_console_and_look_lab_checks_carry_d12(self):
         name = "D03D12TwoLogsCompareAtTheLevelNamed"
@@ -1748,7 +1778,7 @@ class D16Restore(unittest.TestCase):
             self.assertNotIn("DiskChoice", text(rows), rows.name)
         dump = documents.split("    public static void Dump(Utf8JsonWriter json)")[1]
         self.assertIn('            if (choosing == null) json.WriteNull("disk");\n', dump)
-        for line in ('json.WriteString("document", set.Active.Id);',
+        for line in ('json.WriteString("document", DocumentSet.ScreenId(set.Active.Id));',
                      'json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);',
                      'json.WriteString("line", choosing.DiskLine);',
                      'json.WriteNumber("kept_chars", set.Active.Text.Length);',
@@ -2011,13 +2041,21 @@ class D18ViewDrag(unittest.TestCase):
                       "                if (t != _askedBeforeMove) _viewMoved = false;\n", pick)
         self.assertIn("    public static Picked? HoverAtPointer => _pickedHoverAt == _hover ? Hover : null;\n", pick)
         self.assertEqual(pick.count("_viewMoved"), 4)
-        # The shell says so where it sends each of the three, before the frame the next hover asks on.
-        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 3)
+        # The shell says so where it sends each of the three, before the frame the next hover asks on. The read of
+        # #516 (minor 1) named four more sends that change a view's picture: Global's view fields, Local's cap and
+        # focus, Local's shape and zoom where its panes are laid, and the raw view's clip as it moves.
+        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 7)
+        step = shell.index("D02.ShellPick.Step(library, _host)")
         for sent in ("            _camera.Dirty = false;\n            turning.Dirty = false;\n            D02.ShellPick.ViewMoved();\n",
                      "D02.ShellJumble.Zoom.Factor(view)));\n                D02.ShellPick.ViewMoved();\n",
-                     "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n"):
+                     "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n",
+                     "            _globalProjection = projection;\n            // ADR-D03 D18: the view fields changed Global's picture",
+                     "cell != HostLibrary.FocusNone && !hidden));\n        D02.ShellPick.ViewMoved();\n",
+                     "D02.ShellJumble.Zoom.Factor(HostLibrary.Local)));\n                D02.ShellPick.ViewMoved();\n"):
             self.assertIn(sent, shell)
-        self.assertLess(shell.rindex("D02.ShellPick.ViewMoved();"), shell.index("D02.ShellPick.Step(library, _host)"))
+            self.assertLess(shell.index(sent), step)
+        # The raw clip moves from the motion's own step; a hover in flight then is one asked before the move.
+        self.assertIn("                HostLibrary.ProjectionStereographic, (uint)cell, h, shape.Spread));\n            D02.ShellPick.ViewMoved();\n", shell)
         # The release that ends a reference drag is no click.
         self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("                D03.RowsD.ViewDrag = _viewDrag;\n", shell)
@@ -2186,6 +2224,92 @@ class D18ViewDrag(unittest.TestCase):
                       "no new gesture is listed for the owner", "Not built"):
             self.assertIn(words, step)
         self.assertIn("| 84 | With `--d02 --sample`: set the Script layout, so the editor is beside the views", framework)
+
+
+class OutsideReview(unittest.TestCase):
+    """The outside review of 8 December 2026 (one round on main 9ba082e1): its findings on the shell's documents and
+    views. The shell is compiled and not run here, so these pin the lines; the behaviour is the console tests'
+    (D03Review*)."""
+
+    def test_b4_a_dragged_tab_compares_its_own_log(self):
+        # The review's case: the endgame log saved as other/mid.sample-log and dragged compared the first log named
+        # mid.sample-log, because the drop's row carried the name and its handler looked the name up again.
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        drag = documents[documents.index("    private static PaneDragRules TabDrag("):documents.index("    private static Document? draggedLog;")]
+        self.assertRegex(drag, r"draggedLog = dragged;\s+try\s+\{\s+Run\?\.Invoke\(LogCompare\.Row, [^;]+;\s+\}\s+finally\s+\{\s+draggedLog = null;\s+\}")
+        self.assertIn("            return compared == dragged.Id;\n", drag)
+        self.assertIn("    private static Document? Other(DocumentSet set, string name) =>\n"
+                      "        draggedLog is { } dragged && set.Documents.Contains(dragged) && string.Equals(dragged.Name, name, StringComparison.OrdinalIgnoreCase)\n"
+                      "            ? dragged : set.Named(name);\n", documents)
+        # Both the row's reason and its handler take the document that way, and no other line looks a log up by name.
+        self.assertIn("        Document? other = Other(set, name);\n", documents)
+        self.assertIn("        if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;\n", documents)
+        self.assertEqual(documents.count("set.Named("), 1)
+        # The model's lookup is the first by path, then by id or name: the reason a name alone cannot stand for a tab.
+        model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn("        return opened.FirstOrDefault(doc => SamePath(doc.Path, name))\n", model)
+
+    def test_b6_the_press_reads_a_hover_of_the_revision_and_the_view_it_is_in(self):
+        # The review's case: hover, twist so that another piece is at the pixel, then drag before the new hover's
+        # reply. The hover in hand was of the revision before, and the press carried its sticker.
+        shell = text(PROJECT / "Shell.cs")
+        follow = shell.split("    private bool FollowViewDrag(InputEvent input)\n")[1].split("\n    /// <summary>")[0]
+        read = "                var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;\n"
+        held = ("                if (pressed is not null && (pressed.Revision != _adoptedRevision || pressed.View != ViewAt(button.Position))) "
+                "pressed = null;\n")
+        self.assertEqual(follow.count(held), 1)
+        self.assertLess(follow.index(read), follow.index(held))
+        self.assertLess(follow.index(held), follow.index("_viewDrag.Press("))
+        # The pick carries both: the view it was picked in and the revision its frame drew, and the shell adopts a
+        # frame's revision as it submits the frame. A grip's click holds its pick to the adopted revision the same way.
+        pick = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertIn("    public sealed record Picked(uint Piece, uint Sticker, uint? Slot, bool Lattice, ulong View, ulong Revision)\n", pick)
+        self.assertIn("                    pick.View, pick.EngineRevision)\n", pick)
+        self.assertIn("            _adoptedRevision = frame.EngineRevision;\n", shell)
+        self.assertIn("            if (!D02.ShellGrip.ClickHits(pick, revision)) return false;\n", shell)
+
+    def test_b7_a_press_under_an_open_overlay_arms_no_drag(self):
+        # The review's case: a drag inside the command finder armed the reference drag of the sticker beneath it,
+        # because the drag's handler stood aside only for the context menu.
+        shell = text(PROJECT / "Shell.cs")
+        follow = shell.split("    private bool FollowViewDrag(InputEvent input)\n")[1].split("\n    /// <summary>")[0]
+        guard = "                if (_chrome.Frame.OpenOverlay != null) return false;\n"
+        self.assertEqual(follow.count(guard), 1)
+        # After the release (a drag in hand still ends) and the chrome's guard, before the hover is read and the press arms.
+        self.assertLess(follow.index("                if (!button.Pressed) return _viewDrag.Release();\n"), follow.index(guard))
+        self.assertLess(follow.index("                if (_chrome is null) return false;\n"), follow.index(guard))
+        self.assertLess(follow.index(guard), follow.index("D02.ShellPick.HoverAt(at)"))
+        self.assertLess(follow.index(guard), follow.index("_viewDrag.Press("))
+        # The grip's click stands aside for an overlay the same way.
+        self.assertIn("    private bool CanClickGrip() => _session && _chrome?.Frame.OpenOverlay == null && !_menuPointer &&", shell)
+
+    def test_b5_a_dump_names_a_document_without_its_folder(self):
+        # A saved document's id is its path, and the dump wrote the id of every tab. Each id the dump writes now goes
+        # through DocumentSet.ScreenId, which names no folder.
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        dump = documents.split("    public static void Dump(Utf8JsonWriter json)")[1]
+        for line in ('json.WriteString("active", DocumentSet.ScreenId(set.Active.Id));',
+                     'json.WriteString("id", DocumentSet.ScreenId(document.Id));',
+                     'json.WriteString("import", imports?.Asking is { } asking ? DocumentSet.ScreenId(asking) : null);',
+                     'json.WriteString("imported", imported is { } taken ? DocumentSet.ScreenId(taken) : null);',
+                     'json.WriteString("compared", comparing && compared is { } other ? DocumentSet.ScreenId(other) : null);',
+                     'json.WriteString("document", DocumentSet.ScreenId(set.Active.Id));'):
+            self.assertIn(line, dump)
+        # No id and no path of a document is written any other way.
+        self.assertEqual([line for line in re.findall(r"json\.WriteString\w*\([^;]*;", dump)
+                          if re.search(r"\.(?:Id|Path)\b", line) and "DocumentSet.ScreenId(" not in line], [])
+        model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn("    public static string ScreenId(string id)\n", model)
+        self.assertIn("(nameof(D03ReviewB5ADumpNamesADocumentWithoutItsFolder), D03ReviewB5ADumpNamesADocumentWithoutItsFolder),",
+                      text(LAB / "tests" / "D03DTests.cs"))
+        # The sample's documents have no folder, so the window scripts read their ids as before.
+        sys.path.insert(0, str(SHELL))
+        try:
+            import d03_d
+        finally:
+            sys.path.remove(str(SHELL))
+        for name in d03_d.SAMPLE_DOCUMENTS + [d03_d.LAYOUT_LOG, d03_d.RESTORE_CHANGED, d03_d.RESTORE_OTHER]:
+            self.assertNotRegex(name, r"[/\\:]")
 
 
 if __name__ == "__main__":

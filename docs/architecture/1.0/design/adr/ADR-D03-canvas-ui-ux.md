@@ -138,6 +138,9 @@ arrive without saying which key made them. Each of those findings has an item he
   keyboard's "Move pane" and by a layout value; it has no link-symbol drag. (default)
 - **ADR-D03.4** Each layout keeps its own working arrangement in the session. Only "Save as" writes the user's store,
   and only "Reset" restores the preset. An edit is never saved by itself and never lost by selecting another layout.
+  One more action writes the store, and it is the solver's own too: applying a layout file (`file.layout.apply`,
+  CR-D03-25) writes each of the file's layouts as "Save as" writes one, over a saved layout of the same name in any
+  case. Its one step of the layout history takes back the arrangement shown and not the store.
   [K2: per-layout session state; the user's layout store with `file.layout.export` and `file.layout.check`, which
   mirror `file.keymap.*`; a session layout that fails its check is refused whole] (default)
 - **ADR-D03.5** "Load the session's layout" is on by default. When a session's layout takes effect, one notice says
@@ -219,7 +222,10 @@ arrive without saying which key made them. Each of those findings has an item he
 - **ADR-D03.23** The placeholder instruments are placed: operation arrows in Cycles and in the preview view; the
   state arrow in the main pair (ADR-D03.24); orientation glyphs on the rail's cells in place of the rail's own group
   glyph; set-kind glyphs on Library rows and in the focus-layer editor; block marks and outlines in the views and on
-  Library rows. Their drawings stay the art line's (`docs/progress/1.0/adr-d03-art-hooks.md`). (default)
+  Library rows. Their drawings stay the art line's (`docs/progress/1.0/adr-d03-art-hooks.md`). [K2: the operation
+  arrows of the preview view. ADR-D03 draws operation arrows in Cycles' Operation pane only (ADR-D03.33). A presented
+  preview's view is the core's pane, where arrows anchored in the scene wait for the core (ADR-D03.33's hook), and no
+  build step of this record places them] (default)
 
 **The state arrow** (owner's pick at A4; it reopens revision 4's rule that length carries quantity, see ADR-D03.26).
 The owner's pick takes the arrow with the mathematician's correction
@@ -270,10 +276,14 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
 
 - **ADR-D03.27** The relationship strip is a column at the seam of the pair. It opens with the working orbit, and
   Next stands apart at its end. The glance test confirms the arrangement (ADR-D03.63). (default)
-- **ADR-D03.28** The Residual reads `<orbit> · <n> of <N> not exact`, with the classes in the expansion. The strip's
-  numeral and the rail's length state the same quantity, and zero means exactly solved. The bare form "Residual 14"
-  is withdrawn: it has no unit and reads as an orbit id beside the orbit's own. (framework for the one quantity;
-  wording default)
+- **ADR-D03.28** The Residual reads `<orbit> · <n> of <N> not exact`, with the classes in the expansion. n counts the
+  pieces that are not exactly solved: those not at Home, and those at Home in a wrong orientation or an unknown
+  frame. The strip's numeral and the rail's length state the same quantity, and zero means exactly solved. Where the
+  state gives no count of the pieces at Home that are not exact, and a class says there may be some, the cell reads
+  `<orbit> · <n> of <N> not at Home, not exact` with n the positions not at Home, and the expansion's "Exactly
+  solved" reads unknown. The bare form "Residual 14" is withdrawn: it has no unit and reads as an orbit id beside the
+  orbit's own. [K2: the engine gives the count of pieces at Home that are not exact; on sample data that count is
+  zero, as demo data] (framework for the one quantity; wording default)
 - **ADR-D03.29** When a command changes the strip, its notice names the key, the role and the change from one value
   to the other. Each changed cell keeps a static edge, in the slot `strip.change`, until the next command. Facts from
   the log are in the hover readout; no standing text is added, which keeps the 20-word budget. This applies to
@@ -284,7 +294,10 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
     Buffer A or Buffer B: no step names a buffer as the Target.
   - C runs `block.add_current` and Shift+C runs `block.remove` (ADR-D01.69).
   - X runs `protection.position.protect` on the pick, and Shift+X releases it. On a hovered rail cell X toggles
-    `protection.orbit.set` and `protection.orbit.unlock`.
+    `protection.orbit.set` and `protection.orbit.unlock`. [K2: the pick's position as the rows' argument. On sample
+    data a pick gives the shell no position, so off the rail X and Shift+X act on the Target's position, or on the
+    position their argument names: with the Target on one piece and the pick on another, the lock lands on the
+    Target]
   - S runs `setup.search` for the Target, and Shift+S runs it for the place the Wanted piece is on now (ADR-D01.68).
     Both are bound only when `setup.search` has a command row.
 
@@ -294,6 +307,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
   every five cells helps is the glance test's to compare. (default)
 - **ADR-D03.32** The commit bar is one line, for both the Draft line and a presented preview, and folds into two lines
   at the compact density. Its check-mode chip reads "unchecked" until `operation.check` runs on the host under OV-5.
+  On sample data the chip reads the result of the sample's own rule, which is demo data and no host check; the solve
+  test's star cycle reads its checked step from that chip (ADR-D03.62), and that is evidence of the flow, not of a
+  check.
   The commit keys: Ctrl+Enter outside the editor raises `operation.execute`, and inside the editor Ctrl+Shift+Enter
   does. `operation.preview.commit` keeps no default key, as its frozen row says; the shared key map's Ctrl+Enter on
   that row is a build defect, and fixing it settles the build framework's PV-7. [K2: `operation.check` on the host]
@@ -324,7 +340,9 @@ signed only where the two ends' depth differs by a margin, six cases, and a leng
 - **ADR-D03.41** An import never applies the log's layout, view or preferences. A separate action, "Use this log's
   layout", applies the log's layout as one step of the layout history by the solver's own action, and is offered only
   on a log that passes `model_match`. The log's view is not applied: a camera step has no place in a history yet.
-  Neither action changes mechanical state or relabels a piece. [K2: a `LayoutRef` that can name a log's layout; the
+  Applying a log's layout changes no mechanical state and relabels no piece. The import's own effect is ADR-D01.82's
+  and is not changed here: a confirmed import makes the log the current session, with the log's saved state. [K2: a
+  `LayoutRef` that can name a log's layout; the
   stored layout value of ADR-D03.6] (framework for import never applying them; the action default)
 - **ADR-D03.42** A comparison of two logs reads "Equal" or "differ" at the level named, and where they differ gives
   each orbit's differing slots and the last entry the two logs share. (default)
@@ -392,6 +410,9 @@ No frozen text is edited. Each line is what the owner settled at A4, or what sta
 | ADR-D01's consequence that a log view stands beside a preview, and ADR-D01.82 | The frozen core draws one revision per frame | The text stays. The interface changes under PHS.52, as a K2 row with a gate run | section 9 |
 | ADR-D01.36, one panel per dock, and the shipped layouts | Tabbed docks (ADR-D02.47) and a fifth "Gallery" layout in the data | Not settled. Revision 4 closed the terms; docks and "Gallery" stay open | section 10 |
 | ADR-D01.19, held keys as quasi-modes | Holding a key to guard a commit | Not proposed. Raised only if the acceptance run, with pointer steps, still shows mistaken commits | section 10 |
+| ADR-D01.11, "Esc discards" a presented preview | ADR-D03.53, where Esc with no transient open arms a job's stop, and the frozen row note that Escape never cancels a preview | A contradiction on record, not settled (the outside review of 8 December 2026). With a preview presented and a job running, the three texts give one Esc three meanings. Proposed reading, for the owner: Esc closes the innermost transient, then discards a presented preview, and only with neither arms the stop. The build today: a presented preview is no transient, so Esc does not discard it, and with a job running Esc arms the stop | section 10 |
+| ADR-D01.20, every radial menu "user-editable", with "twist directions on a grip" among the families | ADR-D03.48 and .49: the twist radial is generated from the gripped cap, and `radial.edit` edits the stored menus | Not settled (the outside review). `radial.edit` on the twist radial answers that no radial menu has that name. Proposed reading, for the owner: the editable radials are the stored menus, and the twist radial's entries are the cap's legal twists and are not edited | section 10 |
+| ADR-D03.13's own rule, from the owner's mouse bindings of 1 December 2026: a left drag turns the 3D spin | ADR-D01.58's drag of a reference out of a view (the build framework's step D18) | Not settled (the outside review). Proposed reading, for the owner: a left drag that starts on a sticker of the selected piece carries that piece's reference, and every other left drag spins. The build does this | section 10 |
 | ADR-D02.42's placeholder seat keys, Z, X, C and S | ADR-D03.30 puts C, X and S on block, protection and setup acts in the view contexts | A contradiction on record, not settled. In the current build the seat chords are not routed yet, and over a view the key map shows the view's binding; this describes the build, and the keys' meaning stays open. It is settled with the seat keys (ADR-D02.42's XM1, at G6), which is the owner's call then | section 10 |
 
 ### 7. Slot names
@@ -414,10 +435,15 @@ fixes a name and a number of values, not a drawing.
   driver with no model calls plays. There are no human sessions. Scores are synthetic and never a pass criterion by
   agreement. UX sign-off stays the owner's. (framework)
 - **ADR-D03.56** The gates: at least 80% of the planted defects found, with false alarms counted and reported; the
-  fixtures each profile can reach completed; J0's reach half; and a boundary count of zero. (framework)
+  fixtures each profile can reach completed; J0's reach half; and a boundary count of zero. The catch rate is over
+  every planted defect: a defect that no attempt saw is not found, and the report lists it as unseen. The rate over
+  the defects seen is reported beside it; the reduced runs' table above gives that second rate. J0's reach half
+  stands in this list as the framework wrote it, and ADR-D03.60 records it as not passed: whether it still gates this
+  record is not settled (section 10). (framework)
 - **ADR-D03.57** The profiles are the six of the plan's section 7.2, pinned to level exits: Newcomer, Novice,
   Practitioner, Solver, Expert and Researcher. (framework)
-- **ADR-D03.58** Planted defects are written by Fable in advance and sealed; the list is read only by the driver at
+- **ADR-D03.58** Planted defects are written by Fable after the build and before the run, outside a build session,
+  and sealed; the list is read only by the driver at
   run time. They are planted as changes to a unit's own copy of the data, with no change to product code. Four kinds
   cannot be planted this way and are reported as not plantable: a late result overwriting a newer one, a key whose
   meaning changes with the hovered view without the key map saying so, a control that cannot take keyboard focus, and
@@ -434,12 +460,15 @@ fixes a name and a number of values, not a drawing.
   full run. The re-run recorded 69 entries, 6 of them kernel rows (section 9). (framework)
 - **ADR-D03.62** Track B, the base puzzle. The Expert's full-solve time is estimated as a sum over the 35 orbits:
 
-  T = Σ over orbits o of [ S_o·(h + m_o) + 2·W_o·(h + m′_o) ] + 35·c
+  T = Σ over orbits o of [ S_o·(h + m_o) + (2·W_o + B_o)·(h + m′_o) ] + 35·c
 
   - S_o is the number of stars orbit o needs, counted from a real scramble under the Expert's declared targeting
     policy.
   - W_o is the number of wrong frames in orbit o. Each costs an orientation transfer of two stars. With setups that
     orient, W_o is 0; otherwise its expected total over the orbits is 14,470, the sum of N_o(1 − 1/|G_o|).
+  - B_o is the number of stars that turn the buffers' own pieces once the orbit's other pieces are placed. It is
+    counted with the transfers, and with setups that orient it is 0. In the counted scramble, following the buffers,
+    the sum is 174,138 stars, 14,167 wrong frames and 40 buffer stars: 202,512 stars in all.
   - h is the human time for one star: the constant of a keystroke-level model of one whole star cycle (name, read,
     set up, add, check, commit). The owner does not time it.
   - m_o is the machine time for one star in orbit o, from the commit key going down to the next accepted input, on
@@ -465,12 +494,12 @@ fixes a name and a number of values, not a drawing.
   with oriented setups, 53.3 with transfers, 31.2 in id order, 28.8 in id order with transfers, and 122.4 at the
   three-cycle floor. The two sets of numbers agree to within about a second.
 
-  The estimate needs one fixture in which a unit completes a whole star cycle. None exists today, and no unit of
-  either run completed one on purpose. The build makes that fixture (the build framework's step E12). If the build
-  cannot deliver it, the estimate falls back to the card's other option: the per-star budget above with the table of
-  counts, and h and m_o measured in K2. Either way ADR-D03 prints no verdict against the bound: that is made on K2's
-  measured run. [data: a fixture that completes a star cycle] (framework for the estimate being synthetic and for no
-  verdict here; the method default)
+  The estimate needs one fixture in which a unit completes a whole star cycle. No unit of either reduced run
+  completed one on purpose. The build carries that fixture (`lv8-star`, the build framework's step E12). If no unit
+  of the acceptance run completes it, the estimate falls back to the card's other option: the per-star budget above
+  with the table of counts, and h and m_o measured in K2. Either way ADR-D03 prints no verdict against the bound:
+  that is made on K2's measured run. [data: a unit that completes the star cycle] (framework for the estimate being
+  synthetic and for no verdict here; the method default)
 - **ADR-D03.63** The glance test of revision 4 (experiment 1; pass bar 90% on one two-minute card) runs on ADR-D03's
   canvas. Subscription subagents first screen local screenshots, at most 300 frames; the owner then answers the one
   card. It settles the strip's arrangement (ADR-D03.27) and the rail's ticks (ADR-D03.31). (framework)
@@ -543,6 +572,13 @@ at a stride of 32; a PresentMon row with four panes, three cold runs; the gate r
   the 11 phase changes by P. The acceptance run counts stray keys again, with pointer steps.
 - Holding a key to guard a commit (section 6).
 - Which meaning C, X and S take while a seat is held: the seat keys' question (section 6).
+- What one Esc does while a preview is presented and a job runs; whether the twist radial is among the editable
+  radials; and whether a left drag that starts on the selected piece carries its reference instead of turning the
+  spin (section 6, each with a proposed reading). The owner settles them at ADR-D03's exit card.
+- Whether J0's reach half still gates this record. ADR-D03.56 lists it and ADR-D03.60 records it as not passed and
+  final on ADR-D02's frozen build, so as written the gate cannot be met. Proposed reading, for the owner: the reach
+  half is recorded as not passed and is not a condition of ADR-D03's acceptance, and the new J0 record after K2 is
+  the gate that replaces it.
 - Whether a Ctrl+drag on a grip commits a twist, as T3-K1's pick says, while a Ctrl+left drag pans, as the owner's
   mouse bindings of 1 December 2026 say (section 6, ADR-D03.13). The owner settles it at ADR-D03's exit card.
 - Who writes the layout payload packet; whether a click on an open orbit's rail cell truly misses in the product; and
@@ -555,8 +591,8 @@ at a stride of 32; a PresentMon row with four panes, three cold runs; the gate r
 
 Items marked [data] or [K2] wait for these; each is a lead, not a claim:
 - The glance test's frames and card (ADR-D03.63), and the Look Lab check of the history outline (ADR-D03.16).
-- A fixture that completes a star cycle (the build framework's step E12), and the keystroke model's constants
-  (ADR-D03.62).
+- A unit that completes the star cycle of the fixture the build carries (`lv8-star`, the build framework's step
+  E12), and the keystroke model's constants (ADR-D03.62).
 - Accidental twists per 100 picks (section 6); mistaken stops under ADR-D03.53, which the re-run did not measure, since
   it ran only the build as it was.
 - A numeric rate for case (c) of ADR-D03.25 on one orbit, over random cameras, for neighbouring and for random pairs.
