@@ -569,10 +569,11 @@ def window_line(window: dict | None) -> str:
 
 
 def window_problem(window: dict | None, resolution: str) -> str | None:
-    """The chrome lane's check: a unit whose record names a resolution played in a window of that size with no side
-    dock folded. A dump that states no window says nothing either way: the record then carries none."""
+    """The chrome lane's check on the start's dump: a unit whose record names a resolution played in a window of that
+    size with no side dock folded. A start that states no window cannot be held to the record, so it fails too: the
+    record then carries none, and the unit's log line reads size=unstated."""
     if window is None:
-        return None
+        return f"the unit's start dump states no window, so its window cannot be held to the {resolution} its record names"
     size = f"{window['width']}x{window['height']}"
     if size == resolution and not window["folded"]:
         return None
@@ -580,6 +581,18 @@ def window_problem(window: dict | None, resolution: str) -> str | None:
     return (f"the unit played in a {size} window ({window['display_server']}) with "
             f"{'the ' + folded + ' dock folded' if len(window['folded']) == 1 else 'the ' + folded + ' docks folded' if folded else 'no dock folded'}"
             f", and its record names {resolution}")
+
+
+def fold_problem(dumps: list[dict], resolution: str) -> str | None:
+    """The chrome lane's check on the dumps after the start: none folds a side dock. A step can take the docks' room
+    after the start's dump was written, and the unit then played part of its record's window folded."""
+    folds = [(n, list(dump["window"]["folded"])) for n, dump in enumerate(dumps)
+             if n > 0 and isinstance(dump, dict) and isinstance(dump.get("window"), dict) and dump["window"].get("folded")]
+    if not folds:
+        return None
+    first, sides = folds[0]
+    return (f"the window folded the {' and '.join(sides)} dock{'s' if len(sides) > 1 else ''} in {len(folds)} of the unit's "
+            f"{len(dumps) - 1} dumps after its start (first in dump {first}), and its record names {resolution}")
 
 
 def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
@@ -1003,9 +1016,11 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if dumps and len(dumps) != dump_count(script["steps"]):
         problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}: the steps "
                         "played are not named in them (since)")
-    # The window the unit played in, from the start's dump; in the chrome lane it must be the one the record names.
+    # The window the unit played in, from the start's dump; in the chrome lane it must be the one the record names,
+    # at the start and in every later dump. The window lane's is recorded and not judged.
     record["window"] = played_window(dumps)
-    wrong = window_problem(record["window"], record["resolution"]) if lane == "chrome" else None
+    wrong = (window_problem(record["window"], record["resolution"]) or fold_problem(dumps, record["resolution"])
+             if lane == "chrome" else None)
     if wrong:
         problems.append(wrong)
     dumps = since(dumps, script["steps"])

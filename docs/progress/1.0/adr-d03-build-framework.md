@@ -3169,8 +3169,11 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
     object is unchanged: it holds only what the frame draws. Fix: under the headless display server the
     shell's script driver gives the root window the played script's own resolution, which is the value the
     runner passes as `--resolution`; a real display server keeps the engine's window. Check: a chrome-lane
-    unit fails when its window is not the size its record names or folds a side dock; a dump that states no
-    window fails nothing.
+    unit fails when its window is not the size its record names or folds a side dock. After the read of that
+    fix (its minors 1 and 2): a chrome-lane unit whose start dump states no window fails too, since it cannot
+    be held to its record, and a side dock folded in any later dump fails the unit as the start's does. The
+    window lane's window is recorded and not judged. The read's minors 3 and 4 are left: the shell's part is
+    pinned as source text, and the dump states the window's size, not the viewport's.
     The limit on earlier records: if the rehearsal confirms that a headless window on Windows was as small, the
     chrome-lane units of the 6 December reduced run and the 7 December re-run played with both side docks
     folded, so a dock's panel was on screen only when an agent opened it. Their findings stand as recorded,

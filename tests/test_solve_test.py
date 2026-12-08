@@ -102,10 +102,16 @@ def unit_script(unit: str, steps: list[dict], attempt: int = 1, **more) -> dict:
 
 
 class FakeShell:
-    """Plays nothing: answers one synthetic dump per dumped step, and records what the driver handed it."""
+    """Plays nothing: answers one synthetic dump per dumped step, and records what the driver handed it. Every dump
+    states the window the record names (the chrome lane fails a unit whose start states none); window=None is a
+    shell that states no window."""
 
-    def __init__(self, lines=None, problems=None, extra=None):
+    # The window a chrome-lane unit's record names (solve_test.PLAYED_RESOLUTION), as the shell's dump states it.
+    WINDOW = {"size": [1880, 1080], "initial": [64, 64], "display_server": "headless", "folded": []}
+
+    def __init__(self, lines=None, problems=None, extra=None, window=WINDOW):
         self.lines, self.problems, self.calls, self.extra = lines or [], problems or [], [], extra or {}
+        self.stated = window
 
     def __call__(self, name, script, out, build, state, lane, data, sample):
         played = json.loads(script.read_text(encoding="utf-8"))
@@ -116,7 +122,17 @@ class FakeShell:
         for step in played["steps"]:
             if not step.get("quiet"):
                 dumps.append({"do": "step", "lines": [["frame", text] for text in self.lines], **self.extra})
+        if self.stated is not None:
+            for dump in dumps:
+                dump["window"] = json.loads(json.dumps(self.stated))
         return dumps, list(self.problems)
+
+
+def stated(dumps: list[dict]) -> list[dict]:
+    """A test player's own dumps, each stating the window a chrome-lane record names, as the shell's dumps do."""
+    for dump in dumps:
+        dump.setdefault("window", json.loads(json.dumps(FakeShell.WINDOW)))
+    return dumps
 
 
 class Sandbox(unittest.TestCase):
@@ -347,7 +363,7 @@ class Driver(Sandbox):
         """run.ps1's allowlisted form: --unit P/F --script FILE --out NEW --lane L [--defects FILE --seed N]."""
         played = []
         kept = solve_test.play
-        solve_test.play = lambda *a: (played.append(a) or ([{"do": "start", "lines": []}, {"do": "x", "lines": []}],
+        solve_test.play = lambda *a: (played.append(a) or (stated([{"do": "start", "lines": []}, {"do": "x", "lines": []}]),
                                                            []))
         try:
             script = self.script(unit_script("novice/lv5-wanted", [{"chord": "A"}]))
@@ -528,7 +544,7 @@ class Review(Sandbox):
             (out / "d02-screen.jsonl").write_text(json.dumps({"lines": [["frame", "a defect"]]}) + "\n")
             (out / "d02-run.json").write_text(json.dumps({"mismatches": ["the plant was seen"]}))
             (out / "godot.log").write_text("started\n")
-            return [{"do": "start", "lines": [["frame", "a defect"]]}, {"do": "step", "lines": []}], []
+            return stated([{"do": "start", "lines": [["frame", "a defect"]]}, {"do": "step", "lines": []}]), []
         unit = "novice/lv5-wanted"
         code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("w1"),
                                            "chrome", player=player)
@@ -546,7 +562,7 @@ class Review(Sandbox):
 
         def player(name, script, out, build, state, lane, data, sample):
             seen.append(json.loads((data / "learn" / "progress.json").read_text(encoding="utf-8"))["passed"])
-            return [{"do": "start", "lines": []}, {"do": "step", "lines": []}], []
+            return stated([{"do": "start", "lines": []}, {"do": "step", "lines": []}]), []
         unit = "practitioner/lv3-residual"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("k1"), "chrome",
                             player=player)
@@ -1128,7 +1144,7 @@ class CycleSandbox(Sandbox):
         steps = [{"chord": "Space", "dump": True} for _ in screens[1:]]
 
         def shell(name_, script, out, build, state, lane, data, sample):
-            return [{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens], []
+            return stated([{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens]), []
         # Each play is a first attempt in a ledger of its own.
         return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps, **more)),
                                    self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
@@ -1145,8 +1161,8 @@ class LockFixture(Sandbox):
 
     def play(self, last: list[list[str]], name: str, **more) -> dict:
         def shell(name_, script, out, build, state, lane, data, sample):
-            return [{"do": "start", "lines": [["frame", "Solve"], ["rail", self.rail(("O00", "O06"))]]},
-                    {"do": "step", "lines": last}], []
+            return stated([{"do": "start", "lines": [["frame", "Solve"], ["rail", self.rail(("O00", "O06"))]]},
+                           {"do": "step", "lines": last}]), []
         return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, [{"chord": "Space", "dump": True}], **more)),
                                    self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
 
@@ -1187,7 +1203,7 @@ class SaveFixture(Sandbox):
 
     def play(self, last: list[list[str]], name: str, **more) -> dict:
         def shell(name_, script, out, build, state, lane, data, sample):
-            return [{"do": "start", "lines": [["frame", "Solve"], ["library", "Three-cycle A"]]}, {"do": "step", "lines": last}], []
+            return stated([{"do": "start", "lines": [["frame", "Solve"], ["library", "Three-cycle A"]]}, {"do": "step", "lines": last}]), []
         return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, [{"chord": "Space", "dump": True}], **more)),
                                    self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
 
@@ -1232,8 +1248,8 @@ class LocateFixture(Sandbox):
     def play(self, located: dict | None, name: str, answer: str | None = "p2745") -> dict:
         def shell(name_, script, out, build, state, lane, data, sample):
             views = {"located": located, "zoom": {"Global": 1, "Local": 1}, "panned": []}
-            return [{"do": "start", "lines": [["frame", "Solve"]], "d03": {"c_views": {**views, "located": None}}},
-                    {"do": "step", "lines": [["frame", "Located: pc1372 of O25 is at p2745; its Home is p1372"]], "d03": {"c_views": views}}], []
+            return stated([{"do": "start", "lines": [["frame", "Solve"]], "d03": {"c_views": {**views, "located": None}}},
+                           {"do": "step", "lines": [["frame", "Located: pc1372 of O25 is at p2745; its Home is p1372"]], "d03": {"c_views": views}}]), []
         more = {} if answer is None else {"answer": answer}
         return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, [{"chord": "Space", "dump": True}], **more)),
                                    self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
@@ -1380,7 +1396,7 @@ class Estimate(CycleSandbox):
         screens = self.screens()
 
         def shell(name, script, out, build, state, lane, data, sample):
-            return [{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens], []
+            return stated([{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens]), []
         fast = solve_test.run_unit("expert/lv8-star", self.script(unit_script("expert/lv8-star", fast_steps)),
                                    self.root / "run" / "work" / "batch-1" / "e" / "out", "chrome", player=shell)[1]
         self.assertTrue(slow["completed"] and fast["completed"])
@@ -1430,7 +1446,7 @@ class Estimate(CycleSandbox):
         screens = self.screens()
 
         def broken(name, script, out, build, state, lane, data, sample):
-            return [{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens], ["the shell stopped"]
+            return stated([{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens]), ["the shell stopped"]
         steps = [{"chord": "Space", "dump": True} for _ in screens[1:]]
         record = solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps)),
                                      self.root / "bad" / "work" / "batch-1" / "u" / "out", "chrome", player=broken)[1]
@@ -1450,7 +1466,8 @@ class ChromeWindow(Sandbox):
     display server --resolution sizes no window, so a unit whose record names 1880x1080 could play in a window that
     folds both side docks. The shell states the window in every dump (window.size, .display_server and .folded) and
     sizes it from the script under that display server; the driver records and logs the first dump's, and fails a
-    chrome-lane unit that played in another size or with a dock folded."""
+    chrome-lane unit that played in another size or with a dock folded. The read of that fix (its minors 1 and 2): a
+    chrome-lane unit whose start states no window fails, and a dock folded in any later dump fails it too."""
 
     UNIT = "novice/lv5-wanted"
 
@@ -1473,9 +1490,11 @@ class ChromeWindow(Sandbox):
     FULL = {"width": 1880, "height": 1080, "initial": [64, 64], "display_server": "headless", "folded": []}
     TINY = {"width": 64, "height": 64, "initial": [64, 64], "display_server": "headless", "folded": ["left", "right"]}
 
-    def unit(self, name, shell, lane="chrome"):
+    def unit(self, name, shell, lane="chrome", unit=None):
+        # One unit a play in a test: a second play of a unit in one batch is its second attempt.
+        unit = unit or self.UNIT
         steps = [{"text": "> target.current.set p3415"}, {"chord": "Enter"}]
-        return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps, answer="at p1188")),
+        return solve_test.run_unit(unit, self.script(unit_script(unit, steps, answer="at p1188")),
                                    self.out(name), lane, player=shell)
 
     def test_a_unit_records_the_window_its_first_dump_states(self):
@@ -1503,10 +1522,15 @@ class ChromeWindow(Sandbox):
                          "1880x1080")
         self.assertIsNone(solve_test.window_problem(self.FULL, "1880x1080"))
 
-    def test_a_dump_that_states_no_window_says_nothing_either_way(self):
-        # A shell built before the field, or a play that wrote no dump: the record carries none and nothing fails on it.
-        code, record = self.unit("w3", FakeShell(lines=["at p1188"]))
+    def test_a_chrome_unit_whose_start_states_no_window_fails(self):
+        # A shell built before the field: the record carries no window, and the chrome lane cannot hold the unit to
+        # its record, so the unit fails. The window lane records none and is not judged.
+        none = "the unit's start dump states no window, so its window cannot be held to the 1880x1080 its record names"
+        code, record = self.unit("w3", FakeShell(lines=["at p1188"], window=None))
+        self.assertEqual((code, record["status"], record["window"], record["problems"]), (1, "failed", None, [none]))
+        code, record = self.unit("w3w", FakeShell(lines=["at p1188"], window=None), lane="window", unit="practitioner/lv5-wanted")
         self.assertEqual((code, record["window"], record["problems"]), (0, None, []))
+        self.assertEqual(solve_test.window_problem(None, "1880x1080"), none)
         self.assertIsNone(solve_test.played_window([]))
         self.assertIsNone(solve_test.played_window([{"window": {"foreground": False, "topmost": False}}]))
         # A dump with the size and no initial size: the line says so and the check is the same.
@@ -1514,7 +1538,38 @@ class ChromeWindow(Sandbox):
         self.assertEqual(bare, {**self.FULL, "initial": None})
         self.assertEqual(solve_test.window_line(bare), "size=1880x1080 initial=unstated display=headless folded=none")
         self.assertIsNone(solve_test.window_problem(bare, "1880x1080"))
-        self.assertIsNone(solve_test.window_problem(None, "1880x1080"))
+
+    def test_a_dock_folded_in_a_later_dump_fails_a_chrome_unit(self):
+        # The start is the record's window; a step then takes the docks' room, and the later dumps say so.
+        class Folding(FakeShell):
+            def __call__(self, *arguments):
+                dumps, problems = super().__call__(*arguments)
+                dumps[-1]["window"]["folded"] = ["right"]
+                return dumps, problems
+
+        code, record = self.unit("w5", Folding(lines=["at p1188"]))
+        self.assertEqual((code, record["status"]), (1, "failed"))
+        self.assertEqual(record["window"], self.FULL)
+        after = record["dumps"] - 1
+        self.assertGreaterEqual(after, 1)
+        self.assertEqual(record["problems"], [f"the window folded the right dock in 1 of the unit's {after} dumps after its start "
+                                              f"(first in dump {after}), and its record names 1880x1080"])
+        # The window lane is recorded and not judged, in a later dump as at the start.
+        code, record = self.unit("w7", Folding(lines=["at p1188"]), lane="window", unit="practitioner/lv5-wanted")
+        self.assertEqual((code, record["problems"]), (0, []))
+        # A start that is wrong says so alone: the later dumps of such a window add no second line.
+        code, record = self.unit("w8", self.Windowed(self.TINY, lines=["at p1188"]), unit="expert/lv5-wanted")
+        self.assertEqual(len(record["problems"]), 1)
+        both = {"window": {"size": [1880, 1080], "folded": ["left", "right"]}}
+        self.assertEqual(solve_test.fold_problem([{"window": {"size": [1880, 1080], "folded": []}}, dict(both), dict(both)], "1880x1080"),
+                         "the window folded the left and right docks in 2 of the unit's 2 dumps after its start (first in dump 1), "
+                         "and its record names 1880x1080")
+        # The check reads the dumps: none after the start, a later dump with no window object, and no fold.
+        start = {"window": {"size": [1880, 1080], "folded": []}}
+        self.assertIsNone(solve_test.fold_problem([], "1880x1080"))
+        self.assertIsNone(solve_test.fold_problem([{"window": {"size": [64, 64], "folded": ["left"]}}], "1880x1080"))
+        self.assertIsNone(solve_test.fold_problem([start, {"do": "step"}, {"window": {"folded": []}}], "1880x1080"))
+        self.assertIsNotNone(solve_test.fold_problem([start, {"do": "step"}, {"window": {"folded": ["left"]}}], "1880x1080"))
 
     def test_the_window_lane_records_its_window_and_is_not_judged_on_it(self):
         # The window lane plays in a real window on the runner's desktop; the check is the chrome lane's.
@@ -1531,8 +1586,9 @@ class ChromeWindow(Sandbox):
                      "size=1880x1080 initial=64x64 display=headless folded=none record=1880x1080"),
                     ("m2", "practitioner/lv5-wanted", self.TINY, 1,
                      "size=64x64 initial=64x64 display=headless folded=left,right record=1880x1080"),
-                    ("m3", "expert/lv5-wanted", None, 0, "size=unstated record=1880x1080")):
-                solve_test.play = FakeShell(lines=["at p1188"]) if window is None else self.Windowed(window, lines=["at p1188"])
+                    ("m3", "expert/lv5-wanted", None, 1, "size=unstated record=1880x1080")):
+                solve_test.play = (FakeShell(lines=["at p1188"], window=None) if window is None
+                                   else self.Windowed(window, lines=["at p1188"]))
                 steps = [{"text": "> target.current.set p3415"}, {"chord": "Enter"}]
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
