@@ -64,7 +64,34 @@ internal static partial class Program
         ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
         ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
         ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
+        (nameof(D03ReviewA7ALayoutFileTakesANameOnce), D03ReviewA7ALayoutFileTakesANameOnce),
     };
+
+    // The outside review of 8 December 2026, A-7: a layout file's names were validated trimmed and compared untrimmed,
+    // so "Study" and " Study " passed the check as two layouts and the load wrote Study twice, keeping the second.
+    // A file's name is read as Save as takes it, so the two are one name and the file is refused whole.
+    private static void D03ReviewA7ALayoutFileTakesANameOnce()
+    {
+        var desk = new LayoutDesk();
+        desk.Select("solve"); string solve = desk.Baseline;
+        desk.Model.SetFocusMode(true); string focus = desk.Model.Store(); desk.Reset();
+        string File(params (string Name, string Arrangement)[] entries) => "{\"format\":\"" + LayoutKeeps.Format + "\",\"version\":1,\"layouts\":["
+            + string.Join(",", entries.Select(entry => "{\"name\":\"" + entry.Name + "\",\"arrangement\":" + entry.Arrangement + "}")) + "]}";
+        foreach (string second in new[] { " Study ", "Study ", " study" })
+        {
+            string twice = File(("Study", solve), (second, focus));
+            var (none, why) = LayoutKeeps.Read(twice, desk.PresetNames);
+            Check(none.Count == 0 && why == second.Trim() + ": repeated layout", "a name given twice passed the check: " + (why ?? "no reason") + " [" + second + "]");
+            Equal(LayoutKeeps.CheckLine("twice.json", twice, desk.PresetNames, out bool refused), LayoutKeeps.Refused("twice.json", why!), "what the check says");
+            var (said, reason) = desk.Load("twice.json", twice);
+            Check(refused && said == null && reason != null && desk.Keeps.Writes == 0 && desk.Keeps.Saved.Count == 0, "a file that names a layout twice wrote the store");
+        }
+        // One name with spaces around it is the name without them, as Save as has it.
+        var (read, clean) = LayoutKeeps.Read(File((" Study ", focus)), desk.PresetNames);
+        Check(clean == null && read.Count == 1 && read[0].Name == "Study", "a name is not read trimmed");
+        var (loaded, refusal) = desk.Load("one.json", File((" Study ", focus)));
+        Check(refusal == null && loaded != null && desk.Keeps.Saved.SequenceEqual(new[] { "user:Study" }) && desk.Keeps.Writes == 1 && desk.Keeps.Stored("user:Study") != null, "the load did not write the one layout under its trimmed name");
+    }
 
     // C20: a frame's model with the docks' panels, in the Solve preset with an editor beside the pair and a canvas
     // under the editor.

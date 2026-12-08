@@ -203,7 +203,9 @@ public sealed class LayoutKeeps
             foreach (JsonElement layout in root.GetProperty("layouts").EnumerateArray())
             {
                 J.Keys(layout, "layout", "name", "arrangement");
-                string name = J.Text(layout, "name");
+                // The name as Save as takes it, trimmed, so two spellings that differ by outer spaces are one name
+                // (the outside review's A-7: they passed the check as two and were written as one).
+                string name = J.Text(layout, "name").Trim();
                 if (NameReason(name, presets) is { } named) throw J.Error(name, named);
                 if (!seen.Add(name)) throw J.Error(name, "repeated layout");
                 string arrangement = layout.GetProperty("arrangement").GetRawText();
