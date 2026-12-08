@@ -216,6 +216,8 @@ public static class SixCsService
         "cell" => $"cell({id})", "history" => $"history(\"{id}\")", "fact" => $"fact(\"{id}\")", "orbit" => $"orbit(\"{id}\")",
         // D5 (D03-E-07): a Library macro by its name, which is free text: quoted, its quotes and backslashes escaped.
         "macro" => "macro(\"" + Quoted(id) + "\")",
+        // D18 (D03-E-07): a sticker by its number, beside the cell's.
+        "sticker" => $"sticker({id})",
         _ => throw J.Error(kind, "unknown reference kind"),
     };
 
@@ -552,9 +554,9 @@ public static class ScreenWords
     /// level, "undefined" when the rail is undefined, OrbitResidual.Numeral's and the numerals' words), the status that
     /// colours the track, and its three marks (solved, lock with the lock's words, Next) and the working frame. Where
     /// the rail draws the orientation glyphs (ADR-D03 D15), a cell also names the instrument drawn in the place of
-    /// its group glyph.</summary>
-    public static IReadOnlyList<IReadOnlyDictionary<string, object?>> Rail(IReadOnlyList<RailCell> cells, bool undefined, bool instruments = false) =>
-        cells.Select(cell =>
+    /// its group glyph. Where the rail draws its tick arm (ADR-D03 D17), a cell with a tick before it says so.</summary>
+    public static IReadOnlyList<IReadOnlyDictionary<string, object?>> Rail(IReadOnlyList<RailCell> cells, bool undefined, bool instruments = false, bool ticks = false) =>
+        cells.Select((cell, index) =>
         {
             var drawn = new SortedDictionary<string, object?>(StringComparer.Ordinal)
             {
@@ -565,6 +567,7 @@ public static class ScreenWords
             if (cell.Level is double level && !undefined) drawn["level"] = Math.Round(level, 3);
             else drawn["track"] = undefined ? "undefined" : OrbitResidual.Numeral(null);
             if (instruments && InstrumentRoles.Orientation(cell.Group) is { } role) drawn["glyph"] = role;
+            if (ticks && RailTicks.Before(index)) drawn["tick"] = true;
             return (IReadOnlyDictionary<string, object?>)drawn;
         }).ToArray();
 

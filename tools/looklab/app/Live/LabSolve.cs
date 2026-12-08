@@ -40,6 +40,25 @@ internal sealed class LabSolve
             foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks }) if (layer != null && GodotObject.IsInstanceValid(layer)) layer.Visible = value;
         }
     }
+
+    // ADR-D03 C22 (ADR-D03.23; ADR-D01.69): the block marks. Off until a host asks, as the block map is: each view's
+    // block layer then draws a block's state marks beside its role's square, and the Library before a block row's name.
+    // What the sample says of a block is BlockStates' reading of the solver's blocks, the sample's state and the
+    // positions the solver protected; a name that is no block's (the located object's box) has no state.
+    public BlockState BlockStateOf(string name) =>
+        Blocks.Find(name) is { } block ? BlockStates.Of(block, Demo.State, Locks, Blocks.Active(Library.Selected, Demo.State.Orbit)) : BlockState.None;
+    private bool drawsBlockMarks;
+    public bool DrawsBlockMarks
+    {
+        get => drawsBlockMarks;
+        set
+        {
+            drawsBlockMarks = value;
+            foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks })
+                if (layer != null && GodotObject.IsInstanceValid(layer)) { layer.States = value ? BlockStateOf : null; layer.Again(); }
+            LibraryView.BlockMarks = value ? BlockStateOf : null;
+        }
+    }
     // ADR-D03.24, .25 (C10): the state arrow each main view draws, from the case StateArrow gives for that view's own
     // two points. A view draws one once the host describes it (DrawArrows): how the view sees a position, the name of
     // its chart, and the part of the view's slot it draws in (null: all of it). Look Lab describes none and draws none.
@@ -88,15 +107,47 @@ internal sealed class LabSolve
     }
     // Global outlines only the active block and anchors every other; Local outlines each block it shows a member of.
     public IReadOnlyList<BlockMark> GlobalBlockMarks() =>
-        BlockPlaces.Of(Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit)), Demo.State, globalPlace);
+        WithLocated(BlockPlaces.Of(Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit)), Demo.State, globalPlace), globalPlace);
     public IReadOnlyList<BlockMark> LocalBlockMarks() =>
-        BlockPlaces.Of(Blocks.Local((orbit, piece) => localPlace?.Invoke(orbit, BlockPlaces.Where(Demo.State, orbit, piece)) != null), Demo.State, localPlace);
+        WithLocated(BlockPlaces.Of(Blocks.Local((orbit, piece) => localPlace?.Invoke(orbit, BlockPlaces.Where(Demo.State, orbit, piece)) != null), Demo.State, localPlace), localPlace);
+
+    // ADR-D03 C25 (LV1; D03-C-17): the object that object.locate selected, a piece or a position of the orbit that was
+    // the working one. Both views outline it at once, after their blocks, through the same layer and with the
+    // placeholder a named block's outline has. It names a piece or a position of an orbit, which every sample state
+    // has, so it stays through a commit, a change of the working orbit and another state; object.inspect.clear lets it go.
+    public LocatedObject? Located { get; private set; }
+    private IReadOnlyList<BlockMark> WithLocated(IReadOnlyList<BlockMark> marks, Func<int, int, (double X, double Y)?>? project) =>
+        ObjectRows.MarkOf(Demo.State, Located, project) is { } mark ? marks.Append(mark).ToArray() : marks;
+    // Why one of the three object rows cannot run now, or null, for a host's gate and for the row itself.
+    public const string NotSelected = "nothing is selected";
+    public string? ObjectReason(string command, string? argument) => command switch
+    {
+        ObjectRows.LocateRow => ObjectRows.Reason(Demo.State, argument),
+        ObjectRows.InspectRow => argument != null ? ObjectRows.Reason(Demo.State, argument) : Located == null ? ObjectRows.Nothing : null,
+        _ => Located == null ? NotSelected : null,
+    };
+    // The views that outline the located object now, for a dump and a check: each needs a projection that shows its place.
+    public (bool Global, bool Local) LocatedIn => (ObjectRows.MarkOf(Demo.State, Located, globalPlace) != null, ObjectRows.MarkOf(Demo.State, Located, localPlace) != null);
     private readonly ChromeFrame frame;
 
     public static bool Handles(string command) => command is "target.current.set" or "target.next.set" or "target.next.activate" or "target.next.clear" or
         "buffer.assign" or "target.frame.set" or "orbit.switch" or "input.destination.set" or "intent.set" or "operation.phase.select" or "operation.phase.edit" or "operation.phase.append_twist" or
         "macro.add" or "macro.select" or "macro.filter" or "macro.base.open" or "library.branch.toggle" or "protection.policy.set" or
+        ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow or
         LibraryModel.SaveRow or SetupSearch.Search or SetupSearch.Use;
+
+    // ADR-D03 A22 (ADR-D01.18; D03-L-08): what the palette is opened over. The rail's cell under the pointer is its
+    // orbit. Otherwise the Library's selected record is, while the pointer is on its row or the keyboard is in the
+    // Library (LibraryPanel.OnSelected): a macro or a block (SampleSelections). No view keeps a piece yet, so a piece
+    // is no selection here.
+    public PaletteSelection? PaletteOver()
+    {
+        if (Rail.Hovered is int orbit && orbit >= 0 && orbit < OrbitAtlas.Count) return SampleSelections.Orbit(orbit);
+        return Library.Current is { } record && LibraryView.OnSelected() ? SampleSelections.Record(record) : null;
+    }
+    // The finder's argument names a selection ("> command.find O12"): the palette then opens over it.
+    public PaletteSelection? SelectionOf(string? reference) => SampleSelections.Of(reference, Library);
+    public string? SelectionReason(string? reference) => SelectionOf(reference) == null ? SampleSelections.NoSelection : null;
 
     // ADR-D03 B15 (ADR-D01.11; D03-P-21): why macro.save cannot run now, or null. It saves the pending preview's word,
     // so it needs a ready preview with twists that is not a whole repair, and a name the Library can take. A preview
@@ -167,7 +218,7 @@ internal sealed class LabSolve
                 }
             return true;
         };
-        Draft.HeldCleared += () => { Rail!.Jump.Release(); Rail.Refresh(); };
+        Draft.HeldCleared += () => { Rail!.Armed.Release(); Rail.Refresh(); };
         Draft.Changed += () => { LocalAnchors?.QueueRedraw(); };
         Demo = new SolvingDemo(OrbitAtlas.Parse(File.ReadAllText(Path.Combine(root, "assets/seed_atlas.json")))) { Draft = Draft };
         Demo.Setup = Setup;
@@ -195,8 +246,8 @@ internal sealed class LabSolve
         LocalAnchors.GripDraft = () => Draft.Route == InputRoute.Draft;
         GlobalAnchors.Project = globalPlace; LocalAnchors.Project = localPlace;
         // The block map lies under the strip's anchors, so an anchor stays readable on a block.
-        GlobalBlocks = new BlockLayer(() => frame.Tokens, GlobalBlockMarks) { Visible = DrawsBlocks };
-        LocalBlocks = new BlockLayer(() => frame.Tokens, LocalBlockMarks) { Visible = DrawsBlocks };
+        GlobalBlocks = new BlockLayer(() => frame.Tokens, GlobalBlockMarks) { Visible = DrawsBlocks, States = DrawsBlockMarks ? BlockStateOf : null };
+        LocalBlocks = new BlockLayer(() => frame.Tokens, LocalBlockMarks) { Visible = DrawsBlocks, States = DrawsBlockMarks ? BlockStateOf : null };
         frame.Global.Slot.AddChild(GlobalBlocks); frame.Local.Slot.AddChild(LocalBlocks);
         // The state arrow lies over the block map and under the anchors, which mark its two ends.
         GlobalArrow = new ArrowLayer(() => frame.Tokens, () => ArrowOf(globalArrow, globalMemory, GlobalArrow), () => globalArrow?.Pane?.Invoke() ?? default) { Visible = globalArrow != null };
@@ -275,6 +326,21 @@ internal sealed class LabSolve
                     // a window that folds it to its rail. The keyboard stays where it was.
                     if (frame.Reveal(DockSide.Left, "library")) frame.Flush();
                 }
+                break;
+            // ADR-D03 C25: object.locate selects a piece or a position of the working orbit, and both views outline it
+            // at once; object.inspect names what is selected, or the object its argument names, on the status line;
+            // object.inspect.clear lets the selection go. None of the three touches the puzzle's state.
+            case ObjectRows.LocateRow:
+                why = ObjectReason(command, argument);
+                if (why == null) { Located = ObjectRows.Read(Demo.State, argument); said = ObjectRows.Said(Demo.State, Located!); GlobalBlocks?.Again(); LocalBlocks?.Again(); }
+                break;
+            case ObjectRows.InspectRow:
+                why = ObjectReason(command, argument);
+                if (why == null) said = ObjectRows.Line(Demo.State, argument != null ? ObjectRows.Read(Demo.State, argument)! : Located!);
+                break;
+            case ObjectRows.ClearRow:
+                why = ObjectReason(command, argument);
+                if (why == null) { said = "No longer selected: " + Located!.Name; Located = null; GlobalBlocks?.Again(); LocalBlocks?.Again(); }
                 break;
             case "macro.filter": Library.SetFilter(argument ?? ""); OpenLibrary(); said = Library.Filtering ? $"Library: {Library.Shown.Count} records match" : "Library: no filter"; break;
             case "macro.base.open": OpenLibrary(); said = "Library"; break;

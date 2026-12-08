@@ -40,7 +40,282 @@ internal static partial class Program
         (nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),
         (nameof(D03A19EverySetting), D03A19EverySetting),
         (nameof(D03A19TheSettingsGroup), D03A19TheSettingsGroup),
+        (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),
+        (nameof(D03A23TheOrbitJumpAsARow), D03A23TheOrbitJumpAsARow),
+        (nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),
+        (nameof(D03A21AShortenedLabelsFullText), D03A21AShortenedLabelsFullText),
     };
+
+    // A21 (ADR-D01.7; D03-P-13): a label drawn shortened gives its full text, on one line; a label that fits gives
+    // none. The status line shows a key's notice first, then that full text, then the line the view composes.
+    private static void D03A21AShortenedLabelsFullText()
+    {
+        Equal(FullText.Of("Corner block, first pass", 180, 120), "Corner block, first pass", "a label 60 px short of its text");
+        Equal(FullText.Of("Corner block", 120, 120), null, "a label that fits exactly");
+        Equal(FullText.Of("Corner block", 120.4, 120), null, "a label under half a pixel short");
+        Equal(FullText.Of("Corner block", 120.6, 120), "Corner block", "a label over half a pixel short");
+        Equal(FullText.Of("Corner block", 90, 120), null, "a label with room to spare");
+        Equal(FullText.Of("", 10, 0), null, "an empty label"); Equal(FullText.Of("   ", 10, 0), null, "a blank label"); Equal(FullText.Of(null, 10, 0), null, "no label");
+        Equal(FullText.Of("  Corner block  ", 200, 100), "Corner block", "the text without its outer spaces");
+        Equal(FullText.Of("first line\n  second line\r\n\nthird", 200, 100), "first line second line third", "a text of several lines is one line");
+        Equal(FullText.Of("Corner block", 200, -4), "Corner block", "a label drawn in no width");
+        // The status line: a key's notice, then the full text, then the composed line.
+        string composed = StatusLine.Compose(null, new[] { "drag turns" }, null);
+        Equal(FullText.Line(null, null, composed), composed, "with neither, the view's own line");
+        Equal(FullText.Line(null, "Corner block, first pass", composed), "Corner block, first pass", "the full text takes the line's place");
+        Equal(FullText.Line("E: Next block member", "Corner block, first pass", composed), "E: Next block member", "a key's notice comes first");
+        Equal(FullText.Line("E: Next block member", null, composed), "E: Next block member", "a key's notice alone");
+        // The full text is not cut at the status line's cap: the line wraps (ADR-D03 C6).
+        string wide = new string('w', StatusLine.Cap + 40);
+        Equal(FullText.Line(null, FullText.Of(wide, 2000, 100), composed).Length, StatusLine.Cap + 40, "a full text past the cap");
+    }
+
+    // A20 (ADR-D01.2; D03-P-02): rows that load a theme and a layout file. theme.select with a family's id selects
+    // that family and with none (or the key map's "next") steps to the next, as before; an id that names no family is
+    // refused. A layout file's layouts become saved layouts, written as Save as writes them, and the file's first
+    // layout is the one shown; the file is read whole first, so a damaged file loads nothing.
+    private static void D03A20AThemeByItsFamilyAndALayoutFile()
+    {
+        string[] families = Themes().Select(theme => theme.Id).ToArray();
+        Sequence(families, new[] { "graphite", "paper" }, "the theme families");
+        foreach (string? fine in new[] { null, "next", "preset.next", "graphite", "paper" }) Equal(ThemeRows.Reason(families, fine), null, "theme.select " + (fine ?? "with no argument"));
+        Equal(ThemeRows.Reason(families, "slate"), "no theme family is named slate; the families are graphite, paper", "a family that is not there");
+        Equal(ThemeRows.Reason(families, "Paper"), "no theme family is named Paper; the families are graphite, paper", "a family's id in another case");
+        Equal(ThemeRows.Family(families, "graphite", "paper"), "paper", "a family by its id");
+        Equal(ThemeRows.Family(families, "paper", "paper"), "paper", "the family in use by its id");
+        Equal(ThemeRows.Family(families, "paper", "graphite"), "graphite", "the other family by its id");
+        Equal(ThemeRows.Family(families, "graphite", null), "paper", "no argument steps to the next family");
+        Equal(ThemeRows.Family(families, "paper", null), "graphite", "the step wraps");
+        Equal(ThemeRows.Family(families, "paper", "next"), "graphite", "the key map's argument steps as before");
+        Equal(ThemeRows.Family(families, "graphite", "slate"), "paper", "an argument that names no family steps, where no reason refused it");
+        // The appearance takes the family the row gives, and the row is the table's own.
+        var look = new Appearance(Design, Themes());
+        look.SetTheme(ThemeRows.Family(families, look.Theme, "paper")); Equal(look.Theme, "paper", "the appearance after theme.select paper");
+        look.SetTheme(ThemeRows.Family(families, look.Theme, null)); Equal(look.Theme, "graphite", "the appearance after a step");
+        Equal(ThemeRows.Row, "theme.select", "the theme row's id");
+        using (var table = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "docs", "progress", "1.0", "command-table.json"))))
+        {
+            JsonElement row = table.RootElement.GetProperty("commands").EnumerateArray().Single(r => r.GetProperty("id").GetString() == ThemeRows.Row);
+            Equal(row.GetProperty("arguments").GetProperty("family").GetString(), "ThemeFamilyId?", "the table's argument of theme.select");
+        }
+
+        // The layout file. The sample file holds two layouts; the desk stands in the Solve layout, rearranged.
+        var desk = new LayoutDesk();
+        var files = LayoutKeeps.SampleFiles(desk.Presets);
+        Check(desk.Select("solve") && desk.Model.SetFocusMode(true) && desk.Rearranged, "the fixture: the desk is not in a rearranged Solve layout");
+        string edited = desk.Model.Store();
+        var (said, refused) = desk.Load(LayoutKeeps.SampleFile, files[LayoutKeeps.SampleFile]);
+        Equal(refused, null, "the sample file's load");
+        Equal(said, "Loaded 2 layouts from sample-layouts.json; showing Wide views", "what the load says");
+        Sequence(desk.Keeps.Saved, new[] { "user:Wide views", "user:Plain" }, "the saved layouts after the load");
+        Check(desk.Layout == "user:Wide views" && !desk.Rearranged && desk.Keeps.Writes == 2, $"the frame does not show the file's first layout as it was saved: {desk.Layout}, writes {desk.Keeps.Writes}");
+        var (read, _) = LayoutKeeps.Read(files[LayoutKeeps.SampleFile], desk.PresetNames);
+        foreach (var (name, arrangement) in read)
+        {
+            var own = new FrameModel(); var kept = new FrameModel();
+            Check(own.Apply(arrangement) && kept.Apply(desk.Keeps.Stored("user:" + name)!) && own.Store() == kept.Store(), name + " is not the arrangement the file holds");
+        }
+        Equal(desk.Keeps.Working("solve"), edited, "the layout that was left keeps its edits");
+        // A damaged file loads nothing: the store, the layout shown and its arrangement are as they were.
+        string shown = desk.Model.Store();
+        (said, refused) = desk.Load(LayoutKeeps.DamagedFile, files[LayoutKeeps.DamagedFile]);
+        Equal(refused, "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views", "the damaged file's refusal");
+        Check(said == null && desk.Keeps.Writes == 2 && desk.Keeps.Saved.Count == 2 && desk.Layout == "user:Wide views" && desk.Model.Store() == shown, "a damaged file loaded something");
+        // A file of no layout is refused, and so is one that names a preset.
+        const string none = "{\"format\":\"magic600-layouts\",\"version\":1,\"layouts\":[]}";
+        Equal(desk.Load("empty.json", none), ((string?)null, (string?)"empty.json holds no layout"), "a file of no layout");
+        string preset = "{\"format\":\"magic600-layouts\",\"version\":1,\"layouts\":[{\"name\":\"Solve\",\"arrangement\":" + desk.Presets.Stored["solve"] + "}]}";
+        Check(desk.Load("preset.json", preset).Refused is { } named && named.StartsWith("preset.json is refused whole: ", StringComparison.Ordinal) && named.Contains("preset's name", StringComparison.Ordinal),
+            "a file that names a preset was loaded");
+        Check(desk.Keeps.Writes == 2, "a refused file wrote the store");
+        // Loading again writes over both, whatever the case, and the layout in use shows what the file holds.
+        Check(desk.Model.SetFocusMode(true) && desk.Rearranged, "the fixture: the loaded layout was not edited");
+        string again = files[LayoutKeeps.SampleFile].Replace("\"Wide views\"", "\"wide views\"", StringComparison.Ordinal);
+        (said, refused) = desk.Load("again.json", again);
+        Equal(said, "Loaded 2 layouts from again.json, 2 saved over; showing wide views", "what a load over saved layouts says");
+        Check(refused == null && desk.Layout == "user:wide views" && !desk.Rearranged && desk.Model.Store() == shown && desk.Keeps.Saved.Count == 2 && desk.Keeps.Writes == 4,
+            $"a load over the layout in use does not show the file's arrangement: {desk.Layout}, writes {desk.Keeps.Writes}");
+        // The reasons before the file is read: a name, and a file of that name.
+        Equal(LayoutKeeps.CheckReason(null, false), LayoutKeeps.NoPath, "the row without a file name");
+        Equal(LayoutKeeps.CheckReason("none.json", false), "no file is named none.json", "the row with no such file");
+        Equal(LayoutKeeps.ApplyStep, "Layout file", "the layout-history step's name");
+
+        // The row: one draft row beside its two sisters, with its request and no key.
+        Equal(LayoutKeeps.ApplyRow, "file.layout.apply", "the row's id");
+        using var drafts = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
+        JsonElement[] rows = drafts.RootElement.GetProperty("commands").EnumerateArray().Where(r => r.GetProperty("id").GetString() == LayoutKeeps.ApplyRow).ToArray();
+        Check(rows.Length == 1 && rows[0].GetProperty("label").GetString() == "Apply layout file" && rows[0].GetProperty("kind").GetString() == "workspace"
+            && rows[0].GetProperty("request").GetString() == "CR-D03-25" && !rows[0].TryGetProperty("key", out _), "the load is not one draft row with its request and no key");
+        Check(!Read("data/design/keymap-d03.json").Contains(LayoutKeeps.ApplyRow, StringComparison.Ordinal), "the D03 key overlay binds the layout file's row");
+    }
+
+    // A23 (ADR-D01.19, .64; D03-L-09): the typed orbit jump as a row. The row arms the jump that the rail's held key
+    // holds: two digits name the working orbit and the armed jump lets go, a pair that names no orbit is dropped and
+    // lets go too, and letting go (Esc) selects nothing. The held key keeps its own hold over many pairs, and its
+    // release ends either. The row is one draft row with its request and no key.
+    private static void D03A23TheOrbitJumpAsARow()
+    {
+        var jump = new OrbitJump(); var armed = new ArmedJump(jump);
+        Check(!armed.Armed && !jump.Held, "a new jump is armed");
+        Equal(armed.Digit(1), null, "a digit with nothing armed");
+        Equal(jump.Typed, "", "a digit with nothing armed was kept");
+        armed.Arm();
+        Check(armed.Armed && jump.Held && jump.Typed == "", "the row did not arm the jump");
+        Equal(armed.Digit(1), null, "the first digit");
+        Check(armed.Armed && jump.Typed == "1", "the first digit let go, or was not kept: " + jump.Typed);
+        Equal(armed.Digit(2), 12, "the second digit names the orbit");
+        Check(!armed.Armed && !jump.Held && jump.Typed == "", "the armed jump did not let go after its second digit");
+        // A pair that names no orbit selects nothing and lets go as well.
+        Check(OrbitAtlas.Count <= 99, "the atlas has an orbit 99");
+        armed.Arm(); armed.Digit(9);
+        Equal(armed.Digit(9), null, "a pair past the atlas");
+        Check(!armed.Armed && !jump.Held, "a dropped pair left the jump armed");
+        // Letting go: nothing is selected, and the digit typed is forgotten.
+        armed.Arm(); armed.Digit(3); armed.LetGo();
+        Check(!armed.Armed && !jump.Held && jump.Typed == "", "letting go left the jump held");
+        armed.LetGo();
+        Check(!jump.Held, "letting go with nothing armed");
+        // Arming again starts the pair again.
+        armed.Arm(); armed.Digit(0); armed.Arm();
+        Check(armed.Armed && jump.Typed == "", "arming again kept the digit");
+        Equal(armed.Digit(0), null, "after arming again, the first digit");
+        Equal(armed.Digit(7), 7, "after arming again, the second digit");
+        // A value that is no digit changes nothing.
+        armed.Arm();
+        Equal(armed.Digit(12), null, "a value past 9"); Equal(armed.Digit(-1), null, "a value under 0");
+        Check(armed.Armed && jump.Typed == "", "a value that is no digit let go, or was kept");
+        // The held key: its hold takes the armed one's place and stays over many pairs, until the key comes up.
+        armed.Hold();
+        Check(!armed.Armed && jump.Held, "the held key did not take the armed jump's place");
+        Equal(armed.Digit(0), null, "held: the first digit"); Equal(armed.Digit(4), 4, "held: the second digit");
+        Check(jump.Held, "a held jump let go after a pair");
+        armed.Digit(3);
+        Equal(armed.Digit(4), 34, "held: a second pair");
+        armed.Release();
+        Check(!jump.Held && !armed.Armed, "the key's release left the jump held");
+        // The key's release ends an armed jump too, and so does a release from elsewhere.
+        armed.Arm(); armed.Release();
+        Check(!armed.Armed && !jump.Held, "the key's release left the jump armed");
+        armed.Arm(); jump.Release();
+        Check(!armed.Armed, "a release elsewhere left the row's jump armed");
+
+        // The row's reasons: it takes no argument, and it needs the rail on screen, where an armed jump is said.
+        Equal(ArmedJump.Reason(null, true), null, "the row with the rail shown");
+        Equal(ArmedJump.Reason("O12", true), ArmedJump.NoArgument, "the row with an argument");
+        Equal(ArmedJump.Reason("O12", false), ArmedJump.NoArgument, "the row with an argument and no rail");
+        Equal(ArmedJump.Reason(null, false), ArmedJump.NotShown, "the row with the rail hidden");
+        // The row: one draft row of ADR-D03's list, named by the model, with its request and no key.
+        Equal(ArmedJump.Row, "orbit.jump", "the row's id");
+        using var drafts = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
+        JsonElement[] rows = drafts.RootElement.GetProperty("commands").EnumerateArray().Where(r => r.GetProperty("id").GetString() == ArmedJump.Row).ToArray();
+        Check(rows.Length == 1 && rows[0].GetProperty("label").GetString() == "Jump to orbit by number" && rows[0].GetProperty("kind").GetString() == "workspace"
+            && rows[0].GetProperty("request").GetString() == "CR-D03-24" && !rows[0].TryGetProperty("key", out _) && !rows[0].TryGetProperty("arguments", out _),
+            "the jump is not one draft row with its request, no argument and no key");
+        Check(!Read("data/design/keymap-d03.json").Contains(ArmedJump.Row, StringComparison.Ordinal), "the D03 key overlay binds the jump's row");
+        Check(!Read("data/design/keymap.json").Contains("\"" + ArmedJump.Row + "\"", StringComparison.Ordinal), "the default key map binds the jump's row");
+    }
+
+    // A22 (ADR-D01.18; D03-L-08): opened over a selection, the palette lists the rows the command table types for it,
+    // each with the selection as the host spells it; "Show all" lists every row again; typed mode is never filtered;
+    // and the order is the list's own. The sample's selections are an orbit of the rail and a Library macro or block.
+    private static void D03A22ThePaletteListsTheRowsOfItsSelection()
+    {
+        CommandRegistry registry = LabRegistry();
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        string? Gate(string command, string? argument) => command is "orbit.switch" or "macro.select" or "operation.preview" or "macro.save" ? null : "not in this sample";
+        var palette = new PaletteModel(registry, keys, Gate);
+        int all = palette.Rows("").Count;
+        Check(palette.Selection == null && !palette.ShowAll && !palette.Filtering && all > 100, "a palette with no selection");
+        palette.SetShowAll(true);
+        Check(!palette.ShowAll && palette.Rows("").Count == all, "Show all turned on with no selection");
+
+        // What each kind takes is read from the table's typed arguments, the required ones only.
+        var orbit = SampleSelections.Orbit(12);
+        Check(orbit is { Kind: PaletteSelection.Orbit, Reference: "O12", Name: "orbit O12" }, "the orbit selection");
+        foreach ((string kind, string[] valid, string[] invalid) in new[]
+        {
+            (PaletteSelection.Orbit, new[] { "orbit.switch", "protection.orbit.set", "protection.orbit.unlock", "view.residuals", "object.inspect", "object.locate" }, new[] { "command.find", "macro.select", "session.undo", "history.copy", "palette.show_all" }),
+            (PaletteSelection.Macro, new[] { "macro.select", "operation.preview", "operation.check", "macro.compare", "macro.save", "reference.set" }, new[] { "orbit.switch", "object.inspect", "command.find", "macro.filter" }),
+            (PaletteSelection.Block, new[] { "view.recommendations", "block.reference.set" }, new[] { "macro.select", "object.inspect", "block.add_current" }),
+            (PaletteSelection.Piece, new[] { "object.inspect", "object.locate", "target.current.set", "grip.anchor.set" }, new[] { "orbit.switch", "macro.select", "command.find" }),
+        })
+        {
+            var selection = new PaletteSelection(kind, "x", kind + " x");
+            Check(valid.All(id => selection.ValidFor(registry.Commands[id])), "a row the table types for a " + kind + " is not valid for it");
+            Check(invalid.All(id => !selection.ValidFor(registry.Commands[id])), "a row the table does not type for a " + kind + " is valid for it");
+        }
+        Check(!new PaletteSelection("cell", "c5", "cell c5").ValidFor(registry.Commands["object.inspect"]), "a kind the palette does not know takes a row");
+        Check(registry.Commands["command.find"].Arguments.Any(a => a.Kind == "CanonicalObjectRef?"), "the fixture: the finder no longer takes an object as an option");
+
+        // Over an orbit: the valid rows only, each once, in the list's own order. A row the sample carries out with the
+        // orbit takes it; another says so, unless it is unavailable for a reason of its own.
+        palette.Over(orbit);
+        IReadOnlyList<PaletteRow> over = palette.Rows("");
+        Check(palette.Filtering && over.Count > 5 && over.Count < 30 && over.Select(r => r.Command).Distinct().Count() == over.Count
+            && over.All(r => orbit.ValidFor(registry.Commands[r.Command])), "the list over an orbit is not its valid rows");
+        Check(over.Select(r => r.Command).SequenceEqual(registry.Order.Where(id => orbit.ValidFor(registry.Commands[id]))), "the list over an orbit is not in the list's own order");
+        PaletteRow go = over.Single(r => r.Command == "orbit.switch"), lockIt = over.Single(r => r.Command == "protection.orbit.set"), inspect = over.Single(r => r.Command == "object.inspect");
+        Check(go is { Argument: "O12", Unavailable: null } && go.Label == registry.Commands["orbit.switch"].Label && go.Id == "orbit.switch|O12", "the orbit switch does not take the orbit");
+        Check(lockIt is { Argument: "O12", Unavailable: "not in this sample" }, "a row the host does not carry out lost its own reason");
+        Check(inspect is { Argument: null, Unavailable: "not in this sample" }, "a row the sample does not give the selection");
+        // A search is over the filtered list, and typed mode is never filtered.
+        Check(palette.Find("switch").Select(r => r.Command).SequenceEqual(new[] { "orbit.switch" }) && palette.Find("undo").Count == 0, "a search over a selection is not of its rows");
+        Check(palette.Find("> session.undo").Single().Command == "session.undo" && palette.Find("> session.un").Any(r => r.Command == "session.undo")
+            && palette.Find("> orbit.switch O05").Single() is { Command: "orbit.switch", Argument: "O05" }, "typed mode is filtered by the selection");
+        // The solver's own use ranks the filtered list as it ranks every list.
+        palette.Used(lockIt);
+        Check(palette.Rows("")[0].Id == lockIt.Id, "recency does not rank the filtered list");
+        palette.Pin(inspect, true);
+        Check(palette.Rows("")[0].Command == "object.inspect" && palette.Rows("")[1].Id == lockIt.Id, "a pin does not lead the filtered list");
+        palette.Pin(inspect, false);
+
+        // Show all: every row again, as with no selection, and back.
+        palette.SetShowAll(true);
+        Check(palette.ShowAll && !palette.Filtering && palette.Selection == orbit && palette.Rows("").Count == all && palette.Rows("").All(r => r.Unavailable != PaletteSelection.NotTaken), "Show all does not list every row");
+        palette.SetShowAll(false);
+        Check(palette.Filtering && palette.Rows("").Count == over.Count, "Show all did not turn off");
+        // A new selection starts filtered, and none ends it.
+        palette.SetShowAll(true); palette.Over(orbit);
+        Check(palette.Filtering, "a selection opened with Show all on");
+        palette.Over(null);
+        Check(!palette.Filtering && palette.Selection == null && palette.Rows("").Count == all, "the list outlived its selection");
+
+        // Over a Library macro: its preview takes "macro:<name>", its selection the bare name. A row with no reason of
+        // its own that the sample cannot give the macro says so. A block is a selection that no sample row takes.
+        var library = new LibraryModel();
+        LibraryRecord macro = library.Records.First(r => r.IsMacro), block = library.Records.First(r => r.Kind == LibraryKind.Block), tool = library.Records.First(r => r.Kind == LibraryKind.BuiltInTool);
+        PaletteSelection named = SampleSelections.Record(macro)!;
+        Check(named.Kind == PaletteSelection.Macro && named.Reference == "macro:" + macro.Name && named.Name == "macro " + macro.Name, "the macro selection");
+        palette.Over(named);
+        IReadOnlyList<PaletteRow> forMacro = palette.Rows("");
+        Check(forMacro.Single(r => r.Command == "macro.select") is { Unavailable: null } select && select.Argument == macro.Name, "macro.select does not take the macro's name");
+        Check(forMacro.Single(r => r.Command == "operation.preview") is { Unavailable: null } preview && preview.Argument == LibraryModel.PreviewRequest(macro.Name), "operation.preview does not take macro:<name>");
+        Check(forMacro.Single(r => r.Command == "macro.save") is { Argument: null, Unavailable: PaletteSelection.NotTaken }, "a row the sample cannot give the macro does not say so");
+        Check(forMacro.Single(r => r.Command == "operation.check") is { Argument: null, Unavailable: "not in this sample" }, "a row with its own reason lost it");
+        PaletteSelection blocked = SampleSelections.Record(block)!;
+        palette.Over(blocked);
+        Check(blocked.Kind == PaletteSelection.Block && palette.Rows("").Count == 2 && palette.Rows("").All(r => r.Argument == null && r.Unavailable != null), "a block's rows");
+        Check(SampleSelections.Record(tool) == null && SampleSelections.Record(null) == null, "a built-in tool is a selection");
+        palette.Over(null);
+
+        // The finder's argument names a selection: an orbit as the rail spells it, a record as its preview spells it.
+        Check(SampleSelections.Of("O12", library) is { Kind: PaletteSelection.Orbit, Reference: "O12" } && SampleSelections.Of(" O00 ", library)?.Reference == "O00"
+            && SampleSelections.Of("O34", library) != null && SampleSelections.Of("O35", library) == null && SampleSelections.Of("O", library) == null && SampleSelections.Of("O-1", library) == null,
+            "an orbit's name does not read as its selection");
+        Check(SampleSelections.Of("macro:" + macro.Name, library)?.Reference == named.Reference && SampleSelections.Of("macro:" + macro.Name.ToUpperInvariant(), library)?.Kind == PaletteSelection.Macro
+            && SampleSelections.Of("macro:" + block.Name, library)?.Kind == PaletteSelection.Block && SampleSelections.Of("macro:" + tool.Name, library) == null
+            && SampleSelections.Of("macro:No such record", library) == null && SampleSelections.Of(macro.Name, library) == null && SampleSelections.Of(null, library) == null && SampleSelections.Of("", library) == null,
+            "a record's reference does not read as its selection");
+        Check(SampleSelections.Of(orbit.Reference, library)?.Name == orbit.Name && SampleSelections.Of(named.Reference, library)?.Name == named.Name, "a selection's own reference does not name it again");
+
+        // The switch's row: a draft row of ADR-D03's file with no key, taken by the lab's registry, label-only.
+        ChromeCommand row = registry.Commands[PaletteSelection.ShowAllRow];
+        Check(row.Label == "Show all commands" && row.Kind == "app" && row.Arguments.Count == 0 && keys.KeysFor(PaletteSelection.ShowAllRow, null) == "", "the Show all row");
+        PaletteRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
+        Check(registry.Order.Count(id => id == PaletteSelection.ShowAllRow) == 1, "the Show all row was added twice");
+        Check(CommandIcons.Parse(Read("data/design/command-icons.json")).Missing(new[] { PaletteSelection.ShowAllRow }).Count == 0, "the Show all row has neither an icon nor the label-only mark");
+        Refuse(() => PaletteRows.AddDrafts(LabRegistry(), Read("data/design/command-rows-d03.json").Replace("\"palette.show_all\"", "\"palette.show_none\"")), "palette.show_all");
+    }
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
     // names its request and repeats no id of the other draft files (the registry refuses a repeated id). A row is deleted
@@ -61,7 +336,7 @@ internal static partial class Program
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
             "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show", "view.local.plan.default", "view.preset.radial", "view.committed", "view.compare.flip", "pane.move",
-            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy" }, "the D03 draft rows differ");
+            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {

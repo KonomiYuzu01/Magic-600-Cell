@@ -31,7 +31,38 @@ internal static partial class Program
         (nameof(D03B14EachBuiltInToolFillsItsSlotAndOnlyReads), D03B14EachBuiltInToolFillsItsSlotAndOnlyReads),
         (nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),
         (nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),
+        (nameof(D03B17TheTimersOneRowStartsAndPauses), D03B17TheTimersOneRowStartsAndPauses),
     };
+
+    // B17 (ADR-D01.71; D03-S-14): the Timer's one row. The toggle starts a paused timer and pauses a running one, so
+    // it is never refused; it keeps the time as the table's two rows do, raises one change each time, and the two
+    // rows keep their refusals beside it. The row is a draft row with no key: the clause says "one key" and names none.
+    private static void D03B17TheTimersOneRowStartsAndPauses()
+    {
+        var timer = new SessionTimer(); int changes = 0;
+        timer.Changed += () => changes++;
+        Check(timer.Toggle(10) && timer.Running && timer.Row == "session.timer.stop", "the toggle did not start a paused timer");
+        Equal(timer.Elapsed(14), 4.0, "the time after four seconds");
+        Check(!timer.Toggle(14) && !timer.Running && timer.Row == "session.timer.start", "the toggle did not pause a running timer");
+        Equal(timer.Elapsed(100), 4.0, "a paused timer's time");
+        Check(timer.Toggle(100) && timer.Elapsed(103) == 7.0, "the toggle started again and lost the time: " + timer.Elapsed(103));
+        Equal(changes, 3, "one change for each toggle");
+        // The table's rows beside it: each still refuses the half that is already so, and the toggle follows either.
+        Equal(timer.Start(104), "the timer is already running", "Start on a running timer");
+        Equal(timer.Stop(105), null, "Stop on a running timer");
+        Equal(timer.Stop(106), "the timer is already paused", "Stop on a paused timer");
+        Check(timer.Toggle(110) && !timer.Toggle(111) && timer.Elapsed(200) == 10.0, "the toggle after the table's rows: " + timer.Elapsed(200));
+        Equal(changes, 6, "a refused row raises no change");
+
+        // The row: one draft row of ADR-D03's list, named by the model, with no argument and no key.
+        Equal(SessionTimer.ToggleRow, "session.timer.toggle", "the row's id");
+        using var drafts = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(FileAt("data/design/command-rows-d03.json")));
+        System.Text.Json.JsonElement[] rows = drafts.RootElement.GetProperty("commands").EnumerateArray().Where(r => r.GetProperty("id").GetString() == SessionTimer.ToggleRow).ToArray();
+        Check(rows.Length == 1 && rows[0].GetProperty("label").GetString() == "Start or pause timer" && rows[0].GetProperty("kind").GetString() == "workspace"
+            && rows[0].GetProperty("request").GetString() == "CR-D03-23" && !rows[0].TryGetProperty("key", out _), "the toggle is not one draft row with its request and no key");
+        using var keys = System.Text.Json.JsonDocument.Parse(System.IO.File.ReadAllText(FileAt("data/design/keymap-d03.json")));
+        Check(!keys.RootElement.GetRawText().Contains(SessionTimer.ToggleRow, StringComparison.Ordinal), "the D03 key overlay binds the Timer's row");
+    }
 
     // B16 (ADR-D01.15; D03-P-27): entries of the move history as a reference a row names ("history:<ids>"), as a word
     // and as script text. The entries are read in their order in the history, an undone entry is an entry of the

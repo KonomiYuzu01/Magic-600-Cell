@@ -1133,7 +1133,10 @@ class B16HistoryTools(unittest.TestCase):
         self.assertEqual(json.loads(text(LAB / "data" / "design" / "command-icons.json"))["icons"]["history.copy"], "history.copy")
         # The lab's registry takes the one row from ADR-D03's file; the shell registers the file whole with D02 on.
         self.assertIn('        HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));\n', text(LAB / "app" / "Live" / "LabFrame.cs"))
-        self.assertIn("Where(r => J.Text(r, \"id\") == HistoryWord.CopyRow)", text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs"))
+        # The lab takes the one row from the file by its id (A22 takes the palette's row the same way).
+        search = text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs")
+        self.assertIn("    public static void AddDrafts(CommandRegistry registry, string d03Rows) => Take(registry, d03Rows, HistoryWord.CopyRow);\n", search)
+        self.assertIn("Where(r => J.Text(r, \"id\") == id)", search)
 
     def test_a_reference_names_entries_of_the_line_in_their_order(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
@@ -1214,6 +1217,117 @@ class B16HistoryTools(unittest.TestCase):
             self.assertIn(words, step)
         self.assertIn("| CR-D03-21 | `history.copy`, \"Copy history entries as script\" (kind app)", framework)
         self.assertIn("| 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header", framework)
+
+
+class B17TimerRow(unittest.TestCase):
+    """B17 (ADR-D01.71; D03-S-14): the Timer's one row. The clause gives the Timer cell one key to start or pause; the
+    table has a row for each half, so the toggle is a draft row (CR-D03-23) with no key bound."""
+
+    def good(self) -> list[dict]:
+        b = imported("d03_b")
+        times = ["0:00", "0:00", "0:00", "0:02", "0:02", "0:02", "0:02", "0:02", "0:02", "0:02"]
+        return [{"do": do, "lines": [["frame", b.TIMER_REFUSED[8]]] if i >= 8 else [["frame", "Ready"]],
+                 "session": {"timer": {"cell": True, "running": runs, "text": time,
+                                       "row": "session.timer.stop" if runs else "session.timer.start"}}}
+                for i, (do, runs, time) in enumerate(zip(b.TIMER_STEPS, b.TIMER_RUNS, times))]
+
+    def test_the_row_is_one_draft_row_with_no_key(self):
+        rows = [row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"] if row["id"] == "session.timer.toggle"]
+        self.assertEqual(rows, [{"id": "session.timer.toggle", "label": "Start or pause timer", "kind": "workspace", "contexts": ["any"],
+                                 "note": "Starts the timer when it is paused and pauses it when it runs, so that one key can carry both. "
+                                         "The timer certifies nothing. Argument: none.", "request": "CR-D03-23"}])
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("session.timer.toggle", table)
+        # The two rows it stands for are the table's, of the same kind and context.
+        for half in ("session.timer.start", "session.timer.stop"):
+            self.assertEqual((table[half]["kind"], table[half]["contexts"]), (rows[0]["kind"], rows[0]["contexts"]))
+        # No key: ADR-D01.71 says "one key" and names none, so neither key overlay binds the row.
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn("session.timer.toggle", text(keymap), keymap.name)
+        self.assertIn("one key to start or pause", text(ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D01-rev4-solving-surface.md"))
+
+    def test_the_model_and_the_shell_carry_it_out(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
+        self.assertIn('public const string ToggleRow = "session.timer.toggle";', model)
+        self.assertIn("        if (Running) Stop(now); else Start(now);\n        return Running;\n", model)
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn('"session.timer.toggle" or "session.practice" or "session.completion"));', session)
+        arm = session[session.index('            case "session.timer.toggle":'):session.index('            case "session.practice":')]
+        self.assertIn("                timer.Toggle(Now());\n                break;\n", arm)
+        # The toggle has no refusal and says nothing, as a start or a pause that worked says nothing.
+        self.assertNotIn("frame.Say", arm)
+        # The cell's own button keeps the table's rows: it works where the draft rows are not registered.
+        self.assertIn("key.Pressed += () => Safe.Raise(Command, timer.Row);", text(LAB / "app" / "Chrome" / "Ui" / "SessionCells.cs"))
+        self.assertIn('public string Row => Running ? "session.timer.stop" : "session.timer.start";', model)
+
+    def test_the_script_and_its_expectation(self):
+        b = imported("d03_b")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-b-timer.json"))
+        self.assertEqual((script["name"], script["puzzle"], script["format"]), (b.TIMER, "jumble-off", "magic600-d02-script/1"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step else " ".join(filter(None, ("command", step["command"], step.get("argument"))))
+                             for step in script["steps"]]
+        self.assertEqual(steps, b.TIMER_STEPS)
+        self.assertEqual(len(b.TIMER_RUNS), len(b.TIMER_STEPS))
+        self.assertIn(b.TIMER, b.IN_SAMPLE_MODE)
+        self.assertNotIn(b.TIMER, b.ON_FIXTURE)
+        self.assertIs(b.EXPECT[b.TIMER], b.expect_timer_row)
+        # The runner loads the sidecar by path, so its function is another load of the same code (see B3's test).
+        run = imported("d02_run")
+        registered_expect = run.EXPECT[b.TIMER]
+        self.assertEqual((registered_expect.__name__, registered_expect.__module__), ("expect_timer_row", "m600_d03_b"))
+        self.assertEqual(registered_expect.__code__.co_code, b.expect_timer_row.__code__.co_code)
+        self.assertIn(b.TIMER, run.IN_SAMPLE_MODE)
+        self.assertNotIn(b.TIMER, run.ON_FIXTURE)
+        # D02's own timer script and its expectation are as they were: it clicks the cell's button.
+        self.assertIsNot(run.EXPECT["timer"], registered_expect)
+        self.assertEqual(run.TIMER_STEPS[2], "click TimerKey")
+        # The refusals are the model's words, and the dump's timer object is the shell's.
+        model = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
+        for word in b.TIMER_REFUSALS:
+            self.assertIn(f'return "{word}";', model)
+        dump = text(PROJECT / "D02" / "ShellSession.cs")
+        for field in ('json.WriteBoolean("running", timer.Running);', 'json.WriteString("text", SessionTimer.Text(timer.Elapsed(Now())));',
+                      'json.WriteString("row", timer.Row);'):
+            self.assertIn(field, dump)
+        self.assertEqual([b.timer_seconds(t) for t in ("0:00", "0:02", "1:04", "1:01:01", "0:60", "2", None, "1:2")],
+                         [0, 2, 64, 3661, None, None, None, None])
+
+        self.assertEqual(b.expect_timer_row(self.good(), {}, None), [])
+        self.assertEqual(b.expect_timer_row(self.good(), {}, "wj-ia-300"), [])
+
+        def fault(change) -> list[str]:
+            dumps = self.good()
+            change(dumps)
+            return b.expect_timer_row(dumps, {}, None)
+        self.assertTrue(fault(lambda d: d.pop())[0].startswith("the steps written were"))
+        self.assertTrue(any("step 2: the timer should run" in p for p in fault(lambda d: d[2]["session"]["timer"].update(running=False))))
+        self.assertTrue(any("step 4: the timer should be paused" in p for p in fault(lambda d: d[4]["session"]["timer"].update(row="session.timer.stop"))))
+        self.assertTrue(any("step 9: the timer should be paused" in p for p in fault(lambda d: d[9]["session"]["timer"].update(running=True))))
+        self.assertTrue(any("step 0: the timer should be paused" in p for p in fault(lambda d: d[0]["session"]["timer"].update(cell=False))))
+        self.assertTrue(any("step 5: the timer should run" in p for p in fault(lambda d: d[5].pop("session"))))
+        # The toggle is never refused: a refusal on the status line before the table's row is refused is a fault,
+        # and so is that row running without its refusal.
+        self.assertTrue(any("step 4: the frame says ['the timer is already paused']" in p
+                            for p in fault(lambda d: d[4]["lines"].append(["frame", "the timer is already paused"]))))
+        self.assertTrue(any("step 8: the frame says [] of the timer's refusals, not ['the timer is already running']" in p
+                            for p in fault(lambda d: d[8].update(lines=[["frame", "Ready"]]))))
+        # A refusal's word in a pane is not the status line's.
+        self.assertEqual(fault(lambda d: d[3]["lines"].append(["pane:history", "the timer is already paused"])), [])
+        # The time: it opens at zero, shows the run after the first pause, and never goes back.
+        self.assertTrue(any("opens at [1, 0] seconds" in p for p in fault(lambda d: d[0]["session"]["timer"].update(text="0:01"))))
+        self.assertTrue(any("shows 1 seconds after a 2.5 second run" in p
+                            for p in fault(lambda d: [dump["session"]["timer"].update(text="0:01") for dump in d[3:]])))
+        self.assertTrue(any("time went back" in p for p in fault(lambda d: d[6]["session"]["timer"].update(text="0:01"))))
+        self.assertTrue(any("times do not read" in p for p in fault(lambda d: d[7]["session"]["timer"].update(text="soon"))))
+
+    def test_the_checks_are_registered_and_the_step_is_recorded(self):
+        self.assertIn("(nameof(D03B17TheTimersOneRowStartsAndPauses), D03B17TheTimersOneRowStartsAndPauses),", text(LAB / "tests" / "D03BTests.cs"))
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**B17. The Timer's one row.**"):framework.index("**C24. ")]
+        for words in ("ADR-D01.71; D03-S-14", "- **As built:**", "`session.timer.toggle`", "CR-D03-23", "No key is bound", "`d03-b-timer`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-23 | `session.timer.toggle`, "Start or pause timer" (kind workspace)', framework)
+        self.assertIn("| 78 | With `--d02 --sample`: open the finder and run \"Start or pause timer\"", framework)
 
 
 if __name__ == "__main__":

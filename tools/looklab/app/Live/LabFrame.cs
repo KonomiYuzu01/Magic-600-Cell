@@ -123,6 +123,8 @@ internal static class LabFrame
         SetupRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d02.json")));
         // The History dock's copy row (ADR-D03 B16), from ADR-D03's draft file.
         HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));
+        // The palette's "Show all" switch (ADR-D03 A22), from the same file.
+        PaletteRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));
         // The lab shows the solving commands in the owner's words; the table's ids and labels are not edited.
         registry.Relabel(File.ReadAllText(Path.Combine(folder, "command-labels.json")));
         Keymap keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
@@ -155,27 +157,39 @@ internal static class LabFrame
         void ShowGallery() { if (GodotObject.IsInstanceValid(gallery)) gallery.Rebuild(); }
         frame.Rebuilt += ShowGallery; frame.Recoloured += ShowGallery;
         var layers = new System.Collections.Generic.Dictionary<string, FocusLayers> { ["global"] = new FocusLayers(), ["local"] = new FocusLayers() };
+        PaletteModel commands = null!;
         string? Unavailable(string command, string? argument) => command switch
         {
             "keymap.defaults" or "file.keymap.export" => null,
+            // ADR-D03 A22: the finder with an argument opens over what the argument names, and the "Show all" switch
+            // is a row of a palette that is open over a selection.
+            "command.find" when argument != null => Solves.TryGetValue(frame, out LabSolve? finding) ? finding.SelectionReason(argument) : NotInSample,
+            PaletteSelection.ShowAllRow => commands.Selection != null ? null : PaletteSelection.NotOver,
             "panel.mount" or "panel.unmount" => argument != null ? null : "it needs the id of a script panel",
             _ when command.StartsWith("script.", StringComparison.Ordinal) => scripts?.Unavailable(command),
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" => null,
             _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
+            // ADR-D03 A20: theme.select also takes a family's id, and an id that names none is refused.
+            ThemeRows.Row when argument != null => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
             LibraryModel.SaveRow => Solves.TryGetValue(frame, out LabSolve? surface) ? surface.SaveReason(argument) : NotInSample,
             // ADR-D03 B16: the history rows name their entries, and a row that names none of the line says so.
             HistoryWord.CopyRow => Solves.TryGetValue(frame, out LabSolve? copying) ? copying.CopyReason(argument) : NotInSample,
             "operation.preview" when HistoryWord.Names(argument) => Solves.TryGetValue(frame, out LabSolve? replaying) ? replaying.ReplayReason(argument) : NotInSample,
+            // ADR-D03 C25: the three object rows read the working orbit and the selection before the press.
+            ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,
             _ when LabDemo.Handles(command) || LabSolve.Handles(command) => null,
             _ => NotInSample,
         };
-        var commands = new PaletteModel(registry, keymap, Unavailable);
+        commands = new PaletteModel(registry, keymap, Unavailable);
         var palette = new CommandPalette(commands, () => frame.Tokens);
+        // ADR-D03 A22: what the palette opens over is the sample's selection under the pointer or the keyboard.
+        palette.Over = () => Solves.TryGetValue(frame, out LabSolve? over) ? over.PaletteOver() : null;
         frame.Overlays.AddChild(palette);
         var sheet = new ShortcutSheet(registry, keymap, () => frame.Tokens); frame.Overlays.AddChild(sheet);
         var radial = new RadialOverlay(registry, Unavailable, () => frame.Tokens); frame.Overlays.AddChild(radial);
         frame.OverlayCommands.Add("transient.close"); frame.OverlayCommands.Add("help.open"); frame.OverlayCommands.Add("command.find");
+        frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);
         Button find = ChromeWidgets.Tool("", $"Find a command ({keymap.KeysFor("command.find", null)})"); find.Name = "FindButton";
         Button help = ChromeWidgets.Tool("", $"Key map: hold {keymap.KeysFor("help.open", null)}, or press it shortly to pin"); help.Name = "ShortcutsButton";
         void Glyphs() { ChromeIcons.Apply(find, "search", frame.Tokens.Px("icon.small")); ChromeIcons.Apply(help, "help.keys", frame.Tokens.Px("icon.small")); }
@@ -199,7 +213,9 @@ internal static class LabFrame
                 case "panel.mount": scripts.Mount(argument!); break;
                 case "panel.unmount": if (!scripts.Slots.Unmount(argument!)) frame.Say("No script panel is named " + argument, true); break;
                 case var entry when entry.StartsWith("script.", StringComparison.Ordinal): scripts.Start(entry); break;
+                case "command.find" when argument != null: palette.OpenOver(solve.SelectionOf(argument)); break;
                 case "command.find": palette.Open(); break;
+                case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;
                 case var menu when keymap.Radials.ContainsKey(menu): radial.Open(scripts.WithContext(keymap.Radials[menu]), frame.GetLocalMousePosition()); break;
                 case "help.open": if (sheet.IsOpen) sheet.Close(); else sheet.Open(); break;
                 case "transient.close": keys.Shown.Pin(false);
@@ -218,7 +234,7 @@ internal static class LabFrame
                     frame.Say(look.ReducedMotion ? "Reduced motion: every motion shows its still picture at once" : "Motion on");
                     break;
                 case "theme.select" when argument == "preset.next": NextPreset(); break;
-                case "theme.select": appearance.Edit(a => a.SetTheme(Next(themes.Select(t => t.Id).ToArray(), a.Theme)), true, true); break;
+                case "theme.select": appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;
                 case "density.preset.set": appearance.Edit(a => a.SetDensity(Next(design.Densities, a.Density)), true, false); break;
                 case "operation.preview" when argument != null && argument.StartsWith(LabSolve.MacroPreview, StringComparison.Ordinal): solve.PreviewMacro(argument.Substring(LabSolve.MacroPreview.Length)); break;
                 case "operation.preview" when argument != null && argument.StartsWith(SetupSearch.PreviewArgument, StringComparison.Ordinal): solve.PreviewSetup(argument.Substring(SetupSearch.PreviewArgument.Length)); break;
@@ -228,6 +244,7 @@ internal static class LabFrame
             }
         }
         palette.Run += row => Execute(row.Command, row.Argument);
+        palette.Command += Execute;
         palette.Bind += row => scripts.Capture(row.Command);
         // The five panel states, on every dock panel at once: demo states, said so in their words.
         (PanelCondition Condition, string Text)[] demoStates =

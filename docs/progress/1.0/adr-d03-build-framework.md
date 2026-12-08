@@ -2753,19 +2753,21 @@ Block 6: 57 hours, 10 steps.
     fixtures, so the shell's build copies it with that tree; nothing in the product reads it.
   - **The frames.** A frame is one state of the sample's solving surface under one arm: six states, both families
     (graphite and paper) and five conditions (normal, the protan, deutan and tritan simulations, and high contrast),
-    at the compact density, which is the shipped default. That is 60 frames, under the cap of 300. The states vary
+    at the compact density, which is the shipped default. That is 60 frames, under the cap of 300 (84 since D17,
+    which adds the two comparison arms as conditions). The states vary
     every answer the sample can vary: the working orbit (O25, O06, O17), the whole-orbit locks (the sample's seven,
     none, eight, two), the Wanted piece (in A, in the Target, at a position), the Target frame and the route.
   - **The truths** are what the sample says after a state's rows, and three readers hold the kit to them. A console
     test (`D03E10TheGlanceKitsStatesReadTrue`) runs the rows on the sample's model. A Look Lab check runs them on
     the lab's frame, with the lock rows routed as the shell's sample mode routes them, and reads the screen's words
-    (`LOOKLAB_D03_GLANCE states=6 frames=60`). Each window script's expectation reads its dumps.
+    (`LOOKLAB_D03_GLANCE states=6 frames=60`; `frames=84` since D17). Each window script's expectation reads its
+    dumps.
   - **The window scripts** are `d03-e-glance-s1` to `s6`, one per state, written from the kit by
     `python renderer/shell/glance.py --write` (`--check` says whether they are current). A script runs its state's
-    rows and then each of the ten arms, each held for 1.5 seconds, and the capture workflow plays a script by its
-    name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump is the wait's, shows the
-    family and the simulation the frame names, and says the kit's working orbit, whole-orbit locks, Wanted place and
-    Target frame.
+    rows and then each of the ten arms (fourteen since D17), each held for 1.5 seconds, and the capture workflow
+    plays a script by its name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump
+    is the wait's, shows the family and the simulation the frame names, and says the kit's working orbit,
+    whole-orbit locks, Wanted place and Target frame.
   - **Found by the first capture play** (a light Windows runner, 8 December 2026). The product starts in the
     family of the system's light or dark setting (ADR-D01.50), so a script that only stepped to the next family
     showed the families in an order that depends on the machine. A script now names each family before its arms,
@@ -2789,7 +2791,7 @@ Block 6: 57 hours, 10 steps.
     - The test cannot compare yet. ADR-D03.31's tick arm is not built. ADR-D03.27's row arm is built (the strip
       lies as a row between the views when the views are stacked), and no row stacks the views, so no window script
       stages it. The kit names both under `comparisons`, and step D17 of the second wave adds them (section 12.7).
-      Until then the frames confirm the built arrangement only.
+      Until then the frames confirm the built arrangement only. D17 has since built both arms and their frames.
     - No frame is captured here, no screening is run and no card is answered. A frame's picture comes from a
       Windows window: the capture workflow's pictures of the six scripts, or the owner's machine (sitting row 22).
   - Checks: `tests/test_d03_e.py` (the kit's rules, the scripts written from the kit, a frame's dump read against
@@ -2870,6 +2872,10 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
 | CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
 | CR-D03-21 | `history.copy`, "Copy history entries as script" (kind app): copies entries of the move history to the clipboard as .6cs text, a comment that names each entry and one statement for each move; it reads the history and changes nothing; the argument is `history:` and the entries' ids with commas between them, and none takes the History dock's selected entry | B16 |
+| CR-D03-22 | `palette.show_all`, "Show all commands" (kind app): in a palette opened over a selection, lists every command, or only the selection's commands again; it changes nothing else and takes no argument; ADR-D01.18 asks for one key and names none, so the row has no key | A22 |
+| CR-D03-23 | `session.timer.toggle`, "Start or pause timer" (kind workspace): starts the timer when it is paused and pauses it when it runs, so that one key can carry both; it is never refused, takes no argument and certifies nothing, as the table's `session.timer.start` and `session.timer.stop` do not; ADR-D01.71 asks for one key and names none, so the row has no key | B17 |
+| CR-D03-24 | `orbit.jump`, "Jump to orbit by number" (kind workspace): arms the typed orbit jump, so that the next two digits select the working orbit as `orbit.switch` does with that orbit, and Esc lets go; it selects nothing by itself and takes no argument; ADR-D01.64 gives the jump to a held key, which a key map cannot bind and the finder cannot find, so the row is asked for with no key | A23 |
+| CR-D03-25 | `file.layout.apply`, "Apply layout file" (kind workspace): reads a layout file whole as `file.layout.check` does and, when it passes, writes its layouts into the user's layouts as "Save as" writes one and shows the first, as one layout-history step; a file that fails loads nothing; the table has `file.keymap.apply` for a key map file and no row for a layout file, so the row is asked for beside CR-D03-8's two, with no key | A20 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2891,7 +2897,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 19 | The block map's outlines, the moved outline of a selected History entry and the tint after an adoption | C8, C14, C16 |
 | 20 | Dragging a pane to a refused zone; a layout preview's Apply and Dismiss | C18, C20 |
 | 21 | The radial drag editor and the Grip frame radial's two-key paths, by hand | A15, A18 |
-| 22 | The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (60 frames; `python renderer/shell/glance.py --frames` lists them). Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. For the strip's row arm, stack the views with the pair's own button | E10 |
+| 22 | The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (84 frames since D17; `python renderer/shell/glance.py --frames` lists them). Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. The strip's row arm and the rail's tick arm have frames of their own since D17 (row 77) | E10, D17 |
 | 23 | Cold start: the time the window holds the foreground (33 s on the run's instance) | the re-run's machine findings |
 | 24 | The renderer gate with the full chrome, the preview view and four panes | section 2, GS row 11; ADR-D03, section 9 |
 | 25 | The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it | B7, B8 |
@@ -2939,9 +2945,21 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 | 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
 | 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
-| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15 |
+| 70 | With `--d02 --sample`: from the finder run "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15, C25 |
 | 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
 | 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field "Macro name" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have | B16 |
+| 73 | With `--d02 --sample`: put the pointer on a cell of the orbit rail and press the finder's key. A line under the query reads "For orbit" and the orbit's name, and the list holds only that orbit's commands. Run the row that switches the working orbit: the working orbit is that orbit. Open it again on a cell and press "Show all": every command is listed; press it again: the orbit's commands. Click a macro in the Library, keep the pointer on its row and press the finder's key: the line names the macro, and the "Preview" row previews it. Say which key "Show all" should have, whether the pointer or the keyboard being on a thing reads as "over a selection", and whether the rows that say they do not take the selection in this build should be listed | A22 |
+| 74 | With `--d02 --sample` in a window narrower than 1440 px (the left dock is folded to its rail): preview a Library macro alone, press Promote in the commit bar and save it under a name. The Library opens over the fold and shows the new row. Say whether the panel covers anything the save needs (the commit bar, the preview) and whether it should close again by itself | B15 |
+| 75 | With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have | C25 |
+| 76 | With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry "selected" when no block is selected in the Library. | C22 |
+| 77 | With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen. | D17 |
+| 78 | With `--d02 --sample`: open the finder and run "Start or pause timer". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line | B17 |
+| 79 | With `--d02 --sample`: put the pointer on the mark "rotation" on Global's border. The pointer is a hand and the tooltip ends "Click to unlink." Click it: the mark on both borders reads "rotation unlinked", and a drag in Local turns Local alone. Click the mark on Local's border: both read "rotation" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have | C24 |
+| 80 | With `--d02 --sample`: open the finder and run "Jump to orbit by number". The rail shows "O__" beside its label. Type 1 and 2: the working orbit becomes O12 and the "O__" goes. Run the row again, type 0 and press Esc: nothing changes and the "O__" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row. | A23 |
+| 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, "Wide views" and "Plain", join the layout bar, the window shows Wide views, and the line says "Loaded 2 layouts". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is. | A20 |
+| 82 | With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in "…" (a move under a History entry does). Rest the pointer on that line: the status line of the view the keys go to reads the line's whole text, and the other view's line does not change. Move the pointer off: the status line is the view's own again. A line that is drawn whole changes nothing. Say whether the status line is the right place beside the tooltip, which shows the same text a moment later, and whether a long text that wraps the status line over several rows moves the view too much. | A21 |
+| 83 | With `--d02 --sample`: look under each view's status line. A row names the view's gestures, each with a small icon: "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan" and "click: select"; rest the pointer on the row and the tooltip adds the menu and, in Global, the twist keys. Turn the wheel in Global: its status line ends with the zoom, as "zoom ×1.33". Turn the wheel in Local as far in as it goes: if the line reads "zoom ×16 asked, ×14.2 drawn", the core's limit stopped the zoom before the wheel's. Say whether the icons read as a drag, a wheel and a click, whether the five gestures are the right five in the right order, whether the row costs the view too much height, and whether the zoom should show when the view draws what was asked. | C23 |
+| 84 | With `--d02 --sample`: set the Script layout, so the editor is beside the views, and click a sticker in Global. Press the left button on a sticker of the selected piece and drag it over the editor's text: a small label such as "sticker(41)" follows the pointer, the camera does not turn, and the release writes the reference into the text where the pointer is. Press on any other sticker, or on empty space, and drag: the camera turns as before. Click the selected piece without moving: it is still a click. Do the same from Local. Say whether a drag from the selected piece should carry its reference in place of turning the camera, whether the reference should name the sticker, the piece or the cell, and whether the gesture is easy to find (the view's row names it on its tooltip, "selection drag: reference"). | D18 |
 
 ### 12.7 The second wave
 
@@ -2997,6 +3015,40 @@ rest).
   layer and to the Library, off until the shell's sample mode asks, as D15's are. A block in none of the three
   states draws no mark, and a state the sample cannot tell draws none and is named in the step's record.
 - **Machine:** L, F. 5 hours.
+- **As built:**
+  - `Chrome/Model/BlockStates.cs` reads the three facts, each from the solver's own lists and the sample's state.
+    They are separate: a block carries none, one or several, and each mark is drawn alone, in the order attained,
+    protected, selected.
+  - Selected: the block is the active block (ADR-D03.22), which is the Library's selected block and, with none
+    selected, the working orbit's Home block. It is the block the block keys act on.
+  - Protected: the block's orbit is locked whole, or every position its members sit at now is one the solver
+    protected (`protection.position.protect`). A displaced member is protected where it sits, not at its Home.
+  - Attained: a Home block whose members are all at their Home positions, in an orbit whose orientation and
+    frame counts the sample knows as zero.
+  - What the sample cannot tell, so no mark is drawn for it. Orientation is an orbit's count in sample data, not
+    a fact of a piece, so a Home block in an orbit with a misoriented piece is not told as attained, though its
+    own members may be exact. A named (referenced) block's condition is relations in a common reference, which
+    the sample does not hold, so a named block is never told as attained. The sample's identity and block locks
+    are an orbit's flags and name no piece and no block, so they protect no block. K2's backend tells all three.
+  - In a view the marks stand beside the block's role square, along the outline's top edge or beside the anchor
+    (`BlockLayer.States`, `BlockLayer.StateMarks`). On a Library block row they stand before the name
+    (`LibraryPanel.BlockMarks`), and where the screen is read each says its word and its placeholder's letter.
+    Each is ADR-D01.77's placeholder, drawn through `InstrumentGlyphs.Draw`. The Home block has no Library row,
+    so its marks show only in the views.
+  - Both hooks are off until a host asks (`LabSolve.DrawsBlockMarks`). Only the shell turns them on, with D02 on
+    and sample data. Look Lab's own screens are as they were, so the A5 sweep counts no word of them.
+  - The dump lists what each place draws, as `d03.c_views.block_marks` (`Global`, `Local`, `Library`): the block
+    and the mark's word. The base-pick run checks the lists at every step it checks the block map
+    (`block_mark_problems`). The instruments' window script (`d03-d-instruments`) gains two steps: it selects the
+    sample's block, reads the selected mark on its Library row and beside it in each view that draws it, and
+    gives the selection back.
+  - Checks: the console test `D03C22BlockMarksAreThreeSeparateFacts`, the Look Lab check's line
+    `LOOKLAB_D03_BLOCK_MARKS`, and the pins in `tests/test_d03_c.py` and `tests/test_d03_d.py`. The marks in the
+    shell's views and the two new steps have no Windows evidence until a full-tier run plays `d03-d-instruments`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: the step adds no word to a layout.
+  - Left for the art line: the three drawings (`docs/progress/1.0/adr-d03-art-hooks.md`). Left for the owner's
+    sitting: whether three squares beside a small outline read, and whether "selected" should mark the Home block
+    when no block is selected in the Library (row 76).
 
 One more joins it from E10, so that the glance test can compare what ADR-D03.27 and .31 leave to it:
 
@@ -3010,6 +3062,44 @@ One more joins it from E10, so that the glance test can compare what ADR-D03.27 
 - **Then:** the kit (`tools/looklab/data/learn/glance.json`) gains the two arms as conditions of each state, its
   scripts are written again, and the frame list stays under the cap of 300.
 - **Machine:** L, F; the frames are window rows. 4 hours.
+- **As built:**
+  - The tick arm. `Chrome/Model/RailTicks.cs` is the rule: a tick stands at the boundary before every fifth cell
+    of the rail, in the rail's draw order (before the cells at 5, 10, 15, 20, 25 and 30). `OrbitRail.Ticks` is
+    the switch, off by default. The rail draws a tick as two short lines at the boundary, at its top and bottom
+    edges, in the colour of the cell ids. A cell with a tick before it says `tick` in the rail's dump
+    (`d03.d.rail`), and with the arm off the dump is what it was.
+  - No row sets the arm, so the command table and the palette are as they were, and no layout or setting stores
+    it. A window script sets it by a step of its own, `{"arm": "rail.ticks", "on": true}`, which the script
+    driver (`D02Driver`) plays on the sample's rail and refuses for any other arm. A unit of the solve test
+    cannot name the step: its step kinds are its own list.
+  - The row arm needs no new row and no draft row request. The sample's layout program stacks the views: the
+    row `script.layout.stacked` runs it, the shell holds the result as a layout preview, `work.layout.set
+    preview:layout.stacked` applies it, and `layout.undo` puts the views side by side again. That is C20's
+    sequence, which a Windows run has played. The program's run goes through the run queue, so the kit waits
+    1.2 seconds after its row before Apply (`prepare_ms`; a run costs 0.6 seconds of queue time).
+  - The kit has seven conditions for each state and family: the five appearance arms, `rail-ticks` and
+    `strip-row`. That is 84 frames, under the cap of 300. Each comparison names its built arm (`normal`), its
+    other arm and the questions its instrument answers: the strip's are Wanted and the Target frame, the rail's
+    are the working orbit and the locked orbits.
+  - `glance.py` writes the six window scripts from the kit again. A script's expectation holds every frame to
+    its arm: ticks before exactly those six cells in the tick frames and none in any other, the pair stacked in
+    the row frames and side by side in every other, and the state's truth read from the screen in all of them.
+    A script's last dump shows no ticks and the views side by side.
+  - `score` gains `by_comparison`: for each comparison, the share right in the frames of the built arm and in
+    the frames of the other arm, on that comparison's questions only. It counts answers and decides nothing;
+    the comparison is the owner's.
+  - Checks: the console test `D03D17TheGlanceTestsOtherArms`; the Look Lab check, which plays both arms on
+    every state of the kit and prints `LOOKLAB_D03_GLANCE_ARMS`; and the kit's tests in `tests/test_d03_e.py`.
+    On Look Lab's own frame the layout program arranges the views at once, with no preview, so the preview
+    sequence is checked only by C20's window script and by the glance scripts themselves.
+  - No Windows evidence yet: the six scripts with their new steps have not been played in a window. A
+    full-tier run plays them, and the capture workflow's pictures of them are the frames' pictures.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: with the arm off the rail
+    draws and says what it did.
+  - Not built: an arm for the residual expansion or any other reading of the strip. The two comparisons are the
+    ones ADR-D03.27 and .31 leave to the glance test.
+  - Left for the owner's sitting: the comparison itself, and whether a tick of this size is seen at a glance
+    (row 77).
 
 The eleven rows A3 did not address get a step each. The rules of the wave:
 - Each step builds the frozen form ADR-D01 gives the row, on sample data, by the seams the build has.
@@ -3142,6 +3232,44 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   selected (a piece, an orbit of the rail, a Library record). The switch is a control of the palette and a draft
   row with no key: ADR-D01 says "one key" and names none.
 - **Machine:** L, F. 6 hours.
+- **As built:**
+  - What is valid is read from the command table's typed arguments, and no list of rows is kept: a row is valid
+    for a selection when the table gives it a required argument of a kind that takes the selection's kind. A piece
+    takes `PieceId` and `CanonicalObjectRef`; an orbit takes `OrbitId`, `OrbitIds` and `CanonicalObjectRef`; a macro
+    takes `MacroRevisionRef`, `MacroRevisionRefs`, `WordRef` and `ResolvedDraftRef|WordRef`; a block takes
+    `BlockRef`. The palette's own row takes the object as an option, so it is not in its own list. A draft row has
+    no typed arguments, so it is in no selection's list.
+  - Each listed row carries the selection as its argument, as the host spells it, so a run acts on the selection.
+    The sample's rows take one string each. An orbit of the rail is spelled `O12` for the orbit switch and the two
+    orbit locks; a Library macro is spelled `macro:<name>` for its preview and by its bare name for its selection.
+    A valid row that the sample cannot give the selection is listed with no argument and the reason "it does not
+    take the selection in this build", unless it is unavailable for a reason of its own. A block is a selection
+    that no sample row takes yet.
+  - The list's order is the palette's own (pins, recency, frequency): the selection ranks nothing. A search is over
+    the selection's rows. Typed mode names a row exactly and is never filtered.
+  - A line under the query reads "For orbit O12" and carries the "Show all" switch, a toggle. Different from the
+    step's text: the selection is named on its own line and not in the query's placeholder, which goes at the
+    first typed letter.
+  - `palette.show_all` is a draft row with no key, "Show all commands" (CR-D03-22). The switch raises the row and
+    the host turns the list, so a key the solver binds to the row is the "one key"; the frame lets that key
+    through while the palette is open. With the palette closed, or open over nothing, the row is refused.
+  - The selection is read when the palette opens: the rail's cell under the pointer first, then the Library's
+    selected record while the pointer is on its row or the keyboard is in the Library. It goes when the palette
+    closes, and a second press of the finder while it is open keeps it. A built-in tool is no selection.
+  - `command.find` with an argument opens the palette over the selection the argument names (`O12`, or `macro:`
+    and a record's name), which is the table's own form of the row. It is the route with no pointer, for a typed
+    line and for a window script.
+  - Outside sample mode the shell has no selection, so its palette is as it was and `command.find` with an
+    argument answers "not in this build yet".
+  - Not built: a piece as a selection. No view of the sample keeps a picked piece; the kind and its argument kinds
+    are in the model, and C25's `object.locate` gives the sample its first selected piece.
+  - Checks: the console test `D03A22ThePaletteListsTheRowsOfItsSelection`, the Look Lab check's line
+    `LOOKLAB_D03_PALETTE_OVER`, and the pins in `tests/test_d03_a.py`. The shell's routes have no Windows evidence
+    until a capture plays `command.find` with an argument.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks, as before the step. Analyse counts
+    226 in a faster run (limit 230): the six words of a notice that a press in the Script layout left stand for six
+    seconds of the frames' own time, and they are counted when the count comes before they go. The step adds no
+    word to a layout. The sweep's trace now names the notice that stands after each step.
 
 **C25. LV1's camera rows.** The learning sequence's LV1 (its rows and its check); D03-C-17.
 - **Add:** in the shell, `camera.zoom` with in, out or a factor, through the wheel's own zoom steps, and
@@ -3150,16 +3278,104 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   identity and the position of what is selected on the status line. No key is bound.
 - **Then:** LV1's fixture is built if `object.locate` is all it waited for.
 - **Machine:** L, F; the outline in the two views is a window row. 6 hours.
+- **As built:**
+  - The reading is in the shared library (`Chrome/Model/LookRows.cs`): `CameraRows` reads the two camera rows and
+    `ObjectRows` the three object rows. The model reads and computes; the host moves the view.
+  - `camera.zoom` (the shell, with D02 on) takes `in`, `out` or a factor of the view's opening zoom, after `global`
+    or `local` where a view is named; with none it is the view the keys go to. `in` and `out` are one notch of the
+    wheel, and a factor is the notches from the present zoom to it, so the row goes through `ShellZoom.Wheel` and
+    keeps the wheel's limits (0.5 to 16 times the opening zoom) and its transition. The row is refused, with its
+    reason, for a form it does not take, a factor outside the limits, a view that is at the factor already, and
+    a notch past a limit.
+  - `camera.center` takes `global`, `local` or nothing, and puts that view's picture back in the middle of its
+    pane (`ShellPan.Reset`), which is the way back from a Ctrl+left drag. It is refused while the picture has not
+    been moved. A cell to centre on is refused: no view of this build turns to a cell by a row. This is narrower
+    than the table's row, whose second argument is a cell.
+  - `object.locate` (sample mode, both hosts) takes a piece (`pc0012`) or a position (`p0012`) of the working
+    orbit, and a view's name after it, which is read and not needed. The object becomes the sample's selection.
+    Both views outline it at once: each view's block layer draws one more box, with the placeholder of a named
+    block's outline, where the view's projection shows the object's place. A piece is outlined where it is now, so
+    the box follows a commit. The row says the object's line: where a piece is and its Home, or which piece a
+    position holds.
+  - `object.inspect` says the selection's line again, or the line of an object its argument names without
+    selecting it. The line is the frame's notice, not a view's status line: the notice is the one line every row
+    of the sample answers on. `object.inspect.clear` lets the selection go, and the box with it. In the shell the
+    research pane keeps `object.inspect` with a research reference, which is asked first.
+  - No key is bound to any of the five rows. They are the table's rows: no draft row was added.
+  - `lv1-locate` is built: "Locate piece pc1372 of the working orbit and read the position it is at now", answer
+    `p2745`. It is a value fixture, so the solve test also needs a dump that names the piece as the located object
+    (`d03.c_views.located`, the `shown` rule of E-F11). The row with no argument is refused for its form, so only
+    the task's piece completes the unit. Every profile of the sample's ladder now has a unit that can play: the
+    newcomer takes it as its own level and the four after it as practice. The reference batch has a unit for it,
+    ref21, in the chrome lane.
+  - The fixtures' window script (`d03-e-fixtures`) now also runs the locate row with no argument and with the
+    fixture's piece, zooms Global to twice its opening and Local one notch out, runs the centre row on a picture
+    that was never moved, and zooms both back. Its expectation reads the dump's `located`, `zoom` and `panned`.
+  - Checks: the console tests `D03C25TheCameraRowsReadAZoomAndACentre` and
+    `D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit`, the Look Lab check's line `LOOKLAB_D03_LOCATE`, and
+    the pins in `tests/test_d03_c.py`, `tests/test_d03_e.py` and `tests/test_solve_test.py`. The shell's two camera
+    rows and the outline in the shell's views have no Windows evidence until a capture plays `d03-e-fixtures` and
+    the rehearsal plays ref21.
+  - The A5 sweep on Linux counts 136, 235, 226, 194 and 277 words in 779 clicks: the step adds no word to a layout
+    (226 is the faster run's count of A22's record).
+  - Not built: the palette opened over the located piece (A22's fourth kind). The located object is a standing
+    selection, not what the pointer is on, and a palette that listed only a piece's rows after every locate would
+    hide the rest.
 
 **B17. The Timer's one row.** ADR-D01.71; D03-S-14.
 - **Add:** a draft row that starts the Timer when it is stopped and pauses it when it runs, so that one key can
   carry both. No key is bound: ADR-D01.71 says "one key" and names none.
 - **Machine:** L. 2 hours.
+- **As built:**
+  - `session.timer.toggle` is a draft row with no key, "Start or pause timer" (CR-D03-23). It starts a paused
+    timer and pauses a running one (`SessionTimer.Toggle`), and the time is kept across a pause as it is with
+    the table's two rows.
+  - The row is never refused, and it says nothing: a start or a pause that worked says nothing either. The
+    Timer cell's lamp, its time and its button's word show the change.
+  - The shell carries it out with the Timer's other rows (`ShellSession`), with D02 on, in sample mode or not:
+    the Timer is the shell's own and needs no sample.
+  - The table's rows are as they were. `session.timer.start` and `session.timer.stop` still refuse the half
+    that is already so, and the Timer cell's own button still runs one of them, so the cell works where the
+    draft rows are not registered.
+  - No key is bound, in either key overlay. The key is the owner's to name (sitting row 78).
+  - The window script `d03-b-timer` plays the row in sample mode: it starts the timer, pauses it after 2.5
+    seconds with at least two seconds shown, starts it again, and then runs beside the table's rows. Its
+    expectation holds the Timer's state after every step, that the time never goes back, and that no refusal is
+    on the status line until `session.timer.start` is refused on a running timer.
+  - Checks: the console test `D03B17TheTimersOneRowStartsAndPauses` and the class `B17TimerRow` in
+    `tests/test_d03_b.py`. The script has no Windows evidence until a full-tier run plays it.
+  - Not built: a key, a shortcut hint on the Timer cell, and a change to the cell's button. The step's text
+    asks for the row only.
 
 **C24. The camera link's mark takes a click.** ADR-D01.41; D03-C-04.
 - **Add:** a click on the link's mark, on either frame, runs `camera.link`, and the mark's tooltip says so. The
   row keeps no key.
 - **Machine:** L, F. 2 hours.
+- **As built:**
+  - A view frame's mark can take a click. The frame names the glyphs whose marks do (`ChromeFrame.PressMarks`,
+    empty until a host asks) and raises the press with the view's name (`ChromeFrame.MarkPressed`). Such a mark
+    stops the pointer, so a click on it is not the view's, and it shows the pointing hand. The frame keeps the
+    glyphs because the main views are made again at every rebuild.
+  - The shell asks for the link's mark where the row is registered, with D02 on (`ViewLink.TakeClicks`). A left
+    click on the mark, on Global's border or on Local's, runs `camera.link` with no argument, which toggles the
+    link as the row always did: both marks change and the frame's line says the link.
+  - The mark's tooltip ends with what the click does: "Click to unlink." on a linked mark and "Click to link."
+    on an unlinked one. The frame's line after a change says the link alone.
+  - Look Lab carries no `camera.link` row, so its mark takes no click and its tooltip is as it was. No other
+    mark takes a click, and the copies of Global's frame-wide marks on a free pane's head take none.
+  - The row keeps no key, in either key overlay.
+  - The window script `d03-c-link-mark` clicks Global's mark, then Local's, runs the row with `off` and clicks
+    Global's mark again. Its expectation holds the link, the one link mark on each frame with its word and its
+    click's words, and the frame's line, after every change. The marks have names a script finds them by
+    (`GlobalMark_mark_link`, `LocalMark_mark_link`).
+  - Checks: the Look Lab check's line `LOOKLAB_D03_LINK_MARK` (the check stands in for a host: both frames'
+    marks, a right press and a release, and the marks after a rebuild), the console test
+    `D03CCameraLinkRowSwitchesTheLink`, and the class `C24LinkMarkClick` in `tests/test_d03_c.py`. The click in
+    the shell has no Windows evidence until a full-tier run plays `d03-c-link-mark`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: Look Lab's marks are as they
+    were.
+  - Not built: a key for the row, a keyboard way to the mark (the row is in the finder), and a click on any other
+    mark.
 
 **A23. The orbit jump as a row.** ADR-D01.19, .64; D03-L-09.
 - **Add:** a draft row that arms the typed jump: the next two digits select the working orbit, Esc lets go, and
@@ -3167,6 +3383,34 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   bind the jump, and the finder finds it. The rail's own held key stays as the sample's host key, and the row
   keeps no key.
 - **Machine:** L, F. 3 hours.
+- **As built:**
+  - `orbit.jump` is a draft row with no key and no argument, "Jump to orbit by number" (CR-D03-24). It arms the
+    jump that the rail's held key holds, and it selects nothing by itself.
+  - While the jump is armed the rail says so beside its label as it does for the held key: "O__", then "O1_"
+    after one digit. The second digit selects the orbit through `orbit.switch`, and the armed jump lets go by
+    itself, since no key is held whose release would. A later digit is no longer the rail's.
+  - Esc lets go with nothing selected, and the rail takes that key. A pair that names no orbit (99) selects
+    nothing and lets go as well. Running the row again starts the pair again.
+  - An armed jump also lets go before a key that a text field would take, and when the rail is not on screen:
+    the digits never go to a rail that cannot say so. The row is refused while the rail is hidden ("the orbit
+    rail is not shown") and with an argument.
+  - The held key is as it was: it holds the jump over many pairs and its release lets go. Pressed while the
+    jump is armed, it takes the armed jump's place. Its release ends an armed jump too.
+  - The armed state is beside the jump (`ArmedJump`, in a file of its own), because the jump's own file is the
+    learn fixtures' pinned file. The rail holds, types and releases through it alone, and a test pins that no
+    other code does.
+  - The shell carries the row on the sample's rail (`RowsA`), so the finder finds it there and a key map can
+    bind it. Look Lab's registry does not take the row; its check arms the rail directly.
+  - The window script `d03-a-jump` runs the row and types 1 and 2, a lone 0 and Esc, 0 and 5, and 9 and 9, then
+    runs the row with an argument. Its expectation holds what the rail says of the jump, the working orbit and
+    the refusal after every step.
+  - Checks: the console test `D03A23TheOrbitJumpAsARow`, the Look Lab check's line `LOOKLAB_D03_ORBIT_JUMP` and
+    the class `A23OrbitJumpRow` in `tests/test_d03_a.py`. The row in the shell has no Windows evidence until a
+    full-tier run plays `d03-a-jump`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: the rail says nothing more
+    while no jump is armed.
+  - Not built: a key for the row, a word on the frame's line when the jump is armed (the rail says it), and a
+    jump of more or fewer than two digits.
 
 **A20. Rows that load a theme and a layout file.** ADR-D01.2; D03-P-02.
 - **Add:** `theme.select` with a family's id selects that family, and with none steps to the next as before. A
@@ -3174,17 +3418,109 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   become the frame's as one step of the layout history. No key.
 - **Leaves:** token overrides and a theme file by its path. Recordings are K2's.
 - **Machine:** L, F. 5 hours.
+- **As built:**
+  - `theme.select` with a family's id (`graphite`, `paper`) selects that family, as one appearance step of the
+    layout history. The family in use, selected again, changes nothing and makes no step. With no argument, or
+    with the key map's `next`, the row steps to the next family as before, and `preset.next` still steps through
+    the six presets.
+  - An id that names no family is refused, and the reason lists the families. The shell refuses it with D02 on;
+    Look Lab refuses it whenever an argument is given. Both hosts select through one helper (`ThemeRows`).
+  - `file.layout.apply` is a draft row with no key, "Apply layout file" (CR-D03-25), beside `file.layout.export`
+    and `file.layout.check`. Its argument is the file's name.
+  - The file is read whole first, as `file.layout.check` reads it. One layout that fails refuses the file with
+    the check's own words, and nothing is loaded. A file of no layout is refused too.
+  - A file that passes is loaded as "Save as" writes: each of its layouts becomes a saved layout of the user's
+    store, in the file's order, and a name that is saved already is written over, whatever its case. The frame
+    then shows the file's first layout at its own arrangement, and its line says how many layouts were loaded,
+    how many were saved over and which is shown. The layout it leaves keeps its edits.
+  - The load is one step of the layout history, named "Layout file", where a layout history runs (the sample
+    session's, in sample mode). Its undo shows the layout that was left. The saved layouts stay in the store, as
+    they do after an undone "Save as": the store is not part of a layout step.
+  - The row lives with its two sisters (`RowsC`), on the sample store's layout files. The dump's `a` object now
+    states the theme family in use.
+  - The window script `d03-a-files` selects paper and graphite, is refused slate, checks and loads the sample
+    file, undoes the step, is refused the damaged file and a file that is not there, and opens the second
+    loaded layout by its name. Its expectation holds the family, the layouts, the store's writes, the layout
+    history's count and step name, and the frame's line.
+  - Checks: the console test `D03A20AThemeByItsFamilyAndALayoutFile`, the Look Lab check's line
+    `LOOKLAB_D03_FILE_ROWS` and the class `A20ThemeAndLayoutFile` in `tests/test_d03_a.py`. The rows in the
+    shell have no Windows evidence until a full-tier run plays `d03-a-files`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks: Look Lab's frame keeps no
+    layouts, and its theme keys are as they were.
+  - Not built: token overrides and a theme file by its path (the step leaves them), a file picker, a real file
+    on disk (the files are the sample store's), and the removal of the loaded layouts by the step's undo.
 
 **A21. A shortened label's full text in the status line.** ADR-D01.7; D03-P-13.
 - **Add:** while the pointer is on a label that is drawn shortened, the routed view's status line shows the
   label's full text, and it goes when the pointer leaves. A label that fits writes nothing.
 - **Machine:** L, F. 2 hours.
+- **As built:**
+  - The shared frame does it, so both hosts have it and the shell adds no code. At each process step the frame
+    asks the window which control is under the pointer. If it is a label or a button of the frame's own that is
+    drawn shortened, the status line of the view the keys go to shows its whole text, and so does that line's
+    tooltip. The other view's line does not change.
+  - Shortened is measured, not assumed: the text's width in the control's own font against the width the
+    control is drawn in, less its style's margins and, for a button, its icon. A label that wraps is never
+    shortened. A text that fits, an empty text and a control that is not on screen write nothing
+    (`ChromeWidgets.Shortened`, `FullText.Of`).
+  - A text of several lines is shown on one line. A key's notice comes before the full text, and the full text
+    before the view's own line (`FullText.Line`). The view's line is back when the pointer leaves the control,
+    when the text fits again, and it moves to the other view when the keys go there.
+  - The labels that shorten take the pointer already and keep their tooltip, which shows the same text a moment
+    later. A shortened label that lets the pointer through (the gallery's readouts) writes nothing, because the
+    control under the pointer is then another.
+  - The window script `d03-a-full-text` has the frame's line say a refusal far wider than the window, moves the
+    pointer onto that line, off it and onto it again. Its expectation holds that one view's status line reads
+    the whole refusal while the pointer is on the line, and that no view's does otherwise.
+  - Checks: the console test `D03A21AShortenedLabelsFullText`, the Look Lab check's line
+    `LOOKLAB_D03_FULL_TEXT` (a label of its own on the frame, a real pointer motion and the frame's process
+    step) and the class `A21FullText` in `tests/test_d03_a.py`. The step has no Windows evidence until a
+    full-tier run plays `d03-a-full-text`.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks, as before: no pointer rests on
+    a shortened label while the sweep counts a screen's words.
+  - Not built: a cap on the full text's length (a long text wraps the status line over several rows), the full
+    text of a control outside the frame (a menu or a tooltip window), and a full text for a label that lets
+    the pointer through.
 
 **C23. The view status line's gestures and values.** ADR-D01.36, .45; D03-F-02.
 - **Add:** each main view's line shows its gestures as icons with their words, and the view's set and effective
   values where the two differ (the zoom asked for against the zoom the view's limit allows), under the line's cap.
   Local gets its own line.
 - **Machine:** L, F. 5 hours.
+- **As built:**
+  - Each main view has a row of its gestures under its status line. A gesture is the icon of what the hand does
+    and the gesture in words: a drag (`gesture.drag`), the wheel (`gesture.wheel`), a click (`gesture.click`),
+    and for a key the key binding's icon. The three new icons are in the icon set, on glyphs of the pinned icon
+    font that no other icon uses. Where the icon font is not installed the words stand alone.
+  - The row is a line of its own, so the hovered name no longer pushes a gesture out. It shows gestures from the
+    first while their words stay under the line's cap of 96 characters, and its tooltip names every gesture.
+    The row wraps by whole gestures, and a view with no gesture has no row.
+  - The status line keeps the hovered element, the pick layer and the values, and no longer carries the
+    gestures. A host still writes a gesture as "what the hand does: what it does"; the model reads the icon
+    from the first part (`ViewGestures.Of`), so Look Lab's two lines became drags without a change to its host.
+  - The shell names the gestures it takes in a view: "drag: turn", "right drag: turn in 4D", "wheel: zoom" and
+    "Ctrl+drag: pan" with D02 on, "click: select" and "right click: menu" with a session open, and Global's
+    twist keys last. The cap shows the first five; the menu and the keys are on the tooltip.
+  - Local has the same row as Global without the keys. Before this step Local's line named no gesture.
+  - A view's zoom is its set and effective value. At the opening zoom the line says nothing. Where the view
+    draws the zoom the wheel asked for, the line ends "zoom ×1.33". Where the core's limit allows less, it
+    says both: "zoom ×16 asked, ×14.2 drawn". The limit is the core's largest zoom over the view's opening
+    zoom, the product the shell already caps before it sends a zoom (`ShellShape.ZoomLimit`).
+  - The lines follow the zoom and the session once a frame and write only when one of them changed, so a wheel
+    notch, a new opening shape and a session that opens after the chrome was made all reach the line.
+  - The window script `d03-c-view-lines` turns the wheel in Global and in Local (the driver's wheel step takes
+    `"in": "local"`). Its expectation holds each row's gestures, icons and tooltip, that no status line carries a
+    gesture, and each line's zoom against the dump's own asked factor and limit. It prints whether the limit
+    cut Local's largest zoom in the run's window, since Local's opening zoom follows its pane's shape.
+  - Checks: the console test `D03C23TheViewLinesGesturesAndValues`, the Look Lab check's line
+    `LOOKLAB_D03_VIEW_LINES` and the class `C23ViewLines` in `tests/test_d03_c.py`. The step has no Windows
+    evidence until a full-tier run plays `d03-c-view-lines`; the glyphs are drawn only where the icon font is
+    installed, which this Linux session's lane is not.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks, as before: the gestures' words
+    moved from the status line to the row, and an icon is no word.
+  - Not built: a set and effective pair other than the zoom (the pan is clamped without a word), a gesture
+    row for a free view, the twist keys as the grip's key map names them (the row writes J, K and L), and
+    icons that tell a left drag from a right drag.
 
 **D18. A drag out of a view into the editor.** ADR-D01.58; D03-E-07.
 - **Add:** a sticker kind of typed reference beside the cell's. A drag that starts on the selected piece in a view
@@ -3192,6 +3528,41 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   cannot be told apart without a new gesture, the step builds the reference kind and its drop, and lists the
   gesture for the owner.
 - **Machine:** L, F; the drag is a window row. 5 hours.
+- **As built:**
+  - The two drags are told apart by where the press lands, so no new gesture is listed for the owner. A left
+    press on a sticker of the selected piece arms a reference drag; a left press anywhere else is the camera's,
+    as before. Ctrl+left stays the pan, on the selected piece as anywhere. The sticker is the hover pick at the
+    press's own pixel, once it has returned, so a press before the pick returns, or one that no motion brought
+    to its pixel, is the camera's. Global and Local take the gesture alike.
+  - The reference is a new kind, `sticker(<number>)`, beside the cell's (`SixCsService.Reference`). It names the
+    sticker under the pointer: the click selects the piece, and the hand chooses which of its stickers to name.
+    It is text in the editor, as the cell's is; what a program reads from it is the language's wiring (K2).
+  - A press that moves under the camera's three pixels is still a click. The first move past them starts the
+    drag, once (`ViewDrag`, a model with no input type). A view's picture has no control as a drag's source, so
+    the frame starts the drag (`ScriptDrag.Carry`): its data is the reference as text, which the editor's text
+    takes as it takes a rail orbit's, and a small label of the reference follows the pointer.
+  - The shell follows the press before the camera and the pan (`Shell.FollowViewDrag`). It marks none of the
+    drag's events handled, so the control under the pointer takes the drop, and the release is no click.
+  - The view's row names the gesture with a session open, "selection drag: reference", after the menu's. The
+    cap shows the first five gestures, so it is on the tooltip.
+  - The script driver has a `pointer` step: a move to fractions of a view's opening or to a named control on
+    screen, a press and a release, one act a step, so a drag runs over several frames. A move with the button
+    held is ten motions.
+  - The window script `d03-d-view-drag` selects the base puzzle's corner sticker, presses on it and starts the
+    drag. It sets the Script layout while the drag is in hand and drops on the editor's text. The layout is set
+    during the drag so that the press lands on the default layout's corner sticker, which `d03-c-base-pick`
+    shows is there. Whether the corner holds a sticker in the Script layout is printed and not judged.
+  - Its expectation holds the drag's state at every step (`d03.d_view_drag`). From the press to the release the
+    camera does not turn or pan and the selection stays. No text on screen holds the reference beside other
+    words before the drop, and the editor's text in view holds it once after. A left drag from the opening's
+    centre then turns the camera, starts no reference drag, and its release is no click.
+  - Checks: the console test `D03D18ADragFromTheSelectedPieceCarriesItsReference`, the Look Lab check's line
+    `LOOKLAB_D03_VIEW_DRAG` (the frame's drag, dropped on an editor) and the class `D18ViewDrag` in
+    `tests/test_d03_d.py`. The shell's part compiles here and is not run: the step has no Windows evidence
+    until a full-tier run plays `d03-d-view-drag`.
+  - Not built: a reference to the piece or to its cell from a view, a drag out of a free view, a mark on the
+    view while the drag is in hand, and a script of the drag with the editor on screen from the start (the
+    sitting's row 84 is that drag by hand).
 
 At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17 add about 9.
 
@@ -3223,3 +3594,20 @@ At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17
   blocks 4 to 6 are proven only at the sitting.
 - **The owner:** one sitting of about 40 minutes next week (section 12.6), of which rows 13, 16, 17 and 21 are by
   hand.
+
+### 12.9 After the second wave
+
+The order from the end of the second wave to the acceptance run:
+
+1. **The chrome lane's window.** Its own small pull request (the cloud rehearsal's finding on ref20, 8 December
+   2026; B15's record). Each chrome-lane unit's run log states the root window's size, the display server and the
+   two folds at the unit's start. The shell then sizes its root window from `--resolution` when the display server
+   is headless, so the lane plays what its records name, and a check fails a chrome-lane unit that plays with a
+   folded dock while its record names 1880 by 1080.
+2. **Outside reviews** (owner, 8 December 2026, relayed by the integrator). Before ADR-D03 freezes, the finished
+   candidate gets two outside reviews and their fixes. Codex reviews it on `gpt-6.2-astra`, one round, review only:
+   ADR-D03, this framework and the critical-path code of part 2. Gemini (`gemini-4-neon`) reads the critical-path
+   diffs, checks the milestone capture pictures as a UI check, and checks the screens' words against the word
+   budgets. The integrator runs both calls. Fable fixes their blocker and major findings on a branch, as with the
+   reads.
+3. **The acceptance run** plays the fixed candidate, after steps 1 and 2.

@@ -23,6 +23,21 @@ public sealed class RowsC : IShellRows
     /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
     internal static Func<ChromeFrame?>? Frame { get; set; }
 
+    /// <summary>C23: what a main view's gesture row shows and what its zoom is, for the dump.</summary>
+    private static object? ViewLine(ViewFrame view, ulong id)
+    {
+        if (!GodotObject.IsInstanceValid(view)) return null;
+        var (asked, limit) = ViewLines.ZoomOf(id);
+        return new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["row"] = view.Gestures.IsVisibleInTree(),
+            ["shown"] = view.GesturesShown.Select(gesture => new[] { gesture.Icon, gesture.Words }).ToArray(),
+            ["glyphs"] = view.Gestures.FindChildren("*", "Label", true, false).Count(label => label.HasMeta("icon")),
+            ["all"] = view.Gestures.TooltipText,
+            ["zoom"] = new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["asked"] = asked, ["limit"] = limit },
+        };
+    }
+
     /// <summary>C19 (ADR-D03.4; CR-D03-8): the command table's reset row of the layout history, which the bar's Reset
     /// runs with D02 on; and the layout files of the sample store, which lives in memory.</summary>
     public const string LayoutResetRow = "work.layout.reset";
@@ -54,8 +69,9 @@ public sealed class RowsC : IShellRows
         command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
         || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
         || (command == PaneMoves.Row && Frame?.Invoke() != null)
-        || ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)
+        || ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)
         || (command == PreviewFlips.Row && Compared != null)
+        || command == CameraRows.ZoomRow || command == CameraRows.CenterRow
         || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
         || command == FreeViews.WipeRow;
 
@@ -94,6 +110,13 @@ public sealed class RowsC : IShellRows
     }
     private static (string Id, string Name) Routed() =>
         Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
+    /// <summary>
+    /// C25 (LV1; D03-C-17): the core's view of a view's name, and what the two camera rows read of it: the zoom the view
+    /// is going to, as a factor of its opening, and whether its picture has been moved from the middle of its pane.
+    /// </summary>
+    private static ulong CoreView(string view) => view == ViewPresets.Local ? HostLibrary.Local : HostLibrary.View;
+    private static double ZoomOf(string view) => ShellJumble.Zoom.Target(CoreView(view));
+    private static bool Panned(string view) => ShellJumble.Pan.Offset(CoreView(view)) != Vector2.Zero;
 
     /// <summary>C11: the plan Local has, with sample data; none without it.</summary>
     private static LocalPlans? Plans => Sample?.Invoke()?.Scripts.Plans;
@@ -113,7 +136,9 @@ public sealed class RowsC : IShellRows
         PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,
         LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),
         LayoutKeeps.ExportRow => Keeps?.ExportReason(argument),
-        LayoutKeeps.CheckRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),
+        LayoutKeeps.CheckRow or LayoutKeeps.ApplyRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),
+        CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),
+        CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),
         _ => null,
     };
 
@@ -184,11 +209,46 @@ public sealed class RowsC : IShellRows
             }
             return;
         }
+        // A20 (ADR-D01.2; D03-P-02; CR-D03-25): a layout file's layouts become the frame's, as one step of the layout
+        // history where one runs. The file is checked whole first, and a file that fails loads nothing and makes no step.
+        if (command == LayoutKeeps.ApplyRow)
+        {
+            if (Frame?.Invoke() is not { Keeps: not null } loading || argument == null || LayoutFiles.Read(argument) is not { } file) return;
+            string? refused = null;
+            void Load() => refused = loading.LoadLayouts(argument, System.Text.Encoding.UTF8.GetString(file));
+            if (LayoutStep != null) LayoutStep(LayoutKeeps.ApplyStep, Load); else Load();
+            if (refused != null) loading.Say(refused, true);
+            return;
+        }
         // ADR-D03.17 by a key: the preview view's stage shows its other state. A key holds it (the frame's key hold
         // ends it with the key's release); without a key it stays until the row runs again.
         if (command == PreviewFlips.Row)
         {
             if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);
+            return;
+        }
+        // C25 (LV1; D03-C-17): camera.zoom zooms the named view, or the one the keys go to, by the wheel's own notches
+        // (in, out, or the notches from its present zoom to a factor of its opening), within the wheel's limits.
+        // camera.center puts the view's picture back in the middle of its pane. Both are view only: neither reaches
+        // the session, the labels or the command log.
+        if (command == CameraRows.ZoomRow)
+        {
+            if (CameraRows.Zoom(argument) is { } ask)
+            {
+                string view = ask.View ?? Routed().Id;
+                if (ShellJumble.Zoom.Wheel(CoreView(view), CameraRows.Notches(ask, ZoomOf(view), ShellZoom.Step)))
+                    Frame?.Invoke()?.Say(CameraRows.Zoomed(view, ZoomOf(view)));
+            }
+            return;
+        }
+        if (command == CameraRows.CenterRow)
+        {
+            if (CameraRows.Center(argument, out string? named))
+            {
+                string view = named ?? Routed().Id;
+                ShellJumble.Pan.Reset(CoreView(view));
+                Frame?.Invoke()?.Say(CameraRows.Centred(view));
+            }
             return;
         }
         // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
@@ -206,12 +266,14 @@ public sealed class RowsC : IShellRows
         }
         if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
         ShellLocal.Linked = linked;
-        if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame) || ViewLink.Of(linked) is not { } mark) return;
+        // C24: where the mark takes a click its tooltip says so; the frame's line says the link alone.
+        if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame)
+            || ViewLink.Of(linked, frame.PressMarks.Contains(ViewLink.Glyph)) is not { } mark) return;
         var shown = new ViewMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
         bool marked = false;
         foreach (ViewFrame view in new[] { frame.Global, frame.Local })
             if (GodotObject.IsInstanceValid(view)) marked |= view.ReplaceMarks(ViewLink.Glyph, shown);
-        if (marked) frame.Say(mark.Tip);
+        if (marked) frame.Say(ViewLink.Of(linked)!.Tip);
     }
 
     /// <summary>
@@ -272,6 +334,9 @@ public sealed class RowsC : IShellRows
             ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
             ["pan_steps"] = ShellJumble.Pan.Steps,
+            // C25: the zoom each view is going to, as a factor of its opening, and the views whose picture is moved.
+            ["zoom"] = new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["Global"] = ZoomOf(ViewPresets.Global), ["Local"] = ZoomOf(ViewPresets.Local) },
+            ["panned"] = new[] { ViewPresets.Global, ViewPresets.Local }.Where(Panned).Select(CameraRows.Title).ToArray(),
             // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.
             ["local_plan"] = Plans?.Current.Name,
             ["auto_frame"] = ShellLocal.AutoFrame,
@@ -286,6 +351,17 @@ public sealed class RowsC : IShellRows
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };
+        // C25: the object object.locate selected in sample mode (none before one): its name, its orbit, where it is
+        // drawn, the line object.inspect says of it, and whether each view outlines it.
+        if (Sample?.Invoke() is { } looking)
+        {
+            var solving = looking.Solve.Demo.State;
+            views["located"] = looking.Solve.Located is { } located ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["object"] = located.Name, ["orbit"] = OrbitAtlas.Name(located.Orbit), ["at"] = OrbitAtlas.Position(located.Place(solving)),
+                ["line"] = ObjectRows.Line(solving, located), ["global"] = looking.Solve.LocatedIn.Global, ["local"] = looking.Solve.LocatedIn.Local,
+            } : null;
+        }
         if (Sample?.Invoke() is { Places: { } places } sample)
         {
             var state = sample.Solve.Demo.State;
@@ -303,6 +379,14 @@ public sealed class RowsC : IShellRows
             {
                 ["Global"] = Blocks(sample.Solve.GlobalBlocks),
                 ["Local"] = Blocks(sample.Solve.LocalBlocks),
+            };
+            // C22: the state marks each view draws beside its blocks, and the Library before its block rows' names.
+            views["block_marks"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = BlockMarks(sample.Solve.GlobalBlocks),
+                ["Local"] = BlockMarks(sample.Solve.LocalBlocks),
+                ["Library"] = sample.Solve.LibraryView.IsVisibleInTree()
+                    ? sample.Solve.LibraryView.ShownBlockMarks().Select(mark => Marked(mark.Record, mark.Role)).ToArray() : null,
             };
             // C10: the state arrow each view draws: its case by the ADR's letter, its two ends and its mark.
             views["arrow"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
@@ -331,6 +415,14 @@ public sealed class RowsC : IShellRows
             {
                 ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.PickLayerWords : null,
                 ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.PickLayerWords : null,
+            };
+            // C23: each main view's gesture row as shown (each gesture's icon and words, and how many of them carry
+            // a drawn glyph), every gesture of the view on the row's tooltip, and the view's zoom as the wheel asked
+            // for it with the largest factor the core's limit allows.
+            views["view_lines"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = ViewLine(frame.Global, HostLibrary.View),
+                ["Local"] = ViewLine(frame.Local, HostLibrary.Local),
             };
             // C14: the History dock's selection, the history view's binding (null while it is closed), the main
             // pair's binding (it carries none: the pair shows the committed state) and how many pieces the last sent
@@ -439,6 +531,18 @@ public sealed class RowsC : IShellRows
                 ["x"] = mark.X,
                 ["y"] = mark.Y,
             }).ToArray();
+
+    // The state marks a view's block layer draws (C22), or null when the view has no block layer or the layer is not
+    // shown: the block and the mark's word, in the order drawn. A block in none of the three states has no entry.
+    private static object?[]? BlockMarks(BlockLayer? layer) =>
+        layer is null || !GodotObject.IsInstanceValid(layer) || !layer.Visible ? null
+            : layer.StateMarks().Select(mark => Marked(mark.Block, mark.Role)).ToArray();
+
+    private static object? Marked(string block, string role) => new SortedDictionary<string, object?>(StringComparer.Ordinal)
+    {
+        ["block"] = block,
+        ["mark"] = role[(BlockStates.Group.Length + 1)..],
+    };
 
     // A view's state arrow as its layer draws it (C10), or null when the view has no arrow layer or the layer is not
     // shown. The places are shares of the layer, as the anchors' are. The dump carries no length: none is drawn as a

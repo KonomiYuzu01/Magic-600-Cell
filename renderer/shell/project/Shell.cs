@@ -196,6 +196,10 @@ public partial class Shell : Control
                 var frame = _chrome.Frame;
                 // ADR-D03 C4 and C6: track C's dump reads the frame (its pane heads and the texts that do not fit).
                 D03.RowsC.Frame = () => _chrome?.Frame;
+                // ADR-D03 C23: the views' lines name the pick and the menu only while a session is open.
+                D03.ViewLines.Session = () => _session;
+                // ADR-D03 D18: track D's dump reads the drag out of a view.
+                D03.RowsD.ViewDrag = _viewDrag;
                 frame.PaneMarksShown = true;
                 // Track C's hooks go with this chrome: cleared when its frame leaves the tree, unless a newer chrome set them.
                 var made = _chrome;
@@ -204,6 +208,8 @@ public partial class Shell : Control
                     if (!ReferenceEquals(_chrome, made)) return;
                     D03.RowsC.Sample = null;
                     D03.RowsC.Frame = null;
+                    D03.ViewLines.Session = null;
+                    D03.RowsD.ViewDrag = null;
                 };
                 frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
                     ? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;
@@ -654,9 +660,13 @@ public partial class Shell : Control
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
             _contextMenuPress = contextMenuOpen && left.Pressed;
         FollowGripInput(@event, menuPointer);
+        // ADR-D03 D18 (ADR-D01.58; D03-E-07): a left press on a sticker of the selected piece carries that sticker's
+        // typed reference out of the view. The camera and the pan take no part in that press, and its release is the
+        // drop: it is no click, and it stays unhandled so the control under the pointer takes the drop.
+        var carried = D02.ShellJumble.On && _session && !menuPointer && FollowViewDrag(@event);
         // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
-        var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));
+        var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
         if (turned)
         {
             GetViewport().SetInputAsHandled();
@@ -666,7 +676,7 @@ public partial class Shell : Control
         {
             switch (@event)
             {
-                case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:
+                case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:
                     if (SurfacePoint(up.Position) is { } at)
                     {
                         if (GripClick(up, at)) GetViewport().SetInputAsHandled();
@@ -763,6 +773,32 @@ public partial class Shell : Control
         var global = _camera.Follow(input, InOpening);
         var local = D02.ShellLocal.Own.Follow(input, InLocal);
         return global || local;
+    }
+
+    private readonly Magic600.Chrome.ViewDrag _viewDrag = new();
+
+    /// <summary>
+    /// ADR-D03 D18 (ADR-D01.58; D03-E-07): follows a left press that starts on a sticker of the selected piece. The
+    /// sticker is the hover pick at the press's own pixel, once it has returned; with no pick there, or another piece's,
+    /// the press is the camera's. Past the camera's three pixels the frame starts a drag that carries the sticker's
+    /// typed reference (<see cref="Magic600.Chrome.ScriptDrag.Carry"/>). Answers true for an event that belongs to
+    /// the reference drag.
+    /// </summary>
+    private bool FollowViewDrag(InputEvent input)
+    {
+        switch (input)
+        {
+            case InputEventMouseButton { ButtonIndex: MouseButton.Left } button:
+                if (!button.Pressed) return _viewDrag.Release();
+                var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;
+                return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),
+                    button.CtrlPressed, button.Position.X, button.Position.Y);
+            case InputEventMouseMotion motion when _viewDrag.Holds && (motion.ButtonMask & MouseButtonMask.Left) != 0:
+                if (_viewDrag.Move(motion.Position.X, motion.Position.Y) is { } reference && _chrome is { } chrome)
+                    Magic600.Chrome.ScriptDrag.Carry(chrome.Frame, reference);
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -1334,6 +1370,8 @@ public partial class Shell : Control
                 D02.ShellJumble.Pan.Refit(view, PaneSize(view), D02.ShellJumble.Zoom.Factor(view));
                 SendPan(library, view);
             }
+            // ADR-D03 C23: the views' lines say the zoom the wheel asked for, and the limit's where it allows less.
+            _chrome?.FollowViewLines();
         }
         // ADR-D02 B17: the selection and hover outlines, sent again for each revision a frame draws; a refusal (before
         // the first posed adoption) is retried at the next step.

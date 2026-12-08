@@ -199,14 +199,37 @@ def built_macro() -> str:
     return row["answer"]["value"]["screen"]
 
 
+# C25 (LV1; D03-C-17): LV1's fixture is built since sample mode carries out object.locate. The script runs the row with
+# no argument, which is refused for its form, and then with the piece the fixture's task names. It then runs the
+# shell's two camera rows: Global to twice its opening zoom, Local one notch out, the centre row on a picture that
+# was never moved (refused), and both zooms back, so the last picture is the opening's.
+LOCATE_BUILT = "lv1-locate"
+LOCATE_ROW, ZOOM_ROW, CENTER_ROW = "object.locate", "camera.zoom", "camera.center"
+LOCATE_FORM = "it takes a piece such as pc0012 or a position such as p0012 of the working orbit"
+NOT_PANNED = "Global's picture is in the middle of its pane already"
+ZOOM_STEP = 1.1
+ZOOMS = (("2", "Global", 2.0), ("local:out", "Local", 1 / ZOOM_STEP), (None, None, None), ("1", "Global", 1.0),
+         ("local:1", "Local", 1.0))
+
+
+def built_locate() -> tuple[str, str]:
+    """The piece the built locate fixture's task names, and the position its answer reads."""
+    row = next(row for row in _load("fixtures.json")["fixtures"] if row["id"] == LOCATE_BUILT)
+    return re.search(r"\bpc\d{4}\b", row["task"]).group(0), row["answer"]["value"]
+
+
 def fixtures_steps() -> list[dict]:
     """The script's steps, from the fixtures' file: each blocking row with no argument, then the lock row, then the
-    save row with no preview, a preview, and the save row again."""
+    save row with no preview, a preview, and the save row again; then the locate row with no argument and with the
+    built fixture's piece, and the camera rows (ZOOMS, the centre row where it names no zoom)."""
     name = built_macro()
     return [{"wait_ms": 1500}, *({"command": row} for row in blocking_rows()),
             {"command": LOCK_ROW, "argument": built_lock()[0]}, {"wait_ms": 500},
             {"command": SAVE_ROW, "argument": name}, {"command": PREVIEW_ROW, "argument": PREVIEW_OF},
-            {"command": SAVE_ROW, "argument": name}, {"wait_ms": 500}]
+            {"command": SAVE_ROW, "argument": name}, {"wait_ms": 500},
+            {"command": LOCATE_ROW}, {"command": LOCATE_ROW, "argument": built_locate()[0]},
+            *({"command": ZOOM_ROW, "argument": zoom} if zoom else {"command": CENTER_ROW} for zoom, _, _ in ZOOMS),
+            {"wait_ms": 500}]
 
 
 def row_labels() -> dict[str, str]:
@@ -219,7 +242,10 @@ def row_labels() -> dict[str, str]:
 def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """E11 in sample mode: every row that blocks a fixture is refused as a build gap and locks nothing, and the lock
     row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells. B15: the save
-    row is refused while there is no preview, and after a preview it puts the fixture's name on the screen. `source`
+    row is refused while there is no preview, and after a preview it puts the fixture's name on the screen. C25: the
+    locate row is refused for its form with no argument, and with the fixture's piece the dump names the piece as the
+    located object at the place the fixture's answer reads; the camera rows move each view's zoom and the centre
+    row is refused while no picture is moved. `source`
     is d02_run's data and holds no script, so the script's steps are read from its file in d02_scripts/, the one
     place this script is played from (see glance.played)."""
     steps = fixtures_steps()
@@ -264,6 +290,33 @@ def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[
     for at in range(save_at, len(dumps)):
         if name not in screen(dumps[at]):
             problems.append(f"step {at}: after {SAVE_ROW} the screen does not show {name!r}")
+    # C25: the locate row with no argument, then with the piece; then the camera rows, one dump each.
+    piece, place = built_locate()
+    form_at, locate_at = save_at + 2, save_at + 3
+
+    def views(dump: dict) -> dict:
+        return (dump.get("d03") or {}).get("c_views") or {}
+    for at, dump in enumerate(dumps[:locate_at]):
+        if views(dump).get("located") is not None:
+            problems.append(f"step {at}: an object is located before {LOCATE_ROW} names one")
+    if f"{labels[LOCATE_ROW]}: {LOCATE_FORM}" not in said(dumps[form_at]):
+        problems.append(f"step {form_at}: {LOCATE_ROW} with no argument is not refused for its form")
+    if not any(text.startswith(f"Located: {piece} of ") and f" is at {place}" in text for text in said(dumps[locate_at])):
+        problems.append(f"step {locate_at}: {LOCATE_ROW} {piece} does not say where the piece is")
+    for at in range(locate_at, len(dumps)):
+        located = views(dumps[at]).get("located") or {}
+        if (located.get("object"), located.get("at")) != (piece, place):
+            problems.append(f"step {at}: after {LOCATE_ROW} {piece} the dump does not name it as located at {place}")
+    zoom = {"Global": 1.0, "Local": 1.0}
+    for at, (asked, view, factor) in enumerate(ZOOMS, locate_at + 1):
+        if asked is None:
+            if f"{labels[CENTER_ROW]}: {NOT_PANNED}" not in said(dumps[at]) or views(dumps[at]).get("panned") != []:
+                problems.append(f"step {at}: {CENTER_ROW} on a picture that was never moved is not refused")
+        else:
+            zoom[view] = factor
+        read = views(dumps[at]).get("zoom") or {}
+        if any(not isinstance(read.get(name), (int, float)) or abs(read[name] - want) > 1e-6 for name, want in zoom.items()):
+            problems.append(f"step {at}: the views' zoom reads {read}, not {zoom}")
     return problems
 
 

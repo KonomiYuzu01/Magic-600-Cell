@@ -264,13 +264,22 @@ public sealed class SetupSearch
 // load that file whole takes the one row from it.
 public static class HistoryRows
 {
-    public static void AddDrafts(CommandRegistry registry, string d03Rows)
+    public static void AddDrafts(CommandRegistry registry, string d03Rows) => Take(registry, d03Rows, HistoryWord.CopyRow);
+
+    // One row of ADR-D03's draft file, by its id, for a registry that does not load the file whole.
+    internal static void Take(CommandRegistry registry, string d03Rows, string id)
     {
         using JsonDocument d = J.Parse(d03Rows);
-        JsonElement[] rows = d.RootElement.GetProperty("commands").EnumerateArray().Where(r => J.Text(r, "id") == HistoryWord.CopyRow).ToArray();
-        if (rows.Length != 1) throw J.Error(HistoryWord.CopyRow, "the draft row missing from command-rows-d03.json");
-        if (!registry.Commands.ContainsKey(HistoryWord.CopyRow)) registry.AddRows(JsonSerializer.Serialize(new { commands = rows }));
+        JsonElement[] rows = d.RootElement.GetProperty("commands").EnumerateArray().Where(r => J.Text(r, "id") == id).ToArray();
+        if (rows.Length != 1) throw J.Error(id, "the draft row missing from command-rows-d03.json");
+        if (!registry.Commands.ContainsKey(id)) registry.AddRows(JsonSerializer.Serialize(new { commands = rows }));
     }
+}
+
+// ADR-D03 A22: the palette's "Show all" switch is a draft row of ADR-D03's file (CR-D03-22), taken the same way.
+public static class PaletteRows
+{
+    public static void AddDrafts(CommandRegistry registry, string d03Rows) => HistoryRows.Take(registry, d03Rows, PaletteSelection.ShowAllRow);
 }
 
 public static class SetupRows

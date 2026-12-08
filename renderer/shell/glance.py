@@ -2,7 +2,9 @@
 
 The kit is tools/looklab/data/learn/glance.json: the card's six questions, the states of the sample's solving surface
 with the truth of each, the appearance arms (both families; normal, the three colour-vision simulations and high
-contrast; the compact density), the screening protocol and the owner's card. A frame is one state under one arm.
+contrast; the compact density), the other arm of each of the two comparisons the test settles (D17: the rail with a
+tick every five cells, ADR-D03.31; the strip as a row with the views stacked, ADR-D03.27), the screening protocol and
+the owner's card. A frame is one state under one arm.
 
 This file makes the frames and reads them:
 
@@ -15,9 +17,11 @@ This file makes the frames and reads them:
 - `truth(dump)` reads from a frame's dump what the screen says: the working orbit and the orbits locked as a whole
   from the rail, where the Wanted piece is and the Target frame from the strip, and the Draft line's lit route mark
   (E11's dump field). `expect` is each script's expectation: every frame's dump says what the kit states for its
-  state, under the arm the frame names, at the kit's density.
+  state, under the arm the frame names, at the kit's density; the rail has ticks and the views are stacked in the
+  frames of those arms only, and a script leaves the sample with no ticks and the views side by side.
 - `brief(kit)` is what a screening agent is given: the questions and their answer forms, and nothing else.
-- `score(kit, answers)` scores answers against the kit's truth, by question and by arm, against the pass bar.
+- `score(kit, answers)` scores answers against the kit's truth, by question and by arm, against the pass bar, and
+  sets each comparison's two arms side by side on the questions that comparison's instrument answers.
 
     python renderer/shell/glance.py --frames            the frame list
     python renderer/shell/glance.py --brief             the screening agent's brief
@@ -51,6 +55,12 @@ WHOLE = re.compile(r"^(O\d\d) lock: whole orbit$")
 PLACE = re.compile(r"^(?:at (p\d{4})|in (Target|A|B))$")
 FRAME_WORDS = ("Home", "Captured")
 FINDER = "overlay:CommandPalette"
+# D17: the comparison arms. The rail's tick arm is the one arm no row of the product sets: a script's "arm" step
+# switches it (D02Driver.RailTicksArm), and with it on a tick stands before every fifth cell of the rail's 35
+# (RailTicks.Every). The strip's row arm is the pair stacked, which the sample's own layout rows set.
+RAIL_TICKS = "rail.ticks"
+TICKS = [5, 10, 15, 20, 25, 30]
+PAIRS = ("side", "stacked")
 
 
 def load(path: Path = KIT) -> dict:
@@ -103,6 +113,27 @@ def problems(kit: dict) -> list[str]:
         found.append("the shipped tuning presets do not read: " + PRESETS.relative_to(ROOT).as_posix())
     elif kit.get("family_row") != "tuning.preset.apply" or any(shipped.get(f) != f for f in kit.get("families", [])):
         found.append("a family is not the id of a shipped tuning preset of that family, applied by tuning.preset.apply")
+    conditions = kit.get("conditions", [])
+    named = [c.get("id") for c in conditions]
+    if not named or named[0] != "normal" or len(set(named)) != len(named) or any(not re.fullmatch(r"[a-z]+(-[a-z]+)*", str(i)) for i in named) \
+            or any(c.get("arm", RAIL_TICKS) != RAIL_TICKS or c.get("pair", PAIRS[1]) != PAIRS[1] for c in conditions) \
+            or any(not (isinstance(row, list) and len(row) == 2 and isinstance(row[0], str))
+                   for c in conditions for row in [*c.get("prepare", []), *c.get("rows", [None]), *c.get("after", [None])]):
+        found.append("the conditions are not distinct arms after normal, each with its rows, and at most the rail's tick arm and the stacked pair")
+    # A condition's `prepare` rows start a run that takes time (a sample program's run goes through the run queue),
+    # so a wait of its own follows them. Its length is not the frames' wait, so a dump of it is never read as a frame.
+    wait = kit.get("prepare_ms")
+    if any("prepare" in c for c in conditions) and not (isinstance(wait, int) and not isinstance(wait, bool)
+                                                         and 1000 <= wait <= 60000 and wait != kit.get("wait_ms")):
+        found.append("the wait after a condition's prepare rows is not a second or more, apart from the frames' wait")
+    # A comparison sets the built arm (normal) beside one other arm, on the questions its instrument answers; every
+    # condition that is a comparison's arm belongs to one comparison.
+    compared = kit.get("comparisons", [])
+    others = [c.get("id") for c in conditions if "arm" in c or "pair" in c]
+    if sorted(str(c.get("condition")) for c in compared) != sorted(map(str, others)) \
+            or any(c.get("baseline") != "normal" or not c.get("clause") or not c.get("questions")
+                   or not set(c.get("questions", [])) <= set(QUESTIONS[:-1]) for c in compared):
+        found.append("a comparison is not normal against one comparison arm of the kit, on questions of the card")
     total = len(states) * len(kit.get("families", [])) * len(kit.get("conditions", []))
     if not 0 < total <= kit.get("frame_cap", 0) or kit.get("frame_cap") != 300:
         found.append(f"{total} frames against the cap of 300")
@@ -124,7 +155,13 @@ def steps(kit: dict, state: dict) -> tuple[list[dict], dict[str, int]]:
 
     Each family is named before its arms, the first one too: the product starts in the family of the system's light
     or dark setting (ADR-D01.50), so a script that only stepped to the next family would show the families in an
-    order that depends on the machine. The row that names a family is the shipped tuning preset of its name."""
+    order that depends on the machine. The row that names a family is the shipped tuning preset of its name.
+
+    A condition's rows run before its wait and its `after` rows after it. A condition with an `arm` (D17: the rail's
+    ticks) also switches that arm on before the wait and off after it, by the driver's "arm" step. A condition's
+    `prepare` rows run first, with the kit's prepare wait after them: the row of a sample program starts a run in the
+    run queue, and the run has to end before the next row can take what it prepared (the strip's row arm, as C20's
+    script does it)."""
     def row(pair: list) -> dict:
         return {"command": pair[0]} if pair[1] is None else {"command": pair[0], "argument": pair[1]}
 
@@ -133,9 +170,16 @@ def steps(kit: dict, state: dict) -> tuple[list[dict], dict[str, int]]:
     for family in kit["families"]:
         out.append(row([kit["family_row"], family]))
         for condition in kit["conditions"]:
+            if condition.get("prepare"):
+                out += [row(pair) for pair in condition["prepare"]]
+                out.append({"wait_ms": kit["prepare_ms"]})
             out += [row(pair) for pair in condition["rows"]]
+            if "arm" in condition:
+                out.append({"arm": condition["arm"], "on": True})
             out.append({"wait_ms": kit["wait_ms"]})
             at[f"{state['id']}-{family}-{condition['id']}"] = len(out)
+            if "arm" in condition:
+                out.append({"arm": condition["arm"], "on": False})
             out += [row(pair) for pair in condition["after"]]
     return out, at
 
@@ -144,9 +188,10 @@ def script(kit: dict, state: dict) -> dict:
     return {"format": "magic600-d02-script/1", "name": name(state["id"]), "puzzle": "jumble-off",
             "resolution": RESOLUTION,
             "note": "ADR-D03 E10 in sample mode (ADR-D03.63): the glance kit's state " + state["id"] + ", shown under "
-                    "each appearance arm in turn (both families; normal, the three colour-vision simulations and high "
-                    "contrast). Written by renderer/shell/glance.py from tools/looklab/data/learn/glance.json; each "
-                    "arm's wait is a frame, and its dump says what the kit states for the state.",
+                    "each arm in turn (both families; normal, the three colour-vision simulations, high contrast, "
+                    "the rail with a tick every five cells and the strip as a row with the views stacked). Written by "
+                    "renderer/shell/glance.py from tools/looklab/data/learn/glance.json; each arm's wait is a frame, "
+                    "and its dump says what the kit states for the state.",
             "steps": steps(kit, state)[0]}
 
 
@@ -208,10 +253,15 @@ def drawn(dump: dict) -> dict:
 
 
 def arm(dump: dict) -> dict:
-    """The arm a dump shows: the theme family, the simulation held (or none), high contrast and the density."""
+    """The arm a dump shows: the theme family, the simulation held (or none), high contrast and the density; and for
+    the comparisons (D17) the rail's cells with a tick before them, by their place in the rail, and the pair's
+    arrangement."""
+    rail = ((dump.get("d03") or {}).get("d") or {}).get("rail") or []
     return {"family": (dump.get("scene_look") or {}).get("theme"),
             "simulating": (dump.get("tuning") or {}).get("simulating"),
-            "high_contrast": drawn(dump).get("high_contrast"), "density": drawn(dump).get("density")}
+            "high_contrast": drawn(dump).get("high_contrast"), "density": drawn(dump).get("density"),
+            "ticks": [i for i, cell in enumerate(rail) if isinstance(cell, dict) and cell.get("tick") is True],
+            "pair": ((dump.get("d03") or {}).get("c_views") or {}).get("pair")}
 
 
 def played(script: str) -> list | None:
@@ -229,8 +279,9 @@ def played(script: str) -> list | None:
 
 def expect(script: str, dumps: list[dict]) -> list[str]:
     """A glance script's expectation: the script is the kit's, and each frame's dump is its wait's, shows the arm
-    the frame names (the family, the simulation, high contrast) at the kit's density, and says what the kit states
-    for the state."""
+    the frame names (the family, the simulation, high contrast; the rail's ticks and the stacked pair in the frames
+    of those arms and in no other) at the kit's density, and says what the kit states for the state. The script's
+    last dump shows no ticks and the views side by side: it leaves the sample as it found it."""
     kit = load()
     mine = next((s for s in kit["states"] if name(s["id"]) == script), None)
     if mine is None:
@@ -242,6 +293,7 @@ def expect(script: str, dumps: list[dict]) -> list[str]:
         return [f"{len(dumps)} dumps for {len(wanted_steps)} steps"]
     found = []
     wanted = stated(kit, mine["id"])
+    conditions = {c["id"]: c for c in kit["conditions"]}
     for frame in (f for f in frames(kit) if f["state"] == mine["id"]):
         dump = dumps[frame["dump"]]
         if dump.get("do") != f"wait {kit['wait_ms']} ms":
@@ -257,9 +309,18 @@ def expect(script: str, dumps: list[dict]) -> list[str]:
             found.append(f"{frame['id']}: high contrast reads {shown['high_contrast']!r}")
         if shown["density"] != kit["density"]:
             found.append(f"{frame['id']}: the density is {shown['density']!r}, not {kit['density']!r}")
+        ticks = TICKS if conditions[frame["condition"]].get("arm") == RAIL_TICKS else []
+        if shown["ticks"] != ticks:
+            found.append(f"{frame['id']}: the rail's ticks stand before the cells at {shown['ticks']!r}, not {ticks!r}")
+        pair = conditions[frame["condition"]].get("pair", PAIRS[0])
+        if shown["pair"] != pair:
+            found.append(f"{frame['id']}: the pair is {shown['pair']!r}, not {pair!r}")
         for question, value in said.items():
             if value != wanted[question]:
                 found.append(f"{frame['id']}: {question} reads {value!r}; the kit states {wanted[question]!r}")
+    left = arm(dumps[-1])
+    if (left["ticks"], left["pair"]) != ([], PAIRS[0]):
+        found.append(f"the script leaves the rail's ticks at {left['ticks']!r} and the pair {left['pair']!r}")
     return found
 
 
@@ -293,7 +354,11 @@ def normal(question: str, value) -> object:
 def score(kit: dict, answers: dict) -> dict:
     """Answers against the kit's truth: for each frame answered, each question right or wrong; then the share right
     by question, by condition and by family, and over all. An unanswered question is wrong. A frame the kit does not
-    list is refused."""
+    list is refused.
+
+    `by_comparison` sets each comparison's two arms side by side (D17): the share right in the frames of the built
+    arm (normal) and in the frames of the other arm, counted on the comparison's own questions only, which are the
+    ones its instrument answers. It is a count of the answers given, and it decides nothing."""
     listed = {frame["id"]: frame for frame in frames(kit)}
     unknown = sorted(set(answers) - set(listed))
     if unknown:
@@ -315,6 +380,10 @@ def score(kit: dict, answers: dict) -> dict:
         for question, ok in right.items():
             for key in (("all",), ("question", question), ("condition", frame["condition"]), ("family", frame["family"])):
                 count(key, ok)
+        for comparison in kit.get("comparisons", []):
+            if frame["condition"] in (comparison["baseline"], comparison["condition"]):
+                for question in comparison["questions"]:
+                    count(("comparison", comparison["clause"], frame["condition"]), right[question])
 
     def share(key: tuple) -> dict:
         right, asked = tally.get(key, (0, 0))
@@ -329,6 +398,10 @@ def score(kit: dict, answers: dict) -> dict:
             "by_question": {q: share(("question", q)) for q in QUESTIONS},
             "by_condition": {c["id"]: share(("condition", c["id"])) for c in kit["conditions"]},
             "by_family": {f: share(("family", f)) for f in kit["families"]},
+            "by_comparison": {c["clause"]: {"questions": c["questions"],
+                                            "built": share(("comparison", c["clause"], c["baseline"])),
+                                            "other": share(("comparison", c["clause"], c["condition"]))}
+                              for c in kit.get("comparisons", [])},
             "rows": rows}
 
 

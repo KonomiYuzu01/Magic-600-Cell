@@ -11,6 +11,10 @@ public sealed partial class OrbitRail : PanelContainer
 {
     public SolvingDemo Demo { get; }
     public OrbitJump Jump { get; } = new();
+    // ADR-D03 A23: the same jump armed by its row, with no key held. The label beside the rail's own says either.
+    public const string JumpLabel = "RailJump";
+    private ArmedJump? armed;
+    public ArmedJump Armed => armed ??= new ArmedJump(Jump);
     public bool ByOrbitId { get; private set; }
     public int? Expanded { get; private set; }
     public int? Hovered => cells.Hover;
@@ -27,7 +31,7 @@ public sealed partial class OrbitRail : PanelContainer
         column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 0); AddChild(column);
         var top = new HBoxContainer(); column.AddChild(top);
         head = ChromeWidgets.Text("", "MicroLabel", true); head.SizeFlagsHorizontal = SizeFlags.ExpandFill; top.AddChild(head);
-        typed = ChromeWidgets.Text("", "ReadoutLabel"); top.AddChild(typed);
+        typed = ChromeWidgets.Text("", "ReadoutLabel"); typed.Name = JumpLabel; top.AddChild(typed);
         order = new Button { Name = "RailOrder", ThemeTypeVariation = "ToolButton", TooltipText = "A setting: the seed stage order, or orbit-id order. The state never changes the order." };
         order.Pressed += () => SetOrder(!ByOrbitId); top.AddChild(order);
         cells = new RailCells(this, tokens); column.AddChild(cells);
@@ -47,6 +51,11 @@ public sealed partial class OrbitRail : PanelContainer
     // placeholder instrument, in the box of the rail's own group glyph. Off, the rail draws its own glyph.
     public bool Instruments { get => instruments; set { if (instruments == value) return; instruments = value; Refresh(); } }
     private bool instruments;
+    // ADR-D03 D17 (ADR-D03.31, .63): the tick arm of the glance test's comparison. A host turns it on, and the rail
+    // then draws a tick at the boundary before every fifth cell. It is off by default (ADR-D03.31: no ticks), no row
+    // of the product sets it, and no layout or setting stores it.
+    public bool Ticks { get => ticks; set { if (ticks == value) return; ticks = value; Refresh(); } }
+    private bool ticks;
     // The instrument each cell draws, in the rail's order: null where a cell draws the rail's own glyph.
     public IReadOnlyList<string?> Glyphs => Cells().Select(cell => instruments ? InstrumentRoles.Orientation(cell.Group) : null).ToArray();
     public void Recolour() => Refresh();
@@ -114,13 +123,26 @@ public sealed partial class OrbitRail : PanelContainer
 
     // A held orbit key followed by two digits selects the working orbit. While the key is held the digits are the
     // rail's, and the rail says so beside its label: no key changes meaning silently.
+    // A23: the row arms the same jump with no key held. It lets go after its second digit, on Esc, before a key that
+    // a text field would take, and when the rail is not on screen to say it.
     public override void _Input(InputEvent @event)
     {
-        if (@event is not InputEventKey key || !IsVisibleInTree()) return;
+        if (@event is not InputEventKey key) return;
+        if (!IsVisibleInTree()) { if (Armed.Armed) LetGo(); return; }
+        if (Armed.Armed && key.Pressed)
+        {
+            bool escape = key.PhysicalKeycode == Key.Escape;
+            if (escape || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit)
+            {
+                LetGo();
+                if (escape) GetViewport().SetInputAsHandled();
+                return;
+            }
+        }
         if (key.PhysicalKeycode == Key.O && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed)
         {
             if (key.Pressed && GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit) return;
-            if (key.Pressed && !key.Echo) Jump.Hold(); else if (!key.Pressed) Jump.Release();
+            if (key.Pressed && !key.Echo) Armed.Hold(); else if (!key.Pressed) Armed.Release();
             if (!key.Echo) Refresh();
             GetViewport().SetInputAsHandled(); return;
         }
@@ -134,9 +156,14 @@ public sealed partial class OrbitRail : PanelContainer
     // The same jump for a host that feeds the digits itself (a test, a key map).
     public void Type(int digit)
     {
-        if (Jump.Digit(digit) is { } orbit) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
+        if (Armed.Digit(digit) is { } orbit) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
         Refresh();
     }
+
+    /// <summary>A23: the jump's row. The rail shows the armed jump as it shows the held key.</summary>
+    public void Arm() { Armed.Arm(); Refresh(); }
+
+    public void LetGo() { Armed.LetGo(); Refresh(); }
 
     public string Tip(int orbit)
     {
@@ -151,6 +178,8 @@ internal sealed partial class RailCells : Control
     private readonly OrbitRail rail; private readonly Func<TokenSet> tokens;
     // The half side of the box a cell's group glyph is drawn in.
     public const int GlyphRadius = 5;
+    // The length of a tick of the tick arm (D17), at each edge of the rail.
+    public const int TickLength = 4;
     public int? Hover { get; private set; }
 
     public RailCells(OrbitRail rail, Func<TokenSet> tokens)
@@ -204,6 +233,12 @@ internal sealed partial class RailCells : Control
             if (Hover == cell.Orbit) DrawRect(box, t.C("strip.link"), false, 1);
             if (touches.Contains(cell.Orbit)) DrawLine(new Vector2(x + 3, 1), new Vector2(x + step - 3, 1), t.C("strip.link"), 2);
             if (touchedBy.Contains(cell.Orbit)) DrawLine(new Vector2(x + 3, h - 1), new Vector2(x + step - 3, h - 1), t.C("strip.link"), 2);
+            // D17: the tick arm. A tick at the cell's left boundary, at the rail's top and bottom edges.
+            if (rail.Ticks && RailTicks.Before(i))
+            {
+                DrawLine(new Vector2(x, 0), new Vector2(x, TickLength), t.C("rail.cell.id"), 1);
+                DrawLine(new Vector2(x, h - TickLength), new Vector2(x, h), t.C("rail.cell.id"), 1);
+            }
         }
     }
 

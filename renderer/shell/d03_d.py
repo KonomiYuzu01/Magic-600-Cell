@@ -738,8 +738,15 @@ ON_FIXTURE: set = set()
 # kind's word and the placeholder's letter. The kind's word stays at the end of the row.
 INSTRUMENTS = "d03-d-instruments"
 INSTRUMENTS_BRANCH = "Sets"
+# C22 (ADR-D03.23; ADR-D01.69): the block marks. Selecting the sample's block in the Library makes it the active block;
+# selecting the sample's first macro again gives the selection back.
+INSTRUMENTS_BLOCK, INSTRUMENTS_MACRO = "Corner block", "Three-cycle A"
 INSTRUMENTS_STEPS = ["start", "wait 3000 ms", "command macro.base.open", f"command library.branch.toggle {INSTRUMENTS_BRANCH}",
-                     f"command library.branch.toggle {INSTRUMENTS_BRANCH}"]
+                     f"command library.branch.toggle {INSTRUMENTS_BRANCH}", f"command macro.select {INSTRUMENTS_BLOCK}",
+                     f"command macro.select {INSTRUMENTS_MACRO}"]
+# The step at which the block is selected, and the one at which it no longer is.
+INSTRUMENTS_SELECTED, INSTRUMENTS_UNSELECTED = 5, 6
+INSTRUMENTS_SELECTED_MARK = {"block": INSTRUMENTS_BLOCK, "mark": "selected"}
 # The step at which the Sets branch is open, and those at which the Library shows with it folded.
 INSTRUMENTS_OPEN, INSTRUMENTS_FOLDED = 3, (2, 4)
 # The sample Library's sets (Chrome/Model/Library.cs): each row's name, its kind's word and its glyph's letter.
@@ -753,11 +760,43 @@ def set_mark(word: str, letter: str) -> str:
     return f"{word} (placeholder glyph {letter})"
 
 
+def block_mark_lists(dump: dict) -> dict:
+    """The dump's block marks (d03.c_views.block_marks): for Global, Local and the Library, the marks each draws."""
+    marks = (((dump.get("d03") or {}).get("c_views") or {}).get("block_marks"))
+    return marks if isinstance(marks, dict) else {}
+
+
+def selected_block_problems(i: int, dump: dict, said: list[str], marks: list[str]) -> list[str]:
+    """C22 at the step that selects the sample's block: its Library row shows the selected mark alone, before its
+    name, and each view that draws the block shows the same mark beside it."""
+    problems = []
+    lists = block_mark_lists(dump)
+    if lists.get("Library") != [INSTRUMENTS_SELECTED_MARK]:
+        problems.append(f"step {i}: the Library's block marks are {lists.get('Library')!r}, not the selected block's one")
+    word = set_mark("selected", "S")
+    if marks != [word]:
+        problems.append(f"step {i}: the placeholder glyphs on screen read {marks!r}, not the selected mark alone")
+    elif INSTRUMENTS_BLOCK not in said[said.index(word) + 1:said.index(word) + 3]:
+        problems.append(f"step {i}: the selected mark does not stand before {INSTRUMENTS_BLOCK}: {said[said.index(word):said.index(word) + 3]!r}")
+    blocks = ((dump.get("d03") or {}).get("c_views") or {}).get("blocks") or {}
+    for view in ("Global", "Local"):
+        drawn = {str(mark.get("block")) for mark in blocks.get(view) or []}
+        shown = lists.get(view)
+        if not isinstance(shown, list):
+            problems.append(f"step {i}: {view} lists no block marks")
+        elif (INSTRUMENTS_SELECTED_MARK in shown) is not (INSTRUMENTS_BLOCK in drawn):
+            problems.append(f"step {i}: {view} draws {sorted(drawn)} and marks {shown!r}: the selected block's mark does "
+                            "not follow its outline")
+    return problems
+
+
 def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """D15 in sample mode (ADR-D03.23): at every step the rail shows and each of its 35 cells names its own group's
     orientation glyph. With the Sets branch open, each of the sample's three set rows begins with its set-kind
     glyph, then its name, and ends with its kind's word; no other row carries a glyph. With the branch folded no
-    glyph shows. No step counts an error."""
+    glyph shows. No step counts an error. C22: until the sample's block is selected no block mark shows anywhere;
+    selected, its Library row and each view that draws it show the selected mark; with the selection given back the
+    mark is gone."""
     steps = [dump.get("do") for dump in dumps]
     if steps != INSTRUMENTS_STEPS:
         return [f"the steps written were {steps}"]
@@ -785,6 +824,12 @@ def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> li
                 problems.append(f"step {i}: the left dock shows {library.get('left_dock')!r}, not the Library panel")
             if (INSTRUMENTS_BRANCH in library.get("open", [])) is not (i == INSTRUMENTS_OPEN):
                 problems.append(f"step {i}: the {INSTRUMENTS_BRANCH} branch is {'folded' if i == INSTRUMENTS_OPEN else 'open'}")
+        if i == INSTRUMENTS_SELECTED:
+            problems += selected_block_problems(i, dump, said, marks)
+            continue
+        lists = block_mark_lists(dump)
+        if any(lists.get(place) for place in ("Global", "Local", "Library")) or not all(place in lists for place in ("Global", "Local", "Library")):
+            problems.append(f"step {i}: with no block in a state the block marks read {lists!r}")
         if i != INSTRUMENTS_OPEN:
             if marks:
                 problems.append(f"step {i}: a set-kind glyph shows with no set row: {marks!r}")
@@ -905,6 +950,106 @@ def expect_restore(dumps: list[dict], source: dict, state: str | None) -> list[s
 
 EXPECT[RESTORE] = expect_restore
 IN_SAMPLE_MODE.add(RESTORE)
+
+
+# D18 (ADR-D01.58; D03-E-07): a drag out of a view into the editor. The dump's `d03.d_view_drag` object holds the
+# drag as the shell follows it: how many started, the reference the last one carried, whether a press waits for its
+# three pixels, whether a drag waits for its release, and whether the window has a drag in hand.
+VIEW_DRAG = "d03-d-view-drag"
+VIEW_DRAG_STEPS = ["start", "wait 2500 ms", "click 0.02 0.02", "wait 800 ms", "pointer move at 0.02 0.02", "wait 801 ms",
+                   "pointer press", "pointer move at 0.06 0.06", "command work.layout.set layout:script", "wait 1500 ms",
+                   "pointer move to Code", "wait 400 ms", "pointer release", "wait 802 ms", "drag 160 0", "wait 803 ms",
+                   "click 0.02 0.02", "wait 804 ms"]
+VIEW_DRAG_KEYS = {"started", "last", "armed", "carrying", "dragging"}
+# The steps by what the drag is at each: nothing yet, the press armed, the drag in hand, and after the drop.
+_PRESSED, _STARTED, _DROPPED = 6, 7, 12
+VIEW_DRAG_SELECTED, VIEW_DRAG_HOVERED, VIEW_DRAG_LAYOUT, VIEW_DRAG_TURNED = 3, 5, 9, 15
+VIEW_DRAG_PANE = "editor"
+
+
+def view_drag(dump: dict):
+    return (dump.get("d03") or {}).get("d_view_drag")
+
+
+def reference_lines(dump: dict, reference: str) -> list[str]:
+    """The screen's lines that hold the reference beside other text: the editor's text in view. The small label a
+    drag carries at the pointer is the reference alone, and is no such line."""
+    return [words for _group, words in map(tuple, dump.get("lines") or []) if reference in words and words != reference]
+
+
+def expect_view_drag(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D18 in sample mode on the base puzzle. The corner click selects a sticker and the pointer at rest there hovers
+    a sticker of the same piece. The press arms the drag and starts none; the move past three pixels starts one
+    drag, which carries the reference of the sticker under the pointer, and the window has it in hand until the
+    release. From the press to the release the camera does not turn or pan and the selection stays. The Script
+    layout shows the editor; before the release no text on screen holds the reference beside other words, and
+    after it the editor's text in view holds it once. The left drag from the opening's centre then turns the camera
+    and starts no reference drag, and its release is no click. The error lamp counts no failure."""
+    if [dump.get("do") for dump in dumps] != VIEW_DRAG_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the view drag's script runs outside sample mode")
+    drags = [view_drag(dump) for dump in dumps]
+    for i, (dump, drag) in enumerate(zip(dumps, drags)):
+        errors = dump.get("errors", {})
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {i}: error lamp is {errors!r}")
+        if not isinstance(drag, dict) or set(drag) != VIEW_DRAG_KEYS:
+            problems.append(f"step {i}: the drag's fields are {drag!r}, expected {sorted(VIEW_DRAG_KEYS)}")
+    if any("the drag's fields" in problem for problem in problems):
+        return problems
+    selection = (dumps[VIEW_DRAG_SELECTED].get("pick") or {}).get("selection")
+    hover = (dumps[VIEW_DRAG_HOVERED].get("pick") or {}).get("hover")
+    if selection is None:
+        return problems + [f"step {VIEW_DRAG_SELECTED}: the corner click selected no sticker"]
+    if hover is None or hover.get("piece") != selection.get("piece"):
+        return problems + [f"step {VIEW_DRAG_HOVERED}: the pointer at rest on the corner hovers {hover!r}, not a sticker of the "
+                           f"selected piece {selection.get('piece')}"]
+    reference = f"sticker({hover.get('sticker')})"
+    for i, drag in enumerate(drags):
+        started = 0 if i < _STARTED else 1
+        expected = {"started": started, "last": reference if started else None, "armed": i == _PRESSED,
+                    "carrying": _STARTED <= i < _DROPPED, "dragging": _STARTED <= i < _DROPPED}
+        if drag != expected:
+            problems.append(f"step {i} ({VIEW_DRAG_STEPS[i]}): the drag is {drag}, expected {expected}")
+    # From the press to the release: the camera is still, nothing pans and the selection stays.
+    rest = dumps[VIEW_DRAG_HOVERED]
+    for i in range(_PRESSED, _DROPPED + 1):
+        dump = dumps[i]
+        turned = dump.get("camera_turns", 0) - rest.get("camera_turns", 0)
+        panned = ((dump.get("d03") or {}).get("c_views") or {}).get("pan_steps", 0) - ((rest.get("d03") or {}).get("c_views") or {}).get("pan_steps", 0)
+        if turned != 0 or panned != 0:
+            problems.append(f"step {i} ({VIEW_DRAG_STEPS[i]}): the reference drag turned the camera by {turned} steps and panned by {panned}")
+        if (dump.get("pick") or {}).get("selection") != selection:
+            problems.append(f"step {i} ({VIEW_DRAG_STEPS[i]}): the selection changed during the reference drag")
+    # The Script layout shows the editor, and the pointer found its text.
+    for i in range(VIEW_DRAG_LAYOUT, len(dumps)):
+        centre = ((dumps[i].get("d03") or {}).get("c_views") or {}).get("centre")
+        if VIEW_DRAG_PANE not in str(centre):
+            problems.append(f"step {i}: the centre is {centre!r}, with no {VIEW_DRAG_PANE} pane")
+    # The reference reaches the editor at the release, once.
+    for i, dump in enumerate(dumps):
+        held = reference_lines(dump, reference)
+        if i < _DROPPED and held:
+            problems.append(f"step {i}: a text on screen holds {reference} before the drop: {held!r}")
+        if i >= _DROPPED and (len(held) != 1 or held[0].count(reference) != 1):
+            problems.append(f"step {i}: after the drop {len(held)} texts in view hold {reference}"
+                            + (f", the first {held[0].count(reference)} times" if held else ""))
+    # The drag from the opening's centre is the camera's, and its release is no click.
+    before, after = dumps[VIEW_DRAG_TURNED - 2], dumps[VIEW_DRAG_TURNED]
+    if after.get("camera_turns", 0) - before.get("camera_turns", 0) <= 0:
+        problems.append(f"step {VIEW_DRAG_TURNED}: the left drag from the opening's centre did not turn the camera")
+    if (after.get("pick") or {}).get("selection") != (before.get("pick") or {}).get("selection"):
+        problems.append(f"step {VIEW_DRAG_TURNED}: the camera drag's release was taken as a click")
+    last = (dumps[-1].get("pick") or {}).get("selection")
+    print(f"{VIEW_DRAG}: carried {reference} (selected sticker {selection.get('sticker')}, piece {selection.get('piece')}); "
+          f"the corner click in the Script layout {'picked sticker ' + str(last.get('sticker')) if last else 'picked nothing'}")
+    return problems
+
+
+EXPECT[VIEW_DRAG] = expect_view_drag
+IN_SAMPLE_MODE.add(VIEW_DRAG)
 
 
 def register(run) -> None:

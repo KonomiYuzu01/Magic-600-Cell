@@ -388,14 +388,15 @@ class Review(Sandbox):
         # Four of six profiles had no unit that could play: only five fixtures are built, and a profile took only its
         # own levels' fixtures. A profile also takes the built fixtures of the levels it has passed, as practice.
         self.assertEqual({profile: solve_test.playable(profile) for profile in solve_test.PROFILES}, {
-            "newcomer": [],
+            # C25: LV1's fixture is built: the newcomer's own level, and a passed level of the four after it.
+            "newcomer": ["lv1-locate"],
             # E11: LV4's fixture is built: the novice's own level, and a passed level of the three after it.
-            "novice": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted"],
+            "novice": ["lv1-locate", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted"],
             # E12: the star cycle is LV8's, the practitioner's own level and a passed level of the two after it.
             # B15: LV7's fixture is built: the practitioner's own level, and a passed level of the two after it.
-            "practitioner": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
-            "solver": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
-            "expert": ["lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
+            "practitioner": ["lv1-locate", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
+            "solver": ["lv1-locate", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
+            "expert": ["lv1-locate", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star"],
             "researcher": ["lj1-cap"]})
         shell = FakeShell()
         unit = "practitioner/lv3-residual"
@@ -408,7 +409,7 @@ class Review(Sandbox):
         self.assertEqual((code, record["practice"]), (0, False))
         with self.assertRaises(ValueError):  # a passed level's fixture that is not built is still not a practice unit
             solve_test.unit_fixture("practitioner", "lv6-draft")
-        self.assertEqual(solve_test.report(self.root)["short"], ["newcomer"])
+        self.assertEqual(solve_test.report(self.root)["short"], [])  # C25: every profile has a unit that can play
 
     def test_m4_a_unit_whose_data_cannot_be_prepared_carries_no_leak_word(self):
         # A failed planting wrote "the unit's data could not be planted" with no leak check: only a sealed unit can
@@ -1218,9 +1219,50 @@ class SaveFixture(Sandbox):
         self.assertEqual([step["text"] for step in script["steps"] if "text" in step], ["> operation.preview macro:Three-cycle A", "> macro.save First cycle"])
         self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
         manifest = json.loads((solve_test.HERE / "d03_reference" / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(manifest["units"][-1], {"id": "ref20", "kind": "solve", "profile": "practitioner", "fixture": "lv7-macro", "script": "scripts/ref20.json",
+        self.assertEqual(manifest["units"][19], {"id": "ref20", "kind": "solve", "profile": "practitioner", "fixture": "lv7-macro", "script": "scripts/ref20.json",
                                                  "seed": 0, "lane": "chrome", "sealed": False})
-        self.assertEqual(len(manifest["units"]), 20)
+
+
+class LocateFixture(Sandbox):
+    """C25 (LV1; D03-C-17): LV1's fixture, built since sample mode carries out object.locate. Its answer is the place
+    the row's line reads, and a dump of the attempt must name the task's piece as the located object."""
+
+    UNIT = "newcomer/lv1-locate"
+
+    def play(self, located: dict | None, name: str, answer: str | None = "p2745") -> dict:
+        def shell(name_, script, out, build, state, lane, data, sample):
+            views = {"located": located, "zoom": {"Global": 1, "Local": 1}, "panned": []}
+            return [{"do": "start", "lines": [["frame", "Solve"]], "d03": {"c_views": {**views, "located": None}}},
+                    {"do": "step", "lines": [["frame", "Located: pc1372 of O25 is at p2745; its Home is p1372"]], "d03": {"c_views": views}}], []
+        more = {} if answer is None else {"answer": answer}
+        return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, [{"chord": "Space", "dump": True}], **more)),
+                                   self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
+
+    def test_the_answer_needs_a_dump_that_names_the_piece_as_located(self):
+        fixture = solve_test.unit_fixture("newcomer", "lv1-locate")
+        self.assertEqual((fixture["level"], fixture["answer"]), ("LV1", {"kind": "value", "value": "p2745"}))
+        self.assertEqual((solve_test.fixture_lane(fixture), solve_test.SHOWN["lv1-locate"]), ("chrome", "located"))
+        here = {"object": "pc1372", "orbit": "O25", "at": "p2745", "global": True, "local": False}
+        played = self.play(here, "l1")
+        self.assertEqual((played["status"], played["completed"]), ("played", True))
+        # The answer with no object located, with another piece located, a wrong answer, or no answer completes nothing.
+        self.assertIs(self.play(None, "l2")["completed"], False)
+        self.assertIs(self.play({**here, "object": "pc2745"}, "l3")["completed"], False)
+        self.assertIs(self.play(here, "l4", answer="p1372")["completed"], False)
+        self.assertIs(self.play(here, "l5", answer=None)["completed"], False)
+        # Every profile of the sample's ladder takes it: the newcomer as its own level, the rest as practice.
+        for profile in ("novice", "practitioner", "solver", "expert"):
+            self.assertEqual(solve_test.unit_fixture(profile, "lv1-locate")["id"], "lv1-locate")
+
+    def test_the_reference_unit_types_the_locate_row_and_answers_with_the_place(self):
+        script = json.loads((solve_test.HERE / "d03_reference" / "scripts" / "ref21.json").read_text(encoding="utf-8"))
+        self.assertEqual((script["unit"], script["attempt"], script["answer"]), (self.UNIT, 1, "p2745"))
+        self.assertEqual([step["text"] for step in script["steps"] if "text" in step], ["> object.locate pc1372"])
+        self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
+        manifest = json.loads((solve_test.HERE / "d03_reference" / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["units"][-1], {"id": "ref21", "kind": "solve", "profile": "newcomer", "fixture": "lv1-locate", "script": "scripts/ref21.json",
+                                                 "seed": 0, "lane": "chrome", "sealed": False})
+        self.assertEqual(len(manifest["units"]), 21)
 
 
 class StarCycle(CycleSandbox):

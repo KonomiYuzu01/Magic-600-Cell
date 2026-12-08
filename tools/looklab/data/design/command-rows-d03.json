@@ -245,6 +245,46 @@
    ],
    "note": "Copies entries of the move history as .6cs text and changes nothing. Argument: history: and entry ids with commas between; none takes the selected entry.",
    "request": "CR-D03-21"
+  },
+  {
+   "id": "palette.show_all",
+   "label": "Show all commands",
+   "kind": "app",
+   "contexts": [
+    "any"
+   ],
+   "note": "In a palette opened over a selection, lists every command, or only the selection's commands again. It changes nothing else. Argument: none.",
+   "request": "CR-D03-22"
+  },
+  {
+   "id": "session.timer.toggle",
+   "label": "Start or pause timer",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Starts the timer when it is paused and pauses it when it runs, so that one key can carry both. The timer certifies nothing. Argument: none.",
+   "request": "CR-D03-23"
+  },
+  {
+   "id": "orbit.jump",
+   "label": "Jump to orbit by number",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Arms the typed orbit jump: the next two digits select the working orbit, as orbit.switch does, and Esc lets go. The row selects nothing by itself. Argument: none.",
+   "request": "CR-D03-24"
+  },
+  {
+   "id": "file.layout.apply",
+   "label": "Apply layout file",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Loads a layout file's layouts as saved layouts and shows the first, as one layout-history step. A file that fails its check loads nothing. Argument: the file's name.",
+   "request": "CR-D03-25"
   }
  ]
 }

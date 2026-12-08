@@ -26,6 +26,7 @@ internal static partial class Program
         ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
         ("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),
         ("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),
+        ("D03D17TheGlanceTestsOtherArms", D03D17TheGlanceTestsOtherArms),
         ("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),
     };
 
@@ -51,7 +52,8 @@ internal static partial class Program
         Check(families.OrderBy(f => f, StringComparer.Ordinal).SequenceEqual(Directory.GetFiles(FileAt("data/design/themes"), "*.json").Select(Path.GetFileNameWithoutExtension).OrderBy(f => f, StringComparer.Ordinal)),
             "the kit's families are not the design's theme families");
         string[] conditions = root.GetProperty("conditions").EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToArray();
-        Check(conditions.SequenceEqual(new[] { "normal", "protan", "deutan", "tritan", "high-contrast" }), "the conditions are not normal, the three simulations and high contrast");
+        Check(conditions.SequenceEqual(new[] { "normal", "protan", "deutan", "tritan", "high-contrast", "rail-ticks", "strip-row" }),
+            "the conditions are not normal, the three simulations, high contrast and the two comparison arms");
         Check(conditions.Skip(1).Take(3).All(c => ColourMetric.Simulations.Contains(c)), "a simulation the product does not run");
         Equal(root.GetProperty("density").GetString(), "compact", "the density");
         JsonElement[] states = root.GetProperty("states").EnumerateArray().ToArray();
@@ -111,6 +113,56 @@ internal static partial class Program
     // cell it is hovered on; the orbit's lock row with the named orbit makes it true and says so. The finder reads
     // the typed row. Every fixture still blocked names a row that neither the solving surface, the lock rows nor the
     // setup rows carry out.
+    // ADR-D03 D17 (ADR-D03.27, .31, .63): the other arm of each comparison the glance test settles. The rail's tick
+    // arm stands a tick before every fifth cell, in the rail's draw order whichever order that is, and is one field of
+    // the cells it stands before; without it the rail's dump is what it was. The kit names the tick arm and the stacked
+    // pair as conditions, each the arm of one comparison against normal.
+    private static void D03D17TheGlanceTestsOtherArms()
+    {
+        Equal(RailTicks.Every, 5, "a tick every five cells");
+        Sequence(Enumerable.Range(0, OrbitAtlas.Count).Where(RailTicks.Before), new[] { 5, 10, 15, 20, 25, 30 }, "the cells a tick stands before");
+        var demo = new SolvingDemo(Atlas);
+        foreach (bool byId in new[] { false, true })
+            foreach (bool undefined in new[] { false, true })
+                foreach (bool instruments in new[] { false, true })
+                {
+                    var cells = OrbitRailModel.Cells(demo.State, byId);
+                    var plain = ScreenWords.Rail(cells, undefined, instruments);
+                    var same = ScreenWords.Rail(cells, undefined, instruments, false);
+                    var ticked = ScreenWords.Rail(cells, undefined, instruments, true);
+                    Check(plain.All(cell => !cell.ContainsKey("tick")) && same.All(cell => !cell.ContainsKey("tick")), "a rail with no ticks names one");
+                    Sequence(Enumerable.Range(0, ticked.Count).Where(i => ticked[i].ContainsKey("tick")), new[] { 5, 10, 15, 20, 25, 30 }, "the ticks of the dump");
+                    for (int i = 0; i < ticked.Count; i++)
+                    {
+                        bool has = ticked[i].ContainsKey("tick");
+                        Equal(ticked[i].Count, plain[i].Count + (has ? 1 : 0), "the tick is the one field added to " + cells[i].Id);
+                        if (has) Equal(ticked[i]["tick"], true, "the tick's value");
+                        Check(plain[i].All(pair => Equals(ticked[i][pair.Key], pair.Value)), "the tick arm changed another field of " + cells[i].Id);
+                    }
+                }
+
+        using var kit = JsonDocument.Parse(File.ReadAllText(Path.Combine(D03ELearnFolder, "glance.json")));
+        JsonElement[] conditions = kit.RootElement.GetProperty("conditions").EnumerateArray().ToArray();
+        JsonElement[] arms = conditions.Where(c => c.TryGetProperty("arm", out _)).ToArray(), pairs = conditions.Where(c => c.TryGetProperty("pair", out _)).ToArray();
+        Check(arms.Length == 1 && arms[0].GetProperty("id").GetString() == "rail-ticks" && arms[0].GetProperty("arm").GetString() == "rail.ticks"
+            && arms[0].GetProperty("rows").GetArrayLength() == 0 && arms[0].GetProperty("after").GetArrayLength() == 0, "the tick arm is not one condition with no row");
+        Check(pairs.Length == 1 && pairs[0].GetProperty("id").GetString() == "strip-row" && pairs[0].GetProperty("pair").GetString() == "stacked", "the row arm is not one condition with the pair stacked");
+        // The row arm's rows: the sample program's entry prepares the layout, Apply takes it, and the layout's undo puts
+        // the views side by side again. The entry is one the sample's layout program exports.
+        // The entry's run goes through the run queue, so the kit waits longer than a run costs before Apply.
+        string[] Rows(string list) => pairs[0].GetProperty(list).EnumerateArray().Select(r => r[0].GetString() + " " + (r[1].ValueKind == JsonValueKind.Null ? "" : r[1].GetString())).ToArray();
+        Sequence(Rows("prepare"), new[] { "script.layout.stacked " }, "the row arm's program");
+        Sequence(Rows("rows"), new[] { LayoutPreviews.ApplyRow + " " + LayoutPreviews.Argument + "layout.stacked" }, "the row arm's Apply");
+        Check(kit.RootElement.GetProperty("prepare_ms").GetInt32() >= 1000 * RunQueue.Cost * 2 - 1e-9, "the wait after the program's row is under twice a run's cost");
+        Sequence(pairs[0].GetProperty("after").EnumerateArray().Select(r => r[0].GetString()!), new[] { "layout.undo" }, "the row arm's way back");
+        Check(SixCs.Entries("layout", File.ReadAllText(FileAt("data/samples/layout.6cs"))).Any(e => e.Command == "script.layout.stacked"), "the sample's layout program exports no stacked entry");
+        var compared = kit.RootElement.GetProperty("comparisons").EnumerateArray().ToDictionary(c => c.GetProperty("clause").GetString()!, c => c);
+        Sequence(compared.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "ADR-D03.27", "ADR-D03.31" }, "the comparisons");
+        Equal(compared["ADR-D03.27"].GetProperty("condition").GetString(), "strip-row", "the strip's other arm");
+        Equal(compared["ADR-D03.31"].GetProperty("condition").GetString(), "rail-ticks", "the rail's other arm");
+        Check(compared.Values.All(c => c.GetProperty("baseline").GetString() == "normal"), "a comparison's built arm is not normal");
+    }
+
     private static void D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked()
     {
         OrbitAtlas atlas = Atlas;
@@ -152,7 +204,7 @@ internal static partial class Program
 
         var blocked = ladder.Fixtures.Values.Where(f => !f.Built).ToList();
         Sequence(blocked.Select(f => f.Id).OrderBy(id => id, StringComparer.Ordinal),
-            new[] { "lv1-locate", "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv9-reuse" }, "the blocked fixtures changed");
+            new[] { "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv9-reuse" }, "the blocked fixtures changed");
         foreach (LearnFixture f in blocked)
             Check(registry.Commands.ContainsKey(f.Blocked!) && !D03ESolvingCommands.Contains(f.Blocked!) && !BlockKeys.Handles(f.Blocked!) && !SetupSearch.Ids.Contains(f.Blocked!),
                 $"{f.Id} is blocked by {f.Blocked}, which the sample carries out");
@@ -264,8 +316,9 @@ internal static partial class Program
         // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
         // E12: a sixth, the star cycle, which LV8 owns and does not name. E11: a seventh, LV4's, once blocked. B15: an
         // eighth, LV7's, once blocked.
-        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 8);
-        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 7);
+        // C25: a ninth, LV1's, once blocked.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 9);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 6);
         Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
         Check(ladder.Blocked("LV6")?.Blocked == "operation.check" && ladder.Blocked("LV4") == null && !ladder.Passed("LV3"), "LV6 is not blocked by its row");
         // A repeated level, an over-long card and a fixture its level does not name are refused.
@@ -565,7 +618,7 @@ internal static partial class Program
             foreach (JsonElement f in fixtures.RootElement.GetProperty("fixtures").EnumerateArray())
                 if (f.GetProperty("state").ValueKind == JsonValueKind.String)
                     tasks[f.GetProperty("id").GetString()!] = (f.GetProperty("task").GetString()!, f.GetProperty("answer").GetProperty("value").ToString());
-        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star" }, "the built fixtures changed: walk the new ones too");
+        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv1-locate", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star" }, "the built fixtures changed: walk the new ones too");
         int Named(string id, string pattern) => int.Parse(Regex.Match(tasks[id].Task, pattern).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         int Orbit(string id) => Named(id, @"\bO(\d\d)\b");
         int Position(string id) => Named(id, @"\bp(\d{4})\b");
@@ -605,6 +658,20 @@ internal static partial class Program
         for (int presses = 1; presses <= 5; presses++)
             Check(library.Save(null, LibraryModel.Sample[0].Word, "walk") == LibraryModel.NoName, $"macro.save without its argument, run {presses} time(s), saved a record");
         Check(saveName.Length > 0 && library.Records.Count == LibraryModel.Sample.Count && library.Records.All(r => r.Name != saveName), "the walk put lv7-macro's name in the Library");
+
+        // C25: lv1-locate's piece is located only by the row that names it: the row without its argument names
+        // nothing, in the start state and in every state a walk reaches. The answer is the place the row's line reads,
+        // and it is not the piece's Home.
+        string located = Regex.Match(tasks["lv1-locate"].Task, @"\bpc\d{4}\b").Value;
+        foreach (var run in runs)
+        {
+            var demo = new SolvingDemo(atlas);
+            for (int presses = 1; presses <= 5; presses++) { run.Press(demo); Check(ObjectRows.Read(demo.State, null) == null && ObjectRows.Reason(demo.State, null) == ObjectRows.Form, $"object.locate without its argument names an object after {run.Name}"); }
+        }
+        var start = new SolvingDemo(atlas).State;
+        LocatedObject named = ObjectRows.Read(start, located)!;
+        Equal(OrbitAtlas.Position(named.Place(start)), tasks["lv1-locate"].Answer, "lv1-locate's answer is not where the sample holds the piece");
+        Check(named.IsPiece && named.Place(start) != named.Index && ObjectRows.Line(start, named).Contains(" is at " + tasks["lv1-locate"].Answer + ";", StringComparison.Ordinal), "the locate row's line does not read lv1-locate's answer");
 
         string Cell(SolvingDemo d, string slot, bool detail) { StripCell c = d.State.Cells().First(x => x.Slot == slot); return detail ? c.Detail : c.Value; }
         foreach (string id in new[] { "lv3-residual", "lv3-unknown" })

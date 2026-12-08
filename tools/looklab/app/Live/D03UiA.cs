@@ -24,6 +24,295 @@ internal static class D03UiA
         PaletteRowMenuAddsToARadial(host, frame, fault);
         RadialEditorGesturesAreEdits(host, frame, fault);
         SettingsGroupAndMarks(host, frame, fault);
+        PaletteOpensOverASelection(host, frame, fault);
+        TheOrbitJumpRowArmsTheRail(host, frame, fault);
+        AThemeByItsFamilyAndALayoutFile(host, frame, fault);
+        AShortenedLabelsFullTextInTheStatusLine(host, frame, fault);
+    }
+
+    // A21 (ADR-D01.7; D03-P-13), on the lab's frame, with a label of the frame's that shortens (the lane's window is
+    // small, so the frame's own labels are all short of room). With a text far wider than the label, the pointer on
+    // it puts the full text in the routed view's status line, and the other view's line is its own; a key's notice
+    // comes first; a text that fits writes nothing; and the status line is the view's own again when the pointer
+    // leaves. A label that wraps and a control outside the frame write nothing. Last, the pointer itself: a motion
+    // over the label and the frame's own process step.
+    private static void AShortenedLabelsFullTextInTheStatusLine(Node host, ChromeFrame frame, string fault)
+    {
+        string wide = "A text far wider than its label: " + string.Join(", ", Enumerable.Repeat("no text slot has a fixed width", 24));
+        Label probe = ChromeWidgets.Text(wide, "", true), outside = ChromeWidgets.Text(wide, "", true);
+        var room = new Vector2(48, 20); var covers = new List<CanvasItem>();
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.ShowFullText(null);
+            ViewFrame view = frame.RoutedView, other = ReferenceEquals(view, frame.Global) ? frame.Local : frame.Global;
+            string own = view.Status.Text, others = other.Status.Text;
+            frame.AddChild(probe); probe.Position = Vector2.Zero; probe.Size = room;
+            Require(probe.IsVisibleInTree() && ChromeWidgets.Shortened(probe) == wide, fault, $"the fixture: the label is not drawn shortened at {probe.Size.X} px");
+            frame.ShowFullText(probe);
+            Require(frame.FullTextShown == wide && view.Status.Text == wide && view.Status.TooltipText == wide, fault, "the routed view's status line does not show the shortened label's full text: " + view.Status.Text);
+            Require(other.Status.Text == others, fault, "the view that is not routed changed its status line");
+            view.KeyNote = "a key's notice";
+            Require(view.Status.Text == "a key's notice", fault, "a key's notice does not come before the full text");
+            view.KeyNote = null;
+            Require(view.Status.Text == wide, fault, "the full text is not back after the key's notice");
+            // A text that fits writes nothing, with the pointer still on the label.
+            probe.Text = "ok"; frame.ShowFullText(probe);
+            Require(ChromeWidgets.Shortened(probe) == null && frame.FullTextShown == null && view.Status.Text == own, fault, "a label that fits wrote in the status line: " + view.Status.Text);
+            probe.Text = wide; frame.ShowFullText(probe);
+            Require(view.Status.Text == wide, fault, "the full text is not shown again when the label is short of room again");
+            // The pointer leaves.
+            frame.ShowFullText(null);
+            Require(frame.FullTextShown == null && view.Status.Text == own && view.Status.TooltipText != wide, fault, "the full text stays after the pointer left");
+            // The status line wraps and is never shortened; a control that is not the frame's writes nothing.
+            frame.ShowFullText(view.Status);
+            Require(frame.FullTextShown == null, fault, "the status line's own label reads as shortened");
+            host.AddChild(outside); outside.Size = room;
+            Require(ChromeWidgets.Shortened(outside) == wide, fault, "the fixture: the label outside the frame is not shortened");
+            frame.ShowFullText(outside);
+            Require(frame.FullTextShown == null && view.Status.Text == own, fault, "a label outside the frame wrote in the status line");
+            outside.Visible = false;
+            // The pointer itself: a motion over the label, which is the frame's last child and so its topmost
+            // control there, and then the frame's own process step.
+            Vector2 at = probe.GetGlobalRect().GetCenter(); Control? hovered = null;
+            for (int tries = 0; tries < 8; tries++)
+            {
+                frame.GetViewport().PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at });
+                hovered = frame.GetViewport().GuiGetHoveredControl();
+                if (hovered == null || ReferenceEquals(hovered, frame) || frame.IsAncestorOf(hovered) || hovered.IsAncestorOf(frame)) break;
+                // A panel that another check left over the frame, in the lane's small window: out of the way, and
+                // back when this check ends.
+                Node top = hovered;
+                while (top.GetParent() is { } parent && !parent.IsAncestorOf(frame)) top = parent;
+                if (top is not CanvasItem cover || !cover.Visible) break;
+                cover.Visible = false; covers.Add(cover);
+            }
+            Require(ReferenceEquals(hovered, probe), fault, "the fixture: the label does not take the pointer: under " + (hovered == null ? "nothing" : hovered.GetType().Name + " " + hovered.Name));
+            frame._Process(0);
+            Require(frame.FullTextShown == wide && frame.RoutedView.Status.Text == wide, fault, $"the pointer on the label does not show its full text: shown \"{frame.FullTextShown}\"");
+            Vector2 away = new(-50, -50);
+            frame.GetViewport().PushInput(new InputEventMouseMotion { Position = away, GlobalPosition = away });
+            frame._Process(0);
+            Require(frame.FullTextShown == null && frame.RoutedView.Status.Text == own, fault, "the full text stays after the pointer moved off the label");
+            GD.Print("LOOKLAB_D03_FULL_TEXT shown=3 fits=1 pointer=1 chars=" + wide.Length);
+        }
+        finally
+        {
+            probe.QueueFree(); outside.QueueFree();
+            foreach (CanvasItem cover in covers) if (GodotObject.IsInstanceValid(cover)) cover.Visible = true;
+            frame.ShowFullText(null); frame.Notification((int)Node.NotificationWMMouseExit);
+        }
+    }
+
+    // A20 (ADR-D01.2; D03-P-02), on the lab's frame. theme.select with a family's id selects that family as one step
+    // of the layout history, the family in use again is no step, and an id that names no family is refused. With a
+    // LayoutKeeps on the frame and the sample session's tracker: a layout file's layouts become saved layouts, each
+    // with its tab, the frame shows the first, and the layout history gains one step, "Layout file". Its undo shows
+    // the layout that was left and the saved layouts stay. A damaged file loads nothing and makes no step.
+    private static void AThemeByItsFamilyAndALayoutFile(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        string theme = frame.Tokens.Theme.Id, other = theme == "paper" ? "graphite" : "paper";
+        string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified; LayoutKeeps? before = frame.Keeps;
+        string Newest() => demo.Layout.Steps[demo.Layout.Cursor].Name;
+        bool Tab(string id) => frame.FindChildren("*", "Button", true, false).OfType<Button>().Any(button => button.HasMeta("workspace") && (string)button.GetMeta("workspace") == id);
+        try
+        {
+            Require(before == null, fault, "the fixture: Look Lab's own frame keeps layouts");
+            int steps = demo.Layout.Steps.Count;
+            kit.Run(ThemeRows.Row, other); frame.Flush();
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && Newest() == "Appearance: theme " + other, fault,
+                $"theme.select {other} is not one step to that family: {frame.Tokens.Theme.Id}, {Newest()}");
+            kit.Run(ThemeRows.Row, other); frame.Flush();
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1, fault, "the family in use, selected again, made a step");
+            kit.Run(ThemeRows.Row, "slate"); frame.Flush();
+            Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && frame.MessageWarns
+                && frame.Message == "Select theme family: no theme family is named slate; the families are graphite, paper", fault, "a family that is not there was not refused: " + frame.Message);
+            kit.Run(ThemeRows.Row, theme); frame.Flush();
+            Require(frame.Tokens.Theme.Id == theme && demo.Layout.Steps.Count == steps + 2, fault, "theme.select did not come back to " + theme);
+
+            var keeps = new LayoutKeeps(); frame.Keeps = keeps;
+            IReadOnlyDictionary<string, string> files = LayoutKeeps.SampleFiles(frame.Workspaces);
+            frame.SelectWorkspace("solve"); frame.Flush();
+            steps = demo.Layout.Steps.Count; string? refused = "unset";
+            demo.Tracker.Run(LayoutKeeps.ApplyStep, () => refused = frame.LoadLayouts(LayoutKeeps.SampleFile, files[LayoutKeeps.SampleFile]));
+            Require(refused == null && frame.Workspace == "user:Wide views" && !frame.WorkspaceModified && keeps.Writes == 2 && string.Join("|", keeps.Saved) == "user:Wide views|user:Plain", fault,
+                $"the sample file's layouts are not the frame's: {refused}, {frame.Workspace}, {string.Join("|", keeps.Saved)}");
+            Require(frame.Message == "Loaded 2 layouts from sample-layouts.json; showing Wide views" && !frame.MessageWarns, fault, "the load says: " + frame.Message);
+            Require(demo.Layout.Steps.Count == steps + 1 && Newest() == LayoutKeeps.ApplyStep, fault, $"the load is not one layout step: {demo.Layout.Steps.Count - steps} steps, {Newest()}");
+            Require(Tab("user:Wide views") && Tab("user:Plain"), fault, "a loaded layout has no tab");
+            string shown = frame.Model.Store();
+            kit.Run("layout.undo", null); frame.Flush();
+            Require(frame.Workspace == "solve" && keeps.Saved.Count == 2 && Tab("user:Plain"), fault, "the step's undo does not show the layout that was left, or took a saved layout: " + frame.Workspace);
+            kit.Run("layout.redo", null); frame.Flush();
+            Require(frame.Workspace == "user:Wide views" && frame.Model.Store() == shown, fault, "the step's redo does not show the file's first layout: " + frame.Workspace);
+            // A damaged file loads nothing: no layout, no step, and the frame is as it was.
+            steps = demo.Layout.Steps.Count;
+            demo.Tracker.Run(LayoutKeeps.ApplyStep, () => refused = frame.LoadLayouts(LayoutKeeps.DamagedFile, files[LayoutKeeps.DamagedFile]));
+            Require(refused == "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views", fault, "the damaged file's refusal: " + refused);
+            Require(demo.Layout.Steps.Count == steps && keeps.Writes == 2 && keeps.Saved.Count == 2 && frame.Workspace == "user:Wide views" && frame.Model.Store() == shown, fault, "a damaged file loaded something or made a step");
+            GD.Print("LOOKLAB_D03_FILE_ROWS theme=" + other + " layouts=" + keeps.Saved.Count + " steps=1 refused=1");
+        }
+        finally
+        {
+            frame.Keeps = before; frame.SelectWorkspace(layout); frame.Model.Apply(stored);
+            if (!rearranged) frame.MarkBaseline();
+            if (frame.Tokens.Theme.Id != theme) kit.Run(ThemeRows.Row, theme);
+            frame.Flush();
+        }
+    }
+
+    // A23 (ADR-D01.19, .64; D03-L-09), on the lab's rail. The row's arm shows beside the rail's label as the held key
+    // does; two digit keys select the working orbit and the jump lets go, so a later digit is not the rail's; Esc lets
+    // go with nothing selected; a pair that names no orbit selects nothing; and the held key holds as it did.
+    private static void TheOrbitJumpRowArmsTheRail(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        OrbitRail rail = solve.Rail!; int home = solve.Demo.State.Orbit; int to = home == 12 ? 13 : 12;
+        var said = rail.FindChild(OrbitRail.JumpLabel, true, false) as Label;
+        static InputEventKey Down(Key key) => new() { PhysicalKeycode = key, Keycode = key, Pressed = true };
+        static Key Digit(int digit) => (Key)((long)Key.Key0 + digit);
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.GetViewport().GuiReleaseFocus();
+            Require(said != null && rail.IsVisibleInTree() && !rail.Jump.Held && !rail.Armed.Armed, fault, "the fixture: the rail has no jump label, is hidden, or holds a jump");
+            string idle = said!.Text;
+            // The row arms the jump, and the rail says so as it does for the held key.
+            rail.Arm();
+            Require(rail.Armed.Armed && said.Text == "O__", fault, $"the armed rail says \"{said.Text}\"");
+            rail._Input(Down(Digit(to / 10)));
+            Require(rail.Armed.Armed && said.Text == $"O{to / 10}_" && solve.Demo.State.Orbit == home, fault, $"after one digit the rail says \"{said.Text}\"");
+            rail._Input(Down(Digit(to % 10)));
+            Require(!rail.Armed.Armed && !rail.Jump.Held && said.Text == idle && solve.Demo.State.Orbit == to, fault,
+                $"two digits did not select O{to:00}: orbit {solve.Demo.State.Orbit}, and the rail says \"{said.Text}\"");
+            // A later digit is no longer the rail's.
+            rail._Input(Down(Digit(0))); rail._Input(Down(Digit(1)));
+            Require(solve.Demo.State.Orbit == to && said.Text == idle, fault, "a digit after the jump let go was the rail's");
+            // Esc lets go and selects nothing.
+            rail.Arm(); rail._Input(Down(Digit(0))); rail._Input(Down(Key.Escape));
+            Require(!rail.Armed.Armed && !rail.Jump.Held && said.Text == idle && solve.Demo.State.Orbit == to, fault, "Esc did not let go of the armed jump");
+            // A pair that names no orbit selects nothing and lets go.
+            rail.Arm(); rail._Input(Down(Digit(9))); rail._Input(Down(Digit(9)));
+            Require(!rail.Armed.Armed && solve.Demo.State.Orbit == to && said.Text == idle, fault, "a pair past the atlas did not let go");
+            // The held key is as it was: it holds over a pair, and its release lets go.
+            rail._Input(Down(Key.O));
+            Require(rail.Jump.Held && !rail.Armed.Armed && said.Text == "O__", fault, "the held key does not hold the jump");
+            rail._Input(Down(Digit(home / 10))); rail._Input(Down(Digit(home % 10)));
+            Require(rail.Jump.Held && solve.Demo.State.Orbit == home, fault, $"the held key's pair did not select the orbit, or let go: orbit {solve.Demo.State.Orbit}");
+            rail._Input(new InputEventKey { PhysicalKeycode = Key.O, Keycode = Key.O, Pressed = false });
+            Require(!rail.Jump.Held && said.Text == idle, fault, "the key's release did not let go");
+            GD.Print("LOOKLAB_D03_ORBIT_JUMP armed=3 held=1 to=" + OrbitAtlas.Name(to) + " home=" + OrbitAtlas.Name(home));
+        }
+        finally
+        {
+            rail.Armed.Release(); rail.Refresh();
+            if (solve.Demo.State.Orbit != home) kit.Run("orbit.switch", OrbitAtlas.Name(home));
+            frame.Flush();
+        }
+    }
+
+    // A22 (ADR-D01.18; D03-L-08), on the lab's own palette. With nothing selected the palette is as it was, and the
+    // "Show all" row is refused. The finder with an orbit's name opens over that orbit: a line under the query names
+    // it, the list holds its rows only, the switch lists every row and back (by its press and by its row), and the
+    // orbit switch's row runs on that orbit. The pointer on a rail cell is the same selection, and a second press of
+    // the finder keeps it. The Library's selected macro is the selection while the Library has the keyboard: its
+    // preview row previews that macro. A built-in tool is none.
+    private static void PaletteOpensOverASelection(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        CommandPalette palette = frame.Overlays.GetChildren().OfType<CommandPalette>().Single();
+        PaletteModel model = kit.Commands;
+        string layout = frame.Model.Store(); string? selected = solve.Library.Selected; int home = solve.Demo.State.Orbit;
+        var cells = solve.Rail.FindChild("RailCells", true, false) as RailCells;
+        var line = palette.FindChild(CommandPalette.OverName, true, false) as HBoxContainer;
+        var named = palette.FindChild(CommandPalette.OverLabel, true, false) as Label;
+        var all = palette.FindChild(CommandPalette.ShowAllName, true, false) as Button;
+        const string label = "Show all commands";
+        try
+        {
+            Require(cells != null && line != null && named != null && all != null, fault, "the palette has no selection line, or the rail no cells");
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            cells!.EmitSignal(Control.SignalName.MouseExited); frame.GetViewport().GuiReleaseFocus();
+            Require(demo.Preview.Pending == null, fault, "the fixture: a preview is pending");
+            Require(solve.PaletteOver() == null, fault, $"the fixture: something is selected: rail {solve.Rail.Hovered}, focus {frame.GetViewport().GuiGetFocusOwner()?.Name}");
+
+            // Nothing selected: every row, no line, and the switch's row is refused.
+            kit.Run("command.find", null); frame.Flush();
+            int every = palette.Rows.Count;
+            Require(palette.IsOpen && model.Selection == null && !line!.Visible && every == model.All("").Count && every > 100, fault, "with nothing selected the palette is not as it was");
+            kit.Run(PaletteSelection.ShowAllRow, null); frame.Flush();
+            Require(!model.ShowAll && frame.Message == label + ": " + PaletteSelection.NotOver, fault, "Show all ran with no selection: " + frame.Message);
+            palette.Close();
+            kit.Run(PaletteSelection.ShowAllRow, null); frame.Flush();
+            Require(!palette.IsOpen && frame.Message == label + ": " + PaletteSelection.NotOver, fault, "Show all ran with the palette closed: " + frame.Message);
+
+            // The finder with an orbit's name opens over it.
+            int orbit = (home + 5) % OrbitAtlas.Count; string name = OrbitAtlas.Name(orbit);
+            kit.Run("command.find", "O99"); frame.Flush();
+            Require(!palette.IsOpen && frame.Message?.EndsWith(SampleSelections.NoSelection, StringComparison.Ordinal) == true, fault, "the finder opened over an orbit the puzzle has not: " + frame.Message);
+            kit.Run("command.find", name); frame.Flush();
+            int rows = palette.Rows.Count;
+            Require(palette.IsOpen && model.Selection is { Kind: PaletteSelection.Orbit } over && over.Reference == name && model.Filtering, fault, "the finder did not open over " + name);
+            Require(line!.Visible && named!.Text == "For orbit " + name && all!.Text == "Show all" && !all.ButtonPressed, fault, $"the line does not name the selection: \"{named!.Text}\"");
+            Require(rows > 5 && rows < 30 && rows == model.Rows("").Count && palette.Rows.Any(r => r.Id == "orbit.switch|" + name && r.Unavailable == null)
+                && palette.Rows.All(r => r.Argument == null || r.Argument == name), fault, "the list over an orbit is not its rows: " + rows);
+            // The switch, by its press and by its row.
+            all!.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            Require(palette.IsOpen && model.ShowAll && palette.Rows.Count == every && line.Visible && all.ButtonPressed && model.Selection?.Reference == name, fault, "the switch did not list every row");
+            kit.Run(PaletteSelection.ShowAllRow, null); frame.Flush();
+            Require(palette.IsOpen && !model.ShowAll && palette.Rows.Count == rows && !all.ButtonPressed, fault, "the switch's row did not list the selection's rows again");
+            // A row runs on the selection, and the selection goes with the opening.
+            palette.Type("orbit.switch");
+            Require(palette.Rows.Count == 1 && palette.Accept() && !palette.IsOpen && model.Selection == null && solve.Demo.State.Orbit == orbit, fault,
+                $"the orbit switch's row did not run on {name}: orbit {solve.Demo.State.Orbit}");
+            kit.Run("orbit.switch", OrbitAtlas.Name(home)); frame.Flush();
+
+            // The pointer on a rail cell is the same selection; a second press of the finder keeps it.
+            IReadOnlyList<RailCell> placed = solve.Rail.Cells();
+            int place = Enumerable.Range(0, placed.Count).First(i => placed[i].Orbit == orbit);
+            float step = Math.Max(1, cells.Size.X / OrbitAtlas.Count);
+            cells._GuiInput(new InputEventMouseMotion { Position = new Vector2((place + .5f) * step, cells.Size.Y / 2) });
+            Require(solve.Rail.Hovered == orbit && solve.PaletteOver() is { Kind: PaletteSelection.Orbit } hovered && hovered.Reference == name, fault, "the pointer on a rail cell is not its orbit's selection");
+            kit.Run("command.find", null); frame.Flush();
+            cells.EmitSignal(Control.SignalName.MouseExited);
+            kit.Run("command.find", null); frame.Flush();
+            Require(palette.IsOpen && solve.Rail.Hovered == null && model.Selection?.Reference == name && palette.Rows.Count == rows, fault, "a second press of the finder lost the selection");
+            palette.Close();
+            Require(model.Selection == null, fault, "the selection outlived the palette");
+
+            // The Library's selected macro, while the Library has the keyboard.
+            LibraryRecord macro = solve.Library.Records.First(r => r.IsMacro), tool = solve.Library.Records.First(r => r.Kind == LibraryKind.BuiltInTool);
+            kit.Run("macro.base.open", null); frame.Flush();
+            Require(solve.Library.Select(macro.Name) == null, fault, "the Library did not select " + macro.Name);
+            solve.LibraryView.Focus();
+            Require(solve.PaletteOver() is { Kind: PaletteSelection.Macro } held && held.Name == "macro " + macro.Name, fault, "the Library's macro is not the selection while the Library has the keyboard");
+            kit.Run("command.find", null); frame.Flush();
+            Require(palette.IsOpen && named.Text == "For macro " + macro.Name && palette.Rows.Any(r => r.Command == "macro.select" && r.Argument == macro.Name && r.Unavailable == null)
+                && palette.Rows.Count < every, fault, "the palette did not open over the Library's macro");
+            int macroRows = palette.Rows.Count;
+            palette.Type("operation.preview");
+            Require(palette.Rows.Count == 1 && palette.Rows[0].Argument == LibraryModel.PreviewRequest(macro.Name) && palette.Accept(), fault, "the preview row does not take the macro");
+            frame.Flush();
+            Require(demo.Preview.Pending is { } shown && shown.Moves.SequenceEqual(macro.Word) && solve.Library.Selected == macro.Name, fault, "the preview row did not preview the selected macro");
+            kit.Run("operation.preview.cancel", null); frame.Flush();
+            // A built-in tool is no selection, and nor is the macro once the keyboard has left the Library.
+            frame.GetViewport().GuiReleaseFocus();
+            Require(solve.PaletteOver() == null, fault, "the macro is the selection with the keyboard elsewhere and the pointer off its row");
+            Require(solve.Library.Select(tool.Name) == null, fault, "the Library did not select " + tool.Name);
+            solve.LibraryView.Focus();
+            Require(solve.PaletteOver() == null, fault, "a built-in tool is a selection");
+            GD.Print("LOOKLAB_D03_PALETTE_OVER all=" + every + " orbit=" + rows + " macro=" + macroRows);
+        }
+        finally
+        {
+            if (palette.IsOpen) palette.Close();
+            if (demo.Preview.Pending != null) kit.Run("operation.preview.cancel", null);
+            if (solve.Demo.State.Orbit != home) kit.Run("orbit.switch", OrbitAtlas.Name(home));
+            if (selected != null) solve.Library.Select(selected);
+            cells?.EmitSignal(Control.SignalName.MouseExited); frame.GetViewport().GuiReleaseFocus();
+            frame.Model.Apply(layout); frame.Flush();
+        }
     }
 
     private static string[] Marks(Node under) => under.FindChildren(AppearancePanel.MarkPrefix + "*", "Label", true, false).Select(mark => mark.Name.ToString()).ToArray();

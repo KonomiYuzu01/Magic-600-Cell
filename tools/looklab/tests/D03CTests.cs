@@ -52,6 +52,10 @@ internal static partial class Program
         ("D03C18ADropSaysItsReasonBeforeItIsMade", D03C18ADropSaysItsReasonBeforeItIsMade),
         ("D03C18TheDropZonesOfATarget", D03C18TheDropZonesOfATarget),
         ("D03C18MovePaneTakesAPaneToAnEdge", D03C18MovePaneTakesAPaneToAnEdge),
+        ("D03C25TheCameraRowsReadAZoomAndACentre", D03C25TheCameraRowsReadAZoomAndACentre),
+        ("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),
+        ("D03C22BlockMarksAreThreeSeparateFacts", D03C22BlockMarksAreThreeSeparateFacts),
+        ("D03C23TheViewLinesGesturesAndValues", D03C23TheViewLinesGesturesAndValues),
         ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
         ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
@@ -342,6 +346,18 @@ internal static partial class Program
             return null;
         }
         public string? ResetReason(string? argument) => Keeps.ResetReason(argument, Layout!, Rearranged, id => Own(id) != null, Name, Presets.Stored.ContainsKey);
+        // ADR-D03 A20: a layout file's layouts, as ChromeFrame.LoadLayouts loads them. What was said, or the refusal.
+        public (string? Said, string? Refused) Load(string path, string text)
+        {
+            var (layouts, reason) = LayoutKeeps.Read(text, PresetNames);
+            if (reason != null) return (null, LayoutKeeps.Refused(path, reason));
+            if (layouts.Count == 0) return (null, LayoutKeeps.NoLayouts(path));
+            int over = layouts.Count(layout => Keeps.IsSaved(layout.Name));
+            string first = Keeps.Load(layouts)[0];
+            if (string.Equals(first, Layout, StringComparison.OrdinalIgnoreCase)) { Layout = first; Reset(first); }
+            else Select(first);
+            return (LayoutKeeps.LoadedLine(path, layouts.Count, over, Name(first)), null);
+        }
     }
 
     // C19 (ADR-D03.4): each layout keeps its own working arrangement in the session. An edit is never lost by selecting
@@ -734,6 +750,19 @@ internal static partial class Program
         Equal(ViewLink.Of(true)!.Text, ViewLink.Linked, "the linked mark's word");
         Equal(ViewLink.Of(false)!.Text, ViewLink.Unlinked, "the unlinked mark's word");
         Check(ViewLink.Of(false)!.Glyph == ViewLink.Of(true)!.Glyph, "the mark changes its glyph with the link");
+        // C24 (ADR-D01.41; D03-C-04): where a host answers a click on the mark, the tooltip ends with what the click
+        // does, and nothing else of the mark changes; a host that answers none has the tooltip it had.
+        foreach (bool linked in new[] { true, false })
+        {
+            LinkMark plain = ViewLink.Of(linked)!, same = ViewLink.Of(linked, false)!, clicked = ViewLink.Of(linked, true)!;
+            Equal(same, plain, "the mark with no click");
+            Equal(clicked.Tip, plain.Tip + (linked ? ViewLink.ClickUnlinks : ViewLink.ClickLinks), "the tooltip where the mark takes a click");
+            Equal(clicked with { Tip = plain.Tip }, plain, "the click changed more than the tooltip");
+            Check(!plain.Tip.Contains("Click", StringComparison.Ordinal), "a mark that takes no click names one");
+        }
+        Equal(ViewLink.ClickUnlinks, " Click to unlink.", "what a click on a linked mark does");
+        Equal(ViewLink.ClickLinks, " Click to link.", "what a click on an unlinked mark does");
+        Check(ViewLink.Of(null, true) == null, "a host with no Local view shows a link mark");
         using var rows = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
         var row = rows.RootElement.GetProperty("commands").EnumerateArray().Single(r => r.GetProperty("id").GetString() == ViewLink.Row);
         Check(!row.TryGetProperty("key", out _) && !row.TryGetProperty("keys", out _), "camera.link carries a default key");
@@ -1936,5 +1965,259 @@ internal static partial class Program
         foreach (string line in new[] { "Reason = own != null ? own.Reason(target, zone) : frame.Model.DropReason(pane, target, zone);", "return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));",
             "hint.Text = PaneDrops.Hint(own?.Title ?? frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);" })
             Check(layer.Contains(line, StringComparison.Ordinal), "PaneDrag.cs lost: " + line);
+    }
+
+    // C25 (LV1; D03-C-17): the table's camera.zoom and camera.center, read for a host with a zoom and a pan: in, out
+    // or a factor of the opening zoom, after the view's name where one is named; the notches by the wheel's own step;
+    // and each row's reason before the press.
+    private static void D03C25TheCameraRowsReadAZoomAndACentre()
+    {
+        Check(CameraRows.Zoom("in") == new ZoomAsk(null, 1, null) && CameraRows.Zoom("out") == new ZoomAsk(null, -1, null), "in and out are not one notch");
+        Check(CameraRows.Zoom("2") == new ZoomAsk(null, 0, 2) && CameraRows.Zoom("1.5") == new ZoomAsk(null, 0, 1.5), "a factor is not read");
+        Check(CameraRows.Zoom("local in") == new ZoomAsk(ViewPresets.Local, 1, null) && CameraRows.Zoom("local:in") == CameraRows.Zoom("Local In")
+            && CameraRows.Zoom("global:2") == new ZoomAsk(ViewPresets.Global, 0, 2), "a named view is not read, by a space or as a typed line joins its words");
+        foreach (string? bad in new[] { null, "", "  ", "near", "0", "-2", "2x", "1e3", "local", "left in", "local in out", "in local" })
+            Check(CameraRows.Zoom(bad) == null, $"\"{bad}\" was read as a zoom");
+
+        const double step = 1.1, min = .5, max = 16;
+        Equal(CameraRows.Notches(new ZoomAsk(null, 1, null), 3, step), 1.0, "in is one notch"); Equal(CameraRows.Notches(new ZoomAsk(null, -1, null), 3, step), -1.0, "out is one notch");
+        double notches = CameraRows.Notches(new ZoomAsk(null, 0, 2), 1, step);
+        Check(Math.Abs(Math.Pow(step, notches) - 2) < 1e-12 && Math.Abs(CameraRows.Notches(new ZoomAsk(null, 0, 1), 2, step) + notches) < 1e-12, "the notches to a factor are not the wheel's");
+
+        var zooms = new Dictionary<string, double> { [ViewPresets.Global] = 1, [ViewPresets.Local] = 16 };
+        string? Why(string? argument, string routed = ViewPresets.Global) => CameraRows.ZoomReason(argument, routed, view => zooms[view], min, max);
+        Equal(Why(null), CameraRows.ZoomForm, "no argument"); Equal(Why("near"), CameraRows.ZoomForm, "a word that is no zoom");
+        Check(Why("in") == null && Why("2") == null && Why("local:out") == null && Why("global out") == null, "a zoom the view can make is refused");
+        Equal(Why("1"), "Global is at 1 times its opening zoom already", "the factor the view has");
+        Equal(Why("in", ViewPresets.Local), "Local is at its largest zoom, 16 times its opening zoom", "a notch past the largest zoom, on the routed view");
+        Equal(Why("local in"), "Local is at its largest zoom, 16 times its opening zoom", "a notch past the largest zoom, on the named view");
+        zooms[ViewPresets.Global] = .5;
+        Equal(Why("out"), "Global is at its smallest zoom, 0.5 times its opening zoom", "a notch past the smallest zoom");
+        Equal(Why("17"), "the zoom stays between 0.5 and 16 times the opening zoom", "a factor past the largest"); Equal(Why("0.4"), Why("17"), "a factor past the smallest");
+        Equal(CameraRows.Zoomed(ViewPresets.Local, 1.2100000001), "Local: zoom 1.21 times its opening zoom", "what the row says");
+
+        Check(CameraRows.Center(null, out string? none) && none == null && CameraRows.Center("local", out string? local) && local == ViewPresets.Local
+            && CameraRows.Center("Global", out string? global) && global == ViewPresets.Global, "the centre row's forms");
+        Check(!CameraRows.Center("c12", out _) && !CameraRows.Center("local c12", out _), "a cell to centre on is read, and no view turns to one");
+        var moved = new HashSet<string> { ViewPresets.Local };
+        Equal(CameraRows.CenterReason("c12", ViewPresets.Global, moved.Contains), CameraRows.CenterForm, "a cell");
+        Equal(CameraRows.CenterReason(null, ViewPresets.Global, moved.Contains), "Global's picture is in the middle of its pane already", "a picture that was not moved");
+        Check(CameraRows.CenterReason(null, ViewPresets.Local, moved.Contains) == null && CameraRows.CenterReason("local", ViewPresets.Global, moved.Contains) == null, "a moved picture is not centred");
+        Equal(CameraRows.Centred(ViewPresets.Local), "Local: the picture is back in the middle of its pane", "what the row says");
+
+        // The table has both rows with their typed arguments, and the shell carries them out by the wheel's zoom and
+        // the pan's reset; Look Lab's own host has neither a zoom nor a pan and does not.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Sequence(registry.Commands[CameraRows.ZoomRow].Arguments.Select(a => a.Kind), new[] { "ViewId", "DisplayScale" }, "camera.zoom's typed arguments");
+        Sequence(registry.Commands[CameraRows.CenterRow].Arguments.Select(a => a.Kind), new[] { "ViewId", "CellId" }, "camera.center's typed arguments");
+        string rows = Repo("renderer/shell/project/D03/RowsC.cs"), zoom = Repo("renderer/shell/project/D02/ShellZoom.cs");
+        foreach (string line in new[] { "|| command == CameraRows.ZoomRow || command == CameraRows.CenterRow",
+            "CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),",
+            "CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),",
+            "if (ShellJumble.Zoom.Wheel(CoreView(view), CameraRows.Notches(ask, ZoomOf(view), ShellZoom.Step)))",
+            "ShellJumble.Pan.Reset(CoreView(view));",
+            "private static double ZoomOf(string view) => ShellJumble.Zoom.Target(CoreView(view));",
+            "private static bool Panned(string view) => ShellJumble.Pan.Offset(CoreView(view)) != Vector2.Zero;" })
+            Check(rows.Contains(line, StringComparison.Ordinal), "RowsC.cs lost: " + line);
+        foreach (string line in new[] { "public const double Step = 1.1;", "public const double MinFactor = .5;", "public const double MaxFactor = 16;",
+            "public double Target(ulong view) => _views.TryGetValue(view, out var ease) ? ease.Target : 1;" })
+            Check(zoom.Contains(line, StringComparison.Ordinal), "ShellZoom.cs lost: " + line);
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("CameraRows", StringComparison.Ordinal) < 0 && Repo("tools/looklab/app/Live/LabSolve.cs").IndexOf("CameraRows", StringComparison.Ordinal) < 0,
+            "Look Lab's own host carries out a camera row");
+    }
+
+    // C25 (LV1; D03-C-17): object.locate's object on sample data: a piece or a position of the working orbit, the line
+    // object.inspect says of it, and its box in a view's block map.
+    private static void D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State;
+        Equal(state.Orbit, 25, "the sample's working orbit");
+        Check(ObjectRows.Read(state, "pc1372") == new LocatedObject(25, true, 1372) && ObjectRows.Read(state, " p2745 ") == new LocatedObject(25, false, 2745), "a piece and a position are not read");
+        Check(ObjectRows.Read(state, "pc0000") is { IsPiece: true, Index: 0 } && ObjectRows.Read(state, "p3599") is { IsPiece: false, Index: 3599 }, "the first piece and the last position");
+        foreach (string? bad in new[] { null, "", " ", "pc", "p", "1372", "pc3600", "p3600", "pc-1", "pc13x2", "PC1372", "O25", "c12", "pc1372 left", "pc1372 local p2745", "local pc1372" })
+            Check(ObjectRows.Read(state, bad) == null, $"\"{bad}\" was read as an object");
+        Check(ObjectRows.Reason(state, "pc1372") == null && ObjectRows.Reason(state, "p0000") == null, "an object of the orbit is refused");
+        // The table's row takes a view after the object; both views outline it, so the view's name is read and not needed.
+        Check(ObjectRows.Read(state, "pc1372 local") == new LocatedObject(25, true, 1372) && ObjectRows.Read(state, "p2745:Global") == new LocatedObject(25, false, 2745), "a view after the object is not read");
+        Equal(ObjectRows.Reason(state, null), ObjectRows.Form, "no argument"); Equal(ObjectRows.Reason(state, "  "), ObjectRows.Form, "spaces");
+        Equal(ObjectRows.Reason(state, "pc3600"), "O25 has no pc3600; " + ObjectRows.Form, "a piece past the orbit's count");
+
+        // The line: a piece away from Home and one at Home; a position that holds another piece and one that holds its own.
+        LocatedObject piece = ObjectRows.Read(state, "pc1372")!, position = ObjectRows.Read(state, "p2745")!;
+        Check(piece.Name == "pc1372" && piece.Place(state) == 2745 && position.Name == "p2745" && position.Place(state) == 2745, "the names and the places");
+        Equal(ObjectRows.Line(state, piece), "pc1372 of O25 is at p2745; its Home is p1372", "a piece away from Home");
+        Equal(ObjectRows.Said(state, piece), "Located: pc1372 of O25 is at p2745; its Home is p1372", "what the locate row says");
+        Equal(ObjectRows.Line(state, ObjectRows.Read(state, "pc0007")!), "pc0007 of O25 is at Home, p0007", "a piece at Home");
+        Equal(ObjectRows.Line(state, position), "p2745 of O25 holds pc1372; its own piece is at p0518", "a position that holds another piece");
+        Equal(ObjectRows.Line(state, ObjectRows.Read(state, "p0007")!), "p0007 of O25 holds its own piece, pc0007", "a position that holds its own piece");
+        Check(ObjectRows.Held(state, 25, 2745) == 1372 && ObjectRows.Held(state, 25, 7) == 7, "the piece a position holds");
+
+        // The mark: one box under its own name, with the placeholder of a named block's outline, where the view's
+        // projection shows the place; a piece is marked where it is and a position where it lies.
+        Func<int, int, (double X, double Y)?> shows = (orbit, at) => orbit == 25 && at == 2745 ? (.25, .75) : null;
+        Check(ObjectRows.MarkOf(state, piece, shows) == new BlockMark(ObjectRows.Mark, BlockKind.Named, true, 1372, .25, .75), "the piece's mark");
+        Check(ObjectRows.MarkOf(state, position, shows) is { Piece: 2745, X: .25, Y: .75, Outlined: true }, "the position's mark");
+        Check(ObjectRows.MarkOf(state, piece, (_, _) => null) == null && ObjectRows.MarkOf(state, piece, null) == null && ObjectRows.MarkOf(state, null, shows) == null, "a mark with no place, no projection or no object");
+        Equal(BlockPlaces.Role(BlockKind.Named), "block.outline.referenced", "the outline's placeholder");
+        BlockBox box = BlockPlaces.Boxes(new[] { new BlockMark("Pair A", BlockKind.Named, true, 3, .1, .1), ObjectRows.MarkOf(state, piece, shows)! }).Single(b => b.Block == ObjectRows.Mark);
+        Check(box.X == .25 && box.Y == .75 && box.Width == 0 && box.Height == 0, "the located object's box is not its own");
+        Check(new LibraryModel().NameReason(ObjectRows.Mark) == LibraryModel.NameRule, "a Library record can take the mark's name");
+        // The object keeps its orbit: in another state the line still reads that orbit.
+        demo.NextState();
+        Check(demo.State.Orbit != 25 && ObjectRows.Line(demo.State, piece).StartsWith("pc1372 of O25 is at ", StringComparison.Ordinal), "the located piece lost its orbit with the state");
+
+        // The sample carries the three rows out, and both hosts read their reasons before the press.
+        string lab = Repo("tools/looklab/app/Live/LabSolve.cs");
+        foreach (string line in new[] { "ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow or",
+            "ObjectRows.MarkOf(Demo.State, Located, project) is { } mark ? marks.Append(mark).ToArray() : marks;",
+            "if (why == null) { Located = ObjectRows.Read(Demo.State, argument); said = ObjectRows.Said(Demo.State, Located!); GlobalBlocks?.Again(); LocalBlocks?.Again(); }",
+            "if (why == null) said = ObjectRows.Line(Demo.State, argument != null ? ObjectRows.Read(Demo.State, argument)! : Located!);",
+            "ObjectRows.InspectRow => argument != null ? ObjectRows.Reason(Demo.State, argument) : Located == null ? ObjectRows.Nothing : null," })
+            Check(lab.Contains(line, StringComparison.Ordinal), "LabSolve.cs lost: " + line);
+        Check(Repo("tools/looklab/app/Live/SampleMount.cs").Contains("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),", StringComparison.Ordinal),
+            "the shell's sample does not read the object rows' reasons before the press");
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").Contains("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,", StringComparison.Ordinal),
+            "Look Lab's host does not read the object rows' reasons before the press");
+        // A typed line reaches the row with the object's name whole.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        TypedCall? call = CallLine.Read("> " + ObjectRows.LocateRow + " pc1372", registry);
+        Check(call != null && call.Command == ObjectRows.LocateRow && call.Argument == "pc1372", $"the typed locate row reads as {call?.Command} with {call?.Argument ?? "no argument"}");
+        TypedCall? zoomed = CallLine.Read("> " + CameraRows.ZoomRow + " local in", registry);
+        Check(zoomed != null && CameraRows.Zoom(zoomed.Argument) == new ZoomAsk(ViewPresets.Local, 1, null), $"the typed zoom row reads as {zoomed?.Argument ?? "no argument"}");
+    }
+
+    // ADR-D03 C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): a block's attained, protected and selected marks are
+    // three separate facts, each read from what sample data says, and none claimed where the sample cannot tell.
+    private static void D03C22BlockMarksAreThreeSeparateFacts()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int orbit = state.Orbit;
+        IReadOnlyDictionary<int, int> displaced = state.Displaced(orbit);
+        Check(displaced.Count > 0, "the sample state has no displaced piece");
+        int away = displaced.First().Value, at = BlockPlaces.Where(state, orbit, away);
+        Check(at != away, "the displaced piece is at its own position");
+        int[] still = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece)).Take(4).ToArray();
+        Equal(still.Length, 4, "the sample orbit's pieces at home");
+
+        // The marks are the design system's three placeholder glyphs, in the order drawn.
+        Equal(string.Join(" ", BlockStates.Marks.Select(mark => mark.Role)), "block.mark.attained block.mark.protected block.mark.selected", "the marks' roles");
+        Equal(string.Join(" ", BlockStates.Marks.Select(mark => mark.Word)), "attained protected selected", "the marks' words");
+        foreach ((_, string role, _) in BlockStates.Marks)
+            Check(InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph }, role + " is not a placeholder glyph");
+        Equal(string.Join(" ", BlockStates.Roles(BlockState.Attained | BlockState.Selected)), "block.mark.attained block.mark.selected", "two facts draw two marks");
+        Equal(BlockStates.Roles(BlockState.None).Count(), 0, "a block in none of the three states draws no mark");
+
+        var set = new BlockSet(state.Atlas); var locks = new PositionLocks();
+        Block home = set.Home(orbit), named = set.Define("Corner block", orbit, still[0], still[1]);
+        state.Residual.Protection = ProtectionKinds.None;
+
+        // Selected: the active block alone (ADR-D03.22), with members or without.
+        Check(ReferenceEquals(set.Active(null, orbit), home) && ReferenceEquals(set.Active("Corner block", orbit), named), "the active block");
+        Equal(BlockStates.Of(home, state, locks, home), BlockState.Selected, "an empty active block is selected and nothing else");
+        Equal(BlockStates.Of(home, state, locks, named), BlockState.None, "an empty block that is not active");
+        Equal(BlockStates.Of(named, state, locks, named), BlockState.Selected, "the selected block");
+        Equal(BlockStates.Of(named, state, locks, home), BlockState.None, "a named block that is not selected");
+
+        // Attained: a Home block whose members are all home, in an orbit whose orientation and frame counts are known
+        // and zero. The sample says orientation as an orbit's count only, so any other count tells nothing of a piece.
+        Equal(set.Add(home, orbit, still[2]), null, "a home piece joins the Home block");
+        Equal(set.Add(home, orbit, still[3]), null, "a second home piece joins");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (3, 0);
+        Check(!BlockStates.Attained(home, state), "an orbit with misoriented pieces: the sample cannot tell which, and the block is told as attained");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (null, 0);
+        Check(!BlockStates.Attained(home, state), "an unknown orientation count tells the block as attained");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (0, 2);
+        Check(!BlockStates.Attained(home, state), "unknown frames tell the block as attained");
+        (state.Residual.Orientation, state.Residual.UnknownFrames) = (0, 0);
+        Check(BlockStates.Attained(home, state), "every member is home and the orbit's counts are zero: the Home block is not attained");
+        Equal(set.Add(home, orbit, away), null, "a displaced piece joins the Home block");
+        Check(!BlockStates.Attained(home, state), "a member is away from home and the block is attained");
+        Equal(set.Remove(home, orbit, away), null, "the displaced piece leaves");
+        Check(BlockStates.Attained(home, state), "the block is attained again");
+        // A named (referenced) block's condition is relations the sample does not hold.
+        Check(!BlockStates.Attained(named, state), "a named block is told as attained");
+
+        // Protected: every position the members sit at now is one the solver protected.
+        Check(!BlockStates.Protected(named, state, locks), "nothing is protected");
+        Equal(locks.Protect(state, still[0]), null, "one member's position is protected");
+        Check(!BlockStates.Protected(named, state, locks), "one of two members' positions protects the block");
+        Equal(locks.Protect(state, still[1]), null, "the other member's position is protected");
+        Check(BlockStates.Protected(named, state, locks), "both members' positions are protected and the block is not");
+        Block moved = set.Define("Moved block", orbit, away);
+        Equal(locks.Protect(state, away), null, "the displaced piece's Home position is protected");
+        Check(!BlockStates.Protected(moved, state, locks), "a member's Home position protects a member that is elsewhere");
+        Equal(locks.Protect(state, at), null, "the position the displaced piece sits at is protected");
+        Check(BlockStates.Protected(moved, state, locks), "the position a member sits at now is protected and the block is not");
+        foreach (int position in new[] { still[0], still[1], away, at }) Equal(locks.Release(state, position), null, "a release");
+        Check(!BlockStates.Protected(named, state, locks) && !BlockStates.Protected(moved, state, locks), "a released block stays protected");
+        // The orbit's identity and block locks name no piece and no block: they protect no block here.
+        state.Residual.Protection = ProtectionKinds.Position | ProtectionKinds.Identity | ProtectionKinds.Block;
+        Check(!BlockStates.Protected(named, state, locks) && !BlockStates.Protected(home, state, locks), "an orbit's partial flags protect a block");
+        // The orbit locked whole protects each of its blocks that has a member.
+        state.Residual.Protection |= ProtectionKinds.Orbit;
+        Check(BlockStates.Protected(named, state, locks) && BlockStates.Protected(home, state, locks), "a whole lock protects no block");
+        Block empty = set.Define("Empty block", orbit);
+        Check(!BlockStates.Protected(empty, state, locks) && !BlockStates.Attained(empty, state), "an empty block is protected or attained");
+
+        // The three are separate: a block carries all of them at once, and each leaves alone.
+        Equal(BlockStates.Of(home, state, locks, home), BlockState.Attained | BlockState.Protected | BlockState.Selected, "a block in all three states");
+        Equal(BlockStates.Of(home, state, locks, named), BlockState.Attained | BlockState.Protected, "attained and protected, not selected");
+        Equal(BlockStates.Of(named, state, locks, named), BlockState.Protected | BlockState.Selected, "protected and selected, not attained");
+        state.Residual.Protection &= ~ProtectionKinds.Orbit;
+        Equal(BlockStates.Of(home, state, locks, named), BlockState.Attained, "attained alone");
+    }
+
+    // C23 (ADR-D01.36, .45; D03-F-02): a main view's gestures as icons with their words, on a row of their own under
+    // the line's cap, and the view's set and effective values where the two differ.
+    private static void D03C23TheViewLinesGesturesAndValues()
+    {
+        // The icon follows what the hand does: a drag, the wheel or a click. Anything else is a key.
+        Equal(ViewGestures.Of("drag: turn"), new ViewGesture(ViewGestures.Drag, "drag: turn"));
+        Equal(ViewGestures.Of("right drag: turn in 4D").Icon, ViewGestures.Drag);
+        Equal(ViewGestures.Of("Ctrl+drag: pan").Icon, ViewGestures.Drag);
+        Equal(ViewGestures.Of("wheel: zoom").Icon, ViewGestures.Wheel);
+        Equal(ViewGestures.Of("click: select").Icon, ViewGestures.Click);
+        Equal(ViewGestures.Of("right click: menu").Icon, ViewGestures.Click);
+        Equal(ViewGestures.Of("J K L: twist").Icon, ViewGestures.Keys);
+        Equal(ViewGestures.Of("Shift: inverse").Icon, ViewGestures.Keys);
+        Equal(ViewGestures.Of(" wheel : zoom ").Words, "wheel : zoom");
+        Equal(ViewGestures.Of("drag").Icon, ViewGestures.Drag);
+        Equal(ViewGestures.Of(new[] { "drag: turn", " ", "wheel: zoom" }).Count, 2);
+        // Each icon is in the icon set with a glyph of its own, and a key has the key binding's icon.
+        IconSet icons = IconSet.Parse(Read("data/design/icons.json"));
+        Equal(icons.Icons[ViewGestures.Drag], new IconEntry("hand-grab", "d"));
+        Equal(icons.Icons[ViewGestures.Wheel], new IconEntry("mouse", "w"));
+        Equal(icons.Icons[ViewGestures.Click], new IconEntry("pointer", "c"));
+        Equal(ViewGestures.Keys, "bind.key"); Check(icons.Icons.ContainsKey(ViewGestures.Keys), "the key binding's icon is not in the icon set");
+        // The row keeps gestures from the first while their words stay under the line's cap; the tooltip's line has all.
+        ViewGesture[] shell = ViewGestures.Of(new[] { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" }).ToArray();
+        Equal(ViewGestures.Kept(shell), 5);
+        Check(ViewGestures.Line(shell.Take(5)).Length <= StatusLine.Cap && ViewGestures.Line(shell.Take(6)).Length > StatusLine.Cap, "the row's cap is not the status line's");
+        Equal(ViewGestures.Kept(shell, 4096), 8);
+        Equal(ViewGestures.Kept(Array.Empty<ViewGesture>()), 0);
+        Equal(ViewGestures.Kept(new[] { new ViewGesture(ViewGestures.Keys, new string('x', StatusLine.Cap + 1)) }), 0);
+        Equal(ViewGestures.Kept(shell, 10), 1); Equal(ViewGestures.Kept(shell, 9), 0);
+        Refuse(() => ViewGestures.Kept(shell, 7), "cap");
+        Equal(ViewGestures.Line(shell.Take(2)), "drag: turn  ·  right drag: turn in 4D");
+        // A zoom is a set and an effective value. Nothing at the opening zoom; one factor where the view draws what
+        // was asked; both where the view's limit allows less.
+        Equal<string?>(ViewValues.Zoom(1, null), null); Equal<string?>(ViewValues.Zoom(1, 14.2), null); Equal<string?>(ViewValues.Zoom(1.002, 55), null);
+        Equal<string?>(ViewValues.Zoom(2, null), "zoom ×2"); Equal<string?>(ViewValues.Zoom(1.21, 55.65), "zoom ×1.21"); Equal<string?>(ViewValues.Zoom(.5, 14.2), "zoom ×0.5");
+        Equal<string?>(ViewValues.Zoom(16, 14.222), "zoom ×16 asked, ×14.2 drawn");
+        Equal<string?>(ViewValues.Zoom(16, 16), "zoom ×16"); Equal<string?>(ViewValues.Zoom(16, 55.6), "zoom ×16");
+        Equal<string?>(ViewValues.Zoom(14.3, 14.222), "zoom ×14.3 asked, ×14.2 drawn");
+        Equal<string?>(ViewValues.Zoom(1, .5), "zoom ×1 asked, ×0.5 drawn");
+        Equal<string?>(ViewValues.Join("revision 3", null, "zoom ×2"), "revision 3  zoom ×2");
+        Equal<string?>(ViewValues.Join(null, " "), null); Equal<string?>(ViewValues.Join("revision 3"), "revision 3");
+        // The status line keeps the hovered element, the pick layer and the values; the gestures are not in it.
+        Equal(StatusLine.Compose(null, new[] { "picks stickers" }, ViewValues.Join("revision 3", ViewValues.Zoom(16, 14.222))),
+            "nothing hovered  ·  picks stickers  ·  revision 3  zoom ×16 asked, ×14.2 drawn");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        Check(frame.Contains("IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };", StringComparison.Ordinal) &&
+            frame.Contains("Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", StringComparison.Ordinal), "the status line still composes the gestures");
+        // The row: the kept gestures, an icon only where the font has its glyph, every gesture on the tooltip, and no row with no gesture.
+        Check(frame.Contains("int kept = ViewGestures.Kept(status.Gestures);", StringComparison.Ordinal) && frame.Contains("foreach (ViewGesture gesture in status.Gestures.Take(kept))", StringComparison.Ordinal) &&
+            frame.Contains("if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text(\"\", \"DimLabel\"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px(\"icon.small\")); chip.AddChild(icon); }", StringComparison.Ordinal) &&
+            frame.Contains("Gestures.TooltipText = ViewGestures.Line(status.Gestures);", StringComparison.Ordinal) &&
+            frame.Contains("if (Gestures.GetParent() is Control row) row.Visible = kept > 0;", StringComparison.Ordinal), "the gesture row is not built from the kept gestures");
     }
 }

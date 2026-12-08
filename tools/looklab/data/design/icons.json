@@ -549,6 +549,18 @@
     "display.adaptive": {
       "glyph": "gauge",
       "fallback": "A"
+    },
+    "gesture.drag": {
+      "glyph": "hand-grab",
+      "fallback": "d"
+    },
+    "gesture.wheel": {
+      "glyph": "mouse",
+      "fallback": "w"
+    },
+    "gesture.click": {
+      "glyph": "pointer",
+      "fallback": "c"
     }
   }
 }

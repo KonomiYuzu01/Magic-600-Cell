@@ -26,6 +26,8 @@ public sealed class LayoutKeeps
     // The record write's arguments (workspace.set): "save:<name>" is Save as, "session:on" or "session:off" the switch.
     public const string SaveRow = "workspace.set", SaveArgument = "save:", SessionArgument = "session:";
     public const string ExportRow = "file.layout.export", CheckRow = "file.layout.check";
+    // ADR-D03 A20 (CR-D03-25): the row that loads a layout file, and the name of its layout-history step.
+    public const string ApplyRow = "file.layout.apply", ApplyStep = "Layout file";
     public const string Switch = "Load the session's layout";
     public const string NoName = "give the layout a name", NoPath = "give a file name", NothingSaved = "no layout is saved; Save as writes one";
     public const string SwitchWords = "it takes session:on or session:off";
@@ -41,7 +43,7 @@ public sealed class LayoutKeeps
     // The switch, the user's store or the session's layouts changed: the frame draws its bar again.
     public event Action? Changed;
     public bool LoadSession { get; private set; } = true;
-    // How often the user's store was written: only Save as counts here.
+    // How often the user's store was written: Save as counts here, and each layout a loaded file wrote.
     public int Writes { get; private set; }
 
     // ----- the session: one working arrangement per layout -----
@@ -219,6 +221,16 @@ public sealed class LayoutKeeps
         refused = reason != null;
         return reason == null ? path + ": " + Count(layouts.Count) + ", each a legal arrangement" : Refused(path, reason);
     }
+
+    // ADR-D03 A20 (CR-D03-25): a layout file's layouts become saved layouts, each written as Save as writes one, in
+    // the file's order; a name that is saved already is written over. The caller has read the file whole (Read),
+    // so a file that fails its check writes nothing. The layouts' ids, in the file's order.
+    public IReadOnlyList<string> Load(IReadOnlyList<(string Name, string Arrangement)> layouts) =>
+        layouts.Select(layout => Save(layout.Name, layout.Arrangement)).ToArray();
+
+    public static string NoLayouts(string path) => path + " holds no layout";
+    public static string LoadedLine(string path, int layouts, int over, string shown) =>
+        "Loaded " + Count(layouts) + " from " + path + (over == 0 ? "" : ", " + over + " saved over") + "; showing " + shown;
 
     public string? ExportReason(string? path) => names.Count == 0 ? NothingSaved : string.IsNullOrWhiteSpace(path) ? NoPath : null;
     public static string? CheckReason(string? path, bool exists) => string.IsNullOrWhiteSpace(path) ? NoPath : exists ? null : "no file is named " + path;

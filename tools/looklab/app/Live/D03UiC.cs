@@ -24,6 +24,51 @@ internal static class D03UiC
         ALayoutKeepsItsArrangement(frame, fault);
         APreparedLayoutIsAChipWithItsSchematic(frame, fault);
         ALayoutChangeSaysWhatChanged(frame, fault);
+        LocateSelectsAndOutlinesAnObject(frame, fault);
+        BlockMarksFollowWhatTheSampleSays(frame, fault);
+        TheLinkMarkTakesAClick(frame, fault);
+        AViewsLineShowsItsGesturesAsIcons(frame, fault);
+    }
+
+    // C23 (ADR-D01.36, .45; D03-F-02), on the lab's frame. Each main view has a row of its gestures under its status
+    // line: the lab's own gesture is there, as a drag, and the status line no longer carries it. With eight gestures
+    // the row shows the five that stay under the line's cap, each with its icon where the icon font is installed and
+    // with its words alone where it is not; the tooltip names all eight; and the status line ends with the values,
+    // a zoom's set and effective value among them. With no gesture the row is not there. The check prints its result
+    // line and leaves both views' lines as they were.
+    private static void AViewsLineShowsItsGesturesAsIcons(ChromeFrame frame, string fault)
+    {
+        foreach (ViewFrame view in new[] { frame.Global, frame.Local })
+        {
+            IReadOnlyList<ViewGesture> own = view.GesturesShown;
+            Require(own.Count == 1 && own[0].Icon == ViewGestures.Drag && own[0].Words.StartsWith("drag: ", StringComparison.Ordinal) && view.Gestures.IsVisibleInTree(), fault,
+                $"{view.ViewName}'s row does not show the lab's drag: {string.Join(", ", own.Select(gesture => gesture.Words))}");
+            Require(!view.Status.Text.Contains(own[0].Words, StringComparison.Ordinal), fault, $"{view.ViewName}'s status line still carries its gesture: {view.Status.Text}");
+        }
+        ViewFrame shown = frame.Local; var before = shown.StatusSet;
+        string[] written = { "drag: turn", "right drag: turn in 4D", "wheel: zoom", "Ctrl+drag: pan", "click: select", "right click: menu", "J K L: twist", "Shift: inverse" };
+        string values = ViewValues.Join("revision 3", ViewValues.Zoom(16, 14.222))!;
+        try
+        {
+            shown.SetStatus(null, written, values);
+            IReadOnlyList<ViewGesture> row = shown.GesturesShown;
+            Require(row.Count == 5 && row.Select(gesture => gesture.Words).SequenceEqual(written.Take(5)), fault, "the row does not show the first five gestures: " + string.Join(", ", row.Select(gesture => gesture.Words)));
+            Require(row.Select(gesture => gesture.Icon).SequenceEqual(new[] { ViewGestures.Drag, ViewGestures.Drag, ViewGestures.Wheel, ViewGestures.Drag, ViewGestures.Click }), fault,
+                "the row's icons are not the hand's acts: " + string.Join(", ", row.Select(gesture => gesture.Icon)));
+            int glyphs = shown.Gestures.FindChildren("*", "Label", true, false).Count(label => label.HasMeta("icon"));
+            Require(glyphs == (ChromeIcons.Installed ? 5 : 0), fault, $"the row draws {glyphs} glyphs with the icon font {(ChromeIcons.Installed ? "installed" : "not installed")}");
+            Require(shown.Gestures.TooltipText == string.Join(StatusLine.Separator, written), fault, "the row's tooltip does not name every gesture: " + shown.Gestures.TooltipText);
+            Require(shown.Status.Text.EndsWith(StatusLine.Separator + "revision 3  zoom ×16 asked, ×14.2 drawn", StringComparison.Ordinal) && !written.Any(words => shown.Status.Text.Contains(words, StringComparison.Ordinal)), fault,
+                "the status line does not end with the values alone: " + shown.Status.Text);
+            // The same gestures again build nothing.
+            Node first = shown.Gestures.GetChild(0);
+            shown.SetStatus(null, written, null);
+            Require(ReferenceEquals(shown.Gestures.GetChild(0), first) && !shown.Status.Text.Contains("zoom", StringComparison.Ordinal), fault, "the row was built again for the same gestures, or the zoom stays on the line");
+            shown.SetStatus("not drawn yet", Array.Empty<string>(), null);
+            Require(shown.GesturesShown.Count == 0 && !shown.Gestures.IsVisibleInTree() && shown.Status.Text.StartsWith("not drawn yet", StringComparison.Ordinal), fault, "a view with no gesture keeps a gesture row");
+            GD.Print($"LOOKLAB_D03_VIEW_LINES shown=5 of=8 glyphs={glyphs} none=1");
+        }
+        finally { shown.SetStatus(before.Host, before.Gestures, before.Values); }
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -923,6 +968,258 @@ internal static class D03UiC
             frame.SelectWorkspace(layout); frame.Model.Apply(stored);
             if (!rearranged) frame.MarkBaseline();
             frame.Flush();
+        }
+    }
+
+    // C25 (LV1; D03-C-17), the record's Look Lab check of the object rows. On Look Lab's own solving surface:
+    // object.locate with no argument, or with a name the working orbit does not have, is refused with its reason and
+    // selects nothing, and the other two rows are refused while nothing is selected. With a piece that is away from
+    // its Home the row says where the piece is and the piece is the selection; each view whose projection shows the
+    // piece's place draws one more box, under the object's own name, with the placeholder of a named block's outline,
+    // and its other marks stay. object.inspect says the selection's line again, and the line of an object its
+    // argument names without selecting that object. Locating a position replaces the selection: there is one box, not
+    // two. object.inspect.clear lets the selection go, and the box with it. No row changes the puzzle's state or the
+    // move history. The check prints its result line and leaves the surface as it was.
+    private static void LocateSelectsAndOutlinesAnObject(ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        SolvingState state = solve.Demo.State;
+        string Read() => string.Join("|", state.Cells().Select(cell => cell.Value + "/" + cell.Detail)) + "#" + demo.Moves.Entries.Count;
+        string before = Read();
+        int Boxes(IReadOnlyList<BlockMark> marks) => marks.Count(mark => mark.Block == ObjectRows.Mark);
+        int global = solve.GlobalBlockMarks().Count, local = solve.LocalBlockMarks().Count;
+        void Refused(string row, string? argument, string why)
+        {
+            LocatedObject? was = solve.Located;
+            kit.Run(row, argument); frame.Flush();
+            Require(solve.Located == was && frame.MessageWarns && frame.Message != null && frame.Message.EndsWith(": " + why, StringComparison.Ordinal), fault,
+                $"{row} {argument ?? "with no argument"} is not refused with its reason: " + frame.Message);
+        }
+        try
+        {
+            Require(solve.Located == null && Boxes(solve.GlobalBlockMarks()) == 0 && Boxes(solve.LocalBlockMarks()) == 0, fault, "the fixture: an object is located");
+            Refused(ObjectRows.LocateRow, null, ObjectRows.Form);
+            Refused(ObjectRows.LocateRow, "pc9999", $"{OrbitAtlas.Name(state.Orbit)} has no pc9999; {ObjectRows.Form}");
+            Refused(ObjectRows.InspectRow, null, ObjectRows.Nothing);
+            Refused(ObjectRows.ClearRow, null, LabSolve.NotSelected);
+
+            int at = state.Unfinished().First(); int piece = state.Occupant(at);
+            Require(piece != at, fault, "the fixture: the sample's first unfinished position holds its own piece");
+            string name = OrbitAtlas.Piece(piece), place = OrbitAtlas.Position(at);
+            kit.Run(ObjectRows.LocateRow, name); frame.Flush();
+            Require(solve.Located == new LocatedObject(state.Orbit, true, piece) && !frame.MessageWarns && frame.Message == ObjectRows.Said(state, solve.Located!)
+                && frame.Message.Contains(" is at " + place + ";", StringComparison.Ordinal), fault, "object.locate with a piece does not select it and say where it is: " + frame.Message);
+            (bool inGlobal, bool inLocal) = solve.LocatedIn;
+            Require(inGlobal || inLocal, fault, "neither view shows the located piece's place, so the check reads no box");
+            IReadOnlyList<BlockMark> globalMarks = solve.GlobalBlockMarks(), localMarks = solve.LocalBlockMarks();
+            Require(Boxes(globalMarks) == (inGlobal ? 1 : 0) && globalMarks.Count == global + Boxes(globalMarks) && Boxes(localMarks) == (inLocal ? 1 : 0) && localMarks.Count == local + Boxes(localMarks), fault,
+                "a view does not draw one more box for the located piece, or lost a mark of its blocks");
+            Require(globalMarks.Concat(localMarks).Where(mark => mark.Block == ObjectRows.Mark).All(mark => mark is { Kind: BlockKind.Named, Outlined: true } && mark.Piece == piece), fault,
+                "the located piece's box is not an outline with a named block's placeholder");
+            Require(solve.GlobalBlocks is { } layer && layer.Marks().Count == globalMarks.Count, fault, "Global's block layer does not draw the located piece's box");
+
+            kit.Run(ObjectRows.InspectRow, null); frame.Flush();
+            Require(!frame.MessageWarns && frame.Message == ObjectRows.Line(state, solve.Located!), fault, "object.inspect does not say the selection's line: " + frame.Message);
+            kit.Run(ObjectRows.InspectRow, place); frame.Flush();
+            Require(!frame.MessageWarns && frame.Message == ObjectRows.Line(state, new LocatedObject(state.Orbit, false, at)) && solve.Located == new LocatedObject(state.Orbit, true, piece), fault,
+                "object.inspect with an object does not say that object's line, or selects it: " + frame.Message);
+
+            kit.Run(ObjectRows.LocateRow, place); frame.Flush();
+            Require(solve.Located == new LocatedObject(state.Orbit, false, at) && Boxes(solve.GlobalBlockMarks()) == (inGlobal ? 1 : 0) && Boxes(solve.LocalBlockMarks()) == (inLocal ? 1 : 0), fault,
+                "locating a position does not replace the selection with one box");
+            Require(Read() == before, fault, "an object row changed the puzzle's state or the move history");
+
+            kit.Run(ObjectRows.ClearRow, null); frame.Flush();
+            Require(solve.Located == null && frame.Message == "No longer selected: " + place && solve.GlobalBlockMarks().Count == global && solve.LocalBlockMarks().Count == local, fault,
+                "object.inspect.clear does not let the selection and its box go: " + frame.Message);
+            GD.Print("LOOKLAB_D03_LOCATE refused=4 global=" + (inGlobal ? 1 : 0) + " local=" + (inLocal ? 1 : 0));
+        }
+        finally
+        {
+            if (solve.Located != null) { kit.Run(ObjectRows.ClearRow, null); frame.Flush(); }
+        }
+    }
+
+    // C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): the block marks are off until a host asks. On, each view's
+    // block layer shows a block's attained, protected and selected marks beside the block, and the Library shows them
+    // before the block row's name: each from what the sample says, and each alone.
+    // C24 (ADR-D01.41; D03-C-04): the camera link's mark takes a click where a host asks. Look Lab carries no
+    // camera.link row, so on its own frame the mark passes the pointer and its tooltip names no click. The check
+    // stands in for the host that carries the row: it names the link's glyph, hears the press and toggles a link of
+    // its own. Then each frame's mark stops the pointer, shows the pointing hand, has the name a window script finds
+    // it by and says what a click does; a left press on either frame is heard once with that frame's name; a right
+    // press and a release are no click; and the marks still take the click after the frame is built again, because
+    // the frame keeps which marks do. The lab's frame is left as it was.
+    private static void TheLinkMarkTakesAClick(ChromeFrame frame, string fault)
+    {
+        static void Press(Control chip, MouseButton button = MouseButton.Left, bool pressed = true) =>
+            chip.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = button, Pressed = pressed, Position = new Vector2(4, 4) });
+        static (Control Chip, ViewMark Mark)[] Links(ViewFrame view) =>
+            view.Shown.Where(shown => shown.Mark.Glyph == ViewLink.Glyph && GodotObject.IsInstanceValid(shown.Chip) && !shown.Chip.IsQueuedForDeletion()).ToArray();
+        ViewFrame[] Views() => new[] { frame.Global, frame.Local };
+        bool labels = frame.Labels;
+        foreach (ViewFrame view in Views())
+        {
+            var own = Links(view);
+            Require(own.Length == 1 && own[0].Chip.MouseFilter == Control.MouseFilterEnum.Pass && own[0].Mark.Tooltip == ViewLink.Of(true)!.Tip
+                && own[0].Chip.Name != ViewFrame.MarkName(view.ViewName, ViewLink.Glyph), fault, view.ViewName + ": Look Lab's link mark takes a click before a host asks");
+        }
+        Require(frame.PressMarks.Count == 0, fault, "Look Lab's frame names a mark that takes a click: " + string.Join(", ", frame.PressMarks));
+        var heard = new List<string>(); bool linked = true;
+        void Mark()
+        {
+            LinkMark mark = ViewLink.Of(linked, frame.PressMarks.Contains(ViewLink.Glyph))!;
+            foreach (ViewFrame view in Views()) view.ReplaceMarks(ViewLink.Glyph, new ViewMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip));
+        }
+        void Holds(string when)
+        {
+            foreach (ViewFrame view in Views())
+            {
+                var own = Links(view);
+                Require(own.Length == 1, fault, $"{when}: {view.ViewName} shows {own.Length} link marks");
+                Control chip = own[0].Chip;
+                Require(chip.Name == ViewFrame.MarkName(view.ViewName, ViewLink.Glyph) && chip.MouseFilter == Control.MouseFilterEnum.Stop
+                    && chip.MouseDefaultCursorShape == Control.CursorShape.PointingHand, fault, $"{when}: {view.ViewName}'s link mark does not take the pointer: {chip.Name}, {chip.MouseFilter}");
+                Require(own[0].Mark.Words == (linked ? ViewLink.Linked : ViewLink.Unlinked) && chip.TooltipText.EndsWith(linked ? ViewLink.ClickUnlinks : ViewLink.ClickLinks, StringComparison.Ordinal),
+                    fault, $"{when}: {view.ViewName}'s link mark reads {own[0].Mark.Words}: {chip.TooltipText}");
+            }
+        }
+        Action<string, ViewMark> hear = (view, mark) => { if (mark.Glyph != ViewLink.Glyph) return; heard.Add(view); linked = !linked; Mark(); };
+        frame.PressMarks.Add(ViewLink.Glyph); frame.MarkPressed += hear;
+        try
+        {
+            Mark(); Holds("asked");
+            Require(ViewFrame.MarkName("Global", ViewLink.Glyph) == "GlobalMark_mark_link" && ViewFrame.MarkName("Local", ViewLink.Glyph) == "LocalMark_mark_link", fault, "the marks' names are not the window script's");
+            Press(Links(frame.Global)[0].Chip);
+            Require(heard.SequenceEqual(new[] { "Global" }) && !linked, fault, "a click on Global's link mark was heard as " + string.Join(", ", heard));
+            Holds("unlinked");
+            // A right press and a release are no click.
+            Press(Links(frame.Local)[0].Chip, MouseButton.Right); Press(Links(frame.Local)[0].Chip, MouseButton.Left, false);
+            Require(heard.Count == 1 && !linked, fault, "a right press or a release on the link mark was taken as a click");
+            Press(Links(frame.Local)[0].Chip);
+            Require(heard.SequenceEqual(new[] { "Global", "Local" }) && linked, fault, "a click on Local's link mark was heard as " + string.Join(", ", heard));
+            Holds("linked again");
+            // The frame is built again (the labels switch): the main views are new, and the lab marks them itself.
+            ViewFrame before = frame.Global;
+            frame.Labels = !labels; frame.Flush();
+            Require(!ReferenceEquals(before, frame.Global), fault, "the labels switch did not build the frame again");
+            Holds("after a rebuild");
+            Press(Links(frame.Global)[0].Chip);
+            Require(heard.Count == 3 && heard[2] == "Global" && !linked, fault, "after a rebuild a click on Global's link mark was not heard");
+            GD.Print($"LOOKLAB_D03_LINK_MARK clicks={heard.Count} views={heard.Distinct().Count()}");
+        }
+        finally
+        {
+            frame.MarkPressed -= hear; frame.PressMarks.Remove(ViewLink.Glyph);
+            frame.Labels = !labels; frame.Flush(); frame.Labels = labels; frame.Flush();
+        }
+        foreach (ViewFrame view in Views())
+        {
+            var own = Links(view);
+            Require(own.Length == 1 && own[0].Chip.MouseFilter == Control.MouseFilterEnum.Pass && own[0].Mark.Tooltip == ViewLink.Of(true)!.Tip, fault,
+                view.ViewName + ": Look Lab's link mark is not as it was after the check");
+        }
+    }
+
+    private static void BlockMarksFollowWhatTheSampleSays(ChromeFrame frame, string fault)
+    {
+        const string Corner = "Corner block";
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        SolvingState state = solve.Demo.State; LibraryPanel library = solve.LibraryView; int orbit = state.Orbit;
+        string layout = frame.Model.Store(); string? selected = solve.Library.Selected;
+        ProtectionKinds protection = state.Residual.Protection; (int? orientation, int? unknown) = (state.Residual.Orientation, state.Residual.UnknownFrames);
+        string Read() => string.Join("|", state.Cells().Select(cell => cell.Value + "/" + cell.Detail)) + "#" + demo.Moves.Entries.Count;
+        static string Word(string role) => role[(BlockStates.Group.Length + 1)..];
+        string View(BlockLayer? layer) => layer == null ? "no layer" : string.Join(" ", layer.StateMarks().Select(mark => mark.Block + ":" + Word(mark.Role)));
+        string Rows() => string.Join(" ", library.ShownBlockMarks().Select(mark => mark.Record + ":" + Word(mark.Role)));
+        // What a view shows: each block it draws, the outlined ones first, with the marks of the block's state.
+        string Wanted(IReadOnlyList<BlockMark> marks) => string.Join(" ",
+            BlockPlaces.Boxes(marks).Select(box => box.Block).Concat(marks.Where(mark => !mark.Outlined).Select(mark => mark.Block))
+                .SelectMany(block => BlockStates.Roles(solve.BlockStateOf(block)).Select(role => block + ":" + Word(role))));
+        // One frame: the layers place their marks each frame, and the Library makes its rows again when a mark differs.
+        void Frame() { frame.Flush(); library._Process(0); frame.Flush(); }
+        void Views(string when)
+        {
+            Require(View(solve.GlobalBlocks) == Wanted(solve.GlobalBlockMarks()) && View(solve.LocalBlocks) == Wanted(solve.LocalBlockMarks()), fault,
+                $"{when}: a view's marks are not its blocks' states: Global {View(solve.GlobalBlocks)}; Local {View(solve.LocalBlocks)}");
+        }
+        bool Drawn(string mark) => (" " + View(solve.GlobalBlocks) + " " + View(solve.LocalBlocks) + " ").Contains(" " + mark + " ", StringComparison.Ordinal);
+        Block? corner = solve.Blocks.Find(Corner); Block home = solve.Blocks.Home(orbit);
+        int[] added = Array.Empty<int>(); var held = new List<int>(); string before = Read();
+        try
+        {
+            Require(corner is { Kind: BlockKind.Named } && corner.Orbit == orbit && corner.Members.Count > 0 && selected != Corner && home.Members.Count == 0, fault,
+                "the fixture: the sample has no Corner block of the working orbit, or it is selected, or the Home block has members");
+            Require(!solve.DrawsBlockMarks && solve.GlobalBlocks is { States: null } && solve.LocalBlocks is { States: null } && library.BlockMarks == null
+                && View(solve.GlobalBlocks) == "" && View(solve.LocalBlocks) == "" && Rows() == "", fault, "the block marks are on before a host asks");
+            state.Residual.Protection &= ~ProtectionKinds.Orbit;
+            Require(solve.BlockStateOf(Corner) == BlockState.None && solve.BlockStateOf(ObjectRows.Mark) == BlockState.None, fault, "the fixture: the Corner block has a state before the solver acts");
+
+            solve.DrawsBlockMarks = true; frame.Reveal(DockSide.Left, "library"); Frame();
+            Require(library.IsVisibleInTree() && Rows() == "", fault, "a block in none of the three states shows a mark in the Library: " + Rows());
+            Views("with no block in a state");
+
+            // Selected: the Library's selected block is the active block.
+            kit.Run("macro.select", Corner); Frame();
+            Require(solve.BlockStateOf(Corner) == BlockState.Selected && Rows() == Corner + ":selected", fault, "the selected block's row does not show the selected mark alone: " + Rows());
+            Views("with the block selected");
+            Require(Drawn(Corner + ":selected"), fault, "neither view shows the selected block's mark, so the check reads none");
+            foreach ((string record, string role) in library.ShownBlockMarks())
+            {
+                Node row = library.List.GetChildren().First(node => node.HasMeta("library_record") && node.GetMeta("library_record").AsString() == record);
+                Node line = row.GetChild(0);
+                InstrumentMark mark = line.GetChildren().OfType<InstrumentMark>().First(m => m.Role == role);
+                Button name = line.GetChildren().OfType<Button>().First(button => button.Text == record);
+                Require(mark.GetIndex() < name.GetIndex() && mark.TooltipText == InstrumentRoles.Words(role, Word(role)), fault, record + "'s mark does not stand before its name with its word");
+            }
+
+            // Protected: every position its members sit at now is one the solver protected, and not before. The
+            // lab's own frame does not carry the protection rows (the shell's sample mount does, A14), so the
+            // positions join the solver's list as the row puts them there.
+            int[] places = corner!.Members.Select(piece => BlockPlaces.Where(state, orbit, piece)).ToArray();
+            for (int i = 0; i < places.Length; i++)
+            {
+                Require(solve.Locks.Protect(state, places[i]) == null, fault, "the fixture: a member's position is protected already");
+                held.Add(places[i]); Frame();
+                bool all = i == places.Length - 1;
+                Require(Rows() == (all ? Corner + ":protected " + Corner + ":selected" : Corner + ":selected"), fault,
+                    $"after {i + 1} of {places.Length} positions the block's row shows: {Rows()}");
+            }
+            Views("with the block protected");
+            Require(Drawn(Corner + ":protected") && Drawn(Corner + ":selected"), fault, "a view does not show the protected mark beside the selected one");
+
+            // The Library's selection moves on: the block is protected and no longer selected; the Home block is the
+            // active one. With a member at home, in an orbit whose orientation the sample knows as exact, it is attained.
+            kit.Run("macro.select", selected); Frame();
+            Require(Rows() == Corner + ":protected" && solve.BlockStateOf(home.Name) == BlockState.Selected, fault, "the block's row does not lose the selected mark alone: " + Rows());
+            IReadOnlyDictionary<int, int> displaced = state.Displaced(orbit);
+            added = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece) && !corner.Members.Contains(piece)).Take(2).ToArray();
+            Require(added.Length == 2, fault, "the fixture: the working orbit has no two pieces at home outside the Corner block");
+            foreach (int piece in added) Require(solve.Blocks.Add(home, orbit, piece) == null, fault, "the fixture: a home piece does not join the Home block");
+            (state.Residual.Orientation, state.Residual.UnknownFrames) = (1, 0); Frame();
+            Require(solve.BlockStateOf(home.Name) == BlockState.Selected, fault, "a Home block is told as attained in an orbit with misoriented pieces");
+            Views("with the Home block active");
+            (state.Residual.Orientation, state.Residual.UnknownFrames) = (0, 0); Frame();
+            Require(solve.BlockStateOf(home.Name) == (BlockState.Attained | BlockState.Selected) && Rows() == Corner + ":protected", fault,
+                "a Home block with every member home is not attained, or the Library shows a row for it: " + Rows());
+            Views("with the Home block attained");
+            Require(Drawn(home.Name + ":attained") && Drawn(home.Name + ":selected"), fault, "no view shows the Home block's attained mark beside its selected mark");
+            bool global = View(solve.GlobalBlocks).Contains(":attained", StringComparison.Ordinal), local = View(solve.LocalBlocks).Contains(":attained", StringComparison.Ordinal);
+            Require(Read() == before, fault, "a block mark changed the puzzle's state or the move history");
+
+            solve.DrawsBlockMarks = false; Frame();
+            Require(solve.GlobalBlocks is { States: null } && solve.LocalBlocks is { States: null } && View(solve.GlobalBlocks) == "" && View(solve.LocalBlocks) == "" && Rows() == "", fault,
+                "the block marks stay after the host turns them off: " + Rows());
+            GD.Print("LOOKLAB_D03_BLOCK_MARKS marks=3 global=" + (global ? 1 : 0) + " local=" + (local ? 1 : 0));
+        }
+        finally
+        {
+            solve.DrawsBlockMarks = false;
+            foreach (int piece in added) solve.Blocks.Remove(home, orbit, piece);
+            foreach (int position in held) solve.Locks.Release(state, position);
+            (state.Residual.Orientation, state.Residual.UnknownFrames) = (orientation, unknown); state.Residual.Protection = protection;
+            if (selected != null) solve.Library.Select(selected);
+            solve.Rail.Refresh(); frame.Model.Apply(layout); frame.Flush();
         }
     }
 

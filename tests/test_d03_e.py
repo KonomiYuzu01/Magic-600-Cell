@@ -500,6 +500,11 @@ def position(task: str) -> int:
     return int(re.search(r"\bp(\d{4})\b", task).group(1))
 
 
+def piece(task: str) -> int:
+    """The piece a task names (pc1372 is 1372)."""
+    return int(re.search(r"\bpc(\d{4})\b", task).group(1))
+
+
 # Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
 MOVE_WORDS = re.compile(r"\b(twists?|turns?|rotate|moves?|macros?|solve|best|next move|recommend\w*|try this)\b", re.I)
 
@@ -548,6 +553,8 @@ class Fixtures(unittest.TestCase):
             "lv8-star": {"screen": f"p{position(tasks['lv8-star']):04d}"},
             # B15: the save fixture's predicate reads the Library's row of the name its task gives.
             "lv7-macro": {"screen": re.search(r"under the name (.+)\.$", tasks["lv7-macro"]).group(1)},
+            # C25: the locate fixture's answer is the position that holds the piece its task names.
+            "lv1-locate": f"p{mid.where(piece(tasks['lv1-locate'])):04d}",
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
@@ -652,9 +659,9 @@ class Fixtures(unittest.TestCase):
         built = {row["level"] for row in self.rows if row["state"] is not None}
         blocked = {row["level"] for row in self.rows if row["state"] is None}
         # LV8 owns the star cycle (E12) and names none; LV4's fixture is built since sample mode locks an orbit (E11),
-        # and LV7's since it saves a preview as a macro (B15).
-        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV4", "LV5", "LV7", "LV8"])
-        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV6", "LV9", "LV11", "LV12", "LV13"]))
+        # LV7's since it saves a preview as a macro (B15), and LV1's since it locates a piece (C25).
+        self.assertEqual(sorted(built), ["LJ1", "LV1", "LV3", "LV4", "LV5", "LV7", "LV8"])
+        self.assertEqual(sorted(blocked), sorted(["LV2", "LV6", "LV9", "LV11", "LV12", "LV13"]))
         self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
 
@@ -802,7 +809,7 @@ class E12StarCycle(unittest.TestCase):
         unit = next(row for row in manifest["units"] if row["id"] == "ref18")
         self.assertEqual(unit, {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star",
                                 "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": False})
-        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 21)])
+        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 22)])
         script = load(SHELL / "d03_reference" / "scripts" / "ref18.json")
         self.assertEqual((script["format"], script["unit"], script["attempt"]), ("magic600-d03-unit-script/1", "practitioner/lv8-star", 1))
         self.assertNotIn("answer", script)
@@ -971,9 +978,11 @@ class E11FixturesAndDumps(unittest.TestCase):
         cls.rows = load(LEARN / "fixtures.json")["fixtures"]
 
     def dumps(self, said=None, locked_from: int | None = None, saved_from: int | None = None,
-              no_preview: str | None = None) -> tuple[dict, list[dict]]:
+              no_preview: str | None = None, located_from: int | None = None, no_form: str | None = None,
+              where: str | None = None, zoomed: bool = True, not_panned: str | None = None) -> tuple[dict, list[dict]]:
         """A synthetic run of the script: each blocking row refused as a build gap, the lock row carried out, the save
-        row refused for want of a preview, a Library record previewed, and the save row carried out."""
+        row refused for want of a preview, a Library record previewed, and the save row carried out; then the locate
+        row refused for its form and carried out, and the camera rows (C25)."""
         d03_e = self.sidecar
         source = load(SHELL / "d02_scripts" / "d03-e-fixtures.json")
         orbit, _ = d03_e.built_lock()
@@ -983,6 +992,17 @@ class E11FixturesAndDumps(unittest.TestCase):
         lock_step = len(d03_e.blocking_rows()) + 2
         lock_at = lock_step if locked_from is None else locked_from
         save_at = lock_step + 4 if saved_from is None else saved_from
+        piece_, place = d03_e.built_locate()
+        form_step, locate_step = lock_step + 6, lock_step + 7
+        locate_at = locate_step if located_from is None else located_from
+
+        def views(at: int) -> dict:
+            zoom = {"Global": 1.0, "Local": 1.0}
+            for n, (asked, view, factor) in enumerate(d03_e.ZOOMS, locate_step + 1):
+                if asked is not None and zoomed and at >= n:
+                    zoom[view] = factor
+            located = {"object": piece_, "orbit": "O25", "at": place, "global": True, "local": False} if at >= locate_at else None
+            return {"located": located, "zoom": zoom, "panned": []}
 
         def dump(at: int) -> dict:
             step = steps[at - 1] if at else {}
@@ -999,10 +1019,19 @@ class E11FixturesAndDumps(unittest.TestCase):
                 status = [f"Library: saved {name} as a macro (4 twists, from preview #1)"]
             elif command == d03_e.PREVIEW_ROW:
                 status = ["Library: Three-cycle A alone is preview #1"]
+            elif command == d03_e.LOCATE_ROW and at == form_step:
+                status = [no_form or f"{labels[command]}: {d03_e.LOCATE_FORM}"]
+            elif command == d03_e.LOCATE_ROW:
+                status = [where or f"Located: {piece_} of O25 is at {place}; its Home is p{piece_[2:]}"]
+            elif command == d03_e.ZOOM_ROW:
+                status = ["Global: zoom 2 times its opening zoom"]  # the expectation reads the dump's zoom, not these words
+            elif command == d03_e.CENTER_ROW:
+                status = [not_panned or f"{labels[command]}: {d03_e.NOT_PANNED}"]
             elif command:
                 status = [(said or {}).get(command, labels[command] + ": not in this build yet")]
             library = [["library", "Three-cycle A"], *([["library", name]] if at >= save_at else [])]
-            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]] + library, "d03": {"d": {"rail": cells}}}
+            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]] + library,
+                    "d03": {"d": {"rail": cells}, "c_views": views(at)}}
         return source, [dump(at) for at in range(len(steps) + 1)]
 
     def test_lv4s_fixture_is_built_and_the_rest_name_a_row_that_still_blocks(self):
@@ -1015,9 +1044,10 @@ class E11FixturesAndDumps(unittest.TestCase):
         solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
         self.assertIn("ProtectionKinds.Orbit", solving)
         self.assertEqual(self.sidecar.built_lock(), ("O12", "O12 lock: whole orbit"))
-        # B15: macro.save left the list when sample mode carried it out and LV7's fixture was built.
-        self.assertEqual(self.sidecar.blocking_rows(), ["object.locate", "twist.apply", "operation.check",
-                                                        "operation.reuse", "set.save", "keymap.edit"])
+        # B15: macro.save left the list when sample mode carried it out and LV7's fixture was built; C25: so did
+        # object.locate with LV1's.
+        self.assertEqual(self.sidecar.blocking_rows(), ["twist.apply", "operation.check", "operation.reuse", "set.save",
+                                                        "keymap.edit"])
         tests = text(LAB / "tests" / "D03ETests.cs")
         self.assertIn('("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),', tests)
         # The shell routes the lock rows to the sample, and nothing in it carries out a blocking row.
@@ -1038,11 +1068,17 @@ class E11FixturesAndDumps(unittest.TestCase):
         self.assertEqual((source["format"], source["name"], source["puzzle"]), ("magic600-d02-script/1", "d03-e-fixtures", "jumble-off"))
         self.assertEqual(source["steps"], d03_e.fixtures_steps())
         self.assertEqual([step.get("command") for step in source["steps"][1:-1]],
-                         [*d03_e.blocking_rows(), "protection.orbit.set", None, "macro.save", "operation.preview", "macro.save"])
-        self.assertEqual(source["steps"][7:], [{"command": "protection.orbit.set", "argument": "O12"}, {"wait_ms": 500},
+                         [*d03_e.blocking_rows(), "protection.orbit.set", None, "macro.save", "operation.preview", "macro.save", None,
+                          "object.locate", "object.locate", "camera.zoom", "camera.zoom", "camera.center", "camera.zoom", "camera.zoom"])
+        self.assertEqual(source["steps"][6:], [{"command": "protection.orbit.set", "argument": "O12"}, {"wait_ms": 500},
                                                {"command": "macro.save", "argument": "First cycle"},
                                                {"command": "operation.preview", "argument": "macro:Three-cycle A"},
-                                               {"command": "macro.save", "argument": "First cycle"}, {"wait_ms": 500}])
+                                               {"command": "macro.save", "argument": "First cycle"}, {"wait_ms": 500},
+                                               {"command": "object.locate"}, {"command": "object.locate", "argument": "pc1372"},
+                                               {"command": "camera.zoom", "argument": "2"}, {"command": "camera.zoom", "argument": "local:out"},
+                                               {"command": "camera.center"},
+                                               {"command": "camera.zoom", "argument": "1"}, {"command": "camera.zoom", "argument": "local:1"},
+                                               {"wait_ms": 500}])
         self.assertIs(d03_e.EXPECT["d03-e-fixtures"], d03_e.expect_fixtures)
         self.assertIn("d03-e-fixtures", d03_e.IN_SAMPLE_MODE)
         runner = self.runner
@@ -1053,30 +1089,46 @@ class E11FixturesAndDumps(unittest.TestCase):
         for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
             _, carried = self.dumps({"set.save": words})
             self.assertEqual(d03_e.expect_fixtures(carried, runner, None),
-                             ["step 6: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
+                             ["step 5: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
         # A blocking row that locks the orbit, and a lock row that locks nothing.
         _, early = self.dumps(locked_from=3)
         self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, runner, None)))
         _, never = self.dumps(locked_from=99)
-        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 6)
+        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 14)
         # B15: the save row with no preview must be refused for want of one; the name must not show before the save,
         # and must show after it.
         _, open_row = self.dumps(no_preview="Library: saved First cycle as a macro (0 twists, from preview #0)")
-        self.assertEqual(d03_e.expect_fixtures(open_row, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
+        self.assertEqual(d03_e.expect_fixtures(open_row, runner, None), ["step 9: macro.save with no preview is not refused for want of one"])
         _, gap = self.dumps(no_preview="Save as macro: not in this build yet")
-        self.assertEqual(d03_e.expect_fixtures(gap, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
-        _, early_save = self.dumps(saved_from=10)
+        self.assertEqual(d03_e.expect_fixtures(gap, runner, None), ["step 9: macro.save with no preview is not refused for want of one"])
+        _, early_save = self.dumps(saved_from=9)
         self.assertEqual(d03_e.expect_fixtures(early_save, runner, None),
-                         [f"step {at}: 'First cycle' is on the screen before macro.save saves it" for at in (10, 11)])
+                         [f"step {at}: 'First cycle' is on the screen before macro.save saves it" for at in (9, 10)])
         _, no_row = self.dumps(saved_from=99)
         self.assertEqual(d03_e.expect_fixtures(no_row, runner, None),
-                         [f"step {at}: after macro.save the screen does not show 'First cycle'" for at in (12, 13)])
+                         [f"step {at}: after macro.save the screen does not show 'First cycle'" for at in range(11, 21)])
+        # C25: the locate row with no argument must be refused for its form, and with the piece it must say where the
+        # piece is and leave it as the dump's located object, which none is before; the camera rows must move the
+        # views' zoom, and the centre row must be refused while no picture is moved.
+        _, as_gap = self.dumps(no_form="Locate named object: not in this build yet")
+        self.assertEqual(d03_e.expect_fixtures(as_gap, runner, None), ["step 13: object.locate with no argument is not refused for its form"])
+        _, silent = self.dumps(where="Located: pc1372 of O25 is at Home, p1372")
+        self.assertEqual(d03_e.expect_fixtures(silent, runner, None), ["step 14: object.locate pc1372 does not say where the piece is"])
+        _, early_locate = self.dumps(located_from=13)
+        self.assertEqual(d03_e.expect_fixtures(early_locate, runner, None), ["step 13: an object is located before object.locate names one"])
+        _, not_located = self.dumps(located_from=99)
+        self.assertEqual(d03_e.expect_fixtures(not_located, runner, None),
+                         [f"step {at}: after object.locate pc1372 the dump does not name it as located at p2745" for at in range(14, 21)])
+        _, still = self.dumps(zoomed=False)
+        self.assertEqual([p.split(":")[0] for p in d03_e.expect_fixtures(still, runner, None)], ["step 15", "step 16", "step 17", "step 18"])
+        _, centred = self.dumps(not_panned="Global: the picture is back in the middle of its pane")
+        self.assertEqual(d03_e.expect_fixtures(centred, runner, None), ["step 17: camera.center on a picture that was never moved is not refused"])
         # The steps are the file's: another script, or a run with a dump missing, is said first.
         with mock.patch.object(d03_e.glance, "played", return_value=source["steps"][:-1]):
             self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
         with mock.patch.object(d03_e.glance, "played", return_value=None):
             self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
-        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["13 dumps for 13 steps"])
+        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["20 dumps for 20 steps"])
 
     def test_lv7s_fixture_is_built_on_the_save_row(self):
         """B15 (ADR-D01.11; D03-P-21): LV7's fixture, built since sample mode carries out macro.save."""
@@ -1097,6 +1149,44 @@ class E11FixturesAndDumps(unittest.TestCase):
         self.assertEqual(d03_e.row_labels()["macro.save"], "Save as macro")
         tests = text(LAB / "tests" / "D03BTests.cs")
         self.assertIn("(nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),", tests)
+
+    def test_lv1s_fixture_is_built_on_the_locate_row(self):
+        """C25 (LV1; D03-C-17): LV1's fixture, built since sample mode carries out object.locate."""
+        rows = {row["id"]: row for row in self.rows}
+        row = rows["lv1-locate"]
+        self.assertEqual((row["level"], row["state"], row["digest"]), ("LV1", "mid-solve", sample_digest()))
+        self.assertEqual(row["answer"], {"kind": "value", "value": "p2745"})
+        self.assertEqual(row["task"], "Locate piece pc1372 of the working orbit and read the position it is at now.")
+        self.assertIsNone(MOVE_WORDS.search(row["task"]))
+        self.assertEqual(next(level for level in load(LEARN / "levels.json")["levels"] if level["id"] == "LV1")["fixture"], "lv1-locate")
+        # The piece is away from its Home, at a position that is none of the start's strip; and no other fixture
+        # names the piece or its place, so no other unit's screen reads this answer.
+        mid = MidSolve()
+        named = piece(row["task"])
+        at = mid.where(named)
+        self.assertEqual(f"p{at:04d}", row["answer"]["value"])
+        self.assertNotEqual(at, named)
+        self.assertNotIn(at, (mid.target, mid.a, mid.b))
+        self.assertNotIn(named, (mid.target, mid.a, mid.b))
+        others = " ".join(f"{other['task']} {json.dumps(other['answer'])}" for name, other in rows.items() if name != "lv1-locate" and other["task"])
+        for number in (f"{named:04d}", f"{at:04d}"):
+            self.assertNotIn(number, others)
+        # The row with no argument locates nothing: its form is refused, so only the task's piece completes the unit.
+        d03_e = self.sidecar
+        self.assertEqual((d03_e.LOCATE_BUILT, d03_e.built_locate(), d03_e.LOCATE_ROW), ("lv1-locate", ("pc1372", "p2745"), "object.locate"))
+        rows_cs = text(LAB / "app" / "Chrome" / "Model" / "LookRows.cs")
+        self.assertIn(f'public const string Form = "{d03_e.LOCATE_FORM}";', rows_cs)
+        self.assertIn('Read(state, argument) != null ? null : string.IsNullOrWhiteSpace(argument) ? Form :', rows_cs)
+        self.assertIn('public const string SaidHead = "Located: ";', rows_cs)
+        self.assertIn("\"{Title(view)}'s picture is in the middle of its pane already\"", rows_cs)
+        self.assertIn(f"public const double Step = {d03_e.ZOOM_STEP};", text(PROJECT / "D02" / "ShellZoom.cs"))
+        # The solve test needs a dump that names the piece as the located object (E-F11's rule for a value fixture).
+        solve = text(SHELL / "solve_test.py")
+        self.assertIn('SHOWN = {"lv1-locate": "located",', solve)
+        self.assertIn('(((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece', solve)
+        self.assertIn('views["located"] = looking.Solve.Located is { } located ?', text(PROJECT / "D03" / "RowsC.cs"))
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertIn('("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),', tests)
 
     def test_the_runner_hands_an_expectation_its_data_and_no_script(self):
         """A capture play of block 7 on Windows found it: d02_run calls an expectation with its own data (the draft
@@ -1148,8 +1238,10 @@ class E10GlanceKit(unittest.TestCase):
         cls.runner = d02_run.data()
         cls.kit = glance.load()
 
-    def dump(self, state: dict, family: str, simulating: str, do: str, contrast: bool = False) -> dict:
-        """A synthetic dump that says a state's truth as the window spells it."""
+    def dump(self, state: dict, family: str, simulating: str, do: str, contrast: bool = False,
+             ticks: bool = False, pair: str = "side") -> dict:
+        """A synthetic dump that says a state's truth as the window spells it. With `ticks` the rail's dump has the
+        tick arm's field on the cells it stands before (D17); `pair` is the pair's arrangement."""
         truth = state["truth"]
         place = {"unset": []}.get(truth["wanted"], ["pc1707", ("at " if truth["wanted"].startswith("p") else "in ") + truth["wanted"]])
         strip = ["Target", "p0334", "Occupant", "pc0518",
@@ -1157,10 +1249,11 @@ class E10GlanceKit(unittest.TestCase):
                  "Buffer A", "p1707", "pc0334", "Target frame", truth["frame"], "Residual", "O25 \u00b7 14 of 3600 not exact"]
         rail = [{"id": f"O{n:02d}", "group": "C2", "status": "open", "solved": False, "next": n == 26,
                  "working": f"O{n:02d}" == truth["working"], "lock": "whole orbit" if f"O{n:02d}" in truth["locked"] else None,
-                 "level": 0.5} for n in range(35)]
+                 "level": 0.5, **({"tick": True} if ticks and n > 0 and n % 5 == 0 else {})} for n in range(35)]
         locks = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in truth['locked'] else 'none'}" for n in range(35))
         return {"do": do, "lines": [["frame", line] for line in strip] + [["rail", locks]],
-                "d03": {"a": {"density": "compact", "high_contrast": contrast, "route": truth["route"]}, "d": {"rail": rail}},
+                "d03": {"a": {"density": "compact", "high_contrast": contrast, "route": truth["route"]}, "d": {"rail": rail},
+                        "c_views": {"pair": pair}},
                 "scene_look": {"theme": family, "look": "studio"},
                 "tuning": {"simulating": simulating, "filter": bool(simulating)}}
 
@@ -1170,10 +1263,13 @@ class E10GlanceKit(unittest.TestCase):
         source = glance.script(kit, state)
         dumps = [self.dump(state, kit["families"][0], "", "start")] + \
                 [self.dump(state, kit["families"][0], "", "step") for _ in source["steps"]]
+        conditions = {c["id"]: c for c in kit["conditions"]}
         for frame in (f for f in glance.frames(kit) if f["state"] == state["id"]):
             held = frame["condition"] if frame["condition"] in glance.SIMULATIONS else ""
             dumps[frame["dump"]] = self.dump(state, frame["family"], held, f"wait {kit['wait_ms']} ms",
-                                             frame["condition"] == "high-contrast")
+                                             frame["condition"] == "high-contrast",
+                                             conditions[frame["condition"]].get("arm") == "rail.ticks",
+                                             conditions[frame["condition"]].get("pair", "side"))
         return source, dumps
 
     def test_the_kit_keeps_its_own_rules(self):
@@ -1207,13 +1303,29 @@ class E10GlanceKit(unittest.TestCase):
         self.assertNotIn("json.loads(PRESETS.read_text", source)
         self.assertIn("never from\n    another path", source)
         self.assertIn("the one\n    place this script is played from (see glance.played)", text(SHELL / "d03_e.py"))
-        self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
+        self.assertEqual([c["id"] for c in kit["conditions"]],
+                         ["normal", "protan", "deutan", "tritan", "high-contrast", "rail-ticks", "strip-row"])
+        # D17: the two comparison arms. The rail's ticks are the one arm no row sets; the strip's row is the pair
+        # stacked, by the sample program's layout row, its Apply and the layout's undo (C20's proven sequence).
+        arms = {c["id"]: c for c in kit["conditions"] if "arm" in c or "pair" in c}
+        self.assertEqual(arms, {
+            "rail-ticks": {"id": "rail-ticks", "rows": [], "after": [], "arm": "rail.ticks"},
+            "strip-row": {"id": "strip-row", "prepare": [["script.layout.stacked", None]],
+                          "rows": [["work.layout.set", "preview:layout.stacked"]], "after": [["layout.undo", None]], "pair": "stacked"}})
+        # The program's run goes through the run queue (RunQueue.Cost of queue time), so a wait of its own follows
+        # the row that starts it; that wait is longer than the run and is not the frames' wait.
+        self.assertEqual((kit["prepare_ms"], kit["wait_ms"]), (1200, 1500))
+        self.assertIn("public const double Cost = .6;", text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
+        self.assertEqual([(c["clause"], c["baseline"], c["condition"], c["questions"]) for c in kit["comparisons"]],
+                         [("ADR-D03.27", "normal", "strip-row", ["wanted", "frame"]),
+                          ("ADR-D03.31", "normal", "rail-ticks", ["working", "locked"])])
         # The compact density is the design's shipped one, which a fresh start has; the kit's scripts never change it.
         self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], kit["density"])
         self.assertFalse(any(step.get("command") == "density.preset.set" for state in kit["states"]
                              for step in glance.script(kit, state)["steps"]))
         frames = glance.frames(kit)
-        self.assertEqual(len(frames), len(kit["states"]) * 2 * 5)
+        self.assertEqual(len(frames), len(kit["states"]) * 2 * 7)
+        self.assertEqual(len(frames), 84)
         self.assertEqual(len({frame["id"] for frame in frames}), len(frames))
         self.assertLessEqual(len(frames), kit["frame_cap"])
         # The card: four frames, both families, a simulation and high contrast.
@@ -1236,6 +1348,23 @@ class E10GlanceKit(unittest.TestCase):
         self.assertTrue(broken(lambda d: d.update(states=[{**d["states"][0], "id": f"s{n}"} for n in range(31)])))
         self.assertTrue(broken(lambda d: d.update(frame_cap=1000)))
         self.assertTrue(broken(lambda d: d["card"].__setitem__(0, "s9-graphite-normal")))
+        # D17's rules: the conditions are distinct arms after normal; an arm is the rail's ticks and a pair is the
+        # stacked one; a comparison is normal against one comparison arm, on questions of the card.
+        conditions, comparison = "the conditions are not distinct arms", "a comparison is not normal against"
+        for change in (lambda d: d["conditions"].reverse(), lambda d: d["conditions"][1].update(id="normal"),
+                       lambda d: d["conditions"][5].update(arm="rail.labels"), lambda d: d["conditions"][6].update(pair="side"),
+                       lambda d: d["conditions"][6]["rows"].append(["layout.undo"]), lambda d: d["conditions"][2].update(id="Deutan"),
+                       lambda d: d["conditions"][6]["prepare"].append("script.layout.stacked")):
+            self.assertTrue(any(p.startswith(conditions) for p in broken(change)))
+        for wait in (None, 1500, 999, 60001, True, "1200"):
+            self.assertEqual(broken(lambda d: d.update(prepare_ms=wait)),
+                             ["the wait after a condition's prepare rows is not a second or more, apart from the frames' wait"])
+        self.assertEqual(broken(lambda d: (d.pop("prepare_ms"), d["conditions"].pop(), d["comparisons"].pop(0))), [])
+        for change in (lambda d: d["comparisons"].pop(), lambda d: d["comparisons"][0].update(condition="rail-ticks"),
+                       lambda d: d["comparisons"][0].update(baseline="protan"), lambda d: d["comparisons"][1].update(questions=[]),
+                       lambda d: d["comparisons"][1].update(questions=["next"]), lambda d: d["comparisons"][1].pop("clause"),
+                       lambda d: d["conditions"][0].update(pair="stacked")):
+            self.assertTrue(any(p.startswith(comparison) for p in broken(change)))
         self.assertEqual(broken(lambda d: d.update(format="other")), ["not magic600-d03-glance-kit/1"])
 
     def test_the_window_scripts_are_written_from_the_kit(self):
@@ -1255,7 +1384,7 @@ class E10GlanceKit(unittest.TestCase):
                                  [{"command": c} if a is None else {"command": c, "argument": a} for c, a in state["rows"]])
                 # Each frame is the dump of a wait of the kit's length, and no two frames share one.
                 mine = [frame for frame in glance.frames(kit) if frame["state"] == state["id"]]
-                self.assertEqual(len({frame["dump"] for frame in mine}), 10)
+                self.assertEqual(len({frame["dump"] for frame in mine}), 14)
                 for frame in mine:
                     self.assertEqual(steps[frame["dump"] - 1], {"wait_ms": kit["wait_ms"]})
                 # Each family is named before its arms, the first one too: the product starts in the family of the
@@ -1273,16 +1402,59 @@ class E10GlanceKit(unittest.TestCase):
                 self.assertEqual(held, ["protan", "off", "deutan", "off", "tritan", "off"] * 2)
                 contrast = [step.get("argument") for step in steps if step.get("command") == "appearance.high_contrast.set"]
                 self.assertEqual(contrast, ["on", "off"] * 2)
+                # D17: the rail's ticks go on before their frame's wait and off right after it, in each family; the
+                # views are stacked for the strip's row frame and put back by the layout's undo. Nothing else in a
+                # script names an arm, and the script ends on the undo.
+                armed = [n for n, step in enumerate(steps) if "arm" in step]
+                self.assertEqual([steps[n] for n in armed], [{"arm": "rail.ticks", "on": True}, {"arm": "rail.ticks", "on": False}] * 2)
+                ticked = [f["dump"] for f in mine if f["condition"] == "rail-ticks"]
+                self.assertEqual(armed, [n for dump in ticked for n in (dump - 2, dump)])
+                for dump in (f["dump"] for f in mine if f["condition"] == "strip-row"):
+                    self.assertEqual(steps[dump - 4:dump + 1],
+                                     [{"command": "script.layout.stacked"}, {"wait_ms": kit["prepare_ms"]},
+                                      {"command": "work.layout.set", "argument": "preview:layout.stacked"},
+                                      {"wait_ms": kit["wait_ms"]}, {"command": "layout.undo"}])
+                # A frame's wait is the kit's wait and the prepare wait is not, so no dump of it reads as a frame.
+                self.assertEqual(sorted(n + 1 for n, step in enumerate(steps) if step == {"wait_ms": kit["wait_ms"]}),
+                                 sorted(frame["dump"] for frame in mine))
+                self.assertEqual(sum(step == {"wait_ms": kit["prepare_ms"]} for step in steps), 2)
+                self.assertEqual(steps[-1], {"command": "layout.undo"})
+                self.assertEqual(sum(step == {"command": "layout.undo"} for step in steps), 2)
                 self.assertEqual(sidecar.EXPECT[name].script, name)
                 self.assertEqual(self.d02.EXPECT[name].script, name)
                 self.assertIn(name, sidecar.IN_SAMPLE_MODE)
         self.assertEqual(glance.main(["--check"]) if False else 0, 0)
-        # Every row a script runs is a row of the table or of the two draft lists.
+        # Every row a script runs is a row of the table or of the two draft lists, or runs an entry of a sample
+        # program (D17: the sample's layout program stacks the views, and no row of the table does).
         table = {row["id"] for row in load(ROOT / "docs" / "progress" / "1.0" / "command-table.json")["commands"]}
         for name in ("command-rows-d02.json", "command-rows-d03.json"):
             table |= {row["id"] for row in load(LAB / "data" / "design" / name)["commands"]}
         ran = {step["command"] for state in kit["states"] for step in glance.steps(kit, state)[0] if "command" in step}
-        self.assertEqual(ran - table, set())
+        self.assertEqual(ran - table, {"script.layout.stacked"})
+        self.assertRegex(text(LAB / "data" / "samples" / "layout.6cs"), r"(?m)^export command stacked\(\) -> View effects \[view\] \{$")
+        # The tick arm is no row: the script driver's own step sets it, on the sample's rail, and names no other arm.
+        driver = text(SHELL / "project" / "D02" / "ShellJumble.cs")
+        self.assertIn('public const string RailTicksArm = "rail.ticks";', driver)
+        self.assertIn('else if (step.TryGetProperty("arm", out var armed))', driver)
+        self.assertIn('throw new FormatException("Unknown D02 script arm: " + step);', driver)
+        self.assertIn("mount.Solve.Rail.Ticks = on;", driver)
+        self.assertIn('_doing = "arm " + arm + (on ? " on" : " off");', driver)
+        # Nothing else sets it: no row, no layout and no setting. The lab's check sets it and puts it back.
+        setters = sorted(path.relative_to(ROOT).as_posix() for tree in (LAB / "app", SHELL / "project")
+                         for path in tree.rglob("*.cs") if re.search(r"(?i)\brail\.Ticks = ", text(path)))
+        self.assertEqual(setters, ["renderer/shell/project/D02/ShellJumble.cs", "tools/looklab/app/Live/D03UiE.cs"])
+        rail = text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs")
+        self.assertIn("public bool Ticks { get => ticks; set { if (ticks == value) return; ticks = value; Refresh(); } }", rail)
+        self.assertIn("if (rail.Ticks && RailTicks.Before(i))", rail)
+        model = text(LAB / "app" / "Chrome" / "Model" / "RailTicks.cs")
+        self.assertIn("public const int Every = 5;", model)
+        self.assertIn("public static bool Before(int index) => index > 0 && index % Every == 0;", model)
+        self.assertEqual(glance.TICKS, [n for n in range(35) if n > 0 and n % 5 == 0])
+        self.assertIn('if (ticks && RailTicks.Before(index)) drawn["tick"] = true;', text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
+        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments, rail.Ticks) :", text(SHELL / "project" / "D03" / "RowsD.cs"))
+        # A unit of the solve test cannot name the arm: its step kinds are its own list.
+        import solve_test
+        self.assertNotIn("arm", solve_test.STEP_KINDS)
 
     def test_a_kit_that_does_not_load_fails_its_scripts_and_not_the_driver(self):
         """The read of block 7 (its minor 3): the sidecar builds the glance expectations when it is imported, so a
@@ -1344,6 +1516,10 @@ class E10GlanceKit(unittest.TestCase):
         self.assertTrue(any("high contrast reads True" in p for p in fault(lambda d: d["d03"]["a"].update(high_contrast=True))))
         self.assertTrue(any("the density is 'comfortable'" in p for p in fault(lambda d: d["d03"]["a"].update(density="comfortable"))))
         self.assertTrue(any("route reads 'Direct'" in p for p in fault(lambda d: d["d03"]["a"].update(route="Direct"))))
+        # D17: a frame of another arm draws no tick and holds the views side by side.
+        self.assertTrue(any("ticks stand before the cells at [5], not []" in p for p in fault(lambda d: d["d03"]["d"]["rail"][5].update(tick=True))))
+        self.assertTrue(any("the pair is 'stacked', not 'side'" in p for p in fault(lambda d: d["d03"]["c_views"].update(pair="stacked"))))
+        self.assertTrue(any("the pair is None, not 'side'" in p for p in fault(lambda d: d["d03"].pop("c_views"))))
         bare = fault(lambda d: d["d03"].pop("a"))
         self.assertTrue(any("route reads None" in p for p in bare) and any("high contrast reads None" in p for p in bare)
                         and any("the density is None" in p for p in bare))
@@ -1353,6 +1529,27 @@ class E10GlanceKit(unittest.TestCase):
             lambda d: d.update(lines=[[g, "at p9999" if t == "at p3415" else t] for g, t in d["lines"]]))))
         self.assertTrue(any("frame reads" in p for p in fault(
             lambda d: d.update(lines=[[g, "Captured" if t == "Home" else t] for g, t in d["lines"]]))))
+        # D17: the tick arm's frame draws a tick before every fifth cell and no other; the row arm's frame holds the
+        # views stacked; and the script's last dump shows neither.
+        def other(condition: str, change, at: int | None = None) -> list[str]:
+            _, run = self.run_of(state)
+            mine = next(f for f in glance.frames(kit) if f["state"] == state["id"] and f["condition"] == condition and f["family"] == "graphite")
+            change(run[mine["dump"] if at is None else at])
+            return glance.expect(source["name"], run)
+        self.assertTrue(any("s4-graphite-rail-ticks: the rail's ticks stand before the cells at [5, 10, 15, 20, 25], not [5, 10, 15, 20, 25, 30]" in p
+                            for p in other("rail-ticks", lambda d: d["d03"]["d"]["rail"][30].pop("tick"))))
+        self.assertTrue(any("ticks stand before the cells at [4, 5, 10, 15, 20, 25, 30]" in p
+                            for p in other("rail-ticks", lambda d: d["d03"]["d"]["rail"][4].update(tick=True))))
+        self.assertTrue(any("ticks stand before the cells at [], not [5, 10, 15, 20, 25, 30]" in p
+                            for p in other("rail-ticks", lambda d: [cell.pop("tick", None) for cell in d["d03"]["d"]["rail"]])))
+        self.assertTrue(any("s4-graphite-strip-row: the pair is 'side', not 'stacked'" in p
+                            for p in other("strip-row", lambda d: d["d03"]["c_views"].update(pair="side"))))
+        self.assertEqual(other("strip-row", lambda d: d["d03"]["c_views"].update(pair="stacked"), -1),
+                         ["the script leaves the rail's ticks at [] and the pair 'stacked'"])
+        self.assertEqual(other("rail-ticks", lambda d: d["d03"]["d"]["rail"][10].update(tick=True), -1),
+                         ["the script leaves the rail's ticks at [10] and the pair 'side'"])
+        shown = glance.arm(self.dump(state, "paper", "", "step", ticks=True, pair="stacked"))
+        self.assertEqual((shown["ticks"], shown["pair"]), ([5, 10, 15, 20, 25, 30], "stacked"))
         # A rail that is not the whole rail answers no question about locks; a line in the finder is not the screen's.
         short = self.dump(state, "paper", "", "step")
         short["d03"]["d"]["rail"] = short["d03"]["d"]["rail"][:34]
@@ -1390,9 +1587,25 @@ class E10GlanceKit(unittest.TestCase):
         right = {frame["id"]: glance.stated(kit, frame["state"]) for frame in frames}
         whole = glance.score(kit, right)
         self.assertEqual((whole["frames"], whole["right"], whole["asked"], whole["share"], whole["passed"], whole["kind"]),
-                         (60, 360, 360, 1.0, True, "screening"))
+                         (84, 504, 504, 1.0, True, "screening"))
         self.assertEqual({key: row["asked"] for key, row in whole["by_condition"].items()},
                          {c["id"]: 72 for c in kit["conditions"]})
+        # D17: each comparison's two arms side by side, on the comparison's own questions: 12 frames an arm, two
+        # questions each. A wrong answer counts in the arm it was given in, and only on those questions.
+        each = {"right": 24, "asked": 24, "share": 1.0}
+        self.assertEqual(whole["by_comparison"], {"ADR-D03.27": {"questions": ["wanted", "frame"], "built": each, "other": each},
+                                                  "ADR-D03.31": {"questions": ["working", "locked"], "built": each, "other": each}})
+        off = {name: dict(answers) for name, answers in right.items()}
+        off["s1-paper-rail-ticks"]["locked"] = []
+        off["s1-paper-rail-ticks"]["route"] = "Direct"
+        off["s2-graphite-normal"]["wanted"] = "unset"
+        off["s3-graphite-protan"]["working"] = "O01"
+        told = glance.score(kit, off)["by_comparison"]
+        self.assertEqual((told["ADR-D03.31"]["built"]["right"], told["ADR-D03.31"]["other"]["right"]), (24, 23))
+        self.assertEqual((told["ADR-D03.27"]["built"]["right"], told["ADR-D03.27"]["other"]["right"]), (23, 24))
+        self.assertEqual(glance.score(kit, {"s1-paper-rail-ticks": right["s1-paper-rail-ticks"]})["by_comparison"]["ADR-D03.27"],
+                         {"questions": ["wanted", "frame"], "built": {"right": 0, "asked": 0, "share": None},
+                          "other": {"right": 0, "asked": 0, "share": None}})
         # The owner's card: exactly its four frames; 22 of 24 passes and 21 does not.
         card = {name: dict(right[name]) for name in kit["card"]}
         self.assertEqual(glance.score(kit, card)["kind"], "card")
@@ -1429,7 +1642,11 @@ class E10GlanceKit(unittest.TestCase):
         check = text(LAB / "app" / "Live" / "D03UiE.cs")
         self.assertIn("CheckGlance(frame, root, fault);", check)
         self.assertIn('GD.Print($"LOOKLAB_D03_GLANCE states={states} frames={frames}");', check)
-        # The two things the test settles, and the arm the build does not draw yet.
+        # D17: the lab's check plays both comparison arms on every state.
+        self.assertIn("OtherArms(id, stated);", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_GLANCE_ARMS ticks={ticked} rows={rows} every={RailTicks.Every}");', check)
+        self.assertIn('("D03D17TheGlanceTestsOtherArms", D03D17TheGlanceTestsOtherArms),', tests)
+        # The two things the test settles; both arms of each have frames since D17.
         clauses = {row["clause"]: row for row in self.kit["comparisons"]}
         self.assertEqual(sorted(clauses), ["ADR-D03.27", "ADR-D03.31"])
         self.assertEqual(clauses["ADR-D03.31"]["other_arms"], ["a tick every five cells"])

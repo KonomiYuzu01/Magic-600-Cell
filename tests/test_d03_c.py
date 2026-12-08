@@ -113,6 +113,7 @@ class BasePick(unittest.TestCase):
                                     "target": target, "orbit": 0, "anchors": anchors,
                                     "blocks": {"Global": [{"block": "Corner block", "outlined": False, "piece": "pc0000",
                                                            "x": .3, "y": .3}], "Local": []},
+                                    "block_marks": {"Global": [], "Local": [], "Library": None},
                                     "arrow": {"Global": dict(NO_ARROW), "Local": dict(NO_ARROW)},
                                     "status_lines": {"Global": status, "Local": status}}}}
 
@@ -171,6 +172,9 @@ class BasePick(unittest.TestCase):
             "Local has no anchor layer": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Local=None),
             "carries no strip anchors": lambda d: d[3]["d03"]["c_views"].pop("anchors"),
             "carries no block map": lambda d: d[3]["d03"]["c_views"].pop("blocks"),
+            "carries no block marks": lambda d: d[3]["d03"]["c_views"].pop("block_marks"),
+            "its block map does not draw": lambda d: d[5]["d03"]["c_views"]["block_marks"].update(
+                Local=[{"block": "Corner block", "mark": "selected"}]),
             "carries no state arrow": lambda d: d[3]["d03"]["c_views"].pop("arrow"),
             "Global draws an arrow in case (e)": lambda d: d[5]["d03"]["c_views"]["arrow"]["Global"].update(
                 tail={"x": .2, "y": .2}, head={"x": .4, "y": .6}),
@@ -673,7 +677,9 @@ class CameraLink(unittest.TestCase):
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
         self.assertIn("view.ReplaceMarks(ViewLink.Glyph, shown);", execute)
-        self.assertIn("frame.Say(mark.Tip);", execute)
+        # C24: where the mark takes a click its tooltip says so; the frame's line says the link alone.
+        self.assertIn("ViewLink.Of(linked, frame.PressMarks.Contains(ViewLink.Glyph)) is not { } mark) return;", execute)
+        self.assertIn("frame.Say(ViewLink.Of(linked)!.Tip);", execute)
         for forbidden in ("Session", "Commit", "Twist", "Execute(", "HostLibrary"):
             self.assertNotIn(forbidden, execute.split("{", 1)[1])
         constructor = re.findall(r"public RowsC\(", rows)
@@ -1228,9 +1234,9 @@ class C10ClickRule(unittest.TestCase):
     def test_the_shells_rule_is_a_click_that_did_not_turn_or_pan_and_ctrl_on_a_grip(self):
         shell = text(PROJECT / "Shell.cs")
         # A release that turned the camera or ended a pan is no click, so no drag picks or commits.
-        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
-        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
-        release = shell[shell.index("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:"):]
+        self.assertIn("var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
+        release = shell[shell.index("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:"):]
         release = release[:release.index("break;")]
         self.assertIn("if (GripClick(up, at)) GetViewport().SetInputAsHandled();", release)
         self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", release)
@@ -1347,7 +1353,8 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         self.assertIn("ReplaceMarks(added[at].Mark.Glyph, mark);", show)
         # The status line names the layer only where the host asks for it.
         self.assertIn("string? words = named ? PickLayer.Status(layers) : null;\n        if (pickLayer != words) { pickLayer = words; RefreshStatus(); }", show)
-        self.assertIn("IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();", frame)
+        # C23: the gestures have a row of their own, so the layer's words follow the hovered element.
+        self.assertIn("IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };", frame)
         # Both sample hosts show the mark through the frame, with the layer keys of the one table. The shell's hosts ask
         # for the words on the status line; Look Lab's own host does not, so its screens keep their words (the A5
         # sweep's word limits: two views, two words each).
@@ -2274,7 +2281,8 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn("if (LayoutKeeps.SampleSession(frame.Workspaces) is { } left) layoutKeeps.SetSession(LayoutKeeps.SampleLayout, left);", chrome)
         c = text(PROJECT / "D03" / "RowsC.cs")
         self.assertIn('public const string LayoutResetRow = "work.layout.reset";', c)
-        self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)\n", c)
+        # ADR-D03 A20: the row that loads a layout file is carried beside the two.
+        self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)\n", c)
         self.assertIn("LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),", c)
         self.assertIn("Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));", c)
         self.assertIn("framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);", c)
@@ -2662,6 +2670,97 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("| `layout.change` | The one-time edge `state.preview` gives, on each changed layout cell | C21 | .8 |", hooks)
 
 
+class C25LookRows(unittest.TestCase):
+    """C25 (the learning sequence's LV1; D03-C-17): the table's camera.zoom and camera.center in the shell, through the
+    wheel's own zoom steps and the pan's reset, and object.locate, object.inspect and object.inspect.clear on sample
+    data. The behaviour is the console tests' and the Look Lab check's; these pin the lines they stand on, the dump
+    fields a run reads, and that no key is bound."""
+
+    def test_the_model_reads_both_camera_rows_and_the_object_rows(self):
+        rows = text(LAB / "app" / "Chrome" / "Model" / "LookRows.cs")
+        for line in ('public const string ZoomRow = "camera.zoom", CenterRow = "camera.center";',
+                     'public const string LocateRow = "object.locate", InspectRow = "object.inspect", ClearRow = "object.inspect.clear";',
+                     'if (scale == "in") return new ZoomAsk(view, 1, null);', 'if (scale == "out") return new ZoomAsk(view, -1, null);',
+                     "public static double Notches(ZoomAsk ask, double present, double step) => ask.Factor is double factor ? Math.Log(factor / present) / Math.Log(step) : ask.Notch;",
+                     'public const string Mark = ":located";',
+                     "located != null && project?.Invoke(located.Orbit, located.Place(state)) is { } at ? new BlockMark(Mark, BlockKind.Named, true, located.Index, at.X, at.Y) : null;",
+                     "public int Place(SolvingState state) => IsPiece ? BlockPlaces.Where(state, Orbit, Index) : Index;"):
+            self.assertIn(line, rows)
+        # The model reads and computes; it moves no view and touches no state.
+        for word in ("Godot", "Demo.", ".Commit(", "SetTarget", "Shell"):
+            self.assertNotIn(word, rows)
+
+    def test_the_shell_zooms_by_the_wheels_steps_and_centres_by_the_pans_reset(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        for line in ("|| command == CameraRows.ZoomRow || command == CameraRows.CenterRow",
+                     "CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),",
+                     "CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),",
+                     "private static ulong CoreView(string view) => view == ViewPresets.Local ? HostLibrary.Local : HostLibrary.View;",
+                     "if (ShellJumble.Zoom.Wheel(CoreView(view), CameraRows.Notches(ask, ZoomOf(view), ShellZoom.Step)))",
+                     "Frame?.Invoke()?.Say(CameraRows.Zoomed(view, ZoomOf(view)));",
+                     "ShellJumble.Pan.Reset(CoreView(view));",
+                     '["zoom"] = new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["Global"] = ZoomOf(ViewPresets.Global), ["Local"] = ZoomOf(ViewPresets.Local) },',
+                     '["panned"] = new[] { ViewPresets.Global, ViewPresets.Local }.Where(Panned).Select(CameraRows.Title).ToArray(),',
+                     'views["located"] = looking.Solve.Located is { } located ? new SortedDictionary<string, object?>(StringComparer.Ordinal)',
+                     '["object"] = located.Name, ["orbit"] = OrbitAtlas.Name(located.Orbit), ["at"] = OrbitAtlas.Position(located.Place(solving)),'):
+            self.assertIn(line, c)
+        # The row zooms through the wheel's own step, so it keeps the wheel's limits and its transition; the zoom and
+        # the pan stay view only (ShellZoom and ShellPan send nothing to the session).
+        zoom = text(PROJECT / "D02" / "ShellZoom.cs")
+        self.assertIn("public double Target(ulong view) => _views.TryGetValue(view, out var ease) ? ease.Target : 1;", zoom)
+        self.assertIn("double after = Math.Clamp(before * Math.Pow(Step, notches), MinFactor, MaxFactor);", zoom)
+        self.assertIn("public void Reset(ulong view) => _offsets.Remove(view);", text(PROJECT / "D02" / "ShellPan.cs"))
+        # With D02 on Local is open from the start, so a zoom of Local by a row has a view to go to.
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("        if (D02.ShellJumble.On)\n        {\n            OpenLocal(hostLibrary);\n        }", shell)
+
+    def test_the_sample_locates_inspects_and_clears(self):
+        lab = text(LAB / "app" / "Live" / "LabSolve.cs")
+        for line in ("public LocatedObject? Located { get; private set; }",
+                     "WithLocated(BlockPlaces.Of(Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit)), Demo.State, globalPlace), globalPlace);",
+                     "ObjectRows.MarkOf(Demo.State, Located, project) is { } mark ? marks.Append(mark).ToArray() : marks;",
+                     "ObjectRows.LocateRow => ObjectRows.Reason(Demo.State, argument),",
+                     "ObjectRows.InspectRow => argument != null ? ObjectRows.Reason(Demo.State, argument) : Located == null ? ObjectRows.Nothing : null,",
+                     "if (why == null) { Located = ObjectRows.Read(Demo.State, argument); said = ObjectRows.Said(Demo.State, Located!); GlobalBlocks?.Again(); LocalBlocks?.Again(); }",
+                     'if (why == null) { said = "No longer selected: " + Located!.Name; Located = null; GlobalBlocks?.Again(); LocalBlocks?.Again(); }'):
+            self.assertIn(line, lab)
+        # Both hosts read the rows' reasons before the press; the shell's research pane keeps object.inspect with a
+        # research reference, which is asked first.
+        self.assertIn("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),", text(LAB / "app" / "Live" / "SampleMount.cs"))
+        self.assertIn("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,",
+                      text(LAB / "app" / "Live" / "LabFrame.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        research = chrome.index("_ when ShellResearch.Model is { } research && ResearchModel.Handles(command, argument) => research.Unavailable(command, argument),")
+        self.assertLess(research, chrome.index("ShellRows.Answers(command, argument)"))
+        self.assertIn('public const string Open = "object.inspect", RecordRead = "research.record.read";', text(LAB / "app" / "Chrome" / "Model" / "Research.cs"))
+
+    def test_no_key_is_bound_and_the_rows_are_the_tables(self):
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["camera.zoom"]["arguments"], {"view": "ViewId", "scale": "DisplayScale"})
+        self.assertEqual(table["camera.center"]["arguments"], {"view": "ViewId", "cell": "CellId"})
+        self.assertEqual(table["object.locate"]["arguments"], {"object": "CanonicalObjectRef", "view": "ViewId"})
+        keymap = json.loads(text(LAB / "data" / "design" / "keymap.json"))
+        bound = {binding["command"] for binding in keymap["bindings"]}
+        for row in ("camera.zoom", "camera.center", "object.locate", "object.inspect", "object.inspect.clear"):
+            with self.subTest(row=row):
+                self.assertNotIn(row, bound)
+        # The five are table rows: none is a draft row of this track.
+        drafts = {row["id"] for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        self.assertFalse(drafts & {"camera.zoom", "camera.center", "object.locate", "object.inspect", "object.inspect.clear"})
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C25TheCameraRowsReadAZoomAndACentre", "D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        LocateSelectsAndOutlinesAnObject(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LOCATE refused=4 global=" + (inGlobal ? 1 : 0) + " local=" + (inLocal ? 1 : 0));', lane)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        entry = framework[framework.index("**C25. LV1's camera rows.**"):framework.index("**B17. The Timer's one row.**")]
+        for words in ("- **As built:**", "`lv1-locate` is built", "ref21", "LOOKLAB_D03_LOCATE", "no Windows evidence"):
+            self.assertIn(words, entry)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 
@@ -2752,6 +2851,479 @@ class CaptureFindingsOfBlock5(unittest.TestCase):
         ui = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertIn('"arming the stop made Cancel anew"', ui)
         self.assertIn('"letting the arm go made Cancel anew, or doubled it"', ui)
+
+
+class C22BlockMarks(unittest.TestCase):
+    """C22 (ADR-D03.23; ADR-D01.69; D03-C-14, the marks): a block's attained, protected and selected marks, beside the
+    block in each view's block map and before the name on the Library's block rows. The behaviour is the console
+    test's and the Look Lab check's; these pin the lines they stand on, that only the shell's sample mode turns the
+    marks on, and what a window run reads of them."""
+
+    def test_the_three_facts_are_read_from_what_the_sample_says(self):
+        states = text(LAB / "app" / "Chrome" / "Model" / "BlockStates.cs")
+        for line in ("[Flags] public enum BlockState { None = 0, Attained = 1, Protected = 2, Selected = 4 }",
+                     'public const string Group = "block.mark";',
+                     '(BlockState.Attained, Group + ".attained", "attained"),',
+                     '(BlockState.Protected, Group + ".protected", "protected"),',
+                     '(BlockState.Selected, Group + ".selected", "selected"),',
+                     # Attained: a Home block, every member home, the orbit's orientation and frame counts known and zero.
+                     "if (block.Kind != BlockKind.Home || block.Members.Count == 0) return false;",
+                     "return residual.Orientation == 0 && residual.UnknownFrames == 0",
+                     "&& block.Members.All(piece => BlockPlaces.Where(state, block.Orbit, piece) == piece);",
+                     # Protected: the orbit locked whole, or every position the members sit at now held by the solver.
+                     "if (state.Residuals[block.Orbit].Protection.HasFlag(ProtectionKinds.Orbit)) return true;",
+                     "return held.Count > 0 && block.Members.All(piece => held.Contains(BlockPlaces.Where(state, block.Orbit, piece)));",
+                     # Selected: the active block.
+                     "| (ReferenceEquals(block, active) ? BlockState.Selected : BlockState.None);"):
+            self.assertIn(line, states)
+        # The model reads the solver's lists and the sample's state, and nothing else: no row, no search, no ranking.
+        for word in ("Registry", "Command", "OrderBy", "Residual.Level", "Next"):
+            self.assertNotIn(word, states)
+        # The three roles are the design system's placeholders, and both themes colour them.
+        system = json.loads(text(LAB / "data" / "design" / "system.json"))
+        roles = text(LAB / "app" / "Chrome" / "Model" / "InstrumentPlaceholders.cs")
+        self.assertIn('("block.mark", "block-marks", PlaceholderForm.Glyph, new[] { ("attained", "A"), ("protected", "P"), ("selected", "S") }),', roles)
+        for theme in ("graphite", "paper"):
+            colours = text(LAB / "data" / "design" / "themes" / f"{theme}.json")
+            for mark in ("attained", "protected", "selected"):
+                self.assertIn(f'"block.mark.{mark}": ', colours)
+                self.assertIn(f'"block.mark.{mark}"', json.dumps(system))
+
+    def test_the_marks_are_drawn_through_the_placeholders_one_call(self):
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "BlockLayer.cs")
+        for line in ("public Func<string, BlockState>? States { get; set; }",
+                     "public IReadOnlyList<(string Block, string Role, Vector2 At)> StateMarks()",
+                     "if (States is not { } states) return beside;",
+                     "foreach (string role in BlockStates.Roles(states(block))) beside.Add((block, role, square + new Vector2(step * place++, 0)));",
+                     "foreach ((_, string role, Vector2 at) in StateMarks()) InstrumentGlyphs.Draw(this, at, role, t);"):
+            self.assertIn(line, layer)
+        # A state that changes draws the layer again: the placed text carries each block's state.
+        self.assertIn("{(States is { } states ? (int)states(mark.Block) : 0)}", layer)
+        draw = layer[layer.index("public override void _Draw()"):]
+        self.assertLess(draw.index("InstrumentGlyphs.Anchor("), draw.index("in StateMarks()"))
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
+        for line in ("public Func<string, BlockState>? BlockMarks { get => blockMarks; set { if (blockMarks == value) return; blockMarks = value; Refresh(); } }",
+                     "public override void _Process(double delta) { if (blockMarks != null && IsVisibleInTree() && Marked() != marked) Refresh(); }",
+                     "public IReadOnlyList<(string Record, string Role)> ShownBlockMarks()",
+                     "if (record.Kind == LibraryKind.Block && blockMarks is { } states)",
+                     "if (states(record.Name).HasFlag(state)) line.AddChild(new InstrumentMark(role, word, tokens));"):
+            self.assertIn(line, panel)
+        row = panel[panel.index("private Control Row(TokenSet t, LibraryRecord record)"):]
+        # The marks stand before the name.
+        self.assertLess(row.index("new InstrumentMark(role, word, tokens)"), row.index("Button name = ChromeWidgets.Tool(record.Name"))
+        # One control draws every placeholder glyph of a row, through the same drawing call.
+        mark = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentMark.cs")
+        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, ", mark)
+
+    def test_only_the_shell_turns_the_block_marks_on(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        for line in ("public bool DrawsBlockMarks",
+                     "Blocks.Find(name) is { } block ? BlockStates.Of(block, Demo.State, Locks, Blocks.Active(Library.Selected, Demo.State.Orbit)) : BlockState.None;",
+                     "if (layer != null && GodotObject.IsInstanceValid(layer)) { layer.States = value ? BlockStateOf : null; layer.Again(); }",
+                     "LibraryView.BlockMarks = value ? BlockStateOf : null;",
+                     "{ Visible = DrawsBlocks, States = DrawsBlockMarks ? BlockStateOf : null };"):
+            self.assertIn(line, solve)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.Solve.DrawsBlockMarks = true;", chrome[on:on + 2700])
+        # In Look Lab only the check turns the marks on, and it turns them off again.
+        users = sorted(path.name for path in (LAB / "app").rglob("*.cs") if "DrawsBlockMarks = true" in text(path))
+        self.assertEqual(users, ["D03UiC.cs"])
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        check = lane[lane.index("private static void BlockMarksFollowWhatTheSampleSays("):]
+        check = check[:check.index("private static void Require(")]
+        self.assertIn("solve.DrawsBlockMarks = false;", check[check.index("finally"):])
+        self.assertIn('GD.Print("LOOKLAB_D03_BLOCK_MARKS marks=3 global=" + (global ? 1 : 0) + " local=" + (local ? 1 : 0));', check)
+        self.assertIn("BlockMarksFollowWhatTheSampleSays(frame, fault);", lane)
+        name = "D03C22BlockMarksAreThreeSeparateFacts"
+        self.assertIn(f'("{name}", {name}),', text(LAB / "tests" / "D03CTests.cs"))
+
+    def test_the_dump_lists_the_marks_each_place_draws(self):
+        c = imported("d03_c")
+        self.assertEqual(c.BLOCK_MARKS, ("attained", "protected", "selected"))
+        self.assertEqual(c.BLOCK_MARK_DRAWN, {"block", "mark"})
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        for line in ('views["block_marks"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)',
+                     '["Global"] = BlockMarks(sample.Solve.GlobalBlocks),', '["Local"] = BlockMarks(sample.Solve.LocalBlocks),',
+                     "? sample.Solve.LibraryView.ShownBlockMarks().Select(mark => Marked(mark.Record, mark.Role)).ToArray() : null,",
+                     ": layer.StateMarks().Select(mark => Marked(mark.Block, mark.Role)).ToArray();",
+                     '["mark"] = role[(BlockStates.Group.Length + 1)..],'):
+            self.assertIn(line, rows)
+        marked = rows[rows.index("private static object? Marked(string block, string role)"):]
+        marked = marked[:marked.index("};")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', marked)), c.BLOCK_MARK_DRAWN)
+
+    def test_the_run_checks_the_block_marks(self):
+        c = imported("d03_c")
+        corner = {"block": "Corner block", "outlined": True, "piece": "pc0000", "x": .4, "y": .6}
+        home = dict(corner, block="O07 Home block", outlined=False, piece="pc0009")
+
+        def dump(blocks=None, **marks):
+            return {"d03": {"c_views": {"blocks": blocks or {"Global": [corner, home], "Local": [corner]},
+                                        "block_marks": {"Global": [], "Local": [], "Library": None, **marks}}}}
+
+        def mark(kind, block="Corner block"):
+            return {"block": block, "mark": kind}
+
+        self.assertEqual(c.block_mark_problems(1, dump()), [])
+        good = dump(Global=[mark("protected"), mark("selected"), mark("attained", "O07 Home block")], Local=[mark("protected"), mark("selected")],
+                    Library=[mark("protected"), mark("selected")])
+        self.assertEqual(c.block_mark_problems(1, good), [])
+        cases = {
+            "carries no block marks": {"d03": {"c_views": {}}},
+            "Local has no block marks": dump(Local=None),
+            "not drawn on screen": dump(Library=[dict(mark("selected"), piece="pc0000")]),
+            "none of the three": dump(Library=[mark("active")]),
+            "a block's mark twice": dump(Global=[mark("selected"), mark("selected")]),
+            "more than one block as selected": dump(Library=[mark("selected"), mark("selected", "Edge block")]),
+            "its block map does not draw": dump(Local=[mark("attained", "O07 Home block")]),
+            "not on the block it outlines": dump(Global=[mark("selected", "O07 Home block")]),
+        }
+        for words, spoiled in cases.items():
+            with self.subTest(words):
+                found = c.block_mark_problems(1, spoiled)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn(words, found[0])
+        # The base-pick run checks the marks at every step it checks the block map.
+        sidecar = text(SHELL / "d03_c.py")
+        self.assertEqual(sidecar.count("problems += block_mark_problems(step, dumps[step])"), 1)
+        self.assertLess(sidecar.index("problems += block_problems(step, dumps[step])"), sidecar.index("problems += block_mark_problems(step, dumps[step])"))
+
+
+class C24LinkMarkClick(unittest.TestCase):
+    """C24 (ADR-D01.41; D03-C-04): the camera link's mark takes a click, on either frame, and the click runs the row
+    camera.link. The behaviour is the Look Lab check's and the console test's; these pin the lines they stand on,
+    that only a host that carries the row turns the click on, and what a window run reads of it."""
+
+    def test_a_view_mark_takes_a_click_only_where_the_frame_names_its_glyph(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        for line in ("public Func<string, bool>? Presses { get; set; }", "public event Action<ViewMark>? MarkPressed;",
+                     """public static string MarkName(string view, string glyph) => view + "Mark_" + glyph.Replace('.', '_');""",
+                     "if (Presses?.Invoke(mark.Glyph) != true) return;",
+                     "chip.MouseFilter = MouseFilterEnum.Stop; chip.MouseDefaultCursorShape = CursorShape.PointingHand;",
+                     "if (input is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) return;",
+                     "chip.AcceptEvent(); Safe.Raise(MarkPressed, mark);",
+                     # The main views are made again at every rebuild, so the frame keeps the glyphs and the press.
+                     "public ISet<string> PressMarks { get; } = new HashSet<string>(StringComparer.Ordinal);",
+                     "public event Action<string, ViewMark>? MarkPressed;",
+                     "view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);"):
+            self.assertIn(line, frame)
+        # Both ways a mark reaches a frame wire it: a mark added, and a mark replaced in place (the row's own way).
+        self.assertEqual(frame.count("Wire(chip, "), 2)
+        self.assertIn("        Wire(chip, new ViewMark(glyph, text, colourToken, tooltip));\n        Marks.AddChild(chip);\n", frame)
+        self.assertIn("            Wire(chip, with);\n            Marks.AddChild(chip);", frame)
+        # A free pane's head repeats Global's frame-wide marks with the plain chip: no copy takes a click.
+        fill = frame[frame.index("private void FillPaneMarks("):]
+        self.assertNotIn("Wire(", fill)
+        # Nothing in the shared library names a glyph: a host asks.
+        self.assertEqual(frame.count("PressMarks.Add("), 0)
+
+    def test_the_links_tooltip_says_the_click_and_only_a_host_with_the_row_asks(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewLink.cs")
+        self.assertIn('public const string ClickUnlinks = " Click to unlink.", ClickLinks = " Click to link.";', model)
+        self.assertIn("public static LinkMark? Of(bool? linked, bool clicks = false) => linked switch", model)
+        self.assertIn('"Rotation linked: one camera turns Global and Local together." + (clicks ? ClickUnlinks : "")),', model)
+        self.assertIn('"Rotation unlinked: Global and Local each turn with their own camera." + (clicks ? ClickLinks : "")),', model)
+        marks = text(LAB / "app" / "Chrome" / "Ui" / "ViewLinkMarks.cs")
+        self.assertIn("if (Of(linked(), view.Presses?.Invoke(Glyph) == true) is { } mark) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);", marks)
+        self.assertIn("public static void TakeClicks(ChromeFrame frame, Action run)", marks)
+        self.assertIn("frame.PressMarks.Add(Glyph);\n        frame.MarkPressed += (_, mark) => { if (mark.Glyph == Glyph) run(); };", marks)
+        # The shell asks where the row is registered (D02 on), and the click runs the row with no argument.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (d03Drafts.Contains(ViewLink.Row)) ViewLink.TakeClicks(frame, () => Execute(ViewLink.Row, null));", chrome)
+        self.assertLess(chrome.index("void Execute(string command, string? argument) => ExecuteAt(command, argument, null);"),
+                        chrome.index("ViewLink.TakeClicks(frame"))
+        # Look Lab carries no camera.link row and asks for no click: its only TakeClicks is none, and the check that
+        # stands in for a host takes its glyph back.
+        for path in sorted((LAB / "app" / "Live").glob("*.cs")):
+            self.assertNotIn("ViewLink.TakeClicks(", text(path), path.name)
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        TheLinkMarkTakesAClick(frame, fault);\n", check)
+        self.assertIn("frame.MarkPressed -= hear; frame.PressMarks.Remove(ViewLink.Glyph);", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_LINK_MARK clicks={heard.Count} views={heard.Distinct().Count()}");', check)
+        # The row keeps no key.
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn('"camera.link"', text(keymap), keymap.name)
+
+    def dumps(self) -> list[dict]:
+        c = imported("d03_c")
+        linked, out = True, []
+        for step, do in enumerate(c.LINK_STEPS):
+            linked = c.LINK_AT.get(step, linked)
+            mark = c.LINK_WORDS[linked] + " | " + c.LINK_SAID[linked] + c.LINK_CLICK[linked]
+            out.append({"do": do, "d03": {"c_views": {"linked": linked}},
+                        "global_marks": ["committed | This view shows the committed state.", mark],
+                        "local_marks": [mark],
+                        "lines": [["frame", c.LINK_SAID[linked] if step > 1 else "Ready"], ["view", c.LINK_WORDS[linked]]]})
+        return out
+
+    def test_the_script_and_its_expectation(self):
+        c = imported("d03_c")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-c-link-mark.json"))
+        self.assertEqual((script["name"], script["puzzle"], script["format"]), (c.LINK_MARK, "jumble-off", "magic600-d02-script/1"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step else f"click {step['click_control']}" if "click_control" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]]
+        self.assertEqual(steps, c.LINK_STEPS)
+        self.assertIn(c.LINK_MARK, c.IN_SAMPLE_MODE)
+        self.assertNotIn(c.LINK_MARK, c.ON_FIXTURE)
+        self.assertIs(c.EXPECT[c.LINK_MARK], c.expect_link_mark)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[c.LINK_MARK].__code__.co_code, c.expect_link_mark.__code__.co_code)
+        self.assertIn(c.LINK_MARK, run.IN_SAMPLE_MODE)
+        # The names the script clicks are the frame's names for the link's mark on each view, and its words are the
+        # model's; the driver's click on a named control is a left click at its centre.
+        self.assertEqual((c.LINK_GLOBAL, c.LINK_LOCAL), ("GlobalMark_mark_link", "LocalMark_mark_link"))
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewLink.cs")
+        self.assertIn('public const string Glyph = "mark.link";', model)
+        self.assertIn('public const string Linked = "rotation", Unlinked = "rotation unlinked";', model)
+        for linked in (True, False):
+            self.assertIn('"' + c.LINK_SAID[linked] + '"', model)
+            self.assertIn('"' + c.LINK_CLICK[linked] + '"', model)
+        self.assertIn('Global = View("Global", globalContent); Local = View("Local", ', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('if (_frame.FindChild(clicked.GetString()!, true, false) is Control control && control.IsVisibleInTree())', driver)
+        self.assertIn('json.WriteStringValue(string.Join(" ", words) + " | " + chip.TooltipText);', driver)
+        self.assertIn('["linked"] = ShellLocal.Linked,', text(PROJECT / "D03" / "RowsC.cs"))
+
+        self.assertEqual(c.expect_link_mark(self.dumps(), {}, None), [])
+        # With labels off a chip's words lie in its tooltip: the dump writes " | <word>: <tooltip>".
+        hidden = self.dumps()
+        for dump in hidden:
+            for place in ("global_marks", "local_marks"):
+                dump[place] = [" | " + mark.replace(" | ", ": ", 1) if "Rotation" in mark else mark for mark in dump[place]]
+        self.assertEqual(c.expect_link_mark(hidden, {}, None), [])
+
+        def fault(change) -> list[str]:
+            dumps = self.dumps()
+            change(dumps)
+            return c.expect_link_mark(dumps, {}, None)
+        self.assertTrue(fault(lambda d: d.pop())[0].startswith("the steps written were"))
+        # A click that changed nothing: the link, the marks and the frame's line all say so.
+        stuck = fault(lambda d: d.__setitem__(3, {**self.dumps()[1], "do": d[3]["do"]}))
+        self.assertTrue(any("step 3: the rotation's link is True, not False" in p for p in stuck))
+        self.assertTrue(any("step 3: global_marks names the link as" in p for p in stuck))
+        self.assertTrue(any("step 3: local_marks names the link as" in p for p in stuck))
+        self.assertTrue(any("step 3: the frame does not say" in p for p in stuck))
+        # A mark whose tooltip names no click, a frame with no link mark or two, and a mark with the other word.
+        self.assertTrue(any("step 0: local_marks names the link" in p
+                            for p in fault(lambda d: d[0].update(local_marks=[c.LINK_WORDS[True] + " | " + c.LINK_SAID[True]]))))
+        self.assertTrue(any("step 5: global_marks names the link as []" in p for p in fault(lambda d: d[5].update(global_marks=[]))))
+        self.assertTrue(any("step 7: local_marks names the link" in p for p in fault(lambda d: d[7]["local_marks"].append(d[7]["local_marks"][0]))))
+        self.assertTrue(any("step 9: global_marks names the link" in p
+                            for p in fault(lambda d: d[9].update(global_marks=["rotation unlinked | " + c.LINK_SAID[True] + c.LINK_CLICK[True]]))))
+        # The frame's line says the link alone: the click's words are the tooltip's.
+        self.assertTrue(any("step 3: the frame does not say" in p
+                            for p in fault(lambda d: d[3].update(lines=[["frame", c.LINK_SAID[False] + c.LINK_CLICK[False]]]))))
+        # A mark the driver did not find is a step the script did not write: the run fails on its steps.
+        missed = fault(lambda d: d[2].update(do="click GlobalMark_mark_link (not found)"))
+        self.assertEqual(len(missed), 1)
+        self.assertIn("click GlobalMark_mark_link (not found)", missed[0])
+
+    def test_the_checks_are_registered_and_the_step_is_recorded(self):
+        self.assertIn("ViewLink.Of(linked, true)!", text(LAB / "tests" / "D03CTests.cs"))
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**C24. The camera link's mark takes a click.**"):framework.index("**A23. ")]
+        for words in ("ADR-D01.41; D03-C-04", "- **As built:**", "`camera.link`", "`d03-c-link-mark`", "The row keeps no key", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 79 | With `--d02 --sample`: put the pointer on the mark \"rotation\" on Global's border", framework)
+
+
+class C23ViewLines(unittest.TestCase):
+    """C23 (ADR-D01.36, .45; D03-F-02): each main view's line shows its gestures as icons with their words, on a row
+    under the status line, and the view's zoom as a set and an effective value where the two differ. The behaviour is
+    the console test's and the Look Lab check's; these pin the lines they stand on, that the shell names the gestures
+    it really takes, and what a window run reads."""
+
+    FRAME = LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"
+
+    def test_the_model_names_the_hands_act_and_keeps_gestures_under_the_cap(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewGestures.cs")
+        for line in ('public sealed record ViewGesture(string Icon, string Words);',
+                     'public const string Drag = "gesture.drag", Wheel = "gesture.wheel", Click = "gesture.click", Keys = "bind.key";',
+                     'string icon = act.EndsWith("drag", StringComparison.Ordinal) ? Drag : act.EndsWith("click", StringComparison.Ordinal) ? Click : act == "wheel" ? Wheel : Keys;',
+                     "public static int Kept(IReadOnlyList<ViewGesture> gestures, int cap = StatusLine.Cap)",
+                     "length += (kept == 0 ? 0 : StatusLine.Separator.Length) + gesture.Words.Length;",
+                     "double drawn = limit is double most && most < asked ? most : asked;",
+                     "if (Math.Abs(asked - 1) < Slack && Math.Abs(drawn - 1) < Slack) return null;",
+                     'return Math.Abs(asked - drawn) < Slack ? "zoom " + Times(asked) : $"zoom {Times(asked)} asked, {Times(drawn)} drawn";'):
+            self.assertIn(line, model)
+        # The three icons are the icon set's, each with a glyph no other icon has; a key has the key binding's icon.
+        icons = json.loads(text(LAB / "data" / "design" / "icons.json"))["icons"]
+        self.assertEqual(icons["gesture.drag"], {"glyph": "hand-grab", "fallback": "d"})
+        self.assertEqual(icons["gesture.wheel"], {"glyph": "mouse", "fallback": "w"})
+        self.assertEqual(icons["gesture.click"], {"glyph": "pointer", "fallback": "c"})
+        self.assertIn("bind.key", icons)
+        self.assertEqual(len({entry["glyph"] for entry in icons.values()}), len(icons))
+        # The Python mirror the window run uses agrees with the model's rules.
+        c = imported("d03_c")
+        self.assertEqual((c.LINES_CAP, c.LINES_JOIN), (96, "  \u00b7  "))
+        self.assertEqual((c.gestures_kept(c.LINES_POINTER + c.LINES_KEYS), c.gestures_kept(c.LINES_POINTER)), (5, 5))
+        self.assertEqual((c.gestures_kept(c.LINES_POINTER, 10), c.gestures_kept(c.LINES_POINTER, 9), c.gestures_kept([])), (1, 0, 0))
+        self.assertEqual([c.gesture_icon(words) for words in c.LINES_POINTER + c.LINES_KEYS],
+                         ["gesture.drag", "gesture.drag", "gesture.wheel", "gesture.drag", "gesture.click", "gesture.click",
+                          "gesture.drag", "bind.key", "bind.key"])
+        self.assertEqual([c.zoom_words(1, None), c.zoom_words(1, 14.2), c.zoom_words(2, None), c.zoom_words(1.1 ** 3, 55.65),
+                          c.zoom_words(.5, 14.2), c.zoom_words(16, 14.222), c.zoom_words(16, 18), c.zoom_words(1, .5)],
+                         [None, None, "zoom \u00d72", "zoom \u00d71.33", "zoom \u00d70.5", "zoom \u00d716 asked, \u00d714.2 drawn",
+                          "zoom \u00d716", "zoom \u00d71 asked, \u00d70.5 drawn"])
+
+    def test_the_frame_has_a_row_of_gestures_and_a_status_line_without_them(self):
+        frame = text(self.FRAME)
+        for line in ('public HFlowContainer Gestures { get; } = new() { Name = "GestureRow", SizeFlagsHorizontal = SizeFlags.ExpandFill };',
+                     'var gestureRow = new MarginContainer { Name = "GestureMargin", Visible = false };',
+                     "gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);",
+                     # The hosts' written gestures go through the model; the same gestures again build nothing.
+                     "public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values) => SetStatus(hovered, ViewGestures.Of(gestures), values);",
+                     "bool same = status.Gestures.SequenceEqual(gestures);", "if (!same) ShowGestures();",
+                     "int kept = ViewGestures.Kept(status.Gestures);",
+                     "foreach (ViewGesture gesture in status.Gestures.Take(kept))",
+                     # An icon only where the icon font has its glyph; the words are there always.
+                     'if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }',
+                     'Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);',
+                     "Gestures.TooltipText = ViewGestures.Line(status.Gestures);",
+                     "if (Gestures.GetParent() is Control row) row.Visible = kept > 0;",
+                     "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));"):
+            self.assertIn(line, frame)
+        # The row sits between the status line and the name's row.
+        self.assertLess(frame.index("statusRow.AddChild(Status); lines.AddChild(statusRow);"), frame.index("gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);"))
+        self.assertLess(frame.index("gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);"), frame.index("var row = new HBoxContainer(); lines.AddChild(row);"))
+        self.assertNotIn("status.Gestures.Append(", frame)
+        # Look Lab's own host writes its gestures as before, and they become drags.
+        lab = text(LAB / "app" / "Live" / "LabFrame.cs")
+        self.assertIn('frame.Global.SetStatus(null, new[] { "drag: rotate 4D" },', lab)
+        self.assertIn('new[] { "drag: turn" }, null);', lab)
+
+    def test_the_shell_names_the_gestures_it_takes_and_follows_the_zoom(self):
+        c = imported("d03_c")
+        lines = text(PROJECT / "D03" / "ViewLines.cs")
+        quoted = lambda words: "{ " + ", ".join(f'"{word}"' for word in words) + " }"
+        self.assertIn("public static readonly string[] Pointer = " + quoted(c.LINES_POINTER[:4]) + ";", lines)
+        self.assertIn("public static readonly string[] WithSession = " + quoted(c.LINES_POINTER[4:]) + ";", lines)
+        self.assertIn("public static readonly string[] TwistKeys = " + quoted(c.LINES_KEYS) + ";", lines)
+        self.assertIn("(pointer ? Pointer : Array.Empty<string>()).Concat(pointer && session ? WithSession : Array.Empty<string>()).Concat(keys ? TwistKeys : Array.Empty<string>()));", lines)
+        self.assertIn("ShellJumble.On ? (ShellJumble.Zoom.Target(view), ShellShape.ZoomLimit(view)) : (1, null);", lines)
+        # The words are true to the shell's input: the drags' bindings, the pan, the wheel, the pick and the menu.
+        camera = text(PROJECT / "D02" / "ShellCamera.cs")
+        self.assertIn("(MouseButton.Right, false) => DragKind.Turn4D,", camera)
+        self.assertIn("(MouseButton.Left, false) => DragKind.Spin3D,", camera)
+        self.assertIn("_view = button.CtrlPressed ? viewAt(button.Position) : null;", text(PROJECT / "D02" / "ShellPan.cs"))
+        zoom = text(PROJECT / "D02" / "ShellZoom.cs")
+        self.assertIn("public const double MaxFactor = 16;", zoom)
+        self.assertIn("public const double Step = 1.1;", zoom)
+        self.assertEqual((c.LINES_NOTCH, c.LINES_MOST), (1.1, 16))
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("if (D02.ShellJumble.On && _session && !menuPointer)", shell)
+        self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", shell)
+        self.assertIn("menuChrome.OpenContextMenu(right.Position);", shell)
+        self.assertIn("if (D02.ShellJumble.On && D02.ShellJumble.Zoom.Follow(@event, ViewAt))", shell)
+        # The session's flag reaches the lines, and the lines follow the zoom once a frame.
+        self.assertIn("D03.ViewLines.Session = () => _session;", shell)
+        self.assertIn("D03.ViewLines.Session = null;", shell)
+        self.assertEqual(shell.count("_chrome?.FollowViewLines();"), 1)
+        # The limit is the core's largest zoom over the view's opening zoom, the same product ApplyZoom caps.
+        shape = text(PROJECT / "D02" / "ShellShape.cs")
+        self.assertIn("public static double? ZoomLimit(ulong view) =>", shape)
+        self.assertIn("? CoreZoomMax / zoom : null;", shape)
+        self.assertIn("shape[3] = (float)Math.Min(zoom * factor, CoreZoomMax);", shape)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        describe = chrome[chrome.index("    private void DescribeViewLines()"):chrome.index("    private void Describe()")]
+        for line in ("Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),",
+                     'ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));',
+                     'Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);',
+                     "Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));",
+                     'Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);',
+                     "if (_linesSaid == LinesNow()) return;"):
+            self.assertIn(line, describe)
+        self.assertEqual(chrome.count(".SetStatus("), 4)
+        self.assertIn("        Frame.Local.ClearMarks();\n        DescribeViewLines();\n", chrome)
+        # The dump and the script's wheel in Local.
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["view_lines"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)', rows)
+        for field in ('["row"] = view.Gestures.IsVisibleInTree(),', '["shown"] = view.GesturesShown.Select(gesture => new[] { gesture.Icon, gesture.Words }).ToArray(),',
+                      '["all"] = view.Gestures.TooltipText,', '["asked"] = asked, ["limit"] = limit'):
+            self.assertIn(field, rows)
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('var wheelInLocal = step.TryGetProperty("in", out var wheelView) && wheelView.GetString() == "local";', driver)
+        self.assertIn('_doing = "wheel " + notches.ToString(CultureInfo.InvariantCulture) + (wheelInLocal ? " in local" : "");', driver)
+        self.assertIn("var wheelOpening = wheelInLocal ? _frame.LocalOpening : _frame.Opening;", driver)
+
+    def dumps(self, limit: float = 14.222, glyphs: bool = True) -> list[dict]:
+        c = imported("d03_c")
+        out = []
+        for step, do in enumerate(c.LINES_STEPS):
+            asked = c.LINES_ASKED.get(step) or c.LINES_ASKED.get(step + 1) or (1, 1)
+            lines, status, screen = {}, {}, []
+            for view, factor, keys, most in (("Global", asked[0], c.LINES_KEYS, 55.65), ("Local", asked[1], [], limit)):
+                every = c.LINES_POINTER + keys
+                shown = [[c.gesture_icon(words), words] for words in every[:c.gestures_kept(every)]]
+                lines[view] = {"row": True, "shown": shown, "glyphs": len(shown) if glyphs else 0, "all": c.LINES_JOIN.join(every),
+                               "zoom": {"asked": factor, "limit": most}}
+                values = "  ".join(filter(None, ("revision 0" if view == "Global" else None, c.zoom_words(factor, most))))
+                status[view] = "nothing hovered" + (c.LINES_JOIN + values if values else "")
+                screen += [["view:" + view, status[view]]] + [["view:" + view, words] for _, words in shown]
+            out.append({"do": do, "sample": True, "lines": screen, "d03": {"c_views": {"view_lines": lines, "status_lines": status}}})
+        return out
+
+    def test_the_script_and_its_expectation(self):
+        c = imported("d03_c")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-c-view-lines.json"))
+        self.assertEqual((script["name"], script["puzzle"], script["format"], script["resolution"]),
+                         (c.LINES, "jumble-off", "magic600-d02-script/1", "2000x1200"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                             else f"wheel {step['wheel']}" + (" in local" if step.get("in") == "local" else "") for step in script["steps"]]
+        self.assertEqual(steps, c.LINES_STEPS)
+        self.assertIn(c.LINES, c.IN_SAMPLE_MODE)
+        self.assertIs(c.EXPECT[c.LINES], c.expect_view_lines)
+        expect = c.expect_view_lines
+        # Good runs: the limit cuts Local's largest zoom, or does not; with the icon font, or without.
+        for good in (self.dumps(), self.dumps(limit=18.3), self.dumps(glyphs=False)):
+            self.assertEqual(expect(good, {}, None), [])
+        said = self.dumps()[5]["d03"]["c_views"]["status_lines"]["Local"]
+        self.assertTrue(said.endswith("zoom \u00d716 asked, \u00d714.2 drawn"), said)
+        self.assertTrue(self.dumps(limit=18.3)[5]["d03"]["c_views"]["status_lines"]["Local"].endswith(c.LINES_JOIN + "zoom \u00d716"))
+
+        def broken(change) -> list[str]:
+            dumps = self.dumps()
+            change(dumps)
+            return expect(dumps, {}, None)
+
+        def lines(dumps, step, view):
+            return dumps[step]["d03"]["c_views"]["view_lines"][view]
+
+        def status(dumps, step):
+            return dumps[step]["d03"]["c_views"]["status_lines"]
+
+        self.assertTrue(any("the steps written were" in problem for problem in broken(lambda d: d[4].update(do="wheel 40"))))
+        self.assertIn("a step ran outside sample mode", broken(lambda d: d[3].update(sample=False)))
+        self.assertTrue(any(problem.startswith("step 1: Local's gesture row shows") for problem in broken(lambda d: lines(d, 1, "Local").update(row=False))))
+        self.assertTrue(any(problem.startswith("step 3: Global's gesture row shows")
+                            for problem in broken(lambda d: lines(d, 3, "Global")["shown"].append(["gesture.click", "right click: menu"]))))
+        self.assertTrue(any(problem.startswith("step 3: Global's row names")
+                            for problem in broken(lambda d: lines(d, 3, "Global").update(all=c.LINES_JOIN.join(c.LINES_POINTER)))))
+        self.assertTrue(any(problem.startswith("step 7: Local's row draws 3 glyphs") for problem in broken(lambda d: lines(d, 7, "Local").update(glyphs=3))))
+        self.assertTrue(any(problem.startswith("step 9: Global's status line still carries ['drag: turn']")
+                            for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "drag: turn" + c.LINES_JOIN + "revision 0"))))
+        self.assertTrue(any(problem.startswith("step 5: Local's wheel asked for 1") for problem in broken(lambda d: lines(d, 5, "Local")["zoom"].update(asked=1))))
+        self.assertTrue(any(problem.startswith("step 5: Local's status line reads") for problem in broken(lambda d: status(d, 5).update(Local="nothing hovered"))))
+        self.assertTrue(any(problem.startswith("step 5: Local's status line reads")
+                            for problem in broken(lambda d: status(d, 5).update(Local="nothing hovered" + c.LINES_JOIN + "zoom \u00d716"))))
+        self.assertTrue(any(problem.startswith("step 9: Global's status line ends")
+                            for problem in broken(lambda d: status(d, 9).update(Global="nothing hovered" + c.LINES_JOIN + "revision 0  zoom \u00d71.33"))))
+        self.assertTrue(any(problem.startswith("step 3: Global's status line ends") for problem in broken(lambda d: status(d, 3).update(Global="nothing hovered"))))
+        self.assertTrue(any(problem.startswith("step 1: Local's status line reads")
+                            for problem in broken(lambda d: status(d, 1).update(Local="nothing hovered" + c.LINES_JOIN + "zoom \u00d72"))))
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn('("D03C23TheViewLinesGesturesAndValues", D03C23TheViewLinesGesturesAndValues),', text(LAB / "tests" / "D03CTests.cs"))
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        AViewsLineShowsItsGesturesAsIcons(frame, fault);\n", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_VIEW_LINES shown=5 of=8 glyphs={glyphs} none=1");', check)
+        self.assertIn("finally { shown.SetStatus(before.Host, before.Gestures, before.Values); }", check)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**C23. The view status line's gestures and values.**"):framework.index("**D18. ")]
+        for words in ("ADR-D01.36, .45; D03-F-02", "- **As built:**", "`d03-c-view-lines`", "`gesture.drag`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 83 | With `--d02 --sample`: look under each view's status line.", framework)
 
 
 if __name__ == "__main__":

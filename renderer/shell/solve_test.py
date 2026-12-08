@@ -670,18 +670,24 @@ def same(read, answer) -> bool:
 # dump's named cap. Every value fixture is here, so an answer alone completes none.
 # ADR-D03 B7 (ADR-D03.28): the strip's Residual cell reads "<orbit> · <n> of <N> not exact", or "<orbit> · unknown".
 RESIDUAL_READING = re.compile(r"^(O\d\d) · (?:(unknown)|(\d+) of \d+ not (?:exact|at Home, not exact))$")
-SHOWN = {"lv3-residual": "Residual", "lv3-unknown": "Residual", "lv5-wanted": "Target", "lv5-buffer": "Buffer B",
-         "lj1-cap": "cap"}
+# ADR-D03 C25: "located" is the dump's located object (d03.c_views.located), which object.locate sets.
+SHOWN = {"lv1-locate": "located", "lv3-residual": "Residual", "lv3-unknown": "Residual", "lv5-wanted": "Target",
+         "lv5-buffer": "Buffer B", "lj1-cap": "cap"}
 
 
 def shown(fixture: dict, dumps: list[dict]) -> bool:
     """Whether a dump of the attempt shows the item the fixture's task names, where the task names it: the strip's
-    Target or Buffer B cell reading the named position, or the named cap with the cap map's line reading its true N_c.
+    Target or Buffer B cell reading the named position, the named piece as the located object (C25), or the named cap
+    with the cap map's line reading its true N_c.
     A fixture that names no item needs no dump (E-F11: an answer read without naming the item completed the unit)."""
     slot = SHOWN.get(fixture.get("id"))
     if slot is None:
         return True
     task = fixture.get("task") or ""
+    if slot == "located":
+        piece = re.search(r"\bpc\d{4}\b", task).group(0)
+        return any((((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece
+                   for dump in dumps)
     if slot == "cap":
         cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
         line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")

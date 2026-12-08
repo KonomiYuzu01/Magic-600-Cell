@@ -105,10 +105,10 @@ class Bindings(unittest.TestCase):
     def test_the_shell_routes_drags_pans_wheel_and_clicks(self):
         shell = text(PROJECT / "Shell.cs")
         # Both followers see every event (no short-circuit), and a drag or a pan is no click.
-        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
+        self.assertIn("var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
         self.assertIn("!_menuPointer && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);",
                       shell)
-        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("if (GripClick(up, at)) GetViewport().SetInputAsHandled();", shell)
         self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", shell)
         self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Right, Pressed: false } right when !turned:",

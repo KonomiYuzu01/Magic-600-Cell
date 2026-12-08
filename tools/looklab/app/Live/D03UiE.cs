@@ -74,6 +74,45 @@ internal static class D03UiE
                 if (now != whole.Contains(o)) Row(now ? BlockKeys.OrbitUnlockRow : BlockKeys.OrbitSetRow, OrbitAtlas.Name(o));
             }
         }
+        // D17 (ADR-D03.27, .31): the other arm of each comparison, on a state. The rail's tick arm stands a tick before
+        // every fifth cell, says what the state says and changes nothing a layout stores; turned off, the rail draws
+        // none. The strip's row arm is the views stacked with the strip between them, by the sample program's layout
+        // row; the screen says the same, and the layout's undo puts the views side by side again.
+        int[] every = { 5, 10, 15, 20, 25, 30 }; int ticked = 0, rows = 0;
+        int[] Ticks()
+        {
+            var cells = ScreenWords.Rail(solve.Rail.Cells(), solve.Rail.Undefined, solve.Rail.Instruments, solve.Rail.Ticks);
+            return Enumerable.Range(0, cells.Count).Where(i => cells[i].ContainsKey("tick")).ToArray();
+        }
+        void OtherArms(string id, string stated)
+        {
+            string kept = frame.Model.Store();
+            Require(!solve.Rail.Ticks && Ticks().Length == 0, fault, id + ": the rail has ticks before the arm is asked for");
+            solve.Rail.Ticks = true;
+            try
+            {
+                Require(Ticks().SequenceEqual(every), fault, id + ": the tick arm's ticks stand before the cells at " + string.Join(",", Ticks()));
+                Require(Said() == stated, fault, $"{id}: under the tick arm the screen says {Said()}; the kit states {stated}");
+                Require(frame.Model.Store() == kept, fault, id + ": the tick arm changed what a layout stores");
+                ticked++;
+            }
+            finally { solve.Rail.Ticks = false; }
+            Require(Ticks().Length == 0, fault, id + ": the rail keeps its ticks after the arm is turned off");
+            Require(frame.Model.PairArrangement == "side" && frame.FindChild("PairSeam", true, false) is HBoxContainer && solve.Strip.GetChild(0) is VBoxContainer,
+                fault, id + ": the strip is not a column between views side by side before the row arm");
+            LabScripts scripts = LabFrame.ScriptsOf(frame);
+            scripts.Start("script.layout.stacked");
+            try
+            {
+                scripts.Drain(); frame.Flush();
+                Require(frame.Model.PairArrangement == "stacked" && frame.FindChild("PairSeam", true, false) is VBoxContainer && solve.Strip.GetChild(0) is HBoxContainer,
+                    fault, $"{id}: the row arm is not the strip as a row between stacked views ({frame.Message})");
+                Require(Said() == stated, fault, $"{id}: under the row arm the screen says {Said()}; the kit states {stated}");
+                rows++;
+            }
+            finally { kit.Run("layout.undo", null); frame.Flush(); }
+            Require(frame.Model.PairArrangement == "side" && frame.Model.Store() == kept, fault, $"{id}: the layout's undo does not put the views side by side as they were ({frame.Message})");
+        }
         try
         {
             frame.SelectWorkspace("solve"); frame.Flush();
@@ -91,10 +130,12 @@ internal static class D03UiE
                 string stated = string.Join(" | ", truth.GetProperty("working").GetString(), string.Join(",", truth.GetProperty("locked").EnumerateArray().Select(o => o.GetString())),
                     truth.GetProperty("wanted").GetString(), truth.GetProperty("frame").GetString(), truth.GetProperty("route").GetString());
                 Require(Said() == stated, fault, $"{id}: the screen says {Said()}; the kit states {stated} ({frame.Message})");
+                OtherArms(id, stated);
                 Restore(); states++;
             }
             int frames = states * file.RootElement.GetProperty("families").GetArrayLength() * file.RootElement.GetProperty("conditions").GetArrayLength();
             GD.Print($"LOOKLAB_D03_GLANCE states={states} frames={frames}");
+            GD.Print($"LOOKLAB_D03_GLANCE_ARMS ticks={ticked} rows={rows} every={RailTicks.Every}");
         }
         finally
         {

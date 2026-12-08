@@ -2540,7 +2540,7 @@ class D02Rotation(unittest.TestCase):
 
     def test_the_drag_turns_the_camera_only_with_d02(self):
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
+        self.assertIn("var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
         self.assertIn("var global = _camera.Follow(input, InOpening);", shell)
         self.assertIn("if (D02.ShellJumble.On && (_camera.Dirty || turning.Dirty))", shell)
         self.assertEqual(shell.count("SetCamera("), 1)

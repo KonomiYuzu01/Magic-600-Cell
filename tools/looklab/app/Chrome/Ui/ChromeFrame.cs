@@ -19,6 +19,29 @@ public static class ChromeWidgets
         return label;
     }
 
+    /// <summary>ADR-D03 A21 (ADR-D01.7; D03-P-13): the full text of a label or a button that is drawn shortened, or
+    /// null: a control that is neither, a label that wraps, and one whose text fits the width it is drawn in.</summary>
+    public static string? Shortened(Control? control)
+    {
+        if (control == null || !GodotObject.IsInstanceValid(control)) return null;
+        switch (control)
+        {
+            case Label label when label.AutowrapMode == TextServer.AutowrapMode.Off && (label.ClipText || label.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming):
+                return FullText.Of(label.Text, TextWidth(label.GetThemeFont("font"), label.GetThemeFontSize("font_size"), label.Text),
+                    label.Size.X - label.GetThemeStylebox("normal").GetMinimumSize().X);
+            case Button button when button.ClipText || button.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming:
+                int most = button.GetThemeConstant("icon_max_width");
+                float icon = button.Icon is { } drawn ? (most > 0 ? Math.Min(most, drawn.GetWidth()) : drawn.GetWidth()) + button.GetThemeConstant("h_separation") : 0;
+                return FullText.Of(button.Text, TextWidth(button.GetThemeFont("font"), button.GetThemeFontSize("font_size"), button.Text),
+                    button.Size.X - button.GetThemeStylebox("normal").GetMinimumSize().X - icon);
+            default:
+                return null;
+        }
+    }
+
+    private static float TextWidth(Font font, int size, string text) =>
+        text.Split('\n').Max(line => font.GetStringSize(line, HorizontalAlignment.Left, -1, size).X);
+
     public static Button Tool(string text, string tooltip, bool toggle = false, string variation = "ToolButton") =>
         new() { Text = text, TooltipText = tooltip, ToggleMode = toggle, ThemeTypeVariation = variation, FocusMode = Control.FocusModeEnum.None };
 
@@ -55,6 +78,9 @@ public sealed partial class ViewFrame : PanelContainer
     // A view's readout rows: the footer's full width, above its name line, each row wrapping by whole readouts.
     public VBoxContainer Readouts { get; } = new() { Name = "Readouts", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     public Label Status { get; } = Named(ChromeWidgets.Text("", "DimLabel", true), "Status");
+    // ADR-D03 C23 (ADR-D01.45; D03-F-02): the view's gestures, each an icon with its words, on a row of their own
+    // under the status line. The row wraps by whole gestures, and it is not there while the view has no gesture.
+    public HFlowContainer Gestures { get; } = new() { Name = "GestureRow", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private static Label Named(Label label, string name) { label.Name = name; return label; }
     // The footer's tools and readouts wrap onto a second line rather than widen the frame past the window.
     public HFlowContainer Tools { get; } = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 4, Alignment = FlowContainer.AlignmentMode.End };
@@ -88,6 +114,9 @@ public sealed partial class ViewFrame : PanelContainer
         Status.AutowrapMode = TextServer.AutowrapMode.WordSmart; Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         var statusRow = new MarginContainer { Name = "StatusRow" }; statusRow.AddThemeConstantOverride("margin_left", tokens.Px("space.2"));
         statusRow.AddChild(Status); lines.AddChild(statusRow);
+        var gestureRow = new MarginContainer { Name = "GestureMargin", Visible = false }; gestureRow.AddThemeConstantOverride("margin_left", tokens.Px("space.2"));
+        Gestures.AddThemeConstantOverride("h_separation", tokens.Px("space.3")); Gestures.AddThemeConstantOverride("v_separation", 0);
+        gestureRow.AddChild(Gestures); lines.AddChild(gestureRow);
         var row = new HBoxContainer(); lines.AddChild(row);
         var pad = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.2"), 0) }; row.AddChild(pad);
         row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);
@@ -101,25 +130,55 @@ public sealed partial class ViewFrame : PanelContainer
         Slot.AddChild(Marks);
     }
 
-    // Hovered element, gestures, then set and effective values; the full line stays on hover of the line itself.
-    public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values)
+    // Hovered element, then set and effective values; the full line stays on hover of the line itself. The gestures
+    // are written as "what the hand does: what it does" and shown on their own row (C23).
+    public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values) => SetStatus(hovered, ViewGestures.Of(gestures), values);
+
+    public void SetStatus(string? hovered, IReadOnlyList<ViewGesture> gestures, string? values)
     {
+        bool same = status.Gestures.SequenceEqual(gestures);
         status = (hovered, gestures, values);
+        if (!same) ShowGestures();
         RefreshStatus();
     }
+
+    // C23: the row's gestures, from the first, under the line's cap; each is the icon of what the hand does and the
+    // gesture's words. With no icon font the words stand alone, since they name the gesture already. Every gesture,
+    // the ones the cap leaves out too, is in the row's tooltip.
+    private void ShowGestures()
+    {
+        foreach (Node chip in Gestures.GetChildren()) { Gestures.RemoveChild(chip); chip.QueueFree(); }
+        int kept = ViewGestures.Kept(status.Gestures);
+        foreach (ViewGesture gesture in status.Gestures.Take(kept))
+        {
+            var chip = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; chip.AddThemeConstantOverride("separation", tokens.Px("space.1"));
+            if (ChromeIcons.Glyph(gesture.Icon) != null) { Label icon = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(icon, gesture.Icon, tokens.Px("icon.small")); chip.AddChild(icon); }
+            Label words = ChromeWidgets.Text(gesture.Words, "DimLabel"); words.SetMeta("gesture", gesture.Icon); chip.AddChild(words);
+            Gestures.AddChild(chip);
+        }
+        Gestures.TooltipText = ViewGestures.Line(status.Gestures);
+        if (Gestures.GetParent() is Control row) row.Visible = kept > 0;
+    }
+
+    /// <summary>What the host last set: its word for the view, the view's gestures and its values.</summary>
+    public (string? Host, IReadOnlyList<ViewGesture> Gestures, string? Values) StatusSet => status;
+
+    /// <summary>The gestures the row shows now, as (icon, words), in order.</summary>
+    public IReadOnlyList<ViewGesture> GesturesShown => Gestures.GetChildren().OfType<HBoxContainer>()
+        .Select(chip => chip.GetChildren().OfType<Label>().Last()).Select(words => new ViewGesture(words.GetMeta("gesture").AsString(), words.Text)).ToArray();
 
     // ADR-D03 C5 (D03-F-02 part): the element under the pointer, named for the status line's head when the host gives
     // the view no word of its own; the line is composed again when it changes.
     public Func<string?>? Hovered { get; set; }
-    private (string? Host, IReadOnlyList<string> Gestures, string? Values) status = (null, Array.Empty<string>(), null);
+    private (string? Host, IReadOnlyList<ViewGesture> Gestures, string? Values) status = (null, Array.Empty<ViewGesture>(), null);
 
     public void RefreshStatus()
     {
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
-        // ADR-D03.19: the present pick layer is named after the view's gestures.
-        IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();
-        Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);
-        Status.TooltipText = keyNote ?? StatusLine.Compose(head, gestures, status.Values, 4096);
+        // ADR-D03.19: the present pick layer is named after the hovered element. C23: the gestures have their own row.
+        IReadOnlyList<string> named = pickLayer == null ? Array.Empty<string>() : new[] { pickLayer };
+        Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));
+        Status.TooltipText = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values, 4096));
     }
 
     // ADR-D03.19 (C12): the pick layer's mark in the slot pick.layer, and the layer named on the status line. A change
@@ -148,14 +207,39 @@ public sealed partial class ViewFrame : PanelContainer
     public string? KeyNote { get => keyNote; set { if (keyNote == value) return; keyNote = value; RefreshStatus(); } }
     private string? keyNote;
 
+    // ADR-D03 A21 (ADR-D01.7; D03-P-13): the full text of the shortened label under the pointer takes the status
+    // line's place while the pointer is on it; a key's notice comes first. Null shows the status line again.
+    public string? FullLabel { get => fullText; set { if (fullText == value) return; fullText = value; RefreshStatus(); } }
+    private string? fullText;
+
     // ADR-D03 D6 (ADR-D03.36): the footer's rectangle on screen: where the command bar opens, in the status line's place.
     public Rect2 FooterRect => footerBox.GetGlobalRect();
     private readonly Control footerBox;
+
+    // ADR-D03 C24 (ADR-D01.41; D03-C-04): a mark that takes a click. The frame says which glyphs' marks do (none
+    // until a host asks, ChromeFrame.PressMarks) and hears the press. Such a mark stops the pointer, so a click on it
+    // is not the view's; it shows the pointing hand, and it has a name a window script finds it by.
+    public Func<string, bool>? Presses { get; set; }
+    public event Action<ViewMark>? MarkPressed;
+    public static string MarkName(string view, string glyph) => view + "Mark_" + glyph.Replace('.', '_');
+
+    private void Wire(PanelContainer chip, ViewMark mark)
+    {
+        if (Presses?.Invoke(mark.Glyph) != true) return;
+        chip.Name = MarkName(ViewName, mark.Glyph);
+        chip.MouseFilter = MouseFilterEnum.Stop; chip.MouseDefaultCursorShape = CursorShape.PointingHand;
+        chip.GuiInput += input =>
+        {
+            if (input is not InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) return;
+            chip.AcceptEvent(); Safe.Raise(MarkPressed, mark);
+        };
+    }
 
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
     {
         PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));
+        Wire(chip, new ViewMark(glyph, text, colourToken, tooltip));
         Marks.AddChild(chip);
         added.Add((chip, new ViewMark(glyph, text, colourToken, tooltip)));
         Safe.Raise(MarksChanged);
@@ -194,6 +278,7 @@ public sealed partial class ViewFrame : PanelContainer
         if (with != null)
         {
             PanelContainer chip = MarkChip(tokens, ShowLabels, with);
+            Wire(chip, with);
             Marks.AddChild(chip); Marks.MoveChild(chip, Math.Min(place, Marks.GetChildCount() - 1));
             added.Insert(Math.Min(at, added.Count), (chip, with));
         }
@@ -226,6 +311,10 @@ public sealed partial class ChromeFrame : Control
     public Label Health { get; } = ChromeWidgets.Text("", "DimLabel");
     public ViewFrame Global { get; private set; } = null!;
     public ViewFrame Local { get; private set; } = null!;
+    // ADR-D03 C24: the glyphs of the main views' marks that take a click (none until a host names one), and the
+    // press: the view's name and the mark.
+    public ISet<string> PressMarks { get; } = new HashSet<string>(StringComparer.Ordinal);
+    public event Action<string, ViewMark>? MarkPressed;
     public ViewFrame? HoveredView { get; private set; }
     public Label Notice { get; private set; } = null!;
     public event Action? Rebuilt;
@@ -596,6 +685,25 @@ public sealed partial class ChromeFrame : Control
         return null;
     }
 
+    // ADR-D03 A20 (CR-D03-25): a layout file's layouts become saved layouts of the user's store, and the frame shows
+    // the file's first layout at its own arrangement. The file is read whole first, as file.layout.check reads it:
+    // one layout that fails refuses the file, and nothing is loaded. The layout the frame leaves keeps its edits.
+    // Why the file was refused, or null.
+    public string? LoadLayouts(string path, string text)
+    {
+        if (keeps == null) return "this window keeps no layouts";
+        var (layouts, reason) = LayoutKeeps.Read(text, PresetNames);
+        if (reason != null) return LayoutKeeps.Refused(path, reason);
+        if (layouts.Count == 0) return LayoutKeeps.NoLayouts(path);
+        int over = layouts.Count(layout => keeps.IsSaved(layout.Name));
+        string first = keeps.Load(layouts)[0];
+        // A file that wrote over the layout in use: that layout shows what the file holds.
+        if (entered && string.Equals(first, Workspace, StringComparison.OrdinalIgnoreCase)) { Workspace = first; ResetWorkspace(first); }
+        else SelectWorkspace(first);
+        Say(LayoutKeeps.LoadedLine(path, layouts.Count, over, WorkspaceName(first)));
+        return null;
+    }
+
     // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
     public bool WorkspaceModified => Model.Store() != baseline;
     public void MarkBaseline() { baseline = Model.Store(); dirty = true; }
@@ -642,6 +750,23 @@ public sealed partial class ChromeFrame : Control
     {
         if (noted != null && IsInstanceValid(noted)) noted.KeyNote = null;
         noted = null;
+    }
+
+    // ADR-D03 A21 (ADR-D01.7; D03-P-13): while the pointer is on a label or a button of this frame that is drawn
+    // shortened, the routed view's status line shows its full text. It goes when the pointer leaves, when the text
+    // fits again, and when the routed view changes. The frame asks at each process step, with the control under the
+    // pointer; a control that is not this frame's, or is not on screen, writes nothing.
+    public string? FullTextShown { get; private set; }
+    private ViewFrame? fullIn;
+
+    public void ShowFullText(Control? under)
+    {
+        string? full = under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;
+        ViewFrame? view = full == null ? null : RoutedView;
+        if (full == FullTextShown && ReferenceEquals(view, fullIn)) return;
+        if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;
+        FullTextShown = full; fullIn = view;
+        if (view != null) view.FullLabel = full;
     }
 
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
@@ -796,6 +921,7 @@ public sealed partial class ChromeFrame : Control
         if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
+        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());
         if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
         if (changes == null) return;
         // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
@@ -848,6 +974,12 @@ public sealed partial class ChromeFrame : Control
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
         Global.MarksChanged += QueuePaneMarks;
+        // C24: the main views are made again at every rebuild, so the frame keeps which marks take a click.
+        foreach (ViewFrame view in new[] { Global, Local })
+        {
+            string name = view.ViewName;
+            view.Presses = PressMarks.Contains; view.MarkPressed += mark => Safe.Raise(MarkPressed, name, mark);
+        }
         layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
         Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }

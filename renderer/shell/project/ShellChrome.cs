@@ -260,6 +260,8 @@ public sealed class ShellChrome
         Action? pickedTarget = null;
         var gallery = new ComponentGallery(() => frame.Tokens, motions, palettes, iconSet, commandIcons, registry.Order.ToArray());
         frame.AddPane("gallery", "Gallery", gallery);
+        // ADR-D03 A22 (ADR-D01.18; D03-L-08): the palette's list, for the "Show all" row's gate (made below).
+        PaletteModel? listed = null;
         string? Unavailable(string command, string? argument) => command switch
         {
             // B28: a research row naming a research object (or a tab row) is the research pane's. B29: the pane says
@@ -271,6 +273,10 @@ public sealed class ShellChrome
             _ when ShellScene.Handles(command) => null,
             _ when preview != null && ShellPreview.Handles(command) => preview.Unavailable(command),
             _ when ShellStatus.Handles(command) => null,
+            // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
+            // the "Show all" switch is a row of a palette that is open over a selection.
+            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,
+            PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" or "workspace.reset" => null,
             "menu.context.open" when contextMenus != null => null,
             "target.current.set" when pickedTarget != null && argument == null => null,
@@ -278,7 +284,9 @@ public sealed class ShellChrome
             // ADR-D03 A17 (ADR-D03.49): with D02 on, radial.edit is a row of the D03 list, which gives its refusals.
             _ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,
             // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
-            "theme.select" or "density.preset.set" when ShellJumble.On => null,
+            // ADR-D03 A20 (D03-P-02): theme.select also takes a family's id, and an id that names none is refused.
+            ThemeRows.Row when ShellJumble.On => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),
+            "density.preset.set" when ShellJumble.On => null,
             // ADR-D03 C19 (ADR-D03.4, .5): the record write's two layout forms, "Save as" and the session's switch.
             "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),
             "workspace.set" when frame.Keeps is { } kept && argument != null && argument.StartsWith(LayoutKeeps.SessionArgument, StringComparison.Ordinal) => kept.SwitchReason(argument),
@@ -303,6 +311,7 @@ public sealed class ShellChrome
         _unavailable = Unavailable;
         var gated = ShellExplore.State.Compose(Unavailable, registry);
         var commands = new PaletteModel(registry, keymap, gated);
+        listed = commands;
         var palette = new CommandPalette(commands, () => frame.Tokens);
         palette.DraftRows.UnionWith(sampleDrafts);
         palette.DraftRows.UnionWith(previewDrafts);
@@ -325,6 +334,7 @@ public sealed class ShellChrome
         frame.OverlayCommands.Add("transient.close");
         frame.OverlayCommands.Add("help.open");
         frame.OverlayCommands.Add("command.find");
+        frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);
         // Every keymap change reaches each reader of the keys; keysTaken adds the readers made later.
         void TakeKeys(Keymap k) { keymap = k; frame.Keys = k; commands.Keymap = k; sheet.Keymap = k; keysTaken?.Invoke(k); }
         if (SampleOn)
@@ -398,6 +408,9 @@ public sealed class ShellChrome
         }
         void NextDensity() => appearance.Edit(a => a.SetDensity(design.Densities[(design.Densities.ToList().IndexOf(a.Density) + 1) % design.Densities.Count]), true, false);
         void Execute(string command, string? argument) => ExecuteAt(command, argument, null);
+        // ADR-D03 C24 (ADR-D01.41; D03-C-04): a click on the link's mark, on either frame, runs camera.link. Only
+        // where the row is registered (D02 on): without it the mark takes no click and is as it was.
+        if (d03Drafts.Contains(ViewLink.Row)) ViewLink.TakeClicks(frame, () => Execute(ViewLink.Row, null));
         // ADR-D01.74: a key set change never changes a key's meaning silently: the status line names each key it gave
         // another meaning, and the key map marks them until it has been shown with them.
         void UseKeySet(string? name)
@@ -456,7 +469,9 @@ public sealed class ShellChrome
                 case var explore when ShellExplore.Handles(explore): ShellExplore.Execute(frame, argument); break;
                 case var scene when ShellScene.Handles(scene): ShellScene.Execute(frame, command, argument); break;
                 case var status when ShellStatus.Handles(status): ShellStatus.Execute(command, argument); break;
+                case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;
                 case "command.find": palette.Open(); break;
+                case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;
                 case ViewPanes.LocalRow: frame.LocalHide.Toggle(); frame.Say(frame.LocalHide.Hidden ? "Local hidden" : "Local shown"); break;
                 case "keymap.preset.set": UseKeySet(argument); break;
                 case "menu.context.open" when contextMenu != null && contextMenus != null:
@@ -510,7 +525,7 @@ public sealed class ShellChrome
                     break;
                 case "motion.reduced.set": appearance.Edit(a => a.ReducedMotion = argument == null ? !a.ReducedMotion : argument == "on", true, false); break;
                 case "theme.select" when argument == "preset.next": NextPreset(); break;
-                case "theme.select": appearance.Edit(a => a.SetTheme(themes[(Array.FindIndex(themes, t => t.Id == a.Theme) + 1) % themes.Length].Id), true, true); break;
+                case "theme.select": appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;
                 case "density.preset.set": NextDensity(); break;
                 // The reset row also takes role=reset. The tuning panel appends =reset to the role it receives.
                 case "token.override.reset" when Tuning != null && argument?.Trim() is { } reset && reset.EndsWith("=reset", StringComparison.Ordinal):
@@ -565,6 +580,8 @@ public sealed class ShellChrome
             sample.Solve.DrawsBlocks = true;
             // D15 (ADR-D03.23): the placeholder instruments on the rail's cells and on the Library's set rows.
             sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;
+            // C22 (ADR-D03.23): a block's state marks beside its outline in each view and before its Library row's name.
+            sample.Solve.DrawsBlockMarks = true;
             // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
             // overlay the preview already has: the row runs where the two differ and a preview can show one.
             if (sample.Scripts.Plans is { } plans)
@@ -944,6 +961,39 @@ public sealed class ShellChrome
         Describe();
     }
 
+    // ADR-D03 C23 (ADR-D01.36, .45; D03-F-02): each drawn view's line. Its gestures are the shell's own, as icons
+    // with their words on the line's row: the pointer's with D02 on, the pick and the menu with a session, and
+    // Global's twist keys last. Its values end with the view's zoom, set and effective where the two differ. Local
+    // has the same line as Global, without the keys and the revision.
+    private void DescribeViewLines()
+    {
+        if (!GodotObject.IsInstanceValid(Frame)) return;
+        _linesSaid = LinesNow();
+        bool session = _linesSaid.Session;
+        if (_live)
+            Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),
+                ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));
+        else
+            Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);
+        if (Frame.LocalDrawn)
+            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));
+        else
+            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);
+    }
+
+    private ((double Asked, double? Limit) Global, (double Asked, double? Limit) Local, bool Session) _linesSaid;
+    private static ((double Asked, double? Limit) Global, (double Asked, double? Limit) Local, bool Session) LinesNow() =>
+        (ViewLines.ZoomOf(HostLibrary.View), ViewLines.ZoomOf(HostLibrary.Local), ViewLines.Session?.Invoke() == true);
+
+    /// <summary>C23: the views' lines again when what they say changed outside a new revision: a view's zoom or its
+    /// limit (the wheel, a new opening shape), and the session opening after the chrome was made. The shell asks once a
+    /// frame, and nothing is written while all three are as last said.</summary>
+    public void FollowViewLines()
+    {
+        if (_linesSaid == LinesNow()) return;
+        DescribeViewLines();
+    }
+
     private void Describe()
     {
         if (!GodotObject.IsInstanceValid(Frame))
@@ -957,14 +1007,9 @@ public sealed class ShellChrome
         if (_live)
         {
             Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
-            Frame.Global.SetStatus(null, new[] { "J K L: twist", "Shift: inverse" }, "revision " + _shown.ToString(CultureInfo.InvariantCulture));
-        }
-        else
-        {
-            Frame.Global.SetStatus("not drawn", Array.Empty<string>(), null);
         }
         Frame.Local.ClearMarks();
-        Frame.Local.SetStatus(Frame.LocalDrawn ? null : "not drawn yet", Array.Empty<string>(), null);
+        DescribeViewLines();
         ViewLink.Mark(Frame, _rotationLink);
         // C12: the switchers read the present presets' names again.
         _presets?.Refresh();

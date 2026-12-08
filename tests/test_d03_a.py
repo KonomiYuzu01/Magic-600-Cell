@@ -244,8 +244,8 @@ class A4(unittest.TestCase):
         dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
         dump = dump[:dump.index("\n    }") + 6]
         # E11 (D03-T-08): the dump writes one object, `a`, of what the frame draws and no word says: the density, high
-        # contrast and the Draft line's lit route mark. Nothing undrawn joins it.
-        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', dump), ["density", "high_contrast", "route", "a"],
+        # contrast, the theme family (A20) and the Draft line's lit route mark. Nothing undrawn joins it.
+        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', dump), ["density", "high_contrast", "theme", "route", "a"],
                          "track A's dump writes a field that is not drawn")
         for undrawn in ("Opened", "Used", "UseCounts", "Pins", "Palette", "Disclosure"):
             lacks(self, undrawn, dump, f"the dump reads {undrawn}, which no control draws")
@@ -502,7 +502,7 @@ class A2SiblingRows(unittest.TestCase):
         has(self, "case var handled when sample != null && sample.Handles(handled): sample.Execute(command, argument); break;", chrome)
         session = text(PROJECT / "D02" / "ShellSession.cs")
         rows = session[session.index("Rows.UnionWith"):session.index("ShellSession.frame = frame;")]
-        self.assertEqual(set(re.findall(r'"(session\.[a-z_.]+)"', rows)), {"session.timer.start", "session.timer.stop", "session.practice", "session.completion"})
+        self.assertEqual(set(re.findall(r'"(session\.[a-z_.]+)"', rows)), {"session.timer.start", "session.timer.stop", "session.timer.toggle", "session.practice", "session.completion"})
 
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
@@ -681,7 +681,10 @@ class A10(unittest.TestCase):
         has(self, "public void SayKey(string line, bool warning = false)", frame)
         has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
         has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
-        has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);", frame)
+        # A21: a key's notice still comes first; a shortened label's full text is next (FullText.Line).
+        has(self, "Status.Text = FullText.Line(keyNote, fullText, StatusLine.Compose(head, named, status.Values));", frame)
+        has(self, "public static string Line(string? keyNote, string? full, string composed) => keyNote ?? full ?? composed;",
+            text(LAB / "app" / "Chrome" / "Model" / "FullText.cs"))
         has(self, "message = null; ClearKeyNote(); }", frame)
 
     def test_the_line_is_in_labels_and_about_twelve_words(self):
@@ -791,7 +794,9 @@ class A13(unittest.TestCase):
         # The overlay is in force before sample mode and the key sets take the keys as their defaults.
         self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("sample = Sample = new SampleMount("))
         self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("keySets = KeySets.Load("))
-        has(self, '"theme.select" or "density.preset.set" when ShellJumble.On => null,', chrome)
+        # A20: theme.select also takes a family's id, so its arm gives a reason; density's is as it was.
+        has(self, "ThemeRows.Row when ShellJumble.On => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),", chrome)
+        has(self, '"density.preset.set" when ShellJumble.On => null,', chrome)
         rows = text(PROJECT / "D03" / "RowsA.cs")
         has(self, 'public const string LayoutRow = "work.layout.set", FocusRow = "layout.focus.toggle", MaximiseRow = "layout.maximise.toggle";', rows)
         has(self, 'public const string KeyOverlay = "keymap-d03.json";', rows)
@@ -1492,6 +1497,517 @@ class A19SettingsSearch(unittest.TestCase):
         self.assertIn("`settings.show` with the setting's id (CR-D03-16)", step)
         self.assertIn("| CR-D03-16 | `settings.show`", framework)
         self.assertIn("| 43 | With `--d02`: open the palette and type \"settings\"", framework)
+
+
+class A22PaletteSelection(unittest.TestCase):
+    """ADR-D01.18; D03-L-08: opened over a selection, the palette lists the rows the table types for it."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Commands.cs"
+    PALETTE = LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"
+
+    def test_the_tables_typed_arguments_decide_what_is_valid(self):
+        model = text(self.MODEL)
+        self.assertIn("public sealed record PaletteSelection(string Kind, string Reference, string Name)\n", model)
+        for line in ('        [Piece] = new[] { "PieceId", "CanonicalObjectRef" },\n', '        [Orbit] = new[] { "OrbitId", "OrbitIds", "CanonicalObjectRef" },\n',
+                     '        [Macro] = new[] { "MacroRevisionRef", "MacroRevisionRefs", "WordRef", "ResolvedDraftRef|WordRef" },\n', '        [Block] = new[] { "BlockRef" },\n'):
+            self.assertIn(line, model)
+        # A required argument only: the palette's own row takes the object as an option and is not in its own list.
+        self.assertIn("row.Arguments.Any(argument => kinds.Contains(argument.Kind, StringComparer.Ordinal));\n", model)
+        self.assertNotIn("argument.Kind.TrimEnd('?')", model)
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["command.find"]["arguments"], {"query": "Text", "object": "CanonicalObjectRef?"})
+        # Every kind the palette reads is a kind the table still uses.
+        used = {kind for row in table.values() for kind in row.get("arguments", {}).values()}
+        for kind in ("PieceId", "OrbitId", "OrbitIds", "CanonicalObjectRef", "MacroRevisionRef", "MacroRevisionRefs", "WordRef", "ResolvedDraftRef|WordRef", "BlockRef"):
+            self.assertIn(kind, used)
+
+    def test_the_list_is_filtered_and_typed_mode_is_not(self):
+        model = text(self.MODEL)
+        self.assertIn("    public void Over(PaletteSelection? selection) { Selection = selection; ShowAll = false; }\n", model)
+        self.assertIn("    public void SetShowAll(bool all) { ShowAll = Selection != null && all; }\n", model)
+        self.assertIn("        Selection is { } over && !ShowAll ? Ranked(registry.Order.Where(id => over.ValidFor(registry.Commands[id])).Select(id => RowOver(over, id)).ToList(), query) : All(query);\n", model)
+        self.assertIn("        return argument != null || row.Unavailable != null ? row : row with { Unavailable = PaletteSelection.NotTaken };\n", model)
+        # Typed mode reads every row, whatever the palette is over.
+        find = model[model.index("    public IReadOnlyList<PaletteRow> Find(string text)"):model.index("    public string Store()")]
+        self.assertEqual(find.count('All("")'), 2)
+        self.assertEqual(find.count('Rows("")'), 0)
+        # One ranking for both lists: the selection ranks nothing.
+        self.assertEqual(model.count("Ranked(rows, query)"), 1)
+        self.assertEqual(model.count("    private IReadOnlyList<PaletteRow> Ranked(List<PaletteRow> rows, string query)\n"), 1)
+
+    def test_the_palette_names_the_selection_and_the_switch_raises_its_row(self):
+        palette = text(self.PALETTE)
+        self.assertIn('    public const string OverName = "PaletteOver", OverLabel = "PaletteOverName", ShowAllName = "PaletteShowAll";\n', palette)
+        self.assertIn('    private readonly Button showAll = ChromeWidgets.Tool("Show all", "", true);\n', palette)
+        self.assertIn('    public static string OverLine(PaletteSelection selection) => "For " + selection.Name;\n', palette)
+        self.assertIn("        column.AddChild(Query); column.AddChild(over); column.AddChild(list);", palette)
+        self.assertIn("        showAll.Pressed += () => { if (Command != null) Safe.Raise(Command, PaletteSelection.ShowAllRow, null); else SetShowAll(!Model.ShowAll); };\n", palette)
+        # The selection is read at an opening and goes when the palette closes; a second press keeps it.
+        self.assertIn("    public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }\n", palette)
+        self.assertIn("        Closed += () => Model.Over(null);\n", palette)
+        self.assertIn("    public void OpenOver(PaletteSelection? selection) { Model.Over(selection); Opened(); }\n", palette)
+
+    def test_the_switch_is_a_draft_row_with_no_key(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["palette.show_all"]
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Show all commands", "app", ["any"], "CR-D03-22"))
+        self.assertIn("Argument: none.", row["note"])
+        self.assertNotIn("palette.show_all", text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        for name in ("keymap.json", "command-rows-draft.json", "command-rows-d02.json"):
+            self.assertNotIn("palette.show_all", text(LAB / "data" / "design" / name), name)
+        self.assertIn("palette.show_all", json.loads(text(LAB / "data" / "design" / "command-icons.json"))["labelOnly"])
+        self.assertIn('    public const string ShowAllRow = "palette.show_all";\n', text(self.MODEL))
+        self.assertIn('        PaletteRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));\n', text(LAB / "app" / "Live" / "LabFrame.cs"))
+
+    def test_both_hosts_open_over_the_samples_selection(self):
+        lab, mount, shell = text(LAB / "app" / "Live" / "LabFrame.cs"), text(LAB / "app" / "Live" / "SampleMount.cs"), text(ROOT / "renderer" / "shell" / "project" / "ShellChrome.cs")
+        solve, model = text(LAB / "app" / "Live" / "LabSolve.cs"), text(self.MODEL)
+        self.assertIn("        palette.Over = () => Solves.TryGetValue(frame, out LabSolve? over) ? over.PaletteOver() : null;\n", lab)
+        self.assertIn("        palette.Over = () => Solve.PaletteOver();\n", mount)
+        self.assertIn("        palette.Command += run;\n", mount)
+        self.assertIn("        palette.Command += Execute;\n", lab)
+        for host in (lab, shell):
+            self.assertIn("frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);\n", host)
+            self.assertIn("                case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;\n", host)
+        self.assertIn("            PaletteSelection.ShowAllRow => commands.Selection != null ? null : PaletteSelection.NotOver,\n", lab)
+        self.assertIn("            PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,\n", shell)
+        # The finder with an argument opens over the selection it names; outside sample mode the shell has none.
+        self.assertIn('            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,\n', shell)
+        self.assertIn('                case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;\n', shell)
+        self.assertLess(shell.index('"command.find" when argument != null =>'), shell.index('"command.find" or "transient.close" or "help.open"'))
+        self.assertLess(shell.index("PaletteSelection.ShowAllRow => listed?.Selection"), shell.index("_ when ShellRows.Answers(command, argument)"))
+        # The rail's hovered cell first, then the Library's record while the Library has the pointer or the keyboard.
+        over = solve[solve.index("    public PaletteSelection? PaletteOver()"):solve.index("    public PaletteSelection? SelectionOf(")]
+        self.assertLess(over.index("Rail.Hovered is int orbit"), over.index("Library.Current is { } record"))
+        self.assertIn("        return Library.Current is { } record && LibraryView.OnSelected() ? SampleSelections.Record(record) : null;\n", over)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
+        on = panel[panel.index("    public bool OnSelected()"):panel.index("    // The filter takes the keyboard")]
+        self.assertIn("        if (GetViewport()?.GuiGetFocusOwner() is { } owner && (owner == this || IsAncestorOf(owner))) return true;\n", on)
+        # The pointer's place is the viewport's hovered control: no rectangle is compared, so an unlaid panel has none.
+        self.assertIn("        for (Node? at = GetViewport()?.GuiGetHoveredControl(); at != null && at != this; at = at.GetParent())\n", on)
+        self.assertIn('            if (at.HasMeta("library_record")) return at.GetMeta("library_record").AsString() == name && IsAncestorOf(at);\n', on)
+        self.assertNotIn("GetGlobalMousePosition", on)
+        # The sample's spelling: the orbit for the switch and the two locks, the macro for its preview and selection.
+        self.assertIn('            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow ? name : null,\n', model)
+        self.assertIn('            Spell = command => command switch { "macro.select" => record.Name, "operation.preview" => LibraryModel.PreviewRequest(record.Name), _ => null },\n', model)
+
+    def test_the_checks_and_the_record(self):
+        self.assertIn("        (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),\n", text(LAB / "tests" / "D03ATests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertIn("        PaletteOpensOverASelection(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PALETTE_OVER all=" + every + " orbit=" + rows + " macro=" + macroRows);', lane)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A22. The palette's selection filter.**"):framework.index("**C25. LV1's camera rows.**")]
+        for words in ("ADR-D01.18; D03-L-08", "- **As built:**", "`palette.show_all`", "CR-D03-22", "`command.find` with an argument", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-22 | `palette.show_all`, "Show all commands" (kind app)', framework)
+
+
+class A23OrbitJumpRow(unittest.TestCase):
+    """ADR-D01.19, .64; D03-L-09: the typed orbit jump as a row. The row arms the jump the rail's held key holds; it is
+    a draft row (CR-D03-24) with no key bound."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "OrbitJumpRow.cs"
+    RAIL = LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-jump.json"))
+
+    def good(self, home: str = "O07") -> list[dict]:
+        dumps, orbit = [], home
+        for i, (step, said) in enumerate(zip(self.a.JUMP_STEPS, self.a.JUMP_SAID)):
+            orbit = self.a.JUMP_ORBIT.get(i, orbit)
+            # An orbit's id on screen is no word of the jump: the jump's has a blank place.
+            lines = [["frame", "Ready"], ["solve", "Orbits · seed stage order"], ["solve", "O07"], ["solve", "O12"]]
+            if said:
+                lines.append(["solve", said])
+            if i >= self.a.JUMP_REFUSED:
+                lines.append(["frame", "Jump to orbit by number: " + self.a.JUMP_REASON])
+            rail = [{"id": f"O{n:02d}", "working": f"O{n:02d}" == orbit} for n in range(35)]
+            dumps.append({"step": i, "do": step, "lines": lines, "d03": {"d": {"rail": rail}}})
+        return dumps
+
+    def test_the_row_is_one_draft_row_with_no_argument_and_no_key(self):
+        rows = [row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"] if row["id"] == "orbit.jump"]
+        self.assertEqual(rows, [{"id": "orbit.jump", "label": "Jump to orbit by number", "kind": "workspace", "contexts": ["any"],
+                                 "note": "Arms the typed orbit jump: the next two digits select the working orbit, as orbit.switch does, "
+                                         "and Esc lets go. The row selects nothing by itself. Argument: none.",
+                                 "request": "CR-D03-24"}])
+        # The table has the switch and no jump: the row is a request, and the table is not edited.
+        table = [row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]]
+        self.assertEqual([row for row in table if row.startswith("orbit.")], ["orbit.switch"])
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn('"orbit.jump"', text(keymap), keymap.name)
+
+    def test_the_model_arms_the_rails_own_jump_and_the_fixture_file_is_untouched(self):
+        model = text(self.MODEL)
+        self.assertIn("public sealed class ArmedJump\n", model)
+        self.assertIn('    public const string Row = "orbit.jump";\n', model)
+        self.assertIn(f'    public const string NoArgument = "{self.a.JUMP_REASON}";\n', model)
+        self.assertIn("    public bool Armed => armed && jump.Held;\n", model)
+        self.assertIn("        if (was && digit is >= 0 and <= 9 && jump.Typed.Length == 0) LetGo();\n", model)
+        # The jump itself is the fixtures' file's, which this step does not edit (its digest is pinned by the learn
+        # fixtures): the armed state is beside it.
+        solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn("public sealed class OrbitJump\n", solving)
+        self.assertNotIn("Armed", solving[solving.index("public sealed class OrbitJump\n"):solving.index("public enum InputRoute")])
+
+    def test_the_rail_holds_types_and_releases_through_the_armed_jump_alone(self):
+        rail = text(self.RAIL)
+        self.assertIn("    public ArmedJump Armed => armed ??= new ArmedJump(Jump);\n", rail)
+        self.assertIn("            if (key.Pressed && !key.Echo) Armed.Hold(); else if (!key.Pressed) Armed.Release();\n", rail)
+        self.assertIn('        if (Armed.Digit(digit) is { } orbit) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));\n', rail)
+        self.assertIn("    public void Arm() { Armed.Arm(); Refresh(); }\n", rail)
+        # Esc lets go and is the rail's; a key for a text field lets go and stays the field's; a hidden rail lets go.
+        self.assertIn("        if (!IsVisibleInTree()) { if (Armed.Armed) LetGo(); return; }\n", rail)
+        self.assertIn("            if (escape || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit)\n", rail)
+        self.assertIn("                if (escape) GetViewport().SetInputAsHandled();\n", rail)
+        # What the rail says is the held key's own text, so an armed jump reads as a held one.
+        self.assertIn("        typed.Text = Jump.Held ? \"O\" + Jump.Typed.PadRight(2, '_') : Undefined ? Numeral.Undefined.Word : \"\";\n", rail)
+        self.assertIn('typed.Name = JumpLabel;', rail)
+        # No code holds, types or releases the jump past the armed jump, so its flag is never stale.
+        past = []
+        for folder in (LAB / "app", PROJECT):
+            for path in sorted(folder.rglob("*.cs")):
+                if path != self.MODEL and re.search(r"\bJump\.(Hold|Release|Digit)\(", text(path)):
+                    past.append(path.name)
+        self.assertEqual(past, [])
+        self.assertIn("        Draft.HeldCleared += () => { Rail!.Armed.Release(); Rail.Refresh(); };\n", text(LAB / "app" / "Live" / "LabSolve.cs"))
+
+    def test_the_shell_carries_the_row_on_the_samples_rail(self):
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("        ArmedJump.Row => RowsC.Sample?.Invoke()?.Solve.Rail != null,\n", rows)
+        self.assertIn("        ArmedJump.Row => ArmedJump.Reason(argument, RowsC.Sample?.Invoke()?.Solve.Rail is { } shown && shown.IsVisibleInTree()),\n", rows)
+        self.assertIn("            case ArmedJump.Row: RowsC.Sample?.Invoke()?.Solve.Rail?.Arm(); break;\n", rows)
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        played = ["start"]
+        for step in self.script["steps"]:
+            if "wait_ms" in step:
+                played.append(f"wait {step['wait_ms']} ms")
+            elif "chord" in step:
+                played.append("chord " + step["chord"])
+            else:
+                played.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+        self.assertEqual(played, self.a.JUMP_STEPS)
+        self.assertEqual(len(self.a.JUMP_SAID), len(self.a.JUMP_STEPS))
+        self.assertEqual((self.script["name"], self.script["puzzle"], self.script["resolution"]), ("d03-a-jump", "jumble-off", "1280x720"))
+        self.assertIn("d03-a-jump", self.run.IN_SAMPLE_MODE)
+        self.assertEqual({step["command"] for step in self.script["steps"] if "command" in step}, {"orbit.jump"})
+        # The digits typed are the pairs the expectation names: 12, a lone 0, 05 and 99.
+        chords = [step["chord"] for step in self.script["steps"] if "chord" in step]
+        self.assertEqual(chords, ["1", "2", "0", "Escape", "0", "5", "9", "9"])
+        self.assertEqual(self.a.JUMP_ORBIT, {4: "O12", 10: "O05"})
+
+    def test_the_expectation_holds_the_rails_words_the_orbit_and_the_refusal(self):
+        expect = self.run.EXPECT["d03-a-jump"]
+        self.assertEqual((expect.__name__, expect.__code__.co_code), ("expect_jump", self.a.expect_jump.__code__.co_code))
+        self.assertEqual(expect(self.good(), {}, None), [])
+        # A sample that opens on the first pair's orbit: the second pair still changes the orbit.
+        self.assertEqual(expect(self.good("O12"), {}, None), [])
+        short = self.good()[:-1]
+        self.assertTrue(any("the steps written were" in problem for problem in expect(short, {}, None)))
+        none = self.good(); none[0]["d03"]["d"]["rail"] = []
+        self.assertEqual(expect(none, {}, None), ["the rail opens with the working orbits []"])
+        stayed = self.good()
+        for dump in stayed[4:10]:
+            dump["d03"]["d"]["rail"] = [{"id": f"O{n:02d}", "working": n == 7} for n in range(35)]
+        self.assertIn("step 4: the working orbit is ['O07'], not O12", expect(stayed, {}, None))
+        silent = self.good(); silent[2]["lines"] = [line for line in silent[2]["lines"] if line[1] != "O__"]
+        self.assertEqual(expect(silent, {}, None), ["step 2: the rail says [] of the jump, not 'O__'"])
+        held = self.good(); held[4]["lines"].append(["solve", "O__"])
+        self.assertEqual(expect(held, {}, None), ["step 4: the rail says ['O__'] of the jump, not None"])
+        kept = self.good(); kept[7]["lines"].append(["solve", "O0_"])
+        self.assertEqual(expect(kept, {}, None), ["step 7: the rail says ['O0_'] of the jump, not None"])
+        early = self.good(); early[5]["lines"].append(["frame", "Jump to orbit by number: " + self.a.JUMP_REASON])
+        self.assertEqual(expect(early, {}, None), ["step 5: the frame says the row's refusal"])
+        accepted = self.good(); accepted[14]["lines"] = [line for line in accepted[14]["lines"] if self.a.JUMP_REASON not in line[1]]
+        self.assertEqual(expect(accepted, {}, None), ["step 14: the frame does not say the row's refusal"])
+        armed = self.good(); armed[14]["lines"].append(["solve", "O__"])
+        self.assertEqual(expect(armed, {}, None), ["step 14: the rail says ['O__'] of the jump, not None"])
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn("(nameof(D03A23TheOrbitJumpAsARow), D03A23TheOrbitJumpAsARow),", text(LAB / "tests" / "D03ATests.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("TheOrbitJumpRowArmsTheRail(host, frame, fault);"), 1)
+        self.assertIn('GD.Print("LOOKLAB_D03_ORBIT_JUMP armed=3 held=1 to="', ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A23. The orbit jump as a row.**"):framework.index("**A20. Rows that load a theme and a layout file.**")]
+        for words in ("ADR-D01.19, .64; D03-L-09", "- **As built:**", "`orbit.jump`", "CR-D03-24", "`d03-a-jump`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-24 | `orbit.jump`, "Jump to orbit by number" (kind workspace)', framework)
+        self.assertIn("| 80 | With `--d02 --sample`: open the finder and run \"Jump to orbit by number\".", framework)
+
+
+class A20ThemeAndLayoutFile(unittest.TestCase):
+    """ADR-D01.2; D03-P-02: rows that load a theme and a layout file. theme.select takes a family's id, and the draft
+    row file.layout.apply (CR-D03-25) loads a layout file's layouts as one step of the layout history."""
+
+    KEEPS = LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs"
+    THEMES = LAB / "app" / "Chrome" / "Model" / "ThemeRows.cs"
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-files.json"))
+
+    def good(self, opened: str = "graphite") -> list[dict]:
+        dumps, count = [], 1
+        for step, (do, theme, (in_use, saved, writes)) in enumerate(zip(self.a.FILES_STEPS, self.a.FILES_THEME, self.a.FILES_KEPT)):
+            theme = theme or opened
+            if step == 1 and opened != "paper":
+                count += 1
+            if step == 2:
+                count += 1
+            more, name = self.a.FILES_HISTORY.get(step, (0, "Appearance: theme paper" if step == 1 and opened != "paper" else "Opened"))
+            lines = [["frame", "Ready"]]
+            if step in self.a.FILES_SAID:
+                lines.append(["frame", "A row: " + self.a.FILES_SAID[step]])
+            base = count if step >= 2 else None
+            dumps.append({"step": step, "do": do, "sample": True, "lines": lines, "errors": {"lamp": True, "count": 0, "failures": 0},
+                          "d03": {"a": {"theme": theme, "density": "standard", "high_contrast": False},
+                                  "c_views": {"layouts": {"in_use": in_use, "rearranged": False, "saved": list(saved), "writes": writes, "session": True},
+                                              "layout_steps": [count + more if base is not None else count, name]}}})
+        return dumps
+
+    def test_the_theme_row_takes_a_familys_id(self):
+        rows = text(self.THEMES)
+        self.assertIn('    public const string Row = "theme.select", Next = "next", NextPreset = "preset.next";\n', rows)
+        self.assertIn("        argument is null or Next or NextPreset || Names(families, argument) ? null\n", rows)
+        self.assertIn('        : $"no theme family is named {argument}; the families are {string.Join(", ", families)}";\n', rows)
+        # The families are the theme files, and the table's argument is the optional family.
+        self.assertEqual(sorted(path.stem for path in (LAB / "data" / "design" / "themes").glob("*.json")), ["graphite", "paper"])
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["theme.select"]["arguments"], {"family": "ThemeFamilyId?"})
+        # The lab and the shell select through the one helper; the shell's reason is the helper's with D02 on.
+        select = "appearance.Edit(a => a.SetTheme(ThemeRows.Family(themes.Select(t => t.Id).ToArray(), a.Theme, argument)), true, true); break;"
+        for host in (LAB / "app" / "Live" / "LabFrame.cs", PROJECT / "ShellChrome.cs"):
+            self.assertEqual(text(host).count('                case "theme.select": ' + select), 1, host.name)
+            self.assertEqual(text(host).count('case "theme.select" when argument == "preset.next": NextPreset(); break;'), 1, host.name)
+        shell = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("            ThemeRows.Row when ShellJumble.On => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),\n", shell)
+        self.assertIn('            "density.preset.set" when ShellJumble.On => null,\n', shell)
+        self.assertIn("            ThemeRows.Row when argument != null => ThemeRows.Reason(themes.Select(t => t.Id).ToArray(), argument),\n",
+                      text(LAB / "app" / "Live" / "LabFrame.cs"))
+        # The key map's two arguments are the two the helper keeps.
+        bound = [binding.get("argument") for binding in json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"] if binding["command"] == "theme.select"]
+        self.assertEqual(sorted(bound), ["next", "preset.next"])
+
+    def test_the_layout_file_row_is_one_draft_row_with_no_key(self):
+        rows = [row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"] if row["id"] == "file.layout.apply"]
+        self.assertEqual(rows, [{"id": "file.layout.apply", "label": "Apply layout file", "kind": "workspace", "contexts": ["any"],
+                                 "note": "Loads a layout file's layouts as saved layouts and shows the first, as one layout-history step. "
+                                         "A file that fails its check loads nothing. Argument: the file's name.",
+                                 "request": "CR-D03-25"}])
+        table = [row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]]
+        self.assertEqual([row for row in table if row.startswith("file.layout")], [])
+        self.assertIn("file.keymap.apply", table)
+        for keymap in sorted((LAB / "data" / "design").glob("keymap*.json")):
+            self.assertNotIn("file.layout.apply", text(keymap), keymap.name)
+
+    def test_the_file_is_read_whole_and_loaded_as_save_as_writes(self):
+        keeps = text(self.KEEPS)
+        self.assertIn('    public const string ApplyRow = "file.layout.apply", ApplyStep = "Layout file";\n', keeps)
+        self.assertIn("        layouts.Select(layout => Save(layout.Name, layout.Arrangement)).ToArray();\n", keeps)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        load = frame[frame.index("    public string? LoadLayouts(string path, string text)"):frame.index("    // A workspace the solver has rearranged is marked on its tab")]
+        # Read first, and nothing is written before the file passed.
+        self.assertLess(load.index("LayoutKeeps.Read(text, PresetNames)"), load.index("keeps.Load(layouts)"))
+        self.assertLess(load.index("if (reason != null) return LayoutKeeps.Refused(path, reason);"), load.index("keeps.Load(layouts)"))
+        self.assertLess(load.index("if (layouts.Count == 0) return LayoutKeeps.NoLayouts(path);"), load.index("keeps.Load(layouts)"))
+        self.assertIn("        else SelectWorkspace(first);\n", load)
+        self.assertIn("{ Workspace = first; ResetWorkspace(first); }", load)
+
+    def test_the_shell_loads_the_file_as_one_named_layout_step(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("command == LayoutKeeps.CheckRow || command == LayoutKeeps.ApplyRow) && Keeps != null)", rows)
+        self.assertIn("        LayoutKeeps.CheckRow or LayoutKeeps.ApplyRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),\n", rows)
+        arm = rows[rows.index("        if (command == LayoutKeeps.ApplyRow)\n"):]
+        arm = arm[:arm.index("            return;\n        }\n") + 30]
+        self.assertIn("            void Load() => refused = loading.LoadLayouts(argument, System.Text.Encoding.UTF8.GetString(file));\n", arm)
+        self.assertIn("            if (LayoutStep != null) LayoutStep(LayoutKeeps.ApplyStep, Load); else Load();\n", arm)
+        self.assertIn("            if (refused != null) loading.Say(refused, true);\n", arm)
+        # The dump states the theme family in use, which the frame draws in.
+        self.assertIn('            ["theme"] = frame.Tokens.Theme.Id,\n', text(PROJECT / "D03" / "RowsA.cs"))
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        played = ["start"] + ["command " + step["command"] + (" " + step["argument"] if "argument" in step else "") for step in self.script["steps"]]
+        self.assertEqual(played, self.a.FILES_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"], self.script["resolution"]), ("d03-a-files", "jumble-off", "2000x1200"))
+        self.assertIn("d03-a-files", self.run.IN_SAMPLE_MODE)
+        self.assertEqual((len(self.a.FILES_THEME), len(self.a.FILES_KEPT)), (len(self.a.FILES_STEPS),) * 2)
+        # The files are the sample store's two, and one that is not there.
+        keeps = text(self.KEEPS)
+        self.assertIn('SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";', keeps)
+        self.assertIn('[SampleFile] = File(("Wide views", wide), ("Plain", first)),', keeps)
+
+    def test_the_expectation_holds_the_theme_the_layouts_and_the_one_step(self):
+        expect = self.run.EXPECT["d03-a-files"]
+        self.assertEqual((expect.__name__, expect.__code__.co_code), ("expect_files", self.a.expect_files.__code__.co_code))
+        self.assertEqual(expect(self.good(), {}, None), [])
+        self.assertEqual(expect(self.good("paper"), {}, None), [])
+        self.assertTrue(any("the steps written were" in problem for problem in expect(self.good()[:-1], {}, None)))
+        stayed = self.good(); stayed[1]["d03"]["a"]["theme"] = "graphite"
+        self.assertEqual(expect(stayed, {}, None), ["step 1: the theme family is 'graphite', not 'paper'"])
+        took = self.good(); took[3]["d03"]["a"]["theme"] = "slate"
+        self.assertEqual(expect(took, {}, None), ["step 3: the theme family is 'slate', not 'graphite'"])
+        quiet = self.good(); quiet[3]["lines"] = [["frame", "Ready"]]
+        self.assertEqual(expect(quiet, {}, None), [f"step 3: the frame does not say {self.a.FILES_SAID[3]!r}"])
+        # The load: both layouts saved, the first shown as it was saved, and one step by its name.
+        half = self.good(); half[5]["d03"]["c_views"]["layouts"]["saved"] = ["Wide views"]
+        self.assertTrue(any(problem.startswith("step 5: the layouts are ('user:Wide views', ['Wide views'], 2)") for problem in expect(half, {}, None)))
+        edited = self.good(); edited[5]["d03"]["c_views"]["layouts"]["rearranged"] = True
+        self.assertEqual(expect(edited, {}, None), ["step 5: the loaded layout user:Wide views reads as rearranged"])
+        base = self.good()[2]["d03"]["c_views"]["layout_steps"][0]
+        two = self.good(); two[5]["d03"]["c_views"]["layout_steps"] = [base + 2, "Layout file"]
+        self.assertEqual(expect(two, {}, None), [f"step 5: the layout history is {[base + 2, 'Layout file']!r}, not {[base + 1, 'Layout file']!r}"])
+        named = self.good(); named[5]["d03"]["c_views"]["layout_steps"] = [base + 1, "Workspace: Wide views"]
+        self.assertTrue(any("step 5: the layout history is" in problem for problem in expect(named, {}, None)))
+        # The undo keeps the saved layouts; a refused file writes nothing and makes no step.
+        lost = self.good(); lost[6]["d03"]["c_views"]["layouts"]["saved"] = []
+        self.assertTrue(any(problem.startswith("step 6: the layouts are") for problem in expect(lost, {}, None)))
+        wrote = self.good(); wrote[7]["d03"]["c_views"]["layouts"]["writes"] = 3
+        self.assertTrue(any(problem.startswith("step 7: the layouts are") for problem in expect(wrote, {}, None)))
+        stepped = self.good(); stepped[7]["d03"]["c_views"]["layout_steps"] = [base + 2, "Layout file"]
+        self.assertTrue(any("step 7: the layout history is" in problem for problem in expect(stepped, {}, None)))
+        lit = self.good(); lit[8]["errors"] = {"lamp": True, "count": 1, "failures": 1}
+        self.assertTrue(any("step 8: the error lamp" in problem for problem in expect(lit, {}, None)))
+        outside = self.good(); outside[0]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        untold = self.good(); untold[2]["d03"]["c_views"]["layout_steps"] = [base, "Opened"]
+        self.assertTrue(any("the layout history is" in problem and "after graphite" in problem for problem in expect(untold, {}, None)))
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn("(nameof(D03A20AThemeByItsFamilyAndALayoutFile), D03A20AThemeByItsFamilyAndALayoutFile),", text(LAB / "tests" / "D03ATests.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("AThemeByItsFamilyAndALayoutFile(host, frame, fault);"), 1)
+        self.assertIn('GD.Print("LOOKLAB_D03_FILE_ROWS theme="', ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A20. Rows that load a theme and a layout file.**"):framework.index("**A21.")]
+        for words in ("ADR-D01.2; D03-P-02", "- **As built:**", "`theme.select`", "`file.layout.apply`", "CR-D03-25", "`d03-a-files`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-25 | `file.layout.apply`, "Apply layout file" (kind workspace)', framework)
+        self.assertIn("| 81 | With `--d02 --sample`: open the finder, type `> theme.select paper` and run it.", framework)
+
+
+class A21FullText(unittest.TestCase):
+    """ADR-D01.7; D03-P-13: while the pointer is on a label that is drawn shortened, the routed view's status line
+    shows its full text; it goes when the pointer leaves, and a label that fits writes nothing."""
+
+    FRAME = LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"
+    MODEL = LAB / "app" / "Chrome" / "Model" / "FullText.cs"
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-full-text.json"))
+
+    def good(self) -> list[dict]:
+        said = "Check layout file: " + self.a.FULL_REFUSAL
+        dumps = []
+        for step, (do, says, shown) in enumerate(zip(self.a.FULL_STEPS, self.a.FULL_SAID, self.a.FULL_SHOWN)):
+            lines = [["frame", "Solve"], ["view:Global", "nothing hovered"], ["view:Local", "nothing hovered"]]
+            if says:
+                lines.append(["frame", said])
+            if shown:
+                lines[1] = ["view:Global", said]
+            dumps.append({"step": step, "do": do, "lines": lines})
+        return dumps
+
+    def test_the_model_gives_a_full_text_only_to_a_label_short_of_room(self):
+        model = text(self.MODEL)
+        self.assertIn("        if (string.IsNullOrWhiteSpace(text) || needed <= drawn + Slack) return null;\n", model)
+        self.assertIn("    public static string Line(string? keyNote, string? full, string composed) => keyNote ?? full ?? composed;\n", model)
+
+    def test_the_frame_measures_the_label_under_the_pointer_and_writes_the_routed_views_line(self):
+        frame = text(self.FRAME)
+        measure = frame[frame.index("    public static string? Shortened(Control? control)"):frame.index("    private static float TextWidth(Font font, int size, string text)")]
+        # A label that wraps is never shortened; a label or a button that clips or trims is measured against its width.
+        self.assertIn("case Label label when label.AutowrapMode == TextServer.AutowrapMode.Off && (label.ClipText || label.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming):", measure)
+        self.assertIn("case Button button when button.ClipText || button.TextOverrunBehavior != TextServer.OverrunBehavior.NoTrimming:", measure)
+        self.assertEqual(measure.count("return FullText.Of("), 2)
+        self.assertIn("            default:\n                return null;\n", measure)
+        show = frame[frame.index("    public void ShowFullText(Control? under)"):]
+        show = show[:show.index("\n    }\n") + 7]
+        # Only a control of this frame that is on screen; the routed view; and the view that showed it lets go.
+        self.assertIn("under != null && IsInstanceValid(under) && IsAncestorOf(under) && under.IsVisibleInTree() ? ChromeWidgets.Shortened(under) : null;", show)
+        self.assertIn("        ViewFrame? view = full == null ? null : RoutedView;\n", show)
+        self.assertIn("        if (fullIn != null && IsInstanceValid(fullIn)) fullIn.FullLabel = null;\n", show)
+        # The frame asks at each process step, right after it reads the hovered view, with the control under the pointer.
+        process = frame[frame.index("    public override void _Process(double delta)"):]
+        process = process[:process.index("\n    }\n")]
+        self.assertLess(process.index("        Hover(pointer is not { } mouse ? null"), process.index("        ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());\n"))
+        self.assertEqual(frame.count("ShowFullText(pointer == null ? null : GetViewport().GuiGetHoveredControl());"), 1)
+        # The view's line: a key's notice, then the full text, then its own line; the tooltip follows.
+        self.assertEqual(frame.count("FullText.Line(keyNote, fullText, StatusLine.Compose("), 2)
+        self.assertIn("    public string? FullLabel { get => fullText; set { if (fullText == value) return; fullText = value; RefreshStatus(); } }\n", frame)
+        # The status line itself wraps (C6), so it never reads as shortened.
+        self.assertIn("        Status.AutowrapMode = TextServer.AutowrapMode.WordSmart; Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;\n", frame)
+        # The shell adds nothing: the shared frame does it for every host.
+        for path in sorted(PROJECT.rglob("*.cs")):
+            self.assertNotIn("ShowFullText", text(path), path.name)
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        played = ["start"]
+        for step in self.script["steps"]:
+            played.append("hover " + step["hover_control"] if "hover_control" in step else "command " + step["command"] + " " + step["argument"])
+        self.assertEqual(played, self.a.FULL_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"], self.script["resolution"]), ("d03-a-full-text", "jumble-off", "2000x1200"))
+        self.assertIn("d03-a-full-text", self.run.IN_SAMPLE_MODE)
+        self.assertEqual((len(self.a.FULL_SAID), len(self.a.FULL_SHOWN)), (len(self.a.FULL_STEPS),) * 2)
+        # The refusal is far longer than a 2000 px window can show on one line, at any font the design system has.
+        self.assertGreater(len(self.a.FULL_REFUSAL), 400)
+        self.assertNotIn(" ", self.a.FULL_FILE)
+        # The two controls the pointer goes to have the names the script gives.
+        frame = text(self.FRAME)
+        self.assertIn('Notice.Name = "FrameNotice";', frame)
+        self.assertIn('ChromeWidgets.Text(Model.Refusal ?? message ?? "", "DimLabel", true); Notice.Name = "FrameNotice";', frame)
+        self.assertIn('Name = "OrbitRail"', text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
+        # A step whose control is not there, or has no area on screen, says so in its name, so the steps differ.
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn('else _doing += " (clipped)";', driver)
+        self.assertIn('else _doing += " (not found)";', driver)
+
+    def test_the_expectation_holds_the_status_lines_copy_of_the_frames_line(self):
+        expect = self.run.EXPECT["d03-a-full-text"]
+        self.assertEqual((expect.__name__, expect.__code__.co_code), ("expect_full_text", self.a.expect_full_text.__code__.co_code))
+        self.assertEqual(expect(self.good(), {}, None), [])
+        clipped = self.good(); clipped[2]["do"] += " (clipped)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(clipped, {}, None)))
+        missing = self.good(); missing[2]["lines"][1] = ["view:Global", "nothing hovered"]
+        self.assertEqual(expect(missing, {}, None), ["step 2: the views whose status line shows the full text are [], not one with the whole line"])
+        both = self.good(); both[2]["lines"][2] = ["view:Local", both[2]["lines"][1][1]]
+        self.assertTrue(any(problem.startswith("step 2: the views whose status line shows the full text are ['view:Global', 'view:Local']") for problem in expect(both, {}, None)))
+        cut = self.good(); cut[5]["lines"][1] = ["view:Global", self.a.FULL_REFUSAL]
+        self.assertTrue(any(problem.startswith("step 5: the views whose status line shows the full text are ['view:Global']") for problem in expect(cut, {}, None)))
+        stays = self.good(); stays[3]["lines"][1] = ["view:Global", stays[2]["lines"][1][1]]
+        self.assertEqual(expect(stays, {}, None), ["step 3: ['view:Global'] shows the frame's line in its status line"])
+        early = self.good(); early[1]["lines"][2] = ["view:Local", early[2]["lines"][1][1]]
+        self.assertEqual(expect(early, {}, None), ["step 1: ['view:Local'] shows the frame's line in its status line"])
+        unsaid = self.good(); unsaid[4]["lines"] = unsaid[4]["lines"][:3]
+        self.assertEqual(expect(unsaid, {}, None), ["step 4: the frame's line says the refusal in 0 lines"])
+
+    def test_the_checks_and_the_framework_record_the_step(self):
+        self.assertIn("(nameof(D03A21AShortenedLabelsFullText), D03A21AShortenedLabelsFullText),", text(LAB / "tests" / "D03ATests.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("AShortenedLabelsFullTextInTheStatusLine(host, frame, fault);"), 1)
+        self.assertIn('GD.Print("LOOKLAB_D03_FULL_TEXT shown=3 fits=1 pointer=1 chars="', ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A21. A shortened label's full text in the status line.**"):framework.index("**C23.")]
+        for words in ("ADR-D01.7; D03-P-13", "- **As built:**", "`d03-a-full-text`", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 82 | With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in", framework)
 
 
 class CaptureMenus(unittest.TestCase):

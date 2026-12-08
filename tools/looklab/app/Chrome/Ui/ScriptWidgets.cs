@@ -333,4 +333,14 @@ public static class ScriptDrag
     // D5 (D03-E-07): a source whose reference depends on where the drag starts (a rail cell); none there, no drag.
     public static void Source(Control control, Func<Vector2, string?> reference) =>
         control.SetDragForwarding(Callable.From<Vector2, Variant>(at => reference(at) is { } text ? Variant.From(text) : new Variant()), new Callable(), new Callable());
+
+    // D18 (ADR-D01.58; D03-E-07): a drag that starts where no control is its source (a view's picture, which the
+    // host draws). The control starts the drag with the reference as its data, as a source's drag carries it, and a
+    // small label of the reference follows the pointer.
+    public const string CarriedName = "ReferenceDrag";
+    public static void Carry(Control from, string reference)
+    {
+        Label carried = ChromeWidgets.Text(reference, "CodeLabel"); carried.Name = CarriedName;
+        from.ForceDrag(Variant.From(reference), carried);
+    }
 }

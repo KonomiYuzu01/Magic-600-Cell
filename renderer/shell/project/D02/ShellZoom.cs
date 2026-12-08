@@ -41,6 +41,9 @@ public sealed class ShellZoom
     /// <summary>A view's zoom as a factor of its opening zoom (1 until the wheel moves it).</summary>
     public double Factor(ulong view) => _views.TryGetValue(view, out var ease) ? ease.Drawn : 1;
 
+    /// <summary>The zoom a view is going to (1 until it is moved): the factor a row reads and counts its notches from.</summary>
+    public double Target(ulong view) => _views.TryGetValue(view, out var ease) ? ease.Target : 1;
+
     /// <summary>
     /// Follows one input event: a wheel press over a drawn view zooms that view. <paramref name="viewAt"/> answers the
     /// view under a window point, or null between and outside the views. Returns true for an event the zoom took,

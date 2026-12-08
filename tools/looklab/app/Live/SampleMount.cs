@@ -99,6 +99,10 @@ internal sealed class SampleMount
         Solve.MountTools(Scripts);
         palette.Bind += row => Scripts.Capture(row.Command);
         palette.TypedLine += Scripts.RunLine;
+        // ADR-D03 A22 (ADR-D01.18; D03-L-08): the palette opens over the sample's selection, and its "Show all" switch
+        // raises its row to the host.
+        palette.Over = () => Solve.PaletteOver();
+        palette.Command += run;
         frame.HostKeys["F4"] = () => run("script.bar", null);
         // The five panel states, on every dock panel at once: demo states, said so in their words.
         frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);
@@ -255,6 +259,8 @@ internal sealed class SampleMount
         // ADR-D03 B16: the history rows name their entries, and a row that names none of the line says so.
         HistoryWord.CopyRow => Solve.CopyReason(argument),
         "operation.preview" when HistoryWord.Names(argument) => Solve.ReplayReason(argument),
+        // ADR-D03 C25: the three object rows read the working orbit and the selection before the press.
+        ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),
         _ => null,
     };
 

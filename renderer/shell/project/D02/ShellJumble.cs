@@ -577,6 +577,9 @@ internal sealed partial class D02Driver : Node
     private int _reloads;
     // The script's progress: the next step, and the frames left before the screen is written.
     private int _next = -1, _wait = -1;
+    // ADR-D03 D18: where the script's pointer steps left the pointer, and whether they hold the left button.
+    private Vector2? _pointerAt;
+    private bool _pointerHeld;
     private double _sleep;
     private string _doing = "start";
     // ADR-D03 F-3 (track E): each step's outcome (its "do" line, with a click's "(not found)" or "(ambiguous: n)"),
@@ -593,6 +596,8 @@ internal sealed partial class D02Driver : Node
     private int _rebuilds;
 
     private readonly Action _observePicks;
+    // ADR-D03 D17: the one comparison arm a script's "arm" step names.
+    public const string RailTicksArm = "rail.ticks";
     // The window a headless run plays in (the cloud rehearsal's finding on ref20, 8 December 2026). Under the engine's
     // headless display server --resolution sizes no window: the root stays at the engine's own least size, so the
     // frame lays out for a window far narrower than the one the run's record names, and folds both side docks. Under
@@ -845,15 +850,72 @@ internal sealed partial class D02Driver : Node
         else if (step.TryGetProperty("wheel", out var wheel))
         {
             // Wheel notches at the opening's centre through the shell's input: positive up (in), negative down (out).
+            // ADR-D03 C23: "in": "local" turns the wheel at the centre of Local's drawn opening instead.
             var notches = wheel.GetInt32();
-            _doing = "wheel " + notches.ToString(CultureInfo.InvariantCulture);
-            var at = _frame.Opening.Position + _frame.Opening.Size / 2;
+            var wheelInLocal = step.TryGetProperty("in", out var wheelView) && wheelView.GetString() == "local";
+            _doing = "wheel " + notches.ToString(CultureInfo.InvariantCulture) + (wheelInLocal ? " in local" : "");
+            var wheelOpening = wheelInLocal ? _frame.LocalOpening : _frame.Opening;
+            var at = wheelOpening.Position + wheelOpening.Size / 2;
             var button = notches > 0 ? MouseButton.WheelUp : MouseButton.WheelDown;
             for (var i = 0; i < Math.Abs(notches); i++)
             {
                 Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = button, Pressed = true, Position = at, GlobalPosition = at, Factor = 1 });
                 Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = button, Pressed = false, Position = at, GlobalPosition = at, Factor = 1 });
             }
+        }
+        else if (step.TryGetProperty("pointer", out var pointer))
+        {
+            // ADR-D03 D18: the pointer one act a step, so a drag that starts in a view and ends on a control of the
+            // frame runs over several frames, as a hand's does. "move" goes to fractions of Global's opening ("at";
+            // with "in": "local", of Local's drawn opening) or to the centre of a named control that is on screen
+            // ("to"); "press" and "release" are the left button's, where the pointer is. A move with the button
+            // held is a drag's motion, in ten steps.
+            var act = pointer.GetString();
+            _doing = "pointer " + act;
+            if (act == "move")
+            {
+                Vector2? goal = null;
+                if (step.TryGetProperty("at", out var fractions))
+                {
+                    var pointerInLocal = step.TryGetProperty("in", out var pointerView) && pointerView.GetString() == "local";
+                    var pointerOpening = pointerInLocal ? _frame.LocalOpening : _frame.Opening;
+                    var fx = fractions[0].GetSingle();
+                    var fy = fractions[1].GetSingle();
+                    goal = pointerOpening.Position + new Vector2(pointerOpening.Size.X * fx, pointerOpening.Size.Y * fy);
+                    _doing += " at " + fx.ToString(CultureInfo.InvariantCulture) + " " + fy.ToString(CultureInfo.InvariantCulture) + (pointerInLocal ? " in local" : "");
+                }
+                else if (step.TryGetProperty("to", out var target))
+                {
+                    var name = target.GetString()!;
+                    _doing += " to " + name;
+                    var found = _frame.FindChildren(name, "Control", true, false).OfType<Control>().FirstOrDefault(control => control.IsVisibleInTree());
+                    var shown = found?.GetGlobalRect().Intersection(found.GetViewportRect());
+                    if (shown is { } area && area.HasArea()) goal = area.GetCenter();
+                    else _doing += " (not found)";
+                }
+                if (goal is { } to)
+                {
+                    var from = _pointerAt ?? to;
+                    var moves = _pointerHeld ? 10 : 1;
+                    for (var i = 1; i <= moves; i++)
+                    {
+                        var at = from.Lerp(to, i / (float)moves);
+                        Input.ParseInputEvent(new InputEventMouseMotion { Position = at, GlobalPosition = at, Relative = (to - from) / moves, ButtonMask = _pointerHeld ? MouseButtonMask.Left : 0 });
+                        if (_pointerHeld) Input.FlushBufferedEvents();
+                    }
+                    _pointerAt = to;
+                }
+            }
+            else if (act is "press" or "release")
+            {
+                if (_pointerAt is { } here)
+                {
+                    _pointerHeld = act == "press";
+                    Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = _pointerHeld, Position = here, GlobalPosition = here, ButtonMask = _pointerHeld ? MouseButtonMask.Left : 0 });
+                }
+                else _doing += " (no pointer)";
+            }
+            else _doing += " (unknown)";
         }
         else if (step.TryGetProperty("click", out var click))
         {
@@ -1067,6 +1129,27 @@ internal sealed partial class D02Driver : Node
         {
             // ADR-D03 C10: a plain left click at the grip's centre, where a Ctrl+click twists: it must only pick.
             _doing = GripPointer("pick", gripPick.GetString()!);
+        }
+        else if (step.TryGetProperty("arm", out var armed))
+        {
+            // ADR-D03 D17 (ADR-D03.63): an arm of the glance test's comparison that no row of the product sets. The
+            // rail's tick arm (ADR-D03.31: the default is no ticks) is a switch of the sample's rail: off until a
+            // script asks, and stored by no layout and no setting. A script names no other arm.
+            var arm = armed.GetString();
+            var on = step.TryGetProperty("on", out var asked) && asked.ValueKind == JsonValueKind.True;
+            if (arm != RailTicksArm)
+            {
+                throw new FormatException("Unknown D02 script arm: " + step);
+            }
+            _doing = "arm " + arm + (on ? " on" : " off");
+            if (D03.RowsC.Sample?.Invoke() is { } mount)
+            {
+                mount.Solve.Rail.Ticks = on;
+            }
+            else
+            {
+                _doing += " (no sample)";
+            }
         }
         else if (step.TryGetProperty("wait_ms", out var wait))
         {

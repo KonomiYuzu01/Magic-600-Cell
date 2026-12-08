@@ -22,6 +22,68 @@ internal static class D03UiD
         ACheckedLogsViewScrubsItsHistory(host, frame, fault);
         InstrumentsLeadTheRailTheSetRowsAndTheKinds(host, frame, fault);
         ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);
+        AViewsDragCarriesItsReferenceToTheEditor(host, frame, fault);
+    }
+
+    // D18 (ADR-D01.58; D03-E-07): a drag that starts in a view's picture has no control as its source, so the frame
+    // starts it (ScriptDrag.Carry). The window then has a drag in hand whose data is the sticker's typed reference,
+    // with a small label of it at the pointer, and the editor takes it as it takes a rail orbit's: after the release
+    // over its text, the text holds the reference once and the window has no drag in hand. The editor is the host's
+    // last child, so its text is the topmost control at its place; a panel another check left over it goes out of
+    // the way and comes back.
+    private static void AViewsDragCarriesItsReferenceToTheEditor(Node host, ChromeFrame frame, string fault)
+    {
+        string reference = SixCsService.Reference(ViewDrag.Kind, "41");
+        var program = new ScriptProgram("dragcheck", "dragcheck.6cs", "edition \"6cs-1\";\n# A program for the drop.\n");
+        var editor = new SixCsEditor(() => frame.Tokens) { Size = new Vector2(400, 300) };
+        var covers = new System.Collections.Generic.List<CanvasItem>();
+        Viewport window = frame.GetViewport();
+        host.AddChild(editor);
+        try
+        {
+            editor.SetPrograms(new[] { program });
+            editor.Show(program.Id);
+            Require(editor.Code.Editable && !editor.Code.Text.Contains(reference, StringComparison.Ordinal), fault, "the fixture: the editor is not ready for the drop");
+            // The editor's rows take their places now and not at the next frame, so its text has its own room.
+            SortNow(editor);
+            Require(editor.Code.Size.X > 40 && editor.Code.Size.Y > 40, fault, $"the fixture: the editor's text is {editor.Code.Size.X} by {editor.Code.Size.Y} px");
+            Require(!window.GuiIsDragging(), fault, "the fixture: the window already has a drag in hand");
+            Vector2 at = editor.Code.GetGlobalRect().GetCenter(); Control? under = null;
+            for (int tries = 0; tries < 8; tries++)
+            {
+                window.PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at });
+                under = window.GuiGetHoveredControl();
+                if (under == null || ReferenceEquals(under, editor.Code) || editor.Code.IsAncestorOf(under)) break;
+                Node top = under;
+                while (top.GetParent() is { } parent && !parent.IsAncestorOf(editor)) top = parent;
+                if (top is not CanvasItem cover || !cover.Visible || ReferenceEquals(top, editor) || top.IsAncestorOf(editor)) break;
+                cover.Visible = false; covers.Add(cover);
+            }
+            Require(under != null && (ReferenceEquals(under, editor.Code) || editor.Code.IsAncestorOf(under)), fault,
+                "the fixture: the editor's text does not take the pointer: under " + (under == null ? "nothing" : under.GetType().Name + " " + under.Name));
+            ScriptDrag.Carry(frame, reference);
+            Require(window.GuiIsDragging() && window.GuiGetDragData().VariantType == Variant.Type.String && window.GuiGetDragData().AsString() == reference, fault,
+                "the frame's drag does not carry the reference");
+            Require(host.GetTree().Root.FindChild(ScriptDrag.CarriedName, true, false) is Label carried && carried.Text == reference, fault,
+                "no label of the reference follows the pointer");
+            window.PushInput(new InputEventMouseMotion { Position = at, GlobalPosition = at, ButtonMask = MouseButtonMask.Left, Relative = new Vector2(4, 0) });
+            window.PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at });
+            Require(!window.GuiIsDragging(), fault, "the release did not end the drag");
+            int held = editor.Code.Text.Split(reference).Length - 1;
+            Require(held == 1, fault, $"the editor's text holds the reference {held} times after the drop: \"{editor.Code.Text}\"");
+            // TextEdit raises text_changed deferred; the check raises it as the next frame would.
+            editor.Code.EmitSignal(TextEdit.SignalName.TextChanged);
+            Require(editor.Open is { } open && open.Source.Contains(reference, StringComparison.Ordinal), fault, "the open program did not take the edit");
+            GD.Print("LOOKLAB_D03_VIEW_DRAG carried=1 dropped=1 chars=" + reference.Length);
+        }
+        finally
+        {
+            if (window.GuiIsDragging()) window.GuiCancelDrag();
+            foreach (CanvasItem cover in covers) if (GodotObject.IsInstanceValid(cover)) cover.Visible = true;
+            host.RemoveChild(editor);
+            editor.QueueFree();
+            frame.Notification((int)Node.NotificationWMMouseExit);
+        }
     }
 
     // D16 (ADR-D01.79, revision 6's R-3; D03-E-13): the choice a document's pane offers when its file changed on disk
@@ -637,6 +699,13 @@ internal static class D03UiD
             host.RemoveChild(probe);
             probe.QueueFree();
         }
+    }
+
+    // A container sorts its children when it is told to, and each child container after it, from the top down.
+    private static void SortNow(Node node)
+    {
+        if (node is Container container) container.Notification((int)Container.NotificationSortChildren);
+        foreach (Node child in node.GetChildren()) SortNow(child);
     }
 
     private static void Require(bool condition, string fault, string message)

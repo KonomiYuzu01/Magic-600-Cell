@@ -3,10 +3,9 @@
   "name": "d03-e-fixtures",
   "puzzle": "jumble-off",
   "resolution": "2000x1200",
-  "note": "ADR-D03 E11 in sample mode (D03-L-06; PV-4): each row that blocks a level's fixture is run with no argument and is answered as a build gap, and the lock row of the fixture lv4-protect locks the orbit its task names. B15: the save row of the fixture lv7-macro is refused while there is no preview, and after a Library record is previewed alone it saves the preview under the name the fixture's task gives. The steps are the fixtures' file's (renderer/shell/d03_e.py, fixtures_steps).",
+  "note": "ADR-D03 E11 in sample mode (D03-L-06; PV-4): each row that blocks a level's fixture is run with no argument and is answered as a build gap, and the lock row of the fixture lv4-protect locks the orbit its task names. B15: the save row of the fixture lv7-macro is refused while there is no preview, and after a Library record is previewed alone it saves the preview under the name the fixture's task gives. C25: the locate row of the fixture lv1-locate is refused for its form with no argument and locates the piece the fixture's task names; the shell's camera rows then zoom Global to twice its opening and Local one notch out, the centre row is refused while no picture is moved, and both zooms go back. The steps are the fixtures' file's (renderer/shell/d03_e.py, fixtures_steps).",
   "steps": [
     {"wait_ms": 1500},
-    {"command": "object.locate"},
     {"command": "twist.apply"},
     {"command": "operation.check"},
     {"command": "operation.reuse"},
@@ -17,6 +16,14 @@
     {"command": "macro.save", "argument": "First cycle"},
     {"command": "operation.preview", "argument": "macro:Three-cycle A"},
     {"command": "macro.save", "argument": "First cycle"},
+    {"wait_ms": 500},
+    {"command": "object.locate"},
+    {"command": "object.locate", "argument": "pc1372"},
+    {"command": "camera.zoom", "argument": "2"},
+    {"command": "camera.zoom", "argument": "local:out"},
+    {"command": "camera.center"},
+    {"command": "camera.zoom", "argument": "1"},
+    {"command": "camera.zoom", "argument": "local:1"},
     {"wait_ms": 500}
   ]
 }

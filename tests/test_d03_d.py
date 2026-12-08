@@ -82,7 +82,8 @@ class D1Dumps(unittest.TestCase):
         # and "Compare with log"; every other row is none of its.
         self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row || command == LogCompare.Row;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
-        fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
+        # The d object's fields; D18's drag is an object of its own beside it (D18ViewDrag).
+        fields = re.findall(r'\["(\w+)"\] = frame\.', rows.split('line["d"] = ')[1].split("        };\n")[0])
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
         # The layout fields come from the frame in Dump; status is added to the finished line (WithStatus, CS M6).
         self.assertEqual(set(fields) | {"status", "echo"}, set(sidecar().D_FIELDS))
@@ -153,7 +154,8 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
         self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
-                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view", "d03-d-instruments", "d03-d-restore"})
+                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view", "d03-d-instruments", "d03-d-restore",
+                                  "d03-d-view-drag"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -1130,7 +1132,7 @@ class D12LogCompare(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d12(self):
         name = "D03D12TwoLogsCompareAtTheLevelNamed"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk", "history.copy" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
@@ -1525,7 +1527,7 @@ class D15Instruments(unittest.TestCase):
             for switch in (".Instruments = true", ".SetKinds = true"):
                 self.assertNotIn(switch, source, f"{path.name}: {switch}")
         # The dump names a cell's instrument only where the rail draws it.
-        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments) :", text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments, rail.Ticks) :", text(PROJECT / "D03" / "RowsD.cs"))
         self.assertIn('if (instruments && InstrumentRoles.Orientation(cell.Group) is { } role) drawn["glyph"] = role;',
                       text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
 
@@ -1579,10 +1581,26 @@ class D15Instruments(unittest.TestCase):
         rows = [line for name, word, letter in d.INSTRUMENTS_SETS
                 for line in (["panel:library", d.set_mark(word, letter)], ["panel:library", name], ["panel:library", word])]
 
+        # C22: the block marks. Global outlines the selected block and Local shows no member of it.
+        selected = dict(d.INSTRUMENTS_SELECTED_MARK)
+        self.assertEqual(selected, {"block": "Corner block", "mark": "selected"})
+        self.assertEqual((d.INSTRUMENTS_SELECTED, d.INSTRUMENTS_UNSELECTED), (5, 6))
+        self.assertEqual(d.INSTRUMENTS_STEPS[5:], ["command macro.select Corner block", "command macro.select Three-cycle A"])
+        self.assertIn(f'R("{d.INSTRUMENTS_BLOCK}", LibraryKind.Block, ', library)
+        self.assertIn(f'M("{d.INSTRUMENTS_MACRO}", ', library)
+        self.assertIn('("block.mark", "block-marks", PlaceholderForm.Glyph, new[] { ("attained", "A"), ("protected", "P"), ("selected", "S") }),', roles)
+        outline = {"block": "Corner block", "outlined": True, "piece": "pc0000", "x": .4, "y": .6}
+        block_row = [["panel:library", d.set_mark("selected", "S")], ["panel:library", "Corner block"]]
+
         def dumps(change=None):
-            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "d03": {"d": {"rail": [dict(cell) for cell in rail]}},
+            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0},
+                    "d03": {"d": {"rail": [dict(cell) for cell in rail]},
+                            "c_views": {"blocks": {"Global": [dict(outline)] if i == d.INSTRUMENTS_SELECTED else [], "Local": []},
+                                        "block_marks": {"Global": [dict(selected)] if i == d.INSTRUMENTS_SELECTED else [], "Local": [],
+                                                        "Library": None if i < 2 else [dict(selected)] if i == d.INSTRUMENTS_SELECTED else []}}},
                     "library": {"left_dock": "library", "panel": True, "open": ["Macros"] + ([d.INSTRUMENTS_BRANCH] if i == d.INSTRUMENTS_OPEN else [])},
-                    "lines": [["frame", "Ready"], ["panel:library", "Sets 3"]] + ([list(row) for row in rows] if i == d.INSTRUMENTS_OPEN else [])}
+                    "lines": [["frame", "Ready"], ["panel:library", "Sets 3"]] + ([list(row) for row in rows] if i == d.INSTRUMENTS_OPEN else [])
+                             + ([list(row) for row in block_row] if i == d.INSTRUMENTS_SELECTED else [])}
                    for i, do in enumerate(d.INSTRUMENTS_STEPS)]
             if change:
                 change(out)
@@ -1590,6 +1608,24 @@ class D15Instruments(unittest.TestCase):
 
         self.assertEqual(d.expect_instruments(dumps(), {}, None), [])
         mark = d.set_mark("Piece set", "P")
+
+        def marks_of(out, step):
+            return out[step]["d03"]["c_views"]["block_marks"]
+
+        def name_first(out):
+            out[5]["lines"][-2:] = [out[5]["lines"][-1], ["panel:library", "Templates 1"], out[5]["lines"][-2]]
+
+        for name, change in (("no mark on the selected block's row", lambda out: marks_of(out, 5).update(Library=[])),
+                             ("a second mark on the row", lambda out: marks_of(out, 5)["Library"].append({"block": "Corner block", "mark": "protected"})),
+                             ("the outlined block without its mark", lambda out: marks_of(out, 5).update(Global=[])),
+                             ("a mark in a view that does not draw the block", lambda out: marks_of(out, 5).update(Local=[dict(selected)])),
+                             ("a view with no list", lambda out: marks_of(out, 5).update(Local=None)),
+                             ("the mark's word not on screen", lambda out: out[5]["lines"].remove(block_row[0])),
+                             ("the name before the mark", name_first),
+                             ("a mark before a block is selected", lambda out: marks_of(out, 2).update(Global=[dict(selected)])),
+                             ("the mark stays after the selection moved on", lambda out: marks_of(out, 6).update(Library=[dict(selected)])),
+                             ("no block marks in the dump", lambda out: out[4]["d03"].pop("c_views"))):
+            self.assertEqual(len(d.expect_instruments(dumps(change), {}, None)), 1, name)
 
         def swap(out):
             lines = out[3]["lines"]
@@ -1812,7 +1848,7 @@ class D16Restore(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d16(self):
         name = "D03D16BothVersionsAreKeptUntilTheSolverChooses"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.compare", "file.document.disk", "history.copy" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.compare", "file.document.disk", "history.copy", "palette.show_all", "session.timer.toggle", "orbit.jump", "file.layout.apply" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");', lane)
@@ -1892,6 +1928,234 @@ class Block6Read(unittest.TestCase):
     def test_the_console_test_is_registered(self):
         name = "D03DAPathHasOneSpellingAndALogOneVersion"
         self.assertIn("        (nameof(%s), %s),\n" % (name, name), text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D18ViewDrag(unittest.TestCase):
+    """D18 (ADR-D01.58; D03-E-07): a drag out of a view into the editor. The behaviour is the console test's
+    (D03D18*), the Look Lab check's and the window script's; these pin the model's rule, the sticker kind of
+    reference, that the frame starts the drag, that the shell follows the press before the camera and marks none of
+    the drag's events handled, the driver's pointer step, the dump, the gesture's name on the view's row, the
+    script with its expectation, and the framework's record."""
+
+    def test_the_model_tells_the_two_drags_apart_by_the_press(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewDrag.cs")
+        self.assertIn('public const string Kind = "sticker";', model)
+        self.assertIn("public const double Threshold = 3;", model)
+        self.assertIn("        selectedPiece is uint selected && pressedPiece == selected && pressedSticker is uint sticker\n"
+                      "            ? SixCsService.Reference(Kind, sticker.ToString(CultureInfo.InvariantCulture)) : null;", model)
+        self.assertIn("        armed = ctrl ? null : reference; fromX = x; fromY = y;\n        return Armed;", model)
+        self.assertIn("        if (Math.Sqrt(dx * dx + dy * dy) < Threshold) return null;", model)
+        self.assertIn("        armed = null; Carrying = true; Started++; Last = carried;", model)
+        # The model holds no input type, so the console tests run it.
+        self.assertNotIn("using Godot;", model)
+        self.assertNotIn("InputEvent", model)
+        # The shell's camera keeps the same three pixels.
+        self.assertIn("DragThreshold = 3", text(PROJECT / "D02" / "ShellCamera.cs"))
+        editor = text(LAB / "app" / "Chrome" / "Model" / "Editor.cs")
+        self.assertIn('        "sticker" => $"sticker({id})",\n', editor)
+        self.assertIn('"cell" => $"cell({id})"', editor)
+        widgets = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
+        self.assertIn('    public const string CarriedName = "ReferenceDrag";\n'
+                      "    public static void Carry(Control from, string reference)\n"
+                      "    {\n"
+                      '        Label carried = ChromeWidgets.Text(reference, "CodeLabel"); carried.Name = CarriedName;\n'
+                      "        from.ForceDrag(Variant.From(reference), carried);\n"
+                      "    }\n", widgets)
+        tests = text(LAB / "tests" / "D03DTests.cs")
+        self.assertIn("(nameof(D03D18ADragFromTheSelectedPieceCarriesItsReference), D03D18ADragFromTheSelectedPieceCarriesItsReference),", tests)
+        self.assertIn('Refuse(() => SixCsService.Reference("piece", "1"), "piece");', tests)
+
+    def test_the_shell_follows_the_press_before_the_camera(self):
+        shell = text(PROJECT / "Shell.cs")
+        followed = "        var carried = D02.ShellJumble.On && _session && !menuPointer && FollowViewDrag(@event);\n"
+        camera = "        var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));\n"
+        self.assertIn(followed, shell)
+        self.assertIn(camera, shell)
+        self.assertLess(shell.index(followed), shell.index(camera))
+        # The drag's events are never marked handled: the control under the pointer takes the drop.
+        self.assertNotIn("SetInputAsHandled", shell[shell.index(followed):shell.index(camera)])
+        follow = shell.split("    private bool FollowViewDrag(InputEvent input)\n")[1].split("\n    /// <summary>")[0]
+        self.assertNotIn("SetInputAsHandled", follow)
+        for line in ("                if (!button.Pressed) return _viewDrag.Release();\n",
+                     "                var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;\n",
+                     "                return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),\n"
+                     "                    button.CtrlPressed, button.Position.X, button.Position.Y);\n",
+                     "            case InputEventMouseMotion motion when _viewDrag.Holds && (motion.ButtonMask & MouseButtonMask.Left) != 0:\n",
+                     "                if (_viewDrag.Move(motion.Position.X, motion.Position.Y) is { } reference && _chrome is { } chrome)\n"
+                     "                    Magic600.Chrome.ScriptDrag.Carry(chrome.Frame, reference);\n"
+                     "                return true;\n"):
+            self.assertIn(line, follow)
+        # The hover is the one at the press's own pixel: a press no motion brought there reads none from another.
+        self.assertIn("    public static Picked? HoverAt((uint X, uint Y) at) => _hover == at ? HoverAtPointer : null;\n",
+                      text(PROJECT / "D02" / "ShellPick.cs"))
+        # The release that ends a reference drag is no click.
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
+        self.assertIn("                D03.RowsD.ViewDrag = _viewDrag;\n", shell)
+        self.assertIn("                    D03.RowsD.ViewDrag = null;\n", shell)
+        # The view's row names the gesture, with a session open.
+        lines = text(PROJECT / "D03" / "ViewLines.cs")
+        self.assertIn('public static readonly string[] WithSession = { "click: select", "right click: menu", "selection drag: reference" };', lines)
+
+    def test_the_dump_and_the_drivers_pointer_step(self):
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn("    internal static ViewDrag? ViewDrag { get; set; }\n", rows)
+        self.assertIn('            line["d_view_drag"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)\n'
+                      "            {\n"
+                      '                ["started"] = drag.Started, ["last"] = drag.Last, ["armed"] = drag.Armed, ["carrying"] = drag.Carrying,\n'
+                      '                ["dragging"] = frame.GetViewport().GuiIsDragging(),\n'
+                      "            };\n", rows)
+        d = sidecar()
+        self.assertEqual(set(re.findall(r'\["(\w+)"\] = (?:drag\.|frame\.GetViewport\(\)\.GuiIsDragging)', rows)), d.VIEW_DRAG_KEYS)
+        # The drag's fields are beside d: D1's fields stay as they are.
+        self.assertNotIn("view_drag", d.D_FIELDS)
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        for line in ('        else if (step.TryGetProperty("pointer", out var pointer))\n',
+                     '            _doing = "pointer " + act;\n',
+                     "                    var pointerOpening = pointerInLocal ? _frame.LocalOpening : _frame.Opening;\n",
+                     '                    _doing += " at " + fx.ToString(CultureInfo.InvariantCulture) + " " + fy.ToString(CultureInfo.InvariantCulture) + (pointerInLocal ? " in local" : "");\n',
+                     '                    _doing += " to " + name;\n',
+                     '                    var found = _frame.FindChildren(name, "Control", true, false).OfType<Control>().FirstOrDefault(control => control.IsVisibleInTree());\n',
+                     '                    else _doing += " (not found)";\n',
+                     "                    var moves = _pointerHeld ? 10 : 1;\n",
+                     "                        if (_pointerHeld) Input.FlushBufferedEvents();\n",
+                     '                    _pointerHeld = act == "press";\n',
+                     '                else _doing += " (no pointer)";\n',
+                     '            else _doing += " (unknown)";\n',
+                     "    private Vector2? _pointerAt;\n    private bool _pointerHeld;\n"):
+            self.assertIn(line, driver)
+        self.assertLess(driver.index('step.TryGetProperty("pointer", out var pointer)'), driver.index('step.TryGetProperty("click", out var click)'))
+
+    def dumps(self, corner: bool = False) -> list[dict]:
+        d = sidecar()
+        selection = {"piece": 7, "sticker": 41, "slot": 41, "lattice": True, "view": 1, "revision": 0}
+        hover = {"piece": 7, "sticker": 43, "slot": 43, "lattice": True, "view": 1, "revision": 0}
+        reference = "sticker(43)"
+        made = []
+        for i, do in enumerate(d.VIEW_DRAG_STEPS):
+            held = 7 <= i < 12
+            lines = [["frame", "Workspace: Solve"], ["view:Global", "Global"]]
+            if held:
+                lines.append(["frame", reference])
+            if i >= 9:
+                lines.append(["frame", 'edition "6cs-1";\nlet a = ' + (reference if i >= 12 else "") + "1;"])
+            made.append({
+                "do": do, "sample": True, "lines": lines, "errors": {"lamp": True, "count": 0, "failures": 0},
+                "camera_turns": 12 if i >= 14 else 0,
+                "pick": {"selection": (selection if corner else None) if i >= 17 else selection if i >= 2 else None,
+                         "hover": hover if 4 <= i < 8 else None},
+                "d03": {"c_views": {"pan_steps": 0, "centre": "[pair | editor]" if i >= 8 else "pair"},
+                        "d_view_drag": {"started": 1 if i >= 7 else 0, "last": reference if i >= 7 else None, "armed": i == 6,
+                                        "carrying": held, "dragging": held}},
+            })
+        return made
+
+    def test_the_script_and_its_expectation(self):
+        import contextlib
+        import io
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-view-drag.json"))
+        self.assertEqual((script["name"], script["puzzle"], script["format"], script["resolution"]),
+                         (d.VIEW_DRAG, "jumble-off", "magic600-d02-script/1", "2000x1200"))
+
+        def named(step: dict) -> str:
+            if "wait_ms" in step:
+                return f"wait {step['wait_ms']} ms"
+            if "command" in step:
+                return f"command {step['command']} {step['argument']}"
+            if "click" in step:
+                return "click " + " ".join(str(part) for part in step["click"])
+            if "drag" in step:
+                return "drag " + " ".join(str(part) for part in step["drag"])
+            act = "pointer " + step["pointer"]
+            return act + (" at " + " ".join(str(part) for part in step["at"]) if "at" in step else " to " + step["to"] if "to" in step else "")
+
+        self.assertEqual(["start"] + [named(step) for step in script["steps"]], d.VIEW_DRAG_STEPS)
+        self.assertIn(d.VIEW_DRAG, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.VIEW_DRAG], d.expect_view_drag)
+        # The press is on the default layout's corner sticker: the layout changes only once the drag is in hand.
+        steps = d.VIEW_DRAG_STEPS
+        self.assertLess(steps.index("pointer press"), steps.index("pointer move at 0.06 0.06"))
+        self.assertLess(steps.index("pointer move at 0.06 0.06"), steps.index("command work.layout.set layout:script"))
+        self.assertLess(steps.index("pointer move to Code"), steps.index("pointer release"))
+
+        def expect(dumps: list[dict]) -> tuple[list[str], str]:
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                problems = d.expect_view_drag(dumps, {}, None)
+            return problems, said.getvalue()
+
+        # Good runs: the corner click in the Script layout picks nothing, or picks; neither is judged.
+        problems, said = expect(self.dumps())
+        self.assertEqual(problems, [])
+        self.assertIn("carried sticker(43) (selected sticker 41, piece 7); the corner click in the Script layout picked nothing", said)
+        problems, said = expect(self.dumps(corner=True))
+        self.assertEqual(problems, [])
+        self.assertIn("picked sticker 41", said)
+
+        def broken(change) -> list[str]:
+            dumps = self.dumps()
+            change(dumps)
+            return expect(dumps)[0]
+
+        def drag(dumps, step):
+            return dumps[step]["d03"]["d_view_drag"]
+
+        self.assertTrue(any("the steps written were" in problem for problem in broken(lambda m: m[10].update(do="pointer move to Code (not found)"))))
+        self.assertIn("the view drag's script runs outside sample mode", broken(lambda m: m[0].update(sample=False)))
+        self.assertTrue(any(problem.startswith("step 4: error lamp is") for problem in broken(lambda m: m[4]["errors"].update(count=1))))
+        self.assertTrue(any(problem.startswith("step 2: the drag's fields are") for problem in broken(lambda m: m[2]["d03"].pop("d_view_drag"))))
+        self.assertEqual(broken(lambda m: m[3]["pick"].update(selection=None)), ["step 3: the corner click selected no sticker"])
+        self.assertTrue(any(problem.startswith("step 5: the pointer at rest on the corner hovers None")
+                            for problem in broken(lambda m: m[5]["pick"].update(hover=None))))
+        self.assertTrue(any(problem.startswith("step 5: the pointer at rest on the corner hovers")
+                            for problem in broken(lambda m: m[5]["pick"].update(hover={"piece": 8, "sticker": 50}))))
+        # The press arms and starts nothing; the move starts one drag; the window holds it until the release.
+        self.assertTrue(any(problem.startswith("step 6 (pointer press): the drag is") for problem in broken(lambda m: drag(m, 6).update(armed=False))))
+        self.assertTrue(any(problem.startswith("step 6 (pointer press): the drag is") for problem in broken(lambda m: drag(m, 6).update(started=1))))
+        self.assertTrue(any(problem.startswith("step 7 (pointer move at 0.06 0.06): the drag is") for problem in broken(lambda m: drag(m, 7).update(started=0))))
+        self.assertTrue(any(problem.startswith("step 7 ") for problem in broken(lambda m: drag(m, 7).update(last="sticker(41)"))))
+        self.assertTrue(any(problem.startswith("step 9 ") for problem in broken(lambda m: drag(m, 9).update(dragging=False))))
+        self.assertTrue(any(problem.startswith("step 12 (pointer release): the drag is") for problem in broken(lambda m: drag(m, 12).update(dragging=True))))
+        self.assertTrue(any(problem.startswith("step 15 ") for problem in broken(lambda m: drag(m, 15).update(started=2))))
+        # The reference drag is not the camera's, and the selection stays.
+        self.assertTrue(any("the reference drag turned the camera by 3 steps and panned by 0" in problem
+                            for problem in broken(lambda m: m[8].update(camera_turns=3))))
+        self.assertTrue(any("turned the camera by 0 steps and panned by 2" in problem
+                            for problem in broken(lambda m: m[10]["d03"]["c_views"].update(pan_steps=2))))
+        self.assertTrue(any(problem.endswith("the selection changed during the reference drag")
+                            for problem in broken(lambda m: m[11]["pick"].update(selection=None))))
+        # The layout and the drop.
+        self.assertTrue(any(problem.startswith("step 9: the centre is 'pair', with no editor pane")
+                            for problem in broken(lambda m: m[9]["d03"]["c_views"].update(centre="pair"))))
+        self.assertTrue(any(problem.startswith("step 10: a text on screen holds sticker(43) before the drop")
+                            for problem in broken(lambda m: m[10]["lines"].append(["frame", "let b = sticker(43);"]))))
+        self.assertTrue(any(problem.startswith("step 13: after the drop 0 texts in view hold sticker(43)")
+                            for problem in broken(lambda m: m[13].update(lines=m[9]["lines"]))))
+        self.assertTrue(any(problem.startswith("step 12: after the drop 1 texts in view hold sticker(43), the first 2 times")
+                            for problem in broken(lambda m: m[12]["lines"].__setitem__(-1, ["frame", "sticker(43)sticker(43) x"]))))
+        # The camera's drag after it.
+        self.assertTrue(any(problem.startswith("step 15: the left drag from the opening's centre did not turn the camera")
+                            for problem in broken(lambda m: [m[i].update(camera_turns=0) for i in (14, 15, 16, 17)])))
+        self.assertTrue(any(problem.startswith("step 15: the camera drag's release was taken as a click")
+                            for problem in broken(lambda m: m[15]["pick"].update(selection=None))))
+
+    def test_the_look_lab_check_and_the_frameworks_record(self):
+        check = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        AViewsDragCarriesItsReferenceToTheEditor(host, frame, fault);\n", check)
+        self.assertIn("            ScriptDrag.Carry(frame, reference);\n", check)
+        self.assertIn('GD.Print("LOOKLAB_D03_VIEW_DRAG carried=1 dropped=1 chars=" + reference.Length);', check)
+        self.assertIn("            if (window.GuiIsDragging()) window.GuiCancelDrag();\n", check)
+        c = __import__("importlib").util.spec_from_file_location("m600_d03_c_for_d18", SHELL / "d03_c.py")
+        module = __import__("importlib").util.module_from_spec(c)
+        c.loader.exec_module(module)
+        self.assertEqual(module.LINES_POINTER[-1], "selection drag: reference")
+        self.assertEqual(module.gesture_icon(module.LINES_POINTER[-1]), "gesture.drag")
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**D18. A drag out of a view into the editor.**"):framework.index("At A1's size midpoints the eleven rows")]
+        for words in ("ADR-D01.58; D03-E-07", "- **As built:**", "`d03-d-view-drag`", "`ViewDrag`", "`ScriptDrag.Carry`", "`d03.d_view_drag`",
+                      "no new gesture is listed for the owner", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn("| 84 | With `--d02 --sample`: set the Script layout, so the editor is beside the views", framework)
 
 
 if __name__ == "__main__":

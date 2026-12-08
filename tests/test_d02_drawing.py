@@ -604,7 +604,9 @@ class ChromeOpening(unittest.TestCase):
         self.assertIn("foreach (PaneRect piece in ViewPanes.Ground(all, holes))", frame)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("{ OpenGround = live, LocalDrawn = live && ShellJumble.On }", chrome)
-        self.assertIn('Frame.Local.SetStatus(Frame.LocalDrawn ? null : "not drawn yet", Array.Empty<string>(), null);', chrome)
+        # ADR-D03 C23: a drawn Local has its own line; one that is not drawn says so and names no gesture.
+        self.assertIn('        if (Frame.LocalDrawn)\n            Frame.Local.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, false), ViewLines.Zoom(HostLibrary.Local));\n'
+                      '        else\n            Frame.Local.SetStatus("not drawn yet", Array.Empty<ViewGesture>(), null);\n', chrome)
         self.assertIn("public Rect2I LocalOpening() => Pixels(Frame.LocalOpening);", chrome)
         program = text(ROOT / "tools" / "looklab" / "tests" / "Program.cs")
         self.assertIn('("D02GroundCutsBothOpenings", D02GroundCutsBothOpenings)', program)
@@ -745,7 +747,7 @@ class Picks(unittest.TestCase):
 
     def test_the_shell_picks_on_a_click_that_did_not_turn(self):
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("D02.ShellPick.Point(SurfacePoint(move.Position));", shell)
         self.assertIn("if (D02.ShellJumble.On && _session && D02.ShellPick.Step(library, _host))", shell)
         self.assertIn("D02.ShellStyle.Apply(library, _host, _adoptedRevision, _boundRevision);", shell)

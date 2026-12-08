@@ -124,6 +124,14 @@ public static class ShellShape
         return code;
     }
 
+    /// <summary>
+    /// ADR-D03 C23: the largest wheel factor the core's limit allows a view, which is <see cref="CoreZoomMax"/> over the
+    /// view's opening zoom, or null before the view has an opening shape. <see cref="ApplyZoom"/> sends no more.
+    /// </summary>
+    public static double? ZoomLimit(ulong view) =>
+        Openings.TryGetValue(view, out var opening) && JumbleViews.OpeningZoom(opening[3], view == HostLibrary.View ? _sheetAspect : null) is var zoom && zoom > 0
+            ? CoreZoomMax / zoom : null;
+
     /// <summary>The zoom last sent to the core for a view, or null before any.</summary>
     public static float? SentZoom(ulong view) => Sent.TryGetValue(view, out var shape) ? shape[3] : null;
 

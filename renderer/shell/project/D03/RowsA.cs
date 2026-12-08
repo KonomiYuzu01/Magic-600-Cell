@@ -116,6 +116,8 @@ public sealed class RowsA : IShellRows
         SettingsList.Row => Settings != null,
         // A14 (ADR-D03.30): the core loop's key rows run on the sample's blocks, in sample mode.
         _ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,
+        // A23 (D03-L-09): the typed orbit jump is armed on the sample's rail.
+        ArmedJump.Row => RowsC.Sample?.Invoke()?.Solve.Rail != null,
         _ => false,
     };
 
@@ -144,6 +146,8 @@ public sealed class RowsA : IShellRows
         // A17: the edit's own refusal, on the keys the sample store keeps; without that store there is nowhere to keep it.
         RadialEdits.Row => RowsC.Sample?.Invoke() is { } keeper ? keeper.RadialEditReason(argument) : RadialEdits.NoStore,
         _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
+        // A23: the rail says an armed jump, so the row needs the rail on screen.
+        ArmedJump.Row => ArmedJump.Reason(argument, RowsC.Sample?.Invoke()?.Solve.Rail is { } shown && shown.IsVisibleInTree()),
         _ => null,
     };
 
@@ -179,6 +183,8 @@ public sealed class RowsA : IShellRows
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
             // A14: the sample's solving surface carries the row out and says what it did, or why not.
             case var blockKey when BlockKeys.Handles(blockKey): RowsC.Sample?.Invoke()?.BlockKey(command, argument); break;
+            // A23: the next two digits are the rail's, and Esc lets go.
+            case ArmedJump.Row: RowsC.Sample?.Invoke()?.Solve.Rail?.Arm(); break;
             // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }
@@ -199,6 +205,8 @@ public sealed class RowsA : IShellRows
         {
             ["density"] = frame.Tokens.Density,
             ["high_contrast"] = frame.Tokens.HighContrast,
+            // A20: the theme family in use, which the frame draws in and no word says.
+            ["theme"] = frame.Tokens.Theme.Id,
         };
         if (RowsC.Sample?.Invoke() is { } mount && mount.Solve.Line.IsVisibleInTree())
         {
