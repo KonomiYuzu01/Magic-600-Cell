@@ -146,6 +146,8 @@ attempt's key. The VM runs `solve_test.py --answer` for it, with the suite's led
 - The attempt must have been played, with its dumps kept, and its script must not have answered already.
 - Each attempt takes one answer. A second answer to the same attempt is refused.
 - An answer is not an attempt: the two-attempt cap is unchanged.
+- A unit judged on its screen (`lv4-protect`, `lv7-macro`, `lv8-star`) takes an answer file too, for its findings and
+  friction: any answer it carries is recorded and completes nothing, as the screen alone does.
 - The answer's record, `answer.json`, gives the attempt's completion in the report. A wrong answer is recorded and does
   not complete.
 

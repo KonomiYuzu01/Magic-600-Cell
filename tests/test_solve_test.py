@@ -993,6 +993,57 @@ class Fix(Sandbox):
                 solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
                                        self.out(f"b{self.n}"), ledgers=[ledger])
 
+    def test_lv5_wanted_takes_the_place_with_or_without_the_strips_at(self):
+        # The acceptance run of 8 December 2026 (A3): the practitioner, the solver and the expert named p3415, read
+        # "Wanted · derived pc3415 at p1188" and answered "p1188"; the fixture's value was "at p1188" and same()
+        # compares whole texts, so three right readings failed. The strip's phrase stays the value and the bare place is
+        # also taken; another place still fails. Each answer is a first attempt in a work tree of its own.
+        fixture = solve_test.unit_fixture("novice", "lv5-wanted")
+        self.assertEqual(fixture["answer"], {"kind": "value", "value": "at p1188", "also": ["p1188"]})
+        shell = FakeShell(lines=["Target", "p3415", "Wanted · derived", "at p1188"])
+        steps = [{"chord": "Space"}, {"text": "> target.current.set p3415"}, {"chord": "Enter", "dump": True}]
+        for name, answer, done in (("w1", "p1188", True), ("w2", "at p1188", True), ("w3", " p1188 ", True),
+                                   ("w4", "p1189", False), ("w5", "at p1189", False)):
+            with self.subTest(answer=answer):
+                out = self.root / name / "work" / "batch-1" / "u" / "out"
+                _, record = solve_test.run_unit("novice/lv5-wanted", self.script(unit_script(
+                    "novice/lv5-wanted", steps, answer=answer)), out, "chrome", player=shell)
+                self.assertIs(record["completed"], done)
+
+    def test_a_screen_judged_attempt_carries_its_findings_through_an_answer_that_never_completes(self):
+        # The acceptance run of 8 December 2026: answer_unit refused every answer file of a fixture judged on its
+        # screen ("is judged on its screen, not on an answer"), so lv4-protect's, lv7-macro's and lv8-star's findings
+        # after play never reached the report. Such an answer file is now taken for its findings and friction; any
+        # answer it carries is recorded and completes nothing, and the screen's own verdict stands either way.
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "fable-93", "profile": "Novice", "kind": "wrong state",
+             "change": [{"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "open"], "op": "set",
+                         "value": "shut"}]}]}), encoding="utf-8")
+        unit, ledger = "novice/lv4-protect", self.root / "work"
+        self.assertEqual(solve_test.unit_fixture("novice", "lv4-protect")["answer"]["kind"], "predicate")
+        code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("s1"),
+                                           "chrome", defects_path=defects, seed=7, player=FakeShell())
+        self.assertEqual((code, played["completed"]), (0, False))
+        said = {"step": 1, "wanted": "lock O12", "tried": "Space, lock orbit", "answer": "Unlock orbit"}
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, None, findings=["the mark reads shut"],
+                                                                  friction=[said]),
+                                                self.out("a1"), seed=7, ledgers=[ledger])
+        self.assertEqual((code, answered["completed"], answered["findings"]), (0, None, ["the mark reads shut"]))
+        doc = solve_test.report(self.root, defects)
+        self.assertEqual(doc["defects"]["unjudged"][0]["findings"], ["the mark reads shut"])
+        self.assertEqual([f["wanted"] for f in doc["friction"]], ["lock O12"])
+        self.assertEqual((doc["profiles"]["novice"]["completed"], doc["answers"]), (0, 1))
+        # A value in a screen-judged answer is recorded and completes nothing; one answer per attempt still holds.
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], attempt=2)), self.out("s2"),
+                            "chrome", defects_path=defects, seed=7, player=FakeShell())
+        code, valued = solve_test.answer_unit(unit, self.answer(unit, 2, "O12 lock: whole orbit"), self.out("a2"),
+                                              seed=7, ledgers=[ledger])
+        self.assertEqual((code, valued["answer"], valued["completed"]), (0, "O12 lock: whole orbit", None))
+        self.assertEqual(solve_test.report(self.root, defects)["profiles"]["novice"]["completed"], 0)
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 2, None), self.out("a3"), seed=7, ledgers=[ledger])
+
     def test_f_2_a_defect_no_agent_saw_is_listed_as_unseen(self):
         # F-2 (Fable, gate 6): a planted defect whose attempts returned no dump to the agent cannot be caught, so it is
         # listed as unseen and is not in the rate over the defects an agent saw (catch_rate_seen). The gate's rate
