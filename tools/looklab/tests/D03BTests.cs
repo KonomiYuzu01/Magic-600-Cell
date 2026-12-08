@@ -32,7 +32,38 @@ internal static partial class Program
         (nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),
         (nameof(D03B16HistoryEntriesAreAWordAndScriptText), D03B16HistoryEntriesAreAWordAndScriptText),
         (nameof(D03B17TheTimersOneRowStartsAndPauses), D03B17TheTimersOneRowStartsAndPauses),
+        (nameof(D03ReviewA4AToolReadsOnlyTheMacroTheSolverSelected), D03ReviewA4AToolReadsOnlyTheMacroTheSolverSelected),
     };
+
+    // The outside review of 8 December 2026, A-4 (the human-solve boundary, analysis only): with no selection in the
+    // Library, the tools that read an operation reported on the Library's first macro, which the solver never
+    // selected. They are refused with the words that ask for a selection, as Cycles is.
+    private static void D03ReviewA4AToolReadsOnlyTheMacroTheSolverSelected()
+    {
+        SolvingState state = new SolvingDemo(Atlas).State;
+        var library = new LibraryModel();
+        var tools = new BuiltInTools(new ReleaseRecord());
+        Equal(library.Selected, "Three-cycle A", "the Library's first selection");
+        Equal(BuiltInTools.Operation(library, state).Macro?.Name, "Three-cycle A", "the operation the tools read");
+        // The review's case: the Library filtered to no row, then Protection check.
+        library.SetFilter("no record has these words");
+        Check(library.Shown.Count == 0 && library.Current == null, "the filter left a selection");
+        (LibraryRecord? macro, string? name, string? why) = BuiltInTools.Operation(library, state);
+        Check(macro == null && name == null && why == BuiltInTools.NeedsMacro && why == CyclesTool.NoOperation, "an operation was read with no selection: " + name);
+        foreach (BuiltInTool kind in new[] { BuiltInTool.ProtectionCheck, BuiltInTool.MacroFacts, BuiltInTool.CompareMacros })
+        {
+            Equal(tools.Run(kind, state, library), BuiltInTools.NeedsMacro, kind + " with no selection");
+            ToolShown shown = tools.Shown(kind, state, library);
+            Check(tools.Slot(kind).State == SlotState.Refused && shown.Lines.Count == 0 && shown.Signatures.Count == 0, kind + " shows a macro the solver did not select");
+        }
+        Check(tools.Shown(BuiltInTool.CompareMacros, state, library).Others.SequenceEqual(new[] { "Three-cycle A", "Swap pair B", "Orient twin" }), "the macros to compare with, with none selected");
+        // The tools that read the state and the orbit need no selection.
+        Check(tools.Run(BuiltInTool.Residuals, state, library) == null && tools.Run(BuiltInTool.Structure, state, library) == null, "a tool that reads no operation was refused");
+        // With the filter gone the Library selects its first row again, and the tools read that selection.
+        library.SetFilter("");
+        Check(library.Selected == "Three-cycle A" && tools.Run(BuiltInTool.ProtectionCheck, state, library) == null
+            && tools.Shown(BuiltInTool.ProtectionCheck, state, library).Lines[0].StartsWith("Three-cycle A: ", StringComparison.Ordinal), "the selection's check did not run");
+    }
 
     // B17 (ADR-D01.71; D03-S-14): the Timer's one row. The toggle starts a paused timer and pauses a running one, so
     // it is never refused; it keeps the time as the table's two rows do, raises one change each time, and the two

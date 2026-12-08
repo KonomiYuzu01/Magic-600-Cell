@@ -100,16 +100,13 @@ public sealed class BuiltInTools
 
     private static string N(int value) => value.ToString(CultureInfo.InvariantCulture);
 
-    // The operation the Library selects, for the tools that read one: a macro as it is, a Template bound to the
-    // strip's roles (or why it does not bind), and the Library's first macro while nothing is selected. Any other
-    // record is no operation. The selection is read and never changed.
+    // The operation the Library selects, for the tools that read one: a macro as it is, or a Template bound to the
+    // strip's roles (or why it does not bind). Any other record is no operation, and so is no selection: the tools
+    // read the macro the solver selected and never one of their own choosing (the outside review's A-4; until then
+    // the Library's first macro stood in while nothing was selected). The selection is read and never changed.
     public static (LibraryRecord? Macro, string? Name, string? Why) Operation(LibraryModel library, SolvingState state)
     {
-        if (library.Current is not { } selected)
-        {
-            LibraryRecord? first = library.Records.FirstOrDefault(record => record.IsMacro);
-            return (first, first?.Name, first == null ? NeedsMacro : null);
-        }
+        if (library.Current is not { } selected) return (null, null, NeedsMacro);
         if (!selected.IsMacro && !selected.IsTemplate) return (null, null, NeedsMacro);
         (LibraryRecord? macro, string? why) = library.Macro(selected.Name, state);
         return (macro, macro?.Name ?? selected.Name, why);

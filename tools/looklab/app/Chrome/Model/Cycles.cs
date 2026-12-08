@@ -203,9 +203,9 @@ public static class CyclesTool
         return new CyclesShown(operation, orbits, shown, SampleCycles.Read(operation, word, shown, state), NotCovered(shown), tool);
     }
 
-    // What the panel shows for the operation the Library selects (BuiltInTools.Operation): a macro as it is, a
-    // Template bound to the strip's roles (or why it does not bind), and the first macro of the Library while
-    // nothing is selected. Any other record is no operation. The Library's selection is read and never changed.
+    // What the panel shows for the operation the Library selects (BuiltInTools.Operation): a macro as it is, or a
+    // Template bound to the strip's roles (or why it does not bind). Any other record is no operation, and so is no
+    // selection. The Library's selection is read and never changed.
     public static CyclesShown For(LibraryModel library, SolvingState state, int? chosen)
     {
         (LibraryRecord? macro, string? name, string? why) = BuiltInTools.Operation(library, state);
