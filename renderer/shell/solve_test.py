@@ -1034,7 +1034,11 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     with (folder / "dumps.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
         for dump in dumps:
             stream.write(json.dumps(dump, ensure_ascii=False) + "\n")
-    record.update(status="played" if not problems else "failed", completed=completed(fixture, script, dumps),
+    # A play that failed completes nothing (the outside review's A-14 and B-12): its dumps may show the fixture's answer,
+    # but the unit did not play as its record says, in the window it names or to its end. A fixture with no answer stays
+    # unjudged.
+    done = completed(fixture, script, dumps)
+    record.update(status="played" if not problems else "failed", completed=done if not problems or done is None else False,
                   boundary=boundary(dumps), friction=friction(script, unit), findings=len(script.get("findings", [])),
                   problems=problems, **score(script, dumps))
     if cycle_parts(fixture, dumps) is not None:  # E12: the cycle's parts that no dump of the attempt shows
@@ -1232,7 +1236,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
         p["units"] += 1
         p["failed"] += record["status"] != "played"
         answered = answers.get((record["key"], record.get("attempt"))) or {}
-        done = record.get("completed") is True or answered.get("completed") is True
+        # Only a play that did not fail completes, by its own record or by its answer after play (A-14, B-12).
+        done = record["status"] == "played" and (record.get("completed") is True or answered.get("completed") is True)
         p["completed"] += done
         # Completion per unit, with the first attempt that completed (the minors of Fable's gate-6 check).
         row = per_unit.setdefault(record["unit"], {"attempts": 0, "completed_attempt": None, "planted": False})

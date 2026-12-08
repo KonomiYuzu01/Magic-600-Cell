@@ -1450,7 +1450,7 @@ class Estimate(CycleSandbox):
         steps = [{"chord": "Space", "dump": True} for _ in screens[1:]]
         record = solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps)),
                                      self.root / "bad" / "work" / "batch-1" / "u" / "out", "chrome", player=broken)[1]
-        self.assertEqual((record["status"], record["completed"]), ("failed", True))
+        self.assertEqual((record["status"], record["completed"]), ("failed", False))
         self.assertEqual(solve_test.report(self.root / "bad")["estimate"]["status"], solve_test.NO_CYCLE)
         # A table that is not whole is refused, not read in part.
         table = load(solve_test.STAR_COUNTS)
@@ -1708,6 +1708,44 @@ class StarCounts(unittest.TestCase):
         self.assertIn("TABLE.write_text(text", source)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.tool.main(["--write", "--orbits", "1"])
+
+
+class OutsideReview(Sandbox):
+    """The outside review of 8 December 2026 (one round on main 9ba082e1): its findings on the driver, each with the
+    case the review gave."""
+
+    answer = Fix.answer
+
+    def test_a14_b12_a_failed_play_completes_nothing(self):
+        # The review's case: a unit whose play failed (here its chrome window was the wrong size) showed the fixture's
+        # answer in its dumps, so its record said completed and the report credited the attempt.
+        unit = "novice/lv5-buffer"
+        small = {"size": [1280, 720], "initial": [64, 64], "display_server": "headless", "folded": []}
+        shell = FakeShell(["Buffer B", "p3599", "pc2226"], window=small)
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="pc2226")),
+                                           self.out("u1"), "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["completed"]), (1, "failed", False))
+        doc = solve_test.report(self.root)
+        self.assertEqual((doc["profiles"]["novice"]["completed"], doc["profiles"]["novice"]["failed"]), (0, 1))
+        self.assertIsNone(doc["per_unit"][unit]["completed_attempt"])
+        # The same play in the record's window completes.
+        code, good = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], attempt=2, answer="pc2226")),
+                                         self.out("u2"), "chrome", player=FakeShell(["Buffer B", "p3599", "pc2226"]))
+        self.assertEqual((code, good["status"], good["completed"]), (0, "played", True))
+        self.assertEqual(solve_test.report(self.root)["per_unit"][unit]["completed_attempt"], 2)
+        # An answer after a failed play is recorded, and it completes nothing in the report either.
+        unit = "novice/lv3-residual"
+        failing = FakeShell(["Residual", "O33 \u00b7 2058 of 7200 not exact"], problems=["the shell stopped"])
+        code, failed = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u3"),
+                                           "chrome", player=failing)
+        self.assertEqual((code, failed["status"], failed["completed"]), (1, "failed", False))
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("a1"), ledgers=[self.root / "work"])
+        self.assertEqual((code, answered["completed"]), (0, True))
+        doc = solve_test.report(self.root)
+        self.assertIsNone(doc["per_unit"][unit]["completed_attempt"])
+        self.assertEqual(doc["profiles"]["novice"]["completed"], 1, "only the attempt that played is credited")
+        # A fixture that is judged on nothing stays unjudged when its play fails.
+        self.assertIsNone(solve_test.completed({"id": "x"}, {}, []))
 
 
 class Runner(unittest.TestCase):
