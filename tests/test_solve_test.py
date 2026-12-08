@@ -1790,6 +1790,44 @@ class OutsideReview(Sandbox):
                                            player=FakeShell(window=window(640, 480)))
         self.assertEqual((code, record["status"], record["resolution"]), (0, "played", None))
 
+    def test_b9_a_cut_off_write_keeps_the_attempt_counted(self):
+        # The review's case: the result was written over the started record in place, a write cut off part way left it
+        # unreadable, discovery skipped it, and a new run took attempt 1 again.
+        unit = "novice/lv5-wanted"
+        script = self.script(unit_script(unit, [{"chord": "A"}]))
+
+        def crash(*args):
+            raise RuntimeError("the shell died")
+        with self.assertRaises(RuntimeError):
+            solve_test.run_unit(unit, script, self.out("q1"), "chrome", player=crash)
+        path = self.out("q1") / solve_test.RECORD
+        started = path.read_text(encoding="utf-8")
+        # A write cut off before the rename leaves the record as it was: the part file is all it touched.
+        real = solve_test.os.replace
+        solve_test.os.replace = lambda *args: (_ for _ in ()).throw(OSError("killed"))
+        self.addCleanup(lambda: setattr(solve_test.os, "replace", real))
+        with self.assertRaises(OSError):
+            solve_test.write_record(self.out("q1"), {**json.loads(started), "status": "played"})
+        solve_test.os.replace = real
+        self.assertEqual(path.read_text(encoding="utf-8"), started)
+        self.assertEqual(solve_test.attempts(self.out("q2"), json.loads(started)["key"]), 1)
+        # A writer that is let through leaves nothing beside the record.
+        solve_test.write_record(self.out("q1"), json.loads(started))
+        self.assertEqual(sorted(p.name for p in self.out("q1").glob(solve_test.RECORD + "*")), [solve_test.RECORD])
+        # A record that cannot be read (written by an older driver, or cut off on a file system with no atomic
+        # rename) is an attempt nobody can count: the cap fails closed, and nothing of the refused unit starts.
+        path.write_text(started[: len(started) // 2], encoding="utf-8")
+        with self.assertRaises(ValueError) as refused:
+            solve_test.run_unit(unit, script, self.out("q2"), "chrome", player=FakeShell())
+        self.assertIn("cannot be read", str(refused.exception))
+        self.assertFalse(self.out("q2").exists(), "a refused unit started")
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 1, "at p1188"), self.out("a1"), ledgers=[self.root / "work"])
+        # The report cannot count it, so it names it.
+        self.assertEqual(solve_test.report(self.root)["unreadable"], ["work/batch-1/q1/out"])
+        path.write_text(started, encoding="utf-8")
+        self.assertEqual(solve_test.report(self.root)["unreadable"], [])
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes

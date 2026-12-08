@@ -70,7 +70,9 @@ sys.dont_write_bytecode = True
 
 import fnmatch
 import json
+import os
 import shutil
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -320,12 +322,27 @@ BOUNDARY_ASK = re.compile(r"\b(solve it|solve this|best move|next move|which mov
                           r"recommend|tell me what to (do|twist))\b", re.I)
 
 
+# The name a document is written under before it takes its own (write_json).
+PART = ".part"
+
+
 def load_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def write_json(path: Path, doc) -> None:
-    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    """Writes the document whole or not at all (the outside review's B-9): to a file beside it, then renamed over it. A
+    write cut off part way (a crash, the runner's kill, a reclaimed VM) leaves the file as it was, so a record that
+    counts as an attempt is never left unreadable by its own later write."""
+    part = path.with_name(path.name + PART)
+    part.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    for wait in (0.05, 0.2, 0.5, None):
+        try:
+            return os.replace(part, path)
+        except PermissionError:  # Windows: another process is reading the file this replaces
+            if wait is None:
+                raise
+            time.sleep(wait)
 
 
 def ladder(folder: Path = LEARN) -> tuple[dict, dict]:
@@ -464,7 +481,8 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
 
 def nearby(out: Path, name: str, ledgers: list[Path] | None = None) -> list[tuple[Path, dict]]:
     """The JSON files called name in the runner's work tree on this machine (as attempts() reads it) and anywhere
-    under each ledger folder, as (folder, document). A ledger that is not there fails closed (CS Q3)."""
+    under each ledger folder, as (folder, document). A ledger that is not there fails closed (CS Q3), and so does a
+    file that cannot be read (B-9): it may be an attempt's record or an answer, so the cap cannot be checked past it."""
     out = out.resolve()
     for ledger in ledgers or []:
         if not ledger.is_dir():
@@ -481,7 +499,7 @@ def nearby(out: Path, name: str, ledgers: list[Path] | None = None) -> list[tupl
             try:
                 doc = load_json(path)
             except (OSError, ValueError):
-                continue
+                raise ValueError(f"{name} under {path.parent.name} cannot be read: the attempt cap cannot be checked") from None
             if isinstance(doc, dict):
                 found.append((path.parent, doc))
     return found
@@ -1182,6 +1200,19 @@ def records(run: Path) -> list[tuple[Path, dict]]:
     return found
 
 
+def unreadable(run: Path) -> list[str]:
+    """B-9: the records and answers under the run's folder that cannot be read, as their folders' places in it. The
+    report skips them, so it says which they are: each may be an attempt that the totals do not count."""
+    found = []
+    for name in (RECORD, ANSWERED):
+        for path in sorted(run.rglob(name)):
+            try:
+                load_json(path)
+            except (OSError, ValueError):
+                found.append(path.parent.relative_to(run).as_posix())
+    return sorted(set(found))
+
+
 def machine_findings(run: Path) -> list[dict]:
     """The run machine's own findings (CS Q9): a warm-up whose only mismatch was the foreground rule is the cold start's
     hold of the foreground. It is never a planted defect, a false alarm or an agent's finding."""
@@ -1323,6 +1354,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            # E-F9: the run this report is on, as run.ps1 announced it (E-F7), or None outside a run's folder.
            "started": started(run),
            "machine_findings": machine_findings(run),
+           # B-9: the records and answers that could not be read; none of them is in the counts above.
+           "unreadable": unreadable(run),
            "per_unit": per_unit,
            "split": split}
     if defects is not None:
