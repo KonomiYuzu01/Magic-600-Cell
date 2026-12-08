@@ -595,6 +595,27 @@ internal sealed partial class D02Driver : Node
     private readonly Action _observePicks;
     // ADR-D03 D17: the one comparison arm a script's "arm" step names.
     public const string RailTicksArm = "rail.ticks";
+    // The window a headless run plays in (the cloud rehearsal's finding on ref20, 8 December 2026). Under the engine's
+    // headless display server --resolution sizes no window: the root stays at the engine's own least size, so the
+    // frame lays out for a window far narrower than the one the run's record names, and folds both side docks. Under
+    // that display server the driver gives the root window the script's own resolution, which is the value the
+    // runner passes as --resolution. Under a real display server the engine's window stands and nothing is set.
+    // The dump states both sizes: the one the engine gave the root window (initial), which is what a run before this
+    // sizing was laid out in, and the one the frame is laid out in now (size).
+    public const string HeadlessServer = "headless";
+    private Vector2I? _resolution;
+    private Vector2I _initial;
+
+    /// <summary>A script's resolution ("1880x1080") as a window size, or null for none or a text that is not one.</summary>
+    public static Vector2I? Resolution(string? text)
+    {
+        var parts = (text ?? "").Split('x');
+        return parts.Length == 2
+            && int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var width)
+            && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var height)
+            && width is > 0 and <= 16384 && height is > 0 and <= 16384
+            ? new Vector2I(width, height) : null;
+    }
 
     public D02Driver(ChromeFrame frame, Action observePicks)
     {
@@ -620,6 +641,7 @@ internal sealed partial class D02Driver : Node
             throw new FormatException("a D02 script needs the format magic600-d02-script/1");
         }
         _scriptName = root.GetProperty("name").GetString() ?? "";
+        _resolution = root.TryGetProperty("resolution", out var resolution) && resolution.ValueKind == JsonValueKind.String ? Resolution(resolution.GetString()) : null;
         foreach (var step in root.GetProperty("steps").EnumerateArray())
         {
             _steps.Add(step.Clone());
@@ -627,7 +649,15 @@ internal sealed partial class D02Driver : Node
         _next = 0;
     }
 
-    public override void _Ready() => D02Window.Settle();
+    public override void _Ready()
+    {
+        _initial = GetWindow().Size;
+        if (_resolution is { } size && DisplayServer.GetName() == HeadlessServer)
+        {
+            GetWindow().Size = size;
+        }
+        D02Window.Settle();
+    }
 
     public override void _Process(double delta)
     {
@@ -1309,6 +1339,23 @@ internal sealed partial class D02Driver : Node
             json.WriteBoolean("topmost", D02Window.Topmost());
             json.WriteNumber("gave_back", D02Window.GaveBack);
             json.WriteBoolean("owner_acted", D02Window.OwnerActed);
+            // The window the run plays in (the cloud rehearsal's finding on ref20): the root window's size, the size
+            // the engine gave it before the driver sized it, the display server's name and the side docks the window
+            // folds to their rails. A run's record names a resolution; this is what the frame was laid out in.
+            var windowSize = GetWindow().Size;
+            json.WriteStartArray("size");
+            json.WriteNumberValue(windowSize.X);
+            json.WriteNumberValue(windowSize.Y);
+            json.WriteEndArray();
+            json.WriteStartArray("initial");
+            json.WriteNumberValue(_initial.X);
+            json.WriteNumberValue(_initial.Y);
+            json.WriteEndArray();
+            json.WriteString("display_server", DisplayServer.GetName());
+            json.WriteStartArray("folded");
+            if (_frame.Folds(DockSide.Left)) json.WriteStringValue("left");
+            if (_frame.Folds(DockSide.Right)) json.WriteStringValue("right");
+            json.WriteEndArray();
             json.WriteEndObject();
             json.WriteNumber("camera_turns", ShellJumble.Camera.Turns);
             // The camera the shell sends to m6h_set_camera (column-major), so a run can check the drag's sense.

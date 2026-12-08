@@ -1445,6 +1445,139 @@ class Estimate(CycleSandbox):
                 solve_test.estimate([], path)
 
 
+class ChromeWindow(Sandbox):
+    """The chrome lane's window (the cloud rehearsal's finding on ref20, 8 December 2026): under the engine's headless
+    display server --resolution sizes no window, so a unit whose record names 1880x1080 could play in a window that
+    folds both side docks. The shell states the window in every dump (window.size, .display_server and .folded) and
+    sizes it from the script under that display server; the driver records and logs the first dump's, and fails a
+    chrome-lane unit that played in another size or with a dock folded."""
+
+    UNIT = "novice/lv5-wanted"
+
+    class Windowed(FakeShell):
+        def __init__(self, window, **more):
+            super().__init__(**more)
+            self.window = window
+
+        def __call__(self, *arguments):
+            dumps, problems = super().__call__(*arguments)
+            for dump in dumps:  # the shell's own window object: its run facts, then the three this class reads
+                dump["window"] = {"foreground": False, "topmost": False, "gave_back": 0, "owner_acted": False,
+                                  "size": [self.window["width"], self.window["height"]],
+                                  "display_server": self.window["display_server"], "folded": list(self.window["folded"])}
+                if self.window["initial"] is not None:
+                    dump["window"]["initial"] = list(self.window["initial"])
+            return dumps, problems
+
+    # FULL: the engine gave a 64 by 64 window and the driver sized it. TINY: the sizing did not take.
+    FULL = {"width": 1880, "height": 1080, "initial": [64, 64], "display_server": "headless", "folded": []}
+    TINY = {"width": 64, "height": 64, "initial": [64, 64], "display_server": "headless", "folded": ["left", "right"]}
+
+    def unit(self, name, shell, lane="chrome"):
+        steps = [{"text": "> target.current.set p3415"}, {"chord": "Enter"}]
+        return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps, answer="at p1188")),
+                                   self.out(name), lane, player=shell)
+
+    def test_a_unit_records_the_window_its_first_dump_states(self):
+        code, record = self.unit("w1", self.Windowed(self.FULL, lines=["at p1188"]))
+        self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        self.assertEqual(record["window"], self.FULL)
+        self.assertEqual(record["resolution"], solve_test.PLAYED_RESOLUTION)
+        self.assertEqual(json.loads((self.out("w1") / "solve-test.json").read_text(encoding="utf-8"))["window"], self.FULL)
+
+    def test_a_chrome_unit_that_played_with_a_folded_dock_fails(self):
+        code, record = self.unit("w2", self.Windowed(self.TINY, lines=["at p1188"]))
+        self.assertEqual((code, record["status"]), (1, "failed"))
+        self.assertEqual(record["window"], self.TINY)
+        self.assertEqual(record["problems"], ["the unit played in a 64x64 window (headless) with the left and right docks "
+                                              "folded, and its record names 1880x1080"])
+        # One dock folded at the record's size is a failure too (the window's room, not its width, can fold a dock),
+        # and so is another size with no dock folded.
+        one = {**self.FULL, "folded": ["right"]}
+        self.assertEqual(solve_test.window_problem(one, "1880x1080"),
+                         "the unit played in a 1880x1080 window (headless) with the right dock folded, and its record "
+                         "names 1880x1080")
+        other = {**self.FULL, "width": 1920}
+        self.assertEqual(solve_test.window_problem(other, "1880x1080"),
+                         "the unit played in a 1920x1080 window (headless) with no dock folded, and its record names "
+                         "1880x1080")
+        self.assertIsNone(solve_test.window_problem(self.FULL, "1880x1080"))
+
+    def test_a_dump_that_states_no_window_says_nothing_either_way(self):
+        # A shell built before the field, or a play that wrote no dump: the record carries none and nothing fails on it.
+        code, record = self.unit("w3", FakeShell(lines=["at p1188"]))
+        self.assertEqual((code, record["window"], record["problems"]), (0, None, []))
+        self.assertIsNone(solve_test.played_window([]))
+        self.assertIsNone(solve_test.played_window([{"window": {"foreground": False, "topmost": False}}]))
+        # A dump with the size and no initial size: the line says so and the check is the same.
+        bare = solve_test.played_window([{"window": {"size": [1880, 1080], "display_server": "headless", "folded": []}}])
+        self.assertEqual(bare, {**self.FULL, "initial": None})
+        self.assertEqual(solve_test.window_line(bare), "size=1880x1080 initial=unstated display=headless folded=none")
+        self.assertIsNone(solve_test.window_problem(bare, "1880x1080"))
+        self.assertIsNone(solve_test.window_problem(None, "1880x1080"))
+
+    def test_the_window_lane_records_its_window_and_is_not_judged_on_it(self):
+        # The window lane plays in a real window on the runner's desktop; the check is the chrome lane's.
+        real = {"width": 1500, "height": 1080, "initial": [1500, 1080], "display_server": "Windows", "folded": ["right"]}
+        code, record = self.unit("w4", self.Windowed(real, lines=["at p1188"]), lane="window")
+        self.assertEqual((code, record["window"], record["problems"]), (0, real, []))
+
+    def test_the_units_log_states_the_window(self):
+        kept = solve_test.play
+        try:
+            # One unit each: a second play of a unit in one batch is its second attempt.
+            for name, unit, window, code, line in (
+                    ("m1", "novice/lv5-wanted", self.FULL, 0,
+                     "size=1880x1080 initial=64x64 display=headless folded=none record=1880x1080"),
+                    ("m2", "practitioner/lv5-wanted", self.TINY, 1,
+                     "size=64x64 initial=64x64 display=headless folded=left,right record=1880x1080"),
+                    ("m3", "expert/lv5-wanted", None, 0, "size=unstated record=1880x1080")):
+                solve_test.play = FakeShell(lines=["at p1188"]) if window is None else self.Windowed(window, lines=["at p1188"])
+                steps = [{"text": "> target.current.set p3415"}, {"chord": "Enter"}]
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    exit_code = solve_test.main(["--unit", unit, "--script",
+                                                 str(self.script(unit_script(unit, steps, answer="at p1188"))),
+                                                 "--out", str(self.out(name)), "--lane", "chrome"])
+                self.assertEqual(exit_code, code, out.getvalue())
+                self.assertIn(f"M600_D03_UNIT_WINDOW unit={unit} lane=chrome {line}\n", out.getvalue())
+                self.assertIn("M600_D03_UNIT_PASS" if code == 0 else "M600_D03_UNIT_FAIL", out.getvalue())
+        finally:
+            solve_test.play = kept
+
+    def test_the_shell_states_the_window_and_sizes_it_under_the_headless_display_server(self):
+        shell = ROOT / "renderer" / "shell" / "project"
+        driver = (shell / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        # The dump's own window object states it, beside the window's other run facts: track A's object holds only
+        # what the frame draws (tests/test_d03_a.py), and the display server's name is not drawn.
+        stated = driver[driver.index('json.WriteStartObject("window");'):]
+        stated = stated[:stated.index("json.WriteEndObject();")]
+        for pin in ("var windowSize = GetWindow().Size;", 'json.WriteStartArray("size");',
+                    'json.WriteStartArray("initial");', "json.WriteNumberValue(_initial.X);",
+                    'json.WriteString("display_server", DisplayServer.GetName());', 'json.WriteStartArray("folded");',
+                    'if (_frame.Folds(DockSide.Left)) json.WriteStringValue("left");',
+                    'if (_frame.Folds(DockSide.Right)) json.WriteStringValue("right");'):
+            self.assertIn(pin, stated)
+        self.assertNotIn('"window"', (shell / "D03" / "RowsA.cs").read_text(encoding="utf-8"))
+        for pin in ('public const string HeadlessServer = "headless";',
+                    "public static Vector2I? Resolution(string? text)",
+                    '_resolution = root.TryGetProperty("resolution", out var resolution) && resolution.ValueKind == JsonValueKind.String ? Resolution(resolution.GetString()) : null;',
+                    "if (_resolution is { } size && DisplayServer.GetName() == HeadlessServer)",
+                    "GetWindow().Size = size;"):
+            self.assertIn(pin, driver)
+        # The size is set before the window is settled, and only in that branch: a real display server keeps the
+        # engine's own window, which --resolution sizes.
+        ready = driver[driver.index("public override void _Ready()"):driver.index("public override void _Process(double delta)")]
+        self.assertLess(ready.index("GetWindow().Size = size;"), ready.index("D02Window.Settle();"))
+        # The engine's size is read first, before the driver sizes anything, and written nowhere else.
+        self.assertLess(ready.index("_initial = GetWindow().Size;"), ready.index("if (_resolution is { } size"))
+        self.assertEqual(driver.count("_initial = "), 1)
+        self.assertEqual(driver.count("GetWindow().Size = "), 1)
+        # The played script carries the resolution the record names, which is what the driver reads.
+        played = solve_test.played_script(None, [{"chord": "Enter"}])
+        self.assertEqual(played["resolution"], solve_test.PLAYED_RESOLUTION)
+
+
 class StarCounts(unittest.TestCase):
     """E9: the count table is the retained model's own count (renderer/shell/star_counts.py), with its inputs by
     digest, and its first orbit is counted again here on the real model."""

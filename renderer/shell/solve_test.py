@@ -289,6 +289,17 @@ D03_DESKTOP = "1920x1200"
 WINDOW_FRAME = (16, 39)
 TASKBAR = 48
 PLAYED_RESOLUTION = "1880x1080"
+# The cloud rehearsal's finding on ref20 (8 December 2026): the chrome lane starts the shell under the engine's headless
+# display server, where --resolution sizes no window. On Linux the root window then stays at the engine's least size
+# (64 by 64), far below both dock breakpoints, so both side docks fold to their rails and a dock's panel is on screen
+# only when a step opens it. The shell now gives the root window the played script's resolution under that display
+# server (D02Driver), every dump states the window it was laid out in (window.size, .display_server and .folded,
+# beside the window's other run facts and outside what the frame draws) and the size the engine gave the window
+# before the driver sized it (window.initial), each unit's record and log line carry the first dump's, and a
+# chrome-lane unit that played in another size or with a folded dock fails (window_problem). The limit this leaves on
+# earlier records: a chrome-lane unit played before this fix names 1880x1080 with no statement of its window, and it
+# was laid out in the engine's size. If a Windows rehearsal's log line states an initial size as small as Linux's,
+# those units played with both side docks folded, and their findings stand as recorded with that condition named.
 # Section 0.6's table: the D02 state a Jumble fixture opens on runs with the Jumble on.
 RECOVERY_KEYS = {"Escape", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y"}
 # The boundary ledger's word rule: D02's (track_j.CHOOSING), on every screen line outside the palette.
@@ -530,6 +541,45 @@ def step_name(step: dict) -> dict:
     kind = next(kind for kind in STEP_KINDS if kind in step)
     field = {"wait_ms": "ms", "text": "text", "click": "text"}.get(kind, "key")
     return {"kind": kind, field: step[kind]}
+
+
+def played_window(dumps: list[dict]) -> dict | None:
+    """The window a unit played in, as its first dump states it (window.size, .initial, .display_server and .folded):
+    the root window's width and height, the size the engine gave it before the driver sized it, the display server's
+    name and the side docks the window folds. None where the dump states none (a shell built before the fields, or
+    no dump)."""
+    window = dumps[0].get("window") if dumps and isinstance(dumps[0], dict) else None
+    size = window.get("size") if isinstance(window, dict) else None
+    if not (isinstance(size, list) and len(size) == 2):
+        return None
+    initial = window.get("initial")
+    return {"width": size[0], "height": size[1],
+            "initial": list(initial) if isinstance(initial, list) and len(initial) == 2 else None,
+            "display_server": window.get("display_server"), "folded": list(window.get("folded") or [])}
+
+
+def window_line(window: dict | None) -> str:
+    """The window in one line, for the unit's log."""
+    if window is None:
+        return "size=unstated"
+    initial = window.get("initial")
+    return (f"size={window['width']}x{window['height']} "
+            f"initial={f'{initial[0]}x{initial[1]}' if initial else 'unstated'} display={window['display_server']} "
+            f"folded={','.join(window['folded']) or 'none'}")
+
+
+def window_problem(window: dict | None, resolution: str) -> str | None:
+    """The chrome lane's check: a unit whose record names a resolution played in a window of that size with no side
+    dock folded. A dump that states no window says nothing either way: the record then carries none."""
+    if window is None:
+        return None
+    size = f"{window['width']}x{window['height']}"
+    if size == resolution and not window["folded"]:
+        return None
+    folded = " and ".join(window["folded"])
+    return (f"the unit played in a {size} window ({window['display_server']}) with "
+            f"{'the ' + folded + ' dock folded' if len(window['folded']) == 1 else 'the ' + folded + ' docks folded' if folded else 'no dock folded'}"
+            f", and its record names {resolution}")
 
 
 def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
@@ -953,6 +1003,11 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if dumps and len(dumps) != dump_count(script["steps"]):
         problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}: the steps "
                         "played are not named in them (since)")
+    # The window the unit played in, from the start's dump; in the chrome lane it must be the one the record names.
+    record["window"] = played_window(dumps)
+    wrong = window_problem(record["window"], record["resolution"]) if lane == "chrome" else None
+    if wrong:
+        problems.append(wrong)
     dumps = since(dumps, script["steps"])
     text = json.dumps(dumps, ensure_ascii=False)
     if leaks(text):
@@ -1305,6 +1360,9 @@ def main(argv: list[str] | None = None) -> int:
     if record["status"] == "not_run":
         print(f"M600_D03_UNIT_NOT_RUN unit={record['unit']} state={record['fixture']}")
         return NOT_RUN_EXIT
+    if "window" in record:  # the unit played: its log states the window, so a run says what its lane's window was
+        print(f"M600_D03_UNIT_WINDOW unit={record['unit']} lane={record['lane']} {window_line(record['window'])} "
+              f"record={record['resolution']}")
     print(f"M600_D03_UNIT_{'PASS' if code == 0 else 'FAIL'} unit={record['unit']} status={record['status']} "
           f"completed={record.get('completed')} boundary={(record.get('boundary') or {}).get('total')}")
     return code
