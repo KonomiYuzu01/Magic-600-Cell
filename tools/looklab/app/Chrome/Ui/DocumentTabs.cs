@@ -265,7 +265,9 @@ public sealed partial class DocumentBody : VBoxContainer
     // host takes the word chosen (DiskChosen: show, keep or file).
     private readonly DiskChoiceBar disk = new();
     private readonly VBoxContainer details = new();
-    private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };
+    // The outside review's U-3: the text wraps in the pane, so a log's one long line and a script's long lines are
+    // read without a sideways scroll.
+    private readonly TextEdit text = new() { Name = "DocumentText", Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill, WrapMode = TextEdit.LineWrappingMode.Boundary };
     public event Action<string>? ImportAnswered;
     public bool ImportAsked => gate.Asked;
     public event Action? CompareClosed;

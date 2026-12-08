@@ -120,9 +120,17 @@ internal static class D03UiA
         {
             Require(before == null, fault, "the fixture: Look Lab's own frame keeps layouts");
             int steps = demo.Layout.Steps.Count;
+            // The outside review's U-11: a top-bar chip is made once and outlives each rebuild, so it reads its colour
+            // role again under the new family and does not keep the colour of the family it was made under.
+            Label? chip = frame.BarTools.GetNodeOrNull<PanelContainer>("SampleChip")?.GetChild<Label>(0);
+            Color dim = frame.Tokens.C("text.dim");
+            Require(chip != null && chip.GetThemeColor("font_color") == dim, fault, "the fixture: the sample chip is not in the dim text colour");
             kit.Run(ThemeRows.Row, other); frame.Flush();
             Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1 && Newest() == "Appearance: theme " + other, fault,
                 $"theme.select {other} is not one step to that family: {frame.Tokens.Theme.Id}, {Newest()}");
+            Require(frame.Tokens.C("text.dim") != dim, fault, "the fixture: the two families have one dim text colour");
+            Require(chip!.GetThemeColor("font_color") == frame.Tokens.C("text.dim"), fault,
+                $"the sample chip kept the colour of {theme} under {other}: {chip.GetThemeColor("font_color")}, {frame.Tokens.C("text.dim")}");
             kit.Run(ThemeRows.Row, other); frame.Flush();
             Require(frame.Tokens.Theme.Id == other && demo.Layout.Steps.Count == steps + 1, fault, "the family in use, selected again, made a step");
             kit.Run(ThemeRows.Row, "slate"); frame.Flush();
@@ -130,6 +138,7 @@ internal static class D03UiA
                 && frame.Message == "Select theme family: no theme family is named slate; the families are graphite, paper", fault, "a family that is not there was not refused: " + frame.Message);
             kit.Run(ThemeRows.Row, theme); frame.Flush();
             Require(frame.Tokens.Theme.Id == theme && demo.Layout.Steps.Count == steps + 2, fault, "theme.select did not come back to " + theme);
+            Require(chip.GetThemeColor("font_color") == dim, fault, "the sample chip did not come back to its colour under " + theme);
 
             var keeps = new LayoutKeeps(); frame.Keeps = keeps;
             IReadOnlyDictionary<string, string> files = LayoutKeeps.SampleFiles(frame.Workspaces);

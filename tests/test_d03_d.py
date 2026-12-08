@@ -1762,7 +1762,9 @@ class D16Restore(unittest.TestCase):
         body = tabs.split("public sealed partial class DocumentBody : VBoxContainer")[1]
         self.assertIn("        AddChild(gate);\n        disk.Chosen += word => Safe.Raise(DiskChosen, word);\n        AddChild(disk);\n        AddChild(details);\n", body)
         self.assertIn("        disk.Offer(document);\n        if (text.Text != document.Shown) text.Text = document.Shown;\n", body)
-        self.assertIn("private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };", body)
+        # The outside review's U-3: the pane's text wraps, so a log's one long line is read without a sideways scroll.
+        self.assertIn('private readonly TextEdit text = new() { Name = "DocumentText", Editable = false, '
+                      "SizeFlagsVertical = SizeFlags.ExpandFill, WrapMode = TextEdit.LineWrappingMode.Boundary };", body)
 
     def test_the_shell_runs_the_row_and_dumps_the_choice(self):
         documents, chrome = text(PROJECT / "D02" / "ShellDocuments.cs"), text(PROJECT / "ShellChrome.cs")

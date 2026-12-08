@@ -2329,9 +2329,9 @@ Block 5: 31 hours, 5 steps.
     Session tab says nothing; the palette's row shows the key and the reason. A key that compiles says so in its
     notice: "Ctrl+B · Compile document · compiled clean".
   - The six `file.document.*` rows of the frozen table were offered in every mode since the documents' port
-    (`ShellDocuments.Rows`), and outside sample mode each refuses with one reason, "waits for LP4's document
-    services and K2's wiring (ADR-D01.84)". D9 changes no code there and pins it. K2's plan names its flows and not
-    yet a row for this one, so the reason names the services and K2's wiring.
+    (`ShellDocuments.Rows`), and outside sample mode each refuses with one reason, "the document services are not
+    in this build yet" (12.11, T-4: it named LP4's document services, K2's wiring and ADR-D01.84, which stay the
+    hook). D9 changes no code there and pins it. K2's plan names its flows and not yet a row for this one.
   - No row is added to the command table and no core interface changes.
   - Checks: one console test (the chord is free in the defaults, the key sets and the seat keys and resolves to the
     row in every context; every document row of the table has a handler); pins; two window scripts,
@@ -2357,8 +2357,8 @@ Block 5: 31 hours, 5 steps.
     Session tab's signature follow. The sample history keeps its entries. The import takes the log's facts only (its
     saved state, move count, time and model identity), so it never applies a layout, a view or preferences; a console
     test imports a log that carries all three and finds the frame's layout as it was.
-  - Outside sample mode the row is offered and refuses with "waits for K2's import commit, its recovery checkpoint
-    and its undo journal (ADR-D01.82)".
+  - Outside sample mode the row is offered and refuses with "the import of a log into the session is not in this
+    build yet" (12.11, T-4).
   - Left for K2: the real import commit with its recovery checkpoint and undo journal, and `file.log.check` as a
     job on a file's bytes.
   - Checks: one console test; the Look Lab check `TheImportIsAskedOnABarAcrossTheLogsPane`; pins; the window script
@@ -2386,8 +2386,8 @@ Block 5: 31 hours, 5 steps.
   - Sample data: the sample store holds two more logs when it is given a layout, `with-layout.sample-log` of the
     sample model and `other-model.sample-log` of another model's identity. Their layout is the first layout's own
     with the two main views stacked. The logs that were open at the sample's exit are unchanged and carry none.
-  - Outside sample mode the row is offered and refuses with "waits for K2's LayoutRef that names a log's layout and
-    its stored layout value (ADR-D03.41)".
+  - Outside sample mode the row is offered and refuses with "a log's stored layout is not in this build yet"
+    (12.11, T-4).
   - Left for K2: the `LayoutRef` that names a log's layout, and the stored layout value with its payload packet.
   - Checks: one console test; pins; the window script `d03-d-log-layout`. The owner's sitting takes row 60.
 - **Machine:** L, F. 4 hours.
@@ -2426,7 +2426,8 @@ Block 5: 31 hours, 5 steps.
     move. An import still takes only the log's facts; the comparison reads a log's entries from its own bytes.
   - Sample data: the endgame sample log is now a later log of the same solve, with one more entry than the mid log,
     so the two share their first two entries.
-  - Outside sample mode the row is offered and refuses with "waits for K2's replay of two logs (ADR-D03.42)".
+  - Outside sample mode the row is offered and refuses with "the replay of two logs is not in this build yet"
+    (12.11, T-4).
   - Left for K2: the states of two replayed logs, with orientation at the saved-state level.
   - Checks: one console test; one Look Lab check (the block, and a host's drag on the zones); pins; the window
     script `d03-d-log-compare`. The owner's sitting takes row 61.
@@ -3702,3 +3703,82 @@ Not built, with the reason:
 
 The shell changes (B-4 to B-8 and the read's minor) are compiled here and pinned by source tests. No runner has
 played the shell with them.
+
+### 12.11 The outside review's UI and text check
+
+The Gemini review of 8 December 2026 (one round, review only) read the frames of main's window capture of that day
+for the look (findings U-1 to U-32) and for the words (T-1 to T-27). The integrator sorted them into four groups:
+capture timing to confirm, fixes for D03, items for K2's art and refinement step, and one question for the owner.
+Each was looked up in the frames and in the code before it was answered. The fixes are one pull request.
+
+Capture timing, confirmed from the frames: U-1 (the smoke scene's sixth frame has an unpainted window) is a frame
+taken before the window's first paint, and U-2 (the import scene's last frame has no window) is a frame taken after
+the script ended and the window closed. Neither is a product defect. The capture lane could drop a scene's frames
+before the first paint and after the exit; that lane is not this build's to change.
+
+| Finding | What changed | Held by |
+| --- | --- | --- |
+| U-4, U-7, U-10, U-15, U-16, U-21 | One cause. Every part that does not fit already scrolls (a dock's panel, the strip's column, a pane's list), but no scroll bar was drawn: the engine takes a bar's width from its track's margins, and the theme's track had none, so each bar had no width. The track now keeps `scrollbar.width` and stays undrawn; the grabber shows | Look Lab check (`AScrollBarHasItsWidth`); source pin |
+| U-3 | Read-only text (a script or a log in its pane) is drawn in the text colour. A text box's read-only colour was not set, so the engine's half-clear grey was drawn. A document's text also wraps in its pane | Look Lab check; source pins |
+| U-5 | A notebook cell's lines wrap in the dock's width | Source pin |
+| U-6 | A setup row's line ("1  len 2  c517.3+ c292.0+") wraps on its own line with Fill and Alone under it. Beside the two buttons it was cut to "1  len …" | Look Lab check; source pin |
+| U-8 | The history view's lines are drawn. They were made clipped and then set to wrap, and the engine gives such a label a height of one pixel | Look Lab check; a source scan of the shared UI for the pair |
+| U-9, U-19, T-19 | A layout that names the history view after it closed opens it again, bound to the selection. A pane that a layout names and nothing holds reads "History view is not open: close this tab, or open it again" under its title; it read "Pane not available" under the raw id `history.view` | Look Lab check; source pins |
+| U-11 | The top bar's chips ("no core", "sample", "D02 · …", the binding chip) read their colour role again when the frame is rebuilt or recoloured. They are made once and kept the colours of the theme they were made under | Look Lab check on the lab's chip; source pin for the shell's four |
+| U-12, T-18 | "the timer is already running" (and "already paused") leaves the notice line when the timer's state changes | Console test; `d03_b.py` |
+| U-13, T-10 | "Applied the layout Stacked" leaves the notice line when a layout step is taken back or again | Look Lab check; `d03_c.py` step 10 |
+| U-14, T-21, U-32 | The script player lays the frame out after its own step, so a frame no longer pairs a step's notice with the layout before it. A key or a click by hand was laid out in the same frame already | Source pin (the shell is not run here) |
+| T-2 | The rail's head reads "Orbits · one admissible order · demo data"; the sentence it shortened is its tooltip | Source pin |
+| T-3 | The setup slot shows "Guarded alphabet: 3 of 6 caps · bound 3 · 126 of 126 tried · order: length, then menu order (demo data)"; the sentence with each excluded cap is its tooltip | Console test; `d02_run.py` |
+| T-4, U-25 | The document rows' reasons name no milestone and no clause: "the document services are not in this build yet", and the like for the import, a log's stored layout and the replay of two logs | `d03_d.py`; driver tests |
+| T-5 | The three sample sentences of the log view and the history view end without "(K2)" | `d03_d.py`; console test |
+| T-24, U-31 | A tool's declaration names its class in words: "Boundary class: named-target setup search" (it read `setup_search_named_target`) | Console test; `d02_run.py` |
+| T-7 | The strip's change notice counts roles: "5 roles unset, 1 changed" (it said "cells") | Console test |
+| T-8 | Jump to orbit with an argument: "run it with no argument, then type the orbit's two digits" | `d03_a.py`; driver test |
+| T-9 | A comparison reads "equal" or "different" (it read "differ"); ADR-D03.42's words follow | `d03_b.py`, `d03_d.py`; console test |
+| T-11 | Try shows the fixture's task on a line of its own over the views, which wraps and has a Close; the top bar cut it mid-word. The line is not shown in the Learn workspace, where the card shows the task | Look Lab check |
+
+The window scripts' expectations that changed with these words: `d03_a.py` (the jump's reason), `d03_b.py` (the
+steps at which the timer's refusal shows, and the comparison's word), `d03_c.py` (step 10 no longer says the
+applied layout), `d03_d.py` (the document rows' reasons, the two sample sentences, the comparison's words) and
+`d02_run.py` (the setup slot's declaration and coverage lines).
+
+Not changed, with the reason:
+
+- T-1 (the cap hint's 15 words): accepted ADR-D02.12 quotes the hint word for word, after the owner's report of
+  26 November 2026. It goes on the D03-exit card.
+- T-6 ("fails within on one instance", and the raw code `KN6:evidence.certificate_rejected`): "fails within" is
+  ADR-D02.46's template, "on one instance" is the frozen archive's scope phrase, and the same clause asks for the
+  record's code. It goes on the D03-exit card with two readings: the archive's phrase without "on", or the template
+  without "within".
+- T-27 ("F1 ›" in one hint and "Space ›" in another): by design. A hint names the key that opens the palette where
+  it is shown: Space in sample mode, F1 outside it.
+- U-28 (the chip reads "D02 · wj-ia-300" in some runs and "D02 · no state" in others): by design. The chip names
+  the D02 sample state a run was started on, and the base puzzle's scripts start on none. The chip is a development
+  chip; whether the product shows it is K2's.
+- U-7 in part: in the Analyse layout at the capture's size the strip's column is still taller than the pair. It
+  scrolls, and its bar now shows.
+- The inspection frames over 50 words (the layout change's ninth frame, the import's twelfth, the log comparison's
+  fourteenth, the log layout's ninth and seventeenth): no free sentence fills them. They hold a research record's
+  fields (ADR-D02.46), the comparison's line for each orbit (ADR-D03.42), the log view's line for each orbit and a
+  sample-data sentence. Whether rows of data count goes to the owner with the question below.
+- Project words that stay: the Research rows that name CR-17 and ADR-D02.4 in a refusal, and the declaration
+  refusals that name a field in its code spelling (no shipped tool shows one). They are K2's with the wording items.
+
+For K2's art and refinement step, recorded only: U-17 (the footer wraps), U-18 (the rail's icons overlap when it
+is narrowed), U-20 (an empty script panel slot has no label), U-22 and U-26 (single-letter rails and buttons), U-23
+(macro rows show only "M"), U-24 (an unlabelled dashed square), U-29 (dock headers in capitals), U-30 (notices
+start in lower case), and the wording items T-12 to T-17, T-20, T-22, T-23, T-25 and T-26.
+
+For the D03-exit card, the owner's: whether the persistent hint lines, the sample-data footers and rows of data
+count under the 20-word budget of a solving frame and the 50 of an opened inspection; T-1; T-6.
+
+Deferred minors, from the reads of the Codex fixes: the driver's rooted-path rule misses `/run`, `/app`, `/work`,
+`/workspace`, `/Applications` and a Git-Bash drive folder, and a `file:` URL; a dump key chosen by a user would be
+named in the record's place; `Get-ReferenceReason` in `run.ps1` scrubs a drive path only up to its first space;
+`ErrorLog.cs` shortens a JSON pointer in an error's line; scanning every raw file of a run for a rooted path waits
+for a green unit's `godot.log` and session folder; the driver's `nearby` reads a half-written file; and A-2's
+`HomeNotExact` is set only in the sample.
+
+The shell's changes are compiled here and pinned by source tests, and Look Lab's lanes play the shared UI. No
+runner has played the shell with them: the window capture of the scenes they touch is the integrator's to run.

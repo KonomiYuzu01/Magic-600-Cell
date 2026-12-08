@@ -521,11 +521,11 @@ public static class ShellJumble
             frame.HostKeys["E"] = () => NamePickedTarget(frame);
         }
         var state = System.Environment.GetEnvironmentVariable("M600_D02_STATE") is { Length: > 0 } named ? named : "no state";
-        var chip = SessionWidgets.Chip("D02 · " + state, frame.Tokens.C("accent.strong"),
+        var chip = SessionWidgets.Chip(frame, "D02 · " + state, "accent.strong",
             "ADR-D02's build: the Jumble and research surfaces; the palette marks the draft rows");
         chip.Name = "D02Chip";
         frame.BarTools.AddChild(chip);
-        var binding = SessionWidgets.Chip(Unbound, frame.Tokens.C("text.dim"), "No sample state has this session's pose digests");
+        var binding = SessionWidgets.Chip(frame, Unbound, "text.dim", "No sample state has this session's pose digests");
         binding.Name = "D02BindChip";
         frame.BarTools.AddChild(binding);
         var words = binding.GetChild<Label>(0);

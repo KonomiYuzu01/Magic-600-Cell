@@ -451,7 +451,20 @@ public sealed partial class ChromeFrame : Control
     public void AddPane(string id, string title, Control content, ViewBinding? binding = null, Func<IEnumerable<Rect2>>? openings = null)
     {
         content.SizeFlagsVertical = SizeFlags.ExpandFill; content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        panes[id] = new Pane(id, title, content, binding, openings); dirty = true;
+        panes[id] = new Pane(id, title, content, binding, openings); paneTitles[id] = title; dirty = true;
+    }
+
+    // The outside review's U-9, U-19 and T-19 (8 December 2026): a layout can name a pane the frame does not hold.
+    // Its tab, its close button and its body name it in words and never by its id: the title it had while it was
+    // held, else the id's own words.
+    private readonly Dictionary<string, string> paneTitles = new(StringComparer.Ordinal);
+    public const string PaneNotOpen = " is not open: close this tab, or open it again";
+    public string PaneName(string id)
+    {
+        if (panes.TryGetValue(id, out Pane? pane)) return pane.Title;
+        if (paneTitles.TryGetValue(id, out string? title)) return title;
+        string words = id.Replace('.', ' ').Replace('_', ' ').Replace('-', ' ').Trim();
+        return words.Length == 0 ? "Pane" : char.ToUpperInvariant(words[0]) + words.Substring(1);
     }
 
     public void RemovePane(string id)
@@ -1343,7 +1356,7 @@ public sealed partial class ChromeFrame : Control
         string active = node.Tabs[Math.Clamp(node.Active, 0, node.Tabs.Count - 1)];
         foreach (string id in node.Tabs)
         {
-            Button tab = ChromeWidgets.Tool(panes.TryGetValue(id, out Pane? known) ? known.Title : id, id, true, "TabButton");
+            Button tab = ChromeWidgets.Tool(PaneName(id), PaneName(id), true, "TabButton");
             tab.SetPressedNoSignal(id == active); tab.SetMeta("pane", id);
             tab.Pressed += () => Model.Activate(id);
             tabs.AddChild(tab);
@@ -1364,12 +1377,12 @@ public sealed partial class ChromeFrame : Control
         }
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
-        Button close = ChromeWidgets.Tool("", "Close " + active); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
+        Button close = ChromeWidgets.Tool("", "Close " + PaneName(active)); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
         var body = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipContents = true };
         group.AddChild(body);
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";
         var scroll = new ScrollContainer { Name = "PaneScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
-        Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", "Pane not available");
+        Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", PaneName(active) + PaneNotOpen);
         content.SizeFlagsHorizontal = SizeFlags.ExpandFill; content.SizeFlagsVertical = SizeFlags.ExpandFill;
         scroll.AddChild(content); body.AddChild(scroll);
         if (pane != null) paneScrolls[active] = scroll;

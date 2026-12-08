@@ -12,8 +12,9 @@ namespace Magic600.Chrome;
 // each button asks for its command, and the host carries it out.
 public sealed partial class SetupSlotView : VBoxContainer
 {
-    // At most this many rows show at once; the rest scroll.
-    private const int ShownRows = 4, RowHeight = 26;
+    // At most this much of the rows shows at once, about four rows of two lines; the rest scroll.
+    private const int ShownRows = 4, RowHeight = 26, RowsShown = ShownRows * RowHeight * 2;
+    public const string RowLineName = "SetupRowLine";
     public SetupSearch Search { get; }
     // A button asks for its command: (command, argument).
     public event Action<string, string?>? Command;
@@ -37,6 +38,8 @@ public sealed partial class SetupSlotView : VBoxContainer
         buttons.AddChild(run); buttons.AddChild(wanted); AddChild(buttons);
         rows.AddThemeConstantOverride("separation", 0); scroll.AddChild(rows); AddChild(scroll);
         rows.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        // The rows' height follows what they hold at the slot's width, up to RowsShown.
+        rows.MinimumSizeChanged += Fit;
         verdict = Line("SetupVerdict", "MicroLabel"); AddChild(verdict);
         coverage = Line("SetupCoverage", "MicroLabel"); AddChild(coverage);
         declaration = Line("SetupDeclaration", "MicroLabel"); AddChild(declaration);
@@ -55,6 +58,13 @@ public sealed partial class SetupSlotView : VBoxContainer
 
     private static void Set(Label label, string? text) { label.Text = text ?? ""; label.Visible = text != null; }
 
+    private void Fit()
+    {
+        if (!IsInstanceValid(scroll) || !IsInstanceValid(rows)) return;
+        var room = new Vector2(0, Math.Min(RowsShown, (float)Math.Ceiling(rows.GetCombinedMinimumSize().Y)));
+        if (scroll.CustomMinimumSize != room) scroll.CustomMinimumSize = room;
+    }
+
     public void Refresh()
     {
         TokenSet t = tokens();
@@ -64,16 +74,21 @@ public sealed partial class SetupSlotView : VBoxContainer
         for (int i = 0; i < lines.Count; i++)
         {
             string n = (i + 1).ToString(CultureInfo.InvariantCulture);
-            var row = new HBoxContainer { Name = "SetupRow" + n };
-            row.AddChild(ChromeWidgets.Text(lines[i], "ReadoutLabel", true));
+            // The outside review's U-6: beside its two buttons in the slot's width the line was cut to "1  len …" and
+            // named no twist. It wraps on its own line, and the buttons sit under it.
+            var row = new VBoxContainer { Name = "SetupRow" + n }; row.AddThemeConstantOverride("separation", 0);
+            Label line = ChromeWidgets.Text(lines[i], "ReadoutLabel"); line.Name = RowLineName;
+            line.AutowrapMode = TextServer.AutowrapMode.WordSmart; line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+            var act = new HBoxContainer { Name = "SetupRowButtons", Alignment = BoxContainer.AlignmentMode.End };
+            row.AddChild(line); row.AddChild(act);
             Button fill = ChromeWidgets.Tool("Fill", "Prepare and Cleanup around your Core: row " + n + " and its inverse (setup.row.use " + n + ")"); fill.Name = "Fill";
             fill.Pressed += () => Safe.Raise(Command, SetupSearch.Use, n);
             Button alone = ChromeWidgets.Tool("Alone", "Row " + n + "'s setup alone as the preview (operation.preview " + SetupSearch.PreviewArgument + n + ")"); alone.Name = "Alone";
             alone.Pressed += () => Safe.Raise(Command, "operation.preview", SetupSearch.PreviewArgument + n);
-            row.AddChild(fill); row.AddChild(alone); rows.AddChild(row);
+            act.AddChild(fill); act.AddChild(alone); rows.AddChild(row);
         }
         scroll.Visible = lines.Count > 0;
-        scroll.CustomMinimumSize = new Vector2(0, Math.Min(lines.Count, ShownRows) * RowHeight);
+        Fit();
         Set(verdict, Search.MinimalLine() ?? Search.EmptyLine());
         // T-3: the short coverage on the slot; the whole sentence, with the caps left out, on hover.
         Set(coverage, Search.CoverageShort()); coverage.TooltipText = Search.CoverageLine() ?? ""; coverage.MouseFilter = MouseFilterEnum.Pass;

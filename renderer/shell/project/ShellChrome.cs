@@ -604,7 +604,9 @@ public sealed class ShellChrome
             // C15 (ADR-D03.17): the free views' sources and pins, and the held flip on the sample's preview view.
             var freeViews = new FreeViews();
             RowsC.Views = freeViews;
-            RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
+            // U-9: a layout that names the history view opens it again, except in a Jumble session, which has none.
+            RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow,
+                () => !ShellLocal.Plan.Jumble);
             sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
             RowsC.Compared = () => sample.Demo.Preview;
             // C20 (ADR-D03.6): applying a prepared layout is one named step of the sample's layout history.
@@ -786,11 +788,11 @@ public sealed class ShellChrome
         {
             frame.BarTools.AddChild(tool);
         }
-        frame.BarTools.AddChild(SessionWidgets.Chip(live ? "core" : "no core", frame.Tokens.C(live ? "severity.ok" : "severity.warning"),
+        frame.BarTools.AddChild(SessionWidgets.Chip(frame, live ? "core" : "no core", live ? "severity.ok" : "severity.warning",
             live ? "The core draws the Global view beneath the window" : "The shell was started without the core: nothing is drawn"));
         if (sample != null)
         {
-            var chip = SessionWidgets.Chip("sample", frame.Tokens.C("text.dim"), SampleWords);
+            var chip = SessionWidgets.Chip(frame, "sample", "text.dim", SampleWords);
             chip.Name = "SampleChip";
             frame.BarTools.AddChild(chip);
             _queue = new Readout("QueueReadout", "readout.queue", "Script runs waiting or running (sample)", () => frame.Tokens);

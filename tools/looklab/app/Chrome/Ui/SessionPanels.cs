@@ -43,6 +43,23 @@ internal static class SessionWidgets
         return chip;
     }
 
+    // A chip that outlives a rebuild, in a colour role of the frame's tokens (ADR-D03 outside review, U-11). The top
+    // bar's chips are made once and moved from one build to the next, so a chip made with a colour kept the theme it was
+    // made under: dark blue on near-black after a change to a dark theme. This one reads its role again when the frame
+    // is rebuilt or recoloured.
+    public static PanelContainer Chip(ChromeFrame frame, string text, string role, string tooltip = "")
+    {
+        PanelContainer chip = Chip(text, frame.Tokens.C(role), tooltip);
+        var label = chip.GetChild<Label>(0);
+        void Paint()
+        {
+            if (!GodotObject.IsInstanceValid(label)) { frame.Rebuilt -= Paint; frame.Recoloured -= Paint; return; }
+            label.AddThemeColorOverride("font_color", frame.Tokens.C(role));
+        }
+        frame.Rebuilt += Paint; frame.Recoloured += Paint;
+        return chip;
+    }
+
     public static void Clear(Node node) { foreach (Node child in node.GetChildren()) { node.RemoveChild(child); child.QueueFree(); } }
 
     // The settling lamp (ADR-D01.66, token commit.status.settling): lit while the settle interval of ADR-D01.9 runs, an
@@ -463,8 +480,9 @@ public sealed partial class PreviewPanel : VBoxContainer
         // says that nothing was evaluated, and lists no orbit.
         if (!p.Evaluated)
         {
-            Label none = ChromeWidgets.Text("Not evaluated: " + (p.Reason ?? "no effect was computed"), "DimLabel", true); none.Name = "EffectsNotEvaluated";
-            none.AutowrapMode = TextServer.AutowrapMode.WordSmart; Effects.AddChild(none);
+            // It wraps and is not clipped: a label that does both has a minimum height of one pixel (U-8).
+            Label none = ChromeWidgets.Text("Not evaluated: " + (p.Reason ?? "no effect was computed"), "DimLabel"); none.Name = "EffectsNotEvaluated";
+            none.AutowrapMode = TextServer.AutowrapMode.WordSmart; none.SizeFlagsHorizontal = SizeFlags.ExpandFill; Effects.AddChild(none);
         }
         foreach (OrbitEffect effect in p.Effects)
         {

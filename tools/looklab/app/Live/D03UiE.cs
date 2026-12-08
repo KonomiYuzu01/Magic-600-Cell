@@ -206,6 +206,11 @@ internal static class D03UiE
             // Set up: the search answers for the named Target.
             kit.Run(SetupSearch.Search, null);
             Require(Screen().Contains("for " + position + ", the Target") && solve.Setup.Current is { Rows.Count: > 0 }, fault, "the setup slot does not show rows for the named Target: " + frame.Message);
+            // The outside review's U-6: each row's line is whole in the slot. It wraps and is not cut, with its buttons under it.
+            var rowLines = solve.Strip.FindChildren(SetupSlotView.RowLineName, "Label", true, false).OfType<Label>().ToList();
+            Require(rowLines.Count == solve.Setup.Current!.Rows.Count && rowLines.All(line => !line.ClipText && line.AutowrapMode == TextServer.AutowrapMode.WordSmart
+                && line.Text.Contains("  len ") && line.GetParent().GetChildCount() == 2 && line.GetParent().GetChild(1).GetChildCount() == 2), fault,
+                $"a setup row's line is cut or its buttons are beside it: {rowLines.Count} lines for {solve.Setup.Current.Rows.Count} rows");
             // Add: the star's word joins Core, and the screen says which Target it is bound to.
             kit.Run("macro.add", "Three-cycle on roles");
             string added = frame.Message ?? "";

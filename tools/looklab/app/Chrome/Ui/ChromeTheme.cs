@@ -156,6 +156,10 @@ public static class ChromeTheme
         foreach (string type in new[] { "TextEdit", "CodeEdit" })
         {
             theme.SetFont("font", type, Face(t, "code")); theme.SetFontSize("font_size", type, (int)t.TypeSize("code", "body"));
+            // The outside review's U-3: a document that is only read is still read. A text box names its read-only colour
+            // font_readonly_color (a line edit's is font_uneditable_color), so without it the engine's half-clear grey
+            // was drawn, pale on the panel's ground. The read-only ground and the pane's own line say that it is not edited.
+            theme.SetColor("font_readonly_color", type, text);
             theme.SetColor("background_color", type, t.C("field.background")); theme.SetColor("current_line_color", type, t.C("control.background"));
             theme.SetColor("line_number_color", type, off);
         }
@@ -182,9 +186,13 @@ public static class ChromeTheme
 
         var grabber = new StyleBoxFlat { BgColor = t.C("scrollbar.grabber"), AntiAliasing = false };
         grabber.SetContentMarginAll(t.Px("scrollbar.width") / 2f);
+        // The outside review's clipping findings (U-4 and the like): a bar is as wide as its track's margins, not as its
+        // grabber's, so an empty track left every bar with no width and what scrolled looked cut. The track stays
+        // undrawn and keeps scrollbar.width across for the grabber.
+        var track = new StyleBoxEmpty(); track.SetContentMarginAll(t.Px("scrollbar.width") / 2f);
         foreach (string type in new[] { "HScrollBar", "VScrollBar" })
         {
-            theme.SetStylebox("scroll", type, new StyleBoxEmpty()); theme.SetStylebox("grabber", type, grabber);
+            theme.SetStylebox("scroll", type, track); theme.SetStylebox("grabber", type, grabber);
             theme.SetStylebox("grabber_highlight", type, grabber); theme.SetStylebox("grabber_pressed", type, fill);
         }
 

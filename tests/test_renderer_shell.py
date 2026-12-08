@@ -1462,7 +1462,16 @@ class SampleMode(unittest.TestCase):
         self.assertNotIn('SetContent("history"', mount)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn('public static bool SampleOn => System.Environment.GetEnvironmentVariable("M600_SAMPLE") == "1";', chrome)
-        self.assertIn('SessionWidgets.Chip("sample", frame.Tokens.C("text.dim"), SampleWords);', chrome)
+        self.assertIn('SessionWidgets.Chip(frame, "sample", "text.dim", SampleWords);', chrome)
+        # The outside review's U-11: a top-bar chip outlives a rebuild, so it is made with a colour role and the frame,
+        # and reads the role again when the frame is rebuilt or recoloured. None is made with a colour.
+        jumble = text(PROJECT / "D02" / "ShellJumble.cs")
+        for source in (chrome, jumble):
+            self.assertNotRegex(source, r"SessionWidgets\.Chip\((?!frame, )")
+        self.assertIn('SessionWidgets.Chip(frame, "D02 · " + state, "accent.strong",', jumble)
+        widgets = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        self.assertIn("public static PanelContainer Chip(ChromeFrame frame, string text, string role, string tooltip = \"\")", widgets)
+        self.assertIn("frame.Rebuilt += Paint; frame.Recoloured += Paint;", widgets)
         self.assertIn("_ when sample != null && sample.Handles(command) => sample.Unavailable(command, argument),", chrome)
         self.assertLess(chrome.index("_ when ShellJumble.On && ShellJumble.Drafts.Contains(command)"),
                         chrome.index("_ when sample != null && sample.Handles(command)"))
