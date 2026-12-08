@@ -8,6 +8,7 @@ import re
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -541,6 +542,10 @@ class Fixtures(unittest.TestCase):
             "lv5-wanted": mid.wanted_place(position(tasks["lv5-wanted"])),
             "lv5-buffer": f"pc{mid.held[position(tasks['lv5-buffer'])]:04d}",
             "lj1-cap": rim[91]["N_c"],
+            # E11: the lock fixture's predicate reads the named orbit's line of the rail's screen text.
+            "lv4-protect": {"screen": f"O{orbit('lv4-protect'):02d} lock: whole orbit"},
+            # E12: the star cycle's predicate reads the named Target on the last screen.
+            "lv8-star": {"screen": f"p{position(tasks['lv8-star']):04d}"},
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
@@ -644,10 +649,195 @@ class Fixtures(unittest.TestCase):
         levels = load(LEARN / "levels.json")["levels"]
         built = {row["level"] for row in self.rows if row["state"] is not None}
         blocked = {row["level"] for row in self.rows if row["state"] is None}
-        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV5"])
-        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV4", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
+        # LV8 owns the star cycle (E12) and names none; LV4's fixture is built since sample mode locks an orbit (E11).
+        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV4", "LV5", "LV8"])
+        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
         self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
+
+
+class E12StarCycle(unittest.TestCase):
+    """E12 (ADR-D03.62; T3-Q10): one fixture in which a unit completes a whole star cycle. The behaviour is the
+    console test's (D03E12AStarCycleOnTheSample) and the Look Lab check's; these pin the fixture's row, the rule that
+    reads a cycle's parts from an attempt's dumps, the window script and its expectation on synthetic dumps, the
+    reference unit, and the two lines of the library the fixture stands on."""
+
+    POSITION = "p2561"
+    LAMP = {"lamp": True, "count": 0, "failures": 0}
+
+    def sidecar(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            import d03_e
+        finally:
+            sys.path.remove(str(SHELL))
+        return d03_e
+
+    def screens(self, position=None, twists=8, check="Net \u00b7 passed", committed=None):
+        """The window script's nine screens: start, a wait, the four rows, a wait, the commit and a wait."""
+        position = position or self.POSITION
+        strip = ["Target", position, "Wanted", "at p3415"]
+        rows = [f"for {position}, the Target", "1  len 2  c517.3+ c292.1+", "2  len 3  c142.4- c517.3+ c292.1+"]
+        core = f"Core: Three-cycle on roles(Target {position}, A p1707, B p0518) added (4 twists in the draft)"
+        filled = f"Setup row 1: Prepare and Cleanup set around Core ({twists} twists in the draft)"
+        done = committed or f"Committed t-0006: operation ({twists} twists) ({twists} moves)"
+        return [["Target", "p0334", "Net \u00b7 unchecked"], ["Target", "p0334", "Net \u00b7 unchecked"],
+                strip + [f"Target {position}", "Net \u00b7 unchecked"],
+                strip + rows + [f"Setup search: 6 rows for {position} (demo data)", "Net \u00b7 unchecked"],
+                strip + rows + [core, "Net \u00b7 passed"],
+                strip + rows + [filled, check],
+                strip + rows + [filled, check],
+                strip + [done, "Net \u00b7 unchecked"],
+                strip + [done, "Net \u00b7 unchecked"]]
+
+    def dumps(self, screens=None, **changes):
+        d03_e = self.sidecar()
+        screens = screens or self.screens(**changes)
+        steps = d03_e.star_steps(self.POSITION)
+        return d03_e, [{"do": do, "lines": [["frame", text_] for text_ in lines], "errors": dict(self.LAMP)}
+                       for do, lines in zip(steps, screens)]
+
+    def test_the_fixture_is_lv8s_and_reads_no_word(self):
+        rows = {row["id"]: row for row in load(LEARN / "fixtures.json")["fixtures"]}
+        star = rows["lv8-star"]
+        self.assertEqual((star["level"], star["state"], star["digest"]), ("LV8", "mid-solve", sample_digest()))
+        self.assertEqual(star["answer"], {"kind": "predicate", "value": {"screen": self.POSITION}})
+        self.assertEqual(re.findall(r"\bp\d{4}\b", star["task"]), [self.POSITION])
+        for part in ("name it as the Target", "read from the strip", "set up for it", "add the star's word", "read the check", "commit"):
+            self.assertIn(part, star["task"])
+        self.assertIsNone(MOVE_WORDS.search(star["task"]))
+        # The level's own check stays transfer only: it names no fixture, so Try opens its card.
+        level = next(row for row in load(LEARN / "levels.json")["levels"] if row["id"] == "LV8")
+        self.assertIsNone(level["fixture"])
+        # The position is none that another fixture names, and none of the start's strip.
+        others = " ".join(row["task"] for name, row in rows.items() if name != "lv8-star" and row["task"])
+        self.assertNotIn(self.POSITION, others)
+        mid = MidSolve()
+        self.assertNotIn(position(star["task"]), (mid.target, mid.a, mid.b))
+
+    def test_a_whole_cycle_is_read_from_the_dumps_in_order(self):
+        d03_e, good = self.dumps()
+        parts = list(d03_e.CYCLE_PARTS)
+        self.assertEqual(parts, ["named", "set up", "added", "filled", "checked", "committed"])
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, good), [])
+        # Each prefix of the run lacks the parts that come after it.
+        for upto, missing in ((2, parts), (3, parts[1:]), (4, parts[2:]), (5, parts[3:]), (6, parts[5:]), (7, parts[5:]), (8, [])):
+            with self.subTest(dumps=upto):
+                self.assertEqual(d03_e.cycle_missing(self.POSITION, good[:upto]), missing)
+        # The setup search may come after the add.
+        screens = self.screens()
+        screens[3], screens[4] = [line for line in screens[4] if not line.startswith(("for ", "1  len", "2  len"))], screens[3]
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(screens)[1]), [])
+
+    def test_a_part_that_is_not_shown_or_not_in_its_place_is_missing(self):
+        d03_e, _ = self.dumps()
+        missing = lambda screens: d03_e.cycle_missing(self.POSITION, self.dumps(screens)[1])
+        parts = list(d03_e.CYCLE_PARTS)
+
+        def without(index, drop):
+            screens = self.screens()
+            screens[index] = [line for line in screens[index] if not drop(line)]
+            return screens
+        # Another Target named: nothing of the cycle is this fixture's.
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(position="p0669")[1]), parts)
+        # The set-up for another place, and a word bound to another Target.
+        other = [[line.replace(f"for {self.POSITION}, the Target", "for p3415, Wanted's present place") for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(other), ["set up"] + parts[3:])
+        bound = [[line.replace(f"(Target {self.POSITION}, A", "(Target p0669, A") for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(bound), ["added"] + parts[3:])
+        # A plain macro, bound to no Target, is not the star's word.
+        plain = [[re.sub(r"^Core: .*added", "Core: Three-cycle A added", line) for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(plain), ["added"] + parts[3:])
+        # No fill: the commit of the star's word alone is not the cycle.
+        unfilled = [[line for line in screen if not line.startswith("Setup row")] for screen in self.screens()]
+        self.assertEqual(missing(unfilled), parts[3:])
+        # The check never read as passed, and a check read only on the last dump, where no commit comes after it.
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(check="Net \u00b7 failed")[1]), parts[4:])
+        late = self.screens(check="Net \u00b7 unchecked")
+        late[8] = late[8] + ["Net \u00b7 passed"]
+        self.assertEqual(missing(late), ["committed"])
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(check="Strict \u00b7 passed")[1]), [])
+        # A commit of another count of twists, a refused commit, and a commit that is not the last screen's.
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(committed="Committed t-0006: operation (4 twists) (4 moves)")[1]), ["committed"])
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(committed="Not committed: the preview has just changed")[1]), ["committed"])
+        self.assertEqual(missing(without(8, lambda line: line.startswith("Committed"))), ["committed"])
+        # The finder's own lines are not the state's screen: a Target read only there is not named.
+        d03_e, typed = self.dumps()
+        for dump in typed:
+            dump["lines"] = [[d03_e.FINDER if text_ == self.POSITION else group, text_] for group, text_ in dump["lines"]]
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), parts)
+        self.assertEqual(d03_e.FINDER, "overlay:CommandPalette")
+
+    def test_the_window_script_and_its_expectation(self):
+        d03_e, good = self.dumps()
+        script = load(SHELL / "d02_scripts" / "d03-e-star.json")
+        self.assertEqual((script["format"], script["name"], script["puzzle"]), ("magic600-d02-script/1", "d03-e-star", "jumble-off"))
+        said = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                            else " ".join(["command", step["command"]] + ([step["argument"]] if "argument" in step else []))
+                            for step in script["steps"]]
+        self.assertEqual(said, d03_e.star_steps(d03_e.star_position()))
+        self.assertEqual(d03_e.star_position(), self.POSITION)
+        self.assertIs(d03_e.EXPECT["d03-e-star"], d03_e.expect_star)
+        self.assertIn("d03-e-star", d03_e.IN_SAMPLE_MODE)
+        # The wait before the commit is longer than the preview's settle interval (PreviewModel.Settle).
+        settle = float(re.search(r"public const double Settle = ([0-9.]+);", text(LAB / "app" / "Chrome" / "Model" / "Session.cs")).group(1))
+        self.assertGreater(script["steps"][5]["wait_ms"], 1000 * settle)
+        self.assertEqual(d03_e.expect_star(good, {}, None), [])
+        for change, word in (({"committed": "Not committed: the preview has just changed"}, "['committed']"),
+                             ({"check": "Net \u00b7 failed"}, "['checked', 'committed']"),
+                             ({"twists": 10}, "row 1, the star's four twists and row 1 undone")):
+            with self.subTest(change=change):
+                problems = d03_e.expect_star(self.dumps(**change)[1], {}, None)
+                self.assertTrue(any(word in problem for problem in problems), problems)
+        d03_e, lamp = self.dumps()
+        lamp[4]["errors"] = {"lamp": True, "count": 1, "failures": 0}
+        self.assertEqual(d03_e.expect_star(lamp, {}, None), ["step 4: the error lamp is {'lamp': True, 'count': 1, 'failures': 0}"])
+        self.assertEqual(d03_e.expect_star(good[:-1], {}, None)[0][:23], "the steps written were ")
+
+    def test_the_reference_unit_types_each_row_of_the_cycle(self):
+        manifest = load(SHELL / "d03_reference" / "manifest.json")
+        unit = next(row for row in manifest["units"] if row["id"] == "ref18")
+        self.assertEqual(unit, {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star",
+                                "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": False})
+        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 20)])
+        script = load(SHELL / "d03_reference" / "scripts" / "ref18.json")
+        self.assertEqual((script["format"], script["unit"], script["attempt"]), ("magic600-d03-unit-script/1", "practitioner/lv8-star", 1))
+        self.assertNotIn("answer", script)
+        typed = [step["text"] for step in script["steps"] if "text" in step]
+        self.assertEqual(typed, [f"> target.current.set {self.POSITION}", "> setup.search", "> macro.add Three-cycle on roles",
+                                 "> setup.row.use 1", "> operation.execute"])
+        # The finder's key and Enter are its only keys; each row but the last is dumped at its own moment.
+        self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
+        self.assertEqual(sum(1 for step in script["steps"] if step.get("dump")), 4)
+        waits = [step["wait_ms"] for step in script["steps"] if "wait_ms" in step]
+        settle = float(re.search(r"public const double Settle = ([0-9.]+);", text(LAB / "app" / "Chrome" / "Model" / "Session.cs")).group(1))
+        self.assertGreater(waits[-4], 1000 * settle, "the commit comes within the settle interval of the fill")
+
+    def test_the_library_lines_the_fixture_stands_on(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("                string? adding = Library.Macro(argument, Demo.State).Macro?.Name ?? argument ?? Library.Current?.Name; "
+                      "why = Library.Insert(Draft, argument, Demo.State);\n", solve)
+        self.assertIn('                said = $"{OperationDraft.Phases[Draft.Active]}: {adding} added ({Draft.Count} twists in the draft)"; break;\n', solve)
+        self.assertIn('                said = $"Setup row {argument}: Prepare and Cleanup set around Core ({Draft.Count} twists in the draft)"; break;\n', solve)
+        self.assertIn('        session.Named = preview => preview.Source == "draft" ? ("hand", $"operation ({preview.Moves.Count} twists)") : null;\n', solve)
+        self.assertIn('frame.Say($"Committed {entry.Id}: {entry.Name} ({entry.Moves.Count} moves{(prefix ? ", a prefix rechecked as its own preview" : "")})");',
+                      text(LAB / "app" / "Live" / "LabDemo.cs"))
+        self.assertIn('Text = $"{mode} \\u00b7 {said}",', text(LAB / "app" / "Chrome" / "Ui" / "DraftLine.cs"))
+        self.assertIn('        ? "for " + OrbitAtlas.Position(r.Place) + (r.Naming == SetupNaming.Target ? ", the Target" : ", Wanted\'s present place") : null;\n',
+                      text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs"))
+        # A macro's name takes the rest of a typed line: a union of references is no choice between listed values.
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("        kind.Contains('|') ? !kind.Split('|').All(part => part.Trim().EndsWith(\"Ref\", StringComparison.Ordinal)) "
+                      ": kind.TrimEnd('?').EndsWith(\"Id\", StringComparison.Ordinal);\n", commands)
+        table = load(ROOT / "docs" / "progress" / "1.0" / "command-table.json")
+        rows = {row["id"]: row for row in (table["commands"] if isinstance(table, dict) else table)}
+        self.assertEqual(rows["macro.add"]["arguments"]["macro"], "MacroRevisionRef|WordRef|CorrectionRef")
+        # The checks: the console test, and the Look Lab check with its printed line.
+        self.assertIn('("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),', text(LAB / "tests" / "D03ETests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiE.cs")
+        self.assertIn("        CheckStarCycle(frame, root, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_STAR_CYCLE parts=6 twists=" + twists);', lane)
+        self.assertIn('Require(frame.Message == "Not committed: " + PreviewModel.JustChanged && demo.Moves.Entries.Count == entries, fault,', lane)
 
 
 class LadderScript(unittest.TestCase):
@@ -682,9 +872,9 @@ class LadderScript(unittest.TestCase):
         self.assertEqual((script["format"], script["name"], script["puzzle"]),
                          ("magic600-d02-script/1", "d03-e-ladder", "jumble-off"))
         sidecar = text(SHELL / "d03_e.py")
-        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder}', sidecar)
+        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, FIXTURES: expect_fixtures, **GLANCE}', sidecar)
         self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
-        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder"}', sidecar)
+        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder", STAR, FIXTURES, *GLANCE}', sidecar)
         self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
 
     def test_the_expectation_passes_a_good_run_and_names_each_fault(self):
@@ -760,6 +950,392 @@ class LadderGate(unittest.TestCase):
         help_ = text(LAB / "app" / "Chrome" / "Model" / "Help.cs")
         self.assertIn("LearnLadder? ladder = null, bool findLadder = false)", help_)
         self.assertIn("findLadder ? FindLadder(catalog.Folder) : (null, null);", help_)
+
+
+class E11FixturesAndDumps(unittest.TestCase):
+    """E11 (D03-L-06, D03-T-08; PV-4): the fixture of the level whose row sample mode now carries out, the window
+    script that holds every fixture's build mark to the product, and the dump fields for what the frame draws and no
+    word says."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(SHELL))
+        import d02_run
+        import d03_e
+        cls.sidecar, cls.d02 = d03_e, d02_run
+        # What d02_run hands every expectation: its own data, which holds no script.
+        cls.runner = d02_run.data()
+        cls.rows = load(LEARN / "fixtures.json")["fixtures"]
+
+    def dumps(self, said=None, locked_from: int | None = None) -> tuple[dict, list[dict]]:
+        """A synthetic run of the script: each blocking row refused as a build gap, then the lock row carried out."""
+        d03_e = self.sidecar
+        source = load(SHELL / "d02_scripts" / "d03-e-fixtures.json")
+        orbit, _ = d03_e.built_lock()
+        labels = d03_e.row_labels()
+        steps = source["steps"]
+        lock_at = len(steps) - 1 if locked_from is None else locked_from
+
+        def dump(at: int) -> dict:
+            step = steps[at - 1] if at else {}
+            locked = ("O00", orbit) if at >= lock_at else ("O00",)
+            rail = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in locked else 'none'}" for n in range(35))
+            cells = [{"id": f"O{n:02d}", "lock": "whole orbit" if f"O{n:02d}" in locked else None} for n in range(35)]
+            status = []
+            if step.get("command") == d03_e.LOCK_ROW:
+                status = [f"Locked {orbit}: whole orbit"]
+            elif "command" in step:
+                status = [(said or {}).get(step["command"], labels[step["command"]] + ": not in this build yet")]
+            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]], "d03": {"d": {"rail": cells}}}
+        return source, [dump(at) for at in range(len(steps) + 1)]
+
+    def test_lv4s_fixture_is_built_and_the_rest_name_a_row_that_still_blocks(self):
+        row = next(row for row in self.rows if row["id"] == "lv4-protect")
+        self.assertEqual((row["level"], row["state"], row["digest"]), ("LV4", "mid-solve", sample_digest()))
+        self.assertEqual(row["answer"], {"kind": "predicate", "value": {"screen": "O12 lock: whole orbit"}})
+        self.assertIsNone(MOVE_WORDS.search(row["task"]))
+        self.assertEqual(next(level for level in load(LEARN / "levels.json")["levels"] if level["id"] == "LV4")["fixture"], "lv4-protect")
+        # The orbit is not one the sample starts with a whole lock on, so the predicate is false at the start.
+        solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn("ProtectionKinds.Orbit", solving)
+        self.assertEqual(self.sidecar.built_lock(), ("O12", "O12 lock: whole orbit"))
+        self.assertEqual(self.sidecar.blocking_rows(), ["object.locate", "twist.apply", "operation.check", "macro.save",
+                                                        "operation.reuse", "set.save", "keymap.edit"])
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),', tests)
+        # The shell routes the lock rows to the sample, and nothing in it carries out a blocking row.
+        shell = "".join(text(path) for path in sorted((PROJECT).rglob("*.cs")))
+        self.assertIn("case var blockKey when BlockKeys.Handles(blockKey): RowsC.Sample?.Invoke()?.BlockKey(command, argument); break;",
+                      text(PROJECT / "D03" / "RowsA.cs"))
+        for blocking in self.sidecar.blocking_rows():
+            with self.subTest(row=blocking):
+                self.assertNotIn(f'"{blocking}"', shell)
+        # The cloud rehearsal's unit on a fixture that is not built names one that still is not.
+        rehearsal = text(ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py")
+        unbuilt = re.search(r'"id": "u02", "kind": "solve", "profile": "novice", "fixture": "([a-z0-9-]+)"', rehearsal).group(1)
+        self.assertIsNone(next(row for row in self.rows if row["id"] == unbuilt)["state"])
+
+    def test_the_script_is_the_fixtures_rows_and_its_expectation_names_each_fault(self):
+        d03_e = self.sidecar
+        source, good = self.dumps()
+        self.assertEqual((source["format"], source["name"], source["puzzle"]), ("magic600-d02-script/1", "d03-e-fixtures", "jumble-off"))
+        self.assertEqual(source["steps"], d03_e.fixtures_steps())
+        self.assertEqual([step.get("command") for step in source["steps"][1:-1]], [*d03_e.blocking_rows(), "protection.orbit.set"])
+        self.assertEqual(source["steps"][-2], {"command": "protection.orbit.set", "argument": "O12"})
+        self.assertIs(d03_e.EXPECT["d03-e-fixtures"], d03_e.expect_fixtures)
+        self.assertIn("d03-e-fixtures", d03_e.IN_SAMPLE_MODE)
+        runner = self.runner
+        self.assertEqual(d03_e.expect_fixtures(good, runner, None), [])
+        # A draft row's refusal is a build gap too; any other answer means the row is carried out or refused for another reason.
+        _, draft = self.dumps({"set.save": "Save frozen set: a draft row: this build does not carry it out yet"})
+        self.assertEqual(d03_e.expect_fixtures(draft, runner, None), [])
+        for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
+            _, carried = self.dumps({"set.save": words})
+            self.assertEqual(d03_e.expect_fixtures(carried, runner, None),
+                             ["step 7: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
+        # A blocking row that locks the orbit, and a lock row that locks nothing.
+        _, early = self.dumps(locked_from=3)
+        self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, runner, None)))
+        _, never = self.dumps(locked_from=99)
+        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 2)
+        # The steps are the file's: another script, or a run with a dump missing, is said first.
+        with mock.patch.object(d03_e.glance, "played", return_value=source["steps"][:-1]):
+            self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
+        with mock.patch.object(d03_e.glance, "played", return_value=None):
+            self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
+        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["10 dumps for 10 steps"])
+
+    def test_the_runner_hands_an_expectation_its_data_and_no_script(self):
+        """A capture play of block 7 on Windows found it: d02_run calls an expectation with its own data (the draft
+        rows, the table and the states), so one that looked for its script's name or steps there failed every run.
+        The fixtures' and the glance scripts' expectations pass when called as the runner calls them."""
+        run, runner = self.d02, self.runner
+        self.assertEqual(set(runner), {"rows", "table", "settings_draft", "states"})
+        _, good = self.dumps()
+        self.assertEqual(run.EXPECT["d03-e-fixtures"](good, runner, None), [])
+        # The capture lane plays every scene with a Jumble state named; a base-puzzle script's expectation ignores it.
+        self.assertEqual(run.EXPECT["d03-e-fixtures"](good, runner, "wj-ia-300"), [])
+        glance = self.sidecar.glance
+        self.assertEqual(glance.played("d03-e-fixtures"), load(SHELL / "d02_scripts" / "d03-e-fixtures.json")["steps"])
+        self.assertIsNone(glance.played("d03-e-no-such-script"))
+        with mock.patch.object(glance, "SCRIPTS", ROOT / "docs"):
+            self.assertIsNone(glance.played("d03-e-fixtures"))
+
+
+    def test_the_dump_says_what_the_frame_draws_and_no_word_says(self):
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        for pin in ('["density"] = frame.Tokens.Density,', '["high_contrast"] = frame.Tokens.HighContrast,',
+                    'if (RowsC.Sample?.Invoke() is { } mount && mount.Solve.Line.IsVisibleInTree())',
+                    'drawn["route"] = mount.Solve.Draft.Route == InputRoute.Draft ? "Draft" : "Direct";', 'line["a"] = drawn;'):
+            self.assertIn(pin, rows)
+        # The palette's use counts, the opened commands and the used keys stay out: no control draws them.
+        dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
+        for word in ("Opened", "Used", "Uses", "Counts"):
+            self.assertNotIn(word, dump)
+        import glance
+        self.assertEqual(glance.drawn({"d03": {"a": {"density": "compact", "high_contrast": False, "route": "Draft"}}}),
+                         {"density": "compact", "high_contrast": False, "route": "Draft"})
+        self.assertEqual(glance.drawn({}), {})
+        # The design's shipped density is the kit's.
+        self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], glance.load()["density"])
+
+
+class E10GlanceKit(unittest.TestCase):
+    """E10 (ADR-D03.63; ADR-D01 revision 4, section 6, experiment 1): the glance test's kit. The card's six questions,
+    the frames (each state under each arm, within the cap), the window scripts written from the kit, the reader of a
+    frame's dump, the screening agent's brief and the scoring against the pass bar."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(SHELL))
+        import d02_run
+        import d03_e
+        import glance
+        cls.sidecar, cls.glance, cls.d02 = d03_e, glance, d02_run
+        cls.runner = d02_run.data()
+        cls.kit = glance.load()
+
+    def dump(self, state: dict, family: str, simulating: str, do: str, contrast: bool = False) -> dict:
+        """A synthetic dump that says a state's truth as the window spells it."""
+        truth = state["truth"]
+        place = {"unset": []}.get(truth["wanted"], ["pc1707", ("at " if truth["wanted"].startswith("p") else "in ") + truth["wanted"]])
+        strip = ["Target", "p0334", "Occupant", "pc0518",
+                 "Wanted \u00b7 derived" if truth["frame"] == "Home" else "Wanted", *(place or ["unset"]),
+                 "Buffer A", "p1707", "pc0334", "Target frame", truth["frame"], "Residual", "O25 \u00b7 14 of 3600 not exact"]
+        rail = [{"id": f"O{n:02d}", "group": "C2", "status": "open", "solved": False, "next": n == 26,
+                 "working": f"O{n:02d}" == truth["working"], "lock": "whole orbit" if f"O{n:02d}" in truth["locked"] else None,
+                 "level": 0.5} for n in range(35)]
+        locks = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in truth['locked'] else 'none'}" for n in range(35))
+        return {"do": do, "lines": [["frame", line] for line in strip] + [["rail", locks]],
+                "d03": {"a": {"density": "compact", "high_contrast": contrast, "route": truth["route"]}, "d": {"rail": rail}},
+                "scene_look": {"theme": family, "look": "studio"},
+                "tuning": {"simulating": simulating, "filter": bool(simulating)}}
+
+    def run_of(self, state: dict) -> tuple[dict, list[dict]]:
+        """A state's script and a synthetic run of it: every frame's dump under its own arm."""
+        glance, kit = self.glance, self.kit
+        source = glance.script(kit, state)
+        dumps = [self.dump(state, kit["families"][0], "", "start")] + \
+                [self.dump(state, kit["families"][0], "", "step") for _ in source["steps"]]
+        for frame in (f for f in glance.frames(kit) if f["state"] == state["id"]):
+            held = frame["condition"] if frame["condition"] in glance.SIMULATIONS else ""
+            dumps[frame["dump"]] = self.dump(state, frame["family"], held, f"wait {kit['wait_ms']} ms",
+                                             frame["condition"] == "high-contrast")
+        return source, dumps
+
+    def test_the_kit_keeps_its_own_rules(self):
+        glance, kit = self.glance, self.kit
+        self.assertEqual(glance.problems(kit), [])
+        self.assertEqual([q["id"] for q in kit["questions"]], ["working", "locked", "wanted", "frame", "route", "next"])
+        self.assertEqual([q.get("required") for q in kit["questions"]], [None] * 5 + ["none"])
+        self.assertEqual((kit["pass_bar"], kit["card_seconds"], kit["frame_cap"], kit["density"]), (0.9, 120, 300, "compact"))
+        self.assertEqual(sorted(kit["families"]), sorted(p.stem for p in (LAB / "data" / "design" / "themes").glob("*.json")))
+        # A family is shown by its shipped tuning preset: the preset of the family's own id, and of that family.
+        presets = {p["id"]: p for p in load(LAB / "data" / "design" / "tuning-presets.json")["presets"]}
+        self.assertEqual(kit["family_row"], "tuning.preset.apply")
+        for family in kit["families"]:
+            self.assertEqual((presets[family]["family"], presets[family]["knobs"], presets[family]["overrides"]), (family, {}, {}))
+        self.assertIn("tuning.preset.apply", {row["id"] for row in load(LAB / "data" / "design" / "command-rows-d02.json")["commands"]})
+        for wrong in ({**kit, "family_row": "theme.select"}, {**kit, "families": ["graphite", "graphite.dark"]}):
+            self.assertTrue(any("shipped tuning preset" in found for found in glance.problems(wrong)))
+        self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
+        # The compact density is the design's shipped one, which a fresh start has; the kit's scripts never change it.
+        self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["shipped"], kit["density"])
+        self.assertFalse(any(step.get("command") == "density.preset.set" for state in kit["states"]
+                             for step in glance.script(kit, state)["steps"]))
+        frames = glance.frames(kit)
+        self.assertEqual(len(frames), len(kit["states"]) * 2 * 5)
+        self.assertEqual(len({frame["id"] for frame in frames}), len(frames))
+        self.assertLessEqual(len(frames), kit["frame_cap"])
+        # The card: four frames, both families, a simulation and high contrast.
+        card = [next(frame for frame in frames if frame["id"] == name) for name in kit["card"]]
+        self.assertEqual(len({frame["state"] for frame in card}), 4)
+        self.assertEqual({frame["family"] for frame in card}, set(kit["families"]))
+        self.assertTrue({"high-contrast"} < {frame["condition"] for frame in card})
+        self.assertTrue({frame["condition"] for frame in card} & set(glance.SIMULATIONS))
+        # Each broken rule is named.
+        def broken(change) -> list[str]:
+            doc = json.loads(json.dumps(kit))
+            change(doc)
+            return glance.problems(doc)
+        self.assertTrue(broken(lambda d: d["questions"].reverse()))
+        self.assertTrue(broken(lambda d: d["questions"][0].update(required="O25")))
+        self.assertTrue(broken(lambda d: d["questions"][-1].update(required="O26")))
+        self.assertTrue(broken(lambda d: d["states"][0]["truth"].pop("route")))
+        self.assertTrue(broken(lambda d: d["states"][0]["truth"].update(locked=["O06", "O00"])))
+        self.assertTrue(broken(lambda d: d["states"][1].update(id="s1")))
+        self.assertTrue(broken(lambda d: d.update(states=[{**d["states"][0], "id": f"s{n}"} for n in range(31)])))
+        self.assertTrue(broken(lambda d: d.update(frame_cap=1000)))
+        self.assertTrue(broken(lambda d: d["card"].__setitem__(0, "s9-graphite-normal")))
+        self.assertEqual(broken(lambda d: d.update(format="other")), ["not magic600-d03-glance-kit/1"])
+
+    def test_the_window_scripts_are_written_from_the_kit(self):
+        glance, kit, sidecar = self.glance, self.kit, self.sidecar
+        names = sorted(p.stem for p in (SHELL / "d02_scripts").glob("d03-e-glance-*.json"))
+        self.assertEqual(names, sorted(glance.name(state["id"]) for state in kit["states"]))
+        for state in kit["states"]:
+            name = glance.name(state["id"])
+            with self.subTest(script=name):
+                self.assertEqual(text(SHELL / "d02_scripts" / f"{name}.json"), glance.script_text(kit, state))
+                script = load(SHELL / "d02_scripts" / f"{name}.json")
+                self.assertEqual((script["format"], script["name"], script["puzzle"], script["resolution"]),
+                                 ("magic600-d02-script/1", name, "jumble-off", "2000x1200"))
+                steps = script["steps"]
+                self.assertEqual(steps[0], {"wait_ms": 2000})
+                self.assertEqual(steps[1:1 + len(state["rows"])],
+                                 [{"command": c} if a is None else {"command": c, "argument": a} for c, a in state["rows"]])
+                # Each frame is the dump of a wait of the kit's length, and no two frames share one.
+                mine = [frame for frame in glance.frames(kit) if frame["state"] == state["id"]]
+                self.assertEqual(len({frame["dump"] for frame in mine}), 10)
+                for frame in mine:
+                    self.assertEqual(steps[frame["dump"] - 1], {"wait_ms": kit["wait_ms"]})
+                # Each family is named before its arms, the first one too: the product starts in the family of the
+                # system's light or dark setting (ADR-D01.50), and a capture play on a light Windows runner showed the
+                # families in the other order. No step only steps to the next family.
+                named = [step for step in steps if step.get("command") == "tuning.preset.apply"]
+                self.assertEqual(named, [{"command": "tuning.preset.apply", "argument": family} for family in kit["families"]])
+                self.assertEqual(steps[len(state["rows"]) + 1], named[0])
+                self.assertEqual([step for step in steps if step.get("command") == "theme.select"], [])
+                for family in kit["families"]:
+                    first = min(f["dump"] for f in mine if f["family"] == family)
+                    self.assertLess(steps.index({"command": "tuning.preset.apply", "argument": family}) + 1, first)
+                # Every simulation held is let go, and high contrast is turned off again.
+                held = [step.get("argument") for step in steps if step.get("command") == "tuning.simulate.hold"]
+                self.assertEqual(held, ["protan", "off", "deutan", "off", "tritan", "off"] * 2)
+                contrast = [step.get("argument") for step in steps if step.get("command") == "appearance.high_contrast.set"]
+                self.assertEqual(contrast, ["on", "off"] * 2)
+                self.assertEqual(sidecar.EXPECT[name].script, name)
+                self.assertEqual(self.d02.EXPECT[name].script, name)
+                self.assertIn(name, sidecar.IN_SAMPLE_MODE)
+        self.assertEqual(glance.main(["--check"]) if False else 0, 0)
+        # Every row a script runs is a row of the table or of the two draft lists.
+        table = {row["id"] for row in load(ROOT / "docs" / "progress" / "1.0" / "command-table.json")["commands"]}
+        for name in ("command-rows-d02.json", "command-rows-d03.json"):
+            table |= {row["id"] for row in load(LAB / "data" / "design" / name)["commands"]}
+        ran = {step["command"] for state in kit["states"] for step in glance.steps(kit, state)[0] if "command" in step}
+        self.assertEqual(ran - table, set())
+
+    def test_a_frames_dump_reads_as_the_kit_states(self):
+        glance, kit = self.glance, self.kit
+        for state in kit["states"]:
+            with self.subTest(state=state["id"]):
+                source, dumps = self.run_of(state)
+                frame = next(f for f in glance.frames(kit) if f["state"] == state["id"])
+                said = glance.truth(dumps[frame["dump"]])
+                self.assertEqual(said, state["truth"])
+                self.assertEqual(glance.expect(source["name"], dumps), [])
+                # As the runner calls it: with its own data, which names no script, and with the lane's state or none.
+                self.assertEqual(self.d02.EXPECT[source["name"]](dumps, self.runner, None), [])
+                self.assertEqual(self.d02.EXPECT[source["name"]](dumps, self.runner, "wj-ia-300"), [])
+                self.assertEqual(glance.stated(kit, state["id"]), {**state["truth"], "next": "none"})
+        state = kit["states"][3]
+        source, dumps = self.run_of(state)
+        frame = next(f for f in glance.frames(kit) if f["state"] == state["id"] and f["condition"] == "deutan" and f["family"] == "paper")
+
+        def fault(change) -> list[str]:
+            _, run = self.run_of(state)
+            change(run[frame["dump"]])
+            return glance.expect(source["name"], run)
+        self.assertTrue(any("family shown" in p for p in fault(lambda d: d["scene_look"].update(theme="graphite"))))
+        self.assertTrue(any("simulation held" in p for p in fault(lambda d: d["tuning"].update(simulating=""))))
+        self.assertTrue(any("not its wait" in p for p in fault(lambda d: d.update(do="command tuning.preset.apply paper"))))
+        # E11's fields: what the frame draws and no word says. A dump without them fails the frame.
+        self.assertTrue(any("high contrast reads True" in p for p in fault(lambda d: d["d03"]["a"].update(high_contrast=True))))
+        self.assertTrue(any("the density is 'comfortable'" in p for p in fault(lambda d: d["d03"]["a"].update(density="comfortable"))))
+        self.assertTrue(any("route reads 'Direct'" in p for p in fault(lambda d: d["d03"]["a"].update(route="Direct"))))
+        bare = fault(lambda d: d["d03"].pop("a"))
+        self.assertTrue(any("route reads None" in p for p in bare) and any("high contrast reads None" in p for p in bare)
+                        and any("the density is None" in p for p in bare))
+        self.assertTrue(any("locked reads" in p for p in fault(lambda d: d["lines"].__setitem__(-1, ["rail", "O00 lock: whole orbit"]))))
+        self.assertTrue(any("working reads" in p for p in fault(lambda d: d["d03"]["d"]["rail"][25].update(working=False))))
+        self.assertTrue(any("wanted reads" in p for p in fault(
+            lambda d: d.update(lines=[[g, "at p9999" if t == "at p3415" else t] for g, t in d["lines"]]))))
+        self.assertTrue(any("frame reads" in p for p in fault(
+            lambda d: d.update(lines=[[g, "Captured" if t == "Home" else t] for g, t in d["lines"]]))))
+        # A rail that is not the whole rail answers no question about locks; a line in the finder is not the screen's.
+        short = self.dump(state, "paper", "", "step")
+        short["d03"]["d"]["rail"] = short["d03"]["d"]["rail"][:34]
+        self.assertIsNone(glance.truth(short)["locked"])
+        typed = self.dump(state, "paper", "", "step")
+        typed["lines"] += [["overlay:CommandPalette", "Wanted"], ["overlay:CommandPalette", "at p0001"]]
+        self.assertEqual(glance.truth(typed)["wanted"], "p3415")
+        # A script that is not the kit's, or a run with a dump missing, is said before any frame is read.
+        for other in (source["steps"][:-1], None):
+            with mock.patch.object(glance, "played", return_value=other):
+                self.assertEqual(glance.expect(source["name"], dumps), ["the script is not the kit's: run renderer/shell/glance.py --write"])
+        self.assertTrue(glance.expect(source["name"], dumps[:-1])[0].endswith("steps"))
+        self.assertEqual(glance.expect("d03-e-glance-s99", dumps), ["d03-e-glance-s99 is no state of the glance kit"])
+
+    def test_the_brief_gives_the_questions_and_no_answer(self):
+        glance, kit = self.glance, self.kit
+        brief = glance.brief(kit)
+        self.assertEqual([q["id"] for q in brief["questions"]], [q["id"] for q in kit["questions"]])
+        self.assertEqual([set(q) for q in brief["questions"]], [{"id", "ask", "answer"}] * 6)
+        words = json.dumps({key: value for key, value in brief.items() if key != "format"})
+        for hidden in ("required", "truth", "states", "s1", ".json", "/", "p3415", "p2042", "glance"):
+            self.assertNotIn(hidden, words)
+        # The protocol says what a screening is and is not, and where a picture comes from.
+        screening = " ".join(kit["protocol"]["screening"])
+        for phrase in ("nothing else", "uses no tool", "At most 300 frames", "not the glance test", "Windows window",
+                       "headless Linux"):
+            self.assertIn(phrase, screening)
+        card = " ".join(kit["protocol"]["card"])
+        self.assertIn("two minutes", card)
+        self.assertIn("22 of 24", card)
+
+    def test_answers_are_scored_against_the_kits_truth(self):
+        glance, kit = self.glance, self.kit
+        frames = glance.frames(kit)
+        right = {frame["id"]: glance.stated(kit, frame["state"]) for frame in frames}
+        whole = glance.score(kit, right)
+        self.assertEqual((whole["frames"], whole["right"], whole["asked"], whole["share"], whole["passed"], whole["kind"]),
+                         (60, 360, 360, 1.0, True, "screening"))
+        self.assertEqual({key: row["asked"] for key, row in whole["by_condition"].items()},
+                         {c["id"]: 72 for c in kit["conditions"]})
+        # The owner's card: exactly its four frames; 22 of 24 passes and 21 does not.
+        card = {name: dict(right[name]) for name in kit["card"]}
+        self.assertEqual(glance.score(kit, card)["kind"], "card")
+        card[kit["card"][0]]["working"] = "O01"
+        card[kit["card"][1]]["route"] = "Draft" if right[kit["card"][1]]["route"] == "Direct" else "Direct"
+        two = glance.score(kit, card)
+        self.assertEqual((two["right"], two["asked"], two["share"], two["passed"]), (22, 24, 0.917, True))
+        self.assertEqual(two["by_question"]["working"]["right"], 3)
+        card[kit["card"][2]]["next"] = "O26"
+        three = glance.score(kit, card)
+        self.assertEqual((three["right"], three["passed"]), (21, False))
+        self.assertEqual(three["rows"][sorted(kit["card"]).index(kit["card"][2])]["wrong"], ["next"])
+        # Spellings: case, the strip's own words, a list in any order, none.
+        frame = "s4-paper-normal"
+        loose = {frame: {"working": "o25", "locked": "O29, O23 o17 O09,O08,O06,O00", "wanted": "at P3415", "frame": "home",
+                         "route": "draft", "next": "None"}}
+        self.assertEqual(glance.score(kit, loose)["right"], 6)
+        self.assertEqual(glance.score(kit, {"s3-paper-normal": {"working": "O25", "locked": "none", "wanted": "in A",
+                                                                 "frame": "Home", "route": "Direct", "next": "no"}})["right"], 6)
+        # An answer left empty is not an answer, for the last question too.
+        self.assertEqual(glance.score(kit, {"s3-paper-normal": {"working": "O25", "next": ""}})["right"], 1)
+        # An unanswered question is wrong; a frame the kit does not list is refused.
+        self.assertEqual(glance.score(kit, {frame: {}})["right"], 0)
+        with self.assertRaises(ValueError):
+            glance.score(kit, {"s9-paper-normal": {}})
+
+    def test_the_kit_is_checked_on_the_sample_and_holds_no_leak_word(self):
+        import solve_test
+        self.assertEqual(solve_test.leaks(text(self.glance.KIT)), [])
+        self.assertIn("learn", solve_test.TREES)
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),', tests)
+        self.assertIn('"glance.json"', tests)
+        check = text(LAB / "app" / "Live" / "D03UiE.cs")
+        self.assertIn("CheckGlance(frame, root, fault);", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_GLANCE states={states} frames={frames}");', check)
+        # The two things the test settles, and the arm the build does not draw yet.
+        clauses = {row["clause"]: row for row in self.kit["comparisons"]}
+        self.assertEqual(sorted(clauses), ["ADR-D03.27", "ADR-D03.31"])
+        self.assertEqual(clauses["ADR-D03.31"]["other_arms"], ["a tick every five cells"])
+        self.assertEqual(clauses["ADR-D03.27"]["other_arms"], ["a row between the views, with the views stacked"])
+        for clause in clauses.values():
+            self.assertIn("D17", clause["status"])
+        self.assertIn("**D17.", text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md"))
 
 
 if __name__ == "__main__":

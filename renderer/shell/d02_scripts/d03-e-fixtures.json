@@ -1,0 +1,19 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-e-fixtures",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 E11 in sample mode (D03-L-06; PV-4): each row that blocks a level's fixture is run with no argument and is answered as a build gap, and the lock row of the fixture lv4-protect locks the orbit its task names. The steps are the fixtures' file's (renderer/shell/d03_e.py, fixtures_steps).",
+  "steps": [
+    {"wait_ms": 1500},
+    {"command": "object.locate"},
+    {"command": "twist.apply"},
+    {"command": "operation.check"},
+    {"command": "macro.save"},
+    {"command": "operation.reuse"},
+    {"command": "set.save"},
+    {"command": "keymap.edit"},
+    {"command": "protection.orbit.set", "argument": "O12"},
+    {"wait_ms": 500}
+  ]
+}

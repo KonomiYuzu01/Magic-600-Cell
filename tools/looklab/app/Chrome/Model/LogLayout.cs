@@ -53,6 +53,8 @@ public static class LogLayout
     {
         if (!string.IsNullOrWhiteSpace(argument)) return NoArgument;
         if (shown.Kind != DocumentKind.Log) return NeedsLog;
+        // ADR-D03 D16: the layout read is the contents at exit's; while the log holds two versions the row waits.
+        if (shown.DiskText != null) return DiskChoice.ChooseFirst;
         if (!shown.Passes(Gate)) return NotMatched + (shown.Reason ?? "it is not checked");
         if (Of(shown) is not { } value) return NoLayout;
         FrameModel probe = LayoutPreviews.CopyOf(model);

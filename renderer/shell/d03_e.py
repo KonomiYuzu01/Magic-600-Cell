@@ -7,7 +7,13 @@ IN_SAMPLE_MODE and never rebinds those names.
 from __future__ import annotations
 
 import json
+import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import glance  # noqa: E402
 
 LEARN = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "learn"
 LADDER_STEPS = ["start", "wait 2000 ms", "command learn.card.open LV3", "command learn.level.try LV3",
@@ -54,9 +60,184 @@ def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[st
     return problems
 
 
+# E12 (ADR-D03.62; T3-Q10): one whole star cycle, as screens show it. The fixture lv8-star asks a unit to name a Target,
+# read the strip, set up, add the star's word, read the check and commit. A screen shows one moment, so the cycle is
+# read from the attempt's dumps in order, and each part needs a dump of its own moment:
+# - named: the strip's Target cell reads the position (the cell's word, then its value);
+# - set up: the setup slot answers for it ("for <position>, the Target");
+# - added: the frame says that a word bound to that Target joined Core;
+# - filled: the frame says that a setup row set Prepare and Cleanup around Core, with the draft's count of twists;
+# - checked: the draft line's chip reads the check in force as passed, on a dump at or after the fill;
+# - committed: the last dump, a later one than the check's, says in the frame that the operation was committed, with
+#   the same count of twists.
+# The setup search may come before or after the add; a row fills only a Core that holds a word. The command finder's
+# own lines are not the state's screen and are left out.
+CYCLE_FIXTURE = "lv8-star"
+CYCLE_PARTS = ("named", "set up", "added", "filled", "checked", "committed")
+CYCLE_CHECKED = ("Net \u00b7 passed", "Strict \u00b7 passed")
+CYCLE_FILLED = re.compile(r"^Setup row \d+: Prepare and Cleanup set around Core \((\d+) twists in the draft\)$")
+FINDER = "overlay:CommandPalette"
+
+
+def cycle_missing(position: str, dumps: list[dict]) -> list[str]:
+    """The parts of one star cycle for the named Target that the dumps do not show, in the cycle's order; none when
+    the cycle is whole. A part that cannot be placed after the parts before it is missing, and so is every later one."""
+    screens = [[text for group, text in dump.get("lines", []) if group != FINDER] for dump in dumps]
+
+    def first(test, start: int, stop: int | None = None):
+        for index in range(start, len(screens) if stop is None else stop):
+            found = test(screens[index])
+            if found:
+                return index, found
+        return None, None
+
+    def target(lines: list[str]) -> bool:
+        return any((word == "Target" or word.startswith("Target \u00b7 ")) and value == position
+                   for word, value in zip(lines, lines[1:]))
+    core = re.compile(rf"^Core: .+\(Target {re.escape(position)}, A p\d{{4}}, B p\d{{4}}\) added \(\d+ twists in the draft\)$")
+    named, _ = first(target, 0)
+    if named is None:
+        return list(CYCLE_PARTS)
+    setup, _ = first(lambda lines: f"for {position}, the Target" in lines, named)
+    added, _ = first(lambda lines: any(core.match(text) for text in lines), named)
+    if setup is None or added is None:
+        return [part for part, at in (("set up", setup), ("added", added)) if at is None] + list(CYCLE_PARTS[3:])
+    filled, count = first(lambda lines: next((match.group(1) for match in map(CYCLE_FILLED.match, lines) if match), None),
+                          max(setup, added + 1))
+    if filled is None:
+        return list(CYCLE_PARTS[3:])
+    checked, _ = first(lambda lines: any(text in CYCLE_CHECKED for text in lines), filled)
+    if checked is None:
+        return list(CYCLE_PARTS[4:])
+    done = re.compile(rf"^Committed \S+: operation \({count} twists\) \({count} moves\)$")
+    return [] if checked < len(screens) - 1 and any(done.match(text) for text in screens[-1]) else ["committed"]
+
+
+STAR = "d03-e-star"
+STAR_MACRO = "Three-cycle on roles"
+
+
+def star_position() -> str:
+    """The position the star cycle's fixture names, from its task."""
+    task = next(row for row in _load("fixtures.json")["fixtures"] if row["id"] == CYCLE_FIXTURE)["task"]
+    return re.search(r"\bp\d{4}\b", task).group(0)
+
+
+def star_steps(position: str) -> list[str]:
+    return ["start", "wait 2000 ms", f"command target.current.set {position}", "command setup.search",
+            f"command macro.add {STAR_MACRO}", "command setup.row.use 1", "wait 1000 ms", "command operation.execute",
+            "wait 1500 ms"]
+
+
+def expect_star(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """E12 in sample mode: the six parts of one star cycle for the fixture's Target, each on a dump of its own moment.
+    Before the commit the cycle lacks only its commit; the word committed is the setup row, the star's four twists
+    and the row undone; and no step counts an error."""
+    position = star_position()
+    steps = [dump.get("do") for dump in dumps]
+    if steps != star_steps(position):
+        return [f"the steps written were {steps}"]
+    problems = []
+    missing = cycle_missing(position, dumps)
+    if missing:
+        problems.append(f"the dumps do not show the cycle's parts: {missing}")
+    if cycle_missing(position, dumps[:7]) != ["committed"]:
+        problems.append(f"before the commit the cycle lacks {cycle_missing(position, dumps[:7])}, not only its commit")
+    if cycle_missing(position, dumps[:2]) != list(CYCLE_PARTS):
+        problems.append("the cycle's Target is named before the row that names it")
+    filled = next((match for text in _lines(dumps[5]) for match in [CYCLE_FILLED.match(text)] if match), None)
+    row = next((re.match(r"^1  len (\d+)  ", text) for text in _lines(dumps[5]) if text.startswith("1  len ")), None)
+    if filled is None or row is None or int(filled.group(1)) != 2 * int(row.group(1)) + 4:
+        problems.append("after the fill the draft is not row 1, the star's four twists and row 1 undone")
+    for index, dump in enumerate(dumps):
+        errors = dump.get("errors", {})
+        if errors.get("lamp") is not True or errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {index}: the error lamp is {errors!r}")
+    return problems
+
+
+# E11 (D03-L-06; PV-4): the fixtures' build marks, held on the product. In sample mode each row that blocks a fixture
+# is answered as a build gap, in the words the driver counts as one, and the row of the fixture that E11 built is
+# carried out: the named orbit's lock line reads "none" until that row and the fixture's predicate after it.
+FIXTURES = "d03-e-fixtures"
+FIXTURE_BUILT = "lv4-protect"
+LOCK_ROW = "protection.orbit.set"
+BUILD_GAP = re.compile(r"not in this build yet|a draft row: this build does not carry it out yet")
+ROOT = Path(__file__).resolve().parents[2]
+TABLE = ROOT / "docs" / "progress" / "1.0" / "command-table.json"
+DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
+
+
+def blocking_rows() -> list[str]:
+    """The rows that block a fixture, in the file's order, each once."""
+    rows: list[str] = []
+    for row in _load("fixtures.json")["fixtures"]:
+        if row.get("blocked") and row["blocked"] not in rows:
+            rows.append(row["blocked"])
+    return rows
+
+
+def built_lock() -> tuple[str, str]:
+    """The orbit the built lock fixture names, and the screen line its predicate reads."""
+    row = next(row for row in _load("fixtures.json")["fixtures"] if row["id"] == FIXTURE_BUILT)
+    return re.search(r"\bO\d\d\b", row["task"]).group(0), row["answer"]["value"]["screen"]
+
+
+def fixtures_steps() -> list[dict]:
+    """The script's steps, from the fixtures' file: each blocking row with no argument, then the lock row."""
+    return [{"wait_ms": 1500}, *({"command": row} for row in blocking_rows()),
+            {"command": LOCK_ROW, "argument": built_lock()[0]}, {"wait_ms": 500}]
+
+
+def row_labels() -> dict[str, str]:
+    """Each row's label as the status line says it: the table's, or command-labels.json's word where it has one."""
+    relabel = json.loads((DESIGN / "command-labels.json").read_text(encoding="utf-8"))["labels"]
+    table = json.loads(TABLE.read_text(encoding="utf-8"))["commands"]
+    return {row["id"]: relabel.get(row["id"], row["label"]) for row in table}
+
+
+def expect_fixtures(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """E11 in sample mode: every row that blocks a fixture is refused as a build gap and locks nothing, and the lock
+    row of the built fixture makes the fixture's predicate true on the screen and in the rail's cells. `source` is
+    d02_run's data and holds no script, so the script's steps are read from its file."""
+    steps = fixtures_steps()
+    if glance.played(FIXTURES) != steps:
+        return ["the script's steps are not the fixtures' rows: " + json.dumps(steps)]
+    if len(dumps) != len(steps) + 1:
+        return [f"{len(dumps)} dumps for {len(steps)} steps"]
+    orbit, line = built_lock()
+    labels = row_labels()
+
+    def screen(dump: dict) -> list[str]:
+        return [part for group, text in dump.get("lines", []) if group != glance.FINDER for part in str(text).splitlines()]
+
+    def cell(dump: dict) -> dict:
+        rail = ((dump.get("d03") or {}).get("d") or {}).get("rail") or []
+        return next((c for c in rail if isinstance(c, dict) and c.get("id") == orbit), {})
+    problems = []
+    for at, step in enumerate(steps, start=1):
+        dump = dumps[at]
+        if step.get("command") in (None, LOCK_ROW):
+            continue
+        said = [text for group, text in dump.get("lines", []) if group == "frame"]
+        label = labels[step["command"]]
+        if not any(text.startswith(label + ": ") and BUILD_GAP.search(text) for text in said):
+            problems.append(f"step {at}: {step['command']} is not refused as a build gap: build its fixture, or name "
+                            f"the row that blocks it now")
+    for at, dump in enumerate(dumps[:-2]):
+        if line in screen(dump) or f"{orbit} lock: none" not in screen(dump) or cell(dump).get("lock") is not None:
+            problems.append(f"step {at}: {orbit} does not read as unlocked before its lock row")
+    for at in (len(dumps) - 2, len(dumps) - 1):
+        if line not in screen(dumps[at]) or cell(dumps[at]).get("lock") != "whole orbit":
+            problems.append(f"step {at}: after {LOCK_ROW} {orbit} the screen does not say {line!r}")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
-EXPECT: dict = {"d03-e-ladder": expect_ladder}
-IN_SAMPLE_MODE = {"d03-e-ladder"}
+# E10 (ADR-D03.63): the glance kit's scripts, one for each state of the kit, each with the kit's own expectation.
+GLANCE = glance.expectations()
+EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, FIXTURES: expect_fixtures, **GLANCE}
+IN_SAMPLE_MODE = {"d03-e-ladder", STAR, FIXTURES, *GLANCE}
 ON_FIXTURE: set = set()
 
 

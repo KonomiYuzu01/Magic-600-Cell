@@ -433,8 +433,10 @@ public static class CallLine
         return Math.Max(1, Math.Min(command.Arguments.Count, closed + 1));
     }
 
-    // A closed kind is one word: a choice between listed values, or an id.
-    private static bool Closed(string kind) => kind.Contains('|') || kind.TrimEnd('?').EndsWith("Id", StringComparison.Ordinal);
+    // A closed kind is one word: a choice between listed values, or an id. A union of references (a macro, a word or
+    // a correction by its name) is neither: a name may hold spaces, so it takes the rest of the line (ADR-D03 E12).
+    private static bool Closed(string kind) =>
+        kind.Contains('|') ? !kind.Split('|').All(part => part.Trim().EndsWith("Ref", StringComparison.Ordinal)) : kind.TrimEnd('?').EndsWith("Id", StringComparison.Ordinal);
 
     private static string Body(string text)
     {

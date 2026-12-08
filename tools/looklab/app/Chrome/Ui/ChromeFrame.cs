@@ -451,7 +451,9 @@ public sealed partial class ChromeFrame : Control
         get => previews;
         set
         {
-            if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; }
+            if (ReferenceEquals(previews, value)) return;
+            // The frame lets go of the one it held, and that one listens to the frame model no more.
+            if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; previews.Dispose(); }
             previews = value;
             if (previews != null) { previews.Changed += KeepsChanged; previews.Rest = LayoutRest; }
             dirty = true;

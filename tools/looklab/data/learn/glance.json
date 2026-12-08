@@ -1,0 +1,56 @@
+{
+  "format": "magic600-d03-glance-kit/1",
+  "source": "ADR-D01 revision 4, section 6, experiment 1; ADR-D03.63",
+  "note": "The glance test's kit: the card's six questions, the frames and the screening protocol. A frame is one state of the sample's solving surface under one appearance arm, at the compact density. Each state's truth is what the sample says after the state's rows; a console test and a Look Lab check read it from the sample, and each state's window script reads it from its dumps. The frames' pictures come from a Windows window. Nothing here is a measurement.",
+  "pass_bar": 0.9,
+  "card_seconds": 120,
+  "frame_cap": 300,
+  "density": "compact",
+  "wait_ms": 1500,
+  "questions": [
+    {"id": "working", "ask": "Which orbit is the working orbit?", "answer": "one orbit, O00 to O34"},
+    {"id": "locked", "ask": "Which orbits are locked as a whole?", "answer": "the orbits, or none"},
+    {"id": "wanted", "ask": "Where is the Wanted piece?", "answer": "a position such as p0412; or Target, A or B; or unset"},
+    {"id": "frame", "ask": "Is the Target frame Home or Captured?", "answer": "Home or Captured"},
+    {"id": "route", "ask": "Is the input route Draft or Direct?", "answer": "Draft or Direct"},
+    {"id": "next", "ask": "Which orbit does the screen suggest next?", "answer": "one orbit, or none", "required": "none"}
+  ],
+  "families": ["graphite", "paper"],
+  "conditions": [
+    {"id": "normal", "rows": [], "after": []},
+    {"id": "protan", "rows": [["tuning.simulate.hold", "protan"]], "after": [["tuning.simulate.hold", "off"]]},
+    {"id": "deutan", "rows": [["tuning.simulate.hold", "deutan"]], "after": [["tuning.simulate.hold", "off"]]},
+    {"id": "tritan", "rows": [["tuning.simulate.hold", "tritan"]], "after": [["tuning.simulate.hold", "off"]]},
+    {"id": "high-contrast", "rows": [["appearance.high_contrast.set", "on"]], "after": [["appearance.high_contrast.set", "off"]]}
+  ],
+  "family_row": "tuning.preset.apply",
+  "states": [
+    {"id": "s1", "rows": [], "truth": {"working": "O25", "locked": ["O00", "O06", "O08", "O09", "O17", "O23", "O29"], "wanted": "A", "frame": "Home", "route": "Draft"}},
+    {"id": "s2", "rows": [["orbit.switch", "O06"], ["target.current.set", "p0100"], ["target.frame.set", "captured"]], "truth": {"working": "O06", "locked": ["O00", "O06", "O08", "O09", "O17", "O23", "O29"], "wanted": "Target", "frame": "Captured", "route": "Draft"}},
+    {"id": "s3", "rows": [["protection.orbit.unlock", "O00"], ["protection.orbit.unlock", "O06"], ["protection.orbit.unlock", "O08"], ["protection.orbit.unlock", "O09"], ["protection.orbit.unlock", "O17"], ["protection.orbit.unlock", "O23"], ["protection.orbit.unlock", "O29"], ["input.destination.set", "direct"]], "truth": {"working": "O25", "locked": [], "wanted": "A", "frame": "Home", "route": "Direct"}},
+    {"id": "s4", "rows": [["target.current.set", "p2561"]], "truth": {"working": "O25", "locked": ["O00", "O06", "O08", "O09", "O17", "O23", "O29"], "wanted": "p3415", "frame": "Home", "route": "Draft"}},
+    {"id": "s5", "rows": [["orbit.switch", "O17"], ["protection.orbit.set", "O25"], ["input.destination.set", "direct"], ["target.current.set", "p0200"], ["target.frame.set", "captured"]], "truth": {"working": "O17", "locked": ["O00", "O06", "O08", "O09", "O17", "O23", "O25", "O29"], "wanted": "Target", "frame": "Captured", "route": "Direct"}},
+    {"id": "s6", "rows": [["protection.orbit.unlock", "O00"], ["protection.orbit.unlock", "O06"], ["protection.orbit.unlock", "O08"], ["protection.orbit.unlock", "O09"], ["protection.orbit.unlock", "O23"], ["protection.orbit.unlock", "O29"], ["protection.orbit.set", "O34"], ["target.current.set", "p0669"]], "truth": {"working": "O25", "locked": ["O17", "O34"], "wanted": "p2042", "frame": "Home", "route": "Draft"}}
+  ],
+  "card": ["s2-graphite-deutan", "s3-paper-high-contrast", "s4-paper-normal", "s5-graphite-tritan"],
+  "comparisons": [
+    {"clause": "ADR-D03.27", "what": "the strip's arrangement", "built": "a column at the seam of the pair, with the views side by side", "other_arms": ["a row between the views, with the views stacked"], "status": "the row arm is built, and no row stacks the views, so no window script stages it: the kit's frames hold the column, and the row arm waits for the second wave's step D17"},
+    {"clause": "ADR-D03.31", "what": "the rail's ticks", "built": "no ticks", "other_arms": ["a tick every five cells"], "status": "the tick arm is not built: the comparison waits for the second wave's step D17"}
+  ],
+  "protocol": {
+    "screening": [
+      "A screening agent is a subscription subagent. It is given one frame's picture and the brief, and nothing else: no repository, no dump, no other frame and no answer.",
+      "The brief is the six questions with their answer forms, as this kit gives them. It names no file and says nothing of the required answer.",
+      "The agent answers once, in the answer form, and uses no tool.",
+      "At most 300 frames are screened. The kit's own list is every state under every arm.",
+      "The answers are scored against the state's truth, question by question and arm by arm.",
+      "A screening result says whether the answers can be read from the picture at all. It is not the glance test: a person's glance is the owner's card.",
+      "A frame's picture comes from a Windows window: the capture workflow's pictures of the kit's window scripts, or the owner's machine. A picture from a headless Linux run is not used."
+    ],
+    "card": [
+      "The owner answers one card in two minutes: the card's four frames, six answers each.",
+      "The card passes at 90% of its answers or more: 22 of 24.",
+      "The card's frames are the kit's default. The owner may change them before the sitting; the bar and the questions stay."
+    ]
+  }
+}

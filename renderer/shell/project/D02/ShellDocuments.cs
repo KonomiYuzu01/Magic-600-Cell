@@ -168,7 +168,9 @@ internal static class ShellDocuments
     {
         LogView? view = !sampleOn ? null : Views.TryGetValue(pane, out LogView? kept) && kept.Shows(document) ? kept : LogView.Of(document);
         if (view != null) Views[pane] = view; else Views.Remove(pane);
-        body.View(view);
+        // ADR-D03 D16: the view is of the contents at exit, the version that was checked. While the pane shows the
+        // file on disk the view's block is not shown; it keeps its place in the history.
+        body.View(document.ShowsDisk ? null : view);
     }
 
     /// <summary>ADR-D03 D11: why "Use this log's layout" cannot run now, or null. Outside sample mode it waits for K2.</summary>
@@ -213,7 +215,8 @@ internal static class ShellDocuments
         ShowImport();
         // A verified log opens as a free view bound to its saved state (ADR-D01.42, rev5); a log whose compile fails
         // carries no chip (rev6), and a script is an editor pane, no view of a state.
-        frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.Binding));
+        // ADR-D03 D16: the chip is the checked version's; the file on disk shown in its place carries none.
+        frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.ShowsDisk ? null : document.Binding));
         if (!frame.Model.IsOpen(pane)) frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right);
         else frame.Model.Activate(pane);
     }

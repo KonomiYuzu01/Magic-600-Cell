@@ -24,9 +24,210 @@ internal static partial class Program
         ("D03EDiagramUsesEveryLevelOnce", D03EDiagramUsesEveryLevelOnce),
         ("D03EAnArrowEnablesNothing", D03EAnArrowEnablesNothing),
         ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
+        ("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),
+        ("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),
+        ("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
+
+    // E10 (ADR-D03.63; ADR-D01 revision 4, section 6, experiment 1): the glance test's kit. The card has the six
+    // questions in the experiment's order, and the last one's required answer is "none". A frame is a state under a
+    // family and a condition, and the kit lists no more frames than its cap. Each state's rows run on the sample's
+    // model, and the truth the kit states for it is what the model then says: the working orbit, the orbits locked
+    // as a whole, where the Wanted piece is, the Target frame and the route.
+    private static void D03E10TheGlanceKitsStatesReadTrue()
+    {
+        using var kit = JsonDocument.Parse(File.ReadAllText(Path.Combine(D03ELearnFolder, "glance.json")));
+        JsonElement root = kit.RootElement;
+        Equal(root.GetProperty("format").GetString(), "magic600-d03-glance-kit/1", "the kit's format");
+        string[] questions = root.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("id").GetString()!).ToArray();
+        Check(questions.SequenceEqual(new[] { "working", "locked", "wanted", "frame", "route", "next" }), "the card's questions are not the experiment's six, in its order");
+        JsonElement last = root.GetProperty("questions").EnumerateArray().Last();
+        Check(last.GetProperty("required").GetString() == "none" && root.GetProperty("questions").EnumerateArray().Count(q => q.TryGetProperty("required", out _)) == 1,
+            "only the last question has a required answer, and it is none");
+        Equal(root.GetProperty("pass_bar").GetDouble(), .9, "the pass bar"); Equal(root.GetProperty("card_seconds").GetInt32(), 120, "the card's time");
+        string[] families = root.GetProperty("families").EnumerateArray().Select(f => f.GetString()!).ToArray();
+        Check(families.OrderBy(f => f, StringComparer.Ordinal).SequenceEqual(Directory.GetFiles(FileAt("data/design/themes"), "*.json").Select(Path.GetFileNameWithoutExtension).OrderBy(f => f, StringComparer.Ordinal)),
+            "the kit's families are not the design's theme families");
+        string[] conditions = root.GetProperty("conditions").EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToArray();
+        Check(conditions.SequenceEqual(new[] { "normal", "protan", "deutan", "tritan", "high-contrast" }), "the conditions are not normal, the three simulations and high contrast");
+        Check(conditions.Skip(1).Take(3).All(c => ColourMetric.Simulations.Contains(c)), "a simulation the product does not run");
+        Equal(root.GetProperty("density").GetString(), "compact", "the density");
+        JsonElement[] states = root.GetProperty("states").EnumerateArray().ToArray();
+        int frames = states.Length * families.Length * conditions.Length;
+        Check(frames > 0 && frames <= root.GetProperty("frame_cap").GetInt32() && root.GetProperty("frame_cap").GetInt32() == 300, $"{frames} frames against the cap");
+        var ids = new HashSet<string>(states.SelectMany(s => families.SelectMany(f => conditions.Select(c => $"{s.GetProperty("id").GetString()}-{f}-{c}"))));
+        string[] card = root.GetProperty("card").EnumerateArray().Select(f => f.GetString()!).ToArray();
+        Check(card.Length == 4 && card.Distinct().Count() == 4 && card.All(ids.Contains), "the card's frames are not four of the kit's");
+        Check(families.All(f => card.Any(c => c.Contains("-" + f + "-"))) && card.Any(c => c.EndsWith("-high-contrast", StringComparison.Ordinal))
+            && card.Any(c => ColourMetric.Simulations.Any(s => c.EndsWith("-" + s, StringComparison.Ordinal))), "the card does not cover both families, a simulation and high contrast");
+
+        var seen = new HashSet<string>(); var wrong = new List<string>();
+        foreach (JsonElement state in states)
+        {
+            string id = state.GetProperty("id").GetString()!;
+            var demo = new SolvingDemo(Atlas); var draft = new OperationDraft(); var set = new BlockSet(demo.State.Atlas); var locks = new PositionLocks();
+            foreach (JsonElement row in state.GetProperty("rows").EnumerateArray())
+            {
+                string command = row[0].GetString()!; string? argument = row[1].ValueKind == JsonValueKind.Null ? null : row[1].GetString();
+                string? why = command switch
+                {
+                    "orbit.switch" => demo.SwitchOrbit(argument),
+                    "target.frame.set" => demo.SetFrame(argument),
+                    "target.current.set" => demo.SetTarget(argument),
+                    "input.destination.set" => draft.SetRoute(argument),
+                    BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow => BlockKeys.Run(command, argument, demo, set, locks, null, out _),
+                    _ => "the kit names a row this test does not run",
+                };
+                Equal(why, null, $"{id}: {command} {argument}");
+            }
+            SolvingState s = demo.State;
+            string place = s.WantedPlace();
+            string truth = string.Join(" | ", OrbitAtlas.Name(s.Orbit),
+                string.Join(",", OrbitRailModel.Cells(s, true).Where(c => c.Protection.HasFlag(ProtectionKinds.Orbit)).Select(c => c.Id)),
+                place.Length == 0 ? "unset" : place.StartsWith("at ", StringComparison.Ordinal) || place.StartsWith("in ", StringComparison.Ordinal) ? place.Substring(3) : place,
+                s.Frame.ToString(), draft.Route.ToString());
+            JsonElement stated = state.GetProperty("truth");
+            string kitSays = string.Join(" | ", stated.GetProperty("working").GetString(), string.Join(",", stated.GetProperty("locked").EnumerateArray().Select(o => o.GetString())),
+                stated.GetProperty("wanted").GetString(), stated.GetProperty("frame").GetString(), stated.GetProperty("route").GetString());
+            if (kitSays != truth) wrong.Add($"{id}: the kit says {kitSays}; the sample says {truth}");
+            Check(Regex.IsMatch(truth.Split(" | ")[2], @"^(p\d{4}|Target|A|B|unset)$"), $"{id}: the Wanted piece's place reads {place}");
+            seen.Add(truth);
+        }
+        Check(wrong.Count == 0, string.Join("; ", wrong));
+        // The states differ, so a frame's answers cannot be carried over from another's.
+        Check(seen.Count == states.Length, "two states of the kit have the same answers");
+        Check(states.Select(s => s.GetProperty("truth").GetProperty("working").GetString()).Distinct().Count() >= 3
+            && states.Any(s => s.GetProperty("truth").GetProperty("locked").GetArrayLength() == 0) && states.Any(s => s.GetProperty("truth").GetProperty("locked").GetArrayLength() > 1)
+            && new[] { "Home", "Captured" }.All(f => states.Any(s => s.GetProperty("truth").GetProperty("frame").GetString() == f))
+            && new[] { "Draft", "Direct" }.All(r => states.Any(s => s.GetProperty("truth").GetProperty("route").GetString() == r)),
+            "the states do not vary the working orbit, the locks, the frame and the route");
+    }
+
+    // E11 (D03-L-06; PV-4): the fixture of the level whose row the sample now carries out. lv4-protect names an orbit
+    // and its predicate is that orbit's line of the rail's screen text. The line is not on the start's rail; no lock,
+    // block or solving row run without its argument, one to five times, makes it true, and X locks only the rail
+    // cell it is hovered on; the orbit's lock row with the named orbit makes it true and says so. The finder reads
+    // the typed row. Every fixture still blocked names a row that neither the solving surface, the lock rows nor the
+    // setup rows carry out.
+    private static void D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked()
+    {
+        OrbitAtlas atlas = Atlas;
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        Check(ladder.Fixtures.TryGetValue("lv4-protect", out LearnFixture? fixture) && fixture.Built && fixture.Level == "LV4" && fixture.State == "mid-solve"
+            && fixture.Kind == LearnAnswerKind.Predicate && fixture.Predicate.Count == 1, "lv4-protect is not a built predicate fixture of LV4 on the mid-solve state");
+        Check(ladder.Level("LV4")!.Fixture == "lv4-protect" && ladder.Blocked("LV4") == null && ladder.Try("LV4") && ladder.OpenFixture?.Id == "lv4-protect", "Try on LV4 does not open its fixture");
+        string name = Regex.Match(fixture!.Task!, @"\bO\d\d\b").Value; int orbit = int.Parse(name.Substring(1), System.Globalization.CultureInfo.InvariantCulture);
+        string line = fixture.Predicate["screen"];
+        Equal(line, name + " lock: whole orbit", "the predicate is not the named orbit's whole-orbit line");
+        string Line(SolvingDemo d) => OrbitRailModel.Lines(OrbitRailModel.Cells(d.State, true), true).First(l => l.StartsWith(name + " ", StringComparison.Ordinal));
+        Equal(Line(new SolvingDemo(atlas)), name + " lock: none", "the named orbit is not open at the start");
+
+        foreach (string row in new[] { BlockKeys.OrbitSetRow, BlockKeys.OrbitUnlockRow, BlockKeys.ProtectRow, BlockKeys.ReleaseRow, BlockKeys.AddRow, BlockKeys.RemoveRow, BlockKeys.NextRow })
+            for (int presses = 1; presses <= 5; presses++)
+            {
+                var d = new SolvingDemo(atlas); var blocks = new BlockSet(atlas); var locks = new PositionLocks();
+                for (int i = 0; i < presses; i++) BlockKeys.Run(row, null, d, blocks, locks, null, out _);
+                Check(Line(d) != line, $"{row} without its argument, run {presses} time(s), locks {name}");
+            }
+        foreach (string command in D03ESolvingCommands)
+            for (int presses = 1; presses <= 5; presses++)
+            {
+                var d = new SolvingDemo(atlas);
+                for (int i = 0; i < presses; i++) D03ESolve(d, command, null);
+                Check(Line(d) != line, $"{command} without its argument, run {presses} time(s), locks {name}");
+            }
+        var demo = new SolvingDemo(atlas);
+        Check(BlockKeys.OnRail(BlockKeys.ProtectRow, null, null, demo.State) == null, "X with no rail cell hovered runs an orbit's lock");
+        Check(BlockKeys.OnRail(BlockKeys.ProtectRow, null, orbit, demo.State) == (BlockKeys.OrbitSetRow, name), "X on the named orbit's cell is not its lock row");
+        Equal(BlockKeys.Run(BlockKeys.OrbitSetRow, name, demo, new BlockSet(atlas), new PositionLocks(), null, out string said), null, "the lock row with the named orbit");
+        Equal(said, $"Locked {name}: whole orbit");
+        Equal(Line(demo), line, "after its lock row the named orbit's line is not the predicate's");
+        Equal(ladder.Check("lv4-protect", LearnReading.State(new Dictionary<string, string> { ["screen"] = Line(demo) }))?.Passed, true);
+
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        TypedCall? call = CallLine.Read("> " + BlockKeys.OrbitSetRow + " " + name, registry);
+        Check(call != null && call.Command == BlockKeys.OrbitSetRow && call.Argument == name, $"the typed lock row reads as {call?.Command} with {call?.Argument ?? "no argument"}");
+
+        var blocked = ladder.Fixtures.Values.Where(f => !f.Built).ToList();
+        Sequence(blocked.Select(f => f.Id).OrderBy(id => id, StringComparer.Ordinal),
+            new[] { "lv1-locate", "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv7-macro", "lv9-reuse" }, "the blocked fixtures changed");
+        foreach (LearnFixture f in blocked)
+            Check(registry.Commands.ContainsKey(f.Blocked!) && !D03ESolvingCommands.Contains(f.Blocked!) && !BlockKeys.Handles(f.Blocked!) && !SetupSearch.Ids.Contains(f.Blocked!),
+                $"{f.Id} is blocked by {f.Blocked}, which the sample carries out");
+    }
+
+    // E12 (ADR-D03.62; T3-Q10): one whole star cycle on the sample's model, part by part, as the fixture lv8-star asks.
+    // The solver names the Target and reads the strip; the setup search answers for the named Target; the star's word
+    // is the Template bound to the strip's roles, and it joins Core; a setup row fills Prepare and Cleanup around it
+    // and never an empty Core; the check passes in both modes, so the draft can be committed; in chronological order
+    // the word is the setup, the star's word and the setup undone. Every row of this Target passes its check, so a
+    // unit may take any row. The typed call of each row is read as the finder reads it: a macro's name takes the rest
+    // of the line, in the bare form and in the echoed call form.
+    private static void D03E12AStarCycleOnTheSample()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        Check(ladder.Fixtures.TryGetValue("lv8-star", out LearnFixture? fixture) && fixture.Built && fixture.Level == "LV8" && fixture.State == "mid-solve"
+            && fixture.Kind == LearnAnswerKind.Predicate, "lv8-star is not a built predicate fixture of LV8 on the mid-solve state");
+        string position = Regex.Match(fixture!.Task!, @"\bp\d{4}\b").Value;
+        Check(fixture.Predicate.Count == 1 && fixture.Predicate["screen"] == position, "the predicate does not read the named Target on the last screen");
+        // LV8's own check stays transfer only: the level names no fixture, and Try opens its card.
+        Check(ladder.Level("LV8")!.Fixture == null && ladder.Try("LV8") && ladder.OpenFixture == null, "Try on LV8 opens a fixture");
+
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        SetupRows.AddDrafts(registry, File.ReadAllText(FileAt("data/design/command-rows-d02.json")));
+        const string star = "Three-cycle on roles";
+        foreach ((string typed, string command, string? argument) in new (string, string, string?)[]
+        {
+            ("> target.current.set " + position, "target.current.set", position), ("> setup.search", SetupSearch.Search, null),
+            ("> macro.add " + star, "macro.add", star), ("macro.add(\"" + star + "\");", "macro.add", star), ("> macro.add", "macro.add", null),
+            ("> setup.row.use 1", SetupSearch.Use, "1"), ("> operation.execute", "operation.execute", null),
+            // A choice between listed values and an id stay one word each.
+            ("> protection.policy.set strict", "protection.policy.set", "strict"), ("> buffer.assign B p3599", "buffer.assign", "B:p3599"),
+        })
+        {
+            TypedCall? call = CallLine.Read(typed, registry);
+            Check(call != null && call.Command == command && call.Argument == argument, $"{typed} reads as {call?.Command} with {call?.Argument ?? "no argument"}");
+        }
+        var palette = new PaletteModel(registry, Keymap.Parse(File.ReadAllText(FileAt("data/design/keymap.json")), registry), (_, _) => null);
+        Equal(palette.AsTyped("macro.add(\"" + star + "\");"), "> macro.add " + star, "the echoed call as typed mode");
+        Check(palette.Find("macro.add(\"" + star + "\");") is [{ Command: "macro.add", Argument: star }], "the echoed call does not name the one row with the macro's name");
+
+        var demo = new SolvingDemo(Atlas);
+        SolvingState s = demo.State;
+        // Name and read.
+        Equal(demo.SetTarget(position), null, "naming the Target");
+        Check(s.Cells().First(c => c.Slot == "target").Value == position, "the strip's Target cell does not read the named position");
+        string wanted = s.WantedPlace();
+        Check(Regex.IsMatch(wanted, @"^at p\d{4}$") && wanted != "at " + position, "the strip does not read where the Wanted piece is: " + wanted);
+        // Set up: the search answers for the named Target, and a row fills nothing around an empty Core.
+        var setup = new SetupSearch(); var draft = new OperationDraft(); var library = new LibraryModel();
+        var asked = UserEvent.Click("Fill");
+        Equal(setup.Run(s, null), null, "the setup search");
+        Equal(setup.NamedLine(), "for " + position + ", the Target", "the setup slot's named line");
+        SetupResult found = setup.Current ?? throw new InvalidOperationException("the setup search shows no result");
+        Check(found.Rows.Count > 0 && setup.Fill("1", draft, asked) != null && draft.Count == 0, "a row filled an empty Core");
+        // Add: the star's word is the Template bound to the strip's roles, named by its binding.
+        (LibraryRecord? bound, string? why) = library.Macro(star, s);
+        if (bound == null) throw new InvalidOperationException("the Template does not bind to the strip: " + why);
+        Check(Regex.IsMatch(bound.Name, "^" + Regex.Escape(star) + @"\(Target " + position + @", A p\d{4}, B p\d{4}\)$"), "the bound word is not named by its binding: " + bound.Name);
+        Equal(library.Insert(draft, star, s), null, "adding the star's word");
+        Check(draft.Active == 1 && draft.Twists(1).SequenceEqual(bound.Word) && draft.Count == bound.Word.Count, "the star's word did not join Core");
+        // Fill, check and the word's order.
+        Equal(setup.Fill("1", draft, asked), null, "filling from row 1");
+        SetupRow row = found.Rows[0];
+        Check(draft.Twists(0).SequenceEqual(row.Word) && draft.Twists(2).SequenceEqual(row.Inverse) && draft.Twists(1).SequenceEqual(bound.Word), "the row did not fill Prepare and Cleanup around Core");
+        Check(draft.Word.SequenceEqual(row.Word.Concat(bound.Word).Concat(row.Inverse)), "the word is not the setup, the star's word and the setup undone, in that order");
+        Check(draft.Checked == CheckResult.Passed && draft.Result(CheckMode.Strict) == CheckResult.Passed && draft.StagedCheck().Status == PreviewStatus.Ready && draft.CanCommit,
+            "the star cycle's draft does not pass its check");
+        for (int n = 1; n <= found.Rows.Count; n++)
+        {
+            var other = new OperationDraft(); var again = new SetupSearch();
+            Check(library.Insert(other, star, s) == null && again.Run(s, null) == null && again.Fill(n.ToString(System.Globalization.CultureInfo.InvariantCulture), other, asked) == null && other.CanCommit,
+                $"row {n} of {position}'s setup does not pass the check");
+        }
+    }
 
     // A small ladder for the rules: two levels, a value fixture, a predicate fixture and a blocked one.
     private const string D03ELevels = """
@@ -61,10 +262,11 @@ internal static partial class Program
         Check(ladder.Levels.All(level => !ladder.Passed(level.Id) && !ladder.Transferred(level.Id)), "the sample store starts with a mark");
         Check(ladder.Selected == null && ladder.LastCheck == null, "a card or a check is open on load");
         // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
-        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 5);
-        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 9);
+        // E12: a sixth, the star cycle, which LV8 owns and does not name. E11: a seventh, LV4's, once blocked.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 7);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 8);
         Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
-        Check(ladder.Blocked("LV4")?.Blocked == "protection.orbit.set" && !ladder.Passed("LV3"), "LV4 is not blocked by its row");
+        Check(ladder.Blocked("LV6")?.Blocked == "operation.check" && ladder.Blocked("LV4") == null && !ladder.Passed("LV3"), "LV6 is not blocked by its row");
         // A repeated level, an over-long card and a fixture its level does not name are refused.
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"id\":\"LV3\"", "\"id\":\"LV0\""), D03EFixtures.Replace("\"level\":\"LV3\"", "\"level\":\"LV0\""), D03EProgress), "LV0");
         Refuse(() => new LearnLadder(D03ELevels.Replace("Find any command.", string.Join(' ', Enumerable.Repeat("word", 51))), D03EFixtures, D03EProgress), "LV0");
@@ -362,7 +564,7 @@ internal static partial class Program
             foreach (JsonElement f in fixtures.RootElement.GetProperty("fixtures").EnumerateArray())
                 if (f.GetProperty("state").ValueKind == JsonValueKind.String)
                     tasks[f.GetProperty("id").GetString()!] = (f.GetProperty("task").GetString()!, f.GetProperty("answer").GetProperty("value").ToString());
-        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted" }, "the built fixtures changed: walk the new ones too");
+        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv8-star" }, "the built fixtures changed: walk the new ones too");
         int Named(string id, string pattern) => int.Parse(Regex.Match(tasks[id].Task, pattern).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         int Orbit(string id) => Named(id, @"\bO(\d\d)\b");
         int Position(string id) => Named(id, @"\bp(\d{4})\b");
@@ -392,6 +594,7 @@ internal static partial class Program
                     Check(s.Orbit != Orbit(id), $"{at} makes {id}'s orbit O{Orbit(id):00} the working orbit");
                 Check(!(s.Orbit == working && s.Target == Position("lv5-wanted")), $"{at} names lv5-wanted's position as the Target");
                 Check(!(s.Orbit == working && s.BufferB == Position("lv5-buffer")), $"{at} names lv5-buffer's position as Buffer B");
+                Check(!(s.Orbit == working && s.Target == Position("lv8-star")), $"{at} names lv8-star's position as the Target");
             }
 
         string Cell(SolvingDemo d, string slot, bool detail) { StripCell c = d.State.Cells().First(x => x.Slot == slot); return detail ? c.Detail : c.Value; }

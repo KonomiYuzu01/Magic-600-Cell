@@ -242,7 +242,10 @@ class A4(unittest.TestCase):
         rows = text(PROJECT / "D03" / "RowsA.cs")
         dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
         dump = dump[:dump.index("\n    }") + 6]
-        self.assertNotRegex(dump, r"line\s*\[", "track A's dump writes a field")
+        # E11 (D03-T-08): the dump writes one object, `a`, of what the frame draws and no word says: the density, high
+        # contrast and the Draft line's lit route mark. Nothing undrawn joins it.
+        self.assertEqual(re.findall(r'\["([a-z_]+)"\] =', dump), ["density", "high_contrast", "route", "a"],
+                         "track A's dump writes a field that is not drawn")
         for undrawn in ("Opened", "Used", "UseCounts", "Pins", "Palette", "Disclosure"):
             lacks(self, undrawn, dump, f"the dump reads {undrawn}, which no control draws")
         # Minor 10 of Fable's CS: nothing in the shell reads the palette for track A, so RowsA holds none.

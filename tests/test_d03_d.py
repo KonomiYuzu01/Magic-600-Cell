@@ -1325,8 +1325,10 @@ class D14LogView(unittest.TestCase):
         for word in ("using Godot", "Commit", "Import", "Undo", "DocumentSet", "FrameModel", ".Edit(", "Revision"):
             self.assertNotIn(word, model, word)
         self.assertNotIn(" set; }", model.replace("private set; }", ""))
-        # The pane's chip is the document's binding, which the view never writes.
-        self.assertIn("frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.Binding));", text(self.HOST))
+        # The pane's chip is the document's binding, which the view never writes. The chip and the view are the
+        # checked version's: while the pane shows the file on disk (D16) it carries neither.
+        self.assertIn("frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.ShowsDisk ? null : document.Binding));", text(self.HOST))
+        self.assertIn("        body.View(document.ShowsDisk ? null : view);\n", text(self.HOST))
 
     def test_unknown_is_never_solved(self):
         model = text(self.MODEL)
@@ -1813,6 +1815,62 @@ class D16Restore(unittest.TestCase):
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");', lane)
+
+
+class Block6Read(unittest.TestCase):
+    """The four minors of block 6's read. The behaviour is the console test's (D03DAPathHasOneSpellingAndALogOneVersion)
+    and the Look Lab check's; these pin that a path has one spelling where paths are compared and written, that a
+    log's three rows wait while it holds two versions, that a comparison is of two documents by their ids, and that
+    the frame lets go of the layout previews it held."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model"
+
+    def test_a_path_has_one_spelling(self):
+        model = text(self.MODEL / "Documents.cs")
+        self.assertIn("    private static bool SamePath(string? left, string right) => left != null && string.Equals(NormalPath(left), NormalPath(right), "
+                      "StringComparison.OrdinalIgnoreCase);\n", model)
+        self.assertIn("        foreach (string part in path.Trim().Replace('\\\\', '/').Split('/'))\n", model)
+        self.assertIn('            if (part == "." || (part.Length == 0 && parts.Count > 0)) continue;\n', model)
+        self.assertIn('            if (part == ".." && parts.Count > 0 && parts[^1].Length > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);\n', model)
+        # A save writes under the one spelling, and a path that names nothing is refused before it.
+        write = model[model.index("    private void Write(Document doc, string path)"):]
+        self.assertIn("        path = NormalPath(path);\n", write[:write.index("store.Write(")])
+        self.assertIn('        SaveAsRow when NormalPath(argument!).Length == 0 => "give a path",\n', model)
+        # A file is read and opened under the one spelling, and no path of a document is compared as raw text.
+        self.assertIn("        if (store.Read(NormalPath(argument)) != null) return OpenRoute.Read;\n", model)
+        self.assertIn("        if (store.Read(NormalPath(path)) is not { } bytes) return Named(path) is { } named ? Active = named : null;\n        path = NormalPath(path);\n", model)
+        self.assertNotIn("string.Equals(doc.Path", model)
+        self.assertNotIn("store.Read(argument", model)
+
+    def test_a_log_that_holds_two_versions_waits_in_its_three_rows(self):
+        choice = text(self.MODEL / "Documents.cs")
+        self.assertIn('    public static string ChooseFirstOf(Document document) => document.Name + " changed on disk since the exit \u00b7 choose a version first";\n', choice)
+        self.assertIn("    public const string OnDisk = DiskChoice.ChooseFirst;\n", text(self.MODEL / "LogImport.cs"))
+        self.assertIn("        if (shown.DiskText != null) return DiskChoice.ChooseFirst;\n", text(self.MODEL / "LogLayout.cs"))
+        compare = text(self.MODEL / "LogCompare.cs")
+        self.assertIn("            if (log.DiskText != null) return DiskChoice.ChooseFirstOf(log);\n", compare)
+        self.assertIn("        shown.Facts is { } a && other.Facts is { } b && shown.DiskText == null && other.DiskText == null\n", compare)
+
+    def test_a_comparison_is_of_two_documents_by_their_ids(self):
+        compare = text(self.MODEL / "LogCompare.cs")
+        self.assertIn("    public string? ShownId { get; init; }\n    public string? OtherId { get; init; }\n", compare)
+        self.assertIn("        shown.Id == ShownId && other.Id == OtherId && shown.Name == Shown && other.Name == Other", compare)
+        self.assertIn("Entries(shown), Entries(other)) { ShownId = shown.Id, OtherId = other.Id }\n", compare)
+        # Nothing else in the library or the shell makes a comparison, so none there is without its ids.
+        made = "".join(text(p) for p in sorted((LAB / "app" / "Chrome").rglob("*.cs"))) + "".join(text(p) for p in sorted(PROJECT.rglob("*.cs")))
+        self.assertEqual(made.count("new LogComparison("), 1)
+
+    def test_the_frame_lets_go_of_the_previews_it_held(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        setter = frame[frame.index("    public LayoutPreviews? Previews\n"):]
+        setter = setter[:setter.index("\n    }\n")]
+        self.assertIn("            if (ReferenceEquals(previews, value)) return;\n", setter)
+        self.assertIn("previews.Changed -= KeepsChanged; previews.Rest = null; previews.Dispose(); }\n", setter)
+        self.assertLess(setter.index("ReferenceEquals(previews, value)"), setter.index("previews.Dispose()"))
+
+    def test_the_console_test_is_registered(self):
+        name = "D03DAPathHasOneSpellingAndALogOneVersion"
+        self.assertIn("        (nameof(%s), %s),\n" % (name, name), text(LAB / "tests" / "D03DTests.cs"))
 
 
 if __name__ == "__main__":

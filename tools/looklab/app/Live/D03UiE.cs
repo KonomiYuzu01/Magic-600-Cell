@@ -18,6 +18,161 @@ internal static class D03UiE
         // The checkout root, which the harness passes first (Entry.cs).
         string root = OS.GetCmdlineUserArgs()[0];
         CheckLadder(host, frame, root, fault);
+        CheckStarCycle(frame, root, fault);
+        CheckGlance(frame, root, fault);
+    }
+
+    // E10 (ADR-D03.63): the glance kit's states on sample data, through the lab's rows, which the shell's sample mode
+    // runs too. After each state's rows the screen says what the kit states for it, read as the kit's reader reads a
+    // frame's dump (renderer/shell/glance.py, truth): the orbits locked as a whole from the rail's lines, where the
+    // Wanted piece is and the Target frame from the strip's cells. The working orbit and the route are the model's.
+    // Each state starts from the lab's own state, which the lab gets back.
+    private static void CheckGlance(ChromeFrame frame, string root, string fault)
+    {
+        using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "tools/looklab/data/learn/glance.json")));
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        string layout = frame.Workspace, stored = frame.Model.Store();
+        SolvingState first = solve.Demo.State;
+        int orbit = first.Orbit; int? target = first.Target;
+        var whole = Enumerable.Range(0, OrbitAtlas.Count).Where(o => first.Residuals[o].Protection.HasFlag(ProtectionKinds.Orbit)).ToHashSet();
+        static System.Text.RegularExpressions.Match Match(string text, string pattern) => System.Text.RegularExpressions.Regex.Match(text, pattern);
+        string Said()
+        {
+            frame.Flush();
+            List<string> words = ScreenText.Of(frame).SelectMany(line => line.Text.Split('\n')).ToList();
+            string locked = string.Join(",", words.Select(w => Match(w, @"^(O\d\d) lock: whole orbit$")).Where(m => m.Success).Select(m => m.Groups[1].Value).Distinct().OrderBy(o => o, StringComparer.Ordinal));
+            int at = words.FindIndex(w => w == "Wanted" || w.StartsWith("Wanted \u00b7 ", StringComparison.Ordinal));
+            string wanted = "?";
+            if (at >= 0)
+            {
+                List<string> after = words.Skip(at + 1).Take(3).ToList();
+                var place = after.Select(w => Match(w, @"^(?:at (p\d{4})|in (Target|A|B))$")).FirstOrDefault(m => m.Success);
+                wanted = place != null ? (place.Groups[1].Success ? place.Groups[1].Value : place.Groups[2].Value) : after.FirstOrDefault() == "unset" ? "unset" : "?";
+            }
+            int cell = words.FindIndex(w => w == "Target frame" || w.StartsWith("Target frame \u00b7 ", StringComparison.Ordinal));
+            string kind = cell >= 0 && cell + 1 < words.Count ? words[cell + 1] : "?";
+            return string.Join(" | ", OrbitAtlas.Name(solve.Demo.State.Orbit), locked, wanted, kind, solve.Draft.Route.ToString());
+        }
+        // A row as the shell's sample mode runs it: the lock rows go to the solving sample (RowsA), the rest to the kit.
+        void Row(string command, string? argument)
+        {
+            if (BlockKeys.Handles(command)) solve.BlockKey(command, argument, command); else kit.Run(command, argument);
+        }
+        // The Target another orbit had when a state arrived in it; that orbit gets it back before the lab leaves it.
+        int? arrived = null;
+        void Restore()
+        {
+            kit.Run("target.frame.set", "home");
+            if (solve.Demo.State.Orbit != orbit) solve.Demo.State.Target = arrived;
+            kit.Run("orbit.switch", OrbitAtlas.Name(orbit));
+            kit.Run("target.frame.set", "home");
+            if (target is int t) solve.Demo.SetTarget(OrbitAtlas.Position(t));
+            kit.Run("input.destination.set", "draft");
+            foreach (int o in Enumerable.Range(0, OrbitAtlas.Count))
+            {
+                bool now = solve.Demo.State.Residuals[o].Protection.HasFlag(ProtectionKinds.Orbit);
+                if (now != whole.Contains(o)) Row(now ? BlockKeys.OrbitUnlockRow : BlockKeys.OrbitSetRow, OrbitAtlas.Name(o));
+            }
+        }
+        try
+        {
+            frame.SelectWorkspace("solve"); frame.Flush();
+            string start = Said(); int states = 0;
+            foreach (System.Text.Json.JsonElement state in file.RootElement.GetProperty("states").EnumerateArray())
+            {
+                string id = state.GetProperty("id").GetString()!;
+                Require(Said() == start, fault, id + " does not start from the lab's own state: " + Said());
+                foreach (System.Text.Json.JsonElement row in state.GetProperty("rows").EnumerateArray())
+                {
+                    Row(row[0].GetString()!, row[1].ValueKind == System.Text.Json.JsonValueKind.Null ? null : row[1].GetString());
+                    if (row[0].GetString() == "orbit.switch") arrived = solve.Demo.State.Target;
+                }
+                System.Text.Json.JsonElement truth = state.GetProperty("truth");
+                string stated = string.Join(" | ", truth.GetProperty("working").GetString(), string.Join(",", truth.GetProperty("locked").EnumerateArray().Select(o => o.GetString())),
+                    truth.GetProperty("wanted").GetString(), truth.GetProperty("frame").GetString(), truth.GetProperty("route").GetString());
+                Require(Said() == stated, fault, $"{id}: the screen says {Said()}; the kit states {stated} ({frame.Message})");
+                Restore(); states++;
+            }
+            int frames = states * file.RootElement.GetProperty("families").GetArrayLength() * file.RootElement.GetProperty("conditions").GetArrayLength();
+            GD.Print($"LOOKLAB_D03_GLANCE states={states} frames={frames}");
+        }
+        finally
+        {
+            Restore();
+            frame.SelectWorkspace(layout); frame.Model.Apply(stored); frame.Flush();
+        }
+    }
+
+    // E12 (ADR-D03.62; T3-Q10): one whole star cycle on sample data, through the lab's rows, which the shell's sample
+    // mode runs too. The solver names the Target and reads the strip, runs the setup search for it, adds the star's
+    // word to Core (the Template bound to the strip's roles), fills Prepare and Cleanup from a row, reads the check
+    // and commits with the table's row. Each part is read from the screen's words, as the fixture's rule reads a
+    // unit's dumps (renderer/shell/d03_e.py, cycle_missing). The lab's session gets its history, its Target and its
+    // layout back.
+    private static void CheckStarCycle(ChromeFrame frame, string root, string fault)
+    {
+        LearnLadder ladder = LearnLadder.Load(Path.Combine(root, "tools/looklab/data/learn"));
+        Require(ladder.Fixtures.TryGetValue("lv8-star", out LearnFixture? fixture) && fixture.Built && fixture.Task != null, fault, "the star cycle has no built fixture");
+        string position = System.Text.RegularExpressions.Regex.Match(fixture!.Task!, @"\bp\d{4}\b").Value;
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        string layout = frame.Workspace, stored = frame.Model.Store();
+        SolvingState state = solve.Demo.State;
+        int? target = state.Target; int entries = demo.Moves.Entries.Count;
+        Require(solve.Demo.Index == 0 && solve.Draft.Count == 0 && demo.Preview.Pending == null, fault, "the lab is not at the mid-solve state with an empty draft and no preview");
+        List<string> Screen() { frame.Flush(); return ScreenText.Of(frame).Select(line => line.Text).ToList(); }
+        // The lab's clock, held here: a commit waits for the preview's settle interval (ADR-D01.11).
+        Func<double> clock = demo.Clock; double now = 1000;
+        // A strip cell reads its word and then its value, as the driver's rule reads them.
+        static bool Reads(List<string> words, string slot, string value) =>
+            Enumerable.Range(0, Math.Max(0, words.Count - 1)).Any(i => (words[i] == slot || words[i].StartsWith(slot + " \u00b7 ", StringComparison.Ordinal)) && words[i + 1] == value);
+        bool Matches(string text, string pattern) => System.Text.RegularExpressions.Regex.IsMatch(text, pattern);
+        try
+        {
+            demo.Clock = () => now;
+            frame.SelectWorkspace("solve"); frame.Flush();
+            // Name and read: the strip's Target cell reads the position, and the strip says where its Wanted piece is.
+            kit.Run("target.current.set", position);
+            List<string> named = Screen();
+            Require(Reads(named, "Target", position), fault, "the strip's Target cell does not read " + position + ": " + string.Join(" | ", named.Take(60)));
+            Require(named.Contains(state.WantedPlace()) && Matches(state.WantedPlace(), @"^at p\d{4}$"), fault, "the strip does not read where the Wanted piece is");
+            // Set up: the search answers for the named Target.
+            kit.Run(SetupSearch.Search, null);
+            Require(Screen().Contains("for " + position + ", the Target") && solve.Setup.Current is { Rows.Count: > 0 }, fault, "the setup slot does not show rows for the named Target: " + frame.Message);
+            // Add: the star's word joins Core, and the screen says which Target it is bound to.
+            kit.Run("macro.add", "Three-cycle on roles");
+            string added = frame.Message ?? "";
+            Require(Matches(added, "^Core: .+\\(Target " + position + ", A p\\d{4}, B p\\d{4}\\) added \\(4 twists in the draft\\)$") && Screen().Contains(added), fault,
+                "the screen does not say the star's word joined Core for the named Target: " + added);
+            // Fill and check: the row around Core; the draft line's chip reads the check in force, passed; the draft is
+            // staged as the preview, ready.
+            kit.Run(SetupSearch.Use, "1");
+            int twists = solve.Draft.Count;
+            string filled = "Setup row 1: Prepare and Cleanup set around Core (" + twists + " twists in the draft)";
+            List<string> staged = Screen();
+            Require(frame.Message == filled && staged.Contains(filled) && twists > 4, fault, "the row did not fill Prepare and Cleanup around Core: " + frame.Message);
+            Require(staged.Contains("Net \u00b7 passed") && demo.Preview.Pending is { Source: "draft", Status: PreviewStatus.Ready } pending && pending.Moves.Count == twists, fault,
+                "the screen does not read the check as passed on the staged draft");
+            // Commit: not while the preview has just changed; after the settle interval it is one History entry, named
+            // as the driver's rule reads it, and the draft is empty again.
+            kit.Run("operation.execute", null);
+            Require(frame.Message == "Not committed: " + PreviewModel.JustChanged && demo.Moves.Entries.Count == entries, fault, "a preview that has just changed was committed: " + frame.Message);
+            now += 2 * PreviewModel.Settle;
+            kit.Run("operation.execute", null);
+            string committed = frame.Message ?? "";
+            Require(Matches(committed, "^Committed \\S+: operation \\(" + twists + " twists\\) \\(" + twists + " moves\\)$") && Screen().Contains(committed), fault,
+                "the screen does not say the operation was committed: " + committed);
+            Require(demo.Moves.Entries.Count == entries + 1 && demo.Preview.Pending == null && solve.Draft.Count == 0, fault, "the commit is not one History entry that empties the draft");
+            GD.Print("LOOKLAB_D03_STAR_CYCLE parts=6 twists=" + twists);
+        }
+        finally
+        {
+            demo.Clock = clock;
+            if (demo.Preview.Pending != null) demo.Preview.Discard();
+            solve.Draft.Clear();
+            if (demo.Moves.Entries.Count > entries) kit.Run("session.undo", null);
+            if (target is int t) solve.Demo.SetTarget(OrbitAtlas.Position(t));
+            frame.SelectWorkspace(layout); frame.Model.Apply(stored); frame.Flush();
+        }
     }
 
     // E2 (rows D03-L-03, D03-L-06; PV-1): the ladder is a third column of the Learn pane; a card opens as visible words;

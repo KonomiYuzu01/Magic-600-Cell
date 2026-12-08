@@ -1,7 +1,7 @@
 {
   "format": "m600-d03-batch/1",
   "batch": 1,
-  "note": "ADR-D03's public reference batch (E-F8; re-run gate 1): one known-good unit per unit of the re-run, each naming its item through the command finder's typed mode, the only key being the finder's (command.find), which every profile's brief lists. The cloud rehearsal plays it through solve_test.py as run.ps1 does, on a free runner; each unit must play and complete, which needs a dump that shows the named item.",
+  "note": "ADR-D03's public reference batch (E-F8; re-run gate 1): one known-good unit per unit of the re-run, each naming its item through the command finder's typed mode, the only key being the finder's (command.find), which every profile's brief lists. The cloud rehearsal plays it through solve_test.py as run.ps1 does, on a free runner; each unit must play and complete, which needs a dump that shows the named item. ref18 (build step E12) is the star cycle's unit: it types each row of one whole cycle in the finder and completes only when its dumps show every part of the cycle. ref19 (build step E11) is LV4's unit: it types the orbit's lock row for the orbit its fixture names and completes when the last dump's rail reads that orbit as locked whole.",
   "units": [
     {"id": "ref01", "kind": "solve", "profile": "novice", "fixture": "lv3-residual", "script": "scripts/ref01.json", "seed": 0, "lane": "chrome", "sealed": false},
     {"id": "ref02", "kind": "solve", "profile": "novice", "fixture": "lv3-unknown", "script": "scripts/ref02.json", "seed": 0, "lane": "chrome", "sealed": false},
@@ -19,6 +19,8 @@
     {"id": "ref14", "kind": "solve", "profile": "expert", "fixture": "lv3-unknown", "script": "scripts/ref14.json", "seed": 0, "lane": "chrome", "sealed": false},
     {"id": "ref15", "kind": "solve", "profile": "expert", "fixture": "lv5-wanted", "script": "scripts/ref15.json", "seed": 0, "lane": "chrome", "sealed": false},
     {"id": "ref16", "kind": "solve", "profile": "expert", "fixture": "lv5-buffer", "script": "scripts/ref16.json", "seed": 0, "lane": "chrome", "sealed": false},
-    {"id": "ref17", "kind": "solve", "profile": "researcher", "fixture": "lj1-cap", "script": "scripts/ref17.json", "seed": 0, "lane": "window", "sealed": false}
+    {"id": "ref17", "kind": "solve", "profile": "researcher", "fixture": "lj1-cap", "script": "scripts/ref17.json", "seed": 0, "lane": "window", "sealed": false},
+    {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star", "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref19", "kind": "solve", "profile": "novice", "fixture": "lv4-protect", "script": "scripts/ref19.json", "seed": 0, "lane": "chrome", "sealed": false}
   ]
 }

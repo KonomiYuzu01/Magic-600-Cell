@@ -1,0 +1,15 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "novice/lv4-protect",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 2000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> protection.orbit.set O12"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800}
+  ],
+  "note": "Reference for novice/lv4-protect: the finder's typed mode runs the orbit's lock row for O12; the last dump's rail reads O12 lock: whole orbit."
+}

@@ -22,7 +22,8 @@ public sealed class LogImport
     public const string NotAsked = "no import is asked on the document shown";
     public const string Words = "it takes confirm or cancel";
     public const string AskedAlready = "it is asked already: Confirm or Cancel on the log's pane";
-    public const string OnDisk = "the file changed on disk since its check: open it again";
+    // ADR-D03 D16: a log that holds two versions is imported only after the solver chooses one.
+    public const string OnDisk = DiskChoice.ChooseFirst;
     public const string SolversOwn = "Confirm is the solver's own action: press Confirm on the log's pane";
     // The press of the bar's Confirm is the one user event that confirms an import: a click named by BarInput. The
     // host makes it where the press arrives; nothing here makes a user event.

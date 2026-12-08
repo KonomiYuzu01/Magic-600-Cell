@@ -2582,8 +2582,9 @@ Block 5: 31 hours, 5 steps.
   - The word stays beside each set-kind glyph until the glyph reads alone at 16 px (the integrator's reading of
     A3, 7 December 2026); the owner's sitting judges that.
   - Left for the art line: the drawings (`docs/progress/1.0/adr-d03-art-hooks.md`).
-  - Not placed by any step: `block.mark.*` (attained, protected, selected), which ADR-D03.23 puts in the views
-    and on Library rows. C8 draws the block outlines and anchors only. It is listed for the integrator.
+  - Not placed here: `block.mark.*` (attained, protected, selected), which ADR-D03.23 puts in the views and on
+    Library rows. C8 draws the block outlines and anchors only. The marks are step C22 of the second wave
+    (section 12.7).
   - Checks: one console test; one Look Lab check (the three places, on and off); pins; the window script
     `d03-d-instruments` (the rail and the Library; the focus-layer editor opens only with a bound state, so its
     kinds are the Look Lab check's). The owner's sitting takes row 66.
@@ -2615,6 +2616,15 @@ Block 5: 31 hours, 5 steps.
   - The sample has one changed file, `sweep.6cs`, so the window script chooses `keep`; `file` is the console
     test's and the Look Lab check's.
   - Outside sample mode the row waits for K2 with the other document rows.
+  - After the read of block 6 (four minors, fixed at the start of block 7):
+    - A path has one spelling wherever it is compared, read or written (`DocumentSet.NormalPath`: no outer spaces,
+      `/` between parts, no `.` part, `..` taken with the part before it), so a save as under another spelling of
+      the document's own path waits for the choice too.
+    - A log that holds two versions waits for the choice in import, layout and compare, and while its pane shows
+      the file on disk it carries no view block and no chip: both belong to the contents at exit.
+    - A comparison names its two documents by their ids, so two logs of one name and the same bytes are not taken
+      for each other.
+    - The frame disposes the layout previews it replaces.
   - Left for K2: the real document store and its file watcher (a change while the program runs); a view of the
     two versions side by side, if the owner's sitting asks for one.
   - Checks: one console test; one Look Lab check (the bar alone, in a pane laid out as a document's); pins; the
@@ -2631,6 +2641,45 @@ Block 6: 57 hours, 10 steps.
   runs the word where it can; the time is labelled a model until K2 measures it.
 - **If the build cannot deliver it:** E9 falls back to the per-star budget with the count table (the card's option
   B), and the human and machine times per star are measured in K2. The ADR says so.
+- **As built** (`cycle_missing` in `renderer/shell/d03_e.py`, `cycled` in `renderer/shell/solve_test.py`):
+  - The fixture is `lv8-star`, on the sample's mid-solve state: complete one star cycle for p2561 in the working
+    orbit. p2561 is not reached by five presses of the Target key from the state's own Target, so naming it is
+    part of the task. LV8 in `levels.json` still names no fixture, and its Try opens its card as before.
+  - A unit completes the fixture only when its screens show six parts in order. Each is read from a line the
+    window draws, never from a field the driver could fill:
+    - named: the strip's Target cell reads the position;
+    - set up: the setup slot's line reads "for p2561, the Target";
+    - added: the Core line names the star's word bound to that Target and the two Buffers;
+    - filled: the setup row's line says Prepare and Cleanup are set around Core, with the draft's twist count;
+    - checked: the draft line's chip reads "Net · passed" or "Strict · passed";
+    - committed: the last screen reads "Committed", with the same twist count.
+  - Set up and added may come in either order after the naming. The fill comes after both, the check is read on
+    any screen from the fill on, and the commit is on a later screen, the last one. The finder's own lines are not
+    read: a line typed there is a request, not a result.
+  - The driver's record of the unit lists the parts that are missing (`cycle_missing`), so a failed attempt says
+    where the cycle stopped.
+  - The public reference batch has an 18th unit, `ref18` (practitioner, `lv8-star`). It goes through the finder's
+    typed mode for each of the five rows, because `setup.search`, `macro.add` and `setup.row.use` have no key.
+  - The window script `d03-e-star` runs the same cycle by row in sample mode; its expectation is the same rule.
+  - Two defects found on the way, both fixed:
+    - A typed call split a macro's name at its spaces, so `macro.add Three-cycle on roles` named no macro. An
+      argument whose kind is a union of references (`macro.add`, `operation.check`, `operation.preview`) now takes
+      the rest of the line. A choice between listed words and an id stay one word.
+    - `macro.add`'s line gave the Template's name, not its binding, so the screen did not say which Target the
+      word was for. It now gives the bound macro's name.
+  - A commit within the settle interval of the preview's last change (0.4 s) is refused, as before. The scripts
+    wait before they commit, and E9 counts the interval as system response time.
+  - Known limits, for E9, E11 and the sitting:
+    - The canvas does not run the word in sample mode: the commit changes the sample's state at once. The machine
+      time per star is therefore a model until K2.
+    - LV8's card discloses no rows, and three of the cycle's five rows have no key. A unit that reads only its
+      card cannot find them except through the finder. E11 records this as a finding of the learning curve; no row
+      or key is added here.
+    - No script here plays the commit key (Ctrl+Enter) on the sample's preview in the shell.
+  - Checks: one console test (the fixture, the typed calls, the cycle on the models); one Look Lab check, which
+    also checks that the commit inside the settle interval is refused (`LOOKLAB_D03_STAR_CYCLE`); the rule on
+    synthetic screens, in order and with each part missing or out of place; the driver on synthetic plays; pins;
+    the reference batch's own check. The owner's sitting takes row 68.
 - **Machine:** L, F. 6 hours.
 
 **E9. Track B's estimate.** ADR-D03.62; T3-Q10 (A); D03-T-04.
@@ -2641,17 +2690,158 @@ Block 6: 57 hours, 10 steps.
   scramble under each of the two targeting policies (follow the buffers' occupants, or take Targets in position-id
   order), stratified by orbit, and the sum is given as the interval between them. With no fixture from E12, only the
   per-star budget and the table of counts. It prints no verdict.
+- **As built** (`estimate` and `klm` in `renderer/shell/solve_test.py`; `renderer/shell/star_counts.py` and its table,
+  `renderer/shell/d03_estimate/star-counts.json`):
+  - The star counts are counted on the public model, not taken from the round's record.
+    - `star_counts.py` runs the retained 0.4 model headless on the package's own scramble of 1,000 twists, with the
+      model's own planner, and applies every star with its full collateral. It reads the model and writes only its
+      table.
+    - The orbits are solved in an order in which no star moves a piece of an orbit already solved. Each count ends
+      with the whole puzzle solved, which the tool checks against the model.
+    - The table gives, for each orbit and policy, the insertions' stars, the wrong frames left at Home, the stars
+      that turn the buffers' own pieces, the twists of all the star words together and the longest star word. It
+      names its inputs by digest and its production command.
+    - The whole count takes about twenty minutes. A test counts the first orbit again on the real model each time
+      the driver's tests run, and checks the table's inputs against the files.
+  - What the count gives on this scramble, for 176,520 pieces:
+    - following the buffers: 174,138 stars (0.99 a piece) and 14,167 wrong frames;
+    - position-id order: 346,096 stars (1.96 a piece) and 14,139 wrong frames;
+    - the expected number of wrong frames is 14,470, as the ADR says;
+    - a base star runs from 56 twists (O25) to 12,294 (O34), as the ADR says.
+  - For the owner's bound these counts give 62.0, 53.3, 31.2 and 28.8 seconds a star, and 122.4 at the three-cycle
+    floor. ADR-D03.62 carries the round's 61, 53, 31, 28 and 122 (a private record, not recomputed there). The
+    public count now stands beside them; the difference is the scramble's own.
+  - The human time for one star is the keystroke-level model's. Its operators have the published values (a key
+    press 0.28 s, a point 1.10 s, a hand between keys and mouse 0.40 s, a button down or up 0.10 s, a mental act
+    1.35 s).
+    - Every played unit's record carries the physical time of its script (`klm`): its keys and its clicks. A wait
+      is the window's, not the solver's.
+    - The estimate takes the fastest star cycle a unit of the run completed, and adds one mental act for each of
+      the cycle's six parts.
+    - The settle interval adds no wait: the mental act before the commit is longer than 0.4 s.
+  - The machine time for one star is a model with two ends, by what the canvas does with the word after the
+    commit: the word is applied at once (no time, as sample mode does today), or every twist of the orbit's longest
+    star word is shown at the design's durations (220 ms, then 110 ms a twist). K2 measures which holds.
+  - The overhead for an orbit is a declared minute. Thirty-five of them change neither end.
+  - The report's `estimate` carries the label "estimate on sample data", the counts, the human time with its
+    cycle, eight cases (two policies, with and without transfers, two machine ends), the interval between the least
+    and the greatest, and a row for each orbit at the two ends. It holds no verdict, and no branch that gives hours
+    names the bound.
+  - With no completed cycle in the run it gives only the budget per star for the bound, and the counts (the card's
+    other option).
+  - Two things decide the size of the result, and both are K2's to settle:
+    - the keys of the cycle. The reference unit types its five rows in the finder: 118 keys, 41 seconds with the
+      six mental acts. Three of the five rows have no key (E12).
+    - whether the canvas plays a long star word. A word of 12,294 twists shown at 110 ms a twist takes 22 minutes.
+  - Left for K2: the measured human and machine times, the Expert's declared policy, the overhead, and counts on
+    more than one scramble.
+  - Checks: the model's operators and the settle interval pinned to the product's source; the estimate with and
+    without a completed cycle, both ends recomputed by hand from the table; the table's inputs, order and sums; the
+    first orbit counted again on the real model.
 - **Machine:** L. 6 hours.
 
 **E10. The glance test's kit.** ADR-D03.63; T3-Q11 (A); D03-T-05.
 - **Add:** the card's six questions, the frame list (both families, colour-vision simulation, high contrast, compact
   density) and the screening protocol for subscription subagents, at most 300 frames. The frames themselves come from
   a Windows window (section 12.6).
+- **As built:**
+  - **The kit** is `tools/looklab/data/learn/glance.json`. It holds the card's six questions, word for word
+    revision 4's experiment 1 (the working orbit; the orbits locked as a whole; where the Wanted piece is; Home or
+    Captured; Draft or Direct; and which orbit the screen suggests next, whose required answer is "none"), the
+    states, the appearance arms, the screening protocol and the owner's card. It sits in the learn tree beside the
+    fixtures, so the shell's build copies it with that tree; nothing in the product reads it.
+  - **The frames.** A frame is one state of the sample's solving surface under one arm: six states, both families
+    (graphite and paper) and five conditions (normal, the protan, deutan and tritan simulations, and high contrast),
+    at the compact density, which is the shipped default. That is 60 frames, under the cap of 300. The states vary
+    every answer the sample can vary: the working orbit (O25, O06, O17), the whole-orbit locks (the sample's seven,
+    none, eight, two), the Wanted piece (in A, in the Target, at a position), the Target frame and the route.
+  - **The truths** are what the sample says after a state's rows, and three readers hold the kit to them. A console
+    test (`D03E10TheGlanceKitsStatesReadTrue`) runs the rows on the sample's model. A Look Lab check runs them on
+    the lab's frame, with the lock rows routed as the shell's sample mode routes them, and reads the screen's words
+    (`LOOKLAB_D03_GLANCE states=6 frames=60`). Each window script's expectation reads its dumps.
+  - **The window scripts** are `d03-e-glance-s1` to `s6`, one per state, written from the kit by
+    `python renderer/shell/glance.py --write` (`--check` says whether they are current). A script runs its state's
+    rows and then each of the ten arms, each held for 1.5 seconds, and the capture workflow plays a script by its
+    name. Its expectation (`renderer/shell/d03_e.py`) holds, for each frame, that the dump is the wait's, shows the
+    family and the simulation the frame names, and says the kit's working orbit, whole-orbit locks, Wanted place and
+    Target frame.
+  - **Found by the first capture play** (a light Windows runner, 8 December 2026). The product starts in the
+    family of the system's light or dark setting (ADR-D01.50), so a script that only stepped to the next family
+    showed the families in an order that depends on the machine. A script now names each family before its arms,
+    the first one too, by applying the shipped tuning preset of the family's name (`tuning.preset.apply`), and the
+    kit's own rules hold each family to such a preset. The runner hands an expectation its own data and never the
+    script, so the glance scripts' and `d03-e-fixtures`' expectations read their script from its file; the tests
+    call both as the runner calls them.
+  - **The screening.** `glance.py --brief` prints what a screening agent is given with one picture: the six
+    questions and their answer forms, with no truth, no required answer, no state and no file's name. `glance.py
+    --score FILE` scores a file of answers by question, by family and by condition against the 90% bar. A question
+    left unanswered is wrong, the last one too. The protocol's seven sentences are in the kit: one picture and the
+    brief and nothing else, one answer, no tool, at most 300 frames, and a screening result is never the glance
+    test.
+  - **The owner's card** is four of the frames (`s2-graphite-deutan`, `s3-paper-high-contrast`, `s4-paper-normal`,
+    `s5-graphite-tritan`): 24 answers in two minutes, passing at 22. The owner may change the frames before the
+    sitting; the bar and the questions stay.
+  - **Known limits.**
+    - A dump does not say the route, the density or high contrast, so a script's expectation cannot hold a frame
+      to them. The route's truth is held on the model and on the lab's frame only. E11 adds the fields.
+    - The states are states of the sample. Revision 4 asks for frames from fresh data, which waits for K2.
+    - The test cannot compare yet. ADR-D03.31's tick arm is not built. ADR-D03.27's row arm is built (the strip
+      lies as a row between the views when the views are stacked), and no row stacks the views, so no window script
+      stages it. The kit names both under `comparisons`, and step D17 of the second wave adds them (section 12.7).
+      Until then the frames confirm the built arrangement only.
+    - No frame is captured here, no screening is run and no card is answered. A frame's picture comes from a
+      Windows window: the capture workflow's pictures of the six scripts, or the owner's machine (sitting row 22).
+  - Checks: `tests/test_d03_e.py` (the kit's rules, the scripts written from the kit, a frame's dump read against
+    the kit, the brief, the scoring, the staging), LookLab.Tests and the Look Lab check `d03-ui`.
 - **Machine:** L. 4 hours.
 
 **E11. Fixtures and dumps for what the build now carries.** D03-L-06, D03-T-08.
 - **Add:** fixtures for the levels whose surfaces blocks 1 to 6 built, and the dump fields each new surface needs.
   The acceptance run's sealed list is written after the build, and the binding rule of section 0.5 holds.
+- **As built:**
+  - **Which fixtures could be built.** Nine fixtures were blocked, each by the row its level's task needs. Each row
+    was traced through the shell's sample mode. One is carried out now: `protection.orbit.set`, which the shell
+    routes to the sample's lock rows (A14). The other seven rows (`object.locate`, `twist.apply`, `operation.check`,
+    `macro.save`, `operation.reuse`, `set.save`, `keymap.edit`) have no handler in the shell or the sample, and are
+    answered "not in this build yet". So one fixture is built and eight stay blocked: lv1-locate, lv2-return,
+    lv6-draft, lv7-macro, lv9-reuse, lv11-sets, lv12-keys and lv13-orient. Rows near them are carried out (the
+    Draft line's route, phase, policy, preview and commit; position protection), but none completes a blocked
+    level's task, and no part-fixture is invented for one (PV-4).
+  - **lv4-protect** is built on the mid-solve state: "Lock orbit O12 as a whole orbit." Its answer is a predicate
+    on the last screen, the named orbit's line of the rail's screen text, which reads "none" at the start and
+    "whole orbit" after the row. LV4's Try now opens it. The fixtures' file holds seven built fixtures and eight
+    blocked ones.
+  - **The driver.** A screen predicate now matches one line of a text of several, because the rail gives its 35
+    lock lines as one text. The novice takes lv4-protect as its own level's unit, and the three profiles after it
+    take it as practice. `renderer/shell/d03_reference/` gains ref19, the novice's unit, which types the lock row
+    in the finder: 19 units. The driver's tests and the cloud rehearsal's unit on a fixture that is not built
+    (u02, one line of `tools/cloud/windows/rehearsal_d03.py`) now name lv6-draft, which still is not.
+  - **The build marks are held to the product** by one window script in sample mode, `d03-e-fixtures`, whose
+    steps are the fixtures' file's: each blocking row is run and must be refused as a build gap, in the words the
+    driver counts as one, and must lock nothing; then the lock row must make lv4-protect's predicate true on the
+    screen and in the rail's cells. When a later build carries out a blocking row, the script fails and says to
+    build that fixture.
+  - **Dump fields.** `d03.a` is new, for what the frame draws and no word says: the density and high contrast
+    that the frame's tokens were resolved with, and the Draft line's lit route mark, written only while the
+    sample's Draft line is shown. The glance scripts' expectations now hold each frame to its density, to high
+    contrast on or off, and to the kit's route, which closes E10's first limit. Track A's dump still writes
+    nothing that no control draws (part 1's read). The other surfaces of blocks 1 to 6 were checked against the
+    dump: the views' arrangement, the whole-orbit locks and the check chip's words are in it already. The
+    protected positions, the Library's records that are not shown and the key map's edits are not, and no
+    expectation reads them, so no field is added for them.
+  - **A finding of the learning curve**, from E12, with no row or key added here. LV8's card discloses no rows.
+    Of the star cycle's five rows, `setup.search`, `macro.add` and `setup.row.use` have no key, so a unit that
+    reads only its card finds them through the finder alone. The sitting's row 68 asks the owner about both.
+  - **The sealed list** is not written here. The acceptance run's list is Fable's to write after the build,
+    outside a build session's reach, and section 0.5's binding rule holds: a binding may reword a defect and may
+    never weaken it. What it binds to is now in place: the fixtures' file, the levels' file and the glance kit.
+  - **Known limits.** The refusal words of the seven blocking rows were read from the shell's source and not
+    from a run. The window script, ref19 and the new dump fields have no Windows evidence until CI's full tier
+    and the cloud rehearsal's reference mode play them.
+  - Checks: one console test (the fixture on the sample's model, the rows that cannot lock the orbit without it,
+    the typed row, the eight blocked rows); `tests/test_d03_e.py` (the fixture, the script from the file, its
+    expectation on synthetic dumps, the dump's pins); `tests/test_solve_test.py` (the predicate on a rail text,
+    the reference unit); `tests/test_d03_a.py` (track A's dump). The shell's C# compiles offline on Linux.
 - **Machine:** L, F. 8 hours.
 
 Block 7: 24 hours, 4 steps.
@@ -2699,7 +2889,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 19 | The block map's outlines, the moved outline of a selected History entry and the tint after an adoption | C8, C14, C16 |
 | 20 | Dragging a pane to a refused zone; a layout preview's Apply and Dismiss | C18, C20 |
 | 21 | The radial drag editor and the Grip frame radial's two-key paths, by hand | A15, A18 |
-| 22 | The glance test's frames, captured from the window; then the owner's two-minute card | E10 |
+| 22 | The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (60 frames; `python renderer/shell/glance.py --frames` lists them). Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. For the strip's row arm, stack the views with the pair's own button | E10 |
 | 23 | Cold start: the time the window holds the foreground (33 s on the run's instance) | the re-run's machine findings |
 | 24 | The renderer gate with the full chrome, the preview view and four panes | section 2, GS row 11; ADR-D03, section 9 |
 | 25 | The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it | B7, B8 |
@@ -2745,6 +2935,9 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
 | 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
+| 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
+| 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
+| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Save as macro", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11 |
 
 ### 12.7 The second wave
 
@@ -2789,7 +2982,32 @@ Rows outside those 21 that stay open:
 - **Closed:** D03-G-01 (point 12) has no recorded content, and the owner does not recall it (7 December 2026).
   Nothing is built, and it reopens if its content is found.
 
-At A1's size midpoints the second wave and the commit-key step are about 45 agent hours.
+One step joins the second wave from ADR-D03's own clauses, so that no clause is left unplaced (the integrator's
+answer of 7 December 2026 to block 6's list):
+
+**C22. Block marks in the views and on Library rows.** ADR-D03.23; ADR-D01.69; D03-C-14 (the marks), D03-C-15 (the
+rest).
+- **Add:** `block.mark.*` beside each block's outline in a view's block map, and before the name on the Library's
+  block rows: attained, protected and selected, as separate marks, each from what the sample says of the block. Each
+  is ADR-D01.77's placeholder square, drawn through the one drawing call every placeholder uses. By hooks to C8's
+  layer and to the Library, off until the shell's sample mode asks, as D15's are. A block in none of the three
+  states draws no mark, and a state the sample cannot tell draws none and is named in the step's record.
+- **Machine:** L, F. 5 hours.
+
+One more joins it from E10, so that the glance test can compare what ADR-D03.27 and .31 leave to it:
+
+**D17. The glance test's other arms.** ADR-D03.27, .31, .63; T3-Q1 (A), T3-Q5 (B); D03-S-03, D03-S-05.
+- **Add:** the rail's tick arm, a tick every five cells, as a switch of the sample's rail that is off by default and
+  that no stored layout keeps: ADR-D03.31's default stays "no ticks", and the arm exists only for the comparison.
+  The strip's row arm is built already (the strip lies as a row between the views when the views are stacked), and
+  no row stacks the views, so a window script cannot stage it: the step gives the kit's scripts a way to it without
+  a new row in the command table (a sample layout whose views are stacked, set by the layout row the shell has), or
+  it lists a draft row request.
+- **Then:** the kit (`tools/looklab/data/learn/glance.json`) gains the two arms as conditions of each state, its
+  scripts are written again, and the frame list stays under the cap of 300.
+- **Machine:** L, F; the frames are window rows. 4 hours.
+
+At A1's size midpoints the second wave and the commit-key step are about 45 agent hours, and C22 and D17 add about 9.
 
 ### 12.8 Estimate
 
@@ -2805,7 +3023,7 @@ At A1's size midpoints the second wave and the commit-key step are about 45 agen
 | **Part 2** | **50** | **271** | **7** |
 
 - **How large the remaining build is:** about 271 agent hours in 50 steps, so 50 commits plus 7 failing-check
-  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 45 hours
+  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 54 hours
   after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.
 - **At the measured pace.** D02's build was estimated at about 210 agent hours in 36 steps and ran in about five
