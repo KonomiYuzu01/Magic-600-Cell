@@ -199,7 +199,8 @@ public static class ShellSlice
     }
 
     // The acceptance run of 8 December 2026 (A10): `named` is false while Local draws its default cap and no cap is named.
-    public static string? Line(int? cap, bool named) => cap == null ? null
+    // The slice's own state dump keeps its line as it was (named by default).
+    public static string? Line(int? cap, bool named = true) => cap == null ? null
         : Model.Line(cap, ShellTurn.Cap == cap && ShellTurn.Row is null, named);
 
     /// <summary>Local's slots: 2 draws both layers (or the outside copy while split), 3 the inside copy.</summary>

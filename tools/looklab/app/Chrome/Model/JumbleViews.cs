@@ -196,8 +196,8 @@ public sealed class CutSlice
         var keys = Split ? "outside | inside (release " + SplitKey + " to join)" : "hold " + SplitKey + " to split";
         if (!named) return $"Cut slice at cap {c}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
         if (blocked) return $"Cut slice at cap {c} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
-        var named = Named is { } n && n.Cap == c ? $" · named: cap {n.Cap} twist {n.Item}" : "";
+        var twist = Named is { } n && n.Cap == c ? $" · named: cap {n.Cap} twist {n.Item}" : "";
         return $"Cut slice at cap {c}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
-            + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{named}";
+            + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
     }
 }
