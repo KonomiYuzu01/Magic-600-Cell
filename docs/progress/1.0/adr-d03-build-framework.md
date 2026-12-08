@@ -3674,6 +3674,12 @@ Not built, with the reason:
   while another panel covers the draft line is passed over, and a typed word that the commit row's id begins with is
   taken as the commit's, as the finder runs an abbreviated row. What the draft was under the panel, and which row an
   abbreviation shared by several ids ran, join what the rule does not see.
+- The capture of this branch failed the log comparison's window script at step 16, and no code was at fault. The
+  frame has one notice line, the sample session's ten-second task says its end there, and in that run it fell after
+  the step's own line; in main's capture it fell 0.4 s before it. The D expectations now pass one step of a run over
+  where the frame reads the task's end (`said_problems` in `d03_d.py`); a second such step is still a problem. The
+  A, B and C expectations read the same line and can meet the same race. A dump that records what the frame said
+  since the dump before would settle it for every script, and is not built.
 - B-9: a write or a rename that raises takes its part file away again. Withholding every raw file of a run that
   holds a rooted path is not built: `godot.log` and the run's session folder were not checked on a green Windows
   unit, and a path there would withhold a file in every unit.

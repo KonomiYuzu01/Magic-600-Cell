@@ -1129,6 +1129,35 @@ class D12LogCompare(unittest.TestCase):
             broken = json.loads(json.dumps(dumps))
             break_it(broken)
             self.assertTrue(any(word in p for p in d.expect_log_compare(broken, {}, None)), word)
+        # The capture of 8 December 2026: the sample task's end took the frame's one notice line after step 16 said
+        # its own, and the step failed on a line that was said. Where the task's end stands, one step is passed over.
+        end_of_task = ["frame", d.SAMPLE_TASK_END]
+
+        def task_ends_at(*steps):
+            run = json.loads(json.dumps(dumps))
+            for i in steps:
+                self.assertEqual(run[i]["lines"][-1], ["frame", d.LOG_COMPARE_SAID[i]])
+                run[i]["lines"][-1] = list(end_of_task)
+            return d.expect_log_compare(run, {}, None)
+        for i in d.LOG_COMPARE_SAID:
+            self.assertEqual(task_ends_at(i), [], i)
+        # The task ends once: a second step that reads its end has not said its own line.
+        second = task_ends_at(16, 17)
+        self.assertEqual(len(second), 1)
+        self.assertIn("step 17: the frame does not say", second[0])
+        # A step that says nothing is still a problem, with or without the task's end elsewhere.
+        silent = json.loads(json.dumps(dumps))
+        silent[16]["lines"].pop()
+        self.assertTrue(any("step 16: the frame does not say" in p for p in d.expect_log_compare(silent, {}, None)))
+        silent[12]["lines"][-1] = list(end_of_task)
+        self.assertEqual([p[:8] for p in d.expect_log_compare(silent, {}, None)], ["step 16:"])
+        # The words the rule stands on: the task's name, its end's words, and the line that says them in the frame.
+        inspect = text(LAB / "app" / "Live" / "SampleInspect.cs")
+        self.assertIn('public const string SampleTask = "orbit census (sample)";', inspect)
+        self.assertIn("Feedback.Ended += task => frame.Say(TaskFlash.Words(task), task.State != TaskState.Ok);", inspect)
+        self.assertIn('public static string Words(TaskItem task) => $"Task {task.State.ToString().ToLowerInvariant()}: {task.Name}";',
+                      text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs"))
+        self.assertEqual(d.SAMPLE_TASK_END, "Task ok: orbit census (sample)")
 
     def test_console_and_look_lab_checks_carry_d12(self):
         name = "D03D12TwoLogsCompareAtTheLevelNamed"
