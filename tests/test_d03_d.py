@@ -1033,7 +1033,7 @@ class D12LogCompare(unittest.TestCase):
         self.assertIn('private const string CompareWaiting = "waits for K2\'s replay of two logs (ADR-D03.42)";', documents)
         self.assertIn("if (!sampleOn) return CompareWaiting;", documents)
         handler = documents[documents.index("internal static void Compare(string? argument)"):documents.index("private static void ShowCompare()")]
-        self.assertIn("if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
+        self.assertIn("if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
         self.assertIn("dropped = LogCompare.Lay(frame.Model, pane, beside, zone);", handler)
         # The row is refused where the same drop would change nothing, by the same lay on a copy of the frame.
         self.assertIn("LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);", documents)
@@ -2193,6 +2193,24 @@ class OutsideReview(unittest.TestCase):
     """The outside review of 8 December 2026 (one round on main 9ba082e1): its findings on the shell's documents and
     views. The shell is compiled and not run here, so these pin the lines; the behaviour is the console tests'
     (D03Review*)."""
+
+    def test_b4_a_dragged_tab_compares_its_own_log(self):
+        # The review's case: the endgame log saved as other/mid.sample-log and dragged compared the first log named
+        # mid.sample-log, because the drop's row carried the name and its handler looked the name up again.
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        drag = documents[documents.index("    private static PaneDragRules TabDrag("):documents.index("    private static Document? draggedLog;")]
+        self.assertRegex(drag, r"draggedLog = dragged;\s+try\s+\{\s+Run\?\.Invoke\(LogCompare\.Row, [^;]+;\s+\}\s+finally\s+\{\s+draggedLog = null;\s+\}")
+        self.assertIn("            return compared == dragged.Id;\n", drag)
+        self.assertIn("    private static Document? Other(DocumentSet set, string name) =>\n"
+                      "        draggedLog is { } dragged && set.Documents.Contains(dragged) && string.Equals(dragged.Name, name, StringComparison.OrdinalIgnoreCase)\n"
+                      "            ? dragged : set.Named(name);\n", documents)
+        # Both the row's reason and its handler take the document that way, and no other line looks a log up by name.
+        self.assertIn("        Document? other = Other(set, name);\n", documents)
+        self.assertIn("        if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;\n", documents)
+        self.assertEqual(documents.count("set.Named("), 1)
+        # The model's lookup is the first by path, then by id or name: the reason a name alone cannot stand for a tab.
+        model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn("        return opened.FirstOrDefault(doc => SamePath(doc.Path, name))\n", model)
 
     def test_b5_a_dump_names_a_document_without_its_folder(self):
         # A saved document's id is its path, and the dump wrote the id of every tab. Each id the dump writes now goes

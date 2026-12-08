@@ -250,7 +250,7 @@ internal static class ShellDocuments
         (DropZone zone, string? name) = LogCompare.Read(argument);
         // No name closes the comparison shown; with none shown the row needs the other log's name.
         if (name == null) return Comparing(frame, set) ? null : LogCompare.Reason(set.Active, null, zone);
-        Document? other = set.Named(name);
+        Document? other = Other(set, name);
         if (LogCompare.Reason(set.Active, other, zone) is { } why) return why;
         if (!Comparing(frame, set) || other!.Id != compared) return null;
         FrameModel probe = LayoutPreviews.CopyOf(frame.Model);
@@ -273,7 +273,7 @@ internal static class ShellDocuments
             return;
         }
         Document shown = set.Active;
-        if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;
+        if (Other(set, name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;
         if (PaneOf(shown) is not { } beside || PaneOf(other) is not { } pane) return;
         DocumentBody body = BodyOf(pane);
         body.Show(other, set.Problems());
@@ -334,10 +334,28 @@ internal static class ShellDocuments
                 frame.Say(why, true);
                 return false;
             }
-            Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));
+            // The row's argument is the name the solver reads; the handler takes the dragged document itself.
+            draggedLog = dragged;
+            try
+            {
+                Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));
+            }
+            finally
+            {
+                draggedLog = null;
+            }
             return compared == dragged.Id;
         });
     }
+
+    // The outside review's B-4: two open logs may have one file name (the same name in two folders), and a name
+    // finds the first of them. A dragged tab is its own document, so while its drop runs the row, the row's handler
+    // takes that document for its name. A typed row names a log as before: its path first, then its id or name.
+    private static Document? draggedLog;
+
+    private static Document? Other(DocumentSet set, string name) =>
+        draggedLog is { } dragged && set.Documents.Contains(dragged) && string.Equals(dragged.Name, name, StringComparison.OrdinalIgnoreCase)
+            ? dragged : set.Named(name);
 
     public static void Dump(Utf8JsonWriter json)
     {
