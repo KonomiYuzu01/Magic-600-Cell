@@ -1976,7 +1976,14 @@ class D18ViewDrag(unittest.TestCase):
         self.assertNotIn("SetInputAsHandled", shell[shell.index(followed):shell.index(camera)])
         follow = shell.split("    private bool FollowViewDrag(InputEvent input)\n")[1].split("\n    /// <summary>")[0]
         self.assertNotIn("SetInputAsHandled", follow)
-        for line in ("                if (!button.Pressed) return _viewDrag.Release();\n",
+        # Before the chrome exists there is no frame to start the drag from: the press stays the click's, so its
+        # release selects. The guard stands after the release and before the press arms.
+        guard = "                if (_chrome is null) return false;\n"
+        released = "                if (!button.Pressed) return _viewDrag.Release();\n"
+        self.assertEqual(follow.count(guard), 1)
+        self.assertLess(follow.index(released), follow.index(guard))
+        self.assertLess(follow.index(guard), follow.index("_viewDrag.Press("))
+        for line in (released,
                      "                var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;\n",
                      "                return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),\n"
                      "                    button.CtrlPressed, button.Position.X, button.Position.Y);\n",
@@ -1986,8 +1993,31 @@ class D18ViewDrag(unittest.TestCase):
                      "                return true;\n"):
             self.assertIn(line, follow)
         # The hover is the one at the press's own pixel: a press no motion brought there reads none from another.
-        self.assertIn("    public static Picked? HoverAt((uint X, uint Y) at) => _hover == at ? HoverAtPointer : null;\n",
-                      text(PROJECT / "D02" / "ShellPick.cs"))
+        pick = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertIn("    public static Picked? HoverAt((uint X, uint Y) at) => _hover == at && !_viewMoved ? HoverAtPointer : null;\n",
+                      pick)
+        # A view that moved (camera, zoom or pan) voids the hover in hand and the one in flight for the press; a
+        # hover asked on a later frame brings it back. The hover's own readers keep their rule.
+        self.assertIn("    public static void ViewMoved()\n"
+                      "    {\n"
+                      "        _viewMoved = true;\n"
+                      "        _askedBeforeMove = null;\n"
+                      "        foreach (var asked in Pending)\n"
+                      "            if (asked.HoverAt != null) _askedBeforeMove = asked.Ticket;\n"
+                      "    }\n", pick)
+        self.assertIn("            else if (hoverAt == _hover)\n"
+                      "            {\n"
+                      "                _pickedHoverAt = hoverAt;\n"
+                      "                if (t != _askedBeforeMove) _viewMoved = false;\n", pick)
+        self.assertIn("    public static Picked? HoverAtPointer => _pickedHoverAt == _hover ? Hover : null;\n", pick)
+        self.assertEqual(pick.count("_viewMoved"), 4)
+        # The shell says so where it sends each of the three, before the frame the next hover asks on.
+        self.assertEqual(shell.count("D02.ShellPick.ViewMoved();\n"), 3)
+        for sent in ("            _camera.Dirty = false;\n            turning.Dirty = false;\n            D02.ShellPick.ViewMoved();\n",
+                     "D02.ShellJumble.Zoom.Factor(view)));\n                D02.ShellPick.ViewMoved();\n",
+                     "        _panSent[view] = pan;\n        D02.ShellPick.ViewMoved();\n"):
+            self.assertIn(sent, shell)
+        self.assertLess(shell.rindex("D02.ShellPick.ViewMoved();"), shell.index("D02.ShellPick.Step(library, _host)"))
         # The release that ends a reference drag is no click.
         self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned && !carried:", shell)
         self.assertIn("                D03.RowsD.ViewDrag = _viewDrag;\n", shell)

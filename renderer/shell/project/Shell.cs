@@ -782,7 +782,7 @@ public partial class Shell : Control
     /// sticker is the hover pick at the press's own pixel, once it has returned; with no pick there, or another piece's,
     /// the press is the camera's. Past the camera's three pixels the frame starts a drag that carries the sticker's
     /// typed reference (<see cref="Magic600.Chrome.ScriptDrag.Carry"/>). Answers true for an event that belongs to
-    /// the reference drag.
+    /// the reference drag. Before the chrome exists it answers false for every press, so a click still selects.
     /// </summary>
     private bool FollowViewDrag(InputEvent input)
     {
@@ -790,6 +790,8 @@ public partial class Shell : Control
         {
             case InputEventMouseButton { ButtonIndex: MouseButton.Left } button:
                 if (!button.Pressed) return _viewDrag.Release();
+                // With no chrome there is no frame to start the drag from, so the press stays the click's.
+                if (_chrome is null) return false;
                 var pressed = SurfacePoint(button.Position) is { } at ? D02.ShellPick.HoverAt(at) : null;
                 return _viewDrag.Press(Magic600.Chrome.ViewDrag.Reference(D02.ShellPick.Selection?.Piece, pressed?.Piece, pressed?.Sticker),
                     button.CtrlPressed, button.Position.X, button.Position.Y);
@@ -1192,6 +1194,7 @@ public partial class Shell : Control
         }
         Require(library, "m6h_set_view_pan", library.SetViewPan(_host, view, pan.X, pan.Y));
         _panSent[view] = pan;
+        D02.ShellPick.ViewMoved();
     }
 
     private void WireGrip()
@@ -1352,6 +1355,7 @@ public partial class Shell : Control
             }
             _camera.Dirty = false;
             turning.Dirty = false;
+            D02.ShellPick.ViewMoved();
         }
         if (D02.ShellJumble.On)
         {
@@ -1362,6 +1366,7 @@ public partial class Shell : Control
             foreach (var view in D02.ShellJumble.Zoom.TakeDirty())
             {
                 Require(library, "m6h_set_view_shape", D02.ShellShape.ApplyZoom(library, _host, view, D02.ShellJumble.Zoom.Factor(view)));
+                D02.ShellPick.ViewMoved();
             }
             // The owner's pan (1 December 2026) follows each view's pane and zoom, and goes to the core when it changes
             // (SendPan, the core's ABI 11): the core moves the view's picture inside its pane.

@@ -160,6 +160,7 @@ public static class ShellPick
             else if (hoverAt == _hover)
             {
                 _pickedHoverAt = hoverAt;
+                if (t != _askedBeforeMove) _viewMoved = false;
                 if (Hover != picked)
                 {
                     Hover = picked;
@@ -180,8 +181,23 @@ public static class ShellPick
     public static Picked? HoverAtPointer => _pickedHoverAt == _hover ? Hover : null;
 
     /// <summary>ADR-D03 D18: the hover ID at <paramref name="at"/>, when the pointer rests on that pixel and its pick
-    /// has returned. A press that no motion brought to its pixel (a script's, a pen's) reads no hover from another.</summary>
-    public static Picked? HoverAt((uint X, uint Y) at) => _hover == at ? HoverAtPointer : null;
+    /// has returned. A press that no motion brought to its pixel (a script's, a pen's) reads no hover from another, and
+    /// after <see cref="ViewMoved"/> none is read until a hover asked on a later frame returns.</summary>
+    public static Picked? HoverAt((uint X, uint Y) at) => _hover == at && !_viewMoved ? HoverAtPointer : null;
+
+    private static bool _viewMoved;
+    private static ulong? _askedBeforeMove;
+
+    /// <summary>ADR-D03 D18: the shell sent a view's camera, zoom or pan, so the hover pick in hand, and one still in
+    /// flight, show the picture before it. <see cref="HoverAt"/> answers none until a later hover returns; the
+    /// hover's outline and <see cref="HoverAtPointer"/> keep their 80 ms rule.</summary>
+    public static void ViewMoved()
+    {
+        _viewMoved = true;
+        _askedBeforeMove = null;
+        foreach (var asked in Pending)
+            if (asked.HoverAt != null) _askedBeforeMove = asked.Ticket;
+    }
 
     /// <summary>A click whose confirmed hit can take the direct-twist route before selection.</summary>
     public static void GripClick(uint x, uint y, Func<Picked?, bool> take, ulong? view = null) => _click = (x, y, take, view);

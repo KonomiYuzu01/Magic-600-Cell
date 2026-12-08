@@ -3561,8 +3561,15 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
     centre then turns the camera, starts no reference drag, and its release is no click.
   - Checks: the console test `D03D18ADragFromTheSelectedPieceCarriesItsReference`, the Look Lab check's line
     `LOOKLAB_D03_VIEW_DRAG` (the frame's drag, dropped on an editor) and the class `D18ViewDrag` in
-    `tests/test_d03_d.py`. The shell's part compiles here and is not run: the step has no Windows evidence
-    until a full-tier run plays `d03-d-view-drag`.
+    `tests/test_d03_d.py`. The shell's part compiles here and is not run. The Windows full tier ran the Look
+    Lab check and the class, headless. No runner has played `d03-d-view-drag`: the capture runner has no GPU, so
+    the core is not loaded there and the corner click selects no sticker. The script is unplayed, not passed,
+    and the sitting's row 84 holds the drag.
+  - After the read of the step: a press before the chrome exists is not the reference drag's, so its release
+    still selects. A view's camera, zoom or pan change voids the hover pick for the press (`ShellPick.ViewMoved`),
+    the one in hand and the one in flight, until a hover asked on a later frame returns; the press is the
+    camera's until then. The hover's outline and the direct twist keep their own rule. A pane layout change and
+    a twist are not followed this way.
   - Not built: a reference to the piece or to its cell from a view, a drag out of a free view, a mark on the
     view while the drag is in hand, and a script of the drag with the editor on screen from the start (the
     sitting's row 84 is that drag by hand).
