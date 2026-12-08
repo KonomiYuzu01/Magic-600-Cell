@@ -3001,7 +3001,92 @@ One more joins it from E10, so that the glance test can compare what ADR-D03.27 
   scripts are written again, and the frame list stays under the cap of 300.
 - **Machine:** L, F; the frames are window rows. 4 hours.
 
-At A1's size midpoints the second wave and the commit-key step are about 45 agent hours, and C22 and D17 add about 9.
+The eleven rows A3 did not address get a step each. The rules of the wave:
+- Each step builds the frozen form ADR-D01 gives the row, on sample data, by the seams the build has.
+- A key ADR-D01 does not fix is not bound. Where a row is needed for it, the row is a draft row in
+  `command-rows-d03.json` with no key, its request is listed in section 12.5, and the key is a row of the owner's
+  sitting.
+- A fixture of the ladder whose row a step carries out is built in that step, with its unit in the reference batch.
+- The wave begins with the three minors that the read of block 7 left for it (a path's root, an inventory under a
+  raw spelling, and a glance kit that does not load). The fourth, a real Windows dump kept as a regression fixture,
+  waits for a Windows run.
+
+The order puts first what the reduced solve test needs first (the gap list's closing note names D03-P-27 and
+D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
+
+**B15. Promote saves the preview as a macro.** ADR-D01.11, .69; D03-P-21.
+- **Add:** the commit bar's Promote opens a name field in the bar; Enter saves and Esc closes the field. The sample
+  carries out `macro.save` with the name: the preview's word becomes a macro record of the Library, selected there,
+  so the Library dock shows it. A name in use is refused with its reason. Nothing is written to a file: the record
+  lives with the sample, as the sample's other records do.
+- **Then:** LV7's fixture is built if this row is all it waited for.
+- **Machine:** L, F. 4 hours.
+
+**B16. The History dock's copy, save and replay.** ADR-D01.15; D03-P-27.
+- **Add:** three buttons on the History dock, for the selected entries, in their order in the history: Copy as
+  .6cs (the entries' statements on the clipboard), Save as macro (`macro.save`, B15's row, with the entries' word)
+  and Replay as preview (`operation.preview` with the entries' word). With nothing selected each says so. Copy is a
+  draft row with no key.
+- **Machine:** L, F. 6 hours.
+
+**A22. The palette's selection filter.** ADR-D01.18; D03-L-08.
+- **Add:** opened over a selection, the palette lists the rows that are valid for it, names the selection in its
+  query line, and carries a "Show all" switch that lists every row again. The selection is what the sample has
+  selected (a piece, an orbit of the rail, a Library record). The switch is a control of the palette and a draft
+  row with no key: ADR-D01 says "one key" and names none.
+- **Machine:** L, F. 6 hours.
+
+**C25. LV1's camera rows.** The learning sequence's LV1 (its rows and its check); D03-C-17.
+- **Add:** in the shell, `camera.zoom` with in, out or a factor, through the wheel's own zoom steps, and
+  `camera.center` on the routed view. In sample mode, `object.locate` with a piece or a position: it is selected
+  and outlined in both views at once, by the single outline role C8's layer draws; `object.inspect` names the
+  identity and the position of what is selected on the status line. No key is bound.
+- **Then:** LV1's fixture is built if `object.locate` is all it waited for.
+- **Machine:** L, F; the outline in the two views is a window row. 6 hours.
+
+**B17. The Timer's one row.** ADR-D01.71; D03-S-14.
+- **Add:** a draft row that starts the Timer when it is stopped and pauses it when it runs, so that one key can
+  carry both. No key is bound: ADR-D01.71 says "one key" and names none.
+- **Machine:** L. 2 hours.
+
+**C24. The camera link's mark takes a click.** ADR-D01.41; D03-C-04.
+- **Add:** a click on the link's mark, on either frame, runs `camera.link`, and the mark's tooltip says so. The
+  row keeps no key.
+- **Machine:** L, F. 2 hours.
+
+**A23. The orbit jump as a row.** ADR-D01.19, .64; D03-L-09.
+- **Add:** a draft row that arms the typed jump: the next two digits select the working orbit, Esc lets go, and
+  the rail says so beside its label while it is armed, as it does while its key is held. With the row a key map can
+  bind the jump, and the finder finds it. The rail's own held key stays as the sample's host key, and the row
+  keeps no key.
+- **Machine:** L, F. 3 hours.
+
+**A20. Rows that load a theme and a layout file.** ADR-D01.2; D03-P-02.
+- **Add:** `theme.select` with a family's id selects that family, and with none steps to the next as before. A
+  draft row applies a layout file: the file is checked whole as `file.layout.check` checks it, and its layouts
+  become the frame's as one step of the layout history. No key.
+- **Leaves:** token overrides and a theme file by its path. Recordings are K2's.
+- **Machine:** L, F. 5 hours.
+
+**A21. A shortened label's full text in the status line.** ADR-D01.7; D03-P-13.
+- **Add:** while the pointer is on a label that is drawn shortened, the routed view's status line shows the
+  label's full text, and it goes when the pointer leaves. A label that fits writes nothing.
+- **Machine:** L, F. 2 hours.
+
+**C23. The view status line's gestures and values.** ADR-D01.36, .45; D03-F-02.
+- **Add:** each main view's line shows its gestures as icons with their words, and the view's set and effective
+  values where the two differ (the zoom asked for against the zoom the view's limit allows), under the line's cap.
+  Local gets its own line.
+- **Machine:** L, F. 5 hours.
+
+**D18. A drag out of a view into the editor.** ADR-D01.58; D03-E-07.
+- **Add:** a sticker kind of typed reference beside the cell's. A drag that starts on the selected piece in a view
+  carries its reference to the editor; a drag that starts anywhere else turns the camera as before. If the two
+  cannot be told apart without a new gesture, the step builds the reference kind and its drop, and lists the
+  gesture for the owner.
+- **Machine:** L, F; the drag is a window row. 5 hours.
+
+At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17 add about 9.
 
 ### 12.8 Estimate
 
@@ -3017,7 +3102,7 @@ At A1's size midpoints the second wave and the commit-key step are about 45 agen
 | **Part 2** | **50** | **271** | **7** |
 
 - **How large the remaining build is:** about 271 agent hours in 50 steps, so 50 commits plus 7 failing-check
-  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 54 hours
+  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 55 hours
   after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.
 - **At the measured pace.** D02's build was estimated at about 210 agent hours in 36 steps and ran in about five
