@@ -2689,7 +2689,9 @@ class D02FocusLayer(unittest.TestCase):
             self.assertNotIn("filter", labels["labels"][row].lower())
             self.assertIn("piece filter", labels["aliases"][row])
         commands = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Commands.cs")
-        self.assertIn("|| (r.Shipped?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false));", commands)
+        # The acceptance run of 8 December 2026 (A6): a query's words match the starts of the words of the label and the
+        # aliases, the shipped search words among them, so "piece filter" still finds the rows; a part of a word no longer does.
+        self.assertIn("List<string> words = Words(row.Label); words.AddRange(Words(row.Alias)); words.AddRange(Words(row.Shipped));", commands)
         ui = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "PieceFilterUi.cs")
         self.assertIn('public const string Words = "Focus layer =";', ui)
         host = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleHost.cs")

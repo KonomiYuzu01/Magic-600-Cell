@@ -186,15 +186,18 @@ public sealed class CutSlice
         };
     }
 
-    // Local's line: the layers, the shell and what the keys do now.
-    public string Line(int? cap, bool blocked)
+    // Local's line: the layers, the shell and what the keys do now. The acceptance run of 8 December 2026 (A10): Local
+    // drew its default cap before any was named and read "(blocked)"; with no cap named the line says so instead.
+    public const string NoCapNamed = "no cap is named";
+    public string Line(int? cap, bool blocked, bool named = true)
     {
         var shell = $"shell {Shell.Min:0.00}–{Shell.Max:0.00} rad";
         if (cap is not int c) return "";
-        if (blocked) return $"Cut slice at cap {c} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
         var keys = Split ? "outside | inside (release " + SplitKey + " to join)" : "hold " + SplitKey + " to split";
-        var named = Named is { } n && n.Cap == c ? $" · named: cap {n.Cap} twist {n.Item}" : "";
+        if (!named) return $"Cut slice at cap {c}: {NoCapNamed}, so no turn preview · {CutCellsUnavailable} · {shell} · {keys}";
+        if (blocked) return $"Cut slice at cap {c} (blocked): straddlers only, no ghost · {shell} · {CutCellsUnavailable}";
+        var twist = Named is { } n && n.Cap == c ? $" · named: cap {n.Cap} twist {n.Item}" : "";
         return $"Cut slice at cap {c}: outside filled, inside outlined · {CutCellsUnavailable} · {shell} · {keys}"
-            + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{named}";
+            + $" · Menu item {Item} (Shift+↑/↓) · hold {PreviewKey} to preview{twist}";
     }
 }

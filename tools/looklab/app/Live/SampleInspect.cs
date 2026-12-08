@@ -34,7 +34,14 @@ internal sealed class SampleInspect
         Inspector.AddFact("selection.cells", "Cells", cells.ToString());
         Inspector.AddFact("selection.slots", "Sticker slots", (cells * StickersPerCell).ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
         Inspector.AddFact("selection.all", "Of all slots", "259,800");
-        Inspector.AddFact("selection.source", "Chosen by", "the current twist");
+        // The acceptance run of 8 December 2026 (A15): with no twist made the fact says so, and it follows the history.
+        const string chosen = "Chosen by";
+        Inspector.AddFact(PickFacts.Source, chosen, PickFacts.SourceOf(demo.Moves));
+        demo.Moves.Changed += () =>
+        {
+            string now = PickFacts.SourceOf(demo.Moves);
+            if (Inspector.Fields.FirstOrDefault(f => f.Id == PickFacts.Source) is { } source && source.Display != now) Inspector.SetFact(PickFacts.Source, chosen, now);
+        };
         defaults = (Inspector[PickFacts.Cells].Display, Inspector[PickFacts.Slots].Display);
         defaultCells = cells;
         viewFields?.Invoke(Inspector);

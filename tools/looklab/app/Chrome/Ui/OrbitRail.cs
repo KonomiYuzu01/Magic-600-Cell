@@ -71,6 +71,8 @@ public sealed partial class OrbitRail : PanelContainer
     }
 
     public void Expand(int? orbit) { Expanded = orbit; Refresh(); }
+    // The orbit whose expansion lists every unfinished position, not the first 120 only; null for none.
+    public int? ListedAll { get; private set; }
 
     // B26 (ADR-D02.28): a band drawn under the cells, in the same column, so its 35 columns align with theirs.
     public void AddBand(Control band)
@@ -107,7 +109,8 @@ public sealed partial class OrbitRail : PanelContainer
         var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", t.Px("space.4")); inset.AddChild(row);
         var left = new VBoxContainer { CustomMinimumSize = new Vector2(t.Px("relation.width") * 1.5f, 0) }; left.AddThemeConstantOverride("separation", 0); row.AddChild(left);
         left.AddChild(ChromeWidgets.Text($"{OrbitAtlas.Name(orbit)} · {facts.Orientation} · {facts.Pieces} pieces · stage {facts.Stage} of {OrbitAtlas.Count}", "AccentLabel"));
-        foreach ((string name, string numeral) in s.Classes(orbit))
+        // The acceptance run of 8 December 2026 (A11): no wrong buffer occupant is counted while no buffer is set.
+        foreach ((string name, string numeral) in ResidualClasses.Of(s, orbit))
         {
             var line = new HBoxContainer(); Label words = ChromeWidgets.Text(name, "MicroLabel"); words.SizeFlagsHorizontal = SizeFlags.ExpandFill; line.AddChild(words);
             Label number = ChromeWidgets.Text(Undefined ? Numeral.Undefined.Word : numeral, "ReadoutLabel");
@@ -118,8 +121,24 @@ public sealed partial class OrbitRail : PanelContainer
         IReadOnlyList<int> open = s.Displaced(orbit).Keys.OrderBy(p => p).ToArray();
         const int shown = 120;
         right.AddChild(ChromeWidgets.Text(s.Residuals[orbit].NotHome == null ? "Unfinished positions: unknown" : $"Unfinished positions, in position-id order: {open.Count}", "MicroLabel"));
-        Label list = ChromeWidgets.Text(string.Join("  ", open.Take(shown).Select(OrbitAtlas.Position)) + (open.Count > shown ? $"  … and {open.Count - shown} more" : ""), "ReadoutLabel");
-        list.Name = "UnfinishedPositions"; list.AutowrapMode = TextServer.AutowrapMode.WordSmart; list.MaxLinesVisible = 4; list.SizeFlagsHorizontal = SizeFlags.ExpandFill; right.AddChild(list);
+        // The acceptance run of 8 December 2026 (A11): "… and n more" led nowhere. A button lists every unfinished
+        // position in a scrolled box, and lists the first ones again.
+        bool every = ListedAll == orbit && open.Count > shown;
+        Label list = ChromeWidgets.Text(string.Join("  ", (every ? open : open.Take(shown)).Select(OrbitAtlas.Position)) + (!every && open.Count > shown ? $"  … and {open.Count - shown} more" : ""), "ReadoutLabel");
+        list.Name = "UnfinishedPositions"; list.AutowrapMode = TextServer.AutowrapMode.WordSmart; list.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        if (every)
+        {
+            var scroll = new ScrollContainer { Name = "UnfinishedScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            scroll.CustomMinimumSize = new Vector2(0, list.GetLineHeight() * 4); scroll.AddChild(list); right.AddChild(scroll);
+        }
+        else { list.MaxLinesVisible = 4; right.AddChild(list); }
+        if (open.Count > shown)
+        {
+            Button all = ChromeWidgets.Tool(every ? $"Show the first {shown}" : $"Show all {open.Count}", every ? "List the first unfinished positions only" : "List every unfinished position of " + OrbitAtlas.Name(orbit));
+            all.Name = "UnfinishedAll"; all.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+            all.Pressed += () => { ListedAll = every ? null : orbit; Refresh(); };
+            right.AddChild(all);
+        }
         Label seeds = ChromeWidgets.Text($"Its seed touches: {Names(facts.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}", "MicroLabel");
         seeds.AutowrapMode = TextServer.AutowrapMode.WordSmart; seeds.AddThemeColorOverride("font_color", t.C("text.dim")); right.AddChild(seeds);
         return inset;
@@ -172,8 +191,16 @@ public sealed partial class OrbitRail : PanelContainer
     public string Tip(int orbit)
     {
         SolvingState s = Demo.State; OrbitFacts f = s.Atlas.Orbits[orbit]; OrbitResidual r = s.Residuals[orbit];
-        return $"{OrbitAtlas.Name(orbit)} · {f.Orientation} · {f.Pieces} pieces\nNot at Home: {OrbitResidual.Numeral(r.NotHome)} ({SolvingDemo.Mark})\nLock: {Protections.Words(r.Protection)}\nIts seed touches: {Names(f.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}";
+        // The acceptance run of 8 December 2026 (A11, A12): the residual in the strip's words ("n of N not exact"),
+        // where the Inspector read "Not at Home", and the cell's state: working, Next, solved or open.
+        string state = RailStates.Words(OrbitRailModel.Cells(s, ByOrbitId).Single(cell => cell.Orbit == orbit), s);
+        return $"{OrbitAtlas.Name(orbit)} · {f.Orientation} · {f.Pieces} pieces\n{state} ({SolvingDemo.Mark})\nLock: {Protections.Words(r.Protection)}\nIts seed touches: {Names(f.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}";
     }
+
+    // The acceptance run of 8 December 2026 (A12): every cell's state, one line a cell, for the screen's text beside
+    // the lock lines, which keep their form.
+    // Off the lattice the rail is undefined, and so are its cells' states.
+    public string StateWords => string.Join("\n", Cells().Select(cell => Undefined ? cell.Id + " · " + Numeral.Undefined.Word : RailStates.Words(cell, Demo.State)));
 }
 
 // The 35 cells, drawn as one control.

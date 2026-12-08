@@ -178,6 +178,10 @@ internal static class LabFrame
             "operation.preview" when HistoryWord.Names(argument) => Solves.TryGetValue(frame, out LabSolve? replaying) ? replaying.ReplayReason(argument) : NotInSample,
             // ADR-D03 C25: the three object rows read the working orbit and the selection before the press.
             ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,
+            // The acceptance run of 8 December 2026 (A11): a switch that names the working orbit is refused before it runs.
+            "orbit.switch" => Solves.TryGetValue(frame, out LabSolve? switching) ? OrbitSwitch.Reason(switching.Demo.State, argument) : null,
+            // The acceptance run of 8 December 2026 (A8): a setup row's fill reads the draft before the press, as its button does.
+            SetupSearch.Use => Solves.TryGetValue(frame, out LabSolve? filling) ? filling.Setup.FillReason(filling.Draft) : NotInSample,
             _ when LabDemo.Handles(command) || LabSolve.Handles(command) => null,
             _ => NotInSample,
         };
@@ -185,6 +189,10 @@ internal static class LabFrame
         var palette = new CommandPalette(commands, () => frame.Tokens);
         // ADR-D03 A22: what the palette opens over is the sample's selection under the pointer or the keyboard.
         palette.Over = () => Solves.TryGetValue(frame, out LabSolve? over) ? over.PaletteOver() : null;
+        // The acceptance run of 8 December 2026 (A1, A5): the sample rows' argument forms, so that a row that needs its
+        // argument asks for it, and the frame's notices, so that a run its handler refuses keeps the palette open.
+        commands.Forms = SampleArguments.Form;
+        palette.Notices = () => (frame.Said, frame.Message, frame.MessageWarns);
         frame.Overlays.AddChild(palette);
         var sheet = new ShortcutSheet(registry, keymap, () => frame.Tokens); frame.Overlays.AddChild(sheet);
         var radial = new RadialOverlay(registry, Unavailable, () => frame.Tokens); frame.Overlays.AddChild(radial);

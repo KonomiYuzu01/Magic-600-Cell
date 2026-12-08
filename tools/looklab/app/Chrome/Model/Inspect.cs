@@ -299,6 +299,12 @@ public enum TaskState { Running, Ok, Failed, Cancelled }
 public static class PickFacts
 {
     public const string Cells = "selection.cells", Slots = "selection.slots", Orbit = "selection.orbit";
+    public const string Source = "selection.source", CurrentTwist = "the current twist", NoTwist = "no twist yet";
+
+    /// <summary>The acceptance run of 8 December 2026 (A15): "Chosen by the current twist" stood with no move made.
+    /// The source's words are the current twist only while the history holds an applied twist.</summary>
+    public static string SourceOf(MoveHistory moves) =>
+        moves.Entries.Take(Math.Clamp(moves.Cursor, 0, moves.Entries.Count)).Sum(entry => entry.Moves.Count) - moves.Inner > 0 ? CurrentTwist : NoTwist;
 
     /// <summary>The Cells and Sticker slots facts' words for a pick, or null for no pick.</summary>
     public static (string Cells, string Slots)? Of(PieceInspection? piece) => piece is null ? null

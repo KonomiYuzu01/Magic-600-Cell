@@ -79,15 +79,15 @@ IN_SAMPLE_MODE.add("d03-b-preview")
 CYCLES = "d03-b-cycles"
 CYCLES_PANEL = "tools.cycles"
 CYCLES_NAME = "Cycles"
-CYCLES_STEPS = ["start", "wait 3000 ms", f"command panel.mount {CYCLES_PANEL}", "click CyclesOrbit_O06", "click CyclesOrbit_O17",
+CYCLES_STEPS = ["start", "wait 3000 ms", f"command panel.mount {CYCLES_PANEL}", "click CyclesOrbit_O28", "click CyclesOrbit_O17",
                 f"command panel.unmount {CYCLES_PANEL}"]
 CYCLES_MOUNTED = range(2, 5)
 # The orbits the sample read covers, in orbit-id order; O17 stands for the locked sample orbit.
-CYCLES_ORBITS = ["O00", "O02", "O06", "O17", "O34"]
+CYCLES_ORBITS = ["O11", "O17", "O28", "O33", "O34"]
 CYCLES_PANES = ["Before", "Operation", "After"]
 CYCLES_MARK = " (sample rule, demo data)"
 CYCLES_TITLE = re.compile(rf"\A{re.escape(PREVIEW_MACRO)} on (O\d\d)\Z")
-CYCLES_SIX = [f"{PREVIEW_MACRO} on O06", "12 pieces in 4 cycles: 4 of length 3" + CYCLES_MARK]
+CYCLES_SIX = [f"{PREVIEW_MACRO} on O28", "12 pieces in 4 cycles: 4 of length 3" + CYCLES_MARK]
 CYCLES_LOCKED = [f"{PREVIEW_MACRO} on O17", "No piece of O17 goes to another slot" + CYCLES_MARK]
 CYCLES_LEGEND = ("A slot has the same place in the three panes. Before and After give the piece it holds; "
                  "Operation draws where its piece goes.")
@@ -105,7 +105,7 @@ def cycles_lines(dump: dict) -> list[str] | None:
 
 def expect_cycles(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """B13 in sample mode (ADR-D03.33): the Cycles panel shows only while it is mounted, for the macro the Library
-    selects, with a button for each orbit the read covers and the tool's declaration. O06's button shows twelve
+    selects, with a button for each orbit the read covers and the tool's declaration. O28's button shows twelve
     pieces in four cycles of three, with the three panes' names in their order and each cycle once, no slot twice.
     O17's button shows a known zero, with no pane. No preview is staged and no step counts an error."""
     steps = [dump.get("do") for dump in dumps]
@@ -137,7 +137,7 @@ def expect_cycles(dumps: list[dict], source: dict, state: str | None) -> list[st
         cycles = [_CYCLE_LINE.match(line) for line in lines if line.startswith("Cycle ")]
         if i == 3:
             if any(line not in lines for line in CYCLES_SIX):
-                problems.append(f"step 3: O06 reads {lines!r}")
+                problems.append(f"step 3: O28 reads {lines!r}")
             if panes != CYCLES_PANES:
                 problems.append(f"step 3: the panes are {panes!r}")
             slots = [slot for cycle in cycles if cycle for slot in cycle.group(2).split()]
@@ -182,7 +182,7 @@ TOOLS_WORDS = sorted(set(TOOLS_WORD.values()) | {"pending"})
 TOOLS_UNKNOWN = "Other orbits: unknown"
 TOOLS_MARK = CYCLES_MARK.strip()
 TOOLS_FACTS_HEAD = f"{PREVIEW_MACRO}: 4 twists, 4 after reduction"
-TOOLS_FACTS_HOLD = [TOOLS_FACTS_HEAD, "O06: 12 of 720 pieces moved", "O17: no piece moved", TOOLS_UNKNOWN, TOOLS_MARK]
+TOOLS_FACTS_HOLD = [TOOLS_FACTS_HEAD, "O28: 12 of 1440 pieces moved", "O17: no piece moved", TOOLS_UNKNOWN, TOOLS_MARK]
 TOOLS_COMPARE_HEAD = f"{PREVIEW_MACRO} and {TOOLS_OTHER}"
 TOOLS_COMPARE_HOLD = [TOOLS_COMPARE_HEAD, "Twists: 4 and 3", "O17: no piece moved by either", TOOLS_UNKNOWN, TOOLS_MARK]
 TOOLS_PROTECTION_LINES = [f"{PREVIEW_MACRO}: Protected orbits untouched." + CYCLES_MARK, "Protected: O17 (sample orbit 4, locked)"]

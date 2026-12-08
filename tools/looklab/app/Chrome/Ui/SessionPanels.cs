@@ -6,6 +6,23 @@ using Godot;
 
 namespace Magic600.Chrome;
 
+// The acceptance run of 8 December 2026 (A14): one Enter in a macro name field saved the macro and also opened the
+// Command bar, since the save took the field away before the key was spent. A name field spends Enter and the keypad's
+// Enter itself, and saves once the key is done (SubmitLater); a held key's repeats save nothing more.
+internal static class NameFieldKeys
+{
+    public static bool Spends(InputEvent e) => e is InputEventKey { Pressed: true, Keycode: Key.Enter or Key.KpEnter };
+
+    public static void SubmitLater(LineEdit field, InputEvent e, Action<string> submit)
+    {
+        if (!Spends(e)) return;
+        field.AcceptEvent();
+        if (e.IsEcho()) return;
+        string typed = field.Text;
+        Callable.From(() => submit(typed)).CallDeferred();
+    }
+}
+
 internal static class SessionWidgets
 {
     public static readonly IReadOnlyDictionary<PreviewStatus, (string Text, string Colour)> Status = new Dictionary<PreviewStatus, (string, string)>
@@ -128,6 +145,11 @@ public sealed partial class CommitBar : PanelContainer
     private bool? shownSettling;
     private Control? lamp;
     public bool Settling => shownSettling == true;
+    // The acceptance run of 8 December 2026 (A8): a click on Commit said what it committed only in the frame's notice,
+    // which was gone by the next look. The bar keeps the host's commit line where the preview was, until the next one.
+    public const string CommittedName = "LastCommit";
+    public string? LastCommit { get; private set; }
+    public void Committed(string? line) { LastCommit = string.IsNullOrWhiteSpace(line) ? null : line; Refresh(); }
 
     public CommitBar(PreviewModel model, Func<TokenSet> tokens)
     {
@@ -216,9 +238,16 @@ public sealed partial class CommitBar : PanelContainer
         if (!ReferenceEquals(naming, p)) { naming = null; named = ""; }
         position = null; lamp = null; shownSettling = null;
         State = ChromeWidgets.Text("", "MicroLabel"); Reason = ChromeWidgets.Text("", "DimLabel", true);
+        // A new preview takes the commit line's place for good.
+        if (p != null) LastCommit = null;
         if (p == null)
         {
             row.AddChild(SessionWidgets.Chip("no preview", t.C("text.dim")));
+            if (LastCommit != null)
+            {
+                Label done = ChromeWidgets.Text(LastCommit, "DimLabel", true); done.Name = CommittedName;
+                row.AddChild(done);
+            }
             row.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
             Commit = ChromeWidgets.Tool("Commit", "There is no preview"); Commit.Disabled = true;
         }
@@ -273,6 +302,8 @@ public sealed partial class CommitBar : PanelContainer
                 field.TextChanged += text => named = text;
                 field.TextSubmitted += SubmitName;
                 field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { field.AcceptEvent(); Callable.From(LetNameGo).CallDeferred(); } };
+                // The acceptance run of 8 December 2026 (A14): Enter here is spent by the save alone (NameFieldKeys).
+                field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, SubmitName);
                 row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
             }
             else if (!p.WholeOnly)
@@ -649,6 +680,8 @@ public sealed partial class HistoryPanel : VBoxContainer
             field.TextChanged += text => named = text;
             field.TextSubmitted += SubmitName;
             field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { field.AcceptEvent(); Callable.From(LetNameGo).CallDeferred(); } };
+            // The acceptance run of 8 December 2026 (A14): Enter here is spent by the save alone (NameFieldKeys).
+            field.GuiInput += e => NameFieldKeys.SubmitLater(field, e, SubmitName);
             row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
         }
         else

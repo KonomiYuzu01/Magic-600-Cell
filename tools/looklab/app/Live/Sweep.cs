@@ -131,7 +131,13 @@ internal static class Sweep
                     Trace("words " + workspace + ": " + string.Join(" | ", ScreenTexts(frame, session.App).Where(text => text.Length > 0)));
                     if (!wordLimits.TryGetValue(workspace, out int limit)) throw new Exception($"{Mode}: the {workspace} screen has no word limit in screen-words.json");
                     GD.Print($"LOOKLAB_A5_WORDS workspace={workspace} words={words} limit={limit}");
-                    if (words > limit) throw new Exception($"{Mode}: the {workspace} screen shows {words} words, over its limit of {limit}");
+                    if (words > limit)
+                    {
+                        // CI keeps no trace, so a failure lists what it counted, one text a line with its words.
+                        foreach (string text in ScreenTexts(frame, session.App).Where(text => text.Length > 0))
+                            GD.Print($"LOOKLAB_A5_TEXT workspace={workspace} words={TokenLint.Words(new[] { text })} text={text.Replace('\n', ' ')}");
+                        throw new Exception($"{Mode}: the {workspace} screen shows {words} words, over its limit of {limit}");
+                    }
                 }
                 if (guard > 400) throw new Exception(Mode + ": the buttons of " + workspace + " never ran out");
                 Calm(); frame.SelectWorkspace(workspace); if (right != null) frame.Model.ShowDock(DockSide.Right, right);

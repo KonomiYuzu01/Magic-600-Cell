@@ -91,7 +91,8 @@ internal static class D03UiE
         {
             kit.Run("target.frame.set", "home");
             if (solve.Demo.State.Orbit != orbit) solve.Demo.State.Target = arrived;
-            kit.Run("orbit.switch", OrbitAtlas.Name(orbit));
+            // The acceptance run of 8 December 2026 (A11): a switch to the working orbit is refused, so it runs only to leave another.
+            if (solve.Demo.State.Orbit != orbit) kit.Run("orbit.switch", OrbitAtlas.Name(orbit));
             kit.Run("target.frame.set", "home");
             if (target is int t) solve.Demo.SetTarget(OrbitAtlas.Position(t));
             kit.Run("input.destination.set", "draft");

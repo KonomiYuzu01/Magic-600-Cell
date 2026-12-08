@@ -1256,6 +1256,11 @@ internal sealed partial class D02Driver : Node
                 for (int i = 0; i < all.Count; i++)
                     if (all[i].Id == wanted || OrbitRailModel.Line(all[i]) == wanted) Add(cells, new Rect2(cells.GlobalPosition + new Vector2(i * width, 0), new Vector2(width, cells.Size.Y)));
                 break;
+            // The acceptance run of 8 December 2026 (A10): a cap map cell by its cap's number ("91" or "cap 91"), as
+            // a rail cell by its id; what the map draws is unchanged.
+            case CapMapControl map when CapLayout.Clicked(wanted) is int cap && map.CellRect(cap) is Rect2 cell:
+                Add(map, new Rect2(map.GlobalPosition + cell.Position, cell.Size));
+                break;
         }
         foreach (Node child in node.GetChildren(true)) VisibleText(child, wanted, found);
 

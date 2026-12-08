@@ -80,11 +80,14 @@ internal sealed class LabDemo
         OpenPane();
     }
 
+    // The acceptance run of 8 December 2026 (A14): which preview a sample staged; its word is never saved as a macro.
+    public SampleStaging SampleShown { get; } = new();
+
     public void Stage(int? sample = null)
     {
         Current = (sample ?? nextSample++) % Samples.Count;
         PreviewSample s = Samples[Current]; PreviewCheck check = s.Check();
-        Preview.Show(Origin.Solver, s.Statement, s.Source, s.Moves, check.Status, check.Reason, check.Effects, check.Protection, Clock());
+        SampleShown.Staged(Preview.Show(Origin.Solver, s.Statement, s.Source, s.Moves, check.Status, check.Reason, check.Effects, check.Protection, Clock()));
         OpenPane();
     }
 
@@ -211,6 +214,7 @@ internal sealed class LabDemo
         if (SampleCheck.Check(new[] { twist }) is { Status: not PreviewStatus.Ready } failed) { frame.Say("Not committed: " + failed.Reason, true); return; }
         HistoryEntry entry = Moves.Commit("hand", twist, DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), "commit " + twist, new[] { twist })!;
         frame.Say($"Direct: committed {entry.Id}: {entry.Name}");
+        Bar.Committed(frame.Message);
     }
 
     public void Execute(string command, string? argument)
@@ -246,6 +250,8 @@ internal sealed class LabDemo
                 (string Origin, string Name) named = Named?.Invoke(taken) ?? (from.Origin, from.Name);
                 HistoryEntry entry = Moves.Commit(named.Origin, named.Name, DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), taken.Statement.Replace("preview ", "commit "), taken.Moves)!;
                 frame.Say($"Committed {entry.Id}: {entry.Name} ({entry.Moves.Count} moves{(prefix ? ", a prefix rechecked as its own preview" : "")})");
+                // The acceptance run of 8 December 2026 (A8): the bar keeps the commit's line after the notice goes.
+                Bar.Committed(frame.Message);
                 break;
             }
             case "view.preview.open":

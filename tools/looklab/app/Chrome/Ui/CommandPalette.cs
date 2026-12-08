@@ -85,6 +85,13 @@ public sealed partial class CommandPalette : ChromeOverlay
     public PaletteModel Model { get; }
     public LineEdit Query { get; } = new() { PlaceholderText = "Search commands, or > to type one", ClearButtonEnabled = true, Name = "PaletteQuery" };
     public Label Help { get; } = new() { ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart, Name = "PaletteHelp" };
+    // The acceptance run of 8 December 2026 (A5, A7): the palette's own notice: why Enter ran nothing, or the refusal of
+    // a run, under the rows and in the dumps' text while it shows. The next typing in the query takes it away.
+    public const string NoticeName = "PaletteNotice";
+    public Label Notice { get; } = new() { AutowrapMode = TextServer.AutowrapMode.WordSmart, Name = NoticeName, Visible = false };
+    // What the frame said last (ChromeFrame.Said, Message, MessageWarns): a run whose handler refuses it says
+    // "<label>: <why>" as a warning. With none given a run closes the palette whatever its handler says.
+    public Func<(int Said, string? Message, bool Warns)>? Notices { get; set; }
     public IReadOnlyList<PaletteRow> Rows { get; private set; } = Array.Empty<PaletteRow>();
     public int Selected { get; private set; }
     public event Action<PaletteRow>? Run;
@@ -142,7 +149,7 @@ public sealed partial class CommandPalette : ChromeOverlay
     {
         Model = model; Name = "CommandPalette";
         var column = new VBoxContainer(); Panel.AddChild(column);
-        column.AddChild(Query); column.AddChild(over); column.AddChild(list); column.AddChild(new HSeparator()); column.AddChild(Help); column.AddChild(count);
+        column.AddChild(Query); column.AddChild(over); column.AddChild(list); column.AddChild(Notice); column.AddChild(new HSeparator()); column.AddChild(Help); column.AddChild(count);
         overLabel.Name = OverLabel; overLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill; showAll.Name = ShowAllName; showAll.FocusMode = FocusModeEnum.All;
         over.AddChild(overLabel); over.AddChild(showAll);
         // The switch is the row's press: a host that takes rows runs it, and with none the switch turns by itself.
@@ -150,7 +157,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         // The selection is the opening's: it goes when the palette closes.
         Closed += () => Model.Over(null);
         list.AddThemeConstantOverride("separation", 0);
-        Query.TextChanged += _ => { Selected = 0; Refresh(); };
+        Query.TextChanged += _ => { Selected = 0; Tell(null); Refresh(); };
         Query.GuiInput += Typed;
         // ADR-D03 A6 (D03-E-04): backslash input in the typed line, by D2's one expansion for one-line fields (SymbolKeys).
         SymbolKeys.Attach(Query);
@@ -159,9 +166,35 @@ public sealed partial class CommandPalette : ChromeOverlay
     // An opening reads what it is over from the host. A second press while the palette is open keeps its selection:
     // the pointer is then on the palette, and nothing new is under it.
     public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }
-    private void Opened() { base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Refresh(); Query.GrabFocus(); }
+    private void Opened() { base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Tell(null); Refresh(); Query.GrabFocus(); }
 
-    public void Type(string text) { Query.Text = text; Selected = 0; Refresh(); }
+    public void Type(string text) { Query.Text = text; Selected = 0; Tell(null); Refresh(); }
+
+    // The acceptance run of 8 December 2026 (A5, A7): the notice line, in the warning colour; null hides it.
+    private void Tell(string? text)
+    {
+        Notice.Text = text ?? ""; Notice.Visible = text != null;
+        if (text != null) Notice.AddThemeColorOverride("font_color", Tokens().C("severity.warning"));
+    }
+
+    // The acceptance run of 8 December 2026 (A1, A4): a row that needs its argument, in the words of its form.
+    private string Needs(string command) =>
+        Model.Form(command) is { } form ? $"{Model.Label(command)}: it needs {form.Words}, as in > {command} {form.Example}" : Model.Label(command);
+
+    // The acceptance run of 8 December 2026 (A5): the refusal the frame said for this command during a run, or null.
+    private string? Refusal(string command, int before) =>
+        Notices?.Invoke() is { } now && now.Said != before && now.Warns && now.Message is { } message
+            && message.StartsWith(Model.Label(command) + ": ", StringComparison.Ordinal) ? message : null;
+
+    // The acceptance run of 8 December 2026 (A5): the palette as it was before the run, with the refusal under the rows
+    // and the query focused, so that the next typing goes to the query and not to a key of the frame.
+    private void Reopen(string query, int selected, PaletteSelection? selection, bool all, string refusal)
+    {
+        Model.Over(selection); Model.SetShowAll(all);
+        base.Open(); MenuRow = -1; AliasFor = null;
+        Query.Text = query; Query.CaretColumn = query.Length; Selected = selected; Refresh();
+        Tell(refusal); Query.GrabFocus();
+    }
 
     private void Typed(InputEvent e)
     {
@@ -194,13 +227,33 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (AliasFor != null) { Model.Alias(AliasFor, Query.Text.TrimStart('=')); Leave(); return true; }
         if (Query.Text.StartsWith('>') && Query.Text.Substring(1).Trim() is { Length: > 0 } line && (Rows.Count == 0 || line.Contains('(')))
         {
+            // The acceptance run of 8 December 2026 (A4): a typed call of a row that needs its argument, with none
+            // ("> target.current.set();"), is refused with the argument's form; it never runs and never picks one.
+            if (Model.Lacking(line) is { } lacking) { Tell(Needs(lacking)); return false; }
             History.Add(line); Close(); Safe.Raise(TypedLine, line);
             return true;
         }
         if (Selected >= Rows.Count) return false;
         PaletteRow row = Rows[Selected];
-        if (row.Unavailable != null) { Describe(); return false; }
+        // The acceptance run of 8 December 2026 (A7): the reason is said in the palette too, and the query is selected,
+        // so that the next typing replaces it.
+        if (row.Unavailable != null) { Describe(); Tell($"{row.Label}: {row.Unavailable}"); Query.SelectAll(); return false; }
+        // The acceptance run of 8 December 2026 (A1 a, A4): a row that needs its argument and has none enters argument
+        // entry, "> <row id> " with the caret at its end, and the help line names the argument. Enter there again, with
+        // no argument typed, says what it needs. The row never runs without it.
+        if (Model.Lacks(row))
+        {
+            string entry = PaletteModel.Entry(row.Command);
+            if (Query.Text == entry) { Tell(Needs(row.Command)); return false; }
+            Query.Text = entry; Query.CaretColumn = entry.Length; Selected = 0; Tell(null); Refresh(); Query.GrabFocus();
+            return false;
+        }
+        // The acceptance run of 8 December 2026 (A5): a run its handler refuses opens the palette again as it was, with
+        // the refusal, so that further typing lands in the query and not on the frame's keys.
+        string query = Query.Text; int selected = Selected; PaletteSelection? selection = Model.Selection; bool all = Model.ShowAll;
+        int said = Notices?.Invoke().Said ?? 0;
         Model.Used(row); Close(); Safe.Raise(Run, row);
+        if (Refusal(row.Command, said) is { } refusal) Reopen(query, selected, selection, all, refusal);
         return true;
     }
 
@@ -223,8 +276,16 @@ public sealed partial class CommandPalette : ChromeOverlay
         }
         PaletteRow row = Rows[Math.Min(Selected, Rows.Count - 1)];
         string help = string.IsNullOrWhiteSpace(row.Help) ? row.Command : row.Help;
+        // The acceptance run of 8 December 2026 (A1 c): a row with no argument whose host gives its form names the
+        // argument before any try; in argument entry the line asks for it.
+        if (row.Argument == null && Model.Form(row.Command) is { } form)
+            help = (Query.Text == PaletteModel.Entry(row.Command) ? $"Type {form.Words}, then Enter."
+                : $"{(form.Needed ? "Needs" : "Takes")} {form.Words}, as in > {row.Command} {form.Example}") + "\n" + help;
         Help.Text = row.Unavailable == null ? help : $"Unavailable: {row.Unavailable}\n{help}";
     }
+
+    // The acceptance run of 8 December 2026 (A15): the footer read "1 commands"; a count takes the plural only when not one.
+    internal static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";
 
     private void Refresh(bool search = true)
     {
@@ -284,7 +345,7 @@ public sealed partial class CommandPalette : ChromeOverlay
             list.AddChild(menu);
         }
         int settingRows = Rows.Count(SettingsList.IsRow);
-        count.Text = (settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings") + "   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";
+        count.Text = (settingRows == 0 ? Plural(Rows.Count, "command") : Plural(Rows.Count - settingRows, "command") + ", " + Plural(settingRows, "setting")) + "   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";
         Describe();
     }
 }

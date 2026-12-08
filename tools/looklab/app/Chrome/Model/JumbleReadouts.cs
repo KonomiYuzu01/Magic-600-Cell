@@ -10,7 +10,13 @@ namespace Magic600.Chrome;
 public enum SeamCoverage { Pending, Complete, CutOff }
 
 // One readout slot: its label, its numeral and the unit word after it, if any.
-public readonly record struct ReadoutSlot(string Label, Numeral Value, string? Unit = null);
+public readonly record struct ReadoutSlot(string Label, Numeral Value, string? Unit = null)
+{
+    // The acceptance run of 8 December 2026 (A10): the screen read the labels ("A", "u") apart from their values, so
+    // a row's words name each value: "A 92 · N_c 957 seams · u 0". What the row draws is unchanged.
+    public string Words => Label + " " + Value.Word + (Unit is { } unit ? " " + unit : "");
+    public static string Line(IReadOnlyList<ReadoutSlot> slots) => string.Join(" · ", slots.Select(slot => slot.Words));
+}
 
 // Global's border totals (ADR-D02.22): N with its on-grip and off-grip parts, the alignment domains, the off-lattice
 // pieces, n2, n4, n6, and "above 6" with its largest height, undefined at a count of 0. N is the state's own total

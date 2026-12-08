@@ -1398,8 +1398,10 @@ class A19SettingsSearch(unittest.TestCase):
         palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
         self.assertIn('heading.Name = "PaletteSettingsHead"', palette)
         self.assertIn("if (row.Changed) { Label changed = ChromeWidgets.Text(SettingsList.Mark, \"AccentLabel\");", palette)
-        # Without settings the count line reads as it did.
-        self.assertIn('(settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings")', palette)
+        # Without settings the count line reads as it did; a count of one is singular (the acceptance run of 8 December
+        # 2026, A15: "1 commands").
+        self.assertIn('(settingRows == 0 ? Plural(Rows.Count, "command") : Plural(Rows.Count - settingRows, "command") + ", " + Plural(settingRows, "setting"))', palette)
+        self.assertIn('internal static string Plural(int n, string noun) => n == 1 ? $"1 {noun}" : $"{n} {noun}s";', palette)
 
     def test_the_row_is_one_draft_row(self):
         rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
@@ -1587,8 +1589,9 @@ class A22PaletteSelection(unittest.TestCase):
         self.assertIn("        for (Node? at = GetViewport()?.GuiGetHoveredControl(); at != null && at != this; at = at.GetParent())\n", on)
         self.assertIn('            if (at.HasMeta("library_record")) return at.GetMeta("library_record").AsString() == name && IsAncestorOf(at);\n', on)
         self.assertNotIn("GetGlobalMousePosition", on)
-        # The sample's spelling: the orbit for the switch and the two locks, the macro for its preview and selection.
-        self.assertIn('            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow ? name : null,\n', model)
+        # The sample's spelling: the orbit for the switch, the two locks and the residual view (the acceptance run of
+        # 8 December 2026, A11), the macro for its preview and selection.
+        self.assertIn('            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow or ResidualsView.Row ? name : null,\n', model)
         self.assertIn('            Spell = command => command switch { "macro.select" => record.Name, "operation.preview" => LibraryModel.PreviewRequest(record.Name), _ => null },\n', model)
 
     def test_the_checks_and_the_record(self):

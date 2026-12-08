@@ -194,7 +194,8 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
         if (classes != null)
         {
             foreach (Node child in classes.GetChildren()) { classes.RemoveChild(child); child.QueueFree(); }
-            foreach ((string name, string numeral) in state.Classes(state.Orbit))
+            // The acceptance run of 8 December 2026 (A11): no wrong buffer occupant is counted while no buffer is set.
+            foreach ((string name, string numeral) in ResidualClasses.Of(state, state.Orbit))
             {
                 var row = new HBoxContainer(); Label words = ChromeWidgets.Text(name, "MicroLabel"); words.SizeFlagsHorizontal = SizeFlags.ExpandFill; row.AddChild(words);
                 Label number = ChromeWidgets.Text(Undefined ? Numeral.Undefined.Word : numeral, "ReadoutLabel");
@@ -243,6 +244,9 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
             if (cell.Slot == "target" && Demo.Setup is { } setup)
             {
                 var slot = new SetupSlotView(setup, tokens);
+                // The acceptance run of 8 December 2026 (A8): the slot reads the draft, so a row's fill button is off
+                // with its reason before any press.
+                slot.Draft = Demo.Draft;
                 slot.Command += (command, argument) => Safe.Raise(Command, command, argument);
                 box.AddChild(slot);
             }

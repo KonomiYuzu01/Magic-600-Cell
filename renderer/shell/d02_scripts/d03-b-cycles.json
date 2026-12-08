@@ -2,7 +2,7 @@
   "format": "magic600-d02-script/1",
   "name": "d03-b-cycles",
   "resolution": "1280x720",
-  "note": "ADR-D03 B13 in sample mode (ADR-D03.33): the Cycles tool's panel. panel.mount tools.cycles shows it for the macro selected in the Library, with a button for each orbit the sample read covers; O06's button shows twelve pieces in four cycles of three, with the panes Before, Operation and After and each cycle as text; O17's button shows the locked sample orbit, of which no piece moves, with no pane; panel.unmount takes the panel away. No preview is staged. Whether a slot is at one place in the three panes, and that only Operation draws arrows, are the Look Lab check's; whether the panes read well in the dock is the attended row's.",
+  "note": "ADR-D03 B13 in sample mode (ADR-D03.33): the Cycles tool's panel. panel.mount tools.cycles shows it for the macro selected in the Library, with a button for each orbit the sample read covers; O28's button shows twelve pieces in four cycles of three, with the panes Before, Operation and After and each cycle as text; O17's button shows the locked sample orbit, of which no piece moves, with no pane; panel.unmount takes the panel away. No preview is staged. Whether a slot is at one place in the three panes, and that only Operation draws arrows, are the Look Lab check's; whether the panes read well in the dock is the attended row's.",
   "steps": [
     {
       "wait_ms": 3000
@@ -12,7 +12,7 @@
       "argument": "tools.cycles"
     },
     {
-      "click_control": "CyclesOrbit_O06"
+      "click_control": "CyclesOrbit_O28"
     },
     {
       "click_control": "CyclesOrbit_O17"

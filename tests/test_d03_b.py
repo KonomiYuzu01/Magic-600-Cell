@@ -792,14 +792,14 @@ class B13Cycles(unittest.TestCase):
         self.assertIn('public static string OrbitName(int orbit) => "CyclesOrbit_" + OrbitAtlas.Name(orbit);', panel)
         self.assertIn(f'public const string Legend = "{b.CYCLES_LEGEND}";', model)
         self.assertIn(f'public const string Mark = "{b.CYCLES_MARK}";', text(LAB / "app" / "Chrome" / "Model" / "SampleCheck.cs"))
-        self.assertIn("public static readonly IReadOnlyList<int> RailOrbits = Array.AsReadOnly(new[] { 34, 6, 0, 17, 2 });",
+        self.assertIn("public static readonly IReadOnlyList<int> RailOrbits = Array.AsReadOnly(new[] { 34, 28, 11, 17, 33 });",
                       text(LAB / "app" / "Chrome" / "Model" / "SampleCheck.cs"))
-        self.assertEqual(b.CYCLES_ORBITS, [f"O{orbit:02d}" for orbit in sorted((34, 6, 0, 17, 2))])
+        self.assertEqual(b.CYCLES_ORBITS, [f"O{orbit:02d}" for orbit in sorted((34, 28, 11, 17, 33))])
         slot = "panel:slot.1"
         head = [[slot, b.CYCLES_NAME]]
         buttons = [[slot, orbit] for orbit in b.CYCLES_ORBITS]
         end = [[slot, b.CYCLES_DECLARATION]]
-        zero = head + [[slot, f"{b.PREVIEW_MACRO} on O00"]] + buttons + [[slot, "8 pieces in 3 cycles: 1 of length 2, 2 of length 3" + b.CYCLES_MARK]] \
+        zero = head + [[slot, f"{b.PREVIEW_MACRO} on O11"]] + buttons + [[slot, "8 pieces in 3 cycles: 1 of length 2, 2 of length 3" + b.CYCLES_MARK]] \
             + [[slot, word] for word in b.CYCLES_PANES] + [[slot, "Cycle 1: (85 91 97)"], [slot, "Cycle 2: (1 2 3)"], [slot, "Cycle 3: (7 8)"],
                                                           [slot, b.CYCLES_LEGEND]] + end
         six = head + [[slot, b.CYCLES_SIX[0]]] + buttons + [[slot, b.CYCLES_SIX[1]]] + [[slot, word] for word in b.CYCLES_PANES] \
@@ -821,8 +821,8 @@ class B13Cycles(unittest.TestCase):
         def put(i, at, line): return lambda out: out[i]["lines"].__setitem__(out[i]["lines"].index([slot, at]), [slot, line])
         for name, change in (("early", lambda out: out[1]["lines"].extend(six)), ("stays", lambda out: out[5]["lines"].extend(locked)),
                              ("no button", drop(2, "O17")), ("no declaration", drop(3, b.CYCLES_DECLARATION)),
-                             ("other operation", put(2, f"{b.PREVIEW_MACRO} on O00", "Swap pair B on O00")),
-                             ("other orbit", put(3, b.CYCLES_SIX[0], f"{b.PREVIEW_MACRO} on O00")),
+                             ("other operation", put(2, f"{b.PREVIEW_MACRO} on O11", "Swap pair B on O11")),
+                             ("other orbit", put(3, b.CYCLES_SIX[0], f"{b.PREVIEW_MACRO} on O11")),
                              ("other count", put(3, b.CYCLES_SIX[1], "9 pieces in 3 cycles: 3 of length 3" + b.CYCLES_MARK)),
                              ("no pane", drop(3, "Operation")), ("a slot twice", put(3, "Cycle 2: (13 14 15)", "Cycle 2: (10 14 15)")),
                              ("a cycle short", put(3, "Cycle 4: (19 20 21)", "Cycle 4: (19 20)")), ("no legend", drop(3, b.CYCLES_LEGEND)),
@@ -970,10 +970,10 @@ class B14Tools(unittest.TestCase):
             return [[slot, name], [slot, name], [slot, word], [slot, "Run"]] + ([[slot, "with"]] + [[slot, other] for other in others] if others else []) \
                 + [[slot, line] for line in result] + [[slot, macro] for macro in macros] + [[slot, b.TOOLS_DECLARATION[name]]]
 
-        facts = [b.TOOLS_FACTS_HEAD, "O00: 8 of 1200 pieces moved", "O02: 9 of 2400 pieces moved", "O06: 12 of 720 pieces moved", "O17: no piece moved",
-                 "O34: 6 of 120 pieces moved", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
-        compare = [b.TOOLS_COMPARE_HEAD, "Twists: 4 and 3", "O00: 8 and 0 pieces moved", "O02: 9 and 4 pieces moved", "O06: 12 and 6 pieces moved",
-                   "O17: no piece moved by either", "O34: 6 and 2 pieces moved", "Effect signatures: different in 1 orbit", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
+        facts = [b.TOOLS_FACTS_HEAD, "O11: 8 of 3600 pieces moved", "O17: no piece moved", "O28: 12 of 1440 pieces moved", "O33: 8 of 2400 pieces moved",
+                 "O34: 8 of 120 pieces moved", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
+        compare = [b.TOOLS_COMPARE_HEAD, "Twists: 4 and 3", "O11: 8 and 10 pieces moved", "O17: no piece moved by either", "O28: 12 and 6 pieces moved",
+                   "O33: 8 and 10 pieces moved", "O34: 8 and 10 pieces moved", "Effect signatures: different in 1 orbit", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
         self.assertEqual((len(facts), len(compare), len(b.TOOLS_PROTECTION_LINES)), (8, 10, 2))
         one, two = [b.PREVIEW_MACRO], [b.PREVIEW_MACRO, b.TOOLS_OTHER]
         panels = {2: shown(b.TOOLS_FACTS, "not run", macros=one), 3: shown(b.TOOLS_FACTS, "8 lines", facts, macros=one),
@@ -1003,15 +1003,15 @@ class B14Tools(unittest.TestCase):
                              ("another class", put(11, b.TOOLS_PROTECTION_DECLARATION, b.CYCLES_DECLARATION)),
                              ("a result before the run", lambda out: out[2]["lines"].append([slot, b.TOOLS_FACTS_HEAD])),
                              ("ran without a word", put(3, "8 lines", "not run")), ("two words", lambda out: out[3]["lines"].append([slot, "stale"])),
-                             ("an orbit short", drop(3, "O34: 6 of 120 pieces moved")), ("unknown as untouched", drop(3, b.TOOLS_UNKNOWN)),
-                             ("zero for the locked orbit", put(3, "O17: no piece moved", "O17: 2 of 600 pieces moved")),
+                             ("an orbit short", drop(3, "O34: 8 of 120 pieces moved")), ("unknown as untouched", drop(3, b.TOOLS_UNKNOWN)),
+                             ("zero for the locked orbit", put(3, "O17: no piece moved", "O17: 2 of 1440 pieces moved")),
                              ("no signature's macro", lambda out: out[3]["lines"].remove([slot, b.PREVIEW_MACRO])),
                              ("no others", drop(5, "Orient twin")), ("ran with one macro", put(6, b.TOOLS_NEEDS_OTHER, "10 lines")),
                              ("a result with one macro", lambda out: out[6]["lines"].append([slot, b.TOOLS_COMPARE_HEAD])),
                              ("not stale", put(7, "stale", b.TOOLS_NEEDS_OTHER)), ("other macros", put(8, b.TOOLS_COMPARE_HEAD, f"{b.PREVIEW_MACRO} and Orient twin")),
                              ("two signature lines", lambda out: out[8]["lines"].append([slot, "Effect signatures: equal"])),
-                             ("orbits out of order", lambda out: (out[8]["lines"].remove([slot, "O34: 6 and 2 pieces moved"]),
-                                                                  out[8]["lines"].insert(3, [slot, "O34: 6 and 2 pieces moved"]))),
+                             ("orbits out of order", lambda out: (out[8]["lines"].remove([slot, "O34: 8 and 10 pieces moved"]),
+                                                                  out[8]["lines"].insert(3, [slot, "O34: 8 and 10 pieces moved"]))),
                              ("ranks", lambda out: out[8]["lines"].append([slot, f"{b.PREVIEW_MACRO} is the shorter one"])),
                              ("protection short", drop(11, b.TOOLS_PROTECTION_LINES[1])),
                              ("protection before the run", lambda out: out[10]["lines"].append([slot, b.TOOLS_PROTECTION_LINES[0]])),

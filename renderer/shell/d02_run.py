@@ -53,7 +53,8 @@ LOCAL_EMPTY = "Name a cap: click a numbered cap on the cap map, or F1 › jumble
 # Local is never empty (owner, 26 November 2026): with a state bound and no cap named it draws the lowest cap, cap 0,
 # and its readout says so with the empty sentence as the hint (LocalCap.Words); the default is never named.
 LOCAL_DEFAULT = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY
-# B32 findings: in sample mode the key map holds F1 (ADR-D01.74), so the hint names the palette's Space there.
+# B32 findings: in sample mode the hint names the palette's Space (F1 is contextual help, which opens the palette only off
+# every help topic; the acceptance run of 8 December 2026, A13, moved the sample's key map to Shift+/).
 LOCAL_EMPTY_SAMPLE = LOCAL_EMPTY.replace("F1 ›", "Space ›")
 LOCAL_DEFAULT_SAMPLE = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY_SAMPLE
 RECORD = "d02-run.json"
@@ -80,16 +81,30 @@ def data() -> dict:
 
 
 def palette_matches(query: str, rows: list[dict], table: list[dict]) -> list[str]:
-    """The palette's rows for a query, in registry order (a fresh session has no pins or uses): every term in the
-    label or the command id (PaletteModel.Rows). The labels shown are the D02 rows' own; table rows keep theirs."""
-    terms = query.lower().split()
+    """The palette's rows for a query, in registry order (a fresh session has no pins or uses): each word of the query
+    starts a word of its own in the label, and a word in id form (it holds a dot) may instead be part of the command id
+    (PaletteModel.Rows since the acceptance run of 8 December 2026, A6; aliases and whole-label narrowing are left
+    out). The labels shown are the D02 rows' own; table rows keep theirs."""
+    def words(text: str) -> list[str]:
+        return re.findall(r"[^\W_]+", text.lower())
+
+    def matches(row: dict) -> bool:
+        wanted = [w for term in query.lower().split() if not ("." in term and term in row["id"].lower()) for w in words(term)]
+        pool, taken = words(row["label"]), set()
+        for want in sorted(wanted, key=len, reverse=True):
+            at = next((i for i, word in enumerate(pool) if i not in taken and word.startswith(want)), None)
+            if at is None:
+                return False
+            taken.add(at)
+        return True
+
     found = []
     seen = set()
     for row in table + rows:
         if row["id"] in seen:
             continue
         seen.add(row["id"])
-        if all(term in row["label"].lower() or term in row["id"].lower() for term in terms):
+        if matches(row):
             found.append(row["label"])
     return found
 

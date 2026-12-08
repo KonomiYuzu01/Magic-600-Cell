@@ -1174,8 +1174,13 @@ public sealed partial class ChromeFrame : Control
         {
             var cell = new PanelContainer { Name = "ModeCell", ThemeTypeVariation = "Chip", TooltipText = modeTip };
             var line = new HBoxContainer(); cell.AddChild(line);
-            Label glyph = ChromeWidgets.Text(modeGlyph, "MicroLabel"); ChromeIcons.Apply(glyph, modeGlyph, Tokens.Px("icon.small"));
-            glyph.AddThemeColorOverride("font_color", Tokens.C("accent.strong")); line.AddChild(glyph);
+            // The acceptance run of 8 December 2026 (A10): without the icon font the glyph's stand-in read "J", as the
+            // views' marks do, so the cell then shows its mode's words alone, which name it.
+            if (ChromeIcons.Glyph(modeGlyph) != null)
+            {
+                Label glyph = ChromeWidgets.Text(modeGlyph, "MicroLabel"); ChromeIcons.Apply(glyph, modeGlyph, Tokens.Px("icon.small"));
+                glyph.AddThemeColorOverride("font_color", Tokens.C("accent.strong")); line.AddChild(glyph);
+            }
             Label mode = ChromeWidgets.Text(modeCell, "MicroLabel"); mode.AddThemeColorOverride("font_color", Tokens.C("accent.strong")); line.AddChild(mode);
             row.AddChild(cell);
         }

@@ -632,7 +632,9 @@ internal static partial class Program
         Check(model.Find("orbit.switch();") is { Count: 1 } bare && bare[0].Command == "orbit.switch" && bare[0].Argument == null, "orbit.switch(); is not the row with no argument");
         Check(model.Find("> workspace.set layout:analyse") is { Count: 1 } layout && layout[0].Argument == "layout:analyse", "workspace.set layout:analyse changed");
         Check(model.Find("> jumble.cap.name 91") is { Count: 1 } cap && cap[0].Argument == "91", "jumble.cap.name 91 changed");
-        // A label word with an argument is a search, never a call; so is a partial id.
+        // A label word with an argument is a search, never a call; so is a partial id. This model has no argument forms:
+        // since the acceptance run of 8 December 2026 (A1 b) a host that gives them (PaletteModel.Forms) lists "orbit O14"
+        // and "assign B p3599" as their rows with the argument (D03RunFixTests), and the list is still no call.
         foreach (string search in new[] { "orbit O14", "assign B p3599", "buffer B", "buffer.assign", "buffer.ass B p3599" })
             Check(model.AsTyped(search) == null && model.Find(search).SequenceEqual(model.Rows(search)), "a search read as a call: " + search);
         // An unclosed call form or quote is no call.

@@ -587,7 +587,8 @@ internal static partial class Program
     }
 
     // F-4 (Fable, gate 6): the commands LabSolve.Execute sends to the solving demo, and its dispatch, which
-    // tests/test_d03_e.py pins against LabSolve.cs.
+    // tests/test_d03_e.py pins against LabSolve.cs. The acceptance run of 8 December 2026 (A4): a buffer's step passes
+    // the Target and the other buffer (BufferSteps), as LabSolve's dispatch now does.
     private static readonly string[] D03ESolvingCommands =
         { "target.current.set", "buffer.assign", "target.frame.set", "orbit.switch", "target.next.set", "target.next.clear", "target.next.activate" };
 
@@ -596,7 +597,7 @@ internal static partial class Program
         _ = command switch
         {
             "target.current.set" => demo.SetTarget(argument),
-            "buffer.assign" => demo.AssignBuffer(argument),
+            "buffer.assign" => demo.AssignBufferPassing(argument),
             "target.frame.set" => demo.SetFrame(argument),
             "orbit.switch" => demo.SwitchOrbit(argument),
             "target.next.set" => demo.SetNext(argument),

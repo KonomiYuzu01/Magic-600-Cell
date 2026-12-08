@@ -149,7 +149,7 @@ internal static class ShellSession
         var facts = new SessionFacts(moves.Entries.Count, moves.Entries.Sum(entry => entry.Moves.Count),
             Standing().Count, head, revision, SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest),
             sampleOn ? "sample session" : null,
-            sampleOn ? "600-cell-Full sample" : "600-cell-Full", build);
+            sampleOn ? "600-cell-Full sample" : "600-cell-Full", build, Sample: sampleOn);
         cell.Update(facts, ShellDocuments.Recording, practice);
     }
 
