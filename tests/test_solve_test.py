@@ -1371,7 +1371,7 @@ class Estimate(CycleSandbox):
         durations = load(solve_test.MOTION)["motion"]["durations"]
         self.assertEqual((durations["twist"], durations["twist.queued"]), (220, 110))
         self.assertEqual(solve_test.machine_seconds(56, solve_test.AT_ONCE, durations), 0.0)
-        self.assertEqual(solve_test.machine_seconds(56, solve_test.PLAYED, durations), (220 + 110 * 55) / 1000)
+        self.assertEqual(solve_test.machine_seconds(56, solve_test.EVERY_TWIST, durations), (220 + 110 * 55) / 1000)
 
     def test_with_no_completed_cycle_the_report_gives_the_budget_and_the_counts_only(self):
         # A run with a unit of another fixture, and a star cycle that stopped before its commit.
@@ -1434,7 +1434,7 @@ class Estimate(CycleSandbox):
         self.assertEqual(low["hours"], doc["hours"]["low"])
         # The high end by hand: position-id order with transfers, every twist of each orbit's longest word played.
         high = next(row for row in grid if (row["policy"], row["transfers"], row["machine"]) ==
-                    ("id", True, solve_test.PLAYED))
+                    ("id", True, solve_test.EVERY_TWIST))
         total = sum((row["id"]["stars"] + 2 * row["id"]["wrong_frames"] + row["id"]["buffer_stars"]) *
                     (human["seconds"] + (220 + 110 * (row["id"]["longest"] - 1)) / 1000) for row in table["orbits"])
         self.assertEqual(high["hours"], round((total + 35 * 60) / 3600, 1))
@@ -1793,6 +1793,15 @@ class OutsideReview(Sandbox):
         code, record = solve_test.run_unit("check/cap-hover", bare, self.out("k5"), "chrome",
                                            player=FakeShell(window=window(640, 480)))
         self.assertEqual((code, record["status"], record["resolution"]), (0, "played", None))
+
+    def test_b18_the_played_script_keeps_its_name(self):
+        # The review's case: a second global PLAYED, the machine timing's label, renamed the script every unit plays.
+        self.assertEqual((solve_test.PLAYED, solve_test.EVERY_TWIST), ("d03-unit", "every twist played"))
+        self.assertEqual(solve_test.played_script(None, [{"chord": "A"}])["name"], "d03-unit")
+        shell = FakeShell()
+        unit = "novice/lv5-wanted"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n1"), "chrome", player=shell)
+        self.assertEqual(shell.calls[0]["name"], "d03-unit")
 
     def test_b9_a_cut_off_write_keeps_the_attempt_counted(self):
         # The review's case: the result was written over the started record in place, a write cut off part way left it

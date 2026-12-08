@@ -832,9 +832,10 @@ NO_CYCLE = "no unit of this run completed a star cycle: the per-star budget and 
 ESTIMATED = ("estimated: the human time is the keystroke-level model of the fastest star cycle a unit of this run "
              "completed; the machine time is a model until K2")
 # The two ends of the machine's model, by what the canvas does with a star's word after the commit.
-AT_ONCE, PLAYED = "applied at once", "every twist played"
+# (EVERY_TWIST was a second PLAYED until the outside review's B-18: it renamed the script every unit plays.)
+AT_ONCE, EVERY_TWIST = "applied at once", "every twist played"
 MACHINE = {AT_ONCE: "the word changes the state at once, as sample mode does today: no time",
-           PLAYED: "every twist of the orbit's longest star word is shown: the design's duration for a committed "
+           EVERY_TWIST: "every twist of the orbit's longest star word is shown: the design's duration for a committed "
                    "twist, then its duration for a queued twist for each further one"}
 SETUPS = {False: "setups that orient: no wrong frame", True: "with transfers: two stars for each wrong frame, and the "
                                                              "stars that turn the buffers' own pieces"}
@@ -924,7 +925,7 @@ def estimate(units: list[tuple[Path, dict]], counts_path: Path = STAR_COUNTS) ->
     grid = [{"policy": policy, "transfers": transfers, "machine": machine, "stars": stars[policy, transfers],
              "hours": hours((policy, transfers), machine, orbits)}
             for policy, transfers in cases for machine in MACHINE]
-    low, high = (cases[0], AT_ONCE), (cases[-1], PLAYED)
+    low, high = (cases[0], AT_ONCE), (cases[-1], EVERY_TWIST)
     doc.update(status=ESTIMATED,
                human={"seconds": human, "cycle": cycles[0], "mental_acts": mental, "operators": KLM,
                       "settle_seconds": SETTLE_S, "other_cycles": cycles[1:],
