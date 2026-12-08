@@ -25,9 +25,84 @@ internal static partial class Program
         ("D03EAnArrowEnablesNothing", D03EAnArrowEnablesNothing),
         ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
         ("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),
+        ("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
+
+    // E10 (ADR-D03.63; ADR-D01 revision 4, section 6, experiment 1): the glance test's kit. The card has the six
+    // questions in the experiment's order, and the last one's required answer is "none". A frame is a state under a
+    // family and a condition, and the kit lists no more frames than its cap. Each state's rows run on the sample's
+    // model, and the truth the kit states for it is what the model then says: the working orbit, the orbits locked
+    // as a whole, where the Wanted piece is, the Target frame and the route.
+    private static void D03E10TheGlanceKitsStatesReadTrue()
+    {
+        using var kit = JsonDocument.Parse(File.ReadAllText(Path.Combine(D03ELearnFolder, "glance.json")));
+        JsonElement root = kit.RootElement;
+        Equal(root.GetProperty("format").GetString(), "magic600-d03-glance-kit/1", "the kit's format");
+        string[] questions = root.GetProperty("questions").EnumerateArray().Select(q => q.GetProperty("id").GetString()!).ToArray();
+        Check(questions.SequenceEqual(new[] { "working", "locked", "wanted", "frame", "route", "next" }), "the card's questions are not the experiment's six, in its order");
+        JsonElement last = root.GetProperty("questions").EnumerateArray().Last();
+        Check(last.GetProperty("required").GetString() == "none" && root.GetProperty("questions").EnumerateArray().Count(q => q.TryGetProperty("required", out _)) == 1,
+            "only the last question has a required answer, and it is none");
+        Equal(root.GetProperty("pass_bar").GetDouble(), .9, "the pass bar"); Equal(root.GetProperty("card_seconds").GetInt32(), 120, "the card's time");
+        string[] families = root.GetProperty("families").EnumerateArray().Select(f => f.GetString()!).ToArray();
+        Check(families.OrderBy(f => f, StringComparer.Ordinal).SequenceEqual(Directory.GetFiles(FileAt("data/design/themes"), "*.json").Select(Path.GetFileNameWithoutExtension).OrderBy(f => f, StringComparer.Ordinal)),
+            "the kit's families are not the design's theme families");
+        string[] conditions = root.GetProperty("conditions").EnumerateArray().Select(c => c.GetProperty("id").GetString()!).ToArray();
+        Check(conditions.SequenceEqual(new[] { "normal", "protan", "deutan", "tritan", "high-contrast" }), "the conditions are not normal, the three simulations and high contrast");
+        Check(conditions.Skip(1).Take(3).All(c => ColourMetric.Simulations.Contains(c)), "a simulation the product does not run");
+        Equal(root.GetProperty("density").GetString(), "compact", "the density");
+        JsonElement[] states = root.GetProperty("states").EnumerateArray().ToArray();
+        int frames = states.Length * families.Length * conditions.Length;
+        Check(frames > 0 && frames <= root.GetProperty("frame_cap").GetInt32() && root.GetProperty("frame_cap").GetInt32() == 300, $"{frames} frames against the cap");
+        var ids = new HashSet<string>(states.SelectMany(s => families.SelectMany(f => conditions.Select(c => $"{s.GetProperty("id").GetString()}-{f}-{c}"))));
+        string[] card = root.GetProperty("card").EnumerateArray().Select(f => f.GetString()!).ToArray();
+        Check(card.Length == 4 && card.Distinct().Count() == 4 && card.All(ids.Contains), "the card's frames are not four of the kit's");
+        Check(families.All(f => card.Any(c => c.Contains("-" + f + "-"))) && card.Any(c => c.EndsWith("-high-contrast", StringComparison.Ordinal))
+            && card.Any(c => ColourMetric.Simulations.Any(s => c.EndsWith("-" + s, StringComparison.Ordinal))), "the card does not cover both families, a simulation and high contrast");
+
+        var seen = new HashSet<string>(); var wrong = new List<string>();
+        foreach (JsonElement state in states)
+        {
+            string id = state.GetProperty("id").GetString()!;
+            var demo = new SolvingDemo(Atlas); var draft = new OperationDraft(); var set = new BlockSet(demo.State.Atlas); var locks = new PositionLocks();
+            foreach (JsonElement row in state.GetProperty("rows").EnumerateArray())
+            {
+                string command = row[0].GetString()!; string? argument = row[1].ValueKind == JsonValueKind.Null ? null : row[1].GetString();
+                string? why = command switch
+                {
+                    "orbit.switch" => demo.SwitchOrbit(argument),
+                    "target.frame.set" => demo.SetFrame(argument),
+                    "target.current.set" => demo.SetTarget(argument),
+                    "input.destination.set" => draft.SetRoute(argument),
+                    BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow => BlockKeys.Run(command, argument, demo, set, locks, null, out _),
+                    _ => "the kit names a row this test does not run",
+                };
+                Equal(why, null, $"{id}: {command} {argument}");
+            }
+            SolvingState s = demo.State;
+            string place = s.WantedPlace();
+            string truth = string.Join(" | ", OrbitAtlas.Name(s.Orbit),
+                string.Join(",", OrbitRailModel.Cells(s, true).Where(c => c.Protection.HasFlag(ProtectionKinds.Orbit)).Select(c => c.Id)),
+                place.Length == 0 ? "unset" : place.StartsWith("at ", StringComparison.Ordinal) || place.StartsWith("in ", StringComparison.Ordinal) ? place.Substring(3) : place,
+                s.Frame.ToString(), draft.Route.ToString());
+            JsonElement stated = state.GetProperty("truth");
+            string kitSays = string.Join(" | ", stated.GetProperty("working").GetString(), string.Join(",", stated.GetProperty("locked").EnumerateArray().Select(o => o.GetString())),
+                stated.GetProperty("wanted").GetString(), stated.GetProperty("frame").GetString(), stated.GetProperty("route").GetString());
+            if (kitSays != truth) wrong.Add($"{id}: the kit says {kitSays}; the sample says {truth}");
+            Check(Regex.IsMatch(truth.Split(" | ")[2], @"^(p\d{4}|Target|A|B|unset)$"), $"{id}: the Wanted piece's place reads {place}");
+            seen.Add(truth);
+        }
+        Check(wrong.Count == 0, string.Join("; ", wrong));
+        // The states differ, so a frame's answers cannot be carried over from another's.
+        Check(seen.Count == states.Length, "two states of the kit have the same answers");
+        Check(states.Select(s => s.GetProperty("truth").GetProperty("working").GetString()).Distinct().Count() >= 3
+            && states.Any(s => s.GetProperty("truth").GetProperty("locked").GetArrayLength() == 0) && states.Any(s => s.GetProperty("truth").GetProperty("locked").GetArrayLength() > 1)
+            && new[] { "Home", "Captured" }.All(f => states.Any(s => s.GetProperty("truth").GetProperty("frame").GetString() == f))
+            && new[] { "Draft", "Direct" }.All(r => states.Any(s => s.GetProperty("truth").GetProperty("route").GetString() == r)),
+            "the states do not vary the working orbit, the locks, the frame and the route");
+    }
 
     // E12 (ADR-D03.62; T3-Q10): one whole star cycle on the sample's model, part by part, as the fixture lv8-star asks.
     // The solver names the Target and reads the strip; the setup search answers for the named Target; the star's word

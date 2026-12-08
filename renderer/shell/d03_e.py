@@ -8,7 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import glance  # noqa: E402
 
 LEARN = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "learn"
 LADDER_STEPS = ["start", "wait 2000 ms", "command learn.card.open LV3", "command learn.level.try LV3",
@@ -152,8 +157,10 @@ def expect_star(dumps: list[dict], source: dict, state: str | None) -> list[str]
 
 
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
-EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star}
-IN_SAMPLE_MODE = {"d03-e-ladder", STAR}
+# E10 (ADR-D03.63): the glance kit's scripts, one for each state of the kit, each with the kit's own expectation.
+GLANCE = glance.expectations()
+EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, **GLANCE}
+IN_SAMPLE_MODE = {"d03-e-ladder", STAR, *GLANCE}
 ON_FIXTURE: set = set()
 
 

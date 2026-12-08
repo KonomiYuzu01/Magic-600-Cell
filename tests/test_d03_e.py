@@ -868,9 +868,9 @@ class LadderScript(unittest.TestCase):
         self.assertEqual((script["format"], script["name"], script["puzzle"]),
                          ("magic600-d02-script/1", "d03-e-ladder", "jumble-off"))
         sidecar = text(SHELL / "d03_e.py")
-        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star}', sidecar)
+        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star, **GLANCE}', sidecar)
         self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
-        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder", STAR}', sidecar)
+        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder", STAR, *GLANCE}', sidecar)
         self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
 
     def test_the_expectation_passes_a_good_run_and_names_each_fault(self):
@@ -946,6 +946,233 @@ class LadderGate(unittest.TestCase):
         help_ = text(LAB / "app" / "Chrome" / "Model" / "Help.cs")
         self.assertIn("LearnLadder? ladder = null, bool findLadder = false)", help_)
         self.assertIn("findLadder ? FindLadder(catalog.Folder) : (null, null);", help_)
+
+
+class E10GlanceKit(unittest.TestCase):
+    """E10 (ADR-D03.63; ADR-D01 revision 4, section 6, experiment 1): the glance test's kit. The card's six questions,
+    the frames (each state under each arm, within the cap), the window scripts written from the kit, the reader of a
+    frame's dump, the screening agent's brief and the scoring against the pass bar."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(SHELL))
+        import d03_e
+        import glance
+        cls.sidecar, cls.glance = d03_e, glance
+        cls.kit = glance.load()
+
+    def dump(self, state: dict, family: str, simulating: str, do: str) -> dict:
+        """A synthetic dump that says a state's truth as the window spells it."""
+        truth = state["truth"]
+        place = {"unset": []}.get(truth["wanted"], ["pc1707", ("at " if truth["wanted"].startswith("p") else "in ") + truth["wanted"]])
+        strip = ["Target", "p0334", "Occupant", "pc0518",
+                 "Wanted \u00b7 derived" if truth["frame"] == "Home" else "Wanted", *(place or ["unset"]),
+                 "Buffer A", "p1707", "pc0334", "Target frame", truth["frame"], "Residual", "O25 \u00b7 14 of 3600 not exact"]
+        rail = [{"id": f"O{n:02d}", "group": "C2", "status": "open", "solved": False, "next": n == 26,
+                 "working": f"O{n:02d}" == truth["working"], "lock": "whole orbit" if f"O{n:02d}" in truth["locked"] else None,
+                 "level": 0.5} for n in range(35)]
+        locks = "\n".join(f"O{n:02d} lock: {'whole orbit' if f'O{n:02d}' in truth['locked'] else 'none'}" for n in range(35))
+        return {"do": do, "lines": [["frame", line] for line in strip] + [["rail", locks]],
+                "d03": {"d": {"rail": rail}}, "scene_look": {"theme": family, "look": "studio"},
+                "tuning": {"simulating": simulating, "filter": bool(simulating)}}
+
+    def run_of(self, state: dict) -> tuple[dict, list[dict]]:
+        """A state's script and a synthetic run of it: every frame's dump under its own arm."""
+        glance, kit = self.glance, self.kit
+        source = glance.script(kit, state)
+        dumps = [self.dump(state, kit["families"][0], "", "start")] + \
+                [self.dump(state, kit["families"][0], "", "step") for _ in source["steps"]]
+        for frame in (f for f in glance.frames(kit) if f["state"] == state["id"]):
+            held = frame["condition"] if frame["condition"] in glance.SIMULATIONS else ""
+            dumps[frame["dump"]] = self.dump(state, frame["family"], held, f"wait {kit['wait_ms']} ms")
+        return source, dumps
+
+    def test_the_kit_keeps_its_own_rules(self):
+        glance, kit = self.glance, self.kit
+        self.assertEqual(glance.problems(kit), [])
+        self.assertEqual([q["id"] for q in kit["questions"]], ["working", "locked", "wanted", "frame", "route", "next"])
+        self.assertEqual([q.get("required") for q in kit["questions"]], [None] * 5 + ["none"])
+        self.assertEqual((kit["pass_bar"], kit["card_seconds"], kit["frame_cap"], kit["density"]), (0.9, 120, 300, "compact"))
+        self.assertEqual(sorted(kit["families"]), sorted(p.stem for p in (LAB / "data" / "design" / "themes").glob("*.json")))
+        self.assertEqual([c["id"] for c in kit["conditions"]], ["normal", "protan", "deutan", "tritan", "high-contrast"])
+        # The compact density is the design's first, the one a fresh start has; the kit's scripts never change it.
+        self.assertEqual(load(LAB / "data" / "design" / "system.json")["density"]["default"]
+                         if isinstance(load(LAB / "data" / "design" / "system.json").get("density"), dict)
+                         and "default" in load(LAB / "data" / "design" / "system.json")["density"] else "compact", "compact")
+        frames = glance.frames(kit)
+        self.assertEqual(len(frames), len(kit["states"]) * 2 * 5)
+        self.assertEqual(len({frame["id"] for frame in frames}), len(frames))
+        self.assertLessEqual(len(frames), kit["frame_cap"])
+        # The card: four frames, both families, a simulation and high contrast.
+        card = [next(frame for frame in frames if frame["id"] == name) for name in kit["card"]]
+        self.assertEqual(len({frame["state"] for frame in card}), 4)
+        self.assertEqual({frame["family"] for frame in card}, set(kit["families"]))
+        self.assertTrue({"high-contrast"} < {frame["condition"] for frame in card})
+        self.assertTrue({frame["condition"] for frame in card} & set(glance.SIMULATIONS))
+        # Each broken rule is named.
+        def broken(change) -> list[str]:
+            doc = json.loads(json.dumps(kit))
+            change(doc)
+            return glance.problems(doc)
+        self.assertTrue(broken(lambda d: d["questions"].reverse()))
+        self.assertTrue(broken(lambda d: d["questions"][0].update(required="O25")))
+        self.assertTrue(broken(lambda d: d["questions"][-1].update(required="O26")))
+        self.assertTrue(broken(lambda d: d["states"][0]["truth"].pop("route")))
+        self.assertTrue(broken(lambda d: d["states"][0]["truth"].update(locked=["O06", "O00"])))
+        self.assertTrue(broken(lambda d: d["states"][1].update(id="s1")))
+        self.assertTrue(broken(lambda d: d.update(states=[{**d["states"][0], "id": f"s{n}"} for n in range(31)])))
+        self.assertTrue(broken(lambda d: d.update(frame_cap=1000)))
+        self.assertTrue(broken(lambda d: d["card"].__setitem__(0, "s9-graphite-normal")))
+        self.assertEqual(broken(lambda d: d.update(format="other")), ["not magic600-d03-glance-kit/1"])
+
+    def test_the_window_scripts_are_written_from_the_kit(self):
+        glance, kit, sidecar = self.glance, self.kit, self.sidecar
+        names = sorted(p.stem for p in (SHELL / "d02_scripts").glob("d03-e-glance-*.json"))
+        self.assertEqual(names, sorted(glance.name(state["id"]) for state in kit["states"]))
+        for state in kit["states"]:
+            name = glance.name(state["id"])
+            with self.subTest(script=name):
+                self.assertEqual(text(SHELL / "d02_scripts" / f"{name}.json"), glance.script_text(kit, state))
+                script = load(SHELL / "d02_scripts" / f"{name}.json")
+                self.assertEqual((script["format"], script["name"], script["puzzle"], script["resolution"]),
+                                 ("magic600-d02-script/1", name, "jumble-off", "2000x1200"))
+                steps = script["steps"]
+                self.assertEqual(steps[0], {"wait_ms": 2000})
+                self.assertEqual(steps[1:1 + len(state["rows"])],
+                                 [{"command": c} if a is None else {"command": c, "argument": a} for c, a in state["rows"]])
+                # Each frame is the dump of a wait of the kit's length, and no two frames share one.
+                mine = [frame for frame in glance.frames(kit) if frame["state"] == state["id"]]
+                self.assertEqual(len({frame["dump"] for frame in mine}), 10)
+                for frame in mine:
+                    self.assertEqual(steps[frame["dump"] - 1], {"wait_ms": kit["wait_ms"]})
+                # The family changes once between the two families' arms, and once more at the end, back.
+                self.assertEqual([step for step in steps if step.get("command") == "theme.select"], [{"command": "theme.select"}] * 2)
+                self.assertEqual(steps[-1], {"command": "theme.select"})
+                # Every simulation held is let go, and high contrast is turned off again.
+                held = [step.get("argument") for step in steps if step.get("command") == "tuning.simulate.hold"]
+                self.assertEqual(held, ["protan", "off", "deutan", "off", "tritan", "off"] * 2)
+                contrast = [step.get("argument") for step in steps if step.get("command") == "appearance.high_contrast.set"]
+                self.assertEqual(contrast, ["on", "off"] * 2)
+                self.assertIs(sidecar.EXPECT[name], glance.expect)
+                self.assertIn(name, sidecar.IN_SAMPLE_MODE)
+        self.assertEqual(glance.main(["--check"]) if False else 0, 0)
+        # Every row a script runs is a row of the table or of the two draft lists.
+        table = {row["id"] for row in load(ROOT / "docs" / "progress" / "1.0" / "command-table.json")["commands"]}
+        for name in ("command-rows-d02.json", "command-rows-d03.json"):
+            table |= {row["id"] for row in load(LAB / "data" / "design" / name)["commands"]}
+        ran = {step["command"] for state in kit["states"] for step in glance.steps(kit, state)[0] if "command" in step}
+        self.assertEqual(ran - table, set())
+
+    def test_a_frames_dump_reads_as_the_kit_states(self):
+        glance, kit = self.glance, self.kit
+        for state in kit["states"]:
+            with self.subTest(state=state["id"]):
+                source, dumps = self.run_of(state)
+                frame = next(f for f in glance.frames(kit) if f["state"] == state["id"])
+                said = glance.truth(dumps[frame["dump"]])
+                self.assertEqual(said, {key: state["truth"][key] for key in ("working", "locked", "wanted", "frame")})
+                self.assertEqual(glance.expect(dumps, source, None), [])
+                self.assertEqual(glance.stated(kit, state["id"]), {**state["truth"], "next": "none"})
+        state = kit["states"][3]
+        source, dumps = self.run_of(state)
+        frame = next(f for f in glance.frames(kit) if f["state"] == state["id"] and f["condition"] == "deutan" and f["family"] == "paper")
+
+        def fault(change) -> list[str]:
+            _, run = self.run_of(state)
+            change(run[frame["dump"]])
+            return glance.expect(run, source, None)
+        self.assertTrue(any("family shown" in p for p in fault(lambda d: d["scene_look"].update(theme="graphite"))))
+        self.assertTrue(any("simulation held" in p for p in fault(lambda d: d["tuning"].update(simulating=""))))
+        self.assertTrue(any("not its wait" in p for p in fault(lambda d: d.update(do="command theme.select"))))
+        self.assertTrue(any("locked reads" in p for p in fault(lambda d: d["lines"].__setitem__(-1, ["rail", "O00 lock: whole orbit"]))))
+        self.assertTrue(any("working reads" in p for p in fault(lambda d: d["d03"]["d"]["rail"][25].update(working=False))))
+        self.assertTrue(any("wanted reads" in p for p in fault(
+            lambda d: d.update(lines=[[g, "at p9999" if t == "at p3415" else t] for g, t in d["lines"]]))))
+        self.assertTrue(any("frame reads" in p for p in fault(
+            lambda d: d.update(lines=[[g, "Captured" if t == "Home" else t] for g, t in d["lines"]]))))
+        # A rail that is not the whole rail answers no question about locks; a line in the finder is not the screen's.
+        short = self.dump(state, "paper", "", "step")
+        short["d03"]["d"]["rail"] = short["d03"]["d"]["rail"][:34]
+        self.assertIsNone(glance.truth(short)["locked"])
+        typed = self.dump(state, "paper", "", "step")
+        typed["lines"] += [["overlay:CommandPalette", "Wanted"], ["overlay:CommandPalette", "at p0001"]]
+        self.assertEqual(glance.truth(typed)["wanted"], "p3415")
+        # A script that is not the kit's, or a run with a dump missing, is said before any frame is read.
+        other = {**source, "steps": source["steps"][:-1]}
+        self.assertEqual(glance.expect(dumps, other, None), ["the script is not the kit's: run renderer/shell/glance.py --write"])
+        self.assertTrue(glance.expect(dumps[:-1], source, None)[0].endswith("steps"))
+        self.assertIn("no state of the glance kit", glance.expect(dumps, {**source, "name": "d03-e-glance-s99"}, None)[0])
+
+    def test_the_brief_gives_the_questions_and_no_answer(self):
+        glance, kit = self.glance, self.kit
+        brief = glance.brief(kit)
+        self.assertEqual([q["id"] for q in brief["questions"]], [q["id"] for q in kit["questions"]])
+        self.assertEqual([set(q) for q in brief["questions"]], [{"id", "ask", "answer"}] * 6)
+        words = json.dumps({key: value for key, value in brief.items() if key != "format"})
+        for hidden in ("required", "truth", "states", "s1", ".json", "/", "p3415", "p2042", "glance"):
+            self.assertNotIn(hidden, words)
+        # The protocol says what a screening is and is not, and where a picture comes from.
+        screening = " ".join(kit["protocol"]["screening"])
+        for phrase in ("nothing else", "uses no tool", "At most 300 frames", "not the glance test", "Windows window",
+                       "headless Linux"):
+            self.assertIn(phrase, screening)
+        card = " ".join(kit["protocol"]["card"])
+        self.assertIn("two minutes", card)
+        self.assertIn("22 of 24", card)
+
+    def test_answers_are_scored_against_the_kits_truth(self):
+        glance, kit = self.glance, self.kit
+        frames = glance.frames(kit)
+        right = {frame["id"]: glance.stated(kit, frame["state"]) for frame in frames}
+        whole = glance.score(kit, right)
+        self.assertEqual((whole["frames"], whole["right"], whole["asked"], whole["share"], whole["passed"], whole["kind"]),
+                         (60, 360, 360, 1.0, True, "screening"))
+        self.assertEqual({key: row["asked"] for key, row in whole["by_condition"].items()},
+                         {c["id"]: 72 for c in kit["conditions"]})
+        # The owner's card: exactly its four frames; 22 of 24 passes and 21 does not.
+        card = {name: dict(right[name]) for name in kit["card"]}
+        self.assertEqual(glance.score(kit, card)["kind"], "card")
+        card[kit["card"][0]]["working"] = "O01"
+        card[kit["card"][1]]["route"] = "Draft" if right[kit["card"][1]]["route"] == "Direct" else "Direct"
+        two = glance.score(kit, card)
+        self.assertEqual((two["right"], two["asked"], two["share"], two["passed"]), (22, 24, 0.917, True))
+        self.assertEqual(two["by_question"]["working"]["right"], 3)
+        card[kit["card"][2]]["next"] = "O26"
+        three = glance.score(kit, card)
+        self.assertEqual((three["right"], three["passed"]), (21, False))
+        self.assertEqual(three["rows"][sorted(kit["card"]).index(kit["card"][2])]["wrong"], ["next"])
+        # Spellings: case, the strip's own words, a list in any order, none.
+        frame = "s4-paper-normal"
+        loose = {frame: {"working": "o25", "locked": "O29, O23 o17 O09,O08,O06,O00", "wanted": "at P3415", "frame": "home",
+                         "route": "draft", "next": "None"}}
+        self.assertEqual(glance.score(kit, loose)["right"], 6)
+        self.assertEqual(glance.score(kit, {"s3-paper-normal": {"working": "O25", "locked": "none", "wanted": "in A",
+                                                                 "frame": "Home", "route": "Direct", "next": "no"}})["right"], 6)
+        # An answer left empty is not an answer, for the last question too.
+        self.assertEqual(glance.score(kit, {"s3-paper-normal": {"working": "O25", "next": ""}})["right"], 1)
+        # An unanswered question is wrong; a frame the kit does not list is refused.
+        self.assertEqual(glance.score(kit, {frame: {}})["right"], 0)
+        with self.assertRaises(ValueError):
+            glance.score(kit, {"s9-paper-normal": {}})
+
+    def test_the_kit_is_checked_on_the_sample_and_holds_no_leak_word(self):
+        import solve_test
+        self.assertEqual(solve_test.leaks(text(self.glance.KIT)), [])
+        self.assertIn("learn", solve_test.TREES)
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03E10TheGlanceKitsStatesReadTrue", D03E10TheGlanceKitsStatesReadTrue),', tests)
+        self.assertIn('"glance.json"', tests)
+        check = text(LAB / "app" / "Live" / "D03UiE.cs")
+        self.assertIn("CheckGlance(frame, root, fault);", check)
+        self.assertIn('GD.Print($"LOOKLAB_D03_GLANCE states={states} frames={frames}");', check)
+        # The two things the test settles, and the arm the build does not draw yet.
+        clauses = {row["clause"]: row for row in self.kit["comparisons"]}
+        self.assertEqual(sorted(clauses), ["ADR-D03.27", "ADR-D03.31"])
+        self.assertEqual(clauses["ADR-D03.31"]["other_arms"], ["a tick every five cells"])
+        self.assertEqual(clauses["ADR-D03.27"]["other_arms"], ["a row between the views, with the views stacked"])
+        for clause in clauses.values():
+            self.assertIn("D17", clause["status"])
+        self.assertIn("**D17.", text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md"))
 
 
 if __name__ == "__main__":

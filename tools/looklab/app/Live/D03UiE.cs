@@ -19,6 +19,88 @@ internal static class D03UiE
         string root = OS.GetCmdlineUserArgs()[0];
         CheckLadder(host, frame, root, fault);
         CheckStarCycle(frame, root, fault);
+        CheckGlance(frame, root, fault);
+    }
+
+    // E10 (ADR-D03.63): the glance kit's states on sample data, through the lab's rows, which the shell's sample mode
+    // runs too. After each state's rows the screen says what the kit states for it, read as the kit's reader reads a
+    // frame's dump (renderer/shell/glance.py, truth): the orbits locked as a whole from the rail's lines, where the
+    // Wanted piece is and the Target frame from the strip's cells. The working orbit and the route are the model's.
+    // Each state starts from the lab's own state, which the lab gets back.
+    private static void CheckGlance(ChromeFrame frame, string root, string fault)
+    {
+        using var file = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "tools/looklab/data/learn/glance.json")));
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        string layout = frame.Workspace, stored = frame.Model.Store();
+        SolvingState first = solve.Demo.State;
+        int orbit = first.Orbit; int? target = first.Target;
+        var whole = Enumerable.Range(0, OrbitAtlas.Count).Where(o => first.Residuals[o].Protection.HasFlag(ProtectionKinds.Orbit)).ToHashSet();
+        static System.Text.RegularExpressions.Match Match(string text, string pattern) => System.Text.RegularExpressions.Regex.Match(text, pattern);
+        string Said()
+        {
+            frame.Flush();
+            List<string> words = ScreenText.Of(frame).SelectMany(line => line.Text.Split('\n')).ToList();
+            string locked = string.Join(",", words.Select(w => Match(w, @"^(O\d\d) lock: whole orbit$")).Where(m => m.Success).Select(m => m.Groups[1].Value).Distinct().OrderBy(o => o, StringComparer.Ordinal));
+            int at = words.FindIndex(w => w == "Wanted" || w.StartsWith("Wanted \u00b7 ", StringComparison.Ordinal));
+            string wanted = "?";
+            if (at >= 0)
+            {
+                List<string> after = words.Skip(at + 1).Take(3).ToList();
+                var place = after.Select(w => Match(w, @"^(?:at (p\d{4})|in (Target|A|B))$")).FirstOrDefault(m => m.Success);
+                wanted = place != null ? (place.Groups[1].Success ? place.Groups[1].Value : place.Groups[2].Value) : after.FirstOrDefault() == "unset" ? "unset" : "?";
+            }
+            int cell = words.FindIndex(w => w == "Target frame" || w.StartsWith("Target frame \u00b7 ", StringComparison.Ordinal));
+            string kind = cell >= 0 && cell + 1 < words.Count ? words[cell + 1] : "?";
+            return string.Join(" | ", OrbitAtlas.Name(solve.Demo.State.Orbit), locked, wanted, kind, solve.Draft.Route.ToString());
+        }
+        // A row as the shell's sample mode runs it: the lock rows go to the solving sample (RowsA), the rest to the kit.
+        void Row(string command, string? argument)
+        {
+            if (BlockKeys.Handles(command)) solve.BlockKey(command, argument, command); else kit.Run(command, argument);
+        }
+        // The Target another orbit had when a state arrived in it; that orbit gets it back before the lab leaves it.
+        int? arrived = null;
+        void Restore()
+        {
+            kit.Run("target.frame.set", "home");
+            if (solve.Demo.State.Orbit != orbit) solve.Demo.State.Target = arrived;
+            kit.Run("orbit.switch", OrbitAtlas.Name(orbit));
+            kit.Run("target.frame.set", "home");
+            if (target is int t) solve.Demo.SetTarget(OrbitAtlas.Position(t));
+            kit.Run("input.destination.set", "draft");
+            foreach (int o in Enumerable.Range(0, OrbitAtlas.Count))
+            {
+                bool now = solve.Demo.State.Residuals[o].Protection.HasFlag(ProtectionKinds.Orbit);
+                if (now != whole.Contains(o)) Row(now ? BlockKeys.OrbitUnlockRow : BlockKeys.OrbitSetRow, OrbitAtlas.Name(o));
+            }
+        }
+        try
+        {
+            frame.SelectWorkspace("solve"); frame.Flush();
+            string start = Said(); int states = 0;
+            foreach (System.Text.Json.JsonElement state in file.RootElement.GetProperty("states").EnumerateArray())
+            {
+                string id = state.GetProperty("id").GetString()!;
+                Require(Said() == start, fault, id + " does not start from the lab's own state: " + Said());
+                foreach (System.Text.Json.JsonElement row in state.GetProperty("rows").EnumerateArray())
+                {
+                    Row(row[0].GetString()!, row[1].ValueKind == System.Text.Json.JsonValueKind.Null ? null : row[1].GetString());
+                    if (row[0].GetString() == "orbit.switch") arrived = solve.Demo.State.Target;
+                }
+                System.Text.Json.JsonElement truth = state.GetProperty("truth");
+                string stated = string.Join(" | ", truth.GetProperty("working").GetString(), string.Join(",", truth.GetProperty("locked").EnumerateArray().Select(o => o.GetString())),
+                    truth.GetProperty("wanted").GetString(), truth.GetProperty("frame").GetString(), truth.GetProperty("route").GetString());
+                Require(Said() == stated, fault, $"{id}: the screen says {Said()}; the kit states {stated} ({frame.Message})");
+                Restore(); states++;
+            }
+            int frames = states * file.RootElement.GetProperty("families").GetArrayLength() * file.RootElement.GetProperty("conditions").GetArrayLength();
+            GD.Print($"LOOKLAB_D03_GLANCE states={states} frames={frames}");
+        }
+        finally
+        {
+            Restore();
+            frame.SelectWorkspace(layout); frame.Model.Apply(stored); frame.Flush();
+        }
     }
 
     // E12 (ADR-D03.62; T3-Q10): one whole star cycle on sample data, through the lab's rows, which the shell's sample
