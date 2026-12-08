@@ -1348,7 +1348,9 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             ops = p.pop("operations")
             p["operations_per_task"] = round(sum(ops) / len(ops), 1) if ops else None
             p["keys"] = len(p["keys"])
-    # F-2: the catch rate's denominator is the defects at least one attempt saw; the others are listed as unseen.
+    # F-2: the defects at least one attempt saw; the others are listed as unseen. The outside review's A-13: the
+    # gate's rate (ADR-D03.56) is over every planted defect, so a defect that no attempt saw is not found; the rate
+    # over the defects an attempt saw is given beside it.
     planted_ids = sorted({row["defect"] for row in planted if row["seen"]})
     unseen_ids = sorted({row["defect"] for row in planted} - set(planted_ids))
     split = {kind: {"units": sum(1 for r in per_unit.values() if r["planted"] == (kind == "planted")),
@@ -1383,7 +1385,9 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
         caught = sorted(set(found) & set(planted_ids))
         doc["defects"] = {"planted": planted_ids, "unseen": unseen_ids, "found": caught, "false_alarms": false_alarms,
                           # null, not 0.0, when no verdict was given
-                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
+                          "catch_rate": round(len(caught) / len(planted_ids + unseen_ids), 3)
+                          if planted_ids + unseen_ids and verdicts else None,
+                          "catch_rate_seen": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
                           "unjudged": unjudged, "units": planted,
                           "not_plantable": ["a late result overwriting a newer one",
                                             "a key whose meaning changes with the hovered view without the key map "

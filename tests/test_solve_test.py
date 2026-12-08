@@ -993,9 +993,10 @@ class Fix(Sandbox):
                 solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
                                        self.out(f"b{self.n}"), ledgers=[ledger])
 
-    def test_f_2_the_catch_rate_counts_only_defects_an_agent_saw(self):
+    def test_f_2_a_defect_no_agent_saw_is_listed_as_unseen(self):
         # F-2 (Fable, gate 6): a planted defect whose attempts returned no dump to the agent cannot be caught, so it is
-        # not in the catch rate's denominator; it is listed as unseen. With the minors: catch_rate is null with no
+        # listed as unseen and is not in the rate over the defects an agent saw (catch_rate_seen). The gate's rate
+        # (catch_rate, the outside review's A-13) counts it as not found. With the minors: both are null with no
         # verdict; a judged file must cover every played attempt; completion is reported per unit with the attempt
         # that completed, clean and planted units apart; a profile's units count played attempts only.
         defects = self.root / "list.json"
@@ -1033,13 +1034,16 @@ class Fix(Sandbox):
         verdicts[f"{unseen}#1"] = {"found": [], "false_alarms": 0}
         judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": verdicts}), encoding="utf-8")
         doc = solve_test.report(self.root, defects, judged)
-        self.assertEqual((doc["defects"]["found"], doc["defects"]["catch_rate"], doc["defects"]["false_alarms"]),
-                         (["fable-91"], 1.0, 1))
+        # The outside review's A-13: the gate's rate is over every planted defect (ADR-D03.56), so the unseen one is
+        # not found; the rate over the defects an attempt saw stands beside it.
+        self.assertEqual((doc["defects"]["found"], doc["defects"]["catch_rate"], doc["defects"]["catch_rate_seen"],
+                          doc["defects"]["false_alarms"]), (["fable-91"], 0.5, 1.0, 1))
         # No verdicts at all (nothing played): null, not 0.0.
         empty = self.root / "empty"
         empty.mkdir()
         judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}), encoding="utf-8")
-        self.assertIsNone(solve_test.report(empty, defects, judged)["defects"]["catch_rate"])
+        none = solve_test.report(empty, defects, judged)["defects"]
+        self.assertEqual((none["catch_rate"], none["catch_rate_seen"]), (None, None))
 
     def test_minors_a_late_answer_and_a_short_dump_count(self):
         # Fable's gate-6 minors. An answer to attempt N is refused once attempt N+1 has a record: the agent has seen
