@@ -595,6 +595,16 @@ def fold_problem(dumps: list[dict], resolution: str) -> str | None:
             f"{len(dumps) - 1} dumps after its start (first in dump {first}), and its record names {resolution}")
 
 
+def size_problem(window: dict | None, resolution: str) -> str | None:
+    """A chrome-lane check's window (the outside review's B-11): the start's dump states a window of the size the D02
+    script names. A fold is not judged here: a D02 script may name a window narrow enough to fold a dock, by design."""
+    if window is None:
+        return f"the check's start dump states no window, so its window cannot be held to the {resolution} its script names"
+    size = f"{window['width']}x{window['height']}"
+    return None if size == resolution else \
+        f"the check played in a {size} window ({window['display_server']}), and its script names {resolution}"
+
+
 def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
     """E-F3: each dump with the steps played since the previous dump ("since"), so an undumped step is named. The
     start's dump has none; each later dump is the next dumped step's (the steps that ask for one, and the last). When
@@ -1144,7 +1154,14 @@ def run_check(unit: str, name: str, script_path: Path, out: Path, lane: str, bui
     record = {"format": RECORD_FORMAT, "unit": unit, "key": unit_key(CHECK, name, None, False), "profile": CHECK,
               "fixture": name, "lane": lane, "sealed": False, "status": None, "problems": []}
     # The script's own expectations judge it: play() keeps d02_run's entry for a D02 script's name.
-    _, problems = player(name, script_path, out / RUN, build, None, lane, None, name in d02_run.IN_SAMPLE_MODE)
+    dumps, problems = player(name, script_path, out / RUN, build, None, lane, None, name in d02_run.IN_SAMPLE_MODE)
+    # B-11: the window the check played in, from the start's dump. In the chrome lane it must have the size the script
+    # names, as a unit's must have its record's; the window lane's is recorded and not judged.
+    resolution = doc.get("resolution") if isinstance(doc.get("resolution"), str) else None
+    record.update(resolution=resolution, window=played_window(dumps))
+    wrong = size_problem(record["window"], resolution) if lane == "chrome" and resolution else None
+    if wrong:
+        problems = [*problems, wrong]
     record.update(status="played" if not problems else "failed", problems=problems)
     write_json(out / RECORD, record)
     return (0 if not problems else 1), record

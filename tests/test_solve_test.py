@@ -1748,6 +1748,43 @@ class OutsideReview(Sandbox):
         self.assertIsNone(solve_test.completed({"id": "x"}, {}, []))
 
 
+    def test_b11_a_chrome_check_plays_in_the_window_its_script_names(self):
+        # The review's case: a glance check in the chrome lane at 1999x1200 recorded "played", because the check
+        # branch dropped the player's dumps. Its script names 2000x1200.
+        name = "help-card"
+        script = ROOT / "renderer" / "shell" / "d02_scripts" / f"{name}.json"
+        named = load(script)["resolution"]
+        width, height = (int(n) for n in named.split("x"))
+
+        def window(w, h, folded=()):
+            return {"size": [w, h], "initial": [64, 64], "display_server": "headless", "folded": list(folded)}
+        code, record = solve_test.run_unit(f"check/{name}", script, self.out("k1"), "chrome",
+                                           player=FakeShell(window=window(width - 1, height)))
+        self.assertEqual((code, record["status"]), (1, "failed"))
+        self.assertEqual(record["problems"], [f"the check played in a {width - 1}x{height} window (headless), and its "
+                                              f"script names {named}"])
+        self.assertEqual((record["resolution"], record["window"]["width"]), (named, width - 1))
+        # In the script's own window it plays, folded or not: a D02 script may name a window that folds a dock.
+        for n, folded in enumerate(((), ("left", "right"))):
+            code, record = solve_test.run_unit(f"check/{name}", script, self.out(f"k2{n}"), "chrome",
+                                               player=FakeShell(window=window(width, height, folded)))
+            self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        # A start that states no window cannot be held to the script's.
+        code, record = solve_test.run_unit(f"check/{name}", script, self.out("k3"), "chrome", player=FakeShell(window=None))
+        self.assertEqual((code, record["status"], record["window"]), (1, "failed", None))
+        self.assertIn("states no window", record["problems"][0])
+        # The window lane's window is recorded and not judged.
+        code, record = solve_test.run_unit(f"check/{name}", script, self.out("k4"), "window",
+                                           player=FakeShell(window=window(width - 1, height)))
+        self.assertEqual((code, record["status"], record["window"]["width"]), (0, "played", width - 1))
+        # A script that names no resolution gives the shell none to size its window to: recorded, not judged.
+        bare = ROOT / "renderer" / "shell" / "d02_scripts" / "cap-hover.json"
+        self.assertNotIn("resolution", load(bare))
+        code, record = solve_test.run_unit("check/cap-hover", bare, self.out("k5"), "chrome",
+                                           player=FakeShell(window=window(640, 480)))
+        self.assertEqual((code, record["status"], record["resolution"]), (0, "played", None))
+
+
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
     --ledger, rooted at every run's pushed results so that a relaunch with a new run_id still sees earlier attempts."""
