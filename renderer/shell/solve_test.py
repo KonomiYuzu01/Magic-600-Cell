@@ -700,7 +700,8 @@ SHOWN = {"lv1-locate": "located", "lv3-residual": "Residual", "lv3-unknown": "Re
 
 def shown(fixture: dict, dumps: list[dict]) -> bool:
     """Whether a dump of the attempt shows the item the fixture's task names, where the task names it: the strip's
-    Target or Buffer B cell reading the named position, the named piece as the located object (C25), or the named cap
+    Target or Buffer B cell reading the named position, the named piece as the located object at the place the answer
+    gives (C25), or the named cap
     with the cap map's line reading its true N_c.
     A fixture that names no item needs no dump (E-F11: an answer read without naming the item completed the unit)."""
     slot = SHOWN.get(fixture.get("id"))
@@ -708,9 +709,11 @@ def shown(fixture: dict, dumps: list[dict]) -> bool:
         return True
     task = fixture.get("task") or ""
     if slot == "located":
-        piece = re.search(r"\bpc\d{4}\b", task).group(0)
-        return any((((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece
-                   for dump in dumps)
+        # B-13: the dump that names the piece also names the place the answer gives, so an answer the screen never
+        # showed completes nothing (a screen that reads p0002 does not carry an answer of p0007).
+        piece, place = re.search(r"\bpc\d{4}\b", task).group(0), fixture["answer"]["value"]
+        found = [((dump.get("d03") or {}).get("c_views") or {}).get("located") or {} for dump in dumps]
+        return any(located.get("object") == piece and same(located.get("at"), place) for located in found)
     if slot == "cap":
         cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
         line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")

@@ -1183,7 +1183,9 @@ class E11FixturesAndDumps(unittest.TestCase):
         # The solve test needs a dump that names the piece as the located object (E-F11's rule for a value fixture).
         solve = text(SHELL / "solve_test.py")
         self.assertIn('SHOWN = {"lv1-locate": "located",', solve)
-        self.assertIn('(((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece', solve)
+        self.assertIn('found = [((dump.get("d03") or {}).get("c_views") or {}).get("located") or {} for dump in dumps]', solve)
+        # The outside review's B-13: the dump names the place the answer gives too.
+        self.assertIn('return any(located.get("object") == piece and same(located.get("at"), place) for located in found)', solve)
         self.assertIn('views["located"] = looking.Solve.Located is { } located ?', text(PROJECT / "D03" / "RowsC.cs"))
         tests = text(LAB / "tests" / "D03CTests.cs")
         self.assertIn('("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),', tests)

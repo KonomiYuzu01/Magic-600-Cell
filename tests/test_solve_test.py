@@ -1266,6 +1266,12 @@ class LocateFixture(Sandbox):
         self.assertIs(self.play({**here, "object": "pc2745"}, "l3")["completed"], False)
         self.assertIs(self.play(here, "l4", answer="p1372")["completed"], False)
         self.assertIs(self.play(here, "l5", answer=None)["completed"], False)
+        # The outside review's B-13: the screen says the piece is at p0002 (a defect's screen, say), and the answer
+        # gives the key's place, which no screen showed. It completes nothing; the place the screen shows, answered,
+        # is a wrong answer.
+        self.assertIs(self.play({**here, "at": "p0002"}, "l6")["completed"], False)
+        self.assertIs(self.play({**here, "at": "p0002"}, "l7", answer="p0002")["completed"], False)
+        self.assertIs(self.play({**here, "at": None}, "l8")["completed"], False)
         # Every profile of the sample's ladder takes it: the newcomer as its own level, the rest as practice.
         for profile in ("novice", "practitioner", "solver", "expert"):
             self.assertEqual(solve_test.unit_fixture(profile, "lv1-locate")["id"], "lv1-locate")
