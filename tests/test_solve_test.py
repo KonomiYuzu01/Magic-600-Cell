@@ -1915,6 +1915,20 @@ class OutsideReview(Sandbox):
         solve_test.os.replace = real
         self.assertEqual(path.read_text(encoding="utf-8"), started)
         self.assertEqual(solve_test.attempts(self.out("q2"), json.loads(started)["key"]), 1)
+        # The read of the fix: a rename that raises, and a write that raises part way, take the part file away again.
+        beside = lambda: sorted(p.name for p in self.out("q1").glob(solve_test.RECORD + "*"))
+        self.assertEqual(beside(), [solve_test.RECORD])
+        whole = Path.write_text
+
+        def cut(file, data, **how):
+            whole(file, data[: len(data) // 2], **how)
+            raise OSError("the disk is full")
+        Path.write_text = cut
+        self.addCleanup(lambda: setattr(Path, "write_text", whole))
+        with self.assertRaises(OSError):
+            solve_test.write_record(self.out("q1"), {**json.loads(started), "status": "played"})
+        Path.write_text = whole
+        self.assertEqual((beside(), path.read_text(encoding="utf-8")), ([solve_test.RECORD], started))
         # A writer that is let through leaves nothing beside the record.
         solve_test.write_record(self.out("q1"), json.loads(started))
         self.assertEqual(sorted(p.name for p in self.out("q1").glob(solve_test.RECORD + "*")), [solve_test.RECORD])

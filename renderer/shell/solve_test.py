@@ -341,16 +341,24 @@ def load_json(path: Path):
 def write_json(path: Path, doc) -> None:
     """Writes the document whole or not at all (the outside review's B-9): to a file beside it, then renamed over it. A
     write cut off part way (a crash, the runner's kill, a reclaimed VM) leaves the file as it was, so a record that
-    counts as an attempt is never left unreadable by its own later write."""
+    counts as an attempt is never left unreadable by its own later write. A write or a rename that raises takes its
+    part file away again, so a failed write leaves nothing beside the document."""
     part = path.with_name(path.name + PART)
-    part.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
-    for wait in (0.05, 0.2, 0.5, None):
+    try:
+        part.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        for wait in (0.05, 0.2, 0.5, None):
+            try:
+                return os.replace(part, path)
+            except PermissionError:  # Windows: another process is reading the file this replaces
+                if wait is None:
+                    raise
+                time.sleep(wait)
+    except BaseException:
         try:
-            return os.replace(part, path)
-        except PermissionError:  # Windows: another process is reading the file this replaces
-            if wait is None:
-                raise
-            time.sleep(wait)
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass  # the write's own error is the one to report
+        raise
 
 
 def ladder(folder: Path = LEARN) -> tuple[dict, dict]:

@@ -3670,7 +3670,13 @@ Not built, with the reason:
   between planting and the unit's clean-up leaves the planted copy of the data beside the unit's folder, outside
   what an agent reads.
 - B-14's residual: keys or clicks after the last dump before the commit that change the draft and keep its twist
-  count are not seen.
+  count are not seen. The read of the fix added two cases that failed a whole cycle, and both now pass: a dump taken
+  while another panel covers the draft line is passed over, and a typed word that the commit row's id begins with is
+  taken as the commit's, as the finder runs an abbreviated row. What the draft was under the panel, and which row an
+  abbreviation shared by several ids ran, join what the rule does not see.
+- B-9: a write or a rename that raises takes its part file away again. Withholding every raw file of a run that
+  holds a rooted path is not built: `godot.log` and the run's session folder were not checked on a green Windows
+  unit, and a path there would withhold a file in every unit.
 - B-15, B-16 and B-17 are minors and are deferred.
 - A-1, A-3, A-5, A-6 and A-10 are answered in ADR-D03's words, with a K2 hook where the canvas cannot do more.
 - A-11, A-12, A-15 and A-21 are the owner's: ADR-D03's section 6 and section 10 record each with a proposed reading.
