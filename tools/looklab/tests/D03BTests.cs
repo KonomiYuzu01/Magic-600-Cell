@@ -54,6 +54,29 @@ internal static partial class Program
         Sequence(ids, new[] { three.Id, one.Id }, "the ids, each once"); Equal(name, "My macro 2", "the name after the ids");
         Check(HistoryWord.Split("history:" + one.Id) is { Ids.Count: 1, Name: null } && HistoryWord.Split("history:") is { Ids.Count: 0, Name: null } && HistoryWord.Split(null).Ids.Count == 0
             && HistoryWord.Split(one.Id).Ids.SequenceEqual(new[] { one.Id }), "a reference with no name, with no ids, and ids alone");
+        // The read's major of #513: a comma may have spaces on either side, and the name begins only at a word that no
+        // comma leads to. Before, "t-0001, t-0003" read as the entry t-0001 with the name "t-0003".
+        (string Text, string[] Ids, string? Name)[] spaced =
+        {
+            ($"history:{one.Id}, {three.Id} name", new[] { one.Id, three.Id }, "name"),
+            ($"history:{one.Id} ,{three.Id}", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id} , {three.Id}  My macro 2", new[] { one.Id, three.Id }, "My macro 2"),
+            ($"history: {one.Id},{three.Id}", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id}, {three.Id}", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id},", new[] { one.Id }, null),
+            ($"history:{one.Id}, ,{three.Id},  ", new[] { one.Id, three.Id }, null),
+            ($"history:{one.Id} A name, with a comma", new[] { one.Id }, "A name, with a comma"),
+            ($"history:{one.Id}, Name", new[] { one.Id, "Name" }, null),
+            ("history:   ", Array.Empty<string>(), null),
+        };
+        foreach ((string text, string[] wanted, string? rest) in spaced)
+        {
+            (IReadOnlyList<string> read, string? named) = HistoryWord.Split(text);
+            Check(read.SequenceEqual(wanted) && named == rest, $"\"{text}\" reads as [{string.Join(" ", read)}] and the name \"{named}\"");
+        }
+        Check(HistoryWord.Find(moves, $"history:{one.Id}, {three.Id}").Select(entry => entry.Id).SequenceEqual(new[] { one.Id, three.Id })
+            && HistoryWord.Word(HistoryWord.Find(moves, $"history:{one.Id} ,{three.Id} Both")).Count == one.Moves.Count + three.Moves.Count
+            && HistoryWord.Reason(moves, $"history:{one.Id}, Name") == HistoryWord.NoSuch("Name"), "a spaced list does not name both entries, or a word after a comma is not an id");
 
         // Why a reference names no entries: none named, or one the line does not have.
         Equal(HistoryWord.Reason(moves, null), HistoryWord.NoEntry); Equal(HistoryWord.Reason(moves, "history:"), HistoryWord.NoEntry);

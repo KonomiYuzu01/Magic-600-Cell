@@ -3039,8 +3039,10 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
     record's whatever its kind and its letters' case.
   - The sample's host (`LabSolve`) saves the pending preview's word with its origins. With no preview, a whole
     repair or a word of no twists the row is refused with its reason, and in the shell the bar's Promote reads
-    that before the press. A preview that is refused or stale is still saved: a macro is a word, and it is checked
-    again when it is previewed. The Library dock opens if it was closed, and the keyboard stays where it was.
+    that before the press. A preview that is impossible, stale or refused is refused too, with its status in the
+    reason (the read of the second wave's first part): a macro is a word the check has passed, and the bar's Commit
+    is off for the same three (ADR-D01.11). A name of spaces alone is no name, and the row asks for one. The
+    Library dock opens if it was closed, and the keyboard stays where it was.
   - Promote raises the row and never acts by itself (the A6 re-check's rule for a solving surface). The row with
     no name asks for the name: the host opens the bar's field, so the finder's "Save as macro" and a typed
     `macro.save` open it too. Enter raises the row with the name. The bar keeps the typed name while it repaints,
@@ -3074,7 +3076,11 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   - An open entry of the History dock carries three tools under its header: Copy, Save as macro and Replay as
     preview. Each raises a row with the entry as `history:<id>` and never acts by itself: `history.copy`,
     `macro.save` and `operation.preview`.
-  - The reference is `history:` and an entry's id, or several ids with commas between them. The entries are read
+  - The reference is `history:` and an entry's id, or several ids with commas between them. A comma may have
+    spaces on either side, and a macro's name begins at the first word that no comma leads to: `history:t-0001,
+    t-0003 Name` names two entries and the name. A word after a comma is always an id, so `history:t-0001, Name`
+    is refused for the entry "Name" (the read of the second wave's first part: the first build ended the list at
+    the first space and saved one entry under the next id as its name). The entries are read
     in their order in the history, whatever order they are named in. An undone entry is an entry of the line
     still. An entry on a kept branch is none: its branch's own replay row reaches it. A row that names no entry of
     the line is refused with its reason, and the hosts read that before the press.

@@ -99,15 +99,19 @@ internal sealed class LabSolve
         LibraryModel.SaveRow or SetupSearch.Search or SetupSearch.Use;
 
     // ADR-D03 B15 (ADR-D01.11; D03-P-21): why macro.save cannot run now, or null. It saves the pending preview's word,
-    // so it needs a preview with twists that is not a whole repair, and a name the Library can take. With no name the
-    // row is open: it asks for the name in the commit bar, where the preview is.
+    // so it needs a ready preview with twists that is not a whole repair, and a name the Library can take. A preview
+    // that is impossible, stale or refused is not saved: a macro is a word the check has passed (a finite legal
+    // witness), and the bar's Commit is off for the same three (ADR-D01.11). With no name, or one of spaces alone,
+    // the row is open: it asks for the name in the commit bar, where the preview is.
     public const string NoPreview = "there is no preview to save", WholeRepair = "a whole repair is not saved as a macro";
+    public static string NotReady(Preview preview) => $"the preview is {SessionWidgets.Status[preview.Status].Text}, and only a ready preview is saved as a macro";
     public string? SaveReason(string? name) => HistoryWord.Names(name) ? SaveFromHistoryReason(name) : session.Preview.Pending switch
     {
         null => NoPreview,
         { WholeOnly: true } => WholeRepair,
         { Moves.Count: 0 } => LibraryModel.NoWord,
-        _ => name == null ? null : Library.NameReason(name),
+        { Status: not PreviewStatus.Ready } unready => NotReady(unready),
+        _ => string.IsNullOrWhiteSpace(name) ? null : Library.NameReason(name),
     };
 
     // ADR-D03 B16 (D03-P-27; ADR-D01.15): the row with entries of the move history, "history:<ids> [name]", saves their

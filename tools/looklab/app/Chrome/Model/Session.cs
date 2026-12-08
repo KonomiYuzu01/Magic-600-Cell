@@ -265,14 +265,27 @@ public static class HistoryWord
     public static string Of(IEnumerable<string> ids) => Prefix + string.Join(",", ids);
 
     // "history:<ids>" or "history:<ids> <rest>": the entries' ids, each once, and what follows them (a macro's name),
-    // or null for none. An argument without the prefix is ids alone.
+    // or null for none. An argument without the prefix is ids alone. The ids are the run of words with commas
+    // between, and a comma may have spaces on either side: "t-0001, t-0003 Name" and "t-0001 ,t-0003 Name" both name
+    // two entries. The list ends at the first word that no comma leads to, so a word after a comma is always an id:
+    // "t-0001, Name" names the entries t-0001 and Name, and Reason refuses it for the second.
     public static (IReadOnlyList<string> Ids, string? Name) Split(string? argument)
     {
         string text = (argument ?? "").Trim();
         if (text.StartsWith(Prefix, StringComparison.Ordinal)) text = text[Prefix.Length..].TrimStart();
-        int space = text.IndexOf(' ');
-        string rest = space < 0 ? "" : text[(space + 1)..].Trim();
-        string[] ids = (space < 0 ? text : text[..space]).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct().ToArray();
+        var ids = new List<string>(); int at = 0;
+        while (true)
+        {
+            int end = at;
+            while (end < text.Length && text[end] != ',' && !char.IsWhiteSpace(text[end])) end++;
+            if (end > at && !ids.Contains(text[at..end], StringComparer.Ordinal)) ids.Add(text[at..end]);
+            at = end;
+            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+            if (at >= text.Length || text[at] != ',') break;
+            at++;
+            while (at < text.Length && char.IsWhiteSpace(text[at])) at++;
+        }
+        string rest = text[at..].Trim();
         return (ids, rest.Length == 0 ? null : rest);
     }
 

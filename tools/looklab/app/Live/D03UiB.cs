@@ -84,8 +84,11 @@ internal static class D03UiB
                 "Enter did not save the entry's word under the name");
             Require(solve.Library.Selected == selected && ReferenceEquals(demo.Preview.Pending, shown) && moves.Revision == revision, fault, "saving selected a record, took the preview or wrote the history");
             Require(frame.Model.Docks[DockSide.Left].Open == "library" && ScreenText.Of(frame).Any(line => line.Text == name), fault, "the Library's dock does not show the saved macro's row");
-            // A typed row of two entries and a name saves their word in the history's order.
-            kit.Run(LibraryModel.SaveRow, $"history:{macro.Id},{hand.Id} {both}"); frame.Flush();
+            // A typed row of two entries and a name saves their word in the history's order. The comma has a space
+            // after it, as a hand types it: the list is both entries, and the name is what follows them.
+            Require(solve.SaveReason($"history:{macro.Id}, {hand.Id} {both}") == null && solve.SaveReason($"history:{macro.Id}, {both}") == HistoryWord.NoSuch("From"), fault,
+                "a spaced list of entries does not read as its entries");
+            kit.Run(LibraryModel.SaveRow, $"history:{macro.Id}, {hand.Id} {both}"); frame.Flush();
             Require(solve.Library.Records.Count == records + 2 && solve.Library.Records[^1] is { Name: both } two && two.Word.SequenceEqual(hand.Moves.Concat(macro.Moves)), fault,
                 "two entries were not saved as one word in their order in the history");
             // With no name the typed row asks in the last of its entries; another row of the dock lets the field go, and
@@ -130,9 +133,33 @@ internal static class D03UiB
             Require(solve.SaveReason(null) == LabSolve.NoPreview && solve.SaveReason(name) == LabSolve.NoPreview, fault, "macro.save is open with no preview");
             kit.Run(LibraryModel.SaveRow, name); frame.Flush();
             Require(solve.Library.Records.Count == records, fault, "macro.save saved with no preview");
+            // A preview that is not ready is not saved: an impossible one (it moves the locked sample orbit) and a
+            // stale one are refused with the status in the reason, with a name and with none.
+            demo.StageTwist("twist(cell 0, axis 0, +1)"); frame.Flush();
+            Preview blocked = demo.Preview.Pending ?? throw Fail(fault, "the typed twist did not stage");
+            Require(blocked.Status == PreviewStatus.Impossible && solve.SaveReason(null) == LabSolve.NotReady(blocked) && solve.SaveReason(name) == LabSolve.NotReady(blocked)
+                && LabSolve.NotReady(blocked).Contains("impossible", StringComparison.Ordinal), fault, "macro.save is open for an impossible preview");
+            kit.Run(LibraryModel.SaveRow, name); frame.Flush();
+            kit.Run(LibraryModel.SaveRow, null); frame.Flush();
+            Require(solve.Library.Records.Count == records && !bar.Naming && frame.Message?.EndsWith(LabSolve.NotReady(blocked), StringComparison.Ordinal) == true, fault,
+                "an impossible preview was saved, or opened the name field");
+            demo.Preview.MarkStale("the fixture marks it stale");
+            Preview stale = demo.Preview.Pending!;
+            Require(stale.Status == PreviewStatus.Stale && solve.SaveReason(name) == LabSolve.NotReady(stale) && LabSolve.NotReady(stale).Contains("stale", StringComparison.Ordinal), fault,
+                "macro.save is open for a stale preview");
+            kit.Run(LibraryModel.SaveRow, name); frame.Flush();
+            Require(solve.Library.Records.Count == records, fault, "a stale preview was saved");
+            kit.Run("operation.preview.cancel", null); frame.Flush();
             kit.Run("operation.preview", LibraryModel.PreviewRequest("Three-cycle A")); frame.Flush();
             Preview shown = demo.Preview.Pending ?? throw Fail(fault, "the Library macro did not preview");
-            Require(solve.SaveReason(null) == null && solve.SaveReason(name) == null && solve.SaveReason("Swap pair B") != null, fault, "macro.save does not read its state before the press");
+            Require(shown.Status == PreviewStatus.Ready && solve.SaveReason(null) == null && solve.SaveReason(name) == null && solve.SaveReason("Swap pair B") != null, fault,
+                "macro.save does not read its state before the press");
+            // A name of spaces alone is no name: the row is open and asks for one, as with none.
+            Require(solve.SaveReason("   ") == null, fault, "a name of spaces alone is refused before the press");
+            kit.Run(LibraryModel.SaveRow, "   "); frame.Flush();
+            Require(bar.Naming && solve.Library.Records.Count == records, fault, "macro.save with a name of spaces did not ask for one, or saved");
+            bar.LetNameGo();
+            Require(!bar.Naming, fault, "the name field did not let go");
             Require(!Promote().Disabled, fault, "Promote is off for a pending preview");
             Promote().EmitSignal(BaseButton.SignalName.Pressed);
             Require(bar.Naming && Field().PlaceholderText == "Macro name" && !Find<Button>(bar).Any(b => b.TooltipText.StartsWith("Promote", StringComparison.Ordinal)), fault,

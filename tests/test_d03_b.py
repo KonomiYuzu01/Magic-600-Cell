@@ -1048,9 +1048,16 @@ class B15Promote(unittest.TestCase):
         self.assertIn('    public const string NoPreview = "there is no preview to save", WholeRepair = "a whole repair is not saved as a macro";\n', solve)
         reason = solve[solve.index("    public string? SaveReason(string? name)"):]
         reason = reason[:reason.index("    };") + 6]
-        for arm in ("        null => NoPreview,\n", "        { WholeOnly: true } => WholeRepair,\n", "        { Moves.Count: 0 } => LibraryModel.NoWord,\n",
-                    "        _ => name == null ? null : Library.NameReason(name),\n"):
+        # A preview that is not ready is refused before the name is read (the read of the wave's first part), and a
+        # name of spaces alone is no name: the row is open and asks for one.
+        arms = ("        null => NoPreview,\n", "        { WholeOnly: true } => WholeRepair,\n", "        { Moves.Count: 0 } => LibraryModel.NoWord,\n",
+                "        { Status: not PreviewStatus.Ready } unready => NotReady(unready),\n",
+                "        _ => string.IsNullOrWhiteSpace(name) ? null : Library.NameReason(name),\n")
+        for arm in arms:
             self.assertIn(arm, reason)
+        self.assertEqual(sorted(arms, key=reason.index), list(arms))
+        self.assertIn('    public static string NotReady(Preview preview) => $"the preview is {SessionWidgets.Status[preview.Status].Text}, '
+                      'and only a ready preview is saved as a macro";\n', solve)
         self.assertIn('why ??= Library.Save(argument, kept!.Moves, $"saved from preview #{kept.Id} ({kept.Source})", kept.Provenance);', solve)
         # The row with no name asks for one in the bar and saves nothing; after a save the host lets the field go.
         self.assertIn("if (why == null && string.IsNullOrWhiteSpace(argument)) { session.Bar.AskName(); return true; }", solve)
