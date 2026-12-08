@@ -313,12 +313,16 @@ public sealed class RowsC : IShellRows
                 ["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),
                 ["writes"] = keeps.Writes, ["session"] = keeps.LoadSession,
             } : null,
-            // C20: the layout a program prepared (none where none is held): its id and name, whether it is stale,
-            // the panes it would close and open, and whether its sheet is open; and the layout history's step count
-            // with the newest step's name (none outside sample mode).
+            // C20: the layout a program prepared (none where none is held): its id and name and whether it is stale,
+            // as its chip shows them; whether its sheet is open; and, while the sheet is open, the panes it would
+            // close and open, as the sheet lists them (none while it is closed: the outside review's B-8, a dump
+            // holds only what is on screen). Then the layout history's step count with the newest step's name
+            // (none outside sample mode).
             ["layout_preview"] = Frame?.Invoke() is { Previews: { Current: { } preview } previews } previewing && GodotObject.IsInstanceValid(previewing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
             {
-                ["id"] = preview.Id, ["name"] = preview.Name, ["stale"] = previews.Stale, ["closes"] = previews.Closes(preview.Value).ToArray(), ["opens"] = previews.Opens(preview.Value).ToArray(),
+                ["id"] = preview.Id, ["name"] = preview.Name, ["stale"] = previews.Stale,
+                ["closes"] = previewing.PreviewSheet is { IsOpen: true } ? previews.Closes(preview.Value).ToArray() : null,
+                ["opens"] = previewing.PreviewSheet is { IsOpen: true } ? previews.Opens(preview.Value).ToArray() : null,
                 ["sheet"] = previewing.PreviewSheet is { IsOpen: true },
             } : null,
             ["layout_steps"] = LayoutSteps?.Invoke() is { } stepped ? new object?[] { stepped.Count, stepped.Newest } : null,

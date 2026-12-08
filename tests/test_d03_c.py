@@ -2332,8 +2332,8 @@ class C20LayoutPreview(unittest.TestCase):
         for index, step in enumerate(self.c.PREVIEW_STEPS):
             held = None
             if index in self.c.PREVIEW_HELD or index == 7:
-                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": [],
-                        "opens": self.c.PREVIEW_OPENS.get(index, []), "sheet": False}
+                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": None,
+                        "opens": None, "sheet": False}
             said = self.c.PREVIEW_SAID.get(index)
             rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
                          "lines": [["frame", said]] if said else [],
@@ -2359,12 +2359,22 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertTrue(any("step 3: the layout preview is (None," in problem for problem in expect(none, {}, None)))
         fresh = self.good(); fresh[5]["d03"]["c_views"]["layout_preview"]["stale"] = False
         self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(fresh, {}, None)))
-        # The stale preview was prepared with the history view open, so it would open that view again.
-        self.assertEqual(self.c.PREVIEW_OPENS, {5: ["history.view"], 6: ["history.view"]})
-        shut = self.good(); shut[5]["d03"]["c_views"]["layout_preview"]["opens"] = []
-        self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(shut, {}, None)))
-        opening = self.good(); opening[8]["d03"]["c_views"]["layout_preview"]["opens"] = ["history.view"]
-        self.assertTrue(any("step 8: the layout preview is" in problem for problem in expect(opening, {}, None)))
+        # The outside review of 8 December 2026, B-8: the panes a preview would close and open are its sheet's
+        # lists, and the script never opens the sheet, so a dump that lists them holds what no screen showed.
+        self.assertFalse(hasattr(self.c, "PREVIEW_OPENS"))
+        for field, listed in (("opens", ["history.view"]), ("opens", []), ("closes", [])):
+            shut = self.good(); shut[5]["d03"]["c_views"]["layout_preview"][field] = listed
+            self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(shut, {}, None)), (field, listed))
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        for field, lists in (("closes", "Closes"), ("opens", "Opens")):
+            self.assertIn(f'                ["{field}"] = previewing.PreviewSheet is {{ IsOpen: true }} ? previews.{lists}(preview.Value).ToArray() : null,\n', rows)
+            self.assertEqual(rows.count(f"previews.{lists}("), 1)
+        self.assertIn('                ["sheet"] = previewing.PreviewSheet is { IsOpen: true },\n', rows)
+        # The chip shows the name and whether the preview is stale; the sheet shows the lists.
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("Button chip = ChromeWidgets.Tool(LayoutPreviews.ChipText(prepared, stale), LayoutPreviews.ChipTip(prepared, stale)); chip.Name = PreviewChip;", frame)
+        self.assertIn("PreviewSheet.Show(preview, previews.Boxes(preview.Value), previews.Closes(preview.Value), previews.Opens(preview.Value), "
+                      "previews.Stale ? LayoutPreviews.StaleReason(preview) : null, LayoutTitle);", frame)
         applied = self.good(); applied[6]["d03"]["c_views"]["pair"] = "stacked"
         self.assertTrue(any("step 6: the pair is 'stacked'" in problem for problem in expect(applied, {}, None)))
         early = self.good(); early[4]["d03"]["c_views"]["layout_steps"] = [3, self.c.PREVIEW_STEP]

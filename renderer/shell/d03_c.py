@@ -1002,9 +1002,10 @@ PREVIEW_STEPS = ["start", "command view.open history", "command script.layout.st
                  "command work.layout.set preview:layout.stacked", "command layout.undo"]
 # Each step from the first wait on: whether a preview is held and whether it is stale; the pair's arrangement. The
 # first preview holds the layout it was prepared in, with the history view open: once that view is closed the preview
-# is stale, and its value would open the view again (the capture lane's first play, 7 December 2026).
+# is stale (the capture lane's first play, 7 December 2026). The script never opens the preview's sheet, so no dump
+# lists the panes the layout would close or open (the outside review's B-8: the lists are the sheet's, and a dump
+# holds only what is on screen).
 PREVIEW_HELD = {3: False, 4: False, 5: True, 6: True, 8: False}
-PREVIEW_OPENS = {5: ["history.view"], 6: ["history.view"]}
 PREVIEW_PAIRS = {1: "side", 3: "side", 6: "side", 8: "side", 9: "stacked", 10: "side"}
 PREVIEW_SAID = {3: "Stacked: a layout is prepared; its chip in the top bar opens it", 4: "no layout preview is named layout.other",
                 6: "the layout changed after Stacked was prepared; run layout.stacked again", 9: "Applied the layout Stacked"}
@@ -1024,7 +1025,7 @@ def expect_layout_preview(dumps: list[dict], source: dict, state: str | None) ->
     for step, stale in PREVIEW_HELD.items():
         held = views(dumps[step]).get("layout_preview") or {}
         found = (held.get("id"), held.get("name"), held.get("stale"), held.get("closes"), held.get("opens"), held.get("sheet"))
-        if found != ("layout.stacked", "Stacked", stale, [], PREVIEW_OPENS.get(step, []), False):
+        if found != ("layout.stacked", "Stacked", stale, None, None, False):
             problems.append(f"step {step}: the layout preview is {found!r}")
     for step, pair in PREVIEW_PAIRS.items():
         if views(dumps[step]).get("pair") != pair:
