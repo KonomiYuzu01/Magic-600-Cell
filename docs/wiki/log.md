@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] decision | K2 may change the render core
+The owner accepted, under PHS.52, the six render-core interface changes that ADR-D03 section 9 listed, to be built in K2 and measured by the full frame-rate gate on the owner's machine, and ruled that a record of an owner decision goes onto main without a pull request ([decision](decisions/owner-decisions-2026-12-09-k2-render-core.md)).
+
 ## [2026-12-09] decision | ADR-D03 frozen
 The owner froze ADR-D03 the day it was accepted, with its build as it stands on main (the product code of `8d036ab73`); the device sitting stays open by record and runs before K2's wiring, and a row that fails there goes to K2 as a fix ([decision](decisions/owner-decisions-2026-12-09-d03-acceptance.md), section 4).
 

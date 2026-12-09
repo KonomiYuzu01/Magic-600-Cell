@@ -53,6 +53,9 @@ owner decisions at ADR-D03's exit.
      H-03 motion table, the sound table after the G5 audition, signature moments, rewards, learning content and the
      text review (fewer words per screen).
    - The art line uses no API until the owner says so.
+   - The six render-core changes of ADR-D03 section 9 are accepted for K2
+     ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-k2-render-core.md)). Each is
+     built where K2 first needs it; this step's full frame-rate gate and run 2's entry gate measure them.
 6. **Wiring round 2.**
    - It wires what step 5 added: new data, slots and refinement behaviour.
    - It wires the parts that run 2's benchmark touches and that still run on sample data.
