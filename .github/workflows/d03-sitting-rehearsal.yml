@@ -2,7 +2,8 @@
 # -Rehearse (the build check and the scripted rows) and the set-ups of gate rows D11, D24 and D13 on a free
 # GitHub-hosted windows-2025 runner. It reuses the cloud rehearsal's prepare and setup phases, which install the pinned
 # tools and build the product from this commit, as the capture lane does. It runs on request only, gets no secret and
-# no private input, and uploads nothing: the log carries the exit codes. -Rehearse writes the session fixtures of the
+# no private input, and uploads nothing: the log carries the exit codes and each scripted run's mismatches (d02-run.json),
+# so that a failure on the runner can be told from one the owner's machine would meet. -Rehearse writes the session fixtures of the
 # scripted rows' states only, so the gate step first writes those of its rows' states, as the full sitting does.
 # The runner has no GPU (WARP) and a small desktop. An exit code says only whether a script ran and whether a gate
 # row's workload was set up (gate_d02.py: 0 pass, 1 valid but below the bars, 3 invalid). Nothing here is
@@ -47,6 +48,10 @@ jobs:
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\perf\d03\sitting.ps1 -Rehearse
           $code = $LASTEXITCODE
           Get-ChildItem -Path work\d03-sitting -Recurse -Filter summary.md -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+          Get-ChildItem -Path work\d03-sitting -Recurse -Filter d02-run.json -ErrorAction SilentlyContinue | ForEach-Object {
+            $record = Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json
+            foreach ($problem in @($record.mismatches)) { Write-Host "$($record.script): $problem" }
+          }
           Write-Host "sitting -Rehearse exit=$code"
           exit $code
       - name: The set-ups of gate rows D11, D24 and D13
