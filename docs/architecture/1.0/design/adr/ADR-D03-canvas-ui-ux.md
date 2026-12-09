@@ -1,8 +1,9 @@
 # ADR-D03: the complete canvas and UI/UX
 
-Status: **Accepted** by the owner on 9 December 2026, with the acceptance run's catch rate (44%) below its 80% bar
-as a recorded exception; the device sitting still stands before K2's wiring starts
-([decision](../../../../wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md)). Nothing in it is frozen yet. Its framework items and slot
+Status: **Accepted and frozen** by the owner on 9 December 2026, with the acceptance run's catch rate (44%) below its
+80% bar as a recorded exception. The build is frozen as it stands on main (the product code of `8d036ab73`). The
+device sitting stays open by record: it runs before K2's wiring starts, and a row that fails there goes to K2 as a fix
+([decision](../../../../wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md)). Its framework items and slot
 names are proposed for UI/UX freeze round 2, with K2 ([design and art path](../../../../wiki/decisions/owner-decisions-2026-11-22-design-art-path.md)).
 Its acceptance is the learning-curve solve test (section 8), run again on the finished build. The owner's A4 picks of
 7 December 2026 are recorded on their

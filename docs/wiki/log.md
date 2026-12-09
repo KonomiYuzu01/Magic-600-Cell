@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] decision | ADR-D03 frozen
+The owner froze ADR-D03 the day it was accepted, with its build as it stands on main (the product code of `8d036ab73`); the device sitting stays open by record and runs before K2's wiring, and a row that fails there goes to K2 as a fix ([decision](decisions/owner-decisions-2026-12-09-d03-acceptance.md), section 4).
+
 ## [2026-12-09] decision | ADR-D03 accepted with a catch-rate exception
 The acceptance run caught 35% of its planted defects and the re-run on a new sealed list 44%, against a bar of 80%; the owner raised the D03 cap to USD 50 for the re-run and accepted ADR-D03 with the shortfall recorded as an exception ([decision](decisions/owner-decisions-2026-12-09-d03-acceptance.md)). The runs' issues R1 to R10 go to K2's wiring round 1, and the device sitting still stands before the wiring starts.
 

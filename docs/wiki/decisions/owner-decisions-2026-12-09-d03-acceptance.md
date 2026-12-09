@@ -3,7 +3,7 @@ id: owner-decisions-2026-12-09-d03-acceptance
 type: decision
 status: verified
 visibility: public
-summary: Owner decisions of 9 December 2026 on ADR-D03's acceptance - after the first acceptance run caught 35% of the planted defects (bar 80%), the owner chose a re-run on a new sealed list; the D03 budget cap rose from USD 40 to USD 50 so the re-run could start; the re-run caught 44% (8 of 18), and 19 of 21 units completed; the owner accepted ADR-D03 with the catch rate below its bar as a recorded exception, the issues the runs showed go to K2's wiring round 1, and the device sitting still stands before the wiring starts.
+summary: Owner decisions of 9 December 2026 on ADR-D03's acceptance - after the first acceptance run caught 35% of the planted defects (bar 80%), the owner chose a re-run on a new sealed list; the D03 budget cap rose from USD 40 to USD 50 so the re-run could start; the re-run caught 44% (8 of 18), and 19 of 21 units completed; the owner accepted ADR-D03 with the catch rate below its bar as a recorded exception, the issues the runs showed go to K2's wiring round 1, and the device sitting still stands before the wiring starts; the owner then froze ADR-D03 with its build as it stands, the sitting staying open by record.
 related: [owner-decisions-2026-12-07-adr-d03-a4, owner-decisions-2026-12-06-d03-run-and-language, owner-decisions-2026-11-30-sprint, owner-decisions-2026-11-26-release-order]
 supersedes: []
 claims:
@@ -11,9 +11,10 @@ claims:
   - {id: d03-cap-usd-50, evidence_kind: decision, checked_at: 2026-12-09}
   - {id: d03-accepted-with-catch-exception, evidence_kind: decision, checked_at: 2026-12-09}
   - {id: d03-issues-to-k2-round-1, evidence_kind: decision, checked_at: 2026-12-09}
+  - {id: d03-frozen, evidence_kind: decision, checked_at: 2026-12-09}
 ---
 
-# Owner decisions on ADR-D03's acceptance (9 December 2026)
+# Owner decisions on ADR-D03's acceptance and freeze (9 December 2026)
 
 **How the decisions came about.** ADR-D03's acceptance is the learning-curve solve test
 ([plan](../../progress/1.0/adr-d03-plan.md), section 7). Its bar is that agents find at least 80% of the planted
@@ -76,5 +77,25 @@ recorded this as an exception instead of running a third time.
     - Gallery is marked "(rearranged)" when nothing was rearranged.
     - The cap labels and their sum are wrong.
 
-**What this page does not do.** It does not freeze ADR-D03's build or change any frozen text. It does not lower the
-bar of K2's own runs: run 2 still has to pass the first time ([K2 plan](../../progress/1.0/k2-plan.md)).
+## 4. ADR-D03 freezes
+
+Later the same day the owner decided, in Chinese (translated here): "Freeze D03."
+
+- **ADR-D03 is frozen** (d03-frozen), with its build as it stands on main. That is the product code of `8d036ab73`
+  (#521), which the re-run played. The pull requests after it (#522 and the record of this page) changed only the
+  cloud tools and the records.
+  - The two outside reviews before the freeze ran on 8 December 2026: Codex on GPT-6.2 Astra, one round, and Gemini.
+    Their fixes are recorded in the [build framework](../../progress/1.0/adr-d03-build-framework.md), sections 12.10
+    and 12.11.
+  - ADR-D03's framework items and slot names enter UI/UX freeze round 2 with K2, as the ADR states.
+- **What stays open by record**, as at ADR-D02's freeze:
+  - **The device sitting.** It covers rows 1 to 84 of the framework's sections 2 ("GS") and 12.6. It runs on the
+    owner's machine before K2's wiring starts. A row that fails there goes to K2 as a fix with a test; it does not
+    reopen the freeze.
+  - **R1 to R10.** They go to K2's wiring round 1, as in section 3.
+  - **The run harness.** It still files the answers of the three screen-judged fixtures under the screen findings,
+    not under their units. K2 fixes this before its run 1.
+
+**What this page does not do.** It changes no frozen text of another ADR and admits no Windows/DirectX or performance
+result; those come only from the device sitting. It does not lower the bar of K2's own runs: run 2 still has to pass
+the first time ([K2 plan](../../progress/1.0/k2-plan.md)).
