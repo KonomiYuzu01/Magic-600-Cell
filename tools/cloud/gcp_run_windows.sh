@@ -26,8 +26,8 @@
 #
 # The hard cost cap (tools/cloud/cost.sh), checked before the VM is created:
 # - hours x the table's worst-case hourly price must be at most COST_CAP_USD (default 25);
-# - the d03 ledger, gs://<project>-m600-runs/ledger/d03.json, plus this run's worst case must be at most USD 40, the
-#   D03 budget across the probe, the run and the re-run; the run adds its worst case to the ledger before the VM is
+# - the d03 ledger, gs://<project>-m600-runs/ledger/d03.json, plus this run's worst case must be at most USD 50, the
+#   D03 budget across the probe, the run and the re-runs; the run adds its worst case to the ledger before the VM is
 #   created, and a VM that then fails to start keeps its entry (the ledger only ever over-counts);
 # - no VM named m600-* may exist.
 #

@@ -190,8 +190,9 @@ Three ways out, each beyond track E:
 Each run is refused, before anything is created:
 
 - when its hours × the worst-case hourly price in `cost.sh` is above `COST_CAP_USD` (default 25);
-- when the D03 budget would go over USD 40 in all, counted across the probe, the run and the re-run (the budget's
-  record is `gs://<project>-m600-runs/ledger/d03.json`);
+- when the D03 budget would go over USD 50 in all, counted across the probe, the run and the re-runs (the budget's
+  record is `gs://<project>-m600-runs/ledger/d03.json`; the owner set USD 40 on 6 December 2026 and raised it to
+  USD 50 on 9 December 2026, as the ledger counts each run's worst case and the re-runs had used it up);
 - while any VM named `m600-*` exists.
 
 The worst cases at the defaults are:
@@ -202,7 +203,7 @@ The worst cases at the defaults are:
 | Run | 10 hours | USD 17.40 |
 | Re-run | 6 hours | USD 10.44 |
 
-Together these come to USD 31.32 of the USD 40.
+Together these come to USD 31.32 of the USD 50.
 
 To see how much of the budget is used:
 

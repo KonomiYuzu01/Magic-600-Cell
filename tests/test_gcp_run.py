@@ -410,7 +410,7 @@ def ledger_text(*worst: int, budget: str = "d03") -> str:
              f'"machine": "c2d-standard-16", "gpu": "none", "hours": 1, "rate_cents": {w}, "worst_cents": {w}, '
              f'"created": "2026-12-06T00:00:0{i}Z"}}' for i, w in enumerate(worst)]
     body = ",\n".join(lines)
-    return ('{\n  "format": "m600-cost-ledger/1",\n' f'  "budget": "{budget}",\n  "cap_cents": 4000,\n  "runs": [\n'
+    return ('{\n  "format": "m600-cost-ledger/1",\n' f'  "budget": "{budget}",\n  "cap_cents": 5000,\n  "runs": [\n'
             f"{body}\n  ]\n}}\n")
 
 
@@ -513,7 +513,7 @@ class GcpRunWindowsTests(StubbedGcloud):
                 code, out, err = self.run_windows(*args)
                 self.assertEqual(code, 0, err)
                 self.assertIn("worst case USD 10.44 (USD 1.74 an hour", out)
-                self.assertIn("the ledger holds USD 20.88 of USD 40.00; after this run USD 31.32", out)
+                self.assertIn("the ledger holds USD 20.88 of USD 50.00; after this run USD 31.32", out)
                 self.assertIn("dry run, nothing created and nothing added to the ledger", out)
                 self.assertIn("--max-run-duration=6h", out)
                 self.assertFalse([c for c in self.calls() if c[:3] == ["compute", "instances", "create"]])
@@ -608,7 +608,7 @@ class GcpRunWindowsTests(StubbedGcloud):
         self.assertIn("--if-generation-match=0", cp)
         text = (self.dir / "ledger.json").read_text(encoding="utf-8")
         self.assertEqual(ledger_sum(text), 2 * RATE_WINDOWS_C2D)
-        self.assertIn('"cap_cents": 4000', text)
+        self.assertIn('"cap_cents": 5000', text)
         json.loads(text)
         # Later runs add their worst case, conditional on the generation they read.
         (self.dir / "calls.txt").unlink()
@@ -619,18 +619,18 @@ class GcpRunWindowsTests(StubbedGcloud):
         self.assertEqual([r["worst_cents"] for r in runs], [348, 1740])
         self.assertEqual([r["suite"] for r in runs], ["probe", "d03-run"])
         self.assertEqual(ledger_sum(text), 2088)
-        # 2088 + 6 h x 174 = 3132 is admitted; then 3132 + 10 h x 174 = 4872 is above USD 40.
+        # 2088 + 6 h x 174 = 3132 is admitted; then 3132 + 12 h x 174 = 5220 is above USD 50.
         self.assertEqual(self.run_windows(SHA, "d03-rerun", "6")[0], 0)
         self.assertEqual(ledger_sum((self.dir / "ledger.json").read_text(encoding="utf-8")), 3132)
-        self.refused("would pass its cap of USD 40.00", SHA, "d03-run", "10")
-        self.refused("would pass its cap of USD 40.00", SHA, "d03-run", "6", COST_CAP_USD="99")
+        self.refused("would pass its cap of USD 50.00", SHA, "d03-run", "12")
+        self.refused("would pass its cap of USD 50.00", SHA, "d03-run", "11", COST_CAP_USD="99")
 
     def test_the_budget_admits_a_run_that_reaches_the_cap_exactly(self):
-        self.write_ledger(ledger_text(2956))
-        code, out, err = self.run_windows(SHA, "d03-rerun", "6")  # 2956 + 1044 = 4000
+        self.write_ledger(ledger_text(3956))
+        code, out, err = self.run_windows(SHA, "d03-rerun", "6")  # 3956 + 1044 = 5000
         self.assertEqual(code, 0, err)
-        self.assertEqual(ledger_sum((self.dir / "ledger.json").read_text(encoding="utf-8")), 4000)
-        self.write_ledger(ledger_text(2957))
+        self.assertEqual(ledger_sum((self.dir / "ledger.json").read_text(encoding="utf-8")), 5000)
+        self.write_ledger(ledger_text(3957))
         self.refused("would pass its cap", SHA, "d03-rerun", "6")
 
     def test_an_unreadable_ledger_or_a_failed_write_refuses(self):
