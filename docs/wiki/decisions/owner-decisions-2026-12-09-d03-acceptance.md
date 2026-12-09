@@ -99,3 +99,13 @@ Later the same day the owner decided, in Chinese (translated here): "Freeze D03.
 **What this page does not do.** It changes no frozen text of another ADR and admits no Windows/DirectX or performance
 result; those come only from the device sitting. It does not lower the bar of K2's own runs: run 2 still has to pass
 the first time ([K2 plan](../../progress/1.0/k2-plan.md)).
+
+## The rule-file pins
+
+The briefing is an input of the format packet, so its pin is refreshed under FP.1:
+- `docs/development-guide/AGENT_BRIEFING.md`, SHA-256
+  `77c323cbbe46678e6c11786205a4a287f0513c2ff4e1ffa5a96c87025c1e244c` to
+  `01505a2ed51b5aba24e5477e0cd54aa18904bbfcc4c76039633fb750218b7b02`;
+- `input_commit`, `94a4fe3863c4b89b2ee4d1cda9547d79511440d1` to `fcd762b0a2524ccaa8022cecbded648e82985a35`, the last commit that edits it.
+
+The packet cites none of the edited lines. The candidate files, `candidate_sha256` and every other pin are unchanged.
