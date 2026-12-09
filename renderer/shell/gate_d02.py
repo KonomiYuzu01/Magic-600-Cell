@@ -232,10 +232,13 @@ class GpuMemory:
 
 def gated_launcher(on_start, env: dict | None = None):
     """d02_run's launcher with M600_D02_GATE=1 and the row's own `env` (G8's core switch, D02-17) in the shell's
-    environment; `on_start` gets the shell's process."""
+    environment; `on_start` gets the shell's process. launch.main calls its popen with cwd and env as keywords
+    (popen(arguments, cwd=..., env=..., startupinfo=...)), so `gated` takes them by those names."""
+    row_env = dict(env or {})
+
     def launcher(arguments, popen, out_stream):
-        def gated(args, cwd, env_in, **options):
-            process = popen(args, cwd, {**env_in, **(env or {}), "M600_D02_GATE": "1"}, **options)
+        def gated(args, cwd, env, **options):
+            process = popen(args, cwd, {**env, **row_env, "M600_D02_GATE": "1"}, **options)
             on_start(process)
             return process
         return launch.main(arguments, popen=gated, out_stream=out_stream)

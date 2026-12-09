@@ -278,6 +278,10 @@ class SittingTest(unittest.TestCase):
             self.assertNotIn("missing: rows.json names no gate_d02.py row", text)
             self.assertIn("(28 answers) are not walked: moved to K2 wiring round 1 (owner, 9 December 2026)", text)
             self.assertIn("presentmon_run.py run --row G7T --runs 1", text)
+            self.assertIn("[PresentMon dry run] python -B tools/perf/d02/presentmon_run.py run --row G5S --short-trace "
+                          "--runs 1 --state wj-ia-300", text)
+            self.assertLess(text.index("[PresentMon dry run]"), text.index("[start] the owner's start"))
+            self.assertLess(text.index("[start] the owner's start"), text.index("[gate row 11 D11]"))
             self.assertIn("R5 row 4 is left out", text)
             self.assertNotIn(str(checkout.root), text)
 
@@ -362,13 +366,30 @@ class SittingTest(unittest.TestCase):
         return run
 
     @staticmethod
-    def pm_answer(failing=()):
-        """Fake children for the gate and PresentMon runs; the PresentMon rows in `failing` are not met (exit 3)."""
+    def dry_answer(captured=True):
+        """presentmon_run.py's dry run (--short-trace): a valid run scored insufficient, a run with no capture, or
+        (None) a refusal before any run."""
+        if captured is None:
+            return 1, ["presentmon_run: check: 1 problem(s)"], None
+        if captured:
+            return 3, ["D02_PM_RUN row=G5S run=1/1 folder=run-1",
+                       "D02_PM_GATE row=G5S runs=1/1 fps_avg=60.0 p99_ms=16.9 vram_gb=0.3 verdict=insufficient"], None
+        return 4, ["D02_PM_RUN row=G5S run=1/1 folder=run-1",
+                   "D02_PM_GATE row=G5S runs=0/1 fps_avg=none p99_ms=none vram_gb=0.3 verdict=invalid"], None
+
+    @classmethod
+    def pm_answer(cls, failing=(), captured=True, check=0):
+        """Fake children for the gate and PresentMon runs; the PresentMon rows in `failing` are not met (exit 3), the
+        dry run captures a valid trace unless `captured` is false, and presentmon_run.py check exits `check`."""
         def answer(command):
             script = command[2]
             if script.endswith("gate_d02.py"):
                 row = command[command.index("--row") + 1]
                 return 0, [f"D02_GATE row={row} panes=3 fps_avg=60.0 p99_ms=16.7 vram_gb=0.3 pass=true"], None
+            if script.endswith("presentmon_run.py") and command[3] == "check":
+                return check, [], None
+            if script.endswith("presentmon_run.py") and "--short-trace" in command:
+                return cls.dry_answer(captured)
             if script.endswith("presentmon_run.py") and command[3] == "run":
                 root = Path(command[command.index("--out-root") + 1])
                 row = command[command.index("--row") + 1]
@@ -390,7 +411,7 @@ class SittingTest(unittest.TestCase):
         rows = json.loads(json.dumps(ROWS))
         rows["d02_r5"]["scenes"] = []
         with Checkout() as checkout:
-            run, said, children = checkout.sitting(args(only="gate"), inputs=["", "y", "y"],
+            run, said, children = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
                                                    answer=self.pm_answer(failing=("D24",)), rows=rows,
                                                    run=self.quiet_after(1))
             run.start()
@@ -399,13 +420,27 @@ class SittingTest(unittest.TestCase):
             gate_runs = [c for c in children.commands if c[2].endswith("gate_d02.py")]
             self.assertEqual([c[c.index("--row") + 1] for c in gate_runs], ["D11", "D13", "D24"])
             self.assertTrue(all("--foreground" in c for c in gate_runs))
-            cold = [c for c in children.commands if c[2].endswith("presentmon_run.py") and c[3] == "run"]
+            cold = [c for c in children.commands if c[2].endswith("presentmon_run.py") and c[3] == "run"
+                    and "--short-trace" not in c]
             self.assertEqual([c[c.index("--row") + 1] for c in cold], ["D11"] * 3 + ["D13"] * 3 + ["D24"] * 3)
             self.assertTrue(all("--declare" in c and "--foreground" in c for c in cold))
-            # gate_d02.py's three runs come first, then PresentMon's check, then its cold runs.
-            check = next(i for i, c in enumerate(children.commands) if c[2].endswith("presentmon_run.py"))
+            # While the owner is at the machine: the declarations, then the dry run, then the owner's start (Enter).
+            prompts = [line for line in said if line.endswith("[y/n] ") or "Press Enter" in line]
+            self.assertTrue(prompts[0].startswith("Is the GPU's overclock off") and "Press Enter" in prompts[-1])
+            dry = next(c for c in children.commands if "--short-trace" in c)
+            self.assertLess(children.commands.index(dry), children.commands.index(gate_runs[0]))
+            self.assertEqual(dry[3:11], ["run", "--row", "G5S", "--short-trace", "--runs", "1", "--state",
+                                         "wj-ia-300"])
+            self.assertIn("overclock=off", dry)
+            self.assertLess(said.index(prompts[1]), said.index(next(line for line in said if "PresentMon check passed"
+                                                                    in line)))
+            self.assertEqual(run.answers["pm_dry"]["result"], "pass")
+            # Then gate_d02.py's three runs, then PresentMon's check, then its cold runs.
+            check = next(i for i, c in enumerate(children.commands) if c[2].endswith("presentmon_run.py")
+                         and c[3] == "check")
             self.assertEqual(children.commands[check][3:], ["check", "--row", "D11", "--row", "D13", "--row", "D24"])
             self.assertLess(children.commands.index(gate_runs[-1]), check)
+            self.assertLess(check, children.commands.index(cold[0]))
             self.assertTrue(any("Waiting up to" in line for line in said))
             gates = run.answers["gates"]
             self.assertEqual(gates["11.1"]["result"], "pass")
@@ -428,7 +463,7 @@ class SittingTest(unittest.TestCase):
             again.run_gates()
             self.assertEqual(children2.commands, [])  # every part's runs are recorded: nothing runs again
 
-    def test_a_gate_part_whose_presentmon_runs_are_not_recorded_resumes_with_them(self):
+    def test_unanswered_declarations_stop_the_sitting_before_any_run(self):
         rows = json.loads(json.dumps(ROWS))
         rows["d02_r5"]["scenes"] = []
         with Checkout() as checkout:
@@ -436,18 +471,72 @@ class SittingTest(unittest.TestCase):
                                                    rows=rows, run=self.quiet_after(0))
             run.start()
             run.check_build()
-            with self.assertRaises(sitting.Stopped):  # the declarations are not answered
+            with self.assertRaises(sitting.Stopped):  # the declarations are asked first and not answered
                 run.run_gates()
+            self.assertEqual(children.commands, [])
+            self.assertFalse(any("Press Enter" in line for line in said))
+
+    def test_a_gate_part_whose_presentmon_runs_are_not_recorded_resumes_with_them(self):
+        rows = json.loads(json.dumps(ROWS))
+        rows["d02_r5"]["scenes"] = []
+        with Checkout() as checkout:
+            run, said, children = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
+                                                   answer=self.pm_answer(check=1), rows=rows, run=self.quiet_after(0))
+            run.start()
+            run.check_build()
+            run.run_gates()  # presentmon_run.py check finds a missing prerequisite after gate_d02.py's runs
             self.assertEqual(len([c for c in children.commands if c[2].endswith("gate_d02.py")]), 3)
-            again, _, children2 = checkout.sitting(args(only="gate", resume=run.stamp), inputs=["", "y", "y"],
-                                                   rows=rows, answer=self.pm_answer(), run=self.quiet_after(0))
+            self.assertEqual({g["pm"]["result"] for g in run.answers["gates"].values()}, {"not run"})
+            again, said2, children2 = checkout.sitting(args(only="gate", resume=run.stamp), inputs=[""],
+                                                       rows=rows, answer=self.pm_answer(), run=self.quiet_after(0))
             again.start()
             again.check_build()
             again.run_gates()
             self.assertFalse(any(c[2].endswith("gate_d02.py") for c in children2.commands))
+            self.assertFalse(any("--short-trace" in c for c in children2.commands))  # its dry run passed before
+            self.assertFalse(any(line.endswith("[y/n] ") for line in said2))  # the declarations are kept
             self.assertEqual(len([c for c in children2.commands if c[3:4] == ["run"]]), 9)
             self.assertEqual({key: g["pm"]["result"] for key, g in again.answers["gates"].items()},
                              {"11.1": "pass", "13.2": "pass", "24.1": "pass"})
+
+    def test_a_dry_run_without_a_capture_skips_the_presentmon_runs_and_says_so_first(self):
+        rows = json.loads(json.dumps(ROWS))
+        with Checkout() as checkout:
+            run, said, children = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
+                                                   answer=self.pm_answer(captured=False), rows=rows,
+                                                   run=self.quiet_after(0))
+            run.start()
+            run.check_build()
+            run.run_gates()
+            failed = next(i for i, line in enumerate(said) if "PresentMon check FAILED" in line)
+            self.assertLess(failed, next(i for i, line in enumerate(said) if "Press Enter" in line))
+            self.assertIn("runs=0/1", said[failed])
+            self.assertEqual(len([c for c in children.commands if c[2].endswith("gate_d02.py")]), 3)
+            self.assertFalse(any(c[3:4] == ["run"] and "--short-trace" not in c for c in children.commands))
+            gates = run.answers["gates"]
+            self.assertEqual({g["pm"]["result"] for g in gates.values()}, {"not run"})
+            self.assertTrue(all("dry run did not capture" in g["pm"]["note"] for g in gates.values()))
+            self.assertEqual(run.answers["pm_dry"]["result"], "fail")
+            self.assertIn("pm-dry/dry-run.log", run.answers["pm_dry"]["log"])
+            self.assertIn("PresentMon dry run, never evidence: fail", sitting.markdown(run.summary()))
+            run.run_d02()  # the D02 scenes use the same route: not run, with the same note, and nothing asked again
+            self.assertEqual({r["result"] for r in run.answers["d02_r5"].values() if r["result"] != "missing"},
+                             {"not run"})
+            self.assertEqual(len([line for line in said if "Press Enter" in line]), 1)
+            self.assertEqual(len([c for c in children.commands if "--short-trace" in c]), 1)
+
+    def test_a_dry_run_refused_before_scoring_names_that_cause(self):
+        rows = json.loads(json.dumps(ROWS))
+        rows["d02_r5"]["scenes"] = []
+        with Checkout() as checkout:
+            run, said, _ = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
+                                            answer=self.pm_answer(captured=None), rows=rows, run=self.quiet_after(0))
+            run.start()
+            run.check_build()
+            run.run_gates()
+            self.assertIn("stopped (exit 1) before it scored a run", run.answers["pm_dry"]["note"])
+            self.assertTrue(any("PresentMon check FAILED (exit 1)" in line for line in said))
+            self.assertEqual({g["pm"]["result"] for g in run.answers["gates"].values()}, {"not run"})
 
     def test_a_gate_part_naming_an_unknown_row_is_refused(self):
         rows = json.loads(json.dumps(ROWS))
@@ -543,6 +632,8 @@ class SittingTest(unittest.TestCase):
         rows["d02_r5"]["scenes"] = rows["d02_r5"]["scenes"][:2]
 
         def answer(command):
+            if command[2].endswith("presentmon_run.py") and "--short-trace" in command:
+                return self.dry_answer()
             if command[2].endswith("presentmon_run.py") and command[3] == "run":
                 root = Path(command[command.index("--out-root") + 1])
                 row = command[command.index("--row") + 1]
@@ -554,7 +645,7 @@ class SittingTest(unittest.TestCase):
             return 0, [], None
 
         with Checkout() as checkout:
-            run, said, children = checkout.sitting(args(only="d02-r5"), inputs=["", "y", "y"], answer=answer,
+            run, said, children = checkout.sitting(args(only="d02-r5"), inputs=["y", "y", ""], answer=answer,
                                                    rows=rows)
             run.start()
             run.check_build()
@@ -631,6 +722,77 @@ class RehearsalWorkflowTest(unittest.TestCase):
         self.assertLess(text.index("-Phase setup -AsSystem"), text.index("sitting.ps1 -Rehearse"))
         for row in ("D11", "D24", "D13"):
             self.assertIn(row, text)
+        # The gate rows and the PresentMon runs go through the chrome-lane wrapper, never straight to the tools, and
+        # PresentMon is the pinned version of tools/toolchain.lock.json, from winget as the owner installed it.
+        self.assertIn("rehearse_gate.py gate --row $row --foreground", text)
+        self.assertIn("rehearse_gate.py pm run --row $row --runs 1 --short-trace", text)
+        self.assertNotIn("renderer\\shell\\gate_d02.py --row", text)
+        lock = json.loads((ROOT / "tools" / "toolchain.lock.json").read_text(encoding="utf-8"))
+        presentmon = next(entry for entry in lock["tools"] if entry["id"] == "presentmon")
+        self.assertIn(f"winget install --id {presentmon['winget_id']} --exact --version {presentmon['version']} "
+                      "--scope machine --architecture x64 --source winget", text)
+
+
+class RehearseGateTest(unittest.TestCase):
+    """tools/cloud/windows/rehearse_gate.py: the gate tools in-process on the chrome lane, nvidia-smi stood in for."""
+
+    def setUp(self):
+        import importlib.util
+        path = ROOT / "tools" / "cloud" / "windows" / "rehearse_gate.py"
+        spec = importlib.util.spec_from_file_location("rehearse_gate_under_test", path)
+        self.wrapper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.wrapper)
+
+    def test_it_runs_only_on_a_github_hosted_runner(self):
+        from unittest import mock
+        for environ in ({}, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+            with self.subTest(environ=environ), mock.patch.dict("os.environ", environ, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(self.wrapper.main(["gate", "--row", "D11"]), 2)
+            self.assertIn("only on a GitHub-hosted runner", said.getvalue())
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+        with mock.patch.dict("os.environ", hosted, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.wrapper.main(["other"]), 2)
+
+    def test_the_chrome_lane_swaps_the_renderer_and_keeps_the_call_shape(self):
+        started = {}
+
+        def real_main(arguments, popen=None, out_stream=print, machine=None):
+            popen(["godot.exe", "--rendering-driver", "d3d12", "--path", "project"], cwd="project",
+                  env={"M600_D02": "1"}, startupinfo="no activation")
+            return 0
+        launch = SimpleNamespace(main=real_main)
+        self.wrapper.chrome_lane(launch)
+
+        def gated(args, cwd, env, **options):
+            started.update(args=args, cwd=cwd, env=env, options=options)
+        self.assertEqual(launch.main(["--d02"], popen=gated, out_stream=print, machine="fake"), 0)
+        self.assertEqual(started["args"], ["godot.exe", "--rendering-driver", "opengl3", "--rendering-method",
+                                           "gl_compatibility", "--path", "project"])
+        self.assertEqual((started["cwd"], started["env"], started["options"]),
+                         ("project", {"M600_D02": "1"}, {"startupinfo": "no activation"}))
+
+    def test_nvidia_smi_is_stood_in_for_and_says_so(self):
+        from unittest import mock
+        sys.path.insert(0, str(ROOT / "tools" / "perf" / "d02"))
+        try:
+            import gate_conditions
+        finally:
+            sys.path.remove(str(ROOT / "tools" / "perf" / "d02"))
+        kept = {name: getattr(gate_conditions, name) for name in ("nvidia_smi", "driver", "ClockLog")}
+        with mock.patch.multiple(gate_conditions, **kept):
+            self.wrapper.stand_in_nvidia_smi(gate_conditions)
+            smi = gate_conditions.nvidia_smi()
+            self.assertEqual(smi, self.wrapper.STAND_IN_SMI)
+            self.assertIn("stand-in", gate_conditions.driver(smi)["gpus"][0]["name"])
+            with tempfile.TemporaryDirectory() as folder:
+                clock = gate_conditions.ClockLog(smi, Path(folder) / "clocks.csv",
+                                                 popen=lambda *a, **k: self.fail("a clock log was started"))
+                self.assertFalse(clock.start())
+                clock.stop()
+                self.assertIn("no clock log was started", clock.error)
+        for name, value in kept.items():
+            self.assertIs(getattr(gate_conditions, name), value)
 
 
 if __name__ == "__main__":

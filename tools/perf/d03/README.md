@@ -68,9 +68,13 @@ runner: it has no GPU, so its results rehearse the flow and are never evidence),
    Every answer is saved at once. Row 23 (the cold start) is shown before the first window opens: time that start.
    Row 2 prints ten commands drawn from the palette's command list; reach them with the keyboard only in five
    minutes, then switch high contrast on. At the end of each window, close it with its close button.
-4. **The gate rows, then the D02 reruns, unattended.** After the owner's start (Enter) and the owner's two
-   declarations (is the overclock off, is frame generation off; recorded as said), each measured run waits for the
-   quiet-machine gate (`work/experiments/c9-present-probe/run_probe.py --check-only`, up to 30 minutes; a wait that
+4. **The gate rows, then the D02 reruns, unattended.** First, while the owner is still at the machine, the sitting
+   asks the owner's two declarations (is the overclock off, is frame generation off; recorded as said) and runs a
+   two-minute PresentMon check (`presentmon_run.py run --row G5S --short-trace --runs 1 --state wj-ia-300`, the dry run
+   of `docs/progress/1.0/adr-d02-gate-results.md` "Before the sitting" step 4, never evidence). If that check does not
+   capture a valid trace, the sitting says so at once and records the PresentMon runs as not run with its log; the
+   other runs go on. Then the owner's start (Enter); nothing after it waits for the owner. Each measured run waits for
+   the quiet-machine gate (`work/experiments/c9-present-probe/run_probe.py --check-only`, up to 30 minutes; a wait that
    runs out is logged and the run goes on). Leave the machine alone until the summary prints.
    - D03's gate rows run by the method that row 11 names, `renderer/shell/gate_d02.py`'s rows and
      `tools/perf/d02/gate_row.py`, with the same bars (an average of at least 30 fps, a 99th percentile of at most

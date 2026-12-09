@@ -1181,6 +1181,42 @@ class D02Launch(unittest.TestCase):
             self.assertNotIn(temp, json.dumps(record))
             self.assertNotIn(temp.replace("\\", "/"), json.dumps(record))
 
+    def test_the_gate_launcher_starts_the_shell_through_launch(self):
+        # The sitting rehearsal of 9 December 2026: launch.main calls popen with cwd and env as keywords, and
+        # gate_d02's launcher took env under another name, so every gate row and every PresentMon run stopped with a
+        # TypeError before the shell started. This runs gate_d02's launcher over the real launch.main.
+        gate_d02 = shell_module("gate_d02")
+        fixture, script, data = self.d02_inputs()
+        started, shells = {}, []
+
+        class Process:
+            pid = 7
+
+            def wait(self):
+                return 0
+
+        def popen(arguments, cwd, env, **options):
+            started.update(arguments=arguments, cwd=cwd, env=env, options=options)
+            return Process()
+        real = self.launch.main
+
+        def main(arguments, popen, out_stream):
+            return real(arguments, popen=popen, out_stream=out_stream, machine=FakeMachine(),
+                        state=self.temp / "last-exit.json")
+        self.assertIs(gate_d02.launch, self.launch)
+        # The d02 launch's startupinfo is Windows-only; a stand-in keeps the call's shape on every platform.
+        with unittest.mock.patch.object(gate_d02.launch, "main", main), \
+                unittest.mock.patch.object(gate_d02.launch, "no_activation", lambda: "no activation"):
+            launcher = gate_d02.gated_launcher(shells.append, {"M600_D02_CORE_SIMULATION": "1"})
+            code = launcher(["--out", str(self.temp / "gate-run"), "--build", str(self.build), "--frame", "--puzzle",
+                             "jumble-on", "--d02", "--d02-state", "wj-ia-300", "--d02-fixture", str(fixture),
+                             "--d02-script", str(script)], popen=popen, out_stream=lambda line: None)
+        self.assertEqual(code, 0)
+        env = started["env"]
+        self.assertEqual((env["M600_D02_GATE"], env["M600_D02_CORE_SIMULATION"], env["M600_D02"]), ("1", "1", "1"))
+        self.assertEqual(started["options"], {"startupinfo": "no activation"})
+        self.assertEqual([process.pid for process in shells], [7])
+
     def test_without_d02_a_launch_is_unchanged(self):
         code, started, out = self.launched(["--frame"])
         self.assertEqual(code, 0)

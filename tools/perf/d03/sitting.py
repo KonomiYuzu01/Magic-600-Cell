@@ -31,6 +31,12 @@ cut into parts, and each part is scripted, hand, gate or missing. The phases, in
       q          stop here; --resume STAMP goes on later
     Every answer is saved at once to work/d03-sitting/<stamp>/answers.json. A part a row needs in two windows is
     asked in each. Row 2 draws ten commands at random from the palette's command list and prints them.
+Before the owner's start of (d) or (e), while the owner is still at the machine, when a PresentMon run is left to
+    do: the owner's two declarations (below), then the integrator's dry run of docs/progress/1.0/adr-d02-gate-results.md
+    "Before the sitting" step 4 (presentmon_run.py run --row G5S --short-trace --runs 1 --state wj-ia-300, about two
+    minutes, never evidence). It must score its one run valid and the row insufficient; if it does not, the sitting
+    says so at once and the PresentMon runs of (d) and (e) are recorded as not run with its log, while the rest goes
+    on. Nothing after the owner's start waits for the owner.
 (d) The gate parts, last: after the owner's start and the quiet-machine wait (work/experiments/c9-present-probe/
     run_probe.py --check-only, every 15 s, up to --quiet-limit seconds; a wait that runs out is logged and the run
     goes on, as tools/perf/c9/unattended.ps1 does), each gate part whose rows.json entry names a gate_d02.py row runs
@@ -123,6 +129,10 @@ PM_EXITS = {0: (PASS, None), 1: (FAIL, "record not written (exit 1)"), 2: (FAIL,
 PM_GPU_EVENT = 6
 D02_RUNS = 3
 PM_RUN_CAP_S = 2700
+# The integrator's dry run before the PresentMon runs (docs/progress/1.0/adr-d02-gate-results.md "Before the
+# sitting" step 4): a 30 s trace of this row at this quick state, about two minutes and never evidence, whose one run
+# must be valid and whose row must score insufficient.
+PM_DRY_ROW, PM_DRY_STATE, PM_DRY_CAP_S = "G5S", "wj-ia-300", 900
 SCRIPT_CAP_S = 900
 BUILD_CAP_S = 7200
 FIXTURE_CAP_S = 3600
@@ -452,6 +462,10 @@ class Sitting:
             for scene in self.d02_scenes():
                 if scene["kind"] == "gate" and scene["state"] not in states:
                     states.append(scene["state"])
+        pm = ("gate" in phases and any(item["route_row"] for item in self.runnable_gates())) or \
+            ("d02-r5" in phases and any(scene["kind"] == "gate" for scene in self.d02_scenes()))
+        if pm and PM_DRY_STATE not in states:
+            states.append(PM_DRY_STATE)  # the PresentMon dry run's (pm_dry)
         return states
 
     def script_record(self, name: str) -> dict:
@@ -745,6 +759,31 @@ class Sitting:
         except Exception:  # an estimate only: its absence stops nothing
             return None
 
+    def gate_todo(self) -> list[dict]:
+        """The runnable gate parts whose runs are not all recorded."""
+        records = self.answers["gates"]
+        runnable = {item["key"]: item for item in self.runnable_gates()}
+        return [runnable[item["key"]] for item in gate_items(self.rows)
+                if item["key"] in runnable and not self.gate_done(records.get(item["key"]))]
+
+    def gate_pm_todo(self, todo: list[dict]) -> list[dict]:
+        """The parts of `todo` whose PresentMon route has no pass or fail recorded."""
+        records = self.answers["gates"]
+        return [item for item in todo if item["route_row"]
+                and ((records.get(item["key"]) or {}).get("pm") or {}).get("result") not in (PASS, FAIL)]
+
+    def d02_todo(self) -> list[dict]:
+        """The D02 scenes of kind gate with no pass or fail recorded."""
+        records = self.answers["d02_r5"]
+        return [scene for scene in self.d02_scenes() if scene["kind"] == "gate"
+                and (records.get(scene["scene"]) or {}).get("result") not in (PASS, FAIL)]
+
+    def pm_planned(self) -> bool:
+        """Whether this sitting's (d) or (e) has a PresentMon run left to do."""
+        phases = self.phases()
+        return bool(("gate" in phases and self.gate_pm_todo(self.gate_todo()))
+                    or ("d02-r5" in phases and self.d02_todo()))
+
     def run_gates(self) -> None:
         records = self.answers["gates"]
         items = gate_items(self.rows)
@@ -760,8 +799,7 @@ class Sitting:
                                     "at": utc(self.now())}
             self.save()
             self.log(f"gate/{item['key']}", "missing", None, "no gate script")
-        todo = [runnable[item["key"]] for item in items
-                if item["key"] in runnable and not self.gate_done(records.get(item["key"]))]
+        todo = self.gate_todo()
         minutes = self.gate_minutes(todo)
         self.say(f"(d) {len(todo)} gate parts to run: gate_d02.py once, then {D02_RUNS} PresentMon cold runs each"
                  + (f", about {minutes:.0f} min unattended" if minutes else "")
@@ -774,16 +812,17 @@ class Sitting:
                                                   "gate_row": item["gate_row"], "route_row": item["route_row"]}
             if "exit" not in record:
                 self.run_gate_row(item, record)
-        pm_todo = [item for item in todo if item["route_row"]
-                   and ((records.get(item["key"]) or {}).get("pm") or {}).get("result") not in (PASS, FAIL)]
+        pm_todo = self.gate_pm_todo(todo)
         if not pm_todo:
             return
         folder = self.folder / "gate"
-        if not self.pm_check([item["route_row"] for item in pm_todo], folder, "gate/pm-check"):
+        stopped = None if self.pm_check([item["route_row"] for item in pm_todo], folder, "gate/pm-check") else \
+            "presentmon_run.py check found a missing prerequisite (gate/check.log)"
+        stopped = stopped or self.pm_stopped()
+        if stopped:
             for item in pm_todo:
                 records[item["key"]]["pm"] = {"route_row": item["route_row"], "result": NOT_RUN, "at": utc(self.now()),
-                                              "note": "presentmon_run.py check found a missing prerequisite "
-                                                      "(gate/check.log)"}
+                                              "note": stopped}
             self.save()
             return
         declared = self.declarations()
@@ -820,10 +859,14 @@ class Sitting:
         self.log(f"gate/{item['key']}", code, self.rel(out), line or why)
 
     def owner_start(self) -> None:
-        """The owner's start, once, before the first measured run of (d) or (e)."""
+        """The owner's start, once, before the first measured run of (d) or (e). What the PresentMon runs need from the
+        owner comes first, while the owner is still at the machine: the two declarations, then the dry run (pm_dry),
+        so that nothing waits for the owner once the unattended runs have started."""
         if self.gates_started:
             return
         self.gates_started = True
+        if self.pm_planned():
+            self.pm_dry(self.declarations())
         if self.dry:
             self.say("  [start] the owner's start: Enter, then the machine is left alone")
             return
@@ -844,6 +887,54 @@ class Sitting:
         code, _, _ = self.run_logged(check, folder / "check.log", 600)
         self.log(step, code, f"{self.rel(folder)}/check.log")
         return code == 0
+
+    def pm_dry(self, declared: list[str]) -> None:
+        """The integrator's dry run (docs/progress/1.0/adr-d02-gate-results.md "Before the sitting" step 4), before the
+        owner leaves the machine: PM_DRY_ROW for a 30 s trace at PM_DRY_STATE, never evidence. It passes when its one
+        run is valid and the row scores insufficient (runs=1/1, verdict=insufficient), so that a capture that fails on
+        this machine shows in two minutes rather than after the unattended runs. A pass holds for a resumed sitting;
+        otherwise the PresentMon runs of (d) and (e) are recorded as not run with its note (pm_stopped)."""
+        build = self.rel(self.build) if self.build is not None else None
+        kept = self.answers.get("pm_dry") or {}
+        if kept.get("result") == PASS and kept.get("build") == build:
+            return
+        folder = self.folder / "pm-dry"
+        command = [self.python, "-B", PM_RUN, "run", "--row", PM_DRY_ROW, "--short-trace", "--runs", "1",
+                   "--state", PM_DRY_STATE]
+        command += [a for value in declared for a in ("--declare", value)]
+        command += ["--foreground", "--build", str(self.build), "--out-root", str(folder)]
+        if self.dry:
+            self.say(f"  [PresentMon dry run] {self.shown(command)}")
+            return
+        self.say("A two-minute PresentMon check runs first (a short trace, never evidence). Leave the machine alone "
+                 "until it ends.")
+        folder.mkdir(parents=True, exist_ok=True)
+        code, seconds, lines = self.run_logged(command, folder / "dry-run.log", PM_DRY_CAP_S)
+        line = next((text.strip() for text in reversed(lines) if text.startswith("D02_PM_GATE")), "")
+        passed = {"runs=1/1", "verdict=insufficient"} <= set(line.split())
+        log = f"{self.rel(folder)}/dry-run.log"
+        record = {"result": PASS if passed else FAIL, "exit": code, "line": line, "log": log, "build": build,
+                  "seconds": seconds, "at": utc(self.now())}
+        if not passed:
+            record["note"] = (f"the PresentMon dry run did not capture a valid trace ({log})" if line else
+                              f"the PresentMon dry run stopped (exit {code}) before it scored a run ({log})")
+        self.answers["pm_dry"] = record
+        self.save()
+        self.log("pm/dry-run", code, log, line or f"exit {code}")
+        if passed:
+            self.say("  PresentMon check passed: it captured a valid short trace.")
+        else:
+            self.say(f"  PresentMon check FAILED ({line or f'exit {code}'}). The PresentMon runs will not run; the "
+                     f"other runs go on. Send the integrator {log}.")
+
+    def pm_stopped(self) -> str | None:
+        """The note for the PresentMon runs when the dry run did not pass (pm_dry); None when they may run."""
+        if self.dry:
+            return None
+        record = self.answers.get("pm_dry") or {}
+        if record.get("result") == PASS:
+            return None
+        return record.get("note") or "the PresentMon dry run did not run"
 
     def run_pm(self, route_row: str, record: dict, folder: Path, step: str, said: str, declared: list[str]):
         """A row's three cold runs on the PresentMon route, each after the quiet wait, then their score, into `record`
@@ -951,8 +1042,7 @@ class Sitting:
                                            "result": MISSING, "note": scene["missing"], "at": utc(self.now())}
                 self.save()
                 self.log(f"d02-r5/{scene['scene']}", "missing", None, scene["missing"])
-        todo = [scene for scene in self.d02_scenes() if scene["kind"] == "gate"
-                and (records.get(scene["scene"]) or {}).get("result") not in (PASS, FAIL)]
+        todo = self.d02_todo()
         minutes = self.d02_minutes(todo)
         self.say(f"(e) ADR-D02's R5 reruns: {len(todo)} scenes, {D02_RUNS} cold runs each"
                  + (f", about {minutes:.0f} min unattended" if minutes else "") + ".")
@@ -967,6 +1057,13 @@ class Sitting:
             self.save()
             return
         self.owner_start()
+        stopped = self.pm_stopped()
+        if stopped:
+            for scene in todo:
+                records[scene["scene"]] = {"scene": scene["scene"], "route_row": scene["route_row"],
+                                           "result": NOT_RUN, "note": stopped, "at": utc(self.now())}
+            self.save()
+            return
         declared = self.declarations()
         for scene in todo:
             if self.run_scene(scene, declared, folder / scene["scene"]) == PM_GPU_EVENT:
@@ -1053,7 +1150,7 @@ class Sitting:
                             for row in rows if row["result"] == MISSING],
                 "moved": {"heading": MOVED_HEADING, "rule": (self.rows.get("needs") or {}).get("owner"),
                           "parts": self.moved_parts()},
-                "d02_r5": self.d02_summary()}
+                "pm_dry": self.answers.get("pm_dry"), "d02_r5": self.d02_summary()}
 
     def moved_parts(self) -> list[dict]:
         """The look parts that nobody answered: K2's wiring round 1's (owner, 9 December 2026)."""
@@ -1100,9 +1197,13 @@ def markdown(record: dict) -> str:
              f"- Head: {str(build.get('head') or '')[:12] or 'unknown'}; build identity: "
              f"{build.get('identity') or 'unknown'}; build folder: {build.get('folder') or 'unknown'}; build check: "
              f"{record.get('build_check') or 'not run'}.",
-             f"- Phases: {', '.join(record['phases'])}. Written {record['written']}.", "",
-             "## Rows by kind and result", "",
-             "| Kind | " + " | ".join(columns) + " | rows |", "|---|" + "---|" * (len(columns) + 1)]
+             f"- Phases: {', '.join(record['phases'])}. Written {record['written']}."]
+    dry = record.get("pm_dry")
+    if dry:
+        lines.append(f"- PresentMon dry run, never evidence: {dry.get('result')}; "
+                     f"{cell(dry.get('line') or dry.get('note') or 'no line')}; log {dry.get('log')}.")
+    lines += ["", "## Rows by kind and result", "",
+              "| Kind | " + " | ".join(columns) + " | rows |", "|---|" + "---|" * (len(columns) + 1)]
     for kind, results in sorted(record["rows_by_kind_and_result"].items()):
         lines.append(f"| {kind} | " + " | ".join(str(results.get(c, 0)) for c in columns)
                      + f" | {sum(results.values())} |")

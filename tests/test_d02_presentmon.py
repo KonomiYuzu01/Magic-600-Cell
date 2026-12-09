@@ -625,6 +625,53 @@ class Runner(Temp):
         self.assertEqual(len(captures), 2)
         self.assertTrue(all(c[0] == 'PresentMon-2.6.0-x64.exe' and '--terminate_existing_session' in c for c in ran))
 
+    def test_launch_shell_starts_the_shell_through_launch_with_the_gate_and_row_env(self):
+        # The sitting rehearsal of 9 December 2026: launch.main calls popen with cwd and env as keywords, and
+        # gate_d02's launcher took env under another name, so every PresentMon run stopped before the shell started.
+        # The test above fakes launch_shell whole; this one runs its launcher with launch.main's own call shape.
+        import d02_run
+        started, memories = {}, []
+
+        class Memory:
+            def __init__(self):
+                self.samples, self.error, self.pids = [], None, []
+                memories.append(self)
+
+            def start(self, pid):
+                self.pids.append(pid)
+
+            def stop(self):
+                pass
+
+        class Process:
+            pid = 9
+
+        def popen(args, cwd, env, **options):
+            started.update(args=args, cwd=cwd, env=env, options=options)
+            return Process()
+
+        def fake_main(arguments, popen, out_stream):
+            popen(['shell'], cwd='project', env={'M600_D02': '1'}, startupinfo='no activation')
+            return 0
+
+        def fake_run(name, out, build, state, launcher, path, foreground):
+            return launcher(['--d02'], popen=popen, out_stream=lambda line: None), {'mismatches': []}
+
+        out = self.temp / 'run-1'
+        for env_extra, simulation in (({'M600_D02_CORE_SIMULATION': '1'}, '1'), ({}, None)):
+            with self.subTest(env_extra=env_extra), mock.patch.object(gate_d02, 'GpuMemory', Memory), \
+                    mock.patch.object(gate_d02.launch, 'main', fake_main), mock.patch.object(d02_run, 'run', fake_run), \
+                    mock.patch.object(d02_run, 'RUN_TIMEOUT_S', d02_run.RUN_TIMEOUT_S):
+                started.clear()
+                code, record, error = presentmon_run.launch_shell('gate-rpi79', self.temp / 'script.json', out, 'deep-2',
+                                                                  None, 10, False, env_extra)
+                self.assertEqual((code, error), (0, None))
+                env = started['env']
+                self.assertEqual((env['M600_D02'], env['M600_D02_GATE'], env.get('M600_D02_CORE_SIMULATION')),
+                                 ('1', '1', simulation))
+                self.assertEqual((started['cwd'], started['options']), ('project', {'startupinfo': 'no activation'}))
+                self.assertEqual(memories[-1].pids, [9])
+
 
 class Scripts(unittest.TestCase):
     @classmethod
