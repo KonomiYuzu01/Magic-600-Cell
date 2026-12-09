@@ -90,4 +90,4 @@ ADR is accepted by this page.
 
 ## Later
 
-The three checks ran at LP3's C9 sitting on 21 and 22 November 2026 ([results](../evidence/c9-sitting-results.md)): input through the transparent window passed (B1), the skew between the UI frame and the 3D frame stayed within one refresh (B2, a measurement with no bar), and the three cold probe runs exited 0 each time (B3). Route B is therefore final under this decision. The revision of ADR-R01.2 under PHS.52 that this page gives the integrator was not yet written on 9 December 2026.
+The three checks ran at LP3's C9 sitting on 21 and 22 November 2026 ([results](../evidence/c9-sitting-results.md)): input through the transparent window passed (B1), the skew between the UI frame and the 3D frame stayed within one refresh (B2, a measurement with no bar), and the three cold probe runs exited 0 each time (B3). Route B is therefore final under this decision. The integrator wrote the revision of ADR-R01.2 under PHS.52 on 9 December 2026: [ADR-R01-route-b](../../architecture/1.0/renderer/ADR-R01-route-b.md).

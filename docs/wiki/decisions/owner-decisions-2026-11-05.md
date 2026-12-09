@@ -35,6 +35,8 @@ The owner gave these decisions in chat messages in Chinese on 5 November 2026. T
 6. **The draft waits for the final architecture.** The review of the draft text used both verification rounds and left
    three major findings in a draft reference checker. The owner chose not to commit the draft now: it is reviewed together
    with the final architecture.
+   Completed on 7 November 2026: the final text was committed under an owner exception for one unreviewed fix
+   ([decision](owner-decisions-2026-11-06.md)).
 
 ## Integrator readings (the owner may change them)
 
@@ -45,6 +47,8 @@ The owner gave these decisions in chat messages in Chinese on 5 November 2026. T
 - Decision 3 keeps the gates. Freezing the architecture is the `architecture-freeze` gate: an Astra ruling, then the
   owner's sign-off. RTE.32 and PHS.47 keep the charter's stage 2.5 exit in front of implementation until the owner
   decides LQ19, and no gate is relaxed (3 November).
+  Replaced in part on 6 November 2026: the charter lets LP2 to LP5 start after both freeze rulings
+  ([decision](owner-decisions-2026-11-06.md)).
 - Decision 4 widens Astra's use for this task beyond the default assignment in `AGENTS.md`: Astra may implement
   experiment packets and write architecture text through the wrapper. Implementation stays confined to packet-owned
   worktrees, and nobody reviews their own work.

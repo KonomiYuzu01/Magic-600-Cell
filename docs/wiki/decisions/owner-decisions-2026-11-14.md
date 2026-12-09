@@ -19,6 +19,8 @@ The owner gave this decision in one chat message in Chinese on 14 November 2026.
 
 1. **Codex at its minimum.** The owner's ChatGPT subscription quota is now one twentieth of what it was. From now on,
    whatever the work, Codex review is kept to the lowest level.
+   Replaced on 30 November 2026: the minimum is lifted; Codex reviews only large content, at most one round per item
+   ([decision](owner-decisions-2026-11-30-sprint.md)).
 2. **Framework change authorized.** For this, the owner specially authorized the integrator to change the project's
    whole framework directly, without merging a pull request and without the approval steps.
 

@@ -43,10 +43,14 @@ translated:
 ## Decisions
 
 1. **The target.** 1.0 is released before 2027, preferably by 20 December 2026.
+   Replaced on 30 November 2026: 1.0 is released before 20 December 2026
+   ([decision](owner-decisions-2026-11-30-sprint.md)).
 2. **The order.**
    - ADR-D02 is finished first: its build, its checkpoints, two Astra review rounds and its freeze.
    - Then the IR line and the remaining tests are finished.
    - Then the ADR-D03 and LP6 lines start together.
+     Replaced in part on 27 November 2026: LP6 starts when ADR-D02 freezes, in parallel with the IR line's remainder
+     ([decision](owner-decisions-2026-11-28.md)).
    - K2 starts only when ADR-D03 and LP6 are both done.
    - The owner makes the reduced Taste Lab selection first, while this work runs.
 3. **ADR-D03 gets a full A1 to A4.**

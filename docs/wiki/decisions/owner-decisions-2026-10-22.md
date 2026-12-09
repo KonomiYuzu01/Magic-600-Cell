@@ -34,6 +34,8 @@ The questions are in section 5 of the [re-plan](../../progress/1.0/replan-2026-1
    - No G-step of 600-cell-Full is waived, and no gate is relaxed.
    - The freeze target moves to about stage day 34.
    - The owner gave no stage day. The count stays at 16, the lower bound on the record, until the owner corrects it.
+     Replaced on 3 November 2026: the schedule is set aside; stage day counts and target days do not bind
+     ([decision](owner-decisions-2026-11-03.md)).
 
 ## Design table
 

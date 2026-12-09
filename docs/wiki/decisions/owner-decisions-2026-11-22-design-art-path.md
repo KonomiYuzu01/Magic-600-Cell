@@ -32,6 +32,8 @@ owner's working days; no target day is set ([3 November 2026](owner-decisions-20
 1. **Stage 2's goal is a usable version of the whole program framework.** Fine work comes after stage 2, and none of it
    is cut: two theme families with three scene looks each, the full icon and glyph set, the motion and sound tables and
    the signature moments.
+   Replaced in part on 26 November 2026: the fine work moves into stage 2, to K2's art line
+   ([decision](owner-decisions-2026-11-26-release-order.md)).
 2. **UI/UX freezes in four rounds, one per stage.**
 
    | Stage | Freeze round | When | Content |
@@ -43,9 +45,13 @@ owner's working days; no target day is set ([3 November 2026](owner-decisions-20
 
    The promotional film, music, Blender work and publishing come after round 4. Publishing needs the owner's
    authorization.
+   Replaced in part on 26 November 2026: rounds 3 and 4 move into stage 2, and the film into stage 4
+   ([decision](owner-decisions-2026-11-26-release-order.md)).
 
    Stage 2 counts as usable when these hold in the product shell (`renderer/shell`), with fresh data:
    - the five flows run end to end, each control invoking a command-table row:
+     Replaced in part on 26 November 2026: the log and document flow joins these as the sixth flow
+     ([decision](owner-decisions-2026-11-26-log-flow.md)).
      - one cap twist with preview and commit;
      - building one block orbit-first under protection;
      - writing and running a `.6cs` macro;
@@ -64,8 +70,12 @@ owner's working days; no target day is set ([3 November 2026](owner-decisions-20
    - It is drafted after A6, mostly beside A7.
    - Its main inputs are item J of the A6 review (can ADR-D01's framework host those surfaces) and DT-J1's outcome.
    - It gets one read by a fresh Claude subagent under the Codex minimum.
+     Replaced on 26 November 2026: two Astra review rounds, then the owner's freeze
+     ([decision](owner-decisions-2026-11-26-adr-d02-build.md)).
    - Its framework items and slot names freeze in round 2 with K2, so it adds no freeze round.
 4. **K2 opens after A7 and ADR-D02, beside LP4 and LP5.**
+   Replaced on 26 November 2026: K2 starts when ADR-D03 and LP6 are both done, after the owner's Taste Lab selection
+   ([decision](owner-decisions-2026-11-26-release-order.md)).
    - DT-J2 to DT-J4 resume while ADR-D02 is written.
    - The front-end designer and the interaction artist return for K2.
    - Direction work starts once K2's structure is nearly frozen.

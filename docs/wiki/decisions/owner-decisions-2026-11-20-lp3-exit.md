@@ -39,6 +39,8 @@ which cites this page.
 3. **CT-RTE-04's five form-2 traces.** They need an executor for `lp1-exec-region-draft-1`, which LP2 does not build
    (stated to the owner on 18 November 2026). They are amended under PHS.52 at the freeze: out of LP3's run until
    form 2 is built, and kept on record in DET.65's vectors.
+   Completed on 6 December 2026: form 2 is not in 1.0, and its executor contract is withdrawn
+   ([decision](owner-decisions-2026-12-06-ir-freeze.md)).
 4. **CT-RTE-04's three amendment candidates.** `generator-nested-same-name` (a call frame without a slot that binds
    two names, while the IR binds a name with `let`, which takes a slot, DET.57), `text-comparison` (the IR draft has
    no text order, DET.62) and `abstract-trace-charges` (a flow check, which only the unselected flow-label alternative

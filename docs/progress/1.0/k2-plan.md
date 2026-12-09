@@ -54,6 +54,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      - a stray sentence in `Execute`'s doc comment, and a doc comment above the wrong member;
      - Look Lab's `LabFrame.cs` keeps the Escape pattern that track A fixed in the shell;
      - no lane mounts a JumbleHost, so the host's own naming of the cap is checked on Windows only.
+   - Comments that still call route B provisional ("accepted for now", pending the three owner-machine checks) are
+     brought in line with its revision (`docs/architecture/1.0/renderer/ADR-R01-route-b.md`) when this round next
+     edits their files: `renderer/core/include/sa2_interop.h`, `renderer/shell/project/CoreSurface.cs` (which also
+     says the surface was never launched) and `renderer/bridge/host/src/lib.rs`.
    - Done when the six flows and every reference script pass.
 4. **Run 1** (formal, on the owner's machine). Smaller, but an acceptance of the complete program on its backend: the
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
