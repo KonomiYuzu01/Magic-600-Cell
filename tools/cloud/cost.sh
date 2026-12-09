@@ -94,7 +94,8 @@ cost_check_cap() {
 
 cost_budget_cap_cents() {  # cost_budget_cap_cents BUDGET: the budget's cap, set by the owner
   case "$1" in
-    d03) echo 4000 ;;      # ADR-D03's probe, run and acceptance re-run together (owner, 6 December 2026)
+    d03) echo 5000 ;;      # ADR-D03's probe, run and acceptance re-runs together (owner: USD 40 on 6 December
+                           # 2026, raised to USD 50 on 9 December 2026 for list 5's re-run)
     *) return 1 ;;
   esac
 }
@@ -113,7 +114,7 @@ cost_refuse_running() {
 #   {
 #     "format": "m600-cost-ledger/1",
 #     "budget": "d03",
-#     "cap_cents": 4000,
+#     "cap_cents": 5000,
 #     "runs": [
 #       {"run_id": "...", "vm": "...", "suite": "...", "machine": "...", "gpu": "none", "hours": 2, "rate_cents": 174, "worst_cents": 348, "created": "2026-12-06T10:00:00Z"},
 #       ...
