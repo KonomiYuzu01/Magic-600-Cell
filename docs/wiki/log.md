@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] decision | ADR-D03 accepted with a catch-rate exception
+The acceptance run caught 35% of its planted defects and the re-run on a new sealed list 44%, against a bar of 80%; the owner raised the D03 cap to USD 50 for the re-run and accepted ADR-D03 with the shortfall recorded as an exception ([decision](decisions/owner-decisions-2026-12-09-d03-acceptance.md)). The runs' issues R1 to R10 go to K2's wiring round 1, and the device sitting still stands before the wiring starts.
+
 ## [2026-12-07] decision | ADR-D03's A4 picks
 The owner answered ADR-D03's A4 with every recommended option except eight picks, gave R4:35 one exception for the Wanted-to-Target arrow, accepted the pan's core-interface change (O-1) and chose narrowing windowed docks (O-2) ([decision](decisions/owner-decisions-2026-12-07-adr-d03-a4.md)). While the Opus quota is short, Fable writes ADR-D03's text, framework and build, and measurement waits until the next week.
 
