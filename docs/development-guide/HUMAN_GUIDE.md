@@ -19,7 +19,7 @@ This guide is for the owner and any person working on the project. Agents follow
 - Codex reviews every non-trivial plan and every candidate change, read-only, at `max` effort. GPT-6.1 Sol handles routine work. Codex Astra reviews critical, behaviour, contract and design changes, handles escalations and audits, and gives the three final rulings: the stage 2.4 day-7 go/no-go, the migration format freeze and the 1.0 architecture freeze.
 - Each candidate gets one full review and at most two short verification rounds; remaining blockers come to you as a decision. Every plan check and review runs on the fast tier; only the three final rulings, joint attacks and escalations use the standard tier.
 - Codex also writes code alongside Claude, each packet in its own sandboxed worktree; Claude reviews and merges, and no one reviews their own code. On Windows without administrator setup the sandbox blocks file writes outside the worktree but not network access.
-- Fable, a Claude subagent, joins when a problem resists repeated attempts. Since 15 November 2026 it also runs the three read-only tasks you approved for LP2, one at a time: attacks on the checker, crash tests for the session store and the kernel's differential tests. It finds problems; Claude Opus writes the tests and the fixes.
+- Fable, a Claude subagent, joins when a problem resists repeated attempts, for a joint attack, or for a task you assign it, such as K2's solver-run hand-over packets. It finds problems; Claude Opus writes the tests and the fixes.
 - Missing tools from the approved list are installed automatically once you have approved the installer (section 3).
 
 **What they must ask you** (full list in `AGENTS.md`, "Ask the owner")
@@ -39,7 +39,7 @@ This guide is for the owner and any person working on the project. Agents follow
 - Your Claude plan is Ultra. Agents keep Opus for planning and integration, hand broad searches to subagents, and keep reviews small; Codex, which uses your ChatGPT plan, reviews only large content. Gemini has its own budget of about GBP 71 in three pools, and your GCP credit runs heavy jobs on Spot machines with a run-time cap.
 
 **Stopping a loop**
-- Press Esc in Claude Code to interrupt. The project's Stop hook blocks a stop at most twice per session and then lets the agent stop honestly as "inconclusive".
+- Press Esc in Claude Code to interrupt. The project's Stop hook, which would block a stop at most twice per session, is off during the sprint.
 
 **Watching and joining the work**
 - The development workbench shows every session, what it is doing and why, a live view, the Codex calls and the progress board: `tools\.venv\workbench\Scripts\python.exe tools\workbench\app.py` (add `--compact` for a small always-on-top view). Install it once with `python tools/toolchain/bootstrap.py install pyside6`.
@@ -80,16 +80,13 @@ Prerequisites you install yourself: 64-bit CPython 3.11 or later, Git for Window
 
 ## 4. Daily loop with Claude and Codex
 
-Under the sprint rules of 30 November 2026, step 3 below does not run and step 5 runs once, only for large content: a code change on a critical path gets one read per pull request by a fresh Claude subagent or Gemini, and escalations go to Fable.
-
-1. Start a session. Claude reads the session summary, the briefing and the wiki index.
+1. Start a session. Claude reads the session summary and the briefing, and looks up only what the task needs.
 2. Give the task in your own words. Say what "done" means if you can.
-3. For non-trivial work Claude writes a problem packet and asks Codex for a plan check before changing code. You see the verdict and the findings.
-4. Claude implements in small steps and runs the checks for the changed area.
-5. Codex reviews the current candidate. Claude answers every finding: **adopt**, **reject with evidence** or **needs verification**.
-6. Claude updates the wiki and commits. Critical files are committed only after a valid review or your explicit exception.
+3. Claude implements in small steps and runs the checks for the changed area.
+4. A code change on a critical path gets one read by a fresh Claude subagent or Gemini before its pull request merges; large content also gets one Codex review. Claude answers every finding: **adopt**, **reject with evidence** or **needs verification**.
+5. Claude merges its own pull request when the rules allow and updates the wiki at milestone exits. Critical files merge only after that read or your explicit exception.
 
-When something keeps failing: after three real attempts Codex diagnoses independently; after two more, Fable is called; the hardest problems get a "joint attack" where Codex and Fable analyse the same packet separately and an experiment decides.
+When something keeps failing: after three real attempts a fresh Claude subagent or Gemini diagnoses independently; after two more, Fable is called; the hardest problems get a "joint attack" where Fable and a fresh Claude subagent analyse the same packet separately and an experiment decides.
 
 ## 5. The knowledge wiki
 

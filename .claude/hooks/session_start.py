@@ -166,7 +166,7 @@ def main() -> int:
     if tail:
         lines.append("- Recent wiki log:")
         lines += [f"  {l[3:]}" for l in tail]
-    lines.append("Read docs/wiki/index.md before substantive work.")
+    lines.append("Look up what a task needs in docs/wiki/index.md; search it rather than reading it whole.")
     emit("\n".join(lines))
     return 0
 
