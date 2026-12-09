@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "updated": "2026-12-09",
-  "current": "adr-d03",
+  "current": "1.0-adr-d03",
   "paid_api_ceiling_usd": 100,
   "tracks": [{"id": "0.4.1", "title": "0.4.1"}, {"id": "stage-2", "title": "Stage 2"}, {"id": "migration", "title": "1.0 migration (path B)"}, {"id": "jumbling", "title": "1.0 jumbling puzzle"}, {"id": "language", "title": "1.0 language"}, {"id": "lp4", "title": "1.0 LP4 authoring environment"}, {"id": "lp5", "title": "1.0 language LP5 (research expressiveness)"}, {"id": "design", "title": "1.0 design shell (ADR-D02, ADR-D03)"}, {"id": "k2", "title": "1.0 K2: wiring, runs and art"}, {"id": "stage-3", "title": "Stage 3"}],
   "steps": [
@@ -210,13 +210,13 @@
       {"id": "docs", "title": "D0 language product documentation", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/473"},
       {"id": "lp6-exit", "title": "LP6 exited and the language product frozen", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-06-lp6-freeze.md"}
      ]},
-    {"id": "adr-d02", "track": "design", "title": "ADR-D02: Jumble and research surfaces in the product shell", "status": "in_progress", "acceptance": "ADR-D02 is frozen as it stands, and its Track J acceptance runs: a new J0 record, then J2 to J4.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-01-d02-freeze.md", "blocker": null,
+    {"id": "1.0-adr-d02", "track": "design", "title": "ADR-D02: Jumble and research surfaces in the product shell", "status": "in_progress", "acceptance": "ADR-D02 is frozen as it stands, and its Track J acceptance runs: a new J0 record, then J2 to J4.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-01-d02-freeze.md", "blocker": null,
      "items": [
       {"id": "build", "title": "Shell build merged", "weight": 2, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/446"},
       {"id": "freeze", "title": "ADR-D02 frozen as it stands", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-01-d02-freeze.md"},
       {"id": "track-j", "title": "Track J acceptance: a new J0 record, then J2 to J4", "weight": 2, "done": false, "evidence": null}
      ]},
-    {"id": "adr-d03", "track": "design", "title": "ADR-D03: canvas and UI/UX shell on sample data", "status": "in_progress", "acceptance": "The owner accepts ADR-D03 after its acceptance run, and its device sitting runs on the owner's machine before K2's wiring.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md", "blocker": null,
+    {"id": "1.0-adr-d03", "track": "design", "title": "ADR-D03: canvas and UI/UX shell on sample data", "status": "in_progress", "acceptance": "The owner accepts ADR-D03 after its acceptance run, and its device sitting runs on the owner's machine before K2's wiring.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md", "blocker": null,
      "items": [
       {"id": "reduced-run", "title": "Reduced solve test on GCP, inside A1 to A4", "weight": 1, "done": true, "evidence": "docs/architecture/1.0/design/adr/ADR-D03-canvas-ui-ux.md"},
       {"id": "a1-a4", "title": "A1 to A4 and the owner's A4 picks", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md"},
@@ -225,7 +225,7 @@
       {"id": "freeze", "title": "ADR-D03 frozen", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/523"},
       {"id": "sitting", "title": "Device sitting on the owner's machine", "weight": 2, "done": false, "evidence": null}
      ]},
-    {"id": "k2", "track": "k2", "title": "K2: wiring, two solver-agent runs, art and refinement", "status": "blocked", "acceptance": "Run 2 passes the whole benchmark on the owner's machine the first time, after its entry gate (every reference script, the six flows end to end, the full frame-rate gate, every run 1 row closed, a frozen driver) and a passing rehearsal.", "acceptance_source": "docs/progress/1.0/k2-plan.md", "blocker": null,
+    {"id": "1.0-k2", "track": "k2", "title": "K2: wiring, two solver-agent runs, art and refinement", "status": "blocked", "acceptance": "Run 2 passes the whole benchmark on the owner's machine the first time, after its entry gate (every reference script, the six flows end to end, the full frame-rate gate, every run 1 row closed, a frozen driver) and a passing rehearsal.", "acceptance_source": "docs/progress/1.0/k2-plan.md", "blocker": null,
      "items": [
       {"id": "entry", "title": "Entry: ADR-D03 and LP6 done, and the backend inventory of every part with its measured cost", "weight": 1, "done": false, "evidence": null},
       {"id": "taste-lab", "title": "Reduced Taste Lab selection by the owner (about 250 class A and 250 class B images)", "weight": 2, "done": false, "evidence": null},
@@ -240,7 +240,7 @@
       {"id": "language-window", "title": "Language revision window: one owner card on the language's friction and its draft identifiers", "weight": 1, "done": false, "evidence": null},
       {"id": "promotion", "title": "Promotion scripts and tool installs (Blender and Audacity pinned and approved)", "weight": 1, "done": false, "evidence": null}
      ]},
-    {"id": "stage-3", "track": "stage-3", "title": "Stage 3: full-volume acceptance and bug fixes", "status": "not_started", "acceptance": "On the release candidate: no open blocker or major finding; every K2 reference script and every reproduction script passes; the full regression passes; the renderer gate with the full chrome and the long-session run pass on the owner's machine; the owner has decided each open minor finding.", "acceptance_source": "docs/progress/1.0/stage3-plan.md", "blocker": null,
+    {"id": "1.0-stage-3", "track": "stage-3", "title": "Stage 3: full-volume acceptance and bug fixes", "status": "not_started", "acceptance": "On the release candidate: no open blocker or major finding; every K2 reference script and every reproduction script passes; the full regression passes; the renderer gate with the full chrome and the long-session run pass on the owner's machine; the owner has decided each open minor finding.", "acceptance_source": "docs/progress/1.0/stage3-plan.md", "blocker": null,
      "items": [
       {"id": "prepare", "title": "Prepared during K2: scenario catalogue, check generators, sharded runner, night command, screening", "weight": 2, "done": false, "evidence": null},
       {"id": "round-1", "title": "Round 1: full sweep on the owner's machine, findings deduplicated and graded, first fix batch", "weight": 3, "done": false, "evidence": null},
