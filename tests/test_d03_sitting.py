@@ -609,5 +609,29 @@ class SittingTest(unittest.TestCase):
             self.assertTrue(built and built[0][2] == sitting.BUILD_PRODUCT)
 
 
+class RehearsalWorkflowTest(unittest.TestCase):
+    """.github/workflows/d03-sitting-rehearsal.yml: on request only, no secret, no upload, pinned actions."""
+
+    def test_the_rehearsal_runs_on_request_only_and_uploads_nothing(self):
+        import re
+        text = (ROOT / ".github" / "workflows" / "d03-sitting-rehearsal.yml").read_text(encoding="utf-8")
+        triggers = text[text.index("\non:\n"):text.index("\npermissions:")]
+        self.assertIn("workflow_dispatch:", triggers)
+        for other in ("pull_request", "push:", "schedule:", "workflow_run", "workflow_call", "inputs:"):
+            self.assertNotIn(other, triggers)
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("self-hosted", text)
+        self.assertNotIn("upload-artifact", text)
+        self.assertEqual(set(re.findall(r"runs-on: (\S+)", text)), {"windows-2025"})
+        uses = re.findall(r"uses: (\S+)", text)
+        self.assertEqual(uses, ["actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"])
+        self.assertIn("persist-credentials: false", text)
+        self.assertLess(text.index("-Phase prepare"), text.index("-Phase setup -AsSystem"))
+        self.assertLess(text.index("-Phase setup -AsSystem"), text.index("sitting.ps1 -Rehearse"))
+        for row in ("D11", "D24", "D13"):
+            self.assertIn(row, text)
+
+
 if __name__ == "__main__":
     unittest.main()
