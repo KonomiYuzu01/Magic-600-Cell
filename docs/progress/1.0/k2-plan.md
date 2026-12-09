@@ -36,7 +36,9 @@ owner decisions at ADR-D03's exit.
      (`language-lp6-exit-packet.md`), the IR freeze packet (`language-ir-freeze-packet.md`), and ADR-D03 (the gap
      list rows marked K2 in `adr-d03-a1-gap-list.md`, and ADR-D03 itself once the owner's A4 picks are in).
    - The friction and issues of ADR-D03's runs (private record) are fixed here as product defects, each with a test,
-     never by coaching the agents.
+     never by coaching the agents. The acceptance re-run's issues R1 to R10
+     ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md)) come first, and R6
+     before any further agent run.
    - Done when the six flows and every reference script pass.
 4. **Run 1** (formal, on the owner's machine). Smaller, but an acceptance of the complete program on its backend: the
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
