@@ -1,0 +1,64 @@
+# The D03 sitting's rehearsal (9 December 2026): before the owner's sitting, play tools/perf/d03/sitting.ps1
+# -Rehearse (the build check and the scripted rows) and the set-ups of gate rows D11, D24 and D13 on a free
+# GitHub-hosted windows-2025 runner. It reuses the cloud rehearsal's prepare and setup phases, which install the pinned
+# tools and build the product from this commit, as the capture lane does. It runs on request only, gets no secret and
+# no private input, and uploads nothing: the log carries the exit codes.
+# The runner has no GPU (WARP) and a small desktop. An exit code says only whether a script ran and whether a gate
+# row's workload was set up (gate_d02.py: 0 pass, 1 valid but below the bars, 3 invalid). Nothing here is
+# Windows/DirectX, input, long-session or performance evidence.
+name: D03 sitting rehearsal
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d03-sitting-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearse:
+    name: Rehearse the D03 sitting's unattended parts
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner like the VM's fresh image
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase prepare
+          exit $LASTEXITCODE
+      - name: Setup (the pinned tools and the product build)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:GITHUB_SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID -Suite probe
+          exit $LASTEXITCODE
+      - name: The sitting's build check and scripted rows
+        shell: powershell
+        working-directory: C:\m600\repo
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\perf\d03\sitting.ps1 -Rehearse
+          $code = $LASTEXITCODE
+          Get-ChildItem -Path work\d03-sitting -Recurse -Filter summary.md -ErrorAction SilentlyContinue | ForEach-Object { Get-Content -LiteralPath $_.FullName }
+          Write-Host "sitting -Rehearse exit=$code"
+          exit $code
+      - name: The set-ups of gate rows D11, D24 and D13
+        if: always()
+        shell: powershell
+        working-directory: C:\m600\repo
+        run: |
+          $py = 'C:\m600\repo\tools\.venv\engine\Scripts\python.exe'
+          $bad = 0
+          foreach ($row in 'D11', 'D24', 'D13') {
+            & $py -B renderer\shell\gate_d02.py --row $row --seconds 20 --warmup 5 --out "C:\m600\gate-rehearse\$($row.ToLower())"
+            $rc = $LASTEXITCODE
+            Write-Host "gate_d02 $row exit=$rc"
+            if ($rc -ne 0 -and $rc -ne 1) { $bad++ }
+          }
+          exit $bad

@@ -130,6 +130,10 @@ CHECKS: list[list[str]] = [
     ["tests/test_d03_e.py"],
     # The owner's items of 1 December 2026 for ADR-D03's build: zoom and pan, windowed mode, the mouse bindings.
     ["tests/test_d03_owner_items.py"],
+    # ADR-D03's device sitting runner (tools/perf/d03): its rows against the framework, and its phases with fakes.
+    ["tests/test_d03_sitting.py"],
+    # ADR-D03's gate rows D11, D24 and D13 (gate_d02.py and the PresentMon route): their scripts and workload checks.
+    ["tests/test_d03_gate_rows.py"],
     ["tests/test_solve_test.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
     ["tests/test_c9_measure.py"],

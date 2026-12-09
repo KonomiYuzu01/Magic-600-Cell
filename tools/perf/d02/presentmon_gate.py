@@ -33,6 +33,8 @@ places it). The run must have presented for at least warm-up plus window seconds
   `camera_turns` above the dump before the motion). A row with the contact tint (G1, G9, G8, RPI79) or a held
   simulation (G8, RPI79) applies renderer/shell/gate_d02.py's checks (the fix round's read, R-G2): the tint held in the
   dumps, the tint drawn at every head the sweeps adopt in the window (R5 row 4), and the simulation's matrix in the core.
+  ADR-D03's rows (D11, D24, D13) apply gate_d02.py's d03_problems: the preview ready on the row's side, or the pan's
+  steps with no camera turn and Global's zoom held.
 - VRAM: the peak of the samples in the window, in GiB. A run without an in-window reading is invalid: a row without
   one does not pass (Astra round 1, D02-15).
 - Conditions: on mains at the start and the end (read only then: a run unplugged and plugged in again between them
@@ -130,6 +132,18 @@ ROWS = {
               'views': ('the advertised combination in one run (RPI.79): Global Hopf rings turning with the camera, '
                         'Local raw view with the antipode, the contact-class tint, the simulation matrix held, '
                         'twists swept')},
+    # ADR-D03's gate rows (renderer/shell/gate_d02.py's D11, D24 and D13; ADR-D03 section 9 owes the four-pane row on
+    # this route, three cold runs): `d03`, `preview`, `pan` and `zoom` as there, checked by gate_d02.d03_problems.
+    'D11': {'script': 'gate-d11', 'state': 'deep-2', 'panes': 3, 'sweeps': False, 'turns': True, 'r5': (),
+            'd02': False, 'd03': 'GS 11', 'preview': 'After',
+            'views': 'the full chrome, two views and the preview view (its After side), Global turning with the camera'},
+    'D24': {'script': 'gate-d24', 'state': 'deep-2', 'panes': 4, 'sweeps': False, 'turns': True, 'r5': (),
+            'd02': False, 'd03': '12.6 row 24', 'preview': 'Both',
+            'views': ("the full chrome, two views and the preview view's Before and After: four panes, Global turning "
+                      'with the camera')},
+    'D13': {'script': 'gate-d13', 'state': 'deep-2', 'panes': 2, 'sweeps': False, 'turns': False, 'r5': (),
+            'd02': False, 'd03': '12.6 row 13', 'pan': True, 'zoom': 16.0,
+            'views': 'the full chrome and two views, Global zoomed to 16 times and panned by Ctrl+left drags'},
 }
 BAR = {'text': ('The renderer selection gate (docs/wiki/decisions/renderer-candidates.md; RPI.60, RPI.79): an average '
                 'of at least 30 fps and a 99th-percentile frame time of at most 33.3 ms, from PresentMon, each scene '
@@ -296,6 +310,19 @@ def tint_checks(rows, spec, start, end, dumps):
     return found, [names[key] for key, problems in found.items() if problems]
 
 
+def d03_checks(spec, dumps):
+    """renderer/shell/gate_d02.py's check of an ADR-D03 row's workload (the preview on its side, the pan with no turn
+    and the zoom held): (its problems, reasons), or (None, []) for other rows."""
+    if not spec.get('d03'):
+        return None, []
+    shell = str(HERE.parents[2] / 'renderer' / 'shell')
+    if shell not in sys.path:
+        sys.path.insert(0, shell)
+    import gate_d02
+    problems = gate_d02.d03_problems(dumps or [], spec['script'], spec)
+    return problems, ['d03-workload-not-the-rows'] if problems else []
+
+
 def vram(samples, start, end):
     """The in-window and whole-run peaks (GiB) and the adapter the peak samples name."""
     inside = [s for s in samples if type(s.get('qpc')) is int and type(s.get('dedicated_bytes')) is int
@@ -445,6 +472,10 @@ def score_run(directory, spec):
     if tint is not None:
         result['tint'] = tint
         reasons.update(tint_reasons)
+    d03, d03_reasons = d03_checks(spec, dumps)
+    if d03 is not None:
+        result['d03'] = d03
+        reasons.update(d03_reasons)
     try:
         samples = read_jsonl(directory / VRAM)
     except RunError:

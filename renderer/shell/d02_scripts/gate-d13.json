@@ -1,0 +1,70 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "gate-d13",
+  "state": "deep-2",
+  "resolution": "2000x1200",
+  "note": "A gate row of renderer/shell/gate_d02.py and tools/perf/d02/presentmon_run.py (the PresentMon route, three cold runs of the 192 s trace): the steps before the repeat block set the views; the block runs for warm-up plus window seconds as quiet steps (d02_run.expand_repeat), and tools/perf/d02/gate_row.py (or presentmon_gate.py) times the window. No step follows the block, so the window holds only the row's views. ADR-D03 section 12.6 row 13 (ADR-D03.13, .14): the frame-rate gate with the pan drawn. Forty wheel notches in Global zoom it to its limit, 16 times its opening (the zoom script's notches). Ctrl is held down for the whole block and never released before the quit (as gate-g10 holds its key), and every quarter second a Ctrl+left drag of 60 px (d03-c-click-rule-base's pan) moves Global's picture right, down, left and up, so the pan is drawn throughout the window and the picture stays in reach. Nothing turns the camera.",
+  "steps": [
+    {
+      "wait_ms": 4000
+    },
+    {
+      "wheel": 40
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "hold": "Ctrl"
+    },
+    {
+      "wait_ms": 500
+    },
+    {
+      "repeat": {
+        "steps": [
+          {
+            "drag": [
+              60,
+              0
+            ],
+            "ctrl": true
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              0,
+              60
+            ],
+            "ctrl": true
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              -60,
+              0
+            ],
+            "ctrl": true
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              0,
+              -60
+            ],
+            "ctrl": true
+          },
+          {
+            "wait_ms": 250
+          }
+        ]
+      }
+    }
+  ]
+}

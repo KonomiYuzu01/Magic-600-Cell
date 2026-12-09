@@ -1,0 +1,84 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "gate-d24",
+  "state": "deep-2",
+  "resolution": "2000x1200",
+  "note": "A gate row of renderer/shell/gate_d02.py and tools/perf/d02/presentmon_run.py (the PresentMon route, three cold runs of the 192 s trace): the steps before the repeat block set the views; the block runs for warm-up plus window seconds as quiet steps (d02_run.expand_repeat), and tools/perf/d02/gate_row.py (or presentmon_gate.py) times the window. No step follows the block, so the window holds only the row's views. ADR-D03 section 12.6 row 24 and section 9's four-pane row: the full chrome (--d02), the preview view and four panes. Cap 2 is named and repair row 2 staged as the preview, which opens the preview view; preview.side.both sets its stage to Before beside After, two panes beside the pair: four, the core's limit (SA2_PANES_MAX). In the block Global's camera turns by four left drags of 30 px a second (gate-g5s's drags), which both preview panes draw too.",
+  "steps": [
+    {
+      "wait_ms": 4000
+    },
+    {
+      "chord": "Space"
+    },
+    {
+      "text": "> jumble.cap.name 2"
+    },
+    {
+      "chord": "Enter"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "command": "jumble.repair.focus"
+    },
+    {
+      "wait_ms": 1005
+    },
+    {
+      "text": "2"
+    },
+    {
+      "wait_ms": 1806
+    },
+    {
+      "command": "preview.side.both"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "repeat": {
+        "steps": [
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          }
+        ]
+      }
+    }
+  ]
+}
