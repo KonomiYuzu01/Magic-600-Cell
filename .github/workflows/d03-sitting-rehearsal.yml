@@ -2,7 +2,8 @@
 # -Rehearse (the build check and the scripted rows) and the set-ups of gate rows D11, D24 and D13 on a free
 # GitHub-hosted windows-2025 runner. It reuses the cloud rehearsal's prepare and setup phases, which install the pinned
 # tools and build the product from this commit, as the capture lane does. It runs on request only, gets no secret and
-# no private input, and uploads nothing: the log carries the exit codes.
+# no private input, and uploads nothing: the log carries the exit codes. -Rehearse writes the session fixtures of the
+# scripted rows' states only, so the gate step first writes those of its rows' states, as the full sitting does.
 # The runner has no GPU (WARP) and a small desktop. An exit code says only whether a script ran and whether a gate
 # row's workload was set up (gate_d02.py: 0 pass, 1 valid but below the bars, 3 invalid). Nothing here is
 # Windows/DirectX, input, long-session or performance evidence.
@@ -54,8 +55,13 @@ jobs:
         working-directory: C:\m600\repo
         run: |
           $py = 'C:\m600\repo\tools\.venv\engine\Scripts\python.exe'
+          $rows = 'D11', 'D24', 'D13'
+          $states = & $py -B -c "import sys; sys.path.insert(0, r'renderer\shell'); import gate_d02; print(' '.join(dict.fromkeys(gate_d02.ROWS[r]['state'] for r in sys.argv[1:])))" @rows
+          $fixtureArgs = foreach ($state in ($states -split ' ')) { '--state'; $state }
+          & $py -B renderer\shell\build_d02_fixtures.py @fixtureArgs
+          Write-Host "build_d02_fixtures $states exit=$LASTEXITCODE"
           $bad = 0
-          foreach ($row in 'D11', 'D24', 'D13') {
+          foreach ($row in $rows) {
             & $py -B renderer\shell\gate_d02.py --row $row --seconds 20 --warmup 5 --out "C:\m600\gate-rehearse\$($row.ToLower())"
             $rc = $LASTEXITCODE
             Write-Host "gate_d02 $row exit=$rc"
