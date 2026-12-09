@@ -14,7 +14,8 @@
 # the same tools in-process, with the shell on the capture lane's chrome lane (OpenGL, the core absent, the script
 # played in a real window) and a stand-in for nvidia-smi. Without the core the shell writes no event log, so a gate
 # row's measure is refused for that reason alone; a PresentMon run scores as insufficient or invalid. A step fails here
-# when a tool stopped before that end. PresentMon is the pinned 2.6.0.0 from winget, as the owner installed it.
+# when a tool stopped before that end, or when the shell did not start, end normally and play the row's script (its
+# screen dumps, d02-screen.jsonl): a shell that never started also leaves no event log. PresentMon is the pinned 2.6.0.0 from winget, as the owner installed it.
 # Nothing here is Windows/DirectX, input, long-session or performance evidence.
 name: D03 sitting rehearsal
 
@@ -80,18 +81,24 @@ jobs:
             $rc = $LASTEXITCODE
             Write-Host "gate_d02 $row exit=$rc"
             $refused = ''
+            $launched = $false
             $record = Join-Path $out 'gate.json'
             if (Test-Path -LiteralPath $record) {
               $gate = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
               $refused = "$($gate.refused)"
-              Write-Host "  shell exit $($gate.run.code); VRAM samples $($gate.vram_samples); VRAM error: $($gate.vram_error); refused: $refused"
+              $launched = -not (@($gate.run.mismatches) -match '^the launch ended with')
+              Write-Host "  script run exit $($gate.run.code); VRAM samples $($gate.vram_samples); VRAM error: $($gate.vram_error); refused: $refused"
               foreach ($problem in @($gate.run.mismatches) + @($gate.problems)) { if ($problem) { Write-Host "  - $problem" } }
             } else {
               Write-Host '  no gate.json was written'
             }
-            # Only the core writes the event log, so on the chrome lane the measure is refused for that reason alone.
-            $ended = ($rc -eq 0) -or ($rc -eq 1) -or ($rc -eq 3) -or ($rc -eq 2 -and $refused -match 'no event log')
-            if (-not $ended) { $bad++ }
+            # The shell must have started, ended normally and played the row's script (its screen dumps); then only the
+            # core writes the event log, so on the chrome lane the measure is refused for that reason alone.
+            $screen = Join-Path $out 'd02-screen.jsonl'
+            $played = (Test-Path -LiteralPath $screen) -and ((Get-Item -LiteralPath $screen).Length -gt 0)
+            Write-Host "  shell started and ended normally: $launched; script played (screen dumps): $played"
+            $scored = ($rc -eq 0) -or ($rc -eq 1) -or ($rc -eq 3) -or ($rc -eq 2 -and $refused -match 'no event log')
+            if (-not ($launched -and $played -and $scored)) { $bad++ }
           }
           exit $bad
       - name: One short PresentMon run of rows D11 and G7T on the chrome lane
@@ -115,21 +122,29 @@ jobs:
             $rc = $LASTEXITCODE
             Write-Host "presentmon_run $row exit=$rc"
             $run = Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'run-1' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            $launched = $false
+            $played = $false
             if ($run) {
               $file = Join-Path $run 'pm-conditions.json'
               if (Test-Path -LiteralPath $file) {
                 $conditions = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-                Write-Host "  shell exit $($conditions.run.code); PresentMon exit $($conditions.capture.exit_code), complete $($conditions.capture.complete); clock log: $($conditions.clock_log.error); VRAM error: $($conditions.vram_error); GPU events $(@($conditions.gpu_events).Count), unread: $($conditions.gpu_events_unread)"
+                $launched = -not (@($conditions.run.mismatches) -match '^the launch ended with')
+                Write-Host "  script run exit $($conditions.run.code); PresentMon exit $($conditions.capture.exit_code), complete $($conditions.capture.complete); clock log: $($conditions.clock_log.error); VRAM error: $($conditions.vram_error); GPU events $(@($conditions.gpu_events).Count), unread: $($conditions.gpu_events_unread)"
                 foreach ($problem in @($conditions.run.mismatches)) { if ($problem) { Write-Host "  - $problem" } }
               } else {
                 Write-Host '  no pm-conditions.json was written'
               }
+              $screen = Join-Path $run 'd02-screen.jsonl'
+              $played = (Test-Path -LiteralPath $screen) -and ((Get-Item -LiteralPath $screen).Length -gt 0)
               & $py -B tools\perf\d02\presentmon_gate.py --row $row $run --out (Join-Path $root 'pm-row-rehearsal.json')
               Write-Host "presentmon_gate $row exit=$LASTEXITCODE"
             } else {
               Write-Host '  no run folder was written'
             }
-            # presentmon_run.py: 0 met, 3 not met or insufficient, 4 invalid, 5 synthetic; 1, 2 and 6 stopped before a score.
-            if (($rc -ne 0) -and ($rc -ne 3) -and ($rc -ne 4) -and ($rc -ne 5)) { $bad++ }
+            Write-Host "  shell started and ended normally: $launched; script played (screen dumps): $played"
+            # presentmon_run.py: 0 met, 3 not met or insufficient, 4 invalid, 5 synthetic; 1, 2 and 6 stopped before a
+            # score. The shell must also have started, ended normally and played the row's script.
+            $scored = ($rc -eq 0) -or ($rc -eq 3) -or ($rc -eq 4) -or ($rc -eq 5)
+            if (-not ($launched -and $played -and $scored)) { $bad++ }
           }
           exit $bad
