@@ -4,7 +4,7 @@ Status: **Accepted** (owner, 16 November 2026, with W-J option A; signature in t
 [freeze record](../../../wiki/decisions/renderer-freeze.md)). Owner decision:
 [close the renderer line](../../../wiki/decisions/owner-decisions-2026-11-16-renderer-close.md). Selection record:
 [renderer-selection](../../../progress/1.0/renderer-selection.md). Handoff:
-[H-10](../../../progress/1.0/renderer-handoff-H-10.md). Revision R5: [ADR-R01-R5](ADR-R01-R5-jumble-rows.md).
+[H-10](../../../progress/1.0/renderer-handoff-H-10.md). Revision R5: [ADR-R01-R5](ADR-R01-R5-jumble-rows.md). Revision route B: [ADR-R01-route-b](ADR-R01-route-b.md).
 
 The format follows the [language records](../language/adr/README.md): Context, Decision, What this record does not
 decide, Why, Alternatives considered, Consequences, Evidence, and What the owner accepts.

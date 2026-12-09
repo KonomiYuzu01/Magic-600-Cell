@@ -112,6 +112,12 @@ Revision R5 ([ADR-R01-R5](../../architecture/1.0/renderer/ADR-R01-R5-jumble-rows
 November 2026, judges the five Jumble renderer rows against the unchanged gate and admits none. A row whose reruns meet
 the gate under its section 4 is admitted on the integrator's record there.
 
+Route B for the confirmed present ([owner, 18 November 2026](owner-decisions-2026-11-18-route-b.md)) answers the
+risk "No confirmed-present route yet": the core presents in its own composition swap chain beneath Godot's
+transparent window. Its three checks passed at the [C9 sitting](../evidence/c9-sitting-results.md) of 21 and 22
+November 2026, and the revision of ADR-R01.2 ([ADR-R01-route-b](../../architecture/1.0/renderer/ADR-R01-route-b.md),
+9 December 2026) records it.
+
 ## Signature
 
 The owner signed on 16 November 2026, in chat in Chinese. The question was whether to sign the renderer selection now,
