@@ -278,6 +278,10 @@ class SittingTest(unittest.TestCase):
             self.assertNotIn("missing: rows.json names no gate_d02.py row", text)
             self.assertIn("(28 answers) are not walked: moved to K2 wiring round 1 (owner, 9 December 2026)", text)
             self.assertIn("presentmon_run.py run --row G7T --runs 1", text)
+            self.assertIn("[PresentMon dry run] python -B tools/perf/d02/presentmon_run.py run --row G5S --short-trace "
+                          "--runs 1 --state wj-ia-300", text)
+            self.assertLess(text.index("[PresentMon dry run]"), text.index("[start] the owner's start"))
+            self.assertLess(text.index("[start] the owner's start"), text.index("[gate row 11 D11]"))
             self.assertIn("R5 row 4 is left out", text)
             self.assertNotIn(str(checkout.root), text)
 
@@ -362,13 +366,27 @@ class SittingTest(unittest.TestCase):
         return run
 
     @staticmethod
-    def pm_answer(failing=()):
-        """Fake children for the gate and PresentMon runs; the PresentMon rows in `failing` are not met (exit 3)."""
+    def dry_answer(captured=True):
+        """presentmon_run.py's dry run (--short-trace): a valid run scored insufficient, or a run with no capture."""
+        if captured:
+            return 3, ["D02_PM_RUN row=G5S run=1/1 folder=run-1",
+                       "D02_PM_GATE row=G5S runs=1/1 fps_avg=60.0 p99_ms=16.9 vram_gb=0.3 verdict=insufficient"], None
+        return 4, ["D02_PM_RUN row=G5S run=1/1 folder=run-1",
+                   "D02_PM_GATE row=G5S runs=0/1 fps_avg=none p99_ms=none vram_gb=0.3 verdict=invalid"], None
+
+    @classmethod
+    def pm_answer(cls, failing=(), captured=True, check=0):
+        """Fake children for the gate and PresentMon runs; the PresentMon rows in `failing` are not met (exit 3), the
+        dry run captures a valid trace unless `captured` is false, and presentmon_run.py check exits `check`."""
         def answer(command):
             script = command[2]
             if script.endswith("gate_d02.py"):
                 row = command[command.index("--row") + 1]
                 return 0, [f"D02_GATE row={row} panes=3 fps_avg=60.0 p99_ms=16.7 vram_gb=0.3 pass=true"], None
+            if script.endswith("presentmon_run.py") and command[3] == "check":
+                return check, [], None
+            if script.endswith("presentmon_run.py") and "--short-trace" in command:
+                return cls.dry_answer(captured)
             if script.endswith("presentmon_run.py") and command[3] == "run":
                 root = Path(command[command.index("--out-root") + 1])
                 row = command[command.index("--row") + 1]
@@ -390,7 +408,7 @@ class SittingTest(unittest.TestCase):
         rows = json.loads(json.dumps(ROWS))
         rows["d02_r5"]["scenes"] = []
         with Checkout() as checkout:
-            run, said, children = checkout.sitting(args(only="gate"), inputs=["", "y", "y"],
+            run, said, children = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
                                                    answer=self.pm_answer(failing=("D24",)), rows=rows,
                                                    run=self.quiet_after(1))
             run.start()
@@ -399,13 +417,27 @@ class SittingTest(unittest.TestCase):
             gate_runs = [c for c in children.commands if c[2].endswith("gate_d02.py")]
             self.assertEqual([c[c.index("--row") + 1] for c in gate_runs], ["D11", "D13", "D24"])
             self.assertTrue(all("--foreground" in c for c in gate_runs))
-            cold = [c for c in children.commands if c[2].endswith("presentmon_run.py") and c[3] == "run"]
+            cold = [c for c in children.commands if c[2].endswith("presentmon_run.py") and c[3] == "run"
+                    and "--short-trace" not in c]
             self.assertEqual([c[c.index("--row") + 1] for c in cold], ["D11"] * 3 + ["D13"] * 3 + ["D24"] * 3)
             self.assertTrue(all("--declare" in c and "--foreground" in c for c in cold))
-            # gate_d02.py's three runs come first, then PresentMon's check, then its cold runs.
-            check = next(i for i, c in enumerate(children.commands) if c[2].endswith("presentmon_run.py"))
+            # While the owner is at the machine: the declarations, then the dry run, then the owner's start (Enter).
+            prompts = [line for line in said if line.endswith("[y/n] ") or "Press Enter" in line]
+            self.assertTrue(prompts[0].startswith("Is the GPU's overclock off") and "Press Enter" in prompts[-1])
+            dry = next(c for c in children.commands if "--short-trace" in c)
+            self.assertLess(children.commands.index(dry), children.commands.index(gate_runs[0]))
+            self.assertEqual(dry[3:11], ["run", "--row", "G5S", "--short-trace", "--runs", "1", "--state",
+                                         "wj-ia-300"])
+            self.assertIn("overclock=off", dry)
+            self.assertLess(said.index(prompts[1]), said.index(next(line for line in said if "PresentMon check passed"
+                                                                    in line)))
+            self.assertEqual(run.answers["pm_dry"]["result"], "pass")
+            # Then gate_d02.py's three runs, then PresentMon's check, then its cold runs.
+            check = next(i for i, c in enumerate(children.commands) if c[2].endswith("presentmon_run.py")
+                         and c[3] == "check")
             self.assertEqual(children.commands[check][3:], ["check", "--row", "D11", "--row", "D13", "--row", "D24"])
             self.assertLess(children.commands.index(gate_runs[-1]), check)
+            self.assertLess(check, children.commands.index(cold[0]))
             self.assertTrue(any("Waiting up to" in line for line in said))
             gates = run.answers["gates"]
             self.assertEqual(gates["11.1"]["result"], "pass")
@@ -428,7 +460,7 @@ class SittingTest(unittest.TestCase):
             again.run_gates()
             self.assertEqual(children2.commands, [])  # every part's runs are recorded: nothing runs again
 
-    def test_a_gate_part_whose_presentmon_runs_are_not_recorded_resumes_with_them(self):
+    def test_unanswered_declarations_stop_the_sitting_before_any_run(self):
         rows = json.loads(json.dumps(ROWS))
         rows["d02_r5"]["scenes"] = []
         with Checkout() as checkout:
@@ -436,18 +468,59 @@ class SittingTest(unittest.TestCase):
                                                    rows=rows, run=self.quiet_after(0))
             run.start()
             run.check_build()
-            with self.assertRaises(sitting.Stopped):  # the declarations are not answered
+            with self.assertRaises(sitting.Stopped):  # the declarations are asked first and not answered
                 run.run_gates()
+            self.assertEqual(children.commands, [])
+            self.assertFalse(any("Press Enter" in line for line in said))
+
+    def test_a_gate_part_whose_presentmon_runs_are_not_recorded_resumes_with_them(self):
+        rows = json.loads(json.dumps(ROWS))
+        rows["d02_r5"]["scenes"] = []
+        with Checkout() as checkout:
+            run, said, children = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
+                                                   answer=self.pm_answer(check=1), rows=rows, run=self.quiet_after(0))
+            run.start()
+            run.check_build()
+            run.run_gates()  # presentmon_run.py check finds a missing prerequisite after gate_d02.py's runs
             self.assertEqual(len([c for c in children.commands if c[2].endswith("gate_d02.py")]), 3)
-            again, _, children2 = checkout.sitting(args(only="gate", resume=run.stamp), inputs=["", "y", "y"],
-                                                   rows=rows, answer=self.pm_answer(), run=self.quiet_after(0))
+            self.assertEqual({g["pm"]["result"] for g in run.answers["gates"].values()}, {"not run"})
+            again, said2, children2 = checkout.sitting(args(only="gate", resume=run.stamp), inputs=[""],
+                                                       rows=rows, answer=self.pm_answer(), run=self.quiet_after(0))
             again.start()
             again.check_build()
             again.run_gates()
             self.assertFalse(any(c[2].endswith("gate_d02.py") for c in children2.commands))
+            self.assertFalse(any("--short-trace" in c for c in children2.commands))  # its dry run passed before
+            self.assertFalse(any(line.endswith("[y/n] ") for line in said2))  # the declarations are kept
             self.assertEqual(len([c for c in children2.commands if c[3:4] == ["run"]]), 9)
             self.assertEqual({key: g["pm"]["result"] for key, g in again.answers["gates"].items()},
                              {"11.1": "pass", "13.2": "pass", "24.1": "pass"})
+
+    def test_a_dry_run_without_a_capture_skips_the_presentmon_runs_and_says_so_first(self):
+        rows = json.loads(json.dumps(ROWS))
+        with Checkout() as checkout:
+            run, said, children = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
+                                                   answer=self.pm_answer(captured=False), rows=rows,
+                                                   run=self.quiet_after(0))
+            run.start()
+            run.check_build()
+            run.run_gates()
+            failed = next(i for i, line in enumerate(said) if "PresentMon check FAILED" in line)
+            self.assertLess(failed, next(i for i, line in enumerate(said) if "Press Enter" in line))
+            self.assertIn("runs=0/1", said[failed])
+            self.assertEqual(len([c for c in children.commands if c[2].endswith("gate_d02.py")]), 3)
+            self.assertFalse(any(c[3:4] == ["run"] and "--short-trace" not in c for c in children.commands))
+            gates = run.answers["gates"]
+            self.assertEqual({g["pm"]["result"] for g in gates.values()}, {"not run"})
+            self.assertTrue(all("dry run did not capture" in g["pm"]["note"] for g in gates.values()))
+            self.assertEqual(run.answers["pm_dry"]["result"], "fail")
+            self.assertIn("pm-dry/dry-run.log", run.answers["pm_dry"]["log"])
+            self.assertIn("PresentMon dry run, never evidence: fail", sitting.markdown(run.summary()))
+            run.run_d02()  # the D02 scenes use the same route: not run, with the same note, and nothing asked again
+            self.assertEqual({r["result"] for r in run.answers["d02_r5"].values() if r["result"] != "missing"},
+                             {"not run"})
+            self.assertEqual(len([line for line in said if "Press Enter" in line]), 1)
+            self.assertEqual(len([c for c in children.commands if "--short-trace" in c]), 1)
 
     def test_a_gate_part_naming_an_unknown_row_is_refused(self):
         rows = json.loads(json.dumps(ROWS))
@@ -543,6 +616,8 @@ class SittingTest(unittest.TestCase):
         rows["d02_r5"]["scenes"] = rows["d02_r5"]["scenes"][:2]
 
         def answer(command):
+            if command[2].endswith("presentmon_run.py") and "--short-trace" in command:
+                return self.dry_answer()
             if command[2].endswith("presentmon_run.py") and command[3] == "run":
                 root = Path(command[command.index("--out-root") + 1])
                 row = command[command.index("--row") + 1]
@@ -554,7 +629,7 @@ class SittingTest(unittest.TestCase):
             return 0, [], None
 
         with Checkout() as checkout:
-            run, said, children = checkout.sitting(args(only="d02-r5"), inputs=["", "y", "y"], answer=answer,
+            run, said, children = checkout.sitting(args(only="d02-r5"), inputs=["y", "y", ""], answer=answer,
                                                    rows=rows)
             run.start()
             run.check_build()
