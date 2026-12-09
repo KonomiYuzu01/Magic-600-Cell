@@ -457,7 +457,9 @@ class SimulationTest(unittest.TestCase):
         seen = {}
 
         def fake_main(arguments, popen, out_stream):
-            popen(["shell"], "cwd", {"M600_D02_FOREGROUND": "1"})
+            # launch.main's own call shape: cwd and env as keywords, and the d02 runs' startupinfo. The rehearsal of
+            # 9 December 2026 found that a positional call here had hidden a launcher that refused it.
+            popen(["shell"], cwd="cwd", env={"M600_D02_FOREGROUND": "1"}, startupinfo=None)
             return 0
 
         with patch.object(gate_d02.launch, "main", fake_main):
