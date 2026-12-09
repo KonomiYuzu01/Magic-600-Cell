@@ -32,8 +32,8 @@ found while the LP2 checker was extended the same day.
   ([approval.rs](../../../rust/c600-module/src/approval.rs)). One program now carries one code in both layers.
 - A call of a function value whose callable the checker cannot see is unchanged: it keeps `LG3:effect.undeclared`
   (LG2.19, LG3.2). The answer covers an unresolved call only.
-- Chapter 13 gets no new row. The PHS.52 amendment at LP3's command-table freeze adds DET.36 to the rule source of
-  `LG3:capability.not_granted`; the frozen text is not edited before then.
+- Chapter 13 gets no new row. The PHS.52 amendment at LP3's command-table freeze (pull request 393, merged on
+  21 November 2026) added DET.36 to the rule source of `LG3:capability.not_granted`.
 
 ## The conflict, as found
 

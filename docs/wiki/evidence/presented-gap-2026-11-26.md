@@ -87,3 +87,7 @@ thread. Moving that work off the frame thread changes the commit boundary, so it
 These records show what the shell's logs say. They do not show what the screen showed (PHS.64), and none is a phase
 pass on its own (PHS.66). The fixed core has run only in two 60-second runs whose windows had no foreground. The
 night's unattended re-test on a product build that contains this change is the measurement.
+
+## Later
+
+The key's stall was traced and cut on 26 November 2026 ([key stall](key-stall-2026-11-26.md)). In the [28 November chain](owner-sitting-2026-11-28-results.md), frames without a presented row fell from 13.3% on the 25 November build to 0.06 and 0.07% on the current build, and LX-2 read met in all seven faults.

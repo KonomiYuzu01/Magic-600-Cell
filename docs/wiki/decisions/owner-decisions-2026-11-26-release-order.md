@@ -55,7 +55,9 @@ translated:
    - ADR-D03 is finished only after the reduced run of its learning-curve solve test, which runs inside ADR-D03 as that
      page's decision 4 says.
 4. **The language product freezes after LP6, and K2 wires it into the program.**
-5. **K2's content and order.**
+5. **K2's content and order.** Replaced by K2's order of 27 November and its additions of 7 December 2026
+   ([decision](owner-decisions-2026-12-07-k2-plan.md)): the wiring comes before the art, and two solver-agent runs
+   replace the one full run.
    - Every K2 line gets a full A1 to A4, after the owner's reduced Taste Lab selection.
    - Nexus cards ([2 October 2026](owner-decisions-2026-10-02-design.md)) start to enter the product in K2.
      Replaced on 1 December 2026: the cards are not put into the program

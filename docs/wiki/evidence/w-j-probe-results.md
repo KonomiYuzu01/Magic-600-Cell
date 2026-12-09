@@ -74,7 +74,7 @@ This is CPU evidence about the data. It is not a W-J run and not a performance r
 
 ## What it does not show
 
-- It does not show that W-J is accepted. The overlay costs (acceptance item 7) are unmeasured.
+- It does not show that W-J is accepted. The overlay costs (acceptance item 7) are unmeasured. (Later: on the selected candidate the W-J runs met the gate at the [C9 sitting](c9-sitting-results.md) of 21 and 22 November 2026, and item 7 went to the design line, [renderer freeze](../decisions/renderer-freeze.md).)
 - It gives no W-J run on a deep state. The probe needs a deep fixture built around an exported state first.
-- It does not show that any renderer is selected. Selection needs the day-7 go/no-go ruling ([renderer-candidates](../decisions/renderer-candidates.md)).
+- It does not show that any renderer is selected. Selection needs the day-7 go/no-go ruling ([renderer-candidates](../decisions/renderer-candidates.md)). (S-A2 was selected at the renderer freeze on 16 November 2026.)
 - It gives no results for the overlays, other hardware, other resolutions or refresh rates, frame generation, or long sessions.

@@ -312,3 +312,7 @@ race that the window and the desktop decide, not the build, and records the fix 
 - Why fewer frames are confirmed, and why L completion and L diagnostics are slower: neither cause is established.
 - Whether a frame without a `presented` row was shown late, shown by the next frame or not shown at all.
 - No owner phase pass. Under PHS.66 these records are evidence for the owner's reading, never a pass on their own.
+
+## Later
+
+The cause of the missing presents was found on 26 November 2026 ([presented gap](presented-gap-2026-11-26.md), [key stall](key-stall-2026-11-26.md)). At the [28 November chain](owner-sitting-2026-11-28-results.md), LX-2 and LX-4 read met and LP5's lattice replay passed.

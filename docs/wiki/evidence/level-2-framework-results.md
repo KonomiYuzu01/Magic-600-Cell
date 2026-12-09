@@ -77,7 +77,7 @@ An Astra escalation ruling (9 October) found that the finalizer hashes the recor
 
 ## What it does not show
 
-- It does not show that either candidate is selected. Selection needs the day-7 go/no-go ruling ([renderer-candidates](../decisions/renderer-candidates.md)).
+- It does not show that either candidate is selected. Selection needs the day-7 go/no-go ruling ([renderer-candidates](../decisions/renderer-candidates.md)). (The ruling of 10 October 2026 selected none; S-A2 was selected at the [renderer freeze](../decisions/renderer-freeze.md) on 16 November 2026.)
 - It gives no uncapped Qt figure and no GPU-headroom comparison between Qt and Godot.
 - It does not show loaded-file binding for the 4 October identities.
 - It gives no results for other hardware, other resolutions or refresh rates, frame generation, or long sessions.

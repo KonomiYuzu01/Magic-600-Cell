@@ -2,6 +2,12 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] update | Staleness audit after ADR-D03's exit
+The [development loop](workflows/development-loop.md) now follows the sprint rules; every index entry carries its status, and the older entries name what replaced them; the route B, Rust, 0.4.1 open-items, workbench, C9, W-J, S-B, level 2, presented-gap, 25 November sitting, chapter 13 question and build identity pages gain short follow-ups. Route B's ADR-R01.2 revision and the closure of the 0.4.1 boards item stay open.
+
+## [2026-12-09] decision | K2's order and its 7 December additions recorded
+The owner's K2 order of 27 November 2026, with the builder's four additions, and the owner's additions of 7 December are recorded at ADR-D03's exit, as the K2 plan said; together they replace the K2 part of the 26 November release order ([decision](decisions/owner-decisions-2026-12-07-k2-plan.md)).
+
 ## [2026-12-09] decision | K2 waits for the Taste Lab selection
 The owner put all of K2's work after the owner's reduced Taste Lab selection, the parts that need no owner machine included, and kept the other twelve questions of the day open; they are recorded with their recommended options for K2's opening card ([decision](decisions/owner-decisions-2026-12-09-k2-waits-for-taste-lab.md)).
 
