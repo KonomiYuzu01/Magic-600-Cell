@@ -3,23 +3,29 @@ id: development-loop
 type: workflow
 status: verified
 visibility: public
-summary: How a task moves through plan check, implementation, verification, Codex review and recording.
-related: [owner-decisions-2026-09-29, owner-decisions-2026-09-30]
+summary: How a task moves through orientation, plan, implementation, one read before merge, recording and merge under the 1.0 sprint rules.
+related: [owner-decisions-2026-09-29, owner-decisions-2026-09-30, owner-decisions-2026-11-26-context-and-test-tiers, owner-decisions-2026-11-30-sprint, owner-decisions-2026-12-09-k2-render-core]
 supersedes: []
 claims:
-  - {id: wrapper, evidence_kind: source, path: tools/agents/codex_review.py, checked_at: 2026-09-30}
-  - {id: pair-implementation, evidence_kind: fixture, path: tests/test_codex_implement.py, checked_at: 2026-09-30}
-  - {id: stop-gate, evidence_kind: source, path: .claude/hooks/stop_gate.py, checked_at: 2026-09-29}
+  - {id: working-loop, evidence_kind: source, path: CLAUDE.md, checked_at: 2026-12-09}
+  - {id: sprint-rules, evidence_kind: source, path: AGENTS.md, checked_at: 2026-12-09}
+  - {id: wrapper, evidence_kind: source, path: tools/agents/codex_review.py, checked_at: 2026-12-09}
+  - {id: critical-paths, evidence_kind: source, path: tools/agents/critical_paths.json, checked_at: 2026-12-09}
+  - {id: stop-gate-unregistered, evidence_kind: source, path: .claude/settings.json, checked_at: 2026-12-09}
 ---
 
 # Development loop
 
-1. **Orient.** Read the session summary, [the index](../index.md) and the recent [log](../log.md). Restate the goal and the acceptance check.
-2. **Plan check.** For a non-trivial task, write a seven-part packet (`templates/problem-packet.md`) and run `python tools/agents/codex_review.py --kind plan --packet <file>`.
-3. **Implement** in small steps and run the checks that `AGENTS.md` lists for the changed area. A separable part can go to Codex as a packet with an `implement-contract` block: `python tools/agents/codex_review.py --kind implement --packet <file>` runs it in its own sandboxed worktree; Claude reviews and applies `changes.patch`, then removes the worktree with `--cleanup <call-id>`. While a call runs, nothing may change the repository's Git state, `.git/info` included: on 19 October 2026 the first local scheduled wakeup of a Claude Code session added its runtime block to `.git/info/exclude`, and the wrapper marked the four calls then running invalid. Arm local wakeups and scheduled tasks only when no call runs.
-4. **Review.** Run `python tools/agents/codex_review.py --kind review --packet <file>` on the current candidate. Answer every finding with `adopt`, `reject_with_evidence` or `needs_verification` in `work/reviews/<call-id>/dispositions.json`.
-5. **Record.** Update the affected wiki pages and append a log entry.
+The loop that `CLAUDE.md` "Working loop" sets, under the sprint rules in `AGENTS.md` ([owner, 30 November 2026](../decisions/owner-decisions-2026-11-30-sprint.md)), which hold until 1.0 is released. The loop before the sprint, with a Codex plan check and a Codex review of every candidate, is in this page's history.
 
-The Stop hook (`.claude/hooks/stop_gate.py`) blocks a stop at most twice per session while critical paths have changed without a valid review of the current candidate. After that it allows an honest `inconclusive` stop; critical changes still wait for a valid review or an explicit owner exception.
+1. **Orient.** Read the session summary, [the index](../index.md) and the recent [log](../log.md), then look up only what the task needs (`AGENTS.md` "Context and retrieval"). Restate the goal and the acceptance check.
+2. **Plan.** For a non-trivial task, write the plan and its acceptance check. There is no Codex plan check during the sprint.
+3. **Implement** in small steps and run the per-commit checks that `AGENTS.md` "Verification" lists for the changed area ([test tiers](../decisions/owner-decisions-2026-11-26-context-and-test-tiers.md)). Claude Opus and Claude subagents implement. A subagent's writing task runs in its own worktree and never touches main, commits or edits the wiki. Codex implements only when the owner asks, through `python tools/agents/codex_review.py --kind implement` in its own sandboxed worktree; while a call runs, nothing may change the repository's Git state, `.git/info` included.
+4. **Read.** A code change on a critical path (`tools/agents/critical_paths.json`) gets one read before its pull request merges, by a fresh Claude subagent on a smaller model or by Gemini, which is given the diff and the acceptance check, not the author's conclusion. Large content (a line's finished candidate, a freeze, a core interface) also gets one Codex review on `gpt-6.2-astra`, at most one round per item, through the wrapper; each finding is answered in `work/reviews/<call-id>/dispositions.json`.
+5. **Record.** The wiki changes at milestone exits and frozen-contract changes, not after every task. A Codex call's finding dispositions are recorded after the call.
+6. **Merge.** The integrator merges its own pull request when `AGENTS.md` "Merging" allows it: the per-commit checks and CI's fast tier pass on the final head and the pull request body lists them, the read is done, and nothing in it is under "Ask the owner". The record of an owner decision (its page, the index and log, and the plan lines that point to it) goes straight onto main once the wiki checks pass ([owner, 9 December 2026](../decisions/owner-decisions-2026-12-09-k2-render-core.md)).
+7. **Clean up.** When a worktree's work is finished, its build caches are deleted before the session ends (`cargo clean` for `rust/` and `renderer/bridge/`; owner, 20 November 2026).
 
-Escalation: three effective iterations without success bring in Codex for an independent diagnosis; two more failures after its instructions bring in the Fable solver; the hardest problems get a joint attack decided by experiment.
+The Stop gate (`.claude/hooks/stop_gate.py`) stays unregistered during the sprint: the `Stop` entry in `.claude/settings.json` runs only the reporting hook. Its tests still run with the agent-rules checks.
+
+Escalation: three effective iterations on the same problem bring in a fresh Claude subagent or Gemini for an independent diagnosis; the same fix idea twice, or a regression, escalates early; two more failed iterations after its instructions bring in the Fable solver; the hardest problems get a joint attack decided by experiment.

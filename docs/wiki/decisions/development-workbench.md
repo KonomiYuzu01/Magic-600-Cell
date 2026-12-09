@@ -13,7 +13,7 @@ claims:
 
 # 0.4.1 development workbench
 
-On 30 September 2026 the owner defined the "dedicated local development workbench" in the 0.4.1 scope ([owner decisions of 29 September](owner-decisions-2026-09-29.md)). This page records that decision; the implementation plan still needs a Codex plan check.
+On 30 September 2026 the owner defined the "dedicated local development workbench" in the 0.4.1 scope ([owner decisions of 29 September](owner-decisions-2026-09-29.md)). This page records that decision. The workbench was built in 0.4.1 ([component page](../components/workbench.md)) and is the local project monitor for 1.0 work (agent briefing, section 1).
 
 ## What it is
 
@@ -34,7 +34,7 @@ A local desktop application that lets the owner inspect and take part in the wor
 ## Boundaries
 
 - The workbench never installs, approves, commits, pushes, edits project files or calls models by itself. Its only writes are owner notes to a private per-session inbox, the records, logs, locks and stop requests of the work it launches, and a snapshot of its inbox and gallery counts for the status line, all under `work/loop-memory/`. On the owner's click it may open a tool in its own application or launch a session, a wrapper call or a registered run; launched work runs under the normal rules of `AGENTS.md`, and project changes still happen only in sessions, runs and the terminal. It never launches a command outside the registry, passes arbitrary arguments, or launches anything on its own.
-- The reporting hooks only append bounded local records. They never call models, install tools, use the network or block Claude, and a hook failure never stops a session. They are critical-path changes and need a Codex review.
+- The reporting hooks only append bounded local records. They never call models, install tools, use the network or block Claude, and a hook failure never stops a session. They are critical-path changes and need a Codex review (since 30 November 2026, under the sprint rules, one read by a fresh Claude subagent or Gemini).
 - An owner note is owner input, but it cannot grant an authorization reserved for the terminal (for example `bootstrap.py approve`).
 - Private data (session transcripts, ledgers, review outputs, machine diagnostics) is shown only on the owner's machine. It is never published, uploaded, committed or exposed on a network listener.
 - Progress state that the boards read from the repository is sanitized and public; everything else is read in place from private locations.

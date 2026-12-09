@@ -1,9 +1,9 @@
 {
   "schema": 2,
-  "updated": "2026-11-24",
-  "current": "1.0-lp3",
+  "updated": "2026-12-09",
+  "current": "1.0-adr-d03",
   "paid_api_ceiling_usd": 100,
-  "tracks": [{"id": "0.4.1", "title": "0.4.1"}, {"id": "stage-2", "title": "Stage 2"}, {"id": "migration", "title": "1.0 migration (path B)"}, {"id": "jumbling", "title": "1.0 jumbling puzzle"}, {"id": "language", "title": "1.0 language"}, {"id": "lp4", "title": "1.0 LP4 authoring environment"}, {"id": "lp5", "title": "1.0 language LP5 (research expressiveness)"}],
+  "tracks": [{"id": "0.4.1", "title": "0.4.1"}, {"id": "stage-2", "title": "Stage 2"}, {"id": "migration", "title": "1.0 migration (path B)"}, {"id": "jumbling", "title": "1.0 jumbling puzzle"}, {"id": "language", "title": "1.0 language"}, {"id": "lp4", "title": "1.0 LP4 authoring environment"}, {"id": "lp5", "title": "1.0 language LP5 (research expressiveness)"}, {"id": "design", "title": "1.0 design shell (ADR-D02, ADR-D03)"}, {"id": "k2", "title": "1.0 K2: wiring, runs and art"}, {"id": "stage-3", "title": "Stage 3"}],
   "steps": [
     {"id": "0.4.1-1", "track": "0.4.1", "title": "Reproducible identity and harness", "status": "done", "acceptance": "A fresh clone passes the backend regressions, runs every other test without a missing-directory error, leaves git status empty, builds with an identity that is independent of the checkout path and line-ending setting and binds every harness file, and prints that identity without compiling.", "acceptance_source": "docs/wiki/concepts/build-identity-v2.md", "blocker": null,
      "items": [
@@ -40,8 +40,8 @@
       {"id": "command-model", "title": "Command model", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/120"},
       {"id": "keyboard-model", "title": "Keyboard model", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/120"},
       {"id": "state-charts", "title": "State charts", "weight": 1, "done": false, "evidence": null},
-      {"id": "hardest-screens", "title": "The three hardest screens", "weight": 1, "done": false, "evidence": null},
-      {"id": "design-tokens", "title": "Design tokens", "weight": 1, "done": false, "evidence": null},
+      {"id": "hardest-screens", "title": "The three hardest screens", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md"},
+      {"id": "design-tokens", "title": "Design tokens", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/425"},
       {"id": "g1", "title": "G1 structure catalogue: visual modes kept as presets", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-10-22-g1.md"},
       {"id": "g2", "title": "G2 metaphor decision: manifesto signed", "weight": 1, "done": false, "evidence": null},
       {"id": "g3", "title": "G3 preference search: finalist presets", "weight": 1, "done": false, "evidence": null},
@@ -62,7 +62,7 @@
       {"id": "sd-smoke", "title": "S-D Qt interop smoke test (level 1)", "weight": 1, "done": true, "evidence": "docs/wiki/evidence/interop-smoke-results.md"},
       {"id": "sa2-level2", "title": "S-A2 Godot level 2 scenes measured (W3 gate met; identity binding open, L2-V-002)", "weight": 1, "done": true, "evidence": "docs/wiki/evidence/level-2-framework-results.md"},
       {"id": "sd-level2", "title": "S-D Qt level 2 scenes measured (W3 gate met at the vblank cap; identity binding open, L2-V-002)", "weight": 1, "done": true, "evidence": "docs/wiki/evidence/level-2-framework-results.md"},
-      {"id": "l2-binding", "title": "Level 2 build identity bound to the loaded files (L2-V-002 fix)", "weight": 1, "done": false, "evidence": null},
+      {"id": "l2-binding", "title": "Level 2 build identity bound to the loaded files (L2-V-002 fix)", "weight": 1, "done": true, "evidence": "7be822bba77e52165c5f5e1403c0a52c5f45631c"},
       {"id": "h09", "title": "H-09 renderer constraints delivered", "weight": 1, "done": true, "evidence": "0d3def4"},
       {"id": "wj-gpu", "title": "W-J GPU checks and gate runs (E-2.4-0J items 1-6; overlay costs open)", "weight": 1, "done": true, "evidence": "docs/wiki/evidence/w-j-probe-results.md"},
       {"id": "anchor-w3", "title": "W3 re-accepted after the anchor change (S-B, Qt, Godot, W-J)", "weight": 1, "done": true, "evidence": "4d213d1"},
@@ -73,7 +73,8 @@
      "items": [
       {"id": "architecture-freeze", "title": "1.0 architecture frozen (architecture-freeze ruling)", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-15-freeze.md"},
       {"id": "migration-format-freeze", "title": "Migration format frozen (migration-format-freeze ruling)", "weight": 1, "done": true, "evidence": "5ad74a96"},
-      {"id": "design-system-adr", "title": "Design-system ADR accepted", "weight": 1, "done": false, "evidence": null}
+      {"id": "design-system-adr", "title": "Design-system ADR accepted", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-23-a7-freeze.md"},
+      {"id": "stage-2-freeze", "title": "UI/UX round 2, the twist-menu sign-off and the stage 2 freeze (K2 plan step 12)", "weight": 1, "done": false, "evidence": null}
      ]},
     {"id": "migration-probes", "track": "migration", "title": "Migration probes P1 to P3 on Windows", "status": "done", "acceptance": "P1 to P3 run on Windows on synthetic sessions with sanitised results; the importer starts only after a P1 strategy passes or the owner settles the conflict", "acceptance_source": "docs/progress/1.0/migration-exporter-proposal.md", "blocker": null,
      "items": [
@@ -108,9 +109,9 @@
       {"id": "en1", "title": "ENG-0J revision 2 plan-checked by Astra", "weight": 2, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/118"},
       {"id": "en2", "title": "Jumbling harness and store", "weight": 2, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/127"},
       {"id": "en3", "title": "Jumbling command rows and interfaces", "weight": 2, "done": false, "evidence": null},
-      {"id": "dt-j2", "title": "DT-J2 views settled", "weight": 1, "done": false, "evidence": null},
-      {"id": "dt-j3", "title": "DT-J3 encodings settled", "weight": 1, "done": false, "evidence": null},
-      {"id": "dt-j4", "title": "DT-J4 words and motion settled", "weight": 1, "done": false, "evidence": null}
+      {"id": "dt-j2", "title": "DT-J2 views settled", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-26-adr-d02-a4.md"},
+      {"id": "dt-j3", "title": "DT-J3 encodings settled", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-26-adr-d02-a4.md"},
+      {"id": "dt-j4", "title": "DT-J4 words and motion settled", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-26-adr-d02-a4.md"}
      ]},
     {"id": "jumbling-theorems", "track": "jumbling", "title": "Theorem programme for height 4 (owner, 24 October)", "status": "blocked", "acceptance": null, "acceptance_source": null, "blocker": null,
      "items": [
@@ -121,14 +122,14 @@
       {"id": "card8", "title": "Card 8: the six jams of two-level P* (descents outside its families, or a negative certificate with excursion)", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/136"},
       {"id": "rr-driver", "title": "Routing releases in the driver (P***): family RR, checks, runs from the nine stops of P**", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/137"}
      ]},
-    {"id": "1.0-lp0", "track": "language", "title": "Language contracts", "status": "in_progress", "acceptance": "Astra review in at least two shards with no open blocker or major; the owner accepts the ADR drafts that need no spike evidence: every draft except the form of flow control in ADR 6, ADR 7 and ADR 12, which follow the route inside LP1.", "acceptance_source": "docs/architecture/1.0/language/ecosystem-partition.md", "blocker": null,
+    {"id": "1.0-lp0", "track": "language", "title": "Language contracts", "status": "done", "acceptance": "Astra review in at least two shards with no open blocker or major; the owner accepts the ADR drafts that need no spike evidence: every draft except the form of flow control in ADR 6, ADR 7 and ADR 12, which follow the route inside LP1.", "acceptance_source": "docs/architecture/1.0/language/ecosystem-partition.md", "blocker": null,
      "items": [
       {"id": "partition", "title": "Ecosystem partition and owner question list", "weight": 1, "done": true, "evidence": "docs/architecture/1.0/language/ecosystem-partition.md"},
       {"id": "architecture", "title": "Architecture document drafted", "weight": 3, "done": true, "evidence": "f7bb5d3f"},
       {"id": "adr-drafts", "title": "ADR drafts written", "weight": 2, "done": true, "evidence": "683c863a"},
       {"id": "glossary", "title": "Glossary entries for every language term", "weight": 1, "done": true, "evidence": "docs/architecture/1.0/language/architecture/04-environment.md"},
       {"id": "astra-review", "title": "Astra review with no open blocker or major", "weight": 2, "done": true, "evidence": "docs/progress/1.0/design-table/topics/language-ecosystem.md"},
-      {"id": "owner-answers", "title": "Owner answers to LQ1 to LQ21", "weight": 2, "done": false, "evidence": null},
+      {"id": "owner-answers", "title": "Owner answers to LQ1 to LQ21", "weight": 2, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-06.md"},
       {"id": "adr-acceptance", "title": "Owner accepts the ADR drafts that need no spike evidence", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-15-freeze.md"}
      ]},
     {"id": "1.0-lp2", "track": "language", "title": "Language headless core (LP2)", "status": "done", "acceptance": "PHS.19's nine acceptance items have evidence on one candidate and the 248 tests that chapter 12 section 15.3 indexes run whole; the owner confirms understanding of the core evidence and its limits (PHS.56).", "acceptance_source": "docs/progress/1.0/language-lp2-plan.md", "blocker": null,
@@ -200,6 +201,54 @@
       {"id": "r9-obligation-export", "title": "R9 proof-obligation export", "weight": 3, "done": true, "evidence": "5ecc1003fc1e8e146193ef42ab52d3fe61e01e7b"},
       {"id": "r10-panel-rows", "title": "R10 research panel rows", "weight": 4, "done": true, "evidence": "a08d7211b4b5237af0481500bf38ca65e9116215"},
       {"id": "exit", "title": "LP5 exit record", "weight": 4, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-11-24-lp4-lp5-exit.md"}
+     ]},
+    {"id": "1.0-lp6", "track": "language", "title": "LP6 language product, with the syntax and IR freeze", "status": "done", "acceptance": "The owner freezes the language product at LP6's exit, after the syntax and IR freeze.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-06-lp6-freeze.md", "blocker": null,
+     "items": [
+      {"id": "ir-freeze", "title": "Syntax and IR frozen as 6cs-1 and c600-ir-1", "weight": 2, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-06-ir-freeze.md"},
+      {"id": "importer", "title": "Path B importer, packaging and policy table version 1 under OV-5", "weight": 3, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/467"},
+      {"id": "lean", "title": "Lean L1 to L3", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/479"},
+      {"id": "docs", "title": "D0 language product documentation", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/473"},
+      {"id": "lp6-exit", "title": "LP6 exited and the language product frozen", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-06-lp6-freeze.md"}
+     ]},
+    {"id": "1.0-adr-d02", "track": "design", "title": "ADR-D02: Jumble and research surfaces in the product shell", "status": "in_progress", "acceptance": "ADR-D02 is frozen as it stands, and its Track J acceptance runs: a new J0 record, then J2 to J4.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-01-d02-freeze.md", "blocker": null,
+     "items": [
+      {"id": "build", "title": "Shell build merged", "weight": 2, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/446"},
+      {"id": "freeze", "title": "ADR-D02 frozen as it stands", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-01-d02-freeze.md"},
+      {"id": "track-j", "title": "Track J acceptance: a new J0 record, then J2 to J4", "weight": 2, "done": false, "evidence": null}
+     ]},
+    {"id": "1.0-adr-d03", "track": "design", "title": "ADR-D03: canvas and UI/UX shell on sample data", "status": "in_progress", "acceptance": "The owner accepts ADR-D03 after its acceptance run, and its device sitting runs on the owner's machine before K2's wiring.", "acceptance_source": "docs/wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md", "blocker": null,
+     "items": [
+      {"id": "reduced-run", "title": "Reduced solve test on GCP, inside A1 to A4", "weight": 1, "done": true, "evidence": "docs/architecture/1.0/design/adr/ADR-D03-canvas-ui-ux.md"},
+      {"id": "a1-a4", "title": "A1 to A4 and the owner's A4 picks", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md"},
+      {"id": "build", "title": "Shell build merged and frozen at 8d036ab73", "weight": 3, "done": true, "evidence": "8d036ab739c050d1ab4fad793b6c2a4c209bba3a"},
+      {"id": "acceptance", "title": "Acceptance run, re-run and the owner's acceptance", "weight": 1, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md"},
+      {"id": "freeze", "title": "ADR-D03 frozen", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/523"},
+      {"id": "sitting", "title": "Device sitting on the owner's machine", "weight": 2, "done": false, "evidence": null}
+     ]},
+    {"id": "1.0-k2", "track": "k2", "title": "K2: wiring, two solver-agent runs, art and refinement", "status": "blocked", "acceptance": "Run 2 passes the whole benchmark on the owner's machine the first time, after its entry gate (every reference script, the six flows end to end, the full frame-rate gate, every run 1 row closed, a frozen driver) and a passing rehearsal.", "acceptance_source": "docs/progress/1.0/k2-plan.md", "blocker": null,
+     "items": [
+      {"id": "entry", "title": "Entry: ADR-D03 and LP6 done, and the backend inventory of every part with its measured cost", "weight": 1, "done": false, "evidence": null},
+      {"id": "taste-lab", "title": "Reduced Taste Lab selection by the owner (about 250 class A and 250 class B images)", "weight": 2, "done": false, "evidence": null},
+      {"id": "a1-a4", "title": "A1 to A4 for each K2 line: art script, benchmark, reference scripts and the opening card", "weight": 3, "done": false, "evidence": null},
+      {"id": "wiring-1", "title": "Wiring round 1: the six usable flows on the real backend, with ADR-D03's issues R1 to R10 fixed", "weight": 6, "done": false, "evidence": null},
+      {"id": "run-1", "title": "Run 1 on the owner's machine: the whole program on its backend at small scale", "weight": 2, "done": false, "evidence": null},
+      {"id": "art", "title": "Art and refinement: theme families, scene looks, icons, motion and sound tables, full frame-rate gate", "weight": 10, "done": false, "evidence": null},
+      {"id": "wiring-2", "title": "Wiring round 2: what step 5 added is wired and every row from run 1 is closed", "weight": 3, "done": false, "evidence": null},
+      {"id": "entry-gate", "title": "Run 2's entry gate: reference scripts, six flows, frame-rate gate, run 1 rows, frozen driver", "weight": 1, "done": false, "evidence": null},
+      {"id": "rehearsal", "title": "Rehearsal of run 2 on GCP at reduced scale, with no API", "weight": 1, "done": false, "evidence": null},
+      {"id": "run-2", "title": "Run 2 on the owner's machine passes the whole benchmark", "weight": 3, "done": false, "evidence": null},
+      {"id": "language-window", "title": "Language revision window: one owner card on the language's friction and its draft identifiers", "weight": 1, "done": false, "evidence": null},
+      {"id": "promotion", "title": "Promotion scripts and tool installs (Blender and Audacity pinned and approved)", "weight": 1, "done": false, "evidence": null}
+     ]},
+    {"id": "1.0-stage-3", "track": "stage-3", "title": "Stage 3: full-volume acceptance and bug fixes", "status": "not_started", "acceptance": "On the release candidate: no open blocker or major finding; every K2 reference script and every reproduction script passes; the full regression passes; the renderer gate with the full chrome and the long-session run pass on the owner's machine; the owner has decided each open minor finding.", "acceptance_source": "docs/progress/1.0/stage3-plan.md", "blocker": null,
+     "items": [
+      {"id": "prepare", "title": "Prepared during K2: scenario catalogue, check generators, sharded runner, night command, screening", "weight": 2, "done": false, "evidence": null},
+      {"id": "round-1", "title": "Round 1: full sweep on the owner's machine, findings deduplicated and graded, first fix batch", "weight": 3, "done": false, "evidence": null},
+      {"id": "round-2", "title": "Round 2: regression and gap filling, second fix batch", "weight": 2, "done": false, "evidence": null},
+      {"id": "round-3", "title": "Round 3: confirmation, the full regression passes on the release candidate", "weight": 2, "done": false, "evidence": null},
+      {"id": "gate-long", "title": "Renderer gate with the full chrome and the long-session run pass on the owner's machine", "weight": 1, "done": false, "evidence": null},
+      {"id": "findings", "title": "No open blocker or major finding; the owner has decided each open minor one", "weight": 1, "done": false, "evidence": null},
+      {"id": "sign-off", "title": "The owner signs off the release candidate", "weight": 1, "done": false, "evidence": null}
      ]}
   ]
 }

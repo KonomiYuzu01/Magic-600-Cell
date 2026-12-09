@@ -44,6 +44,8 @@ What it changes:
 - Each port still waits for its framework's interop smoke test. The S-B resource handoff now exists, so those tests may start; the owner decides when.
 - The day-7 go/no-go is not decided here: it is an Astra gate ruling across all candidates.
 
+Later: the interop smoke tests ran on 3 October 2026 ([results](interop-smoke-results.md)) and level 2 on 4 October ([results](level-2-framework-results.md)); the day-7 ruling of 10 October selected no renderer ([ruling](../decisions/day7-go-no-go-ruling.md)); S-A2 was selected at the [renderer freeze](../decisions/renderer-freeze.md) on 16 November 2026.
+
 ## Shrink anchor changed, 10 October 2026
 
 - The W3 result above is for build `2b5bf5e6...`. That build anchored the sticker shrink at `assets/mesh_centers.f32`.

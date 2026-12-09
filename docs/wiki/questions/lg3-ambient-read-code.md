@@ -8,7 +8,7 @@ tags: [contradiction]
 related: [owner-decisions-2026-11-14-language-route, owner-decisions-2026-11-15-freeze, owner-decisions-2026-11-16-phs52]
 supersedes: []
 claims:
-  - {id: registry-row-not-yet-used, evidence_kind: source, path: docs/architecture/1.0/language/architecture/13-errors.md, line: 396, checked_at: 2026-11-16}
+  - {id: registry-row-not-yet-used, evidence_kind: source, path: docs/architecture/1.0/language/architecture/13-errors.md, line: 411, checked_at: 2026-12-09}
   - {id: not-granted-rule-source, evidence_kind: source, path: docs/architecture/1.0/language/architecture/13-errors.md, line: 395, checked_at: 2026-11-16}
   - {id: codes-frozen-with-corpus, evidence_kind: source, path: docs/architecture/1.0/language/architecture/11-route-and-spikes.md, line: 486, checked_at: 2026-11-16}
   - {id: corpus-expects-ambient-read, evidence_kind: fixture, path: work/experiments/language-lx/lx3-sandbox-flow/corpus/planted.json, checked_at: 2026-11-16}
@@ -37,8 +37,8 @@ found while the LP2 checker was extended the same day.
 - CT-RTE-07 on 600-cell-Full gives the corpus's code for every refused key, P01 to P03 included
   ([ct_rte_07_full.rs](../../../rust/c600-module/tests/ct_rte_07_full.rs)). The refusals are unchanged: approval
   refuses each probe before any trap is called, and no planted data appears.
-- Chapter 13's Used-by cell of the row still reads "not yet used as a concrete code". The PHS.52 amendment at LP3's
-  command-table freeze names the checker there; the frozen text is not edited before then.
+- Chapter 13's Used-by cell of the row read "not yet used as a concrete code" until the PHS.52 amendment at LP3's
+  command-table freeze (pull request 393, merged on 21 November 2026), which names the checker there.
 
 ## The conflict, as found
 

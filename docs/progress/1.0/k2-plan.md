@@ -5,7 +5,7 @@ owner's additions of 7 December 2026. This page is the basis of K2's opening car
 and puts the open items below to the owner once. It replaces the K2 part of the order of 26 November 2026
 (`docs/wiki/decisions/owner-decisions-2026-11-26-release-order.md`, decision 5): the wiring comes before the art, and
 two solver-agent runs replace the one full run. No Codex plan check under the sprint rules. The wiki records both
-owner decisions at ADR-D03's exit.
+owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 
 ## What the owner set on 7 December 2026
 

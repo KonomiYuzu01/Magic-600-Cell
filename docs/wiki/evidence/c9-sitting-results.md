@@ -255,10 +255,11 @@ Closing the gap is product work after the freeze (item 10).
 
 ## What it does not show
 
-- It is not LP3's exit. C10 needs the whole index on the frozen candidate and the owner's sign-off.
+- It is not LP3's exit. C10 needs the whole index on the frozen candidate and the owner's sign-off. (The owner signed
+  C10 on 22 November 2026: [LP3's and LP2's exits](../decisions/owner-decisions-2026-11-22-c10-lp2-exit.md).)
 - It does not show that the samples in the confirmation gap were displayed in time, or at all. Their latencies are
   unknown, and the bars do not cover them.
 - Chapter 11's RTE.42, RTE.49 and RTE.53 keep the draft bars and counting until LP3's PHS.52 amendment cites the
-  decision of 22 November 2026, item 10 included.
+  decision of 22 November 2026, item 10 included. (Chapter 11 now cites it.)
 - It gives no result for other hardware, resolutions or refresh rates, frame generation, or long sessions.
 - For A1 and A2, the items that only the screen shows rest on the owner's report, not on a log or a capture.
