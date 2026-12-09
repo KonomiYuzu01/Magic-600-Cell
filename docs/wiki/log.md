@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] decision | K2 waits for the Taste Lab selection
+The owner put all of K2's work after the owner's reduced Taste Lab selection, the parts that need no owner machine included, and kept the other twelve questions of the day open; they are recorded with their recommended options for K2's opening card ([decision](decisions/owner-decisions-2026-12-09-k2-waits-for-taste-lab.md)).
+
 ## [2026-12-09] decision | Nexus cards stay out of the program
 The owner's ruling of 1 December 2026, written then only into the reduced Taste Lab round's plan, is now recorded: the owner makes the Nexus cards in that round, they are not put into the program, and K2's art script may read their brief; it replaces the 26 November line that had them enter the product in K2 ([decision](decisions/owner-decisions-2026-12-01-nexus-cards.md)).
 

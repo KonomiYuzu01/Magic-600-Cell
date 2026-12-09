@@ -20,6 +20,8 @@ owner decisions at ADR-D03's exit.
 
 0. **Entry.** K2 starts when ADR-D03 and LP6 are both done. LP6 froze on 6 December 2026. Before step 3, a backend
    inventory lists each part as built, partly built or not built, with its measured cost.
+   By the owner's decision of 9 December 2026, no K2 work starts before the owner has finished step 1
+   ([decision](../../wiki/decisions/owner-decisions-2026-12-09-k2-waits-for-taste-lab.md)).
 1. **Reduced Taste Lab** (the owner): about 250 class A and 250 class B images in the rating window. It gives the
    private picks and the brief that K2's art script may read (`taste-lab-reduced-plan.md`).
 2. **A1 to A4 for each K2 line**, ending in K2's opening card.
@@ -106,7 +108,9 @@ of the program. So:
 
 ## Open for K2's opening card
 
-The card asks these once, with the recommended option first.
+The card asks these once, with the recommended option first. The owner put K2 after the reduced Taste Lab
+selection on 9 December 2026 and kept that day's questions open; they are listed, with their recommended options,
+in the [decision](../../wiki/decisions/owner-decisions-2026-12-09-k2-waits-for-taste-lab.md).
 
 - **K2's lines and step 5's split.** Recommended: prepare the art work that does not depend on run 1 on sample data,
   in parallel with step 3 and with no API: the themes and scene looks, the icon ADR, the motion table, the sound table
