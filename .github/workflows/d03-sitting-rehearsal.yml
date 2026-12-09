@@ -1,13 +1,21 @@
 # The D03 sitting's rehearsal (9 December 2026): before the owner's sitting, play tools/perf/d03/sitting.ps1
-# -Rehearse (the build check and the scripted rows) and the set-ups of gate rows D11, D24 and D13 on a free
-# GitHub-hosted windows-2025 runner. It reuses the cloud rehearsal's prepare and setup phases, which install the pinned
-# tools and build the product from this commit, as the capture lane does. It runs on request only, gets no secret and
-# no private input, and uploads nothing: the log carries the exit codes and each scripted run's mismatches (d02-run.json),
-# so that a failure on the runner can be told from one the owner's machine would meet. -Rehearse writes the session fixtures of the
-# scripted rows' states only, so the gate step first writes those of its rows' states, as the full sitting does.
-# The runner has no GPU (WARP) and a small desktop. An exit code says only whether a script ran and whether a gate
-# row's workload was set up (gate_d02.py: 0 pass, 1 valid but below the bars, 3 invalid). Nothing here is
-# Windows/DirectX, input, long-session or performance evidence.
+# -Rehearse (the build check and the scripted rows), gate rows D11, D24 and D13 through gate_d02.py, and one short
+# PresentMon route run of rows D11 and G7T on a free GitHub-hosted windows-2025 runner, so that every kind of step the
+# sitting runs unattended has run once on Windows before it. It reuses the cloud rehearsal's prepare and setup phases,
+# which install the pinned tools and build the product from this commit, as the capture lane does. It runs on request
+# only, gets no secret and no private input, and uploads nothing: the log carries the exit codes and the records'
+# reasons (each scripted run's mismatches from d02-run.json, each gate row's gate.json, each PresentMon run's
+# pm-conditions.json), so that a failure on the runner can be told from one the owner's machine would meet.
+# -Rehearse writes the session fixtures of the scripted rows' states only, so the gate step first writes those of its
+# rows' states, as the full sitting does.
+# The runner has no GPU (WARP) and a small desktop. Its software D3D12 device does not carry the core, so a scripted
+# row's shell exits 3 after about 30 s and plays no script (as tools/cloud/windows/capture.ps1 records); that is the
+# runner, not the sitting. The gate and PresentMon steps therefore run through tools/cloud/windows/rehearse_gate.py:
+# the same tools in-process, with the shell on the capture lane's chrome lane (OpenGL, the core absent, the script
+# played in a real window) and a stand-in for nvidia-smi. Without the core the shell writes no event log, so a gate
+# row's measure is refused for that reason alone; a PresentMon run scores as insufficient or invalid. A step fails here
+# when a tool stopped before that end. PresentMon is the pinned 2.6.0.0 from winget, as the owner installed it.
+# Nothing here is Windows/DirectX, input, long-session or performance evidence.
 name: D03 sitting rehearsal
 
 on:
@@ -54,7 +62,7 @@ jobs:
           }
           Write-Host "sitting -Rehearse exit=$code"
           exit $code
-      - name: The set-ups of gate rows D11, D24 and D13
+      - name: Gate rows D11, D24 and D13 on the chrome lane
         if: always()
         shell: powershell
         working-directory: C:\m600\repo
@@ -67,9 +75,61 @@ jobs:
           Write-Host "build_d02_fixtures $states exit=$LASTEXITCODE"
           $bad = 0
           foreach ($row in $rows) {
-            & $py -B renderer\shell\gate_d02.py --row $row --seconds 20 --warmup 5 --out "C:\m600\gate-rehearse\$($row.ToLower())"
+            $out = "C:\m600\gate-rehearse\$($row.ToLower())"
+            & $py -B tools\cloud\windows\rehearse_gate.py gate --row $row --foreground --seconds 20 --warmup 5 --out $out
             $rc = $LASTEXITCODE
             Write-Host "gate_d02 $row exit=$rc"
-            if ($rc -ne 0 -and $rc -ne 1) { $bad++ }
+            $refused = ''
+            $record = Join-Path $out 'gate.json'
+            if (Test-Path -LiteralPath $record) {
+              $gate = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
+              $refused = "$($gate.refused)"
+              Write-Host "  shell exit $($gate.run.code); VRAM samples $($gate.vram_samples); VRAM error: $($gate.vram_error); refused: $refused"
+              foreach ($problem in @($gate.run.mismatches) + @($gate.problems)) { if ($problem) { Write-Host "  - $problem" } }
+            } else {
+              Write-Host '  no gate.json was written'
+            }
+            # Only the core writes the event log, so on the chrome lane the measure is refused for that reason alone.
+            $ended = ($rc -eq 0) -or ($rc -eq 1) -or ($rc -eq 3) -or ($rc -eq 2 -and $refused -match 'no event log')
+            if (-not $ended) { $bad++ }
+          }
+          exit $bad
+      - name: One short PresentMon run of rows D11 and G7T on the chrome lane
+        if: always()
+        shell: powershell
+        working-directory: C:\m600\repo
+        run: |
+          $py = 'C:\m600\repo\tools\.venv\engine\Scripts\python.exe'
+          if (Get-Command winget -ErrorAction SilentlyContinue) {
+            & winget install --id Intel.PresentMon --exact --version 2.6.0.0 --scope machine --architecture x64 --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity
+            Write-Host "winget Intel.PresentMon 2.6.0.0 exit=$LASTEXITCODE"
+          } else {
+            Write-Host 'winget is not on this runner: PresentMon is not installed'
+          }
+          & $py -B tools\perf\d02\presentmon_run.py check --row D11 --row G7T
+          Write-Host "presentmon_run check exit=$LASTEXITCODE (the runner has no nvidia-smi)"
+          $bad = 0
+          foreach ($row in 'D11', 'G7T') {
+            $root = "C:\m600\pm-rehearse\$($row.ToLower())"
+            & $py -B tools\cloud\windows\rehearse_gate.py pm run --row $row --runs 1 --short-trace --declare overclock=off --declare frame_generation=false --foreground --out-root $root
+            $rc = $LASTEXITCODE
+            Write-Host "presentmon_run $row exit=$rc"
+            $run = Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'run-1' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if ($run) {
+              $file = Join-Path $run 'pm-conditions.json'
+              if (Test-Path -LiteralPath $file) {
+                $conditions = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+                Write-Host "  shell exit $($conditions.run.code); PresentMon exit $($conditions.capture.exit_code), complete $($conditions.capture.complete); clock log: $($conditions.clock_log.error); VRAM error: $($conditions.vram_error); GPU events $(@($conditions.gpu_events).Count), unread: $($conditions.gpu_events_unread)"
+                foreach ($problem in @($conditions.run.mismatches)) { if ($problem) { Write-Host "  - $problem" } }
+              } else {
+                Write-Host '  no pm-conditions.json was written'
+              }
+              & $py -B tools\perf\d02\presentmon_gate.py --row $row $run --out (Join-Path $root 'pm-row-rehearsal.json')
+              Write-Host "presentmon_gate $row exit=$LASTEXITCODE"
+            } else {
+              Write-Host '  no run folder was written'
+            }
+            # presentmon_run.py: 0 met, 3 not met or insufficient, 4 invalid, 5 synthetic; 1, 2 and 6 stopped before a score.
+            if (($rc -ne 0) -and ($rc -ne 3) -and ($rc -ne 4) -and ($rc -ne 5)) { $bad++ }
           }
           exit $bad

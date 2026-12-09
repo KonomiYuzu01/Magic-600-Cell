@@ -631,6 +631,77 @@ class RehearsalWorkflowTest(unittest.TestCase):
         self.assertLess(text.index("-Phase setup -AsSystem"), text.index("sitting.ps1 -Rehearse"))
         for row in ("D11", "D24", "D13"):
             self.assertIn(row, text)
+        # The gate rows and the PresentMon runs go through the chrome-lane wrapper, never straight to the tools, and
+        # PresentMon is the pinned version of tools/toolchain.lock.json, from winget as the owner installed it.
+        self.assertIn("rehearse_gate.py gate --row $row --foreground", text)
+        self.assertIn("rehearse_gate.py pm run --row $row --runs 1 --short-trace", text)
+        self.assertNotIn("renderer\\shell\\gate_d02.py --row", text)
+        lock = json.loads((ROOT / "tools" / "toolchain.lock.json").read_text(encoding="utf-8"))
+        presentmon = next(entry for entry in lock["tools"] if entry["id"] == "presentmon")
+        self.assertIn(f"winget install --id {presentmon['winget_id']} --exact --version {presentmon['version']} "
+                      "--scope machine --architecture x64 --source winget", text)
+
+
+class RehearseGateTest(unittest.TestCase):
+    """tools/cloud/windows/rehearse_gate.py: the gate tools in-process on the chrome lane, nvidia-smi stood in for."""
+
+    def setUp(self):
+        import importlib.util
+        path = ROOT / "tools" / "cloud" / "windows" / "rehearse_gate.py"
+        spec = importlib.util.spec_from_file_location("rehearse_gate_under_test", path)
+        self.wrapper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.wrapper)
+
+    def test_it_runs_only_on_a_github_hosted_runner(self):
+        from unittest import mock
+        for environ in ({}, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}):
+            with self.subTest(environ=environ), mock.patch.dict("os.environ", environ, clear=True), \
+                    contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(self.wrapper.main(["gate", "--row", "D11"]), 2)
+            self.assertIn("only on a GitHub-hosted runner", said.getvalue())
+        hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+        with mock.patch.dict("os.environ", hosted, clear=True), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.wrapper.main(["other"]), 2)
+
+    def test_the_chrome_lane_swaps_the_renderer_and_keeps_the_call_shape(self):
+        started = {}
+
+        def real_main(arguments, popen=None, out_stream=print, machine=None):
+            popen(["godot.exe", "--rendering-driver", "d3d12", "--path", "project"], cwd="project",
+                  env={"M600_D02": "1"}, startupinfo="no activation")
+            return 0
+        launch = SimpleNamespace(main=real_main)
+        self.wrapper.chrome_lane(launch)
+
+        def gated(args, cwd, env, **options):
+            started.update(args=args, cwd=cwd, env=env, options=options)
+        self.assertEqual(launch.main(["--d02"], popen=gated, out_stream=print, machine="fake"), 0)
+        self.assertEqual(started["args"], ["godot.exe", "--rendering-driver", "opengl3", "--rendering-method",
+                                           "gl_compatibility", "--path", "project"])
+        self.assertEqual((started["cwd"], started["env"], started["options"]),
+                         ("project", {"M600_D02": "1"}, {"startupinfo": "no activation"}))
+
+    def test_nvidia_smi_is_stood_in_for_and_says_so(self):
+        from unittest import mock
+        sys.path.insert(0, str(ROOT / "tools" / "perf" / "d02"))
+        try:
+            import gate_conditions
+        finally:
+            sys.path.remove(str(ROOT / "tools" / "perf" / "d02"))
+        kept = {name: getattr(gate_conditions, name) for name in ("nvidia_smi", "driver", "ClockLog")}
+        with mock.patch.multiple(gate_conditions, **kept):
+            self.wrapper.stand_in_nvidia_smi(gate_conditions)
+            smi = gate_conditions.nvidia_smi()
+            self.assertEqual(smi, self.wrapper.STAND_IN_SMI)
+            self.assertIn("stand-in", gate_conditions.driver(smi)["gpus"][0]["name"])
+            with tempfile.TemporaryDirectory() as folder:
+                clock = gate_conditions.ClockLog(smi, Path(folder) / "clocks.csv",
+                                                 popen=lambda *a, **k: self.fail("a clock log was started"))
+                self.assertFalse(clock.start())
+                clock.stop()
+                self.assertIn("no clock log was started", clock.error)
+        for name, value in kept.items():
+            self.assertIs(getattr(gate_conditions, name), value)
 
 
 if __name__ == "__main__":
