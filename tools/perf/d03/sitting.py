@@ -894,7 +894,9 @@ class Sitting:
         run is valid and the row scores insufficient (runs=1/1, verdict=insufficient), so that a capture that fails on
         this machine shows in two minutes rather than after the unattended runs. A pass holds for a resumed sitting;
         otherwise the PresentMon runs of (d) and (e) are recorded as not run with its note (pm_stopped)."""
-        if (self.answers.get("pm_dry") or {}).get("result") == PASS:
+        build = self.rel(self.build) if self.build is not None else None
+        kept = self.answers.get("pm_dry") or {}
+        if kept.get("result") == PASS and kept.get("build") == build:
             return
         folder = self.folder / "pm-dry"
         command = [self.python, "-B", PM_RUN, "run", "--row", PM_DRY_ROW, "--short-trace", "--runs", "1",
@@ -911,10 +913,11 @@ class Sitting:
         line = next((text.strip() for text in reversed(lines) if text.startswith("D02_PM_GATE")), "")
         passed = {"runs=1/1", "verdict=insufficient"} <= set(line.split())
         log = f"{self.rel(folder)}/dry-run.log"
-        record = {"result": PASS if passed else FAIL, "exit": code, "line": line, "log": log, "seconds": seconds,
-                  "at": utc(self.now())}
+        record = {"result": PASS if passed else FAIL, "exit": code, "line": line, "log": log, "build": build,
+                  "seconds": seconds, "at": utc(self.now())}
         if not passed:
-            record["note"] = f"the PresentMon dry run did not capture a valid trace ({log})"
+            record["note"] = (f"the PresentMon dry run did not capture a valid trace ({log})" if line else
+                              f"the PresentMon dry run stopped (exit {code}) before it scored a run ({log})")
         self.answers["pm_dry"] = record
         self.save()
         self.log("pm/dry-run", code, log, line or f"exit {code}")

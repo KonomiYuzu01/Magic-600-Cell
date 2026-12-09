@@ -367,7 +367,10 @@ class SittingTest(unittest.TestCase):
 
     @staticmethod
     def dry_answer(captured=True):
-        """presentmon_run.py's dry run (--short-trace): a valid run scored insufficient, or a run with no capture."""
+        """presentmon_run.py's dry run (--short-trace): a valid run scored insufficient, a run with no capture, or
+        (None) a refusal before any run."""
+        if captured is None:
+            return 1, ["presentmon_run: check: 1 problem(s)"], None
         if captured:
             return 3, ["D02_PM_RUN row=G5S run=1/1 folder=run-1",
                        "D02_PM_GATE row=G5S runs=1/1 fps_avg=60.0 p99_ms=16.9 vram_gb=0.3 verdict=insufficient"], None
@@ -521,6 +524,19 @@ class SittingTest(unittest.TestCase):
                              {"not run"})
             self.assertEqual(len([line for line in said if "Press Enter" in line]), 1)
             self.assertEqual(len([c for c in children.commands if "--short-trace" in c]), 1)
+
+    def test_a_dry_run_refused_before_scoring_names_that_cause(self):
+        rows = json.loads(json.dumps(ROWS))
+        rows["d02_r5"]["scenes"] = []
+        with Checkout() as checkout:
+            run, said, _ = checkout.sitting(args(only="gate"), inputs=["y", "y", ""],
+                                            answer=self.pm_answer(captured=None), rows=rows, run=self.quiet_after(0))
+            run.start()
+            run.check_build()
+            run.run_gates()
+            self.assertIn("stopped (exit 1) before it scored a run", run.answers["pm_dry"]["note"])
+            self.assertTrue(any("PresentMon check FAILED (exit 1)" in line for line in said))
+            self.assertEqual({g["pm"]["result"] for g in run.answers["gates"].values()}, {"not run"})
 
     def test_a_gate_part_naming_an_unknown_row_is_refused(self):
         rows = json.loads(json.dumps(ROWS))
