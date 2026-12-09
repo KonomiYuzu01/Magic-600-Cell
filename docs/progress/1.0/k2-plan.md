@@ -115,7 +115,8 @@ The card asks these once, with the recommended option first.
   solver-agent runs in Gemini's pool, and ADR-D03's runs used the subscription. The budget reservation is confirmed
   before run 1, and the USD 300 ceiling step is not set.
 - **Nexus cards.** The order of 26 November has them enter the product in K2. On 1 December the owner ruled them out
-  of the program (`taste-lab-reduced-plan.md`), with no decision page yet.
+  of the program (`taste-lab-reduced-plan.md`), recorded on 9 December
+  ([decision](../../wiki/decisions/owner-decisions-2026-12-01-nexus-cards.md)).
 - **Items no step holds yet:** Track J's J2 to J4 (after K2's greybox, about 110 runner hours), the reduced M5
   review, gate batch 2 and the five-day living test.
 - **Owner items from earlier lines:** the new slots and ADR-D02's draft command rows, the scene-materials route

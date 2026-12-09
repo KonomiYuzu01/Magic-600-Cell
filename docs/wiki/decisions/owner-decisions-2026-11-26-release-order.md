@@ -58,6 +58,8 @@ translated:
 5. **K2's content and order.**
    - Every K2 line gets a full A1 to A4, after the owner's reduced Taste Lab selection.
    - Nexus cards ([2 October 2026](owner-decisions-2026-10-02-design.md)) start to enter the product in K2.
+     Replaced on 1 December 2026: the cards are not put into the program
+     ([decision](owner-decisions-2026-12-01-nexus-cards.md)).
    - K2's art line does the fine work that the [design and art path](owner-decisions-2026-11-22-design-art-path.md)
      placed after stage 2, in its stages S3 and S4.
    - Only then does the greybox stage wire the backend and bring the program online.

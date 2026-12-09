@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] decision | Nexus cards stay out of the program
+The owner's ruling of 1 December 2026, written then only into the reduced Taste Lab round's plan, is now recorded: the owner makes the Nexus cards in that round, they are not put into the program, and K2's art script may read their brief; it replaces the 26 November line that had them enter the product in K2 ([decision](decisions/owner-decisions-2026-12-01-nexus-cards.md)).
+
 ## [2026-12-09] decision | K2 may change the render core
 The owner accepted, under PHS.52, the six render-core interface changes that ADR-D03 section 9 listed, to be built in K2 and measured by the full frame-rate gate on the owner's machine, and ruled that a record of an owner decision goes onto main without a pull request ([decision](decisions/owner-decisions-2026-12-09-k2-render-core.md)).
 
