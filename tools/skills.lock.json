@@ -4,7 +4,7 @@
   "skills": {
     "codex-dialogue": {
       "origin": "project",
-      "digest": "8269c973ba5474ef2f2b5ab1f56167b1b56d736dee7a987e17f8a2a8c3f76160"
+      "digest": "099af02f213ac2ab3b1c83e77c92d4d52a50a2b546626e2dbf65a39c82a3efa0"
     },
     "investigate-first": {
       "origin": "owner",
@@ -40,7 +40,7 @@
     },
     "toolchain": {
       "origin": "project",
-      "digest": "6eea798b146f034f985fc439d69991f20c2e2d39af5922770d00fc4853712c66"
+      "digest": "88b3093f5d2b05baa0f31a6cd9fb01c5cd506501d31dcb5106d538728618bdaa"
     },
     "verify-and-stop": {
       "origin": "owner",
@@ -48,7 +48,7 @@
     },
     "wiki": {
       "origin": "project",
-      "digest": "4595851ed198e6be2f15a16ded3e2a7c31eac9d1a1663b5ef54dab9c0529ac64"
+      "digest": "391cf4a2f20d91f7e11e355e7e95721b2167d46e923c0bdd2dd71e3d5b04b6e9"
     }
   }
 }

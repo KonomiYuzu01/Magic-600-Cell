@@ -14,7 +14,7 @@ The allowlist is `tools/toolchain.lock.json`. Only entries with `"status": "veri
 - Install a pinned third-party skill: `python tools/toolchain/bootstrap.py install-skill <id>`
 - Regenerate Claude skill copies: `python tools/skills/sync.py`; check them with `python tools/skills/sync.py --check`
 
-When a tool is missing during development, install it with the commands above, then run its probe. Do not install from hooks or from normal application startup.
+When a tool is missing during development, install it with the commands above, then run its probe. marimo runs only from the pinned planning environment (`install marimo`), never as `uvx marimo@latest`, whatever the third-party `marimo-pair` skill suggests. Do not install from hooks or from normal application startup.
 
 Stop and ask the owner instead of installing when the entry is unverified, the source is outside the allowlist, a checksum or signature does not match, or the step needs administrator rights, new costs, data uploads, a large download or a change to security settings. Report a missing tool; never substitute another version or fabricate its output.
 
