@@ -39,6 +39,8 @@ owner decisions at ADR-D03's exit.
      never by coaching the agents. The acceptance re-run's issues R1 to R10
      ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-d03-acceptance.md)) come first, and R6
      before any further agent run.
+     The device sitting's 26 look-only parts (`tools/perf/d03/sitting.py --only hand-look`) are checked in the same
+     round, from capture-workflow screenshots with a Gemini pre-check (owner, 9 December 2026).
    - Done when the six flows and every reference script pass.
 4. **Run 1** (formal, on the owner's machine). Smaller, but an acceptance of the complete program on its backend: the
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
