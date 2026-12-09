@@ -1,0 +1,1852 @@
+{
+ "format": "magic600-d03-sitting-rows/1",
+ "generated_by": "tools/perf/d03/make_rows.py",
+ "framework": "docs/progress/1.0/adr-d03-build-framework.md",
+ "sources": {
+  "GS": "section 2, \"GS. The gate sitting\": text = What runs, from = Rows it serves, mark",
+  "12.6": "section 12.6, \"The owner's sitting\": text = What the sitting checks, from = From"
+ },
+ "kinds": [
+  "scripted",
+  "hand",
+  "gate",
+  "missing"
+ ],
+ "windows": {
+  "sample": {
+   "flags": [
+    "--d02",
+    "--sample"
+   ],
+   "puzzle": "jumble-off",
+   "resolution": null,
+   "says": "--d02 --sample on the base puzzle, the project's window size"
+  },
+  "sample-1280": {
+   "flags": [
+    "--d02",
+    "--sample"
+   ],
+   "puzzle": "jumble-off",
+   "resolution": "1280x720",
+   "says": "--d02 --sample on the base puzzle at 1280x720"
+  },
+  "sample-1600": {
+   "flags": [
+    "--d02",
+    "--sample"
+   ],
+   "puzzle": "jumble-off",
+   "resolution": "1600x900",
+   "says": "--d02 --sample on the base puzzle at 1600x900"
+  },
+  "sample-1920": {
+   "flags": [
+    "--d02",
+    "--sample"
+   ],
+   "puzzle": "jumble-off",
+   "resolution": "1920x1080",
+   "says": "--d02 --sample on the base puzzle at 1920x1080"
+  },
+  "live": {
+   "flags": [
+    "--d02"
+   ],
+   "puzzle": "jumble-off",
+   "resolution": null,
+   "says": "--d02 alone (no sample data) on the base puzzle"
+  },
+  "sample-jumble": {
+   "flags": [
+    "--d02",
+    "--sample"
+   ],
+   "puzzle": "jumble-on",
+   "resolution": null,
+   "says": "--d02 --sample in a Jumble session"
+  },
+  "live-jumble": {
+   "flags": [
+    "--d02"
+   ],
+   "puzzle": "jumble-on",
+   "resolution": null,
+   "says": "--d02 alone in a Jumble session (the live Jumble puzzle)"
+  },
+  "live-jumble-1280": {
+   "flags": [
+    "--d02"
+   ],
+   "puzzle": "jumble-on",
+   "resolution": "1280x720",
+   "says": "--d02 alone in a Jumble session at 1280x720"
+  }
+ },
+ "rows": [
+  {
+   "row": 1,
+   "source": "GS",
+   "text": "`d03-a-history`: every History and commit-bar button, each with its state or reason",
+   "from": "D03-P-27, D03-P-29, D03-P-21, D03-S-08",
+   "mark": "W",
+   "kind": "missing",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-a-history`: every History and commit-bar button, each with its state or reason",
+     "kind": "missing",
+     "missing": "renderer/shell/d02_scripts/ holds no d03-a-history.json, and track A's sidecar (renderer/shell/d03_a.py) registers no such script: track A's scripts are d03-a-files, d03-a-full-text, d03-a-jump and d03-a-menus"
+    }
+   ]
+  },
+  {
+   "row": 2,
+   "source": "GS",
+   "text": "The owner, keyboard only, five minutes: reach ten commands the integrator draws, and switch high contrast on",
+   "from": "D03-P-07",
+   "mark": "W, attended",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The owner, keyboard only, five minutes: reach ten commands the integrator draws, and switch high contrast on",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ],
+     "draw": 10,
+     "note": "The runner draws ten commands from the palette's command list and prints them; five minutes, keyboard only."
+    }
+   ]
+  },
+  {
+   "row": 3,
+   "source": "GS",
+   "text": "`d03-b-preview`: a Library macro's preview of a base-puzzle state, scrub, prefix commit",
+   "from": "D03-P-14, D03-P-19, D03-P-22",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-b-preview`: a Library macro's preview of a base-puzzle state, scrub, prefix commit",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-b-preview"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "row": 4,
+   "source": "GS",
+   "text": "`d03-c-base-pick`",
+   "from": "D03-C-18, D03-C-02, D03-F-02",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-base-pick`",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-base-pick"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "row": 5,
+   "source": "GS",
+   "text": "`d03-c-hopf-anchors`",
+   "from": "D03-C-12",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-hopf-anchors`",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-hopf-anchors"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "row": 6,
+   "source": "GS",
+   "text": "`d03-c-status`: the five status patterns, and a pick on a dimmed piece",
+   "from": "D03-C-13, D03-C-11, D03-P-10",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-status`: the five status patterns, and a pick on a dimmed piece",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-status"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "row": 7,
+   "source": "GS",
+   "text": "`d03-c-marks`: the three marks on a preview pane and a document pane",
+   "from": "D03-F-13, D03-S-16, D03-F-20",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-marks`: the three marks on a preview pane and a document pane",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-marks"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "row": 8,
+   "source": "GS",
+   "text": "`d03-c-fit`: the layout check at 1280 and 2000 wide",
+   "from": "D03-G-03",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-fit`: the layout check at 1280 and 2000 wide",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-fit-1280"
+      },
+      {
+       "name": "d03-c-fit-2000"
+      }
+     ],
+     "note": "The framework names d03-c-fit; the tree has one script for each width."
+    }
+   ]
+  },
+  {
+   "row": 9,
+   "source": "GS",
+   "text": "`d03-d-dump`: one dump of each layout in sample mode",
+   "from": "D03-T-08",
+   "mark": "W",
+   "kind": "scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-d-dump`: one dump of each layout in sample mode",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-d-dump"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "row": 10,
+   "source": "GS",
+   "text": "`d03-d-documents`: restore, problems, caret state, a drag from the rail",
+   "from": "D03-E-13, D03-E-15, D03-E-01, D03-E-02, D03-E-07, D03-P-30",
+   "mark": "W",
+   "kind": "scripted+hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-d-documents`: restore, problems,",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-d-documents"
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "text": "caret state, a drag from the rail",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ],
+     "note": "d03-d-documents.json: the caret's state and a drag from the rail have no row a script can send; the attended row does them."
+    }
+   ]
+  },
+  {
+   "row": 11,
+   "source": "GS",
+   "text": "The renderer gate with the full chrome, two views and the preview view: at least 30 fps on average and a 99th-percentile frame time of at most 33.3 ms, by the method of `renderer/shell/gate_d02.py` and `tools/perf/d02/gate_row.py`",
+   "from": "regression of the frozen gate",
+   "mark": "G",
+   "kind": "gate",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The renderer gate with the full chrome, two views and the preview view: at least 30 fps on average and a 99th-percentile frame time of at most 33.3 ms, by the method of `renderer/shell/gate_d02.py` and `tools/perf/d02/gate_row.py`",
+     "kind": "gate",
+     "gate": {
+      "method": [
+       "renderer/shell/gate_d02.py",
+       "tools/perf/d02/gate_row.py"
+      ],
+      "gate_d02_row": null,
+      "missing": "no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none draws the full chrome with two views and the preview view; a gate script and its gate_d02.py row must be added before this row can run"
+     }
+    }
+   ]
+  },
+  {
+   "row": 12,
+   "source": "12.6",
+   "text": "The product opens and works: both puzzles, frame mode with sample data, each layout",
+   "from": "priority of 7 December",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The product opens and works: both puzzles, frame mode with sample data, each layout",
+     "kind": "hand",
+     "windows": [
+      "sample",
+      "sample-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 13,
+   "source": "12.6",
+   "text": "The mouse bindings, zoom to 16 times and pan, by hand; the frame-rate gate with the pan drawn",
+   "from": "fix-first items; O-1",
+   "kind": "hand+gate",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The mouse bindings, zoom to 16 times and pan, by hand;",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "the frame-rate gate with the pan drawn",
+     "kind": "gate",
+     "gate": {
+      "method": [
+       "renderer/shell/gate_d02.py",
+       "tools/perf/d02/gate_row.py"
+      ],
+      "gate_d02_row": null,
+      "missing": "no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none draws the pan; a gate script and its gate_d02.py row must be added before this row can run"
+     }
+    }
+   ]
+  },
+  {
+   "row": 14,
+   "source": "12.6",
+   "text": "The window sizes 1280×720, 1600×900 and 1920×1080 with a side panel opened by hand",
+   "from": "O-2 (the other session's build)",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The window sizes 1280×720, 1600×900 and 1920×1080 with a side panel opened by hand",
+     "kind": "hand",
+     "windows": [
+      "sample-1280",
+      "sample-1600",
+      "sample-1920"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 15,
+   "source": "12.6",
+   "text": "A real click on an open orbit's rail cell",
+   "from": "D8; ADR-D03, section 10",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "A real click on an open orbit's rail cell",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 16,
+   "source": "12.6",
+   "text": "Esc: close the palette while the sample job runs (no stop); Esc twice with nothing open (stop); Rerun",
+   "from": "A11, D7",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "Esc: close the palette while the sample job runs (no stop); Esc twice with nothing open (stop); Rerun",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 17,
+   "source": "12.6",
+   "text": "Typing with no field focused: which keys still act, and that each names itself",
+   "from": "A10, A13",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "Typing with no field focused: which keys still act, and that each names itself",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 18,
+   "source": "12.6",
+   "text": "The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band. With `--d02 --sample`: step the Target with E and see each view cut between the arrow, the ring (with its dot or cross) and the bar at the edge, never sliding between two of them; the arrow lies under the anchors and over the block map; in Local it stays inside the opening; judge whether L_min (four mark radii), the band and the depth margin (0.08) read well, and name new values if not",
+   "from": "C9, C10",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band. With `--d02 --sample`: step the Target with E and see each view cut between the arrow, the ring (with its dot or cross) and the bar at the edge, never sliding between two of them; the arrow lies under the anchors and over the block map; in Local it stays inside the opening; judge whether L_min (four mark radii), the band and the depth margin (0.08) read well, and name new values if not",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 19,
+   "source": "12.6",
+   "text": "The block map's outlines, the moved outline of a selected History entry and the tint after an adoption",
+   "from": "C8, C14, C16",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The block map's outlines, the moved outline of a selected History entry and the tint after an adoption",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 20,
+   "source": "12.6",
+   "text": "Dragging a pane to a refused zone; a layout preview's Apply and Dismiss",
+   "from": "C18, C20",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "Dragging a pane to a refused zone; a layout preview's Apply and Dismiss",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 21,
+   "source": "12.6",
+   "text": "The radial drag editor and the Grip frame radial's two-key paths, by hand",
+   "from": "A15, A18",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The radial drag editor",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "and the Grip frame radial's two-key paths, by hand",
+     "kind": "hand",
+     "windows": [
+      "live-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 22,
+   "source": "12.6",
+   "text": "The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (84 frames since D17; `python renderer/shell/glance.py --frames` lists them). Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. The strip's row arm and the rail's tick arm have frames of their own since D17 (row 77)",
+   "from": "E10, D17",
+   "kind": "scripted+hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The glance test's frames, captured from the window: the six `d03-e-glance-*` scripts, each arm held for 1.5 seconds (84 frames since D17; `python renderer/shell/glance.py --frames` lists them).",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-e-glance-s1"
+      },
+      {
+       "name": "d03-e-glance-s2"
+      },
+      {
+       "name": "d03-e-glance-s3"
+      },
+      {
+       "name": "d03-e-glance-s4"
+      },
+      {
+       "name": "d03-e-glance-s5"
+      },
+      {
+       "name": "d03-e-glance-s6"
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "text": "Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. The strip's row arm and the rail's tick arm have frames of their own since D17 (row 77)",
+     "kind": "hand",
+     "windows": [],
+     "note": "No window: the card's four frames (tools/looklab/data/learn/glance.json, card) are pictures, from the capture workflow or from the owner's machine. Answers can be scored with python renderer/shell/glance.py --score FILE."
+    }
+   ]
+  },
+  {
+   "row": 23,
+   "source": "12.6",
+   "text": "Cold start: the time the window holds the foreground (33 s on the run's instance)",
+   "from": "the re-run's machine findings",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "Cold start: the time the window holds the foreground (33 s on the run's instance)",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ],
+     "before_open": true,
+     "note": "Shown before the walkthrough's first window opens: time that window's start."
+    }
+   ]
+  },
+  {
+   "row": 24,
+   "source": "12.6",
+   "text": "The renderer gate with the full chrome, the preview view and four panes",
+   "from": "section 2, GS row 11; ADR-D03, section 9",
+   "kind": "gate",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The renderer gate with the full chrome, the preview view and four panes",
+     "kind": "gate",
+     "gate": {
+      "method": [
+       "renderer/shell/gate_d02.py",
+       "tools/perf/d02/gate_row.py"
+      ],
+      "gate_d02_row": null,
+      "missing": "no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none draws the full chrome with the preview view and four panes; a gate script and its gate_d02.py row must be added before this row can run"
+     }
+    }
+   ]
+  },
+  {
+   "row": 25,
+   "source": "12.6",
+   "text": "The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it",
+   "from": "B7, B8",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 26,
+   "source": "12.6",
+   "text": "The command bar at the routed view's foot: where it sits, that it closes when it loses focus, and that Enter over a view opens it",
+   "from": "D6",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The command bar at the routed view's foot: where it sits, that it closes when it loses focus, and that Enter over a view opens it",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 27,
+   "source": "12.6",
+   "text": "The error lamp's tip and a Problems row after a sample file is taken away: the file's name, and no folder",
+   "from": "D8",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The error lamp's tip and a Problems row after a sample file is taken away: the file's name, and no folder",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ],
+     "note": "Take a sample file away only from this window's own run folder or a copy; never from the product build, whose parts launch.py checks at every launch."
+    }
+   ]
+  },
+  {
+   "row": 28,
+   "source": "12.6",
+   "text": "The moment's mark on the History entry that earned it; its place kept with rewards off; undo withdraws the completion entry and the count",
+   "from": "B9",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The moment's mark on the History entry that earned it; its place kept with rewards off; undo withdraws the completion entry and the count",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 29,
+   "source": "12.6",
+   "text": "The Cards head: the count, fewer, more and \"Remove all\", and the refusal at the cap",
+   "from": "B11",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The Cards head: the count, fewer, more and \"Remove all\", and the refusal at the cap",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 30,
+   "source": "12.6",
+   "text": "The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open",
+   "from": "B12",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open",
+     "kind": "hand",
+     "windows": [
+      "sample-1280"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 31,
+   "source": "12.6",
+   "text": "The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it",
+   "from": "C8",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 32,
+   "source": "12.6",
+   "text": "Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs)",
+   "from": "A14",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs)",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 33,
+   "source": "12.6",
+   "text": "E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it",
+   "from": "A14 (block 3)",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 34,
+   "source": "12.6",
+   "text": "X with the pointer on a rail cell, the first time before the pointer has been over any view: the padlock closes and the notice reads \"Set protected orbits\"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer",
+   "from": "A14 (block 3)",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "X with the pointer on a rail cell, the first time before the pointer has been over any view: the padlock closes and the notice reads \"Set protected orbits\"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 35,
+   "source": "12.6",
+   "text": "Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords",
+   "from": "D03-P-24 (block 3)",
+   "kind": "hand+scripted",
+   "parts": [
+    {
+     "id": 1,
+     "text": "Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits;",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "preview"
+      },
+      {
+       "name": "nu-band",
+       "state": "nu-c0"
+      }
+     ],
+     "note": "D02 scripts, played by d02_run.py like the d03 scripts; nu-band runs on nu-c0 as its expectation requires."
+    }
+   ]
+  },
+  {
+   "row": 36,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist",
+   "from": "B9 (block 3)",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 37,
+   "source": "12.6",
+   "text": "The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with \"not measured\", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720",
+   "from": "E7",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with \"not measured\", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720",
+     "kind": "hand",
+     "windows": [
+      "sample-1280"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 38,
+   "source": "12.6",
+   "text": "The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line",
+   "from": "E8",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 39,
+   "source": "12.6",
+   "text": "With a grip set on the live Jumble puzzle: \"Grip frame menu\" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards",
+   "from": "A15",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With a grip set on the live Jumble puzzle: \"Grip frame menu\" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards",
+     "kind": "hand",
+     "windows": [
+      "live-jumble-1280"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 40,
+   "source": "12.6",
+   "text": "With a grip set, `--d02 --sample` and the route on Draft: \"Twist menu\" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why",
+   "from": "A16",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With a grip set, `--d02 --sample` and the route on Draft: \"Twist menu\" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why",
+     "kind": "hand",
+     "windows": [
+      "sample-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 41,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: right-click a palette row, press \"To View and display\", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words",
+   "from": "A17",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: right-click a palette row, press \"To View and display\", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 42,
+   "source": "12.6",
+   "text": "The radial editor (`radial.edit radial.view`, or \"Edit View and display\" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer",
+   "from": "A18",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "The radial editor (`radial.edit radial.view`, or \"Edit View and display\" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer",
+     "kind": "hand",
+     "windows": [
+      "sample-1280"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 43,
+   "source": "12.6",
+   "text": "With `--d02`: open the palette and type \"settings\": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type \"changed\" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see \"Set\", \"New-key marks\" and (with `--sample`) \"Own\" in its header; press \"Set\" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press \"Own\" and read its notice, then undo the layout and see the binding, the menu and the key set back.",
+   "from": "A19",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02`: open the palette and type \"settings\": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type \"changed\" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see \"Set\", \"New-key marks\" and (with `--sample`) \"Own\" in its header; press \"Set\" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role.",
+     "kind": "hand",
+     "windows": [
+      "live"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "With `--sample`: bind a key and edit a radial menu, press \"Own\" and read its notice, then undo the layout and see the binding, the menu and the key set back.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 44,
+   "source": "12.6",
+   "text": "`d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass. Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant",
+   "from": "C10",
+   "kind": "scripted+hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass.",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-click-rule"
+      },
+      {
+       "name": "d03-c-click-rule-base"
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "text": "Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant",
+     "kind": "hand",
+     "windows": [
+      "live",
+      "live-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 45,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: run \"orbit_plan\" from the Scripts dock: Local's frame shows \"plan: Orbit study\" and its tooltip names each part; select a sticker and see that Local keeps its framing; run \"Default Local plan\" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable",
+   "from": "C11",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: run \"orbit_plan\" from the Scripts dock: Local's frame shows \"plan: Orbit study\" and its tooltip names each part; select a sticker and see that Local keeps its framing; run \"Default Local plan\" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 46,
+   "source": "12.6",
+   "text": "`d03-c-presets` through `d02_run.py`, about half a minute: it passes. Then by hand with `--d02 --sample`: press the switcher on Global's border and choose \"Hopf rings\", then the one on Local's border; run \"View presets\" from the palette and choose by digit; press 6 to 0 and see only the aimed view's pick mark and status line change, once per press; with `--d02` alone on the base puzzle the same keys work, and in a Jumble session they do nothing",
+   "from": "C12",
+   "kind": "scripted+hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "`d03-c-presets` through `d02_run.py`, about half a minute: it passes.",
+     "kind": "scripted",
+     "scripts": [
+      {
+       "name": "d03-c-presets"
+      }
+     ]
+    },
+    {
+     "id": 2,
+     "text": "Then by hand with `--d02 --sample`: press the switcher on Global's border and choose \"Hopf rings\", then the one on Local's border; run \"View presets\" from the palette and choose by digit; press 6 to 0 and see only the aimed view's pick mark and status line change, once per press;",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 3,
+     "text": "with `--d02` alone on the base puzzle the same keys work, and in a Jumble session they do nothing",
+     "kind": "hand",
+     "windows": [
+      "live",
+      "live-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 47,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the Inspector, choose \"Global\" in the View section and drag \"Stickers opacity\" down: Global's pieces dim as soon as the amount leaves 1 and hide at 0, the label says \"drawn dimmed\" and then \"drawn hidden\", a click in Global picks nothing, and Local is as it was; click the label: Global is full and picks again. Drag \"Cells opacity\": the label says \"kept, not drawn\" and the scene does not change. Run \"orbit_plan\" and choose \"Local\": the plan's amounts show in the fields",
+   "from": "C13",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the Inspector, choose \"Global\" in the View section and drag \"Stickers opacity\" down: Global's pieces dim as soon as the amount leaves 1 and hide at 0, the label says \"drawn dimmed\" and then \"drawn hidden\", a click in Global picks nothing, and Local is as it was; click the label: Global is full and picks again. Drag \"Cells opacity\": the label says \"kept, not drawn\" and the scene does not change. Run \"orbit_plan\" and choose \"Local\": the plan's amounts show in the fields",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 48,
+   "source": "12.6",
+   "text": "With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of \"History (sample)\": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run \"Open a view\" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run \"Close a view\" with `history`. In a Jumble session both rows read unavailable with the reason",
+   "from": "C14",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of \"History (sample)\": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run \"Open a view\" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run \"Close a view\" with `history`.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "In a Jumble session both rows read unavailable with the reason",
+     "kind": "hand",
+     "windows": [
+      "live-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 49,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the History view (row 48) and click an entry; run \"Pin free view\" with `history`: the chip says \"pinned\"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run \"Return view to committed\" with `history`: the chip says \"committed\" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to \"After\" and hold \"Flip\": the stage shows \"BEFORE\" in the same place while it is held; with the side \"Both\" the control is off and says why. With `--d02` and no `--sample`, stage a preview and hold \"Flip\": the drawn opening changes and the note says \"Flip held\". \"Compare with A/B wipe\" reads unavailable in the palette with the reason that names the core change",
+   "from": "C15",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the History view (row 48) and click an entry; run \"Pin free view\" with `history`: the chip says \"pinned\"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run \"Return view to committed\" with `history`: the chip says \"committed\" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to \"After\" and hold \"Flip\": the stage shows \"BEFORE\" in the same place while it is held; with the side \"Both\" the control is off and says why.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "With `--d02` and no `--sample`, stage a preview and hold \"Flip\": the drawn opening changes and the note says \"Flip held\". \"Compare with A/B wipe\" reads unavailable in the palette with the reason that names the core change",
+     "kind": "hand",
+     "windows": [
+      "live"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 50,
+   "source": "12.6",
+   "text": "With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires",
+   "from": "C16",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires",
+     "kind": "hand",
+     "windows": [
+      "live",
+      "live-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 51,
+   "source": "12.6",
+   "text": "With `--d02`, the pointer on Global: hold Shift+V: the view presets' radial opens at the pointer; move to an entry and let V go: that preset is set and the border's switcher names it. Tap Shift+V: the menu stays open; Escape closes it. Do the same on Local with `--sample`. Check that V alone still opens the view radial, and say whether Shift+V is the key you want (the integrator's default)",
+   "from": "block 5, the default keys",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02`, the pointer on Global: hold Shift+V: the view presets' radial opens at the pointer; move to an entry and let V go: that preset is set and the border's switcher names it. Tap Shift+V: the menu stays open; Escape closes it.",
+     "kind": "hand",
+     "windows": [
+      "live"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "Do the same on Local with `--sample`. Check that V alone still opens the view radial, and say whether Shift+V is the key you want (the integrator's default)",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 52,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: stage a preview, open the preview view and set its side to \"After\"; hold K: the stage shows \"BEFORE\" in the same place and the key's notice says \"Flip held\"; let K go: it shows \"AFTER\" again. With the side \"Both\", K says why nothing flips. With no preview waiting, K does nothing. Run \"Flip preview view\" from the palette: it stays flipped until run again. Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default)",
+   "from": "block 5, the default keys",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: stage a preview, open the preview view and set its side to \"After\"; hold K: the stage shows \"BEFORE\" in the same place and the key's notice says \"Flip held\"; let K go: it shows \"AFTER\" again. With the side \"Both\", K says why nothing flips. With no preview waiting, K does nothing. Run \"Flip preview view\" from the palette: it stays flipped until run again.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default)",
+     "kind": "hand",
+     "windows": [
+      "live"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 53,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open Tasks and press \"Run task\": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way",
+   "from": "C17",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open Tasks and press \"Run task\": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 54,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says \"Not here\" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run \"Move pane\" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one \"Move pane\" row is enough",
+   "from": "C18",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says \"Not here\" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run \"Move pane\" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one \"Move pane\" row is enough",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 55,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and \"Save as\". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click \"Save as\", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a \"Blocks\" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click \"Session layout\" to turn the switch off. From the palette run \"Export layouts\" with a file name, then \"Check layout file\" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar",
+   "from": "C19",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and \"Save as\". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click \"Save as\", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a \"Blocks\" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click \"Session layout\" to turn the switch off. From the palette run \"Export layouts\" with a file name, then \"Check layout file\" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 56,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the History view, then from the palette run the sample script \"stacked\" (layout.6cs). Nothing moves; a chip \"Layout: Stacked\" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says \"Closes no pane\". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, \"Layout preview: Stacked\"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found",
+   "from": "C20",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the History view, then from the palette run the sample script \"stacked\" (layout.6cs). Nothing moves; a chip \"Layout: Stacked\" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says \"Closes no pane\". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, \"Layout preview: Stacked\"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 57,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads \"Layout: Analyse by 3; undo Ctrl+Alt+Z\" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it (\"+2 more\"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now",
+   "from": "C21",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads \"Layout: Analyse by 3; undo Ctrl+Alt+Z\" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it (\"+2 more\"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 58,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads \"Ctrl+B · Compile document · compiled\" with the lamp's word. Open the palette and type \"compile\": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with \"the session records live\", and Ctrl+B says nothing. Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right",
+   "from": "D9",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads \"Ctrl+B · Compile document · compiled\" with the lamp's word. Open the palette and type \"compile\": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with \"the session records live\", and Ctrl+B says nothing.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right",
+     "kind": "hand",
+     "windows": [
+      "live"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 59,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open endgame.sample-log from the document tabs and run \"Import a checked log\" from the palette. A bar across the top of the log's pane asks \"Import this log as the session?\" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads \"Imported endgame.sample-log: 3 moves · 01:23:45\" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with \"the file check did not pass: final hash does not match\". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward",
+   "from": "D10",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open endgame.sample-log from the document tabs and run \"Import a checked log\" from the palette. A bar across the top of the log's pane asks \"Import this log as the session?\" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads \"Imported endgame.sample-log: 3 moves · 01:23:45\" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with \"the file check did not pass: final hash does not match\". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 60,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: run \"Open document\" from the palette with with-layout.sample-log, then \"Use this log's layout\". The two main views stack, the log's pane stays at the right of them, and the notice reads \"Using the layout of with-layout.sample-log; the view and the preferences are as they were\". Open the History panel's layout list: the newest step reads \"Layout of with-layout.sample-log\". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with \"this log carries no layout\". Open other-model.sample-log: the row is greyed with \"the log does not pass model_match: model identity does not match\". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now",
+   "from": "D11",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: run \"Open document\" from the palette with with-layout.sample-log, then \"Use this log's layout\". The two main views stack, the log's pane stays at the right of them, and the notice reads \"Using the layout of with-layout.sample-log; the view and the preferences are as they were\". Open the History panel's layout list: the newest step reads \"Layout of with-layout.sample-log\". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with \"this log carries no layout\". Open other-model.sample-log: the row is greyed with \"the log does not pass model_match: model identity does not match\". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 61,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with \"Not here:\" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads \"mid.sample-log and endgame.sample-log\", \"Saved state: different in ... orbits, ... slots; 1 orbit unknown\", \"History: different; the last shared entry is 2, C02 R02\", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with \"a comparison needs two checked logs\". Press Close on the block: the right pane closes and the tab stays. From the palette run \"Compare with log\" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether \"unknown, not compared\" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed",
+   "from": "D12",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with \"Not here:\" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads \"mid.sample-log and endgame.sample-log\", \"Saved state: different in ... orbits, ... slots; 1 orbit unknown\", \"History: different; the last shared entry is 2, C02 R02\", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with \"a comparison needs two checked logs\". Press Close on the block: the right pane closes and the tab stays. From the palette run \"Compare with log\" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether \"unknown, not compared\" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 62,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: from the palette run \"Mount script panel\" with census.notebook. The right dock shows \"Census notebook\" with two cells, orbits and fibres, each with Run. Press Run on fibres: \"= 12\" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads \"= 12 · edited since this run\", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads \"= 12\" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas",
+   "from": "D13",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: from the palette run \"Mount script panel\" with census.notebook. The right dock shows \"Census notebook\" with two cells, orbits and fibres, each with Run. Press Run on fibres: \"= 12\" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads \"= 12 · edited since this run\", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads \"= 12\" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 63,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip \"saved\" and, above the log's text, a block: Back, a scrub and Forward, \"Saved state · after entry 2 of 2\", \"2 moves, 00:12:34\", the orbits line with \"1 unknown\", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads \"Preview · after entry 1 of 2\" and \"Entry 1: C01 R01\", and the chip still reads \"saved\". Drag the scrub to its left end: \"Preview · before entry 1 of 2\", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again",
+   "from": "D14",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip \"saved\" and, above the log's text, a block: Back, a scrub and Forward, \"Saved state · after entry 2 of 2\", \"2 moves, 00:12:34\", the orbits line with \"1 unknown\", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads \"Preview · after entry 1 of 2\" and \"Entry 1: C01 R01\", and the chip still reads \"saved\". Drag the scrub to its left end: \"Preview · before entry 1 of 2\", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 64,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: from the palette run \"Mount script panel\" with tools.cycles. The right dock shows \"Cycles\" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: \"12 pieces in 4 cycles: 4 of length 3\", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: \"No piece of O17 goes to another slot\", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head",
+   "from": "B13",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: from the palette run \"Mount script panel\" with tools.cycles. The right dock shows \"Cycles\" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: \"12 pieces in 4 cycles: 4 of length 3\", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: \"No piece of O17 goes to another slot\", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 65,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: from the palette run \"Mount script panel\" with tools.macro-facts. The right dock shows \"Macro facts\" with \"not run\", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads \"8 lines\", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and \"Other orbits: unknown\". Select Swap pair B in the Library: the slot reads \"stale\" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press \"Swap pair B\", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library",
+   "from": "B14",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: from the palette run \"Mount script panel\" with tools.macro-facts. The right dock shows \"Macro facts\" with \"not run\", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads \"8 lines\", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and \"Other orbits: unknown\". Select Swap pair B in the Library: the slot reads \"stale\" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press \"Swap pair B\", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 66,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with \"Query set\", \"Piece set\" or \"Position set\"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run \"Open focus layer\": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph",
+   "from": "D15",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with \"Query set\", \"Piece set\" or \"Position set\"; the macros' and the tools' rows are as before.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    },
+    {
+     "id": 2,
+     "text": "With a Jumble sample state bound, run \"Open focus layer\": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph",
+     "kind": "hand",
+     "windows": [
+      "sample-jumble"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 67,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: \"Changed on disk since the last exit · showing the contents at exit\", and under it \"Show file on disk\", \"Keep exit contents\" and \"Use file on disk\". From the palette run \"Save document\": it is refused, and the reason says to choose a version first. Press \"Show file on disk\": the text is the file's (one more line break at its end), the line says so, and the button reads \"Show exit contents\"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press \"Keep exit contents\": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run \"Save document\": the dot goes. Say whether the bar's words say plainly what each button does, whether \"Use file on disk\" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side",
+   "from": "D16",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: \"Changed on disk since the last exit · showing the contents at exit\", and under it \"Show file on disk\", \"Keep exit contents\" and \"Use file on disk\". From the palette run \"Save document\": it is refused, and the reason says to choose a version first. Press \"Show file on disk\": the text is the file's (one more line break at its end), the line says so, and the button reads \"Show exit contents\"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press \"Keep exit contents\": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run \"Save document\": the dot goes. Say whether the bar's words say plainly what each button does, whether \"Use file on disk\" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 68,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run \"Set current piece and destination\" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run \"Setup search\": the setup slot reads \"for p2561, the Target\" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or \"Add selected macro to Macro phase\" from the finder): the line names the word with Target p2561 and the two Buffers. Run \"Use setup row\" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads \"Net · passed\". Press Ctrl+Enter: the line reads \"Committed\", the history has one more entry, and the strip moves on. (A press within 0.4 s of the preview's change is refused because the preview has just changed. A hand is seldom that fast, and the Look Lab check holds the refusal, so this row does not ask for it.) Say whether the five steps can be found from LV8's card without the finder, which of \"Setup search\", \"Add selected macro to Macro phase\" and \"Use setup row\" should have a key, whether the refusal after a fast commit, if you met it, reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time)",
+   "from": "E12",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run \"Set current piece and destination\" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run \"Setup search\": the setup slot reads \"for p2561, the Target\" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or \"Add selected macro to Macro phase\" from the finder): the line names the word with Target p2561 and the two Buffers. Run \"Use setup row\" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads \"Net · passed\". Press Ctrl+Enter: the line reads \"Committed\", the history has one more entry, and the strip moves on. (A press within 0.4 s of the preview's change is refused because the preview has just changed. A hand is seldom that fast, and the Look Lab check holds the refusal, so this row does not ask for it.) Say whether the five steps can be found from LV8's card without the finder, which of \"Setup search\", \"Add selected macro to Macro phase\" and \"Use setup row\" should have a key, whether the refusal after a fast commit, if you met it, reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time)",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 69,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads \"Lock orbit O12 as a whole orbit.\" Hover a view, then hover O12's cell on the rail and press X (or run \"Set protected orbits\" with O12 from the finder): the status line reads \"Locked O12: whole orbit\", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance",
+   "from": "E11",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads \"Lock orbit O12 as a whole orbit.\" Hover a view, then hover O12's cell on the rail and press X (or run \"Set protected orbits\" with O12 from the finder): the status line reads \"Locked O12: whole orbit\", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 70,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: from the finder run \"Twist\", \"Check full effect\", \"Reuse steps\", \"Save frozen set\" and \"Change key\". Each answers \"not in this build yet\" on the status line, and nothing else changes. These are the rows that still block a level's fixture",
+   "from": "E11, B15, C25",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: from the finder run \"Twist\", \"Check full effect\", \"Reuse steps\", \"Save frozen set\" and \"Change key\". Each answers \"not in this build yet\" on the status line, and nothing else changes. These are the rows that still block a level's fixture",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 71,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field \"Macro name\" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run \"Save as macro\" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected",
+   "from": "B15",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field \"Macro name\" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run \"Save as macro\" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 72,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field \"Macro name\" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have",
+   "from": "B16",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field \"Macro name\" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 73,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: put the pointer on a cell of the orbit rail and press the finder's key. A line under the query reads \"For orbit\" and the orbit's name, and the list holds only that orbit's commands. Run the row that switches the working orbit: the working orbit is that orbit. Open it again on a cell and press \"Show all\": every command is listed; press it again: the orbit's commands. Click a macro in the Library, keep the pointer on its row and press the finder's key: the line names the macro, and the \"Preview\" row previews it. Say which key \"Show all\" should have, whether the pointer or the keyboard being on a thing reads as \"over a selection\", and whether the rows that say they do not take the selection in this build should be listed",
+   "from": "A22",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: put the pointer on a cell of the orbit rail and press the finder's key. A line under the query reads \"For orbit\" and the orbit's name, and the list holds only that orbit's commands. Run the row that switches the working orbit: the working orbit is that orbit. Open it again on a cell and press \"Show all\": every command is listed; press it again: the orbit's commands. Click a macro in the Library, keep the pointer on its row and press the finder's key: the line names the macro, and the \"Preview\" row previews it. Say which key \"Show all\" should have, whether the pointer or the keyboard being on a thing reads as \"over a selection\", and whether the rows that say they do not take the selection in this build should be listed",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 74,
+   "source": "12.6",
+   "text": "With `--d02 --sample` in a window narrower than 1440 px (the left dock is folded to its rail): preview a Library macro alone, press Promote in the commit bar and save it under a name. The Library opens over the fold and shows the new row. Say whether the panel covers anything the save needs (the commit bar, the preview) and whether it should close again by itself",
+   "from": "B15",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample` in a window narrower than 1440 px (the left dock is folded to its rail): preview a Library macro alone, press Promote in the commit bar and save it under a name. The Library opens over the fold and shows the new row. Say whether the panel covers anything the save needs (the commit bar, the preview) and whether it should close again by itself",
+     "kind": "hand",
+     "windows": [
+      "sample-1280"
+     ],
+     "note": "A window narrower than 1440 px: the runner opens it at 1280x720."
+    }
+   ]
+  },
+  {
+   "row": 75,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have",
+   "from": "C25",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 76,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry \"selected\" when no block is selected in the Library.",
+   "from": "C22",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the Library and select Corner block. A square with S stands before its name, and beside its outline in each view that shows it. Protect each of the three positions its pieces sit at (set the Target to the position and press X): after the third a square with P joins the S, in the Library and in the views. Select a macro again: the S leaves the block and the P stays. Press C, so that the piece at the Target joins the working orbit's Home block: Global outlines that block with an S beside its square. Judge whether the squares read at this size beside a small outline, whether they crowd the outline's own square, and whether the Home block should carry \"selected\" when no block is selected in the Library.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 77,
+   "source": "12.6",
+   "text": "With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen.",
+   "from": "D17",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`, from the capture workflow's pictures of a glance script (`d03-e-glance-s1` to `s6`) or from a window that plays one: compare a state's `normal` frame with its `rail-ticks` frame and with its `strip-row` frame. In the tick frame a short tick stands at the rail's top and bottom edges before the cells at 5, 10, 15, 20, 25 and 30, and nowhere else. In the row frame the views are stacked and the strip lies as a row between them. Decide for each comparison whether the other arm reads faster or surer at a glance (ADR-D03.27, .31), and say whether the tick is large enough to be seen.",
+     "kind": "hand",
+     "windows": [],
+     "play": [
+      "d03-e-glance-s1",
+      "d03-e-glance-s2",
+      "d03-e-glance-s3",
+      "d03-e-glance-s4",
+      "d03-e-glance-s5",
+      "d03-e-glance-s6"
+     ],
+     "note": "No window of its own: the capture workflow's pictures, or w to watch a glance script play (d02_run.py)."
+    }
+   ]
+  },
+  {
+   "row": 78,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the finder and run \"Start or pause timer\". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line",
+   "from": "B17",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the finder and run \"Start or pause timer\". The Timer cell's lamp lights and its time counts. Run the row again: the lamp goes out and the time stays. Run it a third time: the time goes on from where it stopped. Press the cell's own button: it pauses and starts the same timer. Say which key the row should have (ADR-D01.71 gives the Timer one key and names none), and whether a start or a pause should say a word on the status line",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 79,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: put the pointer on the mark \"rotation\" on Global's border. The pointer is a hand and the tooltip ends \"Click to unlink.\" Click it: the mark on both borders reads \"rotation unlinked\", and a drag in Local turns Local alone. Click the mark on Local's border: both read \"rotation\" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have",
+   "from": "C24",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: put the pointer on the mark \"rotation\" on Global's border. The pointer is a hand and the tooltip ends \"Click to unlink.\" Click it: the mark on both borders reads \"rotation unlinked\", and a drag in Local turns Local alone. Click the mark on Local's border: both read \"rotation\" again and the views turn together. Say whether a click on a border mark is expected, whether the mark reads as something to click before the pointer is on it, and which key, if any, the link should have",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 80,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the finder and run \"Jump to orbit by number\". The rail shows \"O__\" beside its label. Type 1 and 2: the working orbit becomes O12 and the \"O__\" goes. Run the row again, type 0 and press Esc: nothing changes and the \"O__\" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row.",
+   "from": "A23",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the finder and run \"Jump to orbit by number\". The rail shows \"O__\" beside its label. Type 1 and 2: the working orbit becomes O12 and the \"O__\" goes. Run the row again, type 0 and press Esc: nothing changes and the \"O__\" goes. Hold O and type two digits, then let go: the held key works as before. Say whether the armed jump is easy to notice, whether it should let go after a few seconds without a digit, and which key should carry the row.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 81,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, \"Wide views\" and \"Plain\", join the layout bar, the window shows Wide views, and the line says \"Loaded 2 layouts\". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is.",
+   "from": "A20",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: open the finder, type `> theme.select paper` and run it. The window turns to the paper family. Run `> file.layout.apply sample-layouts.json`: two tabs, \"Wide views\" and \"Plain\", join the layout bar, the window shows Wide views, and the line says \"Loaded 2 layouts\". Press the layout undo: the window shows the layout it left, and the two tabs stay. Say whether loaded layouts that stay after the undo are what you expect, and whether a loaded file should show its first layout or leave the window as it is.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 82,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in \"…\" (a move under a History entry does). Rest the pointer on that line: the status line of the view the keys go to reads the line's whole text, and the other view's line does not change. Move the pointer off: the status line is the view's own again. A line that is drawn whole changes nothing. Say whether the status line is the right place beside the tooltip, which shows the same text a moment later, and whether a long text that wraps the status line over several rows moves the view too much.",
+   "from": "A21",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: narrow the window, or a side panel, until a line in a panel ends in \"…\" (a move under a History entry does). Rest the pointer on that line: the status line of the view the keys go to reads the line's whole text, and the other view's line does not change. Move the pointer off: the status line is the view's own again. A line that is drawn whole changes nothing. Say whether the status line is the right place beside the tooltip, which shows the same text a moment later, and whether a long text that wraps the status line over several rows moves the view too much.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 83,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: look under each view's status line. A row names the view's gestures, each with a small icon: \"drag: turn\", \"right drag: turn in 4D\", \"wheel: zoom\", \"Ctrl+drag: pan\" and \"click: select\"; rest the pointer on the row and the tooltip adds the menu and, in Global, the twist keys. Turn the wheel in Global: its status line ends with the zoom, as \"zoom ×1.33\". Turn the wheel in Local as far in as it goes: if the line reads \"zoom ×16 asked, ×14.2 drawn\", the core's limit stopped the zoom before the wheel's. Say whether the icons read as a drag, a wheel and a click, whether the five gestures are the right five in the right order, whether the row costs the view too much height, and whether the zoom should show when the view draws what was asked.",
+   "from": "C23",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: look under each view's status line. A row names the view's gestures, each with a small icon: \"drag: turn\", \"right drag: turn in 4D\", \"wheel: zoom\", \"Ctrl+drag: pan\" and \"click: select\"; rest the pointer on the row and the tooltip adds the menu and, in Global, the twist keys. Turn the wheel in Global: its status line ends with the zoom, as \"zoom ×1.33\". Turn the wheel in Local as far in as it goes: if the line reads \"zoom ×16 asked, ×14.2 drawn\", the core's limit stopped the zoom before the wheel's. Say whether the icons read as a drag, a wheel and a click, whether the five gestures are the right five in the right order, whether the row costs the view too much height, and whether the zoom should show when the view draws what was asked.",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  },
+  {
+   "row": 84,
+   "source": "12.6",
+   "text": "With `--d02 --sample`: set the Script layout, so the editor is beside the views, and click a sticker in Global. Press the left button on a sticker of the selected piece and drag it over the editor's text: a small label such as \"sticker(41)\" follows the pointer, the camera does not turn, and the release writes the reference into the text where the pointer is. Press on any other sticker, or on empty space, and drag: the camera turns as before. Click the selected piece without moving: it is still a click. Do the same from Local. Say whether a drag from the selected piece should carry its reference in place of turning the camera, whether the reference should name the sticker, the piece or the cell, and whether the gesture is easy to find (the view's row names it on its tooltip, \"selection drag: reference\").",
+   "from": "D18",
+   "kind": "hand",
+   "parts": [
+    {
+     "id": 1,
+     "text": "With `--d02 --sample`: set the Script layout, so the editor is beside the views, and click a sticker in Global. Press the left button on a sticker of the selected piece and drag it over the editor's text: a small label such as \"sticker(41)\" follows the pointer, the camera does not turn, and the release writes the reference into the text where the pointer is. Press on any other sticker, or on empty space, and drag: the camera turns as before. Click the selected piece without moving: it is still a click. Do the same from Local. Say whether a drag from the selected piece should carry its reference in place of turning the camera, whether the reference should name the sticker, the piece or the cell, and whether the gesture is easy to find (the view's row names it on its tooltip, \"selection drag: reference\").",
+     "kind": "hand",
+     "windows": [
+      "sample"
+     ]
+    }
+   ]
+  }
+ ],
+ "d02_r5": {
+  "source": "docs/architecture/1.0/renderer/ADR-R01-R5-jumble-rows.md, sections 3 and 4",
+  "method": {
+   "runs": 3,
+   "trace_s": 192,
+   "warmup_s": 12,
+   "window_s": 180,
+   "run": "python -B tools/perf/d02/presentmon_run.py run --row ROW --runs 1 --declare overclock=... --declare frame_generation=... --foreground --build BUILD --out-root OUT, once per cold run, each after the quiet-machine wait",
+   "score": "python -B tools/perf/d02/presentmon_gate.py --row ROW RUN1 RUN2 RUN3 --out pm-row.json",
+   "records": "pm-conditions.json and clocks.csv with each run (the gate's conditions and the build identity), PresentMon's capture, pm-row.json with the verdict"
+  },
+  "scenes": [
+   {
+    "scene": "G4",
+    "route_row": "G4",
+    "r5_rows": [
+     2
+    ],
+    "script": "gate-g4",
+    "state": "deep-2",
+    "panes": 2,
+    "sweeps": true,
+    "turns": false,
+    "turns_with_camera": false,
+    "text": "Global chain, Local slice, twists of the named cap",
+    "kind": "gate"
+   },
+   {
+    "scene": "G5",
+    "route_row": "G5S",
+    "r5_rows": [
+     2
+    ],
+    "script": "gate-g5s",
+    "state": "deep-2",
+    "panes": 2,
+    "sweeps": true,
+    "turns": true,
+    "turns_with_camera": false,
+    "text": "Global chain, Local raw view, twists of the named cap swept, the camera turning",
+    "kind": "gate"
+   },
+   {
+    "scene": "G6",
+    "route_row": "G6",
+    "r5_rows": [
+     1
+    ],
+    "script": "gate-g6",
+    "state": "deep-2",
+    "panes": 2,
+    "sweeps": true,
+    "turns": false,
+    "turns_with_camera": false,
+    "text": "Global ring sheet, Local chain carrying the sweeps",
+    "kind": "gate"
+   },
+   {
+    "scene": "G7",
+    "route_row": "G7T",
+    "r5_rows": [
+     3
+    ],
+    "script": "gate-g7t",
+    "state": "deep-2",
+    "panes": 2,
+    "sweeps": true,
+    "turns": true,
+    "turns_with_camera": true,
+    "text": "Global Hopf rings turning with the camera, Local chain carrying the sweeps",
+    "kind": "gate"
+   },
+   {
+    "scene": "G10",
+    "route_row": "G10S",
+    "r5_rows": [
+     2
+    ],
+    "script": "gate-g10s",
+    "state": "deep-2",
+    "panes": 3,
+    "sweeps": true,
+    "turns": true,
+    "turns_with_camera": false,
+    "text": "Global chain, Local slice with the split held, twists swept, the camera turning",
+    "kind": "gate"
+   },
+   {
+    "scene": "G11",
+    "route_row": "G11S",
+    "r5_rows": [
+     1,
+     2
+    ],
+    "script": "gate-g11s",
+    "state": "deep-2",
+    "panes": 3,
+    "sweeps": true,
+    "turns": false,
+    "turns_with_camera": false,
+    "text": "Global ring sheet, Local raw view with the antipode, twists swept",
+    "kind": "gate"
+   }
+  ],
+  "left_out": [
+   {
+    "r5_row": 4,
+    "scenes": [
+     "G1",
+     "G9",
+     "G8",
+     "RPI79"
+    ],
+    "reason": "blocked: D02-18, the contact tint lost on adoption, is still open in K2. RPI79, the advertised combination of views in one run (section 4, item 5), carries the same tint and its adoption check, so it waits with row 4"
+   },
+   {
+    "r5_row": 5,
+    "scenes": [],
+    "reason": "no geometry: the exposed-face tint has no geometry and no gate row yet (J10)"
+   }
+  ]
+ }
+}
