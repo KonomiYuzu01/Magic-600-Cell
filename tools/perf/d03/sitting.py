@@ -1,7 +1,8 @@
 """ADR-D03's device sitting on the owner's machine, in order, with one command.
 
-    python -B tools/perf/d03/sitting.py [--only scripted|hand|gate|d02-r5] [--resume STAMP] [--build DIR]
-                                        [--dry-run] [--rehearse] [--skip-build-check] [--quiet-limit S] [--seed N]
+    python -B tools/perf/d03/sitting.py [--only scripted|hand|hand-input|hand-look|gate|d02-r5] [--resume STAMP]
+                                        [--build DIR] [--dry-run] [--rehearse] [--skip-build-check]
+                                        [--quiet-limit S] [--seed N]
 
 The rows are tools/perf/d03/rows.json (make_rows.py writes it from docs/progress/1.0/adr-d03-build-framework.md:
 section 2's "GS. The gate sitting", rows 1 to 11, and section 12.6's "The owner's sitting", rows 12 on). Each row is
@@ -15,7 +16,10 @@ cut into parts, and each part is scripted, hand, gate or missing. The phases, in
 (b) The scripted parts, unattended: each script once, through renderer/shell/d02_run.py with the build, into its own
     new run folder. Its exit code (0 pass, 1 fail, 2 refused), its PASS or FAIL line and its folder are recorded.
     Leave the machine alone: a click into a window fails that script's run (the owner's window rule).
-(c) The hand parts, guided. The parts are grouped by the product window they need (rows.json "windows"), so each
+(c) The hand parts that need input, guided (rows.json "needs"; owner, 9 December 2026: the look parts move to K2's
+    wiring round 1, checked there from the capture workflow's screenshots with a Gemini pre-check, so the sitting
+    never asks them; --only hand-look walks them on request, and the summary lists the unanswered ones as "moved",
+    never as not run or missing). The parts are grouped by the product window they need (rows.json "windows"), so each
     window opens once: launch.py with --frame and the window's flags, a new run folder each time, and the shell's
     fresh copy of its session fixture. A --d02 window never takes the focus: click into it to act, and back into this
     console to answer. For each part the row's number and text are printed, and one line is read:
@@ -30,8 +34,10 @@ cut into parts, and each part is scripted, hand, gate or missing. The phases, in
 (d) The gate parts, last: after the owner's start and the quiet-machine wait (work/experiments/c9-present-probe/
     run_probe.py --check-only, every 15 s, up to --quiet-limit seconds; a wait that runs out is logged and the run
     goes on, as tools/perf/c9/unattended.ps1 does), each gate part whose rows.json entry names a gate_d02.py row runs
-    renderer/shell/gate_d02.py --row ID --foreground (the method of gate_d02.py and tools/perf/d02/gate_row.py). A
-    gate part that names no gate_d02.py row is recorded as missing: nothing stands in for it.
+    renderer/shell/gate_d02.py --row ID --foreground once (the method of gate_d02.py and tools/perf/d02/gate_row.py),
+    then, when it names a presentmon_row, three cold runs on the PresentMon route scored together, as (e) runs a
+    scene. The part passes only when both pass. A gate part that names no gate_d02.py row is recorded as missing:
+    nothing stands in for it.
 (e) ADR-D02's open PresentMon reruns (rows.json "d02_r5": R5 rows 1 to 3 of
     docs/architecture/1.0/renderer/ADR-R01-R5-jumble-rows.md, by its section 4), after the gate parts, so that the
     owner sits once. The owner declares once whether the GPU's overclock and frame generation are off (recorded as
@@ -43,10 +49,12 @@ cut into parts, and each part is scripted, hand, gate or missing. The phases, in
     GPU driver event (presentmon_run.py's exit 6) stops the D02 part.
 
 Then summary.json and summary.md in the same folder: every row with its kind and result (pass, fail, note, skip,
-missing, not run), the counts by kind and result, the D02 scenes, the head and the build identity. sitting.log has
+missing, not run, moved), the counts by kind and result, the look parts under "moved to K2 wiring round 1 (owner,
+9 December 2026)", the D02 scenes, the head and the build identity. sitting.log has
 one line per step. A failing step is recorded and the sitting goes on; a failing row is never tuned away.
 
---only runs (a) and that phase (gate: D03's gate parts; d02-r5: the D02 scenes). --rehearse runs only (a) and (b),
+--only runs (a) and that phase (hand or hand-input: the input parts; hand-look: the look parts; gate: D03's gate
+parts; d02-r5: the D02 scenes). --rehearse runs only (a) and (b),
 for a free GitHub Windows runner: the runner has no
 GPU, so its scripted results are a rehearsal of the flow, never evidence. --dry-run prints every command and the
 walkthrough's windows and rows, and creates and launches nothing. --skip-build-check skips (a) (for a dry run off
@@ -86,7 +94,11 @@ GATE = "renderer/shell/gate_d02.py"
 PROBE = "work/experiments/c9-present-probe/run_probe.py"
 PM_RUN = "tools/perf/d02/presentmon_run.py"
 PM_GATE = "tools/perf/d02/presentmon_gate.py"
+# The default run's phases after the build; "hand" walks the input parts only (owner, 9 December 2026).
 PHASES = ("scripted", "hand", "gate", "d02-r5")
+# What --only takes: "hand-input" is "hand"; "hand-look" walks the look parts, never part of the default run.
+ONLY = ("scripted", "hand", "hand-input", "hand-look", "gate", "d02-r5")
+HAND_NEEDS = {"hand": "input", "hand-input": "input", "hand-look": "look"}
 # The palette's command list: the command table and the rows the product registers beside it (CommandPalette).
 PALETTE = ("docs/progress/1.0/command-table.json", "tools/looklab/data/design/command-rows-d02.json",
            "tools/looklab/data/design/command-rows-d03.json", "tools/looklab/data/design/command-rows-draft.json")
@@ -95,8 +107,11 @@ ANSWERS = "answers.json"
 ANSWERS_FORMAT = "magic600-d03-sitting-answers/1"
 SUMMARY_FORMAT = "magic600-d03-sitting-summary/1"
 PASS, FAIL, NOTE, SKIP, MISSING, NOT_RUN = "pass", "fail", "note", "skip", "missing", "not run"
+# A look part the sitting does not walk and nobody answered (owner, 9 December 2026: rows.json "needs").
+MOVED = "moved"
+MOVED_HEADING = "moved to K2 wiring round 1 (owner, 9 December 2026)"
 # A part's or a row's result from several: the first of these that occurs.
-PRECEDENCE = (FAIL, MISSING, NOT_RUN, SKIP, NOTE, PASS)
+PRECEDENCE = (FAIL, MISSING, NOT_RUN, SKIP, NOTE, MOVED, PASS)
 ANSWERED = (PASS, FAIL, NOTE)
 VERDICTS = {"p": PASS, "pass": PASS, "f": FAIL, "fail": FAIL, "n": NOTE, "note": NOTE, "s": SKIP, "skip": SKIP}
 ACTIONS = {"o": "open", "open": "open", "w": "watch", "watch": "watch", "q": "quit", "quit": "quit"}
@@ -191,12 +206,13 @@ def scripted_items(rows: dict) -> list[dict]:
     return list(items.values())
 
 
-def hand_items(rows: dict) -> list[dict]:
-    """Every hand part in every window it needs; a part with no window is asked once, after the windows."""
+def hand_items(rows: dict, needs: str | None = None) -> list[dict]:
+    """Every hand part (with `needs`, those that need it: input or look) in every window it needs; a part with no
+    window is asked once, after the windows."""
     items = []
     for row in rows["rows"]:
         for part in row["parts"]:
-            if part["kind"] != "hand":
+            if part["kind"] != "hand" or (needs is not None and part.get("needs", "input") != needs):
                 continue
             for window in part.get("windows") or [None]:
                 key = f"{row['row']}.{part['id']}" + (f"@{window}" if window else "")
@@ -605,13 +621,23 @@ class Sitting:
         self.save()
         self.log(f"watch/{name}", code, self.rel(out))
 
-    def walkthrough(self) -> None:
-        items = [item for item in hand_items(self.rows)
+    def walkthrough(self, needs: str = "input") -> None:
+        """The guided walk of the hand parts that need `needs` (input by default; look with --only hand-look)."""
+        items = [item for item in hand_items(self.rows, needs)
                  if (self.answers["hand"].get(item["key"]) or {}).get("result") not in ANSWERED]
         order = walk_order(self.rows, items)
         windows = [window for window, _ in order if window]
-        self.say(f"(c) {len(items)} hand parts in {len(windows)} product windows"
-                 f"{' and without a window' if order and order[-1][0] is None else ''}. {HELP}.")
+        def parts(listed: list[dict], need: str) -> str:
+            count = len({(item["row"], item["part"]["id"]) for item in listed})
+            return f"{count} hand parts that need {need} ({len(listed)} answers)"
+
+        self.say(f"(c) {parts(items, needs)} in {len(windows)} product windows"
+                 f"{' and without a window' if order and order[-1][0] is None else ''}. A part is asked in each of "
+                 f"its windows. {HELP}.")
+        if needs == "input":
+            looks = hand_items(self.rows, "look")
+            self.say(f"    The {parts(looks, 'look')} are not walked: {MOVED_HEADING} (--only hand-look walks "
+                     "them).")
         number = 0
         for window, group in order:
             self.say("")
@@ -640,19 +666,30 @@ class Sitting:
 
     # ---- (d) the gate parts ----------------------------------------------------------------------------------------
     def runnable_gates(self) -> list[dict]:
-        """The gate parts whose rows.json entry names a gate_d02.py row, with that row's state."""
+        """The gate parts whose rows.json entry names a gate_d02.py row, with that row's state and its row on the
+        PresentMon route (presentmon_row), when the entry names one."""
         named = [item for item in gate_items(self.rows) if item["part"]["gate"].get("gate_d02_row")]
         if not named:
             return []
         sys.path.insert(0, str(ROOT / "renderer" / "shell"))
         import gate_d02  # noqa: E402  (renderer/shell; imported only when a gate part names a row)
+        routes = self.route_rows() if any(item["part"]["gate"].get("presentmon_row") for item in named) else {}
         runnable = []
         for item in named:
-            row = item["part"]["gate"]["gate_d02_row"]
+            row, route = item["part"]["gate"]["gate_d02_row"], item["part"]["gate"].get("presentmon_row")
             if row not in gate_d02.ROWS:
                 raise Refused(f"row {item['row']}: gate_d02.py has no row {row}")
-            runnable.append({**item, "gate_row": row, "state": gate_d02.ROWS[row]["state"]})
+            if route and route not in routes:
+                raise Refused(f"row {item['row']}: presentmon_gate.py has no row {route}")
+            runnable.append({**item, "gate_row": row, "route_row": route, "state": gate_d02.ROWS[row]["state"]})
         return runnable
+
+    @staticmethod
+    def route_rows() -> dict:
+        """The PresentMon route's rows (tools/perf/d02/presentmon_gate.py ROWS)."""
+        sys.path.insert(0, str(ROOT / "tools" / "perf" / "d02"))
+        import presentmon_gate  # noqa: E402  (tools/perf/d02)
+        return presentmon_gate.ROWS
 
     def wait_quiet(self) -> None:
         command = [self.python, "-B", PROBE, "--check-only"]
@@ -683,42 +720,104 @@ class Sitting:
             self.sleep(QUIET_STEP_S)
             elapsed += QUIET_STEP_S
 
+    @staticmethod
+    def gate_done(record: dict | None) -> bool:
+        """A gate part's runs are all recorded: gate_d02.py's run, and the PresentMon route's score when it has one."""
+        if not record or record.get("result") == MISSING:
+            return bool(record)
+        return "exit" in record and (not record.get("route_row") or (record.get("pm") or {}).get("result") in
+                                     (PASS, FAIL))
+
+    def gate_minutes(self, items: list[dict]) -> float | None:
+        """presentmon_run.py's own estimates (DRAFT, from the sitting of 27 November 2026): gate_d02.py's run of the
+        row's 70 s, and the PresentMon route's three cold runs."""
+        try:
+            sys.path.insert(0, str(ROOT / "tools" / "perf" / "d02"))
+            import presentmon_run  # noqa: E402  (tools/perf/d02)
+            minutes = 0.0
+            for item in items:
+                spec = presentmon_run.presentmon_gate.ROWS.get(item.get("route_row") or "", {})
+                overhead = presentmon_run.OVERHEAD_MIN.get(item["state"], presentmon_run.OVERHEAD_MIN["deep-2"])
+                minutes += overhead + 70 * presentmon_run.STRETCH[bool(spec.get("turns"))] / 60
+                if item.get("route_row"):
+                    minutes += presentmon_run.run_minutes(item["route_row"]) * D02_RUNS
+            return round(minutes, 1)
+        except Exception:  # an estimate only: its absence stops nothing
+            return None
+
     def run_gates(self) -> None:
-        items = [item for item in gate_items(self.rows) if item["key"] not in self.answers["gates"]]
+        records = self.answers["gates"]
+        items = gate_items(self.rows)
         runnable = {item["key"]: item for item in self.runnable_gates()}
         for item in items:
-            if item["key"] not in runnable:
-                reason = item["part"]["gate"]["missing"]
-                if self.dry:
-                    self.say(f"  [gate row {item['row']}] missing: {reason}")
-                    continue
-                self.answers["gates"][item["key"]] = {"row": item["row"], "part": item["part"]["id"],
-                                                      "result": MISSING, "note": reason, "at": utc(self.now())}
-                self.save()
-                self.log(f"gate/{item['key']}", "missing", None, "no gate script")
-        todo = [runnable[item["key"]] for item in items if item["key"] in runnable]
-        self.say(f"(d) {len(todo)} gate parts to run; {len(items) - len(todo)} name no gate script.")
+            if item["key"] in runnable or item["key"] in records:
+                continue
+            reason = item["part"]["gate"].get("missing") or "rows.json names no gate_d02.py row for it"
+            if self.dry:
+                self.say(f"  [gate row {item['row']}] missing: {reason}")
+                continue
+            records[item["key"]] = {"row": item["row"], "part": item["part"]["id"], "result": MISSING, "note": reason,
+                                    "at": utc(self.now())}
+            self.save()
+            self.log(f"gate/{item['key']}", "missing", None, "no gate script")
+        todo = [runnable[item["key"]] for item in items
+                if item["key"] in runnable and not self.gate_done(records.get(item["key"]))]
+        minutes = self.gate_minutes(todo)
+        self.say(f"(d) {len(todo)} gate parts to run: gate_d02.py once, then {D02_RUNS} PresentMon cold runs each"
+                 + (f", about {minutes:.0f} min unattended" if minutes else "")
+                 + f"; {len(items) - len(runnable)} name no gate script.")
         if not todo:
             return
         self.owner_start()
         for item in todo:
-            self.wait_quiet()
-            out = self.folder / "gate" / f"row-{item['key']}"
-            command = [self.python, "-B", GATE, "--row", item["gate_row"], "--foreground", "--out", str(out),
-                       "--build", str(self.build)]
-            if self.dry:
-                self.say(f"  [gate row {item['row']}] {self.shown(command)}")
-                continue
-            out.parent.mkdir(parents=True, exist_ok=True)
-            code, seconds, lines = self.run_logged(command, out.parent / f"{out.name}.log", GATE_CAP_S)
-            result, why = GATE_EXITS.get(code, (FAIL, f"exit {code}"))
-            line = next((text.strip() for text in reversed(lines) if text.startswith("D02_GATE")), "")
-            self.answers["gates"][item["key"]] = {"row": item["row"], "part": item["part"]["id"], "result": result,
-                                                  "gate_row": item["gate_row"], "exit": code, "line": line,
-                                                  "note": why, "out": self.rel(out), "seconds": seconds,
-                                                  "at": utc(self.now())}
+            record = records.get(item["key"]) or {"row": item["row"], "part": item["part"]["id"],
+                                                  "gate_row": item["gate_row"], "route_row": item["route_row"]}
+            if "exit" not in record:
+                self.run_gate_row(item, record)
+        pm_todo = [item for item in todo if item["route_row"]
+                   and ((records.get(item["key"]) or {}).get("pm") or {}).get("result") not in (PASS, FAIL)]
+        if not pm_todo:
+            return
+        folder = self.folder / "gate"
+        if not self.pm_check([item["route_row"] for item in pm_todo], folder, "gate/pm-check"):
+            for item in pm_todo:
+                records[item["key"]]["pm"] = {"route_row": item["route_row"], "result": NOT_RUN, "at": utc(self.now()),
+                                              "note": "presentmon_run.py check found a missing prerequisite "
+                                                      "(gate/check.log)"}
             self.save()
-            self.log(f"gate/{item['key']}", code, self.rel(out), line or why)
+            return
+        declared = self.declarations()
+        for index, item in enumerate(pm_todo):
+            pm = {"route_row": item["route_row"], "runs": {}} if self.dry else \
+                records[item["key"]].setdefault("pm", {"route_row": item["route_row"], "runs": {}})
+            label = f"gate/{item['key']}/pm"
+            if self.run_pm(item["route_row"], pm, folder / f"row-{item['key']}-pm", label,
+                           f"gate row {item['row']} {item['route_row']}", declared) == PM_GPU_EVENT:
+                for later in pm_todo[index + 1:]:
+                    records[later["key"]]["pm"] = {"route_row": later["route_row"], "result": NOT_RUN,
+                                                   "note": "the gate phase's PresentMon runs stopped at a GPU driver "
+                                                           "event", "at": utc(self.now())}
+                self.save()
+                return
+
+    def run_gate_row(self, item: dict, record: dict) -> None:
+        """gate_d02.py's one run of the part's row, after the quiet wait, into `record` (the answers' gate record)."""
+        self.wait_quiet()
+        out = self.folder / "gate" / f"row-{item['key']}"
+        command = [self.python, "-B", GATE, "--row", item["gate_row"], "--foreground", "--out", str(out),
+                   "--build", str(self.build)]
+        if self.dry:
+            self.say(f"  [gate row {item['row']} {item['gate_row']}] {self.shown(command)}")
+            return
+        out.parent.mkdir(parents=True, exist_ok=True)
+        code, seconds, lines = self.run_logged(command, out.parent / f"{out.name}.log", GATE_CAP_S)
+        result, why = GATE_EXITS.get(code, (FAIL, f"exit {code}"))
+        line = next((text.strip() for text in reversed(lines) if text.startswith("D02_GATE")), "")
+        record.update(result=result, exit=code, line=line, note=why, out=self.rel(out), seconds=seconds,
+                      at=utc(self.now()))
+        self.answers["gates"][item["key"]] = record
+        self.save()
+        self.log(f"gate/{item['key']}", code, self.rel(out), line or why)
 
     def owner_start(self) -> None:
         """The owner's start, once, before the first measured run of (d) or (e)."""
@@ -733,6 +832,70 @@ class Sitting:
                      "until the sitting prints its summary. ")
         except EOFError:
             raise Stopped() from None
+
+    # ---- the PresentMon route (gate parts and ADR-D02's R5 reruns) --------------------------------------------------
+    def pm_check(self, route_rows: list[str], folder: Path, step: str) -> bool:
+        """presentmon_run.py check for the rows; False when it found a missing prerequisite (its log in `folder`)."""
+        check = [self.python, "-B", PM_RUN, "check"] + [a for row in route_rows for a in ("--row", row)]
+        if self.dry:
+            self.say(f"  [PresentMon check] {self.shown(check)}")
+            return True
+        folder.mkdir(parents=True, exist_ok=True)
+        code, _, _ = self.run_logged(check, folder / "check.log", 600)
+        self.log(step, code, f"{self.rel(folder)}/check.log")
+        return code == 0
+
+    def run_pm(self, route_row: str, record: dict, folder: Path, step: str, said: str, declared: list[str]):
+        """A row's three cold runs on the PresentMon route, each after the quiet wait, then their score, into `record`
+        (its "runs", then its result, line and record file); PM_GPU_EVENT when a run stopped at a GPU driver event."""
+        record.setdefault("runs", {})
+        stopped = False
+        for number in range(1, D02_RUNS + 1):
+            if str(number) in record["runs"]:
+                continue
+            self.wait_quiet()
+            out_root = folder / f"cold-{number}"
+            command = [self.python, "-B", PM_RUN, "run", "--row", route_row, "--runs", "1"]
+            command += [a for value in declared for a in ("--declare", value)]
+            command += ["--foreground", "--build", str(self.build), "--out-root", str(out_root)]
+            if self.dry:
+                self.say(f"  [{said} run {number}] {self.shown(command)}")
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            code, seconds, lines = self.run_logged(command, folder / f"cold-{number}.log", PM_RUN_CAP_S)
+            runs = sorted(out_root.glob("*/run-1"))
+            line = next((text.strip() for text in reversed(lines) if text.startswith("D02_PM_")), "")
+            record["runs"][str(number)] = {"exit": code, "folder": self.rel(runs[-1]) if runs else None,
+                                           "line": line, "seconds": seconds, "at": utc(self.now())}
+            self.save()
+            self.log(f"{step}/run-{number}", code, self.rel(runs[-1]) if runs else None, line)
+            if code == PM_GPU_EVENT:
+                stopped = True
+                break
+        if self.dry:
+            score = [self.python, "-B", PM_GATE, "--row", route_row, "<run 1>", "<run 2>", "<run 3>", "--out",
+                     str(folder / "pm-row.json")]
+            self.say(f"  [{said} score] {self.shown(score)}")
+            return None
+        folders = [self.root / run["folder"] for run in record["runs"].values() if run.get("folder")]
+        if not folders:
+            record.update(result=FAIL, note="no run folder was written", at=utc(self.now()))
+        else:
+            out = folder / "pm-row.json"
+            if out.exists():
+                out = folder / f"pm-row-{len(list(folder.glob('pm-row*.json'))) + 1}.json"
+            command = [self.python, "-B", PM_GATE, "--row", route_row, *map(str, folders), "--out", str(out)]
+            code, _, lines = self.run_logged(command, folder / "score.log", 600)
+            result, why = PM_EXITS.get(code, (FAIL, f"exit {code}"))
+            line = next((text.strip() for text in reversed(lines) if text.startswith("D02_PM_GATE")), "")
+            note = "; ".join(part for part in (why, "stopped at a GPU driver event" if stopped else None,
+                                               f"{len(folders)} of {D02_RUNS} runs" if len(folders) < D02_RUNS else None)
+                             if part)
+            record.update(result=result, exit=code, line=line, note=note or None, record=self.rel(out),
+                          at=utc(self.now()))
+            self.log(step, code, self.rel(out), line or why)
+        self.save()
+        return PM_GPU_EVENT if stopped else None
 
     # ---- (e) ADR-D02's R5 reruns -----------------------------------------------------------------------------------
     def d02_scenes(self) -> list[dict]:
@@ -770,7 +933,7 @@ class Sitting:
                     f"frame_generation={'false' if generation_off else 'true'}"]
         self.answers["declared"] = declared
         self.save()
-        self.log("d02-r5/declared", 0, None, ", ".join(declared))
+        self.log("pm/declared", 0, None, ", ".join(declared))
         return declared
 
     def run_d02(self) -> None:
@@ -796,20 +959,13 @@ class Sitting:
         if not todo:
             return
         folder = self.folder / "d02-r5"
-        check = [self.python, "-B", PM_RUN, "check"] + [a for s in todo for a in ("--row", s["route_row"])]
-        if self.dry:
-            self.say(f"  [D02 check] {self.shown(check)}")
-        else:
-            folder.mkdir(parents=True, exist_ok=True)
-            code, _, _ = self.run_logged(check, folder / "check.log", 600)
-            self.log("d02-r5/check", code, f"{self.rel(folder)}/check.log")
-            if code != 0:
-                for scene in todo:
-                    records[scene["scene"]] = {"scene": scene["scene"], "route_row": scene["route_row"],
-                                               "result": NOT_RUN, "note": "presentmon_run.py check found a missing "
-                                               "prerequisite (d02-r5/check.log)", "at": utc(self.now())}
-                self.save()
-                return
+        if not self.pm_check([scene["route_row"] for scene in todo], folder, "d02-r5/check"):
+            for scene in todo:
+                records[scene["scene"]] = {"scene": scene["scene"], "route_row": scene["route_row"],
+                                           "result": NOT_RUN, "note": "presentmon_run.py check found a missing "
+                                           "prerequisite (d02-r5/check.log)", "at": utc(self.now())}
+            self.save()
+            return
         self.owner_start()
         declared = self.declarations()
         for scene in todo:
@@ -823,56 +979,11 @@ class Sitting:
 
     def run_scene(self, scene: dict, declared: list[str], folder: Path):
         """A scene's three cold runs, each after the quiet wait, then their score; PM_GPU_EVENT when one stopped."""
-        record = self.answers["d02_r5"].setdefault(scene["scene"], {"scene": scene["scene"],
-                                                                    "route_row": scene["route_row"], "runs": {}})
-        record.setdefault("runs", {})
-        stopped = False
-        for number in range(1, D02_RUNS + 1):
-            if str(number) in record["runs"]:
-                continue
-            self.wait_quiet()
-            out_root = folder / f"cold-{number}"
-            command = [self.python, "-B", PM_RUN, "run", "--row", scene["route_row"], "--runs", "1"]
-            command += [a for value in declared for a in ("--declare", value)]
-            command += ["--foreground", "--build", str(self.build), "--out-root", str(out_root)]
-            if self.dry:
-                self.say(f"  [D02 {scene['scene']} run {number}] {self.shown(command)}")
-                continue
-            folder.mkdir(parents=True, exist_ok=True)
-            code, seconds, lines = self.run_logged(command, folder / f"cold-{number}.log", PM_RUN_CAP_S)
-            runs = sorted(out_root.glob("*/run-1"))
-            line = next((text.strip() for text in reversed(lines) if text.startswith("D02_PM_")), "")
-            record["runs"][str(number)] = {"exit": code, "folder": self.rel(runs[-1]) if runs else None,
-                                           "line": line, "seconds": seconds, "at": utc(self.now())}
-            self.save()
-            self.log(f"d02-r5/{scene['scene']}/run-{number}", code, self.rel(runs[-1]) if runs else None, line)
-            if code == PM_GPU_EVENT:
-                stopped = True
-                break
-        if self.dry:
-            score = [self.python, "-B", PM_GATE, "--row", scene["route_row"], "<run 1>", "<run 2>", "<run 3>", "--out",
-                     str(folder / "pm-row.json")]
-            self.say(f"  [D02 {scene['scene']} score] {self.shown(score)}")
-            return None
-        folders = [self.root / run["folder"] for run in record["runs"].values() if run.get("folder")]
-        if not folders:
-            record.update(result=FAIL, note="no run folder was written", at=utc(self.now()))
-        else:
-            out = folder / "pm-row.json"
-            if out.exists():
-                out = folder / f"pm-row-{len(list(folder.glob('pm-row*.json'))) + 1}.json"
-            command = [self.python, "-B", PM_GATE, "--row", scene["route_row"], *map(str, folders), "--out", str(out)]
-            code, _, lines = self.run_logged(command, folder / "score.log", 600)
-            result, why = PM_EXITS.get(code, (FAIL, f"exit {code}"))
-            line = next((text.strip() for text in reversed(lines) if text.startswith("D02_PM_GATE")), "")
-            note = "; ".join(part for part in (why, "stopped at a GPU driver event" if stopped else None,
-                                               f"{len(folders)} of {D02_RUNS} runs" if len(folders) < D02_RUNS else None)
-                             if part)
-            record.update(result=result, exit=code, line=line, note=note or None, record=self.rel(out),
-                          at=utc(self.now()))
-            self.log(f"d02-r5/{scene['scene']}", code, self.rel(out), line or why)
-        self.save()
-        return PM_GPU_EVENT if stopped else None
+        record = {"scene": scene["scene"], "route_row": scene["route_row"], "runs": {}} if self.dry else \
+            self.answers["d02_r5"].setdefault(scene["scene"], {"scene": scene["scene"],
+                                                               "route_row": scene["route_row"], "runs": {}})
+        return self.run_pm(scene["route_row"], record, folder, f"d02-r5/{scene['scene']}", f"D02 {scene['scene']}",
+                           declared)
 
     # ---- the summary -----------------------------------------------------------------------------------------------
     def part_result(self, row: dict, part: dict) -> tuple[str, list[str]]:
@@ -890,14 +1001,24 @@ class Sitting:
         if part["kind"] == "gate":
             record = self.answers["gates"].get(key)
             if not record and not part["gate"].get("gate_d02_row"):
-                return MISSING, [part["gate"]["missing"]]
+                return MISSING, [part["gate"].get("missing") or "rows.json names no gate_d02.py row for it"]
             if not record:
                 return NOT_RUN, []
-            return record["result"], [record["note"]] if record.get("note") else []
+            results = [record.get("result", NOT_RUN)]
+            notes = [f"gate_d02.py {record.get('gate_row')}: {record.get('line') or record.get('note')}"] \
+                if record.get("line") or record.get("note") else []
+            if part["gate"].get("presentmon_row") and record.get("result") != MISSING:
+                pm = record.get("pm") or {}
+                results.append(pm.get("result", NOT_RUN))
+                if pm.get("line") or pm.get("note"):
+                    notes.append(f"PresentMon {part['gate']['presentmon_row']}: "
+                                 + "; ".join(text for text in (pm.get("line"), pm.get("note")) if text))
+            return combine(results), notes
         results, notes = [], []
         for window in part.get("windows") or [None]:
             record = self.answers["hand"].get(key + (f"@{window}" if window else ""))
-            results.append(record["result"] if record else NOT_RUN)
+            # Owner, 9 December 2026: a look part that nobody answered is K2's wiring round 1's, not "not run".
+            results.append(record["result"] if record else MOVED if part.get("needs") == "look" else NOT_RUN)
             if record and record.get("note"):
                 notes.append((f"{window}: " if window else "") + record["note"])
         return combine(results), notes
@@ -923,14 +1044,26 @@ class Sitting:
                 "evidence": ("a rehearsal of the flow on a runner without the owner's GPU: never evidence"
                              if self.mode == "rehearsal" else
                              "scripted rows: the product window on this machine (mark W), not Windows input; hand "
-                             "rows: the owner's answers; gate rows: gate_d02.py's records"),
+                             "rows: the owner's answers; gate rows: gate_d02.py's and presentmon_gate.py's records"),
                 "build": self.answers.get("build"), "build_check": self.answers.get("build_check"),
                 "phases": self.phases(), "rows_by_result": results, "rows_by_kind_and_result": counts,
                 "parts_by_kind_and_result": by_part, "rows": rows,
                 "missing": [{"row": row["row"], "notes": [note for part in row["parts"] if part["result"] == MISSING
                                                           for note in part["notes"]]}
                             for row in rows if row["result"] == MISSING],
+                "moved": {"heading": MOVED_HEADING, "rule": (self.rows.get("needs") or {}).get("owner"),
+                          "parts": self.moved_parts()},
                 "d02_r5": self.d02_summary()}
+
+    def moved_parts(self) -> list[dict]:
+        """The look parts that nobody answered: K2's wiring round 1's (owner, 9 December 2026)."""
+        moved = []
+        for row in self.rows["rows"]:
+            for part in row["parts"]:
+                if part["kind"] == "hand" and part.get("needs") == "look" and self.part_result(row, part)[0] == MOVED:
+                    moved.append({"row": row["row"], "part": part["id"], "windows": part.get("windows") or [],
+                                  "text": part["text"]})
+        return moved
 
     def d02_summary(self) -> dict:
         records = self.answers.get("d02_r5") or {}
@@ -981,6 +1114,16 @@ def markdown(record: dict) -> str:
         notes = "; ".join(note for part in row["parts"] for note in part["notes"])
         lines.append(f"| {row['row']} | {row['source']} | {row['kind']} | {row['result']} | {cell(parts)} | "
                      f"{cell(notes)} |")
+    moved = record.get("moved") or {}
+    if moved.get("parts"):
+        heading, rule = moved["heading"], moved.get("rule") or ""
+        lines += ["", f"## {heading[0].upper()}{heading[1:]}", "",
+                  (f"{rule[0].upper()}{rule[1:]}. " if rule else "") + "These parts are not run here, and they are "
+                  f"not missing: their result reads \"{MOVED}\".", "", "| Row | Part | Windows | What it checks |",
+                  "|---|---|---|---|"]
+        for part in moved["parts"]:
+            lines.append(f"| {part['row']} | {part['part']} | {', '.join(part['windows']) or 'none'} | "
+                         f"{cell(part['text'])} |")
     d02 = record.get("d02_r5") or {}
     if d02.get("scenes"):
         declared = ", ".join(d02.get("declared") or []) or "not asked"
@@ -1011,7 +1154,9 @@ def stop_tree(process) -> None:
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    result.add_argument("--only", choices=PHASES, help="run the build check and this phase only")
+    result.add_argument("--only", choices=ONLY,
+                        help="run the build check and this phase only (hand and hand-input: the input parts; "
+                             "hand-look: the look parts, which the default run leaves to K2's wiring round 1)")
     result.add_argument("--resume", metavar="STAMP", help="go on with work/d03-sitting/STAMP")
     result.add_argument("--build", help="the product build folder (default: the newest build of HEAD)")
     result.add_argument("--dry-run", action="store_true", help="print every command; create and launch nothing")
@@ -1041,8 +1186,9 @@ def main(argv: list[str] | None = None, **options) -> int:
         sitting.check_build()
         if "scripted" in phases:
             sitting.run_scripted()
-        if "hand" in phases:
-            sitting.walkthrough()
+        for phase in phases:
+            if phase in HAND_NEEDS:
+                sitting.walkthrough(HAND_NEEDS[phase])
         if "gate" in phases:
             sitting.run_gates()
         if "d02-r5" in phases:

@@ -25,6 +25,12 @@ showing it drawn, with its bound sample and legend, at every head its sweeps ado
 G8's held deutan matrix is not the matrix the shell sent the core (D02-17; G8 runs with M600_D02_CORE_SIMULATION=1).
 A failing row is recorded as it is and goes to the owner; it is never tuned away (docs/progress/1.0/adr-d02-gate-results.md).
 
+ADR-D03's gate rows run the same way and against the same bars: D11 (the build framework's GS row 11: the full chrome,
+two views and the preview view), D24 (section 12.6 row 24: the full chrome, the preview view and four panes) and D13
+(row 13: the pan drawn on a view zoomed to 16 times). Such a run is also invalid when its dumps do not show the row's
+workload: Global's camera turning in the motion, the preview ready on its side, or the pan's steps with no turn and
+the zoom held (d03_problems).
+
 `--occlusion` (B24) opens the state at the default camera under both chart presets (ring sheet, then Hopf rings) and
 clicks a grid over Global's part of the window; each click is one pick pass, and the distinct pieces the picks select
 give a sampled count of the pieces each preset shows, printed as one D02_OCCLUSION line per preset. The run is valid
@@ -111,11 +117,31 @@ ROWS = {
            "env": {"M600_D02_CORE_SIMULATION": "1"},
            "views": "the simulation matrix held (B14's view style), on G9's two views"},
 }
+# ADR-D03's gate rows on this method (docs/progress/1.0/adr-d03-build-framework.md: section 2's GS row 11 and section
+# 12.6's rows 24 and 13; ADR-D03 section 9 owes the four-pane row). The full chrome is the --d02 flag every row runs
+# with (framework F4). "d03": the framework row. "preview" (ADR-D01.10, ADR-D03.17): the side of the preview view's
+# stage the script sets (preview.side.*) after it stages repair row 2 at cap 2 (jumble.repair.focus, then the digit),
+# which the last dump must show, the preview ready and its pane open; on two views the side "After" adds one pane and
+# "Both" two, the core's four (SA2_PANES_MAX). "turns": Global's camera turns during the motion (left drags in Global,
+# as gate-g5s.json's; the preview panes draw Global's view). "pan" (ADR-D03.13, .14): the motion is a Ctrl+left drag
+# pan in Global, zoomed to "zoom" times its opening, and the camera does not turn.
+ROWS.update({
+    "D11": {"sitting": "D03", "state": "deep-2", "panes": 3, "sweeps": False, "d03": "GS 11", "preview": "After",
+            "turns": True,
+            "views": "the full chrome, two views and the preview view (its After side), Global's camera turning"},
+    "D24": {"sitting": "D03", "state": "deep-2", "panes": 4, "sweeps": False, "d03": "12.6 row 24", "preview": "Both",
+            "turns": True,
+            "views": "the full chrome, two views and the preview view's Before and After: four panes, Global's camera "
+                     "turning"},
+    "D13": {"sitting": "D03", "state": "deep-2", "panes": 2, "sweeps": False, "d03": "12.6 row 13", "pan": True,
+            "zoom": 16.0,
+            "views": "the full chrome and two views, Global zoomed to 16 times and panned by Ctrl+left drags"},
+})
 # B31's held simulations (ColourMetric in tools/looklab/app/Chrome/Model/Gallery.cs: Machado, Oliveira and Fernandes
 # 2009, severity 1), row-major 3x3; the shell sends them to the core as single-precision floats.
 SIMULATIONS = {"deutan": (.367322, .860646, -.227968, .280085, .672501, .047413, -.011820, .042940, .968881)}
 MATRIX_TOLERANCE = 1e-5
-ORDER = ["G1", "G9", "G2", "G3", "G4", "G5", "G6", "G7", "G10", "G11", "G8"]
+ORDER = ["G1", "G9", "G2", "G3", "G4", "G5", "G6", "G7", "G10", "G11", "G8", "D11", "D24", "D13"]
 # A deep state reopens in about four minutes (B5's index); the run's limit leaves room for it.
 REOPEN_S = {"deep-1": 420.0, "deep-2": 420.0}
 # The measurement's close reopens the journal and replays the presses independently (about 400 s at deep-2).
@@ -336,10 +362,60 @@ def simulation_problems(dumps: list[dict], row: str, spec: dict | None = None) -
     return [f"the {name} matrix did not reach the core at {len(wrong)} dump(s): " + "; ".join(wrong[:2])]
 
 
+def motion_change(dumps: list[dict], read) -> int | None:
+    """How much `read(dump)` grew over the motion: from the dump before the repeat block (the motion's steps are
+    quiet, so it is the last but one) to the last dump, after the block. None when either is not a whole number."""
+    if len(dumps) < 2:
+        return None
+    before, last = read(dumps[-2]), read(dumps[-1])
+    if type(before) is not int or type(last) is not int:
+        return None
+    return last - before
+
+
+def pan_steps(dump: dict):
+    """The pan's steps so far (track C's c_views.pan_steps: one per Ctrl+left drag that moved the picture)."""
+    return ((dump.get("d03") or {}).get("c_views") or {}).get("pan_steps")
+
+
+def d03_problems(dumps: list[dict], row: str, spec: dict | None = None) -> list[str]:
+    """ADR-D03's gate rows: why the run did not hold the row's workload (empty when it did, or for a row that is not
+    ADR-D03's). A row with "turns": Global's camera turned during the motion. A row with "preview": the last dump shows
+    the preview staged, ready and in its open pane, its stage on the row's side. A row with "pan": the pan took steps
+    during the motion, the camera did not turn, and Global's zoom at the last dump is the row's. `spec` as in
+    tint_problems."""
+    spec = spec or ROWS[row]
+    if not spec.get("d03"):
+        return []
+    if len(dumps) < 2:
+        return ["the dumps do not show the views before and after the motion"]
+    problems = []
+    turned = motion_change(dumps, lambda dump: dump.get("camera_turns"))
+    if spec.get("turns") and not (turned or 0) > 0:
+        problems.append(f"Global's camera did not turn during the motion (camera_turns grew by {turned})")
+    side = spec.get("preview")
+    if side:
+        preview = dumps[-1].get("preview") if isinstance(dumps[-1].get("preview"), dict) else {}
+        shown = (preview.get("pane") is True, bool(preview.get("id")), preview.get("status"), preview.get("side"))
+        if shown != (True, True, "ready", side):
+            problems.append(f"the last dump shows no ready preview in the open preview view on its {side} side "
+                            f"(pane {shown[0]}, staged {shown[1]}, status {shown[2]!r}, side {shown[3]!r})")
+    if spec.get("pan"):
+        panned = motion_change(dumps, pan_steps)
+        if not (panned or 0) > 0:
+            problems.append(f"the pan took no step during the motion (pan_steps grew by {panned})")
+        if turned:
+            problems.append(f"the pan turned the camera by {turned} steps; a Ctrl+left drag only moves the picture")
+        zoom = (dumps[-1].get("zoom") or {}).get("factor") if isinstance(dumps[-1].get("zoom"), dict) else None
+        if not isinstance(zoom, (int, float)) or zoom < spec["zoom"] - 1e-6:
+            problems.append(f"Global's zoom at the last dump is {zoom!r}, not {spec['zoom']:g} times its opening")
+    return problems
+
+
 def window_checks(row: str, events: Path, result: dict, dumps: list[dict] | None = None) -> list[str]:
     """Why the run is not a valid run of this row (empty when it is). With the run's dumps, also the row's tint
-    (D02-18) and its held simulation (D02-17). A sweeping row's tint at each head it adopts in the window comes from
-    the event log's tint rows (adoption_problems, R5 row 4)."""
+    (D02-18), its held simulation (D02-17) and an ADR-D03 row's workload (d03_problems). A sweeping row's tint at each
+    head it adopts in the window comes from the event log's tint rows (adoption_problems, R5 row 4)."""
     problems = []
     want = ROWS[row]["panes"]
     if result["panes"] != want or set(result["pane_counts"]) != {str(want)}:
@@ -358,7 +434,7 @@ def window_checks(row: str, events: Path, result: dict, dumps: list[dict] | None
         result["committed_twists"] = len(committed)
         problems += adoption_problems(rows, row, start, end)
     if dumps is not None:
-        problems += tint_problems(dumps, row) + simulation_problems(dumps, row)
+        problems += tint_problems(dumps, row) + simulation_problems(dumps, row) + d03_problems(dumps, row)
     return problems
 
 

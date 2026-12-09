@@ -12,6 +12,12 @@
   "gate",
   "missing"
  ],
+ "needs": {
+  "input": "the check depends on real Windows input or feel: the mouse, keys, drag, hover, zoom or pan, Esc, typing, the radial menus, window resizing by hand, the keyboard-only row 2, or the timing of a response; where it is unclear, a part is input",
+  "look": "an injected script and a screenshot could show what the check looks at: text, labels, layout, marks, colours, or the state after a command",
+  "owner": "owner, 9 December 2026: the sitting's hand phase walks the input parts only; the look parts move to K2's wiring round 1, checked from the capture workflow's screenshots with a Gemini pre-check",
+  "moved_to": "K2 wiring round 1 (owner, 9 December 2026)"
+ },
  "windows": {
   "sample": {
    "flags": [
@@ -116,7 +122,8 @@
       "sample"
      ],
      "draw": 10,
-     "note": "The runner draws ten commands from the palette's command list and prints them; five minutes, keyboard only."
+     "note": "The runner draws ten commands from the palette's command list and prints them; five minutes, keyboard only.",
+     "needs": "input"
     }
    ]
   },
@@ -289,7 +296,8 @@
      "windows": [
       "sample"
      ],
-     "note": "d03-d-documents.json: the caret's state and a drag from the rail have no row a script can send; the attended row does them."
+     "note": "d03-d-documents.json: the caret's state and a drag from the rail have no row a script can send; the attended row does them.",
+     "needs": "input"
     }
    ]
   },
@@ -310,8 +318,8 @@
        "renderer/shell/gate_d02.py",
        "tools/perf/d02/gate_row.py"
       ],
-      "gate_d02_row": null,
-      "missing": "no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none draws the full chrome with two views and the preview view; a gate script and its gate_d02.py row must be added before this row can run"
+      "gate_d02_row": "D11",
+      "presentmon_row": "D11"
      }
     }
    ]
@@ -330,7 +338,8 @@
      "windows": [
       "sample",
       "sample-jumble"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -347,7 +356,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -358,8 +368,8 @@
        "renderer/shell/gate_d02.py",
        "tools/perf/d02/gate_row.py"
       ],
-      "gate_d02_row": null,
-      "missing": "no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none draws the pan; a gate script and its gate_d02.py row must be added before this row can run"
+      "gate_d02_row": "D13",
+      "presentmon_row": "D13"
      }
     }
    ]
@@ -379,7 +389,8 @@
       "sample-1280",
       "sample-1600",
       "sample-1920"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -396,7 +407,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -413,7 +425,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -430,7 +443,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -447,7 +461,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -464,7 +479,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -481,7 +497,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -498,7 +515,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -506,7 +524,8 @@
      "kind": "hand",
      "windows": [
       "live-jumble"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -547,7 +566,8 @@
      "text": "Then the owner's two-minute card: the kit's four frames, six answers each, passing at 22 of 24. The strip's row arm and the rail's tick arm have frames of their own since D17 (row 77)",
      "kind": "hand",
      "windows": [],
-     "note": "No window: the card's four frames (tools/looklab/data/learn/glance.json, card) are pictures, from the capture workflow or from the owner's machine. Answers can be scored with python renderer/shell/glance.py --score FILE."
+     "note": "No window: the card's four frames (tools/looklab/data/learn/glance.json, card) are pictures, from the capture workflow or from the owner's machine. Answers can be scored with python renderer/shell/glance.py --score FILE.",
+     "needs": "input"
     }
    ]
   },
@@ -566,7 +586,8 @@
       "sample"
      ],
      "before_open": true,
-     "note": "Shown before the walkthrough's first window opens: time that window's start."
+     "note": "Shown before the walkthrough's first window opens: time that window's start.",
+     "needs": "input"
     }
    ]
   },
@@ -586,8 +607,8 @@
        "renderer/shell/gate_d02.py",
        "tools/perf/d02/gate_row.py"
       ],
-      "gate_d02_row": null,
-      "missing": "no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none draws the full chrome with the preview view and four panes; a gate script and its gate_d02.py row must be added before this row can run"
+      "gate_d02_row": "D24",
+      "presentmon_row": "D24"
      }
     }
    ]
@@ -605,7 +626,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -622,7 +644,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -640,7 +663,8 @@
      "windows": [
       "sample"
      ],
-     "note": "Take a sample file away only from this window's own run folder or a copy; never from the product build, whose parts launch.py checks at every launch."
+     "note": "Take a sample file away only from this window's own run folder or a copy; never from the product build, whose parts launch.py checks at every launch.",
+     "needs": "look"
     }
    ]
   },
@@ -657,7 +681,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -674,7 +699,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -691,7 +717,8 @@
      "kind": "hand",
      "windows": [
       "sample-1280"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -708,7 +735,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -725,7 +753,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -742,7 +771,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -759,7 +789,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -776,7 +807,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -808,7 +840,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -825,7 +858,8 @@
      "kind": "hand",
      "windows": [
       "sample-1280"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -842,7 +876,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -859,7 +894,8 @@
      "kind": "hand",
      "windows": [
       "live-jumble-1280"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -876,7 +912,8 @@
      "kind": "hand",
      "windows": [
       "sample-jumble"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -893,7 +930,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -910,7 +948,8 @@
      "kind": "hand",
      "windows": [
       "sample-1280"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -927,7 +966,8 @@
      "kind": "hand",
      "windows": [
       "live"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -935,7 +975,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -966,7 +1007,8 @@
      "windows": [
       "live",
       "live-jumble"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -983,7 +1025,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1010,7 +1053,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 3,
@@ -1019,7 +1063,8 @@
      "windows": [
       "live",
       "live-jumble"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1036,7 +1081,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1053,7 +1099,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -1061,7 +1108,8 @@
      "kind": "hand",
      "windows": [
       "live-jumble"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1078,7 +1126,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -1086,7 +1135,8 @@
      "kind": "hand",
      "windows": [
       "live"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1104,7 +1154,8 @@
      "windows": [
       "live",
       "live-jumble"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1121,7 +1172,8 @@
      "kind": "hand",
      "windows": [
       "live"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -1129,7 +1181,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1146,7 +1199,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -1154,7 +1208,8 @@
      "kind": "hand",
      "windows": [
       "live"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1171,7 +1226,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1188,7 +1244,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1205,7 +1262,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1222,7 +1280,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1239,7 +1298,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1256,7 +1316,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     },
     {
      "id": 2,
@@ -1264,7 +1325,8 @@
      "kind": "hand",
      "windows": [
       "live"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1281,7 +1343,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1298,7 +1361,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1315,7 +1379,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1332,7 +1397,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1349,7 +1415,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1366,7 +1433,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1383,7 +1451,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1400,7 +1469,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     },
     {
      "id": 2,
@@ -1408,7 +1478,8 @@
      "kind": "hand",
      "windows": [
       "sample-jumble"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1425,7 +1496,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1442,7 +1514,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1459,7 +1532,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1476,7 +1550,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1493,7 +1568,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1510,7 +1586,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1527,7 +1604,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1545,7 +1623,8 @@
      "windows": [
       "sample-1280"
      ],
-     "note": "A window narrower than 1440 px: the runner opens it at 1280x720."
+     "note": "A window narrower than 1440 px: the runner opens it at 1280x720.",
+     "needs": "look"
     }
    ]
   },
@@ -1562,7 +1641,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1579,7 +1659,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1603,7 +1684,8 @@
       "d03-e-glance-s5",
       "d03-e-glance-s6"
      ],
-     "note": "No window of its own: the capture workflow's pictures, or w to watch a glance script play (d02_run.py)."
+     "note": "No window of its own: the capture workflow's pictures, or w to watch a glance script play (d02_run.py).",
+     "needs": "look"
     }
    ]
   },
@@ -1620,7 +1702,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1637,7 +1720,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1654,7 +1738,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1671,7 +1756,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "look"
     }
    ]
   },
@@ -1688,7 +1774,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1705,7 +1792,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   },
@@ -1722,7 +1810,8 @@
      "kind": "hand",
      "windows": [
       "sample"
-     ]
+     ],
+     "needs": "input"
     }
    ]
   }

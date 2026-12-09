@@ -10,9 +10,11 @@ the sitting checks, from). Each row keeps the framework's text verbatim and is c
 
 - `scripted`: scripts of renderer/shell/d02_scripts/ that renderer/shell/d02_run.py plays unattended;
 - `hand`: the owner looks or acts in a product window that renderer/shell/launch.py opens (WINDOWS below), or in no
-  window at all (`windows` empty);
+  window at all (`windows` empty); `needs` is `input` or `look` (NEEDS and LOOK below: the sitting walks the input
+  parts, and the look parts move to K2's wiring round 1, owner, 9 December 2026);
 - `gate`: a renderer gate row by the method of renderer/shell/gate_d02.py and tools/perf/d02/gate_row.py;
-  `gate_d02_row` names the gate_d02.py row that carries it, or is null while no gate script carries it;
+  `gate_d02_row` names the gate_d02.py row that carries it (null would read missing) and `presentmon_row` its row
+  on the PresentMon route (tools/perf/d02/presentmon_gate.py, three cold runs);
 - `missing`: the row names a script that is not in the tree. Nothing stands in for it.
 
 A row's kind is its parts' kinds joined by "+".
@@ -69,8 +71,23 @@ WINDOWS = {
                          "says": "--d02 alone in a Jumble session at 1280x720"},
 }
 GATE_METHOD = ["renderer/shell/gate_d02.py", "tools/perf/d02/gate_row.py"]
-NO_GATE_SCRIPT = ("no gate script in the tree carries it: gate_d02.py's rows (G1 to G11) are ADR-D02's and none "
-                  "draws {what}; a gate script and its gate_d02.py row must be added before this row can run")
+# What a hand part needs (the integrator's split, 9 December 2026): "input" when its check depends on real Windows
+# input or feel, "look" when an injected script and a screenshot could show what it checks; unclear reads "input".
+# The owner decided the same day that the sitting walks the input parts only and that the look parts move to K2's
+# wiring round 1, checked there from the capture workflow's screenshots with a Gemini pre-check.
+NEEDS = {
+    "input": ("the check depends on real Windows input or feel: the mouse, keys, drag, hover, zoom or pan, Esc, "
+              "typing, the radial menus, window resizing by hand, the keyboard-only row 2, or the timing of a "
+              "response; where it is unclear, a part is input"),
+    "look": ("an injected script and a screenshot could show what the check looks at: text, labels, layout, marks, "
+             "colours, or the state after a command"),
+    "owner": ("owner, 9 December 2026: the sitting's hand phase walks the input parts only; the look parts move to "
+              "K2's wiring round 1, checked from the capture workflow's screenshots with a Gemini pre-check"),
+    "moved_to": "K2 wiring round 1 (owner, 9 December 2026)",
+}
+# The hand parts that need only a look ("row.part"); every other hand part needs input.
+LOOK = {"14.1", "19.1", "25.1", "27.1", "28.1", "29.1", "30.1", "31.1", "33.1", "36.1", "38.1", "45.1", "48.2",
+        "59.1", "60.1", "64.1", "65.1", "66.1", "66.2", "67.1", "70.1", "74.1", "76.1", "77.1", "78.1", "81.1"}
 
 
 def hand(*windows: str, **extra) -> dict:
@@ -82,9 +99,10 @@ def scripted(*scripts, **extra) -> dict:
             "scripts": [s if isinstance(s, dict) else {"name": s} for s in scripts], **extra}
 
 
-def gate(what: str) -> dict:
-    return {"kind": "gate", "gate": {"method": GATE_METHOD, "gate_d02_row": None,
-                                     "missing": NO_GATE_SCRIPT.format(what=what)}}
+def gate(row: str) -> dict:
+    """A gate part on gate_d02.py's row `row` (one run, gate_row.py's bars) and on the PresentMon route's row of the
+    same name (three cold runs, presentmon_gate.py's bars)."""
+    return {"kind": "gate", "gate": {"method": GATE_METHOD, "gate_d02_row": row, "presentmon_row": row}}
 
 
 S = "sample"
@@ -108,9 +126,9 @@ SPEC: dict[int, list[tuple[str | None, dict]]] = {
           ("caret state, a drag from the rail",
            hand(S, note="d03-d-documents.json: the caret's state and a drag from the rail have no row a script can "
                         "send; the attended row does them."))],
-    11: [(None, gate("the full chrome with two views and the preview view"))],
+    11: [(None, gate("D11"))],
     12: [(None, hand(S, "sample-jumble"))],
-    13: [(None, hand(S)), ("the frame-rate gate with the pan drawn", gate("the pan"))],
+    13: [(None, hand(S)), ("the frame-rate gate with the pan drawn", gate("D13"))],
     14: [(None, hand("sample-1280", "sample-1600", "sample-1920"))],
     15: [(None, hand(S))],
     16: [(None, hand(S))],
@@ -126,7 +144,7 @@ SPEC: dict[int, list[tuple[str | None, dict]]] = {
                      "python renderer/shell/glance.py --score FILE."))],
     23: [(None, hand(S, before_open=True,
                      note="Shown before the walkthrough's first window opens: time that window's start."))],
-    24: [(None, gate("the full chrome with the preview view and four panes"))],
+    24: [(None, gate("D24"))],
     25: [(None, hand(S))],
     26: [(None, hand(S))],
     27: [(None, hand(S, note="Take a sample file away only from this window's own run folder or a copy; never "
@@ -320,10 +338,23 @@ def build(rows: list[dict], scripts: Path = ROOT / SCRIPTS, route_rows: dict | N
     numbers = [row["row"] for row in rows]
     if numbers != sorted(set(numbers)) or set(numbers) != set(SPEC):
         raise ValueError(f"the framework's rows {numbers} are not SPEC's rows 1 to {max(SPEC)}")
+    route_rows = routes() if route_rows is None else route_rows
+    hands = {f"{row['row']}.{part['id']}" for row in rows for part in split(row["text"], SPEC[row["row"]], row["row"])
+             if part["kind"] == "hand"}
+    if LOOK - hands:
+        raise ValueError(f"LOOK names parts that are not hand parts: {sorted(LOOK - hands)}")
     out = []
     for row in rows:
         parts = split(row["text"], SPEC[row["row"]], row["row"])
         for part in parts:
+            if part["kind"] == "hand":
+                part["needs"] = "look" if f"{row['row']}.{part['id']}" in LOOK else "input"
+            if part["kind"] == "gate":
+                named = part["gate"]["gate_d02_row"]
+                if not (scripts / f"gate-{named.lower()}.json").is_file():
+                    raise ValueError(f"row {row['row']}: no gate script gate-{named.lower()} in {SCRIPTS}")
+                if part["gate"]["presentmon_row"] not in route_rows:
+                    raise ValueError(f"row {row['row']}: presentmon_gate.py has no row {part['gate']['presentmon_row']}")
             for script in part.get("scripts", []):
                 if not (scripts / f"{script['name']}.json").is_file():
                     raise ValueError(f"row {row['row']}: no script {script['name']} in {SCRIPTS}")
@@ -344,10 +375,11 @@ def build(rows: list[dict], scripts: Path = ROOT / SCRIPTS, route_rows: dict | N
             "sources": {"GS": "section 2, \"GS. The gate sitting\": text = What runs, from = Rows it serves, mark",
                         "12.6": "section 12.6, \"The owner's sitting\": text = What the sitting checks, from = From"},
             "kinds": list(KINDS),
+            "needs": NEEDS,
             "windows": WINDOWS,
             "rows": out,
             "d02_r5": {"source": R5 + ", sections 3 and 4", "method": D02_R5_METHOD,
-                       "scenes": d02_scenes(routes() if route_rows is None else route_rows, scripts),
+                       "scenes": d02_scenes(route_rows, scripts),
                        "left_out": list(D02_R5_LEFT_OUT)}}
 
 
