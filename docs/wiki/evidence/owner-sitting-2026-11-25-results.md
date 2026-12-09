@@ -8,8 +8,8 @@ related: [owner-decisions-2026-11-25, owner-decisions-2026-11-24-lp4-lp5-exit, o
 supersedes: []
 claims:
   - {id: os1125-sitting-agreed, evidence_kind: decision, path: docs/wiki/decisions/owner-decisions-2026-11-24-lp4-lp5-exit.md, line: 90, sha256: 2fe0644a17ffabbb38978b7b39d7bcd16a1abd834dfacd3577f6a54c7c628177, checked_at: 2026-11-25}
-  - {id: os1125-sitting-shape, evidence_kind: decision, path: docs/wiki/decisions/owner-decisions-2026-11-25.md, line: 48, sha256: b6a95b55e0a8679c8851c08fa2012cd549c2bab23010a7b6cd2da6fce395ff16, checked_at: 2026-11-25}
-  - {id: os1125-lattice-waits, evidence_kind: decision, path: docs/wiki/decisions/owner-decisions-2026-11-25.md, line: 59, sha256: b6a95b55e0a8679c8851c08fa2012cd549c2bab23010a7b6cd2da6fce395ff16, checked_at: 2026-11-25}
+  - {id: os1125-sitting-shape, evidence_kind: decision, path: docs/wiki/decisions/owner-decisions-2026-11-25.md, line: 48, sha256: a43dc123070112214e040dfa52d48c286e184775ab72778c7dfbf56ba6cc2b04, checked_at: 2026-12-09}
+  - {id: os1125-lattice-waits, evidence_kind: decision, path: docs/wiki/decisions/owner-decisions-2026-11-25.md, line: 59, sha256: a43dc123070112214e040dfa52d48c286e184775ab72778c7dfbf56ba6cc2b04, checked_at: 2026-12-09}
   - {id: os1125-owner-ev4-05, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/owner-ev4-05.json, sha256: 7454b6e3e341356f2e4636ba9b25a627ef9c4c2f7442eee1229a540c562c3968, checked_at: 2026-11-25}
   - {id: os1125-owner-greybox, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/owner-greybox.json, sha256: f37aabd839a63f8151af375b051e3887f2b34ff22152014ba716175e7a0eb1d3, checked_at: 2026-11-25}
   - {id: os1125-integrator-greybox-ev4, evidence_kind: actual_windows_directx, path: work/experiments/owner-sitting-20261125/results/integrator-greybox-ev4.json, sha256: fa20bd4050c0f9a9285d9fb285a8a06056107ae45323cd2cfd140ed4389ddc1f, checked_at: 2026-11-25}

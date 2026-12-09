@@ -63,6 +63,8 @@ item. The freeze of the IR and LP6 before Monday 7 December, 14:00 London, keeps
       J0's reach inputs;
     - a hard cap in code of USD 40 for the probe, the run and the acceptance re-run together, counted at each
       instance's worst case. The integrator estimates about USD 6 to 11 per run.
+      Replaced on 9 December 2026: the cap rose to USD 50 so that a second acceptance run could start
+      ([decision](owner-decisions-2026-12-09-d03-acceptance.md)).
   - **J0's reach half** runs against D02's frozen build. The owner uploads its inputs (D02's frozen build and J0's
     record) once from the owner's computer.
   - **Acceptance.** The same driver runs again after the rest of the build as ADR-D03's acceptance, with a fresh sealed

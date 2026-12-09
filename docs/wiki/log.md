@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-09] update | Forward pointers on older decision pages
+Thirty-eight items on 22 older decision pages, from 30 September to 6 December 2026, now name the later decision that replaced or completed them, each checked against that decision's text; the decisions themselves are unchanged. [renderer-freeze](decisions/renderer-freeze.md) lists the later decisions and results that touch the selection.
+
 ## [2026-12-09] update | ADR-R01's route B revision written
 Route B's three checks passed at the C9 sitting on 21 and 22 November 2026, so the integrator wrote the revision of ADR-R01.2 under PHS.52 that the [route B decision](decisions/owner-decisions-2026-11-18-route-b.md) assigned: the core presents in its own composition swap chain beneath Godot's transparent window ([revision](../architecture/1.0/renderer/ADR-R01-route-b.md)). The [freeze record](decisions/renderer-freeze.md) points to it, and the K2 plan notes three code comments that still call route B provisional.
 

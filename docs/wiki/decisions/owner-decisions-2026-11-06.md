@@ -70,6 +70,8 @@ records the answers in English.
    after the two rulings. The language's development counts as complete when LP2 to LP5 are done apart from LP4's editor
    look. The design line resumes at that point, and its design-system ADR is the condition for LP4's editor look and for
    LP6.
+   Replaced in part on 22 November 2026: the design line's K2 opens earlier, after A7 and ADR-D02, beside LP4 and
+   LP5 ([decision](owner-decisions-2026-11-22-design-art-path.md)).
 
 ## Integrator readings (the owner may change them)
 
@@ -135,6 +137,8 @@ the first question, and agreement with the rest.
 
 - LQ8, LQ9, LQ13 and LQ21 chose to wait for their evidence, and LQ2's option set waits for the joint setting. The freeze
   rulings need LQ8, LQ9 and LQ21 first, so the freeze follows the decisive experiment runs.
+  Replaced in part on 14 November 2026: LQ9 and LQ21 were decided on first-pass leads, before the decisive runs
+  ([decision](owner-decisions-2026-11-14-language-route.md)).
 - Option B left two things for the amendment text. For what free mode does with an exact request, the owner chose the
   nearest point of A1's rational grid over the rotation R(ω) as named, in a side session on 6 November 2026, after this
   page was first written. A6 stays proposed, so this settles a detail of the text and changes nothing in force. What

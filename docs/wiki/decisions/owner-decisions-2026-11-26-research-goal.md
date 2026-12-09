@@ -48,7 +48,11 @@ claims:
 3. **The research stays stopped.** The stop of [20 October 2026](owner-decisions-2026-10-20-research-stop.md) and the
    freeze of [27 October 2026](owner-decisions-2026-10-27-freeze.md) stand. Nothing restarts until the owner says so.
 4. **A narrow Lean line starts together with LP6.**
+   Completed on 6 December 2026: the three examples below are built in a cloud session, outside LP6's freeze
+   ([decision](owner-decisions-2026-12-06-lp6-freeze.md)).
    - LP6 starts when the ADR-D03 and K2 lines start ([decision](owner-decisions-2026-11-26-log-flow.md)).
+     Replaced on 27 November 2026: LP6 starts when ADR-D02 freezes, in parallel with the IR line's remainder
+     ([decision](owner-decisions-2026-11-28.md)).
    - Scope: the proofs that the 1.0 product's correctness relies on, following the owner's scope rule of 2 October 2026
      ("proofs only where its correctness relies on them"). Examples:
      - the floor N_c ≥ |In_c − Out_c| that LQ2's base tier uses;

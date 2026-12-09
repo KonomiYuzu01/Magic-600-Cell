@@ -32,6 +32,8 @@ The owner: reduce the scale of sound and of the mathematical-terminology work; e
 **Sound** (amends gap 10, 10B):
 - The G5 audition is one short comparison in a single session: silent against a two-cue set.
 - If the owner adopts sound afterwards, 1.0 has at most two cues ("completed" and "invalid action"), each with a visual equivalent and a mute. Sound semantics in the motion table and the full cue set move to 1.x.
+  Replaced on 22 November 2026: no cap on the number of cues, and the full sound table is in 1.0
+  ([decision](owner-decisions-2026-11-22-design-art-path.md)).
 - If sound is not adopted, 1.0 is silent and stage 2 does no further sound work.
 
 **Not reduced:** two theme families with three scene looks each; the relationship strip; rewards; the two linked views; one entry with coaching and the practice copy; text budgets; G1 to G6 except the sound part of G5.
@@ -44,6 +46,8 @@ The owner approved the following text verbatim; it is in `AGENTS.md` under "Revi
 - Other code and tools: no plan check unless the change alters behaviour or a contract; one Sol review with `--speed fast` of the finished candidate; no verification round for findings below `major`.
 - Documentation, wiki and progress pages that record owner decisions or measured results: no Codex review; the wiki and agent-rules checks run.
 - Process budget: in each working week at least 70% of the commits are experiment code, measurements or product content, and at most 30% are governance or documentation. The integrator reports the split in the milestone summary. When governance exceeds 30%, new governance work stops until the split recovers, except fixes to a broken check, hook or wrapper.
+  Replaced on 30 November 2026: the process budget is suspended for the release sprint
+  ([decision](owner-decisions-2026-11-30-sprint.md)).
 
 This page and the rule change were themselves recorded under the owner-dictated exemption: no Codex review, agent-rules and wiki checks only.
 

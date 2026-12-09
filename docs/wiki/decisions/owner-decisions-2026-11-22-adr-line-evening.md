@@ -64,9 +64,13 @@ What this page does not do:
      servers.
    - **K2's greybox stage is unchanged.** The owner corrected a first reading that ADR-D03 replaced it. The greybox
      stage still wires the five flows to the backend end to end. The stage 2 exit is unchanged.
+     Replaced in part on 26 November 2026: the log and document flow is the sixth flow
+     ([decision](owner-decisions-2026-11-26-log-flow.md)).
    - **A light A1 to A4 for each of ADR-D02 and ADR-D03.** The owner wants one: a gap list, reuse of the tool
      analyses, one design-table round, and one detailed page where the owner picks. Nothing of it starts until the
      owner says so.
+     Replaced in part on 26 November 2026: ADR-D03's A1 to A4 are full, not light
+     ([decision](owner-decisions-2026-11-26-release-order.md)).
 
 4. **ADR-D03 is accepted by a learning-curve solve test.**
    - **What it is.** Agents play solvers at different points of the learning curve. They really solve, and they
@@ -74,6 +78,8 @@ What this page does not do:
    - **When it runs.**
      - A reduced run inside ADR-D03, before its decision page is written.
      - A full run after development.
+       Replaced on 26 and 27 November 2026: two solver-agent runs in K2, then the full-volume acceptance in stage 3
+       ([decision](owner-decisions-2026-11-26-release-order.md), [decision](owner-decisions-2026-12-07-k2-plan.md)).
      - Real restoration needs K2's greybox wiring, so K2 wires the solve flow first.
    - **Re-runs and cost.** Small parts must be easy to re-run. Runs must spend few tokens without weakening the result.
    - **No human sessions.** All results are synthetic, and the test's validity rests on planted UX defects.

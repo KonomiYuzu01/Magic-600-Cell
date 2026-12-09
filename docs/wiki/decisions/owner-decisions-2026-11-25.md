@@ -67,6 +67,8 @@ processor time, so it runs unattended overnight.
 In the ADR line the owner answered the open item of the [A7 freeze](owner-decisions-2026-11-23-a7-freeze.md):
 - For each of ADR-D02 and ADR-D03, Fable writes the full build-direction framework, Opus builds, and Fable can watch
   at any time.
+  Replaced in part on 7 December 2026: for ADR-D03, Fable also builds, while the Opus quota is short
+  ([decision](owner-decisions-2026-12-07-adr-d03-a4.md)).
 - Channel: the subscription, with no API. Fable runs as a subscription subagent: it writes the framework, reviews at
   each checkpoint and reviews on demand. There is no paid spend.
 - The owner also wants to watch a live Look Lab window while the shells are built and checked.

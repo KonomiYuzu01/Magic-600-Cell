@@ -59,6 +59,8 @@ integrator's answer:
    after. An independent checker that shares no code with the runner replays every record twist by twist.
 5. **Pass.** A batch passes when every one of its scrambles reaches the solved state and the checker passes every
    record. The results, with every step's length, go into stage 13, and the owner signs the acceptance off.
+   Replaced on 26 November 2026: the research line's final criterion is a proof of coverage, not this test
+   ([decision](owner-decisions-2026-11-26-research-goal.md)).
 
 Defaults the integrator applies, which the owner may change:
 - A scramble that fails becomes a development input; the next attempt at its batch replaces it with the next seed of

@@ -64,6 +64,8 @@ These decisions add to the charter draft section 5 ([charter-2.0-draft](../../pr
 ## 6. Views (Global and Local only: R4a, reading 1)
 
 - No third view. The two problems are the two view questions (D8): **Local**, does this piece match its target here; **Global**, how do these two places relate.
+  Replaced in part on 6 November 2026: the limit to two views is lifted, and free views are allowed everywhere
+  ([decision](owner-decisions-2026-11-06.md)).
 - Both views are visible and linked, sharing one context and revision. Local compares current and target frames with fixed anchors for target, piece and buffers; Global locates them in the actual structure.
 - A residual summary and an operation summary are embedded in the views and expand in place; any edit of role, macro or protection invalidates the review; collateral shows even under display filters.
 
@@ -89,6 +91,8 @@ These decisions add to the charter draft section 5 ([charter-2.0-draft](../../pr
 - The motion table (H-03) gets optional sound semantics. In G5 the owner compares short clips, silent against sounded. Whether sound is adopted is a separate owner decision after that audition.
 - If adopted, one minimal cue set shared by all themes (for example "solved" and "invalid action") goes into the vertical slice, each cue with a visual equivalent and a mute; the full set follows after the slice. Sound never drives mechanics and never signals success for a rejected or stale result.
 - Amended the same day ([owner-decisions-2026-10-02-scope](owner-decisions-2026-10-02-scope.md)): the audition is one short comparison against a two-cue set; if adopted, 1.0 has at most two cues and the full set moves to 1.x.
+  Replaced on 22 November 2026: no cap on the number of cues, and the full sound table is in 1.0
+  ([decision](owner-decisions-2026-11-22-design-art-path.md)).
 
 ## Follow-up
 

@@ -41,6 +41,8 @@ in English.
 3. **LQ9.** The 6 November answer was to decide after LX-1 to LX-5, together with LQ21. The owner chose on the first-pass
    leads instead of waiting for decisive LX-1, LX-2 and LX-4 runs, which need the Rust host, experiment versions of the
    LP3 tools and a renderer candidate presenting frames. Those runs keep their bars and become LP3 acceptance checks.
+   Replaced in part on 22 November 2026: LX-2's and LX-4's latency bars below 100 ms become 100 ms
+   ([decision](owner-decisions-2026-11-22-lx-bars-freeze.md)).
 4. **LQ21.** On LX-3's RT1 stand-in, capability separation refused all 20 must-refuse cases with the expected code and
    falsely refused 2 of the 35 allowed tools, A25 and A30. Both flow-label forms refused 16 of the 20 with no false
    refusal.

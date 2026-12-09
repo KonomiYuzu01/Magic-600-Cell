@@ -45,6 +45,8 @@ claims:
      document tabs of ADR-D01.83.
    - This adds a check and relaxes none.
 2. **LP6 starts when the ADR-D03 and K2 lines start, not before.**
+   Replaced on 27 November 2026: LP6 starts when ADR-D02 freezes, in parallel with the IR line's remainder
+   ([decision](owner-decisions-2026-11-28.md)).
    - LP6's start conditions are met since LQ2's joint setting
      ([26 November 2026](owner-decisions-2026-11-26-lq2.md)).
    - LP6's products are the path B importer, packaging, complete documentation, the boundary policy as decided

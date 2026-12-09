@@ -30,6 +30,8 @@ A local desktop application that lets the owner inspect and take part in the wor
 - **Continuous watch and launch.** The workbench watches all work continuously and flags stalled sessions, failed runs, failed Codex calls and items waiting for the owner. From it the owner can launch, at any time: a new Claude Code session with a chosen packet, a resumed session, a Codex call through the review wrapper, and a registered experiment or measurement run. A registered run is a named command in a checked-in registry with fixed arguments and declared inputs and outputs; the workbench shows its live output and result.
 - **Progress always visible.** A compact always-on-top progress view and a matching Claude Code status line.
 - **Performance boards.** Added during 0.4.1 steps 2 and 6: baseline and formal 3 x 100 measurements, PresentMon frame times and B4-12 closeout state.
+  Replaced in part on 1 October 2026: 0.4.1 steps 2 to 7 are cancelled, and these boards are an open question
+  ([decision](owner-decisions-2026-10-01.md)).
 
 ## Boundaries
 
@@ -45,3 +47,4 @@ A local desktop application that lets the owner inspect and take part in the wor
 1. Sessions board with summaries and live view, continuous watch, launching sessions, wrapper calls and registered runs, progress board, always-on-top progress view, status line, Claude reporting hooks, owner notes, and switching to every tool.
 2. Reviews, budget, tools, decisions and Git boards; live event stream from the review wrapper (a critical-path change).
 3. Performance boards during 0.4.1 steps 2 and 6.
+   Replaced in part on 1 October 2026: those steps are cancelled ([decision](owner-decisions-2026-10-01.md)).

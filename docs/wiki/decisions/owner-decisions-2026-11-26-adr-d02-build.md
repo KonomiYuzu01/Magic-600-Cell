@@ -181,6 +181,8 @@ The integrator's reading:
   wrapper with the model, effort and speed passed explicitly, on a seven-part packet prepared at the end of the build.
   The integrator's reading of "two rounds" is one full review of the finished candidate and one scoped re-check of the
   fixes; the owner may correct it. The model is chosen when the reviews run.
+  Replaced in part on 30 November 2026: at most one Astra round per item, so ADR-D03 had one
+  ([decision](owner-decisions-2026-11-30-sprint.md), [ADR-D03's freeze](owner-decisions-2026-12-09-d03-acceptance.md)).
 
 ## 11. One Fable refinement round before the Astra rounds
 

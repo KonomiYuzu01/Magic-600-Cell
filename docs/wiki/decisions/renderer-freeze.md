@@ -118,6 +118,21 @@ transparent window. Its three checks passed at the [C9 sitting](../evidence/c9-s
 November 2026, and the revision of ADR-R01.2 ([ADR-R01-route-b](../../architecture/1.0/renderer/ADR-R01-route-b.md),
 9 December 2026) records it.
 
+Other later decisions and results:
+- 18 November 2026: DXC ships as the run-time compiler for user shader stages, the owner item of condition 3
+  ([decision](owner-decisions-2026-11-18.md), section 3).
+- 21 November 2026: condition 1's runs, W-J's S4, I_a and I_b and W3, met the unchanged gate at C9 on route B, so the
+  selection does not reopen ([results](../evidence/c9-sitting-results.md)).
+- 22 November 2026: the feature list. The look-cost envelope, H-06's candidate features, enters the core as one PHS.52
+  revision after A7 ([decision](owner-decisions-2026-11-22-design-art-path.md), decision 5).
+- 23 November 2026: ADR-D01, the design-system ADR, is accepted at revision 6 as UI/UX freeze round 1
+  ([decision](owner-decisions-2026-11-23-a7-freeze.md)).
+- 7 December 2026: the pan's change to the core's interface, a per-view picture offset (core ABI 11), is accepted
+  under PHS.52 ([decision](owner-decisions-2026-12-07-adr-d03-a4.md), section 3).
+- 9 December 2026: the six other core interface changes of ADR-D03 section 9 are accepted under PHS.52 for K2, each
+  to be measured by the full frame-rate gate on the owner's machine
+  ([decision](owner-decisions-2026-12-09-k2-render-core.md)).
+
 ## Signature
 
 The owner signed on 16 November 2026, in chat in Chinese. The question was whether to sign the renderer selection now,

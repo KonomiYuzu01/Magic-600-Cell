@@ -41,16 +41,22 @@ private and not in the repository. This page records the decisions in English.
 3. **The round table continues, and the mathematician and the engineer assist the language.** The owner calls the
    language with its tools and its graphical UI a "Skill": learned over time until using it is efficient.
 4. **UI/UX and the design line wait** until the language's development is complete.
+   Completed on 6 November 2026, then replaced in part on 22 November: the design line's K2 opens beside LP4 and LP5
+   ([decision](owner-decisions-2026-11-06.md), [decision](owner-decisions-2026-11-22-design-art-path.md)).
 5. **The renderer.** The owner closes the renderer experiments soon, in parallel, then selects a renderer and freezes
    it.
 6. **Tools a solver develops.** If a solver develops a tool themselves, through the built-in base tools and while
    understanding its principle, and the tool assists solving, this does not count as the program outputting a solution
    by itself. The owner and the integrator set the exact boundary together.
+   Completed on 6 December 2026: own tools may search and rank, and only the solver commits their previews
+   ([decision](owner-decisions-2026-12-06-solving-aid-boundary.md)).
 7. **The handoff's proposals are references only.** The specific schemes in the handoff documents (syntax sketches,
    example tools, the projection baseline and its prototype) are references, not decisions. The objects they name are
    a small part of what the language needs: complete restoration and the jumbling research use many more.
 8. **Scope.** The language, its ecosystem and what restoration and the jumbling research need of it are in 1.0.
 9. **Schedule.** The earlier schedule is set aside for now; other matters kept the owner from continuing development.
+   Replaced in part on 26 and 30 November 2026: 1.0 is to be released before 20 December 2026
+   ([decision](owner-decisions-2026-11-26-release-order.md), [decision](owner-decisions-2026-11-30-sprint.md)).
 
 ## Integrator readings (the owner may change them)
 

@@ -29,6 +29,8 @@ The owner gave these answers in a chat message in Chinese; this page records the
    - Q10 (a): H-03 gains rows for a draft step, a preview scrub, an operation commit and a key opening or remap.
 2. **The alternatives stay on record.** For every question, the options not chosen are kept as recorded alternatives, not discarded. The topic lists them beside each answer.
 3. **The design line goes on hold** once its preliminary work is done, and **the round table goes on hold** once its current stage has run. The main session reads this as a hold from now on: DT-M1 ends the round table's current stage, and no further design-table topic opens (DT-J2 to DT-J4 included) until the owner resumes it.
+   Replaced in part on 3 and 22 November 2026: the round table resumes for the language, then DT-J2 to DT-J4 resume
+   ([decision](owner-decisions-2026-11-03.md), [decision](owner-decisions-2026-11-22-design-art-path.md)).
 
 ## Effect
 
