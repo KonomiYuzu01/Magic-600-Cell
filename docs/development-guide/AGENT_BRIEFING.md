@@ -2,7 +2,7 @@
 
 Operational briefing for every agent session. Claude Code loads it through `CLAUDE.md`; Codex is pointed here by `AGENTS.md`; the review wrapper sends reviewers its digest. Rules live in `AGENTS.md`; this file says where the project stands and how to act on it. People should read `HUMAN_GUIDE.md` instead.
 
-Current phase: stage 2; the engineering line develops the project's own language first and the earlier schedule is set aside (owner, 3 November 2026); LP1 signed and the language architecture and migration format frozen (owner, 15 November 2026); LP2 and LP3 exited (owner, 22 November 2026), the design system, ADR-D01, frozen at A7 (owner, 23 November 2026), and LP4 and LP5 exited (owner, 24 November 2026); the syntax and IR frozen, and LP6 exited with the language product frozen (owner, 6 December 2026); ADR-D03 accepted and frozen (owner, 9 December 2026); no 0.4.1 release; 0.4.1 step 1 closing
+Current phase: stage 2; the engineering line develops the project's own language first and the earlier schedule is set aside (owner, 3 November 2026); LP1 signed and the language architecture and migration format frozen (owner, 15 November 2026); LP2 and LP3 exited (owner, 22 November 2026), the design system, ADR-D01, frozen at A7 (owner, 23 November 2026), and LP4 and LP5 exited (owner, 24 November 2026); the syntax and IR frozen, and LP6 exited with the language product frozen (owner, 6 December 2026); ADR-D03 accepted and frozen (owner, 9 December 2026); K2 waits for the owner's reduced Taste Lab selection (owner, 9 December 2026); no 0.4.1 release; 0.4.1 step 1 closing
 
 ## 1. Where the project stands
 
@@ -19,14 +19,14 @@ Current phase: stage 2; the engineering line develops the project's own language
   - Then ADR-D03 and LP6 start together. ADR-D03 gets a full A1 to A4 and is finished after its reduced solver-agent run.
   - After LP6 the language product freezes, and K2 wires it into the program. K2 starts only when ADR-D03 and LP6 are both done.
   - The owner makes a reduced Taste Lab selection first. K2 then gives each of its lines a full A1 to A4.
-  - Nexus cards enter the product in K2, and K2's art line does the fine work that freeze rounds 3 and 4 held for after stage 2.
+  - K2's art line does the fine work that freeze rounds 3 and 4 held for after stage 2. Nexus cards were to enter the product in K2; on 1 December 2026 the owner ruled them out of the program (`docs/wiki/decisions/owner-decisions-2026-12-01-nexus-cards.md`).
   - Then the greybox wires the backend and brings the program online. A full-power solver-agent run gives constructive findings, and refinement continues.
   - Last, the promotion line is planned and its tools are installed. Stage 2 then freezes with the program's first version.
   - Stage 3 runs only the full-volume acceptance and bug fixes. Stage 4 makes the complete promotional film, then packages, overhauls the GitHub home page and releases.
   - December's API budget may be used. The cumulative ceiling's USD 300 step is still the owner's to set.
   - The research line's G0 stays an open question.
 - **30 November 2026, the sprint** (owner): 1.0 is released before 20 December 2026. The rules for the sprint, Codex, Gemini and GCP are in `AGENTS.md` "Sprint rules".
-- **7 December 2026, K2's plan** (owner): `docs/progress/1.0/k2-plan.md`. It replaces the K2 part of the 26 November order: wiring round 1, solver-agent run 1, art and refinement (the largest step), wiring round 2, an entry gate and a rehearsal, then run 2, which must pass the first time. Both formal runs run on the owner's machine.
+- **7 December 2026, K2's plan** (owner): `docs/progress/1.0/k2-plan.md`. It replaces the K2 part of the 26 November order: wiring round 1, solver-agent run 1, art and refinement (the largest step), wiring round 2, an entry gate and a rehearsal, then run 2, which must pass the first time. Both formal runs run on the owner's machine. K2 waits until the owner has finished the reduced Taste Lab selection, and no K2 work starts before then; the questions put to the owner that day stay open for K2's opening card (owner, 9 December 2026: `docs/wiki/decisions/owner-decisions-2026-12-09-k2-waits-for-taste-lab.md`).
 - Stage 2.4 candidates and the renderer selection gate: `docs/wiki/decisions/renderer-candidates.md`. A renderer is selected only if it renders all 259,800 sticker slots at full detail with the most complex animation at an average of at least 30 fps and a 99th-percentile frame time of at most 33.3 ms (PresentMon, native resolution, no frame generation) on the owner's RTX 4070 Laptop GPU (8 GB, peak VRAM at most about 7 GB). NVIDIA-specific features are optional, off by default and never on the correctness path or the day-7 critical path.
 
 ## 2. Owner decisions in force (2026-09-29)

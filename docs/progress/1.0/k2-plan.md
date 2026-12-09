@@ -43,6 +43,17 @@ owner decisions at ADR-D03's exit.
      before any further agent run.
      The device sitting's 26 look-only parts (`tools/perf/d03/sitting.py --only hand-look`) are checked in the same
      round, from capture-workflow screenshots with a Gemini pre-check (owner, 9 December 2026).
+   - The minors that the reads of ADR-D03's track fixes deferred until after the re-run (pull requests 493, 494 and
+     495) go into this round's fixes:
+     - `FixEscapeDoesOneThing` and `F5Minors` check the source's shape or a comment, not the behaviour;
+     - the ShortcutSheet.cs pin (its hash and line count) is brittle;
+     - `Unavailable` in RowsC.cs does not test sample mode itself;
+     - `revealedAt` holds until the next caret signal, and TextEdit's caret signal is still deferred;
+     - `EchoSince` keeps its count across a console re-mount and carries echo lines while the console panel is hidden
+       or scrolled;
+     - a stray sentence in `Execute`'s doc comment, and a doc comment above the wrong member;
+     - Look Lab's `LabFrame.cs` keeps the Escape pattern that track A fixed in the shell;
+     - no lane mounts a JumbleHost, so the host's own naming of the cap is checked on Windows only.
    - Done when the six flows and every reference script pass.
 4. **Run 1** (formal, on the owner's machine). Smaller, but an acceptance of the complete program on its backend: the
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
