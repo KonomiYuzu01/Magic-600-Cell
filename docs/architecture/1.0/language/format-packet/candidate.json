@@ -1,7 +1,7 @@
 {
   "format": "p3-candidate-inventory-1",
   "candidate_id": "en4-data-core-draft-1",
-  "input_commit": "529e3d25fe020418c4c61e1edf9a0898e8e6f5b9",
+  "input_commit": "ac8a636277e6aa7dec95ab48b57d8f0b19db2f7b",
   "candidate": [
     {
       "path": "docs/architecture/1.0/language/architecture/05-persistence.md",
@@ -108,7 +108,7 @@
     },
     {
       "path": "docs/development-guide/AGENT_BRIEFING.md",
-      "sha256": "c82dc542a3e879b53a2b7dc6353ceeb8da31fd47f05ef6d3b7741bdcb1aaa18a"
+      "sha256": "bca6d48c7d39d1349f557b86cc75d602f784e2a5a99977f5cd61f3009449fdd5"
     },
     {
       "path": "docs/progress/1.0/command-aliases.json",
