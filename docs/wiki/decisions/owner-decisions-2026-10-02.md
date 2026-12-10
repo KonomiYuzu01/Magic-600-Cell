@@ -62,4 +62,6 @@ From the owner's Taste Lab notes and clarifications; the full wording is in [cha
 ## Several themes on one design language
 
 1.0 offers several visual themes rather than one. They share one design language of high quality that is efficient in use and compatible with the engineering (renderer budget, picking, legibility), and users can tune their own experience within safe ranges. Every shipped theme must pass the palette checks and the renderer selection gate in its own look. Subtitles remain undecided.
+Completed on 10 December 2026: the film's subtitles are English, and an optional bilingual version stays local
+([decision](owner-decisions-2026-12-10-promotion-film.md)).
 

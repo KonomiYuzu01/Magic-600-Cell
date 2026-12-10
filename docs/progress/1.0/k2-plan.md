@@ -94,6 +94,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
     can sit beside `6cs-1`; renaming the identifiers that still end in `-draft`
     (`docs/wiki/decisions/owner-decisions-2026-12-06-d03-run-and-language.md`).
 11. **Promotion scripts and tool installs.** Blender and Audacity are pinned and approved in one batch.
+    The film's concept script comes from the owner, and the film runs 3 to 10 minutes
+    ([decision](../../wiki/decisions/owner-decisions-2026-12-10-promotion-film.md)).
 12. **Freeze 2.5 and stage 2.** UI/UX round 2 freezes ADR-D02's and ADR-D03's framework items and slot names. The
     owner signs off the twist menu.
 

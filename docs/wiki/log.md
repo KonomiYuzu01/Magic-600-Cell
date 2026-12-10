@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-10] decision | The promotional film's concept script, length and subtitles
+The owner will write the film's complete concept script, after which the integrator recommends the rest of the promotion line again; the film runs 3 to 10 minutes, and its published subtitles are English while an optional bilingual version stays local ([decision](decisions/owner-decisions-2026-12-10-promotion-film.md)).
+
 ## [2026-12-09] update | Forward pointers on older decision pages
 Thirty-eight items on 22 older decision pages, from 30 September to 6 December 2026, now name the later decision that replaced or completed them, each checked against that decision's text; the decisions themselves are unchanged. [renderer-freeze](decisions/renderer-freeze.md) lists the later decisions and results that touch the selection.
 

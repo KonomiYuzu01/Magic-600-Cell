@@ -28,6 +28,9 @@ Approved by the owner after three Codex review rounds (see [the dialogue summary
 - The Rust-only 1.0 boundary is dropped. Godot and Blender are in scope, following the owner's art direction.
 - Direct3D 12 is the base of the dedicated 600-cell renderer and must be testable.
 - Themes and subtitles are undecided.
+  Completed on 2 October 2026 for themes ([decision](owner-decisions-2026-10-02.md)) and on 10 December 2026 for the
+  film's subtitles: English, with an optional bilingual version kept local
+  ([decision](owner-decisions-2026-12-10-promotion-film.md)).
 
 ## Migration
 
