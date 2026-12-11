@@ -78,6 +78,10 @@ carries no number, so the step numbers here keep their meaning.
   - the kernel's startup digest check and the overlay's digest in run and evidence records;
   - ADR-D01.4 enforced against overlays, with the safe-mode entry protected.
 - No new effect, IR version or policy row; shaders still compile offline.
+- Its cost is kept down (owner, 11 December 2026): one pull request, checked by CI's fast tier and the sprint read
+  only; no Codex, Gemini, GCP or API spend; one builder at a time; the existing checks run with an overlay and in safe
+  mode instead of a new suite; no sitting or run of its own. If it outgrows about 10,000 lines or a week, the
+  integrator proposes moving the panel view and then the tool forks after 1.0. Checks, model and effort are never cut.
 - Done when the six flows and every reference script pass with an overlay and in safe mode, a damaged overlay never
   stops startup, and a frame-rate check with a heavy overlay passes on the owner's machine in the next sitting there.
 

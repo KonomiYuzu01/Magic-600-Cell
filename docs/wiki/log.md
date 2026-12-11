@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-11] decision | The customisation step keeps its cost down
+The owner asked that the customisation step keep its cost down: one pull request, checked by CI's fast tier and the sprint read only, no Codex, Gemini, GCP or API spend, one builder at a time, the existing checks instead of a new suite, no sitting or run of its own, and a proposal to move the panel view and then the tool forks after 1.0 if it outgrows its estimate; no check, model or effort is cut ([decision](decisions/owner-decisions-2026-12-11-customisation-overlay.md), "Cost").
+
 ## [2026-12-11] decision | Customisation in three zones, after K2's first wiring round
 The owner took the integrator's three zones for customisation and placed them in K2 right after wiring round 1, before run 1: a read-only kernel checked by digest at startup, a product zone changed only through one versioned overlay with a one-key safe mode, and the solver's free user zone, built in `6cs-1` with no new effect, IR version or policy row ([decision](decisions/owner-decisions-2026-12-11-customisation-overlay.md)); the K2 plan carries it as an unnumbered step.
 

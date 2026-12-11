@@ -3,13 +3,14 @@ id: owner-decisions-2026-12-11-customisation-overlay
 type: decision
 status: verified
 visibility: public
-summary: Owner decision of 11 December 2026 - customisation follows the integrator's three zones (a read-only kernel checked by digest at startup, a product zone changed only through one versioned overlay with a one-key safe mode, and the solver's free user zone), built in 6cs-1 with no new effect, IR version or policy row, as a K2 step right after wiring round 1 and before run 1; a program that rewrites the program's own files is not pursued.
+summary: Owner decision of 11 December 2026 - customisation follows the integrator's three zones (a read-only kernel checked by digest at startup, a product zone changed only through one versioned overlay with a one-key safe mode, and the solver's free user zone), built in 6cs-1 with no new effect, IR version or policy row, as a K2 step right after wiring round 1 and before run 1, with its cost kept down; a program that rewrites the program's own files is not pursued.
 related: [owner-decisions-2026-12-07-k2-plan, owner-decisions-2026-12-06-lp6-freeze, owner-decisions-2026-12-06-solving-aid-boundary, owner-decisions-2026-11-06, owner-decisions-2026-12-09-k2-waits-for-taste-lab, owner-decisions-2026-10-02]
 supersedes: []
 claims:
   - {id: customisation-three-zones, evidence_kind: decision, checked_at: 2026-12-11}
   - {id: customisation-in-k2-after-wiring-1, evidence_kind: decision, checked_at: 2026-12-11}
   - {id: customisation-within-6cs-1, evidence_kind: decision, checked_at: 2026-12-11}
+  - {id: customisation-cost-kept-down, evidence_kind: decision, checked_at: 2026-12-11}
 ---
 
 # Owner decision on customisation: three zones, after K2's first wiring round (11 December 2026)
@@ -92,6 +93,24 @@ about 54,000.
 
 Done when the six flows and every reference script pass both with an overlay and in safe mode, a damaged overlay never
 stops startup, and the frame-rate check under "Owner items" passes.
+
+## Cost
+
+The same day the owner added, translated: "Remember: this work must keep its cost down"
+(customisation-cost-kept-down). The step therefore:
+
+- builds only on what already exists, with no framework and no language feature of its own;
+- lands as one pull request for the whole step, checked by CI's fast tier and the sprint rules' one read by a fresh,
+  smaller Claude subagent, with no Codex review and no Gemini, GCP or API spend;
+- has one builder at a time, in its own worktree, with no workflow fan-out; Fable joins only on escalation;
+- tests by running the existing six-flow checks and reference scripts with an overlay and in safe mode, plus one
+  product-window script, and adds no suite of its own;
+- takes no owner sitting and no solver-agent run of its own: its frame-rate check joins the next sitting on the
+  owner's machine;
+- stays within its estimate of about 10,000 lines and a week. If it outgrows that, the integrator proposes on the next
+  owner card to move item 4 and then item 3 after 1.0, instead of growing the step.
+
+Keeping the cost down never drops a check or lowers the model or the effort (`AGENTS.md`, "Context and retrieval").
 
 ## What it does not change
 
