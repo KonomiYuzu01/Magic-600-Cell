@@ -35,7 +35,8 @@ claims:
 
 ## Decisions
 
-- **Target** (sprint-target): 1.0 is released before 20 December 2026. The bottom lines stay: one integrator edits main
+- **Target** (sprint-target): 1.0 is released before 20 December 2026. Moved on 11 December 2026 to before 3 January
+  2027 ([decision](owner-decisions-2026-12-11-release-target.md)). The bottom lines stay: one integrator edits main
   and merges; the frozen invariants hold; headless results never stand in for Windows/DirectX evidence; nothing
   private, no DirectX DLLs and no keys leave the machine; the changed area's automated checks pass before merge.
 - **Codex** (codex-large-content-only): the minimum of 14 November 2026 is lifted. Codex reviews only large content on
