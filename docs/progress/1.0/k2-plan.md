@@ -1,7 +1,7 @@
 # K2: the plan
 
 Status: the owner's K2 order of 27 November 2026 (recorded in `adr-d02-build-framework.md`, "K2's order"), with the
-owner's additions of 7 December 2026. This page is the basis of K2's opening card in step 2, which names K2's lines
+owner's additions of 7 and 11 December 2026. This page is the basis of K2's opening card in step 2, which names K2's lines
 and puts the open items below to the owner once. It replaces the K2 part of the order of 26 November 2026
 (`docs/wiki/decisions/owner-decisions-2026-11-26-release-order.md`, decision 5): the wiring comes before the art, and
 two solver-agent runs replace the one full run. No Codex plan check under the sprint rules. The wiki records both
@@ -59,6 +59,28 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      edits their files: `renderer/core/include/sa2_interop.h`, `renderer/shell/project/CoreSurface.cs` (which also
      says the surface was never launched) and `renderer/bridge/host/src/lib.rs`.
    - Done when the six flows and every reference script pass.
+
+**After wiring round 1: the customisation overlay** (owner, 11 December 2026:
+[decision](../../wiki/decisions/owner-decisions-2026-12-11-customisation-overlay.md)). It runs before run 1 and
+carries no number, so the step numbers here keep their meaning.
+
+- Three zones. The kernel (engine, checkers, model files, policy table, session store) is read-only and checked by
+  digest at startup. The product zone (layouts, panels, menus, command presentation, themes, keymaps and the built-in
+  modules written in `.6cs`) changes only through one versioned overlay, and one key starts without it (safe mode).
+  The user zone is the solver's own. Every overlay write is previewed, confirmed and undoable.
+- It builds on the data layouts, the command layer's layout history and keymap, the design tokens, the script
+  customisation routes, the policy table's `forked_built_in` class and ADR-D01.4.
+- It builds:
+  - the library's layout, density, keymap and theme functions on the command layer's rows;
+  - the overlay file, its damage handling and safe mode;
+  - forking and reverting a built-in `.6cs` module;
+  - a solver's own view in a panel slot, with the second batch of script customisation;
+  - the kernel's startup digest check and the overlay's digest in run and evidence records;
+  - ADR-D01.4 enforced against overlays, with the safe-mode entry protected.
+- No new effect, IR version or policy row; shaders still compile offline.
+- Done when the six flows and every reference script pass with an overlay and in safe mode, a damaged overlay never
+  stops startup, and a frame-rate check with a heavy overlay passes on the owner's machine in the next sitting there.
+
 4. **Run 1** (formal, on the owner's machine). Smaller, but an acceptance of the complete program on its backend: the
    six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
    proposes refinements. It is run 2's dress rehearsal at small scale, with the same benchmark and driver. Every
@@ -106,8 +128,8 @@ of the program. So:
 
 1. One benchmark, fixed in step 2, serves both runs. Run 1 is run 2 at small scale.
 2. Every benchmark task has a reference script that passes on the current build. The reference scripts and the
-   six-flow checks run again after every merge of steps 3, 5 and 6 that changes the product, and an art landing may
-   not turn one red.
+   six-flow checks run again after every merge that changes the product in step 3, the customisation overlay, step 5
+   or step 6, and an art landing may not turn one red.
 3. Run 2 starts only through its entry gate (step 7).
 4. The rehearsal (step 8) runs run 2's exact inputs before run 2 and must pass.
 5. The driver and the prompts are frozen before the rehearsal, built only from tested modules, checked by Fable and

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-09",
+  "updated": "2026-12-11",
   "current": "1.0-adr-d03",
   "paid_api_ceiling_usd": 100,
   "tracks": [{"id": "0.4.1", "title": "0.4.1"}, {"id": "stage-2", "title": "Stage 2"}, {"id": "migration", "title": "1.0 migration (path B)"}, {"id": "jumbling", "title": "1.0 jumbling puzzle"}, {"id": "language", "title": "1.0 language"}, {"id": "lp4", "title": "1.0 LP4 authoring environment"}, {"id": "lp5", "title": "1.0 language LP5 (research expressiveness)"}, {"id": "design", "title": "1.0 design shell (ADR-D02, ADR-D03)"}, {"id": "k2", "title": "1.0 K2: wiring, runs and art"}, {"id": "stage-3", "title": "Stage 3"}],
@@ -238,7 +238,8 @@
       {"id": "rehearsal", "title": "Rehearsal of run 2 on GCP at reduced scale, with no API", "weight": 1, "done": false, "evidence": null},
       {"id": "run-2", "title": "Run 2 on the owner's machine passes the whole benchmark", "weight": 3, "done": false, "evidence": null},
       {"id": "language-window", "title": "Language revision window: one owner card on the language's friction and its draft identifiers", "weight": 1, "done": false, "evidence": null},
-      {"id": "promotion", "title": "Promotion scripts and tool installs (Blender and Audacity pinned and approved)", "weight": 1, "done": false, "evidence": null}
+      {"id": "promotion", "title": "Promotion scripts and tool installs (Blender and Audacity pinned and approved)", "weight": 1, "done": false, "evidence": null},
+      {"id": "customisation", "title": "Customisation overlay after wiring round 1: three zones, the overlay file with safe mode, the kernel digest check", "weight": 2, "done": false, "evidence": null}
      ]},
     {"id": "1.0-stage-3", "track": "stage-3", "title": "Stage 3: full-volume acceptance and bug fixes", "status": "not_started", "acceptance": "On the release candidate: no open blocker or major finding; every K2 reference script and every reproduction script passes; the full regression passes; the renderer gate with the full chrome and the long-session run pass on the owner's machine; the owner has decided each open minor finding.", "acceptance_source": "docs/progress/1.0/stage3-plan.md", "blocker": null,
      "items": [

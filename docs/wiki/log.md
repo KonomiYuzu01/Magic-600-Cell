@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-11] decision | Customisation in three zones, after K2's first wiring round
+The owner took the integrator's three zones for customisation and placed them in K2 right after wiring round 1, before run 1: a read-only kernel checked by digest at startup, a product zone changed only through one versioned overlay with a one-key safe mode, and the solver's free user zone, built in `6cs-1` with no new effect, IR version or policy row ([decision](decisions/owner-decisions-2026-12-11-customisation-overlay.md)); the K2 plan carries it as an unnumbered step.
+
 ## [2026-12-11] decision | Pure documentation goes onto main without a pull request
 The owner corrected the integrator's narrow reading of the 9 December ruling: pure documentation, the briefing included, goes straight onto main once its checks pass, while code, tools, hooks, lockfiles, schemas and the critical-path rule files keep their pull requests ([decision](decisions/owner-decisions-2026-12-09-k2-render-core.md), section 2).
 
