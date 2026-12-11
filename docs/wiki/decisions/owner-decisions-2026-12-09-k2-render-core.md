@@ -3,15 +3,16 @@ id: owner-decisions-2026-12-09-k2-render-core
 type: decision
 status: verified
 visibility: public
-summary: Owner decisions of 9 December 2026 - the six render-core interface changes that ADR-D03 section 9 listed for the owner's acceptance (two states in one pane, reference pose slots, the per-piece style slots, more than one revision in a frame, more than four panes, arrows anchored in the scene) are accepted under PHS.52 and built in K2, each measured by the full frame-rate gate on the owner's machine; and a record of an owner decision goes onto main without a pull request.
+summary: Owner decisions of 9 December 2026 - the six render-core interface changes that ADR-D03 section 9 listed for the owner's acceptance (two states in one pane, reference pose slots, the per-piece style slots, more than one revision in a frame, more than four panes, arrows anchored in the scene) are accepted under PHS.52 and built in K2, each measured by the full frame-rate gate on the owner's machine; and pure documentation goes onto main without a pull request, as the owner clarified on 11 December 2026.
 related: [renderer-freeze, owner-decisions-2026-12-07-adr-d03-a4, owner-decisions-2026-12-09-d03-acceptance, owner-decisions-2026-11-30-sprint]
 supersedes: []
 claims:
   - {id: k2-core-changes-accepted, evidence_kind: decision, checked_at: 2026-12-09}
   - {id: decision-records-without-pull-request, evidence_kind: decision, checked_at: 2026-12-09}
+  - {id: documentation-without-pull-request, evidence_kind: decision, checked_at: 2026-12-11}
 ---
 
-# Owner decisions on K2's render-core changes and decision records (9 December 2026)
+# Owner decisions on K2's render-core changes and on documentation without pull requests (9 and 11 December 2026)
 
 ## 1. The render-core changes of ADR-D03 section 9 are accepted for K2
 
@@ -43,16 +44,24 @@ What holds with them:
 - This is PHS.52's owner acceptance for these six changes only. Any other change to the frozen core's interface or
   features still needs its own.
 
-## 2. A record of an owner decision goes onto main without a pull request
+## 2. Documentation goes onto main without a pull request
 
-The owner ruled that documentation-type decisions need no pull request, under the sprint's reduced process
-([sprint rules](owner-decisions-2026-11-30-sprint.md)). The integrator applies it narrowly:
+On 9 December 2026 the owner ruled that documentation-type decisions need no pull request, under the sprint's reduced
+process ([sprint rules](owner-decisions-2026-11-30-sprint.md)). The integrator first read this narrowly, as covering
+only the record of an owner decision, and still opened pull requests for other documents, the briefing included
+(#531). On 11 December 2026 the owner corrected that reading (documentation-without-pull-request). The owner's words,
+translated: "I said before that pure documentation should not open pull requests. Don't now either; I'm just telling
+you."
 
-- It covers the record of an owner decision: its page here, the wiki index and log, and the lines of a plan that point
-  to it.
-- Such a record goes straight onto main once `python tools/wiki/lint.py` and `python tests/test_wiki_lint.py` pass.
-- Code, hooks, the review wrapper, the installer, lockfiles, schemas and rule text (`AGENTS.md`, `CLAUDE.md`, the
-  briefing and the guides) keep their pull requests and checks.
+- Pure documentation goes straight onto main: wiki pages with the index and log, plans and progress documents, ADR and
+  architecture text, the briefing and the human guide, together with the pin and digest refreshes that go with them,
+  such as the briefing's FP.1 pin and the wiki's claims.
+- Before the push, the checks for what changed pass: `python tools/wiki/lint.py` and `python tests/test_wiki_lint.py`
+  for the wiki; for the briefing, also the agent-rules checks and the FP.1 checks (`check_vectors.py`,
+  `check_closure.py --all` and `check_p7.py --all`).
+- The integrator's reading, which the owner may correct: code, tests, tools, hooks, settings, lockfiles and schemas
+  keep their pull requests and checks, and so do the rule files on the critical-path list (`AGENTS.md`, `CLAUDE.md`,
+  `docs/development-guide/codex-protocol.md` and `docs/development-guide/claude-session-operations.md`).
 - This page records the ruling and changes no rule text: rule text that widens an agent's own authority is written by
   the owner (`AGENTS.md`, "Rule text").
 

@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-11] decision | Pure documentation goes onto main without a pull request
+The owner corrected the integrator's narrow reading of the 9 December ruling: pure documentation, the briefing included, goes straight onto main once its checks pass, while code, tools, hooks, lockfiles, schemas and the critical-path rule files keep their pull requests ([decision](decisions/owner-decisions-2026-12-09-k2-render-core.md), section 2).
+
 ## [2026-12-10] decision | The promotional film's concept script, length and subtitles
 The owner will write the film's complete concept script, after which the integrator recommends the rest of the promotion line again; the film runs 3 to 10 minutes, and its published subtitles are English while an optional bilingual version stays local ([decision](decisions/owner-decisions-2026-12-10-promotion-film.md)).
 
