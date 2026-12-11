@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-11] decision | The release moves two weeks
+The owner judged the target of 20 December 2026 out of reach and moved it two weeks: 1.0 is released before 3 January 2027, while the sprint rules, the order of the work, the K2 plan and the budgets stay as they are ([decision](decisions/owner-decisions-2026-12-11-release-target.md)).
+
 ## [2026-12-11] decision | The customisation step keeps its cost down
 The owner asked that the customisation step keep its cost down: one pull request, checked by CI's fast tier and the sprint read only, no Codex, Gemini, GCP or API spend, one builder at a time, the existing checks instead of a new suite, no sitting or run of its own, and a proposal to move the panel view and then the tool forks after 1.0 if it outgrows its estimate; no check, model or effort is cut ([decision](decisions/owner-decisions-2026-12-11-customisation-overlay.md), "Cost").
 

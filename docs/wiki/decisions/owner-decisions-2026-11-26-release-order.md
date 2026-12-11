@@ -44,7 +44,8 @@ translated:
 
 1. **The target.** 1.0 is released before 2027, preferably by 20 December 2026.
    Replaced on 30 November 2026: 1.0 is released before 20 December 2026
-   ([decision](owner-decisions-2026-11-30-sprint.md)).
+   ([decision](owner-decisions-2026-11-30-sprint.md)). Moved on 11 December 2026 to before 3 January 2027, which also
+   replaces the outer bound of "before 2027" ([decision](owner-decisions-2026-12-11-release-target.md)).
 2. **The order.**
    - ADR-D02 is finished first: its build, its checkpoints, two Astra review rounds and its freeze.
    - Then the IR line and the remaining tests are finished.
