@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | How names and turns are written
+Recorded in [owner-decisions-2026-12-24-notation-form](decisions/owner-decisions-2026-12-24-notation-form.md): corner letters with the plain id or the number of moves beside them, and the last three conflicts, all as recommended. ADR-D01.47, ADR-D02.12, .22 and .32 are amended, and the notation stands in [notation.md](../progress/1.0/notation.md).
+
 ## [2026-12-24] decision | The Jumble entry and two clear names
 Recorded in [owner-decisions-2026-12-24-jumble-entry](decisions/owner-decisions-2026-12-24-jumble-entry.md): a new session offers the standard or the jumbling puzzle, and solving Jumble and research data are kept apart in the interface. The Lean export is marked experimental, and the Lean theory is built once before the release.
 

@@ -34,7 +34,9 @@ The owner decided nine of them, each as the draft recommends; the words are the 
 
 These decisions win over the frozen text they name. Model identity, canonical ids and stored data do not change.
 
-## What is not decided (notation-form-open)
+## What was not decided here (notation-form-open)
+
+The owner decided these points later the same day ([decision](owner-decisions-2026-12-24-notation-form.md)).
 
 - The written form of names and turns, such as `C3.bad`, `@C3.bad` and `C3(acb)`, is still a proposal.
 - Conflicts 2 (heads of the repair columns), 9 (names in 6cs-1 programs) and 12 (a typed turn in the palette) wait for it.
