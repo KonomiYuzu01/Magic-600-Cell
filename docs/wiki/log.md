@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | The wiring that no pick affects starts now
+Beside the owner's picking, wiring packages P0 and P1 start first, then P2, P3, P8 and C1 side by side; icons, layout, look and wording wait for the picks ([decision](decisions/owner-decisions-2026-12-24-k2-wiring-now.md)).
+
 ## [2026-12-24] decision | K2 plans first, then wires
 K2's wiring starts only after the owner has picked on one web page with animated drawings that ends A1 to A3; icons, fewer words, colour and material, light fog and shaders get very detailed options there, and the customisation layer is built together with the wiring ([decision](decisions/owner-decisions-2026-12-24-k2-planning-first.md)).
 

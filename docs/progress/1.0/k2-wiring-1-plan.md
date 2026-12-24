@@ -1,9 +1,10 @@
 # K2 wiring round 1: the design and its packages
 
-Status: plan of 24 December 2026 for step 3 of the [K2 plan](k2-plan.md). No wiring code is written. Codex Astra and Claude each wrote a
+Status: plan of 24 December 2026 for step 3 of the [K2 plan](k2-plan.md). Codex Astra and Claude each wrote a
 design from the [inventory](k2-backend-inventory.md) before reading the other's; this page is the result. Sizes are Astra's estimates.
-Wiring starts when the owner has finished picking on K2's planning page, and the customisation layer is built with it
-([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md)).
+The customisation layer is built with it ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md)). P0 and P1,
+then P2, P3, P8 and C1 start before the owner's picks are done; the other packages, and every icon, layout, look and wording, wait for
+them ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.md)).
 
 ## What both designs found
 

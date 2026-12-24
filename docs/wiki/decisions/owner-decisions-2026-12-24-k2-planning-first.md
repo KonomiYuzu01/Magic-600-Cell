@@ -20,6 +20,8 @@ claims:
 
 # Owner decision: K2 plans first, then wires (24 December 2026)
 
+Changed on one point later the same day: the wiring that no pick affects starts at once ([decision](owner-decisions-2026-12-24-k2-wiring-now.md)).
+
 The integrator had proposed to run the art preparation, the device sitting and wiring round 1 side by side. The owner decided
 otherwise the same day. The words are the owner's, translated.
 

@@ -1,7 +1,8 @@
 # K2's planning round: scope of A1 to A4
 
-Set on 24 December 2026. The owner decided that K2's wiring starts only after this round
-([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md)) and that the round is to hold two to three times
+Set on 24 December 2026. The owner decided that K2 plans in this round before it wires
+([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md)), let the wiring that no pick affects start beside it
+later the same day ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.md)), and wants the round to hold two to three times
 the content of ADR-D01's, the largest so far. This page fixes the size, the topics and the rules. The questions themselves are
 written after A1's inventories are in.
 
@@ -44,8 +45,8 @@ That is 57 topics. The list of questions now has 208 entries; the option round m
 3. **A3, options.** Claude, Codex Astra and Gemini write options on their own first and then check each other's. The mathematician
    checks every glyph and encoding, and the engineer advisor every effect. A disagreement is settled by evidence or an experiment.
 4. **A4, the owner's page.** Private, in Chinese, in sections that can be finished in any order. Every question has its recommended
-   option first, a moving drawing for each option, room for a note, and picks that are saved as they are made. The wiring starts when
-   the owner says that the picks are done.
+   option first, a moving drawing for each option, room for a note, and picks that are saved as they are made. The wiring that
+   depends on the picks starts when the owner says that they are done.
 
 ## Rules for the options
 
@@ -71,7 +72,8 @@ That is 57 topics. The list of questions now has 208 entries; the option round m
 
 ## Preparation beside the round
 
-Agreed with the owner on 24 December 2026. None of it is wiring, and none of it enters main before the picks:
+Agreed with the owner on 24 December 2026. None of it is wiring, and it enters main only after the picks, except
+the benchmark, its scripts and the packet, which the owner let go ahead later the same day:
 
 - the GPU time of light, fog and material effects, measured in an experiment branch on the owner's machine, so that the page can show
   what a look costs;

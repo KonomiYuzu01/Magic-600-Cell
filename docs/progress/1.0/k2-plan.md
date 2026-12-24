@@ -41,7 +41,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 
 [Decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md). Where it differs from the text below, it wins.
 
-- Step 3 starts only when step 2 is over: A1 to A3 end in one private web page with animated drawings, and the owner finishes picking on it.
+- A1 to A3 end in one private web page with animated drawings, and the owner picks on it. Step 3 was to start only after that; later the
+  same day the owner let the part that no pick affects start at once, P0 and P1 first, then P2, P3, P8 and C1 side by side
+  ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.md)). Icons, layout, look and wording wait for the picks.
 - The round holds two to three times the content of ADR-D01's A1 to A4: [scope](k2-planning-scope.md).
 - The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
   core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.
