@@ -46,7 +46,7 @@ When all non-buffer positions are right, a lone swap of A and B cannot remain: e
 
 Suggested stages, not a forced sequence; returning is allowed, and new position errors change the displayed stage at once:
 1. **Position finish:** remaining cycles, buffer occupants, Home.
-2. **Non-buffer orientation:** correct pieces in place with orientation transfers P_X(q) = K_{X,q} K_X⁻¹, which fix positions and move the inverse orientation change to a buffer; both ends are shown.
+2. **Non-buffer orientation:** correct pieces in place with orientation transfers P_X(q) = K_{X,q} K_X′, which fix positions and move the inverse orientation change to a buffer; both ends are shown.
 3. **Buffer A:** full occupant and orientation, with its collateral on B checked.
 4. **Buffer B:** only the final buffer can keep a residual, and the orbit's orientation group limits it: none for the trivial, C2 and C5 groups; inside the rotation subgroup for D5; for A5 a finite certified table covers the required residuals.
    - A **permitted nonidentity residual** (D5 rotation, A5 element) is not solved. The solver inspects the exact residual and its inverse, selects a correction macro, for example the report's final-buffer construction, the commutator [P_X(q), P_Y(r)] of two orientation transfers, which expands to eight stars and changes only that buffer's orientation on the target orbit, reviews its complete effect against every protected object, and executes it.

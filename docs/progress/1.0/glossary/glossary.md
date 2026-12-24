@@ -48,7 +48,7 @@ The jumbling-twist outcome that permits the exact proposed rotation on its input
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 01 KN2.8; [state contract section 3](../../../../research/jumbling/state-contract.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="alignment-domain"></a>Alignment domain
 
@@ -95,7 +95,7 @@ The jumbling-twist refusal caused by a cut-straddling [piece](#piece), with the 
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 01 KN2.8; DT-J1 fix-first item 3; [state contract section 3](../../../../research/jumbling/state-contract.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="canonical-id"></a>Canonical ID
 
@@ -129,11 +129,11 @@ How the cap map marks a [cap](#cap): [blocked](#blocked); closed, [N_c](#n-c) = 
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [ADR-D02.14 and ADR-D02.27](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="cap-cover"></a>Cap cover
 
-"d covers c": at [cap](#cap) c's cut, the face [pieces](#piece) that lie inside a [meeting cap](#meeting-cap) d all sit on aligned [cut cells](#cut-cell), with the same number of them, at least ten, on each side of the cut. It hints that a later turn of d erased c's [seams](#seam) there, so that d was turned after c and comes off first. The hint can fail: other turns may have moved the overlap away, and the descent's techniques are no guarantee. At a [blocked](#blocked) meeting cap the answer is [undefined](#undefined), never no.
+"d covers c", for an [admissible](#admissible), misaligned [cap](#cap) c: at c's cut, the face [pieces](#piece) that lie wholly inside a [meeting cap](#meeting-cap) d all sit on aligned [cut cells](#cut-cell), with the same number of them, at least ten, on each side of the cut. It hints that a later turn of d erased c's [seams](#seam) there, so that d was turned after c and comes off first. The hint can fail: other turns may have moved the overlap away, and the descent's techniques are no guarantee. The other direction, "c covers d", is [undefined](#undefined) when d is [blocked](#blocked) or closed, and the table shows it so, never as no. "d covers c" is still answered at a blocked d, whose [straddlers](#straddler) do not count as inside.
 
 ![Cap cover](diagrams/cap-cover.svg)
 
@@ -141,7 +141,7 @@ How the cap map marks a [cap](#cap): [blocked](#blocked); closed, [N_c](#n-c) = 
 - In the UI: not placed yet
 - Source: EV5.18; DT-J1 M4; [manual sections 2.2 and 2.6](../../../../research/jumbling/manual/02-descent.md); [ADR-D02.38](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
 - Uses Cut cell before the manual introduces it: The chapter 2 introduction names the cover step before section 2.1 names cut cells; section 2.2, which defines covering, comes after both. Reviewed by the mathematician on 24 November 2026 (EV5.14).
-- Review: The mathematician's pass of 23 November 2026 found M10 (the definition did not say what covering is) and their re-check M25 (the order is a hint that can fail: manual 2.2 and 2.6). Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: The mathematician's pass of 23 November 2026 found M10 (the definition did not say what covering is) and their re-check M25 (the order is a hint that can fail: manual 2.2 and 2.6). Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: the two directions were mixed at a blocked meeting cap; fixed. Reviewed by the mathematician on 24 December 2026 (EV5.14): "d covers c" has an answer at a blocked d; fixed.
 
 ### <a id="cap-status"></a>Cap status
 
@@ -152,7 +152,7 @@ Whether a [cap](#cap) can turn at one [revision](#revision): [admissible](#admis
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 01 KN2.8; [state contract section 3](../../../../research/jumbling/state-contract.md); [jumbling interfaces, JI.6](../jumbling-interfaces.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="cell"></a>Cell
 
@@ -190,14 +190,14 @@ An isolated task recording correctness, mistakes, help and transfer.
 
 ### <a id="contact-class"></a>Contact class
 
-The colour class of an [alignment domain](#alignment-domain): two that touch across a cut always differ, the lattice's stays neutral, and each keeps its class through commits, undo and reopening. There are six and an overflow; two that do not touch may share one.
+The colour class of an [alignment domain](#alignment-domain): one of six, or the overflow when its neighbours hold all six. Two that touch across a cut never share one of the six; two that do not touch may. The lattice's stays neutral. A class stays through commits, undo and reopening unless a neighbour already holds it.
 
 ![Contact class](diagrams/contact-class.svg)
 
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [ADR-D02.21](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md); [jumbling interfaces, JI.53](../jumbling-interfaces.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): a class can move when two domains come to touch, and two in the overflow may touch; fixed.
 
 ### <a id="cut-cell"></a>Cut cell
 
@@ -208,7 +208,7 @@ A pair of neighbouring places on either side of a cut, sharing one face on it: t
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [Restoration section 2](../../../../research/jumbling/theory/restoration.md#2-misalignment-and-the-rim-test); [jumbling observation](../jumbling-observation.md); [ADR-D02 section 15](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): the 600 cut cells against the fixed core were left out (restoration section 2), so N disagreed with the program's count; fixed. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): the 600 cut cells against the fixed core were left out (restoration section 2), so N disagreed with the program's count; fixed. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="cut-chamber"></a>Cut chamber
 
@@ -263,7 +263,7 @@ A lower bound on a [cap](#cap)'s misalignment: the size of the difference betwee
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [Descent manual](../../../../research/jumbling/manual/02-descent.md); [open problems](../../../../research/jumbling/theory/open-problems.md); BND.10; [ADR-D02 section 15](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="generator"></a>Generator
 
@@ -320,7 +320,7 @@ At [cap](#cap) c's cut: the [cut cells](#cut-cell) inside [pieces](#piece) cover
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [Descent manual](../../../../research/jumbling/manual/02-descent.md); [restoration section 2](../../../../research/jumbling/theory/restoration.md#2-misalignment-and-the-rim-test); [ADR-D02 section 15](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: The mathematician's pass of 23 November 2026 found M24 (write alignment domain). Reviewed by the mathematician on 24 November 2026 (EV5.14): the M24 fix holds; the fixed core now counts as the lattice's, and Alignment domain moves to L1, so the forward record is dropped; fixed. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: The mathematician's pass of 23 November 2026 found M24 (write alignment domain). Reviewed by the mathematician on 24 November 2026 (EV5.14): the M24 fix holds; the fixed core now counts as the lattice's, and Alignment domain moves to L1, so the forward record is dropped; fixed. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="invalid"></a>Invalid
 
@@ -421,7 +421,7 @@ One of the 80 [caps](#cap) whose poles lie nearest to a given cap's pole, at mos
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [ADR-D02.16 and ADR-D02.38](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md); DT-J1 M11; [jumbling interfaces, JI.12](../jumbling-interfaces.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="menu"></a>Menu
 
@@ -467,7 +467,7 @@ The total misalignment: the number of [seams](#seam), counted over the frames of
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 03; [restoration section 2](../../../../research/jumbling/theory/restoration.md#2-misalignment-and-the-rim-test); [ADR-D02.22](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: The mathematician's pass of 23 November 2026 found M24 (write alignment domain). Reviewed by the mathematician on 24 November 2026 (EV5.14): the M24 fix holds; the fixed core now counts as the lattice's alignment domain, and Alignment domain moves to L1, so the forward record is dropped; fixed. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: The mathematician's pass of 23 November 2026 found M24 (write alignment domain). Reviewed by the mathematician on 24 November 2026 (EV5.14): the M24 fix holds; the fixed core now counts as the lattice's alignment domain, and Alignment domain moves to L1, so the forward record is dropped; fixed. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="n-c"></a>N_c
 
@@ -478,7 +478,7 @@ A [cap](#cap)'s misalignment: In_c + Out_c − 2·A_c. [Undefined](#undefined) w
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [Descent manual](../../../../research/jumbling/manual/02-descent.md); [ADR-D02.14](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="named-cap"></a>Named cap
 
@@ -489,7 +489,7 @@ The [cap](#cap) the solver has named, by clicking its cell on the cap map or typ
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [ADR-D02.12, ADR-D02.16 and ADR-D02.19](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="none-off-the-lattice"></a>None: off the lattice
 
@@ -584,14 +584,14 @@ The strip that shows stated relations, in the grammar shared by the code and the
 
 ### <a id="repair"></a>Repair
 
-Three [twists](#twist-jumbling), (c, x), (d, y), (c, z), tried together to lower [N](#n-total). For a misaligned [cap](#cap) c and any x, y is what then lowers [N_c](#n-c) most at a misaligned [meeting cap](#meeting-cap) d, and z what then leaves it lowest at c, the identity allowed. Ties go to the smaller menu number. If either cap is [blocked](#blocked) or closed at its turn, there is no repair.
+Three [twists](#twist-jumbling), (c, x), (d, y), (c, z), tried together to lower [N](#n-total). It starts with an [admissible](#admissible), misaligned [cap](#cap) c and an admissible, misaligned [meeting cap](#meeting-cap) d, and an x that is not the identity. After x, y makes [N_d](#n-c) at d lowest, and it must fall. After x and y, z makes [N_c](#n-c) lowest; the identity for z means stop after y. Ties go to the smaller menu number. Each cap must still be admissible and misaligned at its turn, or there is no repair.
 
 ![Repair](diagrams/repair.svg)
 
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [Manual section 2.3](../../../../research/jumbling/manual/02-descent.md); [owner decision of 17 October 2026](../../../wiki/decisions/owner-decisions-2026-10-17-repair-pairs.md); [jumbling interfaces, JI.12](../jumbling-interfaces.md); [ADR-D02.32 to ADR-D02.34](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: the middle turn lowers the count at d, and both caps' conditions were missing; fixed. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="repair-list"></a>Repair list
 
@@ -602,7 +602,7 @@ The pairs (x, d) at the [named cap](#named-cap) whose [repair](#repair) lowers [
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 01 KN2.4; DT-J1; [ADR-D02.33](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="retained-twist"></a>Retained twist
 
@@ -660,7 +660,7 @@ A [cut cell](#cut-cell) of one [alignment domain](#alignment-domain)'s frame, co
 - In the UI: not placed yet
 - Source: [Restoration section 2](../../../../research/jumbling/theory/restoration.md#2-misalignment-and-the-rim-test); [jumbling observation](../jumbling-observation.md); [ADR-D02 section 15](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
 - Uses Cut cell before the manual introduces it: Chapter 1 counts cells along a cut; the manual names a cut cell in chapter 2; reviewed by the mathematician on 24 November 2026 (EV5.14).
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="seat"></a>Seat
 
@@ -716,7 +716,7 @@ A [piece](#piece) with points strictly on both sides of a [cap](#cap)'s cut, sho
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 01 KN2.4; [state contract section 3](../../../../research/jumbling/state-contract.md); [ADR-D02.17 and ADR-D02.30](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="straddler-set"></a>Straddler set
 
@@ -731,14 +731,14 @@ The complete set of [pieces](#piece) straddling a named [cap](#cap)'s cut at a n
 
 ### <a id="twist-check"></a>Twist check
 
-The exact check of one [twist](#twist-jumbling) when the solver releases it: [N_c](#n-c) and [floor](#floor) at its [cap](#cap), and the changes in [N](#n-total), in the [height counts](#height-counts) and, at the [named cap](#named-cap), in [u](#u-blocking). It commits nothing and permits nothing; only the latest release is answered.
+The exact check of one [twist](#twist-jumbling) when the solver releases it: [N_c](#n-c) after it and [floor](#floor) at its [cap](#cap), and the changes in [N](#n-total), in the [height counts](#height-counts) and, at the [named cap](#named-cap), in [u](#u-blocking); if it is refused, these are [undefined](#undefined). It commits nothing and permits nothing. A newer release ends a check that is still running; finished checks are kept until the [revision](#revision) or the named cap changes.
 
 ![Twist check](diagrams/twist-check.svg)
 
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: [ADR-D02.35 and ADR-D02.41](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md); [jumbling interfaces, JI.6](../jumbling-interfaces.md); DT-J1 D1
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: the time of N_c, a refused twist and finished checks were unclear; fixed. Reviewed by the mathematician on 24 December 2026 (EV5.14): kept checks belong to one revision and one named cap; fixed.
 
 ### <a id="twist-full"></a>Twist, 600-cell-Full
 
@@ -798,14 +798,14 @@ The distinct unresolved jumbling-twist outcome that permits no state change.
 
 ### <a id="undefined"></a>Undefined
 
-Said of a quantity with no value at this input, for a stated reason: the misalignment of a [blocked](#blocked) cap, or ν off the [lattice](#lattice). It is never zero or no, and neither pending (not computed yet) nor incomplete (cut off).
+Said of a quantity or an answer with no value at this input, for a stated reason: the misalignment of a [blocked](#blocked) cap, or ν off the [lattice](#lattice). It is never zero or no, and neither pending (not computed yet) nor incomplete (cut off).
 
 ![Undefined](diagrams/undefined.svg)
 
 - First needed: L1 (Turning the puzzle)
 - In the UI: not placed yet
 - Source: Chapter 01 KN0.4; [ADR-D02.14, ADR-D02.28 and ADR-D02.38](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md); [jumbling interfaces, JI.6](../jumbling-interfaces.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): an answer can be undefined too; fixed.
 
 ### <a id="unknown"></a>Unknown
 
@@ -1998,14 +1998,14 @@ A chronological list of letters in a named alphabet and identity.
 
 ### <a id="word-check"></a>Word check
 
-The exact check of a [word](#word) the solver names, played on a copy of one [revision](#revision): the changes in [N](#n-total), in the [height counts](#height-counts) and in [u](#u-blocking) at the [named cap](#named-cap), and which [pieces](#piece) land on the [lattice](#lattice) or are [lifted](#lifted). After a refused letter the end state is [undefined](#undefined). It commits nothing.
+The exact check of a [word](#word) the solver names, played on a copy of one [revision](#revision): the changes in [N](#n-total), in the [height counts](#height-counts) and in [u](#u-blocking) at the [named cap](#named-cap), how many [pieces](#piece) that started off the [lattice](#lattice) land on it, and which lattice pieces are [lifted](#lifted). After a refused letter the end state is [undefined](#undefined). It commits nothing.
 
 ![Word check](diagrams/word-check.svg)
 
 - First needed: L2 (Orbits and protection)
 - In the UI: not placed yet
 - Source: LB3.8; [ADR-D02.35](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md); [jumbling interfaces, JI.11](../jumbling-interfaces.md)
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: landed pieces are counted, not named; fixed. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="worked-instance"></a>Worked instance
 
@@ -2066,7 +2066,7 @@ The [word](#word) M N M′ N′ in chronological order: M first, N′ last, wher
 - In the UI: not placed yet
 - Taught at learning-path step S4
 - Source: EV5.6 (step 4, the mathematician's inference); assets/seed_atlas.json; [owner decision of 24 December 2026](../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)
-- Review: The mathematician's pass of 23 November 2026 found M20 (the order is settled; disjoint supports, not no common piece). Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day); the new wording waits for the mathematician's review.
+- Review: The mathematician's pass of 23 November 2026 found M20 (the order is settled; disjoint supports, not no common piece). Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="conjugate"></a>Conjugate
 
@@ -2078,7 +2078,7 @@ The [word](#word) P M P′ in chronological order, with P for Prepare and P′ i
 - In the UI: not placed yet
 - Taught at learning-path step S4
 - Source: EV5.6 (step 4, the mathematician's inference); solving-workflow.md section 3.1; [owner decision of 24 December 2026](../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The chronological convention follows the star entry. The notation changed on 24 December 2026 (owner decision of that day); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The chronological convention follows the star entry. The notation changed on 24 December 2026 (owner decision of that day). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="occupant"></a>Occupant
 
@@ -2124,11 +2124,11 @@ A [word](#word) S, chosen for a [target](#target), that carries the reference [p
 - In the UI: Prepare phase of the work sheet; proposed setups for a named target
 - Taught at learning-path step S4
 - Source: solving-workflow.md sections 3.1 and 7; research/Full_600cell_Puzzle_Theory.tex, Lemma 15; [owner decision of 24 December 2026](../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="star"></a>Star
 
-The [macro](#macro) that cycles [buffer](#buffer) A to B to [target](#target) X; in chronological order it runs S′ R′ s R S, with [setup](#setup) S, [relocation](#relocation) R and [seed](#seed) s (as Model.expand writes it). Its inverse cycles A to X to B.
+The [macro](#macro) that, on its [orbit](#orbit), cycles [buffer](#buffer) A to B to [target](#target) X; in chronological order it runs S′ R′ s R S, with [setup](#setup) S, [relocation](#relocation) R and [seed](#seed) s (as Model.expand writes it). Its inverse cycles A to X to B.
 
 ![Star](diagrams/star.svg)
 
@@ -2136,7 +2136,7 @@ The [macro](#macro) that cycles [buffer](#buffer) A to B to [target](#target) X;
 - In the UI: Macro base (star macros); preview of the cycle
 - Taught at learning-path step S4
 - Source: solving-workflow.md section 3.1; core.py Model.star_net and expand; [owner decision of 24 December 2026](../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): the cycle is the effect on the star's own orbit; fixed.
 
 ### <a id="target"></a>Target
 
@@ -2205,7 +2205,7 @@ A saved operation with its roles and three phases, Prepare, Core and Cleanup; re
 - First needed: L4 (Placement, blocks and frames)
 - In the UI: Work sheet editor; phase editor
 - Source: solving-workflow.md section 4; [ADR-D01 revision 4, section 3](../../../architecture/1.0/design/adr/ADR-D01-rev4-solving-surface.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The middle phase's name changed on 24 December 2026 to the owner's word Core (ADR-D01 revision 4, section 3); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The middle phase's name changed on 24 December 2026 to the owner's word Core (ADR-D01 revision 4, section 3). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): the owner's word Template was missing as an alias; fixed.
 
 ## L5: Orientation and the endgame
 
@@ -2244,14 +2244,14 @@ How a [piece](#piece) sits in its [position](#position) as its [labels](#label) 
 
 ### <a id="orientation-transfer"></a>Orientation transfer
 
-The operation P_X(q) = K_{X,q} K_X′, built from [stars](#star): on the working [orbit](#orbit) it fixes every [position](#position) and moves an [orientation](#orientation) change from X to a [buffer](#buffer); like every star product, it may also move [pieces](#piece) of other orbits ([collateral](#collateral)), which [preview](#preview) shows.
+The operation P_X(q) = K_{X,q} K_X′, built from [stars](#star): on the working [orbit](#orbit) it fixes every [position](#position), turns the piece at X and turns a [buffer](#buffer)'s piece by the inverse [orientation](#orientation) change; like every star product, it may also move [pieces](#piece) of other orbits ([collateral](#collateral)), which [preview](#preview) shows.
 
 ![Orientation transfer](diagrams/orientation-transfer.svg)
 
 - First needed: L5 (Orientation and the endgame)
 - In the UI: Endgame tools; both ends shown in preview
 - Source: solving-workflow.md section 3.4; [owner decision of 24 December 2026](../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The notation changed on 24 December 2026 (owner decision of that day). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): the buffer's piece turns by the inverse change; fixed.
 
 ### <a id="residual"></a>Residual
 
@@ -2485,14 +2485,14 @@ The recorded distinction among reused transport, fresh exact audit and actual re
 
 ### <a id="clean-grip"></a>Clean grip
 
-The [grip](#grip) of an [admissible](#admissible) [cap](#cap): no [straddler](#straddler) crosses its cut, so all its [twists](#twist-jumbling) are admissible. The opposite of blocked.
+The [grip](#grip) of an [admissible](#admissible) [cap](#cap): no [straddler](#straddler) crosses its cut, so all its [twists](#twist-jumbling) are admissible.
 
 ![Clean grip](diagrams/clean-grip.svg)
 
 - First needed: L6 (Beyond the baseline)
 - In the UI: not placed yet
 - Source: [Card 6, Model](../../../../research/jumbling/theory/cards/card-6-blocking-structure.md); [ADR-D02 section 15](../../../architecture/1.0/design/adr/ADR-D02-jumble-research.md)
-- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15); the new wording waits for the mathematician's review.
+- Review: Reviewed by the mathematician on 24 November 2026 (EV5.14): no finding. The definition changed on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: no finding. Reviewed by the mathematician on 24 December 2026 (EV5.14): the opposite of blocked left out an uncertain cap; fixed.
 
 ### <a id="clean-step"></a>Clean step
 
@@ -3486,14 +3486,14 @@ A [statement ID](#statement-id) with its [scope](#scope): what [evidence](#evide
 
 ### <a id="step-flag"></a>Step flag
 
-A [word check](#word-check)'s yes or no for a named [pose unit](#pose-unit), [undefined](#undefined) without one. It is yes exactly when every letter is [admissible](#admissible) in turn, the whole pose unit ends on the [lattice](#lattice), no lattice [piece](#piece) ends off it, and every other piece ends on it or at its exact starting [pose](#pose). Lattice pieces may leave on the way or change places. No refuses nothing.
+A [word check](#word-check)'s yes or no for a named [pose unit](#pose-unit) whose [pieces](#piece) all start off the [lattice](#lattice), [undefined](#undefined) without one. It is yes exactly when every letter is [admissible](#admissible) in turn, the whole pose unit ends on the lattice, no lattice piece ends off it, and every other piece ends on it or at its exact starting [pose](#pose). Lattice pieces may leave on the way or change places. No refuses nothing.
 
 ![Step flag](diagrams/step-flag.svg)
 
 - First needed: L6 (Beyond the baseline)
 - In the UI: not placed yet
 - Source: LB3.8; [jumbling interfaces, JI.11](../jumbling-interfaces.md); DT-J1 M9
-- Review: Added on 24 December 2026 (ADR-D02 section 15); waits for the mathematician's review (EV5.14).
+- Review: Added on 24 December 2026 (ADR-D02 section 15). Read by Codex Astra on 24 December 2026: the named pose unit has to start off the lattice; fixed. Reviewed by the mathematician on 24 December 2026 (EV5.14): no finding.
 
 ### <a id="sticker-class"></a>Sticker class
 
