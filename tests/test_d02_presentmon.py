@@ -375,6 +375,14 @@ class Judge(Temp):
         for run in runs:
             self.assertEqual(run['reasons'], ['clock-log-memory-unrecorded'])
 
+    def test_a_few_memory_readings_do_not_cover_the_run(self):
+        header, *rows = clock_rows(40).splitlines(keepends=True)
+        unread = clock_rows(40, memory='N/A', memory_max='N/A').splitlines(keepends=True)[1:]
+        run = self.runs(1, clocks=''.join([header, *unread[:39], rows[39]]))[0]
+        self.assertTrue(run['reasons'], 'one reading among forty says nothing about the other samples')
+        nearly = write_run(self.temp / 'nearly', clocks=''.join([header, *unread[:2], *rows[2:]]))
+        self.assertEqual(presentmon_gate.score_run(nearly, self.spec)['reasons'], [])
+
     def test_another_gpu_cannot_supply_the_missing_memory_readings(self):
         clocks = clock_rows(memory='N/A', memory_max='N/A') + clock_rows(name='NVIDIA GeForce RTX 4080 SUPER')
         run = self.runs(1, clocks=clocks)[0]
@@ -433,7 +441,7 @@ class Judge(Temp):
                                           self.spec) for i in range(3)]
         self.assertEqual([run['reasons'] for run in runs], [[], [], []])
         self.assertEqual(presentmon_gate.judge(runs)[:2], ('insufficient', ['short-trace']))
-        moved = conditions(state_overridden=True)
+        moved = conditions(state='deep-1', state_overridden=True)  # as the runner records a --state dry run
         runs = [presentmon_gate.score_run(write_run(self.temp / f'm{i}', conditions_record=moved), self.spec)
                 for i in range(3)]
         self.assertEqual(presentmon_gate.judge(runs)[:2], ('insufficient', ['state-overridden']))

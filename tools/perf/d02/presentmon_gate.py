@@ -438,9 +438,11 @@ def score_run(directory, spec):
         row = conditions.get('row')
         if not isinstance(row, str) or ROWS.get(row) != spec:
             reasons.add('row-mismatch')
-        for field in ('script', 'state'):
-            if conditions.get(field) != spec[field]:
-                reasons.add(f'{field}-mismatch')
+        if conditions.get('script') != spec['script']:
+            reasons.add('script-mismatch')
+        # A declared --state dry run is a valid run of another state: judge() holds its row insufficient, never met.
+        if conditions.get('state') != spec['state'] and conditions.get('state_overridden') is not True:
+            reasons.add('state-mismatch')
         trace = (conditions or {}).get('trace') or {}
         short = trace.get('short') is True
         # The gate's window and warm-up, or the short trace's; the record names the trace but never moves the window.

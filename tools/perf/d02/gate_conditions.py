@@ -43,6 +43,8 @@ from xml.etree import ElementTree
 
 STOCK_MEMORY_MHZ = {'NVIDIA GeForce RTX 4070 Laptop GPU': 8001, 'NVIDIA GeForce RTX 4080 SUPER': 11501}
 CLOCK_PERIOD_MS = 5000
+# The share of a GPU's samples that must hold a memory clock reading; below it the log cannot rule out an overclock.
+CLOCK_COVERAGE = 0.9
 CREATE_NO_WINDOW = 0x08000000
 # nvidia-smi --help-query-gpu names; the order is the clock log's column order.
 CLOCK_QUERY = ('timestamp', 'name', 'driver_version', 'pstate', 'clocks.current.graphics', 'clocks.current.memory',
@@ -340,8 +342,9 @@ def summarize_clocks(path, stock_memory_mhz=STOCK_MEMORY_MHZ):
 
     memory, memory_max = peak('clocks.current.memory'), peak('clocks.max.memory')
     names = sorted({row['name'] for row in rows})
+    own = {name: [row for row in rows if row['name'] == name] for name in names}
     missing = [name for name in names if any(
-        not any(row['name'] == name and (_number(row[field]) or 0) > 0 for row in rows)
+        sum((_number(row[field]) or 0) > 0 for row in own[name]) < CLOCK_COVERAGE * len(own[name])
         for field in ('clocks.current.memory', 'clocks.max.memory'))]
     above = any(value is not None and value > stock_memory_mhz[row['name']]
                 for row in rows if row['name'] in stock_memory_mhz
