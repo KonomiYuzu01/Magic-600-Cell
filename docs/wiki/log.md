@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-23] decision | What K2 takes from the Hyperspeedcube study
+The owner took the study's ten candidates into the K2 plan, had unbuilt rows refuse in plain words without K2's row name, and kept camera and view-filter steps outside both histories in 1.0, which amends ADR-D01.14; no K2 work starts ([decision](decisions/owner-decisions-2026-12-23-k2-candidates.md)).
+
 ## [2026-12-23] decision | The final sprint's division of work
 Opus stays the integrator, Codex Astra 6.3 takes a large part of the remaining work and all of Fable's, Gemini and the Antigravity app take small parts, and the three check each other from independent conclusions; the frame-rate gate and both formal solver-agent runs move to an RTX 4080 Super machine with unchanged thresholds, and a Hyperspeedcube 2.0 study comes before K2 ([decision](decisions/owner-decisions-2026-12-23-final-sprint.md)).
 

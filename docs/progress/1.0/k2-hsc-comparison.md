@@ -1,7 +1,7 @@
 # Hyperspeedcube 2.0 and D03: what K2 can learn
 
-Status: a study for the owner, 23 December 2026. It proposes candidates for K2 and decides nothing. ADR-D03 stays frozen,
-and no candidate changes a framework item without the owner. Only ideas are borrowed: no code, icon or text of
+Status: a study for the owner, 23 December 2026. The owner took all ten candidates into the K2 plan the same day and settled
+the questions of section 9 ([decision](../../wiki/decisions/owner-decisions-2026-12-23-k2-candidates.md)). ADR-D03 stays frozen. Only ideas are borrowed: no code, icon or text of
 Hyperspeedcube (HSC, MIT or Apache-2.0) is used.
 
 ## 1. How it was done
@@ -238,7 +238,9 @@ display scale above 1, and the 3D views themselves. The statements marked "read"
 - Commit findings partly rest on messages. HSC's own reasons come mostly from its author and a few expert solvers.
 - Nothing here is performance evidence, and no learning outcome was measured.
 
-## 9. For the owner
+## 9. The questions, and the owner's answers
+
+The owner took the recommended option of each on 23 December 2026.
 
 1. Do H1 to H10 become candidates of the K2 plan at the steps named in section 2? Recommended: yes.
 2. What does a row that is still unbuilt say to a solver? Recommended: a plain reason without K2's row name, which needs a

@@ -133,6 +133,8 @@ arrive without saying which key made them. Each of those findings has an item he
 - **ADR-D03.2** Every surface of this record is built in the product shell and the shared UI library, on sample data.
   Outside sample mode a surface whose row is not wired is still offered and refuses with the reason that names K2's
   row; it never shows an empty or invented value. (framework)
+  Read by the owner on 23 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-23-k2-candidates.md)), also for
+  ADR-D03.44: the reason says in plain words why the row cannot run and what the solver can do, without K2's row name.
 
 ### 1. Frame and layouts
 

@@ -26,6 +26,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   prompts.
 - The full frame-rate gate, run 1 and run 2 run on the owner's RTX 4080 Super machine. The thresholds are unchanged,
   the evidence names the GPU, and an acceptance script that takes `-Adapter` gets the adapter's full name.
+- The study is done ([comparison](k2-hsc-comparison.md)), and the owner put its ten candidates H1 to H10 into the steps below
+  ([decision](../../wiki/decisions/owner-decisions-2026-12-23-k2-candidates.md)). An unbuilt row refuses in plain words without K2's row name, and camera and
+  view-filter steps stay outside both histories in 1.0.
 - Open work before that gate: `tools/perf/d02/gate_conditions.py` accepts no memory clock above 8001 MHz, the stock
   value of the RTX 4070 Laptop GPU, and `nvidia-smi` reports a maximum of 11501 MHz for the RTX 4080 Super. As it is,
   the overclock check would refuse every run there. It needs a stock clock for each GPU, with a test.
@@ -45,6 +48,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      (`adr-d02-art-hooks.md`) and ADR-D03.
    - It fixes the benchmark. Run 1 and run 2 use the same benchmark.
    - It writes a reference script for each benchmark task.
+   - One reference script mixes twists, camera, layout edits and past states, and checks that each history changes only its
+     own domain (H6 of the [comparison](k2-hsc-comparison.md)).
    - It asks the API questions for both runs once.
    - The front-end designer and the interaction artist return.
 3. **Wiring round 1** (the greybox): the product shell on the real backend, solve flow first.
@@ -59,6 +64,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      before any further agent run.
      The device sitting's 26 look-only parts (`tools/perf/d03/sitting.py --only hand-look`) are checked in the same
      round, from capture-workflow screenshots with a Gemini pre-check (owner, 9 December 2026).
+   - From the [comparison](k2-hsc-comparison.md), each with its check: rows that work or say why, with Reset view wired (H1);
+     closing the program and continuing the same solve (H2); nothing lost without a word (H3); refused turns (H4); the
+     keyboard (H5); filters on real data (H8); visible long operations (H9).
    - The minors that the reads of ADR-D03's track fixes deferred until after the re-run (pull requests 493, 494 and
      495) go into this round's fixes:
      - `FixEscapeDoesOneThing` and `F5Minors` check the source's shape or a comment, not the behaviour;
@@ -111,6 +119,8 @@ carries no number, so the step numbers here keep their meaning.
    - It holds the former freeze rounds 3 and 4: two theme families with three scene looks each, the icon ADR, the
      H-03 motion table, the sound table after the G5 audition, signature moments, rewards, learning content and the
      text review (fewer words per screen).
+   - Two fixed checks from the [comparison](k2-hsc-comparison.md): visibility, outlines and picking with all 259,800 stickers
+     (H7), and a narrow dock at a large display scale in both themes (H10).
    - The art line uses no API until the owner says so.
    - The six render-core changes of ADR-D03 section 9 are accepted for K2
      ([decision of 9 December 2026](../../wiki/decisions/owner-decisions-2026-12-09-k2-render-core.md)). Each is
@@ -125,6 +135,7 @@ carries no number, so the step numbers here keep their meaning.
    - the six flows pass end to end;
    - the full frame-rate gate passes on the owner's machine;
    - every row from run 1 is closed;
+   - every visible row works or says why (H1, swept again);
    - the driver and the prompts are frozen, built only from tested modules, checked by Astra and dry-run on a free
      runner.
 8. **Rehearsal** on GCP with subscription agents and no API: run 2's benchmark, prompts and driver at reduced scale.

@@ -156,6 +156,8 @@ designs no surface for them.
      Ctrl+Alt+Z and Ctrl+Alt+Y).
   Neither history holds the other's steps, and an undo in one never moves the other. Previews and read-only runs are
   never recorded. (framework; keys default)
+  Amended by the owner on 23 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-23-k2-candidates.md)):
+  in 1.0 camera and view-filter steps stay outside both histories, as the command table's CM.20 has it.
 - **ADR-D01.15** The History dock shows the move history as .6cs: one header row per transaction (origin, name, short
   id, time) that expands to its move lines, collapsed to headers by default. A rollback cursor moves by the undo and
   redo keys, by dragging, or by "Roll to here", each as one solver action that may take several steps. A committed
