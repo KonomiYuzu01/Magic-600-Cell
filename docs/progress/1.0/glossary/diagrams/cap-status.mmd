@@ -1,0 +1,5 @@
+flowchart LR
+  P[every piece against the cap's cut] --> Q{exact test}
+  Q -->|every piece on one side| A[admissible]
+  Q -->|at least one straddler| B[blocked]
+  Q -->|stops before it can tell| U[uncertain]

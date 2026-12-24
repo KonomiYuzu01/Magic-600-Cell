@@ -2,7 +2,8 @@
 
 CT-EV5-02 (part: the integrated glossary covers chapter 04 section 6's rows; the proposed changes have been
 reviewed: every row and every step of the path records in `review` the mathematician's review of 24 November 2026
-(EV5.14), and none still waits for it; every entry has build evidence; each sense of EV5.18's homonyms has its own
+(EV5.14), and the rows of 24 December 2026 in ADDED and REWORDED the second review of that day; every
+entry has build evidence; each sense of EV5.18's homonyms has its own
 row; each step's prerequisite concepts are taught before that step's task, and a row's recorded level forward does
 not excuse a use the path has not taught; and the steps' prerequisites form a DAG. The clause that flow goals need no
 undisclosed concept runs against c600-command's disclosure data in `rust/c600-command/tests/disclosure.rs`; not run:
@@ -33,6 +34,19 @@ sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 GLOSSARY = ROOT / "docs/progress/1.0/glossary"
 CHAPTER = ROOT / "docs/architecture/1.0/language/architecture/04-environment.md"
+
+# The rows of 24 December 2026, which the mathematician reviewed that day (EV5.14).
+ADDED = {  # ADR-D02 section 15's eleven additions
+    "straddler", "cap-status", "cap-class", "named-cap", "meeting-cap", "contact-class", "repair", "twist-check",
+    "undefined", "word-check", "step-flag",
+}
+REWORDED = {
+    # ADR-D02 section 15's corrections, and the neighbours they change
+    "seam", "cut-cell", "clean-grip", "cap-cover", "n-c", "in-out-a", "floor", "n-total", "admissible", "blocked",
+    "repair-list",
+    # the owner's notation decisions of 24 December 2026, and the phase name Core
+    "setup", "star", "conjugate", "commutator", "orientation-transfer", "work-sheet",
+}
 
 _spec = importlib.util.spec_from_file_location("glossary_build", GLOSSARY / "build.py")
 build = importlib.util.module_from_spec(_spec)
@@ -191,15 +205,24 @@ class Repository(unittest.TestCase):
         self.assertEqual(build.manifest_errors(self.doc), [])
 
     def test_every_row_and_step_records_the_mathematicians_review(self) -> None:
-        # EV5.14: the mathematician reviewed every row, step and key on 24 November 2026; no row or step still waits.
+        # EV5.14: the mathematician reviewed every row, step and key on 24 November 2026, and the rows added or reworded
+        # on 24 December 2026 on that day; a reworded row keeps its old record.
         reviewed = "Reviewed by the mathematician on 24 November 2026 (EV5.14): "
+        again = "Reviewed by the mathematician on 24 December 2026 (EV5.14): "
         for item in self.doc["terms"] + self.path["steps"]:
             review = item.get("review", "")
-            self.assertIn(reviewed, review, item["id"])
-            self.assertTrue(re.search(re.escape(reviewed) + r"(no finding\.|.+?; fixed\.)", review), item["id"])
-            self.assertNotIn("waits for the mathematician", review.lower(), item["id"])
+            if item["id"] in ADDED:
+                self.assertNotIn(reviewed, review, item["id"])
+            else:
+                self.assertIn(reviewed, review, item["id"])
+                self.assertTrue(re.search(re.escape(reviewed) + r"(no finding\.|.+?; fixed\.)", review), item["id"])
+            self.assertNotIn("waits for the mathematician", review, item["id"])
+            self.assertEqual(again in review, item["id"] in ADDED | REWORDED, item["id"])
+            if again in review:
+                self.assertTrue(re.search(re.escape(again) + r"(no finding\.|.+?; fixed\.)$", review), item["id"])
             for f in item.get("forward", []) + item.get("first_use_forward", []):
                 self.assertNotIn("waits for the mathematician", str(f.get("why", "")).lower(), item["id"])
+        self.assertEqual(ADDED | REWORDED, {t["id"] for t in self.doc["terms"] if again in t["review"]})
 
     def test_generated_files_use_lf(self) -> None:
         for path in (build.PAGE, build.TERMS, build.PATH, build.MANIFEST):
