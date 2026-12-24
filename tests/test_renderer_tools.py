@@ -221,6 +221,14 @@ class PacketTests(TemporaryFiles):
                 self.paths[4].write_text(text, encoding='utf-8')
                 self.assert_problem(self.paths[4].name, '--gate requires')
 
+    def test_gate_may_name_any_astra_or_use_the_default_model(self):
+        original = self.texts[4]
+        for flag in ('--model gpt-6.3-astra', '--model gpt-6.2-astra', ''):
+            with self.subTest(flag=flag):
+                self.paths[4].write_text(original.replace('--model gpt-6-astra', flag), encoding='utf-8')
+                status, lines = capture(packets.main, [str(self.directory)])
+                self.assertEqual(status, 0, lines)
+
     def test_readme_requires_shared_gate_values(self):
         path = self.directory / 'README.md'
         original = path.read_text(encoding='utf-8')

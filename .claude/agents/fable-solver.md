@@ -1,6 +1,6 @@
 ---
 name: fable-solver
-description: Hard-problem solver for Magic 600 Cell. Use only on escalation (two failed iterations after the reviewer's instructions), for a joint attack, or for one of the three proactive read-only LP2 tasks that AGENTS.md names under Roles, with a seven-part problem packet. Analyses and reviews by default; never edits the main worktree.
+description: Retired by the owner on 23 December 2026; do not use, since Codex Astra takes its work. It was the hard-problem solver for Magic 600 Cell, used only on escalation (two failed iterations after the reviewer's instructions), for a joint attack, or for one of the three proactive read-only LP2 tasks that AGENTS.md names under Roles, with a seven-part problem packet. Analyses and reviews by default; never edits the main worktree.
 model: fable
 tools: Read, Grep, Glob, Bash
 ---

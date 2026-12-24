@@ -38,8 +38,8 @@ REQUIRED_SHARED_RULES = [
     "Do not redistribute Microsoft Managed DirectX DLLs",
     "Keep public UI and documentation in English",
     "Stage only reviewed files",
-    "`gpt-6.1-sol`",
-    "`gpt-6-astra`",
+    "`gpt-6.3-astra`",
+    "`gpt-6.2-sol`",
     "review only; do not perform follow-up work",
     "Model agreement is never a pass criterion",
     "USD 100, then 150, then 300",
@@ -88,8 +88,8 @@ class RuleSyncTests(unittest.TestCase):
                 self.assertIn(text, arch[line - 1])
 
     def test_wrapper_models_and_gates_match_the_rules(self):
-        self.assertEqual(codex_review.DEFAULT_MODEL, "gpt-6.1-sol")
-        self.assertEqual(set(codex_review.MODELS), {"gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra"})
+        self.assertEqual(codex_review.DEFAULT_MODEL, "gpt-6.3-astra")
+        self.assertEqual(set(codex_review.MODELS), {"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra"})
         for model in codex_review.MODELS:
             with self.subTest(model=model):
                 self.assertIn(f"`{model}`", CLAUDE + AGENTS + BRIEFING)

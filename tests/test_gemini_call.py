@@ -33,10 +33,11 @@ if gemini_call.KEY_ENV in os.environ:
 KEY = "test-key-9c41e7d2"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 NOON = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
-# Owner, 30 November 2026: routine critical-path reads (code-read) on Neon at High; Carbon kept for large content.
-TASKS = {"code-read": ("review", "gemini-4-neon"), "deep-read": ("review", "gemini-4-carbon"),
-         "debug": ("review", "gemini-4-carbon"), "ui-check": ("review", "gemini-4-neon"),
-         "text-check": ("review", "gemini-4-neon"), "solver-assist": ("solver", "gemini-4-carbon"),
+# Owner, 23 December 2026: Neon at High is the default, Helium takes simple work, and no task uses Carbon.
+TASKS = {"code-read": ("review", "gemini-4-neon"), "deep-read": ("review", "gemini-4-neon"),
+         "debug": ("review", "gemini-4-neon"), "ui-check": ("review", "gemini-4-neon"),
+         "text-check": ("review", "gemini-helium"), "simple": ("review", "gemini-helium"),
+         "solver-assist": ("solver", "gemini-4-neon"),
          "stage3-batch": ("solver", "gemini-4-neon"), "stage4-copy": ("stage4", "gemini-4-neon")}
 USAGE = {"promptTokenCount": 1000, "cachedContentTokenCount": 100, "toolUsePromptTokenCount": 0,
          "candidatesTokenCount": 200, "thoughtsTokenCount": 300, "totalTokenCount": 1500, "serviceTier": "standard"}
@@ -52,6 +53,7 @@ CACHED = 0.05
 # CACHED of it, and 200 output and 300 thinking tokens billed as output.
 CARBON_USD = ((900 + 100 * CACHED) * 2.0 + 500 * 10.0) / 1e6
 NEON_USD = ((900 + 100 * CACHED) * 3.0 + 500 * 15.0) / 1e6
+HELIUM_USD = ((900 + 100 * CACHED) * 1.5 + 500 * 7.5) / 1e6
 
 
 class FakeAPI:
@@ -138,7 +140,7 @@ class GeminiCallTests(unittest.TestCase):
 
     def test_config_follows_the_owner_decisions(self):
         cfg = gemini_call.load_config()
-        self.assertEqual(set(cfg["models"]), {"gemini-4-carbon", "gemini-4-neon"})
+        self.assertEqual(set(cfg["models"]), {"gemini-4-carbon", "gemini-4-neon", "gemini-helium"})
         for model, entry in cfg["models"].items():
             with self.subTest(model=model):
                 self.assertEqual((entry["thinking_level"], entry["thinking_allowance_tokens"]), ("HIGH", 32768))
@@ -162,10 +164,14 @@ class GeminiCallTests(unittest.TestCase):
         self.assertEqual(price("gemini-4-carbon", date(2026, 12, 1)), (4.0, 20.0))
         for day in (date(2026, 11, 30), date(2026, 12, 1), date(2027, 6, 1)):
             self.assertEqual(price("gemini-4-neon", day), (3.0, 15.0))
-        # A call is priced on its own UTC day: the same usage costs twice as much one second later.
+            self.assertEqual(price("gemini-helium", day), (1.5, 7.5))
+        # A call is priced on its own UTC day: the same usage costs twice as much one second later. No task runs on
+        # Carbon now, so the test points deep-read at it.
+        cfg["tasks"]["deep-read"]["model"] = "gemini-4-carbon"
         for moment, expected in ((datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc), CARBON_USD),
                                  (datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc), 2 * CARBON_USD)):
-            with mock.patch.object(gemini_call, "now", return_value=moment):
+            with (mock.patch.object(gemini_call, "now", return_value=moment),
+                  mock.patch.object(gemini_call, "load_config", return_value=cfg)):
                 self.assertAlmostEqual(gemini_call.call("deep-read", prompt="hi")["usd"], expected)
         self.assertEqual([e["price_day"] for e in self.entries()], ["2026-11-30", "2026-12-01"])
 
@@ -181,20 +187,20 @@ class GeminiCallTests(unittest.TestCase):
                         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:"))
                 entry = self.entries()[-1]
                 self.assertEqual((entry["task"], entry["pool"], entry["model"]), (task, pool, model))
-        # Each pool is charged for its own tasks only: review ran two carbon and three neon calls, solver one of each.
+        # Each pool is charged for its own tasks only: review ran four neon and two helium calls, solver two neon.
         rate = 71 / 94
-        self.assertAlmostEqual(gemini_call.pool_spent("review"), (2 * CARBON_USD + 3 * NEON_USD) * rate)
-        self.assertAlmostEqual(gemini_call.pool_spent("solver"), (CARBON_USD + NEON_USD) * rate)
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), (4 * NEON_USD + 2 * HELIUM_USD) * rate)
+        self.assertAlmostEqual(gemini_call.pool_spent("solver"), 2 * NEON_USD * rate)
         self.assertAlmostEqual(gemini_call.pool_spent("stage4"), NEON_USD * rate)
 
-    def test_code_read_runs_on_neon_and_deep_read_on_carbon(self):
-        # Owner, 30 November 2026: routine critical-path reads run on Neon at High; Carbon is kept for large content
-        # (deep-read), and debug and solver-assist stay on it.
+    def test_reads_run_on_neon_and_simple_work_on_helium(self):
+        # Owner, 23 December 2026: Neon at High is the default, large content (deep-read) included; Helium at High takes
+        # simple work.
         cfg = gemini_call.load_config()
         for task, pool, model, usd in (("code-read", "review", "gemini-4-neon", NEON_USD),
-                                       ("deep-read", "review", "gemini-4-carbon", CARBON_USD),
-                                       ("debug", "review", "gemini-4-carbon", CARBON_USD),
-                                       ("solver-assist", "solver", "gemini-4-carbon", CARBON_USD)):
+                                       ("deep-read", "review", "gemini-4-neon", NEON_USD),
+                                       ("simple", "review", "gemini-helium", HELIUM_USD),
+                                       ("solver-assist", "solver", "gemini-4-neon", NEON_USD)):
             with self.subTest(task=task):
                 routed_pool, routed_model, entry = gemini_call.route(cfg, task)
                 self.assertEqual((routed_pool, routed_model, entry["thinking_level"]), (pool, model, "HIGH"))
