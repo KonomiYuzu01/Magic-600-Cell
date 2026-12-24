@@ -40,7 +40,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 ## The steps, in order
 
 0. **Entry.** K2 starts when ADR-D03 and LP6 are both done. LP6 froze on 6 December 2026. Before step 3, a backend
-   inventory lists each part as built, partly built or not built, with its measured cost.
+   inventory lists each part as built, partly built or not built, with its measured cost. The [inventory](k2-backend-inventory.md)
+   of 24 December 2026 has the parts; the costs are not measured yet.
    By the owner's decision of 9 December 2026, no K2 work starts before the owner has finished step 1
    ([decision](../../wiki/decisions/owner-decisions-2026-12-09-k2-waits-for-taste-lab.md)).
 1. **Reduced Taste Lab** (the owner): about 250 class A and 250 class B images in the rating window. It gives the
