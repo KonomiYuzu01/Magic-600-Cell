@@ -46,6 +46,7 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
   core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.
 - The customisation layer is built together with wiring round 1, no longer after it.
+- The film's script (step 11) waits until K2 is nearly over.
 - The USD 100 of Claude credit pays only part of the solver agent and is spent sparingly: a fixed, cached prompt prefix, the batch price for
   judgements that need one answer, a higher effort only for units that failed, and one measured unit before the estimate.
 

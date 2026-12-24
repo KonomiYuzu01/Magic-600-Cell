@@ -10,7 +10,7 @@ written after A1's inventories are in.
 | | ADR-D01 | This round, at least |
 |---|---|---|
 | Precedents studied in A2 | 48 tools | 120 records |
-| Topics in A3 | 14 | 52 |
+| Topics in A3 | 14 | 57 |
 | Questions for the owner | 42 | 120 |
 | Options | 49, one set per topic | 400, three to five per question |
 | Drawings | one figure folder per topic | one moving drawing per option |
@@ -30,9 +30,10 @@ already answers it; the table is then corrected here.
 | L. Light, fog and shaders (8) | L1 light model and direction; L2 fog by distance; L3 fog by 4D depth; L4 rim and glow; L5 bloom and emissive edges; L6 shadow and ambient occlusion; L7 backgrounds, gradients and light traces; L8 finish effects: gloss, grain, depth of field, thin-film colour |
 | S. Sound, figures and rewards (4) | S1 sound cues, with audio to play; S2 the figure plates; S3 content rewards; S4 the whole puzzle solved |
 | E. Learning as levels (4) | E1 what a level is, and the map of levels; E2 how a level teaches, helps and ends; E3 what a level gives, and coming back; E4 the concrete content of the levels |
+| G. Around the solve (5) | G1 the first start; G2 settings; G3 replay and pictures to keep; G4 the Jumble twist menu; G5 the project's GitHub page |
 | B. Behaviour (3) | B1 the open questions of K2's opening card; B2 the Hyperspeedcube candidates that need a choice; B3 the customisation layer: what a solver sees, safe mode, undoing a change |
 
-That is 52 topics. The list of questions now has 188 entries; the option round may drop some.
+That is 57 topics. The list of questions now has 208 entries; the option round may drop some.
 
 ## Steps
 
@@ -68,6 +69,16 @@ That is 52 topics. The list of questions now has 188 entries; the option round m
 - An option that the frame-rate gate later refuses falls back to the option that the owner marks as second choice.
 - No rating, count or image from the Taste Lab reaches a subagent, an outside model or a public page.
 
+## Preparation beside the round
+
+Agreed with the owner on 24 December 2026. None of it is wiring, and none of it enters main before the picks:
+
+- the GPU time of light, fog and material effects, measured in an experiment branch on the owner's machine, so that the page can show
+  what a look costs;
+- the fixed benchmark and its reference scripts, drafted by Claude and Astra independently;
+- the hand-over packet and the spending plan for the solver agent, with nothing spent;
+- two leads about the render data: a possible small jump of stickers when a twist ends, and triangles without area.
+
 ## Collected art material
 
 The owner allowed on 24 December 2026 that art material is collected from the web at any time and in quantity, without asking again.
@@ -83,4 +94,4 @@ The owner allowed on 24 December 2026 that art material is collected from the we
 
 ## Not verified
 
-Nothing here is built or measured. The time the owner needs for about 188 questions is not known; the page shows progress per section.
+Nothing here is built or measured. The time the owner needs for about 208 questions is not known; the page shows progress per section.

@@ -14,6 +14,8 @@ claims:
   - {id: k2-claude-credit-part, evidence_kind: decision, checked_at: 2026-12-24}
   - {id: k2-large-changes-offered, evidence_kind: decision, checked_at: 2026-12-24}
   - {id: k2-rewards-and-levels, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-around-the-solve, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-film-script-later, evidence_kind: decision, checked_at: 2026-12-24}
 ---
 
 # Owner decision: K2 plans first, then wires (24 December 2026)
@@ -71,6 +73,17 @@ inspiration.
 The round also covers the concrete content of sound, of the rewards and of learning as levels to be passed. The owner recalled that earlier
 programs congratulated in a window once the puzzle was fully solved. That is an option on the page, not yet a decision: the reward rule of
 [2 October](owner-decisions-2026-10-02-design.md), small, in place and never modal, stands until the owner picks otherwise.
+
+## Five more topics and the preparation beside them (k2-around-the-solve)
+
+The owner accepted the integrator's proposal to add the first start, the settings, the replay with pictures to keep, the Jumble twist
+menu and the project's GitHub page to the round, and to prepare beside it what is not wiring. The
+[scope page](../../progress/1.0/k2-planning-scope.md) lists both. The twist menu stays an owner sign-off.
+
+## The film's script waits (k2-film-script-later)
+
+The script of the promotional film is written when K2 is nearly over. The integrator takes the storyboard and the music, which depend
+on it, out of this round as well. Step 11 of the [K2 plan](../../progress/1.0/k2-plan.md) stays where it is.
 
 ## Not decided here
 
