@@ -27,12 +27,9 @@ DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
 GLOSSARY = ROOT / "docs" / "progress" / "1.0" / "glossary"
 ADR = ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D02-jumble-research.md"
 
-# ADR-D02 section 15: the eleven glossary additions the record requests, with their levels. A term leaves this list
-# when the glossary gets its row.
-PENDING_TERMS = {
-    "Straddler": "L1", "Cap status": "L1", "Cap class": "L1", "Named cap": "L1", "Meeting cap": "L1", "Contact class": "L1",
-    "Repair": "L1", "Twist check": "L1", "Word check": "L2", "Step flag": "L6", "Undefined": "L1",
-}
+# ADR-D02 section 15: the glossary additions the record requests that have no row yet, with their levels. A term leaves
+# this list when the glossary gets its row; all eleven got theirs on 24 December 2026.
+PENDING_TERMS: dict[str, str] = {}
 
 # D02's readings of one glossary row each: the words on the left name the row on the right.
 READINGS = {
@@ -72,7 +69,7 @@ PLAIN_WORDS = {
     "holds", "holes", "in", "input", "into", "it", "least", "live", "look", "lowers", "map", "mark",
     "marks", "mode", "model", "name", "need", "needs", "neighbours", "no", "none", "not", "numbered", "of", "on", "one",
     "only", "or", "output", "pairs", "palette", "part", "pass", "pin", "pinned", "predicted", "preset", "radius", "raw", "read",
-    "re-executed", "record", "reference", "refuse", "refused", "release", "replayed", "reproduced", "research", "revert", "reviewed",
+    "re-executed", "record", "reference", "refuse", "refused", "replayed", "reproduced", "research", "revert", "reviewed",
     "ring", "rings", "row", "run", "save", "scene", "search", "set", "sheet", "shell", "simulation", "slice", "slot", "slots", "solving",
     "split", "stage", "start", "state", "step", "swap", "the", "this", "tint", "to", "tried", "try", "tuning",
     "un-name", "unavailable", "unpin", "use", "uses", "whole", "within", "selector", "columns", "wrap",
@@ -228,11 +225,13 @@ class D02WordsTest(unittest.TestCase):
         for term, level in PENDING_TERMS.items():
             self.assertEqual(requested.get(term), level, f"{term} is not requested at {level} in section 15")
         names = self.reader.index
-        for term in requested:
+        for term, level in requested.items():
             if term in PENDING_TERMS:
                 self.assertFalse(term.lower() in names, f"{term} is a glossary row now: move it out of PENDING_TERMS")
             else:
                 self.assertTrue(term.lower() in names, f"section 15 requests {term}, which is neither pending nor a row")
+                row = self.reader.by_id[names[term.lower()][0]]
+                self.assertEqual((row["term"], row["level"]), (term, level), f"{term}'s row is not the one section 15 requests")
 
     def test_readings_and_senses_name_one_row_each(self):
         terms = {t["term"]: t["id"] for t in self.reader.doc["terms"]}

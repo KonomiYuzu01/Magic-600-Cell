@@ -1,0 +1,4 @@
+flowchart LR
+  W[named word] --> P[played letter by letter on a copy]
+  P -->|every letter admissible| E[counts of the end state]
+  P -->|a letter refused| U[stops there: end state undefined]

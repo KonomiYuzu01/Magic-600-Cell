@@ -1,0 +1,6 @@
+flowchart LR
+  A[every letter admissible] --> Y{all four hold?}
+  B[whole pose unit on the lattice] --> Y
+  C[no lattice piece ends off it] --> Y
+  D[every other piece on the lattice or at its exact pose] --> Y
+  Y -->|yes| F[step flag: yes]
