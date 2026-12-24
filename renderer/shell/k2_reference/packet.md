@@ -26,7 +26,7 @@ builds `{cards of your level}` from the public help and glossary bundle), the ch
 - Solver agents get one fresh context for each unit (one task played once in one UI mode) and see only the program.
 - Gemini, or a fresh small Claude reader, reads failed traces a second time, from cleaned text only.
 - The owner starts both runs on the machine with the RTX 4080 Super, after a read-only preflight (a check of manifest,
-  display, GPU and ledger state that changes no files).
+  display, GPU and ledger state via `spend.py status --read-only` that creates and modifies no files).
 
 No model awards a pass.
 
@@ -40,8 +40,9 @@ No model awards a pass.
   allowed: the driver waits for the process to exit cleanly and then opens it again on the same session folder.
 - Allowed: keys, balanced holds (every key-down paired with a key-up in the same action list), limited text (bounded length,
   no control characters), click on visible text or a point, drag, scroll, wait. Files are chosen inside the program's own
-  file list by the names that the task gives, never by OS path. Refused and counted: ids of hidden controls, private command
-  names (internal command-table ids not shown on screen), file paths, other programs.
+  file list by the names that the task gives, or by names that the solver saved itself in this unit, never by OS path.
+  Refused and counted: ids of hidden controls, private command names (internal command-table ids not shown on screen), file
+  paths, other programs.
 - An unknown key, lost focus, wrong size, sample data or a missing service ends the unit as an infrastructure failure, never a
   skipped line.
 - After a timeout during a commit the driver reads the durable journal (the on-disk session log) first. It never sends the
@@ -163,18 +164,22 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - `spend.py` cannot detect retries inside `transport`: `transport` MUST send the bytes to `POST /v1/messages` at most once,
   with the SDK's automatic retries off, without a beta header, and with no manual retry after a time-out, 429, 5xx or
   connection error (let the exception propagate so the reservation stays open). It answers the SHA-256 of the bytes that it
-  sent for this reply, and the reply as a dict, whole usage included.
-- `count` asks the free token counting endpoint about the same body. Without it a prompt is bound by its bytes, and then a
-  unit that needs twice the planned tokens does not finish under its cap.
+  sent for this reply, and the finished reply as a dict (with a documented final `stop_reason` and whole usage included; an
+  unfinished streaming start event with `stop_reason: null` is refused and stops the run).
+- `count` asks the free token counting endpoint about the same body. The USD 100 cap never trusts `count` and always weighs
+  the full payload-byte bound; only the unit's own cap uses `count`. Without `count` a unit that needs twice the planned
+  tokens does not finish under its cap. Under the unchanged unit caps (USD 8 for M3, USD 4 for M6) with exact counts and
+  advance reservations, M3 finishes up to 2.54x the plan and M6 up to 2.26x without thinking blocks, or up to 2.19x (M3) and
+  1.91x (M6) when thinking blocks count the unit's prior output; neither finishes at 3x.
 - Each body says `inference_geo` `global` and `service_tier` `standard_only` (because a workspace default may select dearer
-  US-only or Priority Tier inference), sets `max_tokens` to 16,000, names its unit in `metadata.user_id`, sets the
-  five-minute cache (`cache_control: {"type": "ephemeral", "ttl": "5m"}` at top level or on the last stable prefix block),
-  and offers only the two tools. Fast mode, server-side tools and a fallback model are refused.
+  US-only or Priority Tier inference), sets `max_tokens` to 16,000, requires `metadata.user_id` equal to the unit name, sets
+  the five-minute cache (`cache_control: {"type": "ephemeral", "ttl": "5m"}` at top level or on the last stable prefix
+  block), and offers only the two tools. Fast mode, server-side tools and a fallback model are refused.
 - A request without a reply stays reserved at its worst case: after a time-out, and also after a rate limit or an overload.
   So the driver paces its requests, and a unit survives only a few of these.
 - The ledger lies under the home folder: one budget for each user of a machine, whatever checkout the driver runs in.
-  `spend.py create` is run once. A ledger that is refused is looked at by a person and never made anew. Paid units run as
-  one user on one machine.
+  `spend.py create` is run once; read-only preflight uses `spend.py status --read-only` (which opens no lock and writes no
+  file). A ledger that is refused is looked at by a person and never made anew. Paid units run as one user on one machine.
 - The spend limit of the account in the Claude Console (`platform.claude.com/spending/spend-limits`) is the second,
   independent lock, for all that the ledger cannot see. The owner sets it before run 1. It counts a calendar month and
   everything the organization uses; a workspace made for these runs can have a limit of its own.

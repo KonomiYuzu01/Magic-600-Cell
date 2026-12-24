@@ -55,8 +55,7 @@ UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD}
 OUTPUT_LIMIT = 16_000
 MAX_TOKENS = 10**12
 MAX_WHOLE = 10**18
-# No BPE token represents more than 64 UTF-8 bytes (even the longest whitespace/repetition tokens), so an honest token count
-# of the tokenized text bytes cannot fall below text_bytes // MAX_BYTES_PER_TOKEN.
+# Plausibility floor only (not a proof): the USD 100 cap never trusts a count and always uses the full payload-byte bound.
 MAX_BYTES_PER_TOKEN = 64
 MODEL = "claude-opus-5-6"
 # The one price table, in nano-dollars for one token (Claude API, model page of Claude Opus 5.6). A model that is not in
@@ -91,17 +90,21 @@ BODY = {
     "thinking": {"type": {"adaptive"}, "display": {"summarized", "omitted"}},
     "output_config": {"effort": {"low", "medium", "high", "xhigh", "max"}},
     "cache_control": CACHE, "stream": bool, "metadata": {"user_id": str}}
-NEEDED = ("model", "max_tokens", "inference_geo", "service_tier", "messages")
+NEEDED = ("model", "max_tokens", "inference_geo", "service_tier", "messages", "metadata")
+PLAIN = (dict, list, str, int, float, bool, type(None))
 
-# A returned usage: the four counts with a price, the two parts of the cache writes, what has to be standard, and the known
-# harmless extra fields listed by name.
+# A returned usage: the four counts with a price, the two parts of the cache writes, what has to be standard, the final
+# stop_reason values, and the known harmless extra fields listed by name.
 COUNTS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+CACHE_COUNTS = ("cache_creation_input_tokens", "cache_read_input_tokens")
 WRITES = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
 STANDARD = {"service_tier": "standard", "inference_geo": "global", "speed": "standard"}
+STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal",
+                          "model_context_window_exceeded"})
 OUTPUT_DETAILS = ("thinking_tokens", "text_tokens")
 ZERO_FIELDS = {"server_tool_use": ("web_search_requests", "web_fetch_requests")}
 
-LEDGER_FORMAT = "m600-k2-spend/3"
+LEDGER_FORMAT = "m600-k2-spend/4"
 LEDGER = Path.home() / ".magic600" / "k2-spend" / "ledger.jsonl"
 UNIT = re.compile(r"[a-z0-9-]+/(M\d+)/[1-9]\d*")
 LOCK_SECONDS = 30.0
@@ -148,13 +151,14 @@ def whole(value: object, limit: int = MAX_WHOLE) -> bool:
     return type(value) is int and 0 <= value <= limit
 
 
-def plain_keys(value: object) -> bool:
-    """Whether every dict key anywhere in `value` is a plain `str` (no subclasses or non-strings that could duplicate keys)."""
-    if isinstance(value, dict):
-        return all(type(key) is str and plain_keys(one) for key, one in value.items())
-    if isinstance(value, list):
-        return all(plain_keys(one) for one in value)
-    return True
+def plain_json(value: object) -> bool:
+    """Whether `value` uses only exact JSON-native Python types (dict, list, str, int, float, bool, None; no tuples or subclasses)."""
+    kind = type(value)
+    if kind is dict:
+        return all(type(key) is str and plain_json(one) for key, one in value.items())
+    if kind is list:
+        return all(plain_json(one) for one in value)
+    return kind in PLAIN
 
 
 def text_bytes(asked: dict) -> int:
@@ -217,8 +221,8 @@ def odd(value: object, shape: object, where: str) -> str | None:
 
 def authorized(body: dict) -> tuple[bytes, dict]:
     """The bytes to send for `body`, and what they say. A body with anything that has no known price is refused."""
-    if not plain_keys(body):
-        raise Refused("the body has a key that is not a plain string")
+    if not plain_json(body):
+        raise Refused("the body is no JSON: only plain dict, list, str, int, float, bool and None are allowed")
     try:
         payload = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     except (TypeError, ValueError) as error:
@@ -230,6 +234,8 @@ def authorized(body: dict) -> tuple[bytes, dict]:
     for name in NEEDED:
         if name not in asked:
             raise Refused(f"the body has no {name}")
+    if not asked["metadata"].get("user_id"):
+        raise Refused("the body has no metadata.user_id")
     price(asked["model"])
     if not 0 < asked["max_tokens"] <= OUTPUT_LIMIT:
         raise Refused(f"max_tokens is at most {OUTPUT_LIMIT}, and not 0")
@@ -259,21 +265,32 @@ def output_details_ok(value: object, output_tokens: int) -> bool:
             and sum(value.values()) <= output_tokens)
 
 
-def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict]:
-    """The cost of a returned usage at `rates`, and its counts with cache-write breakdown. Refused as unknown when any count
-    is missing or out of range, when cache writes do not add up, when a STANDARD field is null or non-standard, when parts
-    exceed their total, or when any unknown field or string appears."""
-    if not isinstance(usage, dict) or not all(whole(usage.get(name), MAX_TOKENS) for name in COUNTS):
+def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int | None, dict]:
+    """The cost of a returned usage at `rates`, and its counts with cache-write breakdown. A null in service_tier,
+    inference_geo or speed counts as left out. A null cache count returns nano=None so the caller books the whole
+    reservation and lets the run go on. Any unknown field, bad count or non-standard value is refused."""
+    if (not isinstance(usage, dict)
+            or not whole(usage.get("input_tokens"), MAX_TOKENS)
+            or not whole(usage.get("output_tokens"), MAX_TOKENS)):
         raise Refused("the usage is unknown")
+    for name in CACHE_COUNTS:
+        if name not in usage or (usage[name] is not None and not whole(usage[name], MAX_TOKENS)):
+            raise Refused("the usage is unknown")
     tokens = {name: usage[name] for name in COUNTS}
     written = tokens["cache_creation_input_tokens"]
     parts = usage.get("cache_creation")
-    five, hour = (0, written) if parts is None else cache_parts(parts, written)
+    null_cache = written is None or tokens["cache_read_input_tokens"] is None
+    if written is None:
+        if parts is not None:
+            raise Refused("the usage is unknown: its cache writes do not add up")
+        five = hour = None
+    else:
+        five, hour = (0, written) if parts is None else cache_parts(parts, written)
     for name, value in usage.items():
         if name in COUNTS or name == "cache_creation":
             continue
         if name in STANDARD:
-            known = type(value) is str and value == STANDARD[name]
+            known = value is None or (type(value) is str and value == STANDARD[name])
         elif value is None and name in ("output_tokens_details", "iterations", *ZERO_FIELDS):
             continue
         elif name == "output_tokens_details":
@@ -283,7 +300,9 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict]:
         elif name == "iterations":  # a body of BODY has one attempt: known when that says what the usage says, and no more
             known = (isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict)
                      and value[0].get("type") == "message"
-                     and all(whole(value[0].get(count), MAX_TOKENS) and value[0][count] == tokens[count] for count in COUNTS))
+                     and all((tokens[count] is None and value[0].get(count) is None)
+                             or (whole(value[0].get(count), MAX_TOKENS) and value[0][count] == tokens[count])
+                             for count in COUNTS))
             if known:
                 for field, part in value[0].items():
                     if field == "type" or field in COUNTS:
@@ -291,12 +310,15 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict]:
                     if field == "cache_creation":
                         if part is None:
                             continue
-                        try:
-                            known = cache_parts(part, written) == (five, hour)
-                        except Refused:
+                        if written is None:
                             known = False
+                        else:
+                            try:
+                                known = cache_parts(part, written) == (five, hour)
+                            except Refused:
+                                known = False
                     elif field in STANDARD:
-                        known = type(part) is str and part == STANDARD[field]
+                        known = part is None or (type(part) is str and part == STANDARD[field])
                     elif field == "output_tokens_details":
                         known = part is None or (output_details_ok(part, tokens["output_tokens"])
                                                  and (usage.get(field) is None or part == usage[field]))
@@ -310,6 +332,9 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict]:
             known = False
         if not known:
             raise Refused(f"the usage is unknown: {name} has no price here")
+    if null_cache:
+        saved = tokens if written is None else tokens | {"cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
+        return None, saved
     nano = (rates["input"] * tokens["input_tokens"] + rates["write_1h"] * hour + rates["write_5m"] * five
             + rates["read"] * tokens["cache_read_input_tokens"] + rates["output"] * tokens["output_tokens"])
     return nano, tokens | {"cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
@@ -375,12 +400,14 @@ class Books:
             if (not isinstance(rates, dict) or set(rates) != set(RATES)
                     or not all(whole(rates[name]) for name in RATES)
                     or not whole(record["prompt_tokens"], MAX_TOKENS)
+                    or not whole(record["full_prompt_tokens"], MAX_TOKENS)
+                    or record["prompt_tokens"] > record["full_prompt_tokens"]
                     or not whole(record["output_limit"], OUTPUT_LIMIT) or not record["output_limit"]
-                    or not whole(record["nano"])):
+                    or not whole(record["nano"]) or not whole(record["cap_nano"])):
                 raise ValueError("a reservation has no valid amount")
-            expected = (record["prompt_tokens"] * max(rates[name] for name in RATES if name != "output")
-                        + record["output_limit"] * rates["output"])
-            if record["nano"] != expected:
+            top = max(rates[name] for name in RATES if name != "output")
+            if (record["nano"] != record["prompt_tokens"] * top + record["output_limit"] * rates["output"]
+                    or record["cap_nano"] != record["full_prompt_tokens"] * top + record["output_limit"] * rates["output"]):
                 raise ValueError("a reservation's amount does not match its bounds")
             self.open[record["id"]] = record | {"request": unit["requests"]}
         elif record["kind"] == "settle":
@@ -393,7 +420,10 @@ class Books:
                 expected, tokens = usage_cost(record["usage"], opened["rates"])
             except Refused as error:
                 raise ValueError(f"a settlement has an invalid usage: {error}") from None
-            if record["nano"] != expected:
+            if expected is None:
+                if record.get("booked_reservation") is not True or record["nano"] != opened["cap_nano"]:
+                    raise ValueError("a null-cache settlement must book the full reservation")
+            elif record.get("booked_reservation") or record["nano"] != expected:
                 raise ValueError("a settlement's amount does not match its usage")
             self.replies.add(record["reply"])
             unit["settled"] += record["nano"]
@@ -407,7 +437,8 @@ class Books:
             raise ValueError(f"unknown record {record['kind']!r}")
 
     def reserved(self, unit: str | None = None) -> int:
-        return sum(row["nano"] for row in self.open.values() if unit in (None, row["unit"]))
+        key = "cap_nano" if unit is None else "nano"
+        return sum(row[key] for row in self.open.values() if unit in (None, row["unit"]))
 
 
 class Ledger:
@@ -442,7 +473,7 @@ class Ledger:
             os.fsync(file.fileno())
         os.replace(fresh, self.head)
 
-    def _read(self) -> Books:
+    def _read(self, repair: bool = True) -> Books:
         if not self.path.is_file():
             raise Damaged(NO_LEDGER)
         if not self.head.is_file():
@@ -464,6 +495,9 @@ class Ledger:
                 if number > 1:
                     books.take(record)
                 elif record.get("kind") != "open" or record.get("format") != LEDGER_FORMAT:
+                    found = record.get("format")
+                    if record.get("kind") == "open" and isinstance(found, str) and found.startswith("m600-k2-spend/"):
+                        raise ValueError(f"older ledger format {found!r}; expected {LEDGER_FORMAT!r}")
                     raise ValueError(f"the first line is no {LEDGER_FORMAT}")
             if not whole(head["records"]) or not head["records"] or books.records > head["records"] + 1:
                 raise ValueError("it runs on beyond its head")
@@ -471,7 +505,7 @@ class Ledger:
                 raise ValueError("it is shorter than its head: records are missing")
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise Damaged(f"the ledger is damaged: {error}") from None
-        if books.records > head["records"]:  # a process died between the last record and its head
+        if repair and books.records > head["records"]:  # a process died between the last record and its head
             self._mark(books.records, books.chain)
         return books
 
@@ -481,6 +515,8 @@ class Ledger:
         if not task or task[1] not in UNIT_CAPS:
             raise Refused(f"{unit!r} is no paid unit; a unit is named run/task/number, and the paid tasks are "
                           f"{' and '.join(UNIT_CAPS)}")
+        if asked["metadata"]["user_id"] != unit:
+            raise Refused("metadata.user_id must equal the unit")
         with locked(self.path):
             books = self._read()
             state = books.units.get(unit, {"settled": 0, "output": 0, "stopped": None})
@@ -489,17 +525,23 @@ class Ledger:
             digest = hashlib.sha256(payload).hexdigest()
             if any(row["body"] == digest and row["unit"] != unit for row in books.open.values()):
                 raise Refused("another unit has the same body open: name the unit in metadata.user_id")
-            extra = sum(row["output"] for row in books.units.values()) if has_thinking(asked) else state["output"]
-            prompt = len(payload) + HIDDEN + extra
-            if counted is not None and counted > prompt:
+            thinking = has_thinking(asked)
+            if thinking and not state["output"]:
+                raise Refused("a thinking block is not allowed before this unit has settled output")
+            full_prompt = len(payload) + HIDDEN + state["output"]
+            if counted is not None and counted > full_prompt:
                 raise Refused("the count is above the bound of the body's bytes")
+            # Plausibility check only (not a proof): the USD 100 cap below always uses full_prompt.
             if counted is not None and counted < text_bytes(asked) // MAX_BYTES_PER_TOKEN:
                 raise Refused("the count is below the lower bound of the body's bytes")
             if counted is not None:
-                prompt = min(prompt, -(-counted * 115 // 100) + 1_000)
-            nano = worst_case(prompt, asked["max_tokens"], asked["model"])
-            reserved = books.reserved() + nano
-            if books.settled + reserved > CAP:
+                unit_prompt = min(full_prompt, -(-counted * 115 // 100) + 1_000 + (state["output"] if thinking else 0))
+            else:
+                unit_prompt = full_prompt
+            cap_nano = worst_case(full_prompt, asked["max_tokens"], asked["model"])
+            unit_nano = worst_case(unit_prompt, asked["max_tokens"], asked["model"])
+            cap_reserved = books.reserved() + cap_nano
+            if books.settled + cap_reserved > CAP:
                 raise Refused("the request does not fit under the cap")
             if credit_left is not None:
                 if type(credit_left) is bool or not isinstance(credit_left, (int, float, str, Decimal)):
@@ -510,19 +552,20 @@ class Ledger:
                     raise Refused("credit_left is not a finite number of zero or more") from None
                 if not credit.is_finite() or credit < 0:
                     raise Refused("credit_left is not a finite number of zero or more")
-                if reserved > credit * USD:
+                if cap_reserved > credit * USD:
                     raise Refused("the request does not fit into the credit that is left")
-            if state["settled"] + books.reserved(unit) + nano > UNIT_CAPS[task[1]]:
+            if state["settled"] + books.reserved(unit) + unit_nano > UNIT_CAPS[task[1]]:
                 raise Refused(f"the request does not fit under the cap of a unit of {task[1]}")
             name = f"r{books.requests + 1}"
             self._append({"kind": "reserve", "id": name, "unit": unit, "body": digest,
-                          "model": asked["model"], "prompt_tokens": prompt, "output_limit": asked["max_tokens"], "nano": nano,
+                          "model": asked["model"], "prompt_tokens": unit_prompt, "full_prompt_tokens": full_prompt,
+                          "output_limit": asked["max_tokens"], "nano": unit_nano, "cap_nano": cap_nano,
                           "prices": PRICES_DATE, "rates": price(asked["model"])}, books)
         return name
 
     def _settle(self, name: str, answer: object) -> dict:
         """Books what the request really cost, at the rates of its reservation: a table that changed since then reprices
-        nothing. A reply that does not belong to it, or that nobody can price, books nothing and stops everything."""
+        nothing. A reply that does not belong to it, is not finished, or cannot be priced books nothing and stops everything."""
         with locked(self.path):
             books = self._read()
             row = books.open[name]
@@ -536,22 +579,33 @@ class Ledger:
                     raise Refused(f"the reply {reply['id']} was booked before")
                 if reply.get("model") != row["model"]:
                     raise Refused("another model replied")
+                if type(reply.get("stop_reason")) is not str or reply["stop_reason"] not in STOP_REASONS:
+                    raise Refused("the reply is not finished")
                 nano, tokens = usage_cost(reply.get("usage"), row["rates"])
             except Refused as error:
                 self._append({"kind": "stop", "id": name, "run_stopped": f"{name}: {error}"}, books)
                 raise Refused(f"{error}; {name} stays reserved, and nothing more is sent") from None
-            prompt = sum(tokens[field] for field in COUNTS if field != "output_tokens")
-            over = prompt > row["prompt_tokens"] or tokens["output_tokens"] > row["output_limit"] or nano > row["nano"]
-            record = {"kind": "settle", "id": name, "reply": reply["id"], "nano": nano, "usage": tokens,
+            if nano is None:
+                nano = row["cap_nano"]
+                over = tokens["output_tokens"] > row["output_limit"]
+                extra = {"booked_reservation": True}
+            else:
+                prompt = sum(tokens[field] for field in COUNTS if field != "output_tokens")
+                over = prompt > row["prompt_tokens"] or tokens["output_tokens"] > row["output_limit"] or nano > row["nano"]
+                extra = {}
+            record = {"kind": "settle", "id": name, "reply": reply["id"], "nano": nano, "usage": tokens, **extra,
                       "unit_stopped": "no cache read from the second request on"
                       if row["request"] > 1 and not tokens["cache_read_input_tokens"] else None,
                       "run_stopped": f"{name} used more than its reservation" if over else None}
             self._append(record, books)
         return {"usd": nano / USD, "stop": record["run_stopped"] or record["unit_stopped"]}
 
-    def status(self) -> dict:
-        with locked(self.path):
-            books = self._read()
+    def status(self, readonly: bool = False) -> dict:
+        if readonly:
+            books = self._read(repair=False)
+        else:
+            with locked(self.path):
+                books = self._read()
         left = CAP - books.settled - books.reserved()
         return {"settled": books.settled / USD, "reserved": books.reserved() / USD, "left": left / USD,
                 "open": sorted(books.open), "stopped": books.stopped,
@@ -595,7 +649,9 @@ def planned(task: str, times: int = 1, cached: bool = True) -> float:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("action", choices=("estimate", "create", "status"))
-    action = parser.parse_args(argv).action
+    parser.add_argument("--read-only", action="store_true", help="read status without creating a lock or modifying head.json")
+    parsed = parser.parse_args(argv)
+    action = parsed.action
     try:
         if action == "estimate":
             print(f"USD for one unit, prices of {PRICES_DATE}; the cap is {CAP // USD}")
@@ -607,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
             Ledger().create()
             print("the ledger is ready")
         else:
-            print(json.dumps(Ledger().status(), indent=1))
+            print(json.dumps(Ledger().status(readonly=parsed.read_only), indent=1))
     except Refused as error:
         print(f"refused: {error}")
         return 2

@@ -134,17 +134,19 @@ STEP_FIELDS = {"id", "in", "command", "act", "type", "key", "on", "mark", "needs
                "undo", "gives", "to", "expect", "note", "disagrees"}
 ORDINALS = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
 BUFFERS = "these two buffer places"
+REVEALING_LOG_WORDS = frozenset({"good", "bad", "valid", "invalid", "damaged", "corrupt", "corrupted", "broken", "tampered",
+                                 "clean", "ok", "pass", "fail", "wrong", "right"})
 # The digest of each text that a solver sees (`digests`). Renew one only after you have read the new text for a hint.
 SEEN = {
     "M1": "1809dfe7ddcc09c1395742d579f1411c348129e9a3fa9ad1fdc8658dadc3a670",
     "M2": "c56eb8001dea5668f745225d5251cdcb2deebe92e766db395d55dd5df3cc5837",
-    "M3": "2a4c90fe4dfd633d8815077b5ee4964f89ce5342c12b88811ec0b408e16f6710",
+    "M3": "a2f7a11f362a66c7609ee9ff8ba73af5c8df95b6ab7b0f5232a27b1a970d97b8",
     "M4": "39f6a5321dfb4e6e84ff812b25e811daa2503c26d5acd8c7d16e8a5c93f6cdb0",
     "M5": "496834d1159708e0bd97e7cf7c5dd1eb2a72c58c577bab2eab317fd8b78f504d",
-    "M6": "850eb3fa0246408edba0feb436fb3c6c2d6d2cb73ffd19dd51d28a11aacc20ff",
+    "M6": "f8b2f056ef118944b9081d9cbe8316e06947af60fdd42abb38a4aceb8c748dbd",
     "M7": "ea8971b00b1ffc84f24a652308376c228f81e295e4812e827679413e09641b5d",
     "M8": "148c7a91a32f2acf8b7d0b0f09555b5f1d0839177b48c46956e23497bfdfd261",
-    "M9": "229acf5f67831df9979b9b2e9103a205b517394ac0a0e3ff7da540941af95202",
+    "M9": "48cd970629f6de9c46e10ec0be3bea14b6221487cfb1baf767e64a614049a2f1",
     "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
@@ -248,8 +250,12 @@ def told_there(command: str, argument: str, name: str, spec: dict) -> str:
 
 def called(name: str, spec: dict) -> str | None:
     """The key of the task's `named` under which the generator gives this operand; None when the brief says its value."""
+    if spec.get("given_by") == "fixture":
+        if spec["type"] == "FileRef":
+            return "the two logs"
+        return {"manifest": "the archive manifest", "members": "the claim files"}.get(name)
     place = "the two buffer places" if name in ("A", "B") else name.removesuffix(".home")
-    return {"PieceId": name, "PositionId": place, "TermOrCommandId": f"this {name}", "FileRef": "the two logs"}.get(spec["type"])
+    return {"PieceId": name, "PositionId": place, "TermOrCommandId": f"this {name}"}.get(spec["type"])
 
 
 def says(task: dict, phrase: str) -> bool:
@@ -371,15 +377,33 @@ class Script:
         names = [operand.casefold() for operand in self.operands]
         errors = [f": two operands are named {operand!r}" for operand in sorted({n for n in names if names.count(n) > 1})]
         given = {operand: spec for operand, spec in self.operands.items()
-                 if spec.get("given_by") == "brief" or (spec.get("given_by") == "fixture" and spec.get("type") == "FileRef")}
+                 if spec.get("given_by") == "brief"
+                 or (spec.get("given_by") == "fixture" and called(operand, spec) is not None)}
         objects = {operand: called(operand, spec) for operand, spec in given.items()}
         named = self.task.get("named") or {}
         errors += [f" {operand}: {self.task.get('id')} names no {thing!r}" for operand, thing in objects.items()
                    if thing is not None and thing not in named]
         errors += [f": no operand stands for {thing!r}, which {self.task.get('id')} names" for thing in named
                    if thing not in objects.values()]
+        if "the two logs" in named:
+            logs = [operand for operand, thing in objects.items() if thing == "the two logs"]
+            used = {spec["operand"] for step in self.doc.get("steps", [])
+                    for spec in step.get("arguments", {}).values() if isinstance(spec, dict) and "operand" in spec}
+            if len(logs) != 2 or not all(operand in used for operand in logs):
+                errors.append(": M10 requires two distinct log operands, both used by steps")
+            for operand in logs:
+                val = self.operands[operand].get("value")
+                if isinstance(val, str):
+                    parts = set(re.findall(r"[a-z]+", Path(val).stem.casefold()))
+                    bad = sorted(parts & REVEALING_LOG_WORDS)
+                    if bad:
+                        errors.append(f" {operand}: log filename {val!r} reveals {bad[0]!r}")
         for (one, spec), (other, second) in combinations(given.items(), 2):
             if spec["type"] == second["type"] and spec["value"] is not None and spec["value"] == second["value"]:
+                errors.append(f": {one} and {other} are one {spec['type']}")
+            elif (spec["type"] == second["type"] == "FileRef"
+                  and isinstance(spec["value"], str) and isinstance(second["value"], str)
+                  and spec["value"].casefold() == second["value"].casefold()):
                 errors.append(f": {one} and {other} are one {spec['type']}")
         return errors
 

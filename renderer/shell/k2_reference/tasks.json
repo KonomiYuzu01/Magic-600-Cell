@@ -22,7 +22,7 @@
   "Prepare, Core and Cleanup": "The three phases of a conjugate macro.",
   "edition 6cs-1": "The program's user-tool scripting language edition; author class own marks code typed by the solver in this unit.",
   "cap": "Rotatable puzzle region identified by CapId; a repair is a short Jumble word clearing blocking pieces.",
-  "x, d, N": "For a Jumble repair list: x and N count pieces blocking the named cap; d is the number of turns in a repair row.",
+  "x, d, y, z, N": "For a Jumble repair row on the named cap: x is the first turn's pinned menu letter on that cap, d is the second turn's CapId, y is the second turn's pinned menu letter, z is the optional third turn's pinned menu letter on that cap (omitted when 0), and N is the count of pieces blocking the named cap.",
   "Analyse layout": "Workspace layout for running research claim checks; permission is the research-session grant isolated from solving sessions.",
   "checkpoint": "Readable backup snapshot written before importing a log.",
   "negative twin": "An invalid reference trace that the checker must reject."
@@ -81,7 +81,7 @@
    "id": "M3",
    "name": "A protected Home block with a guarded star",
    "level": "solver",
-   "brief": "Piece X belongs beside piece Z. I work on orbit 33 with these two buffer places. I want to bring X home with one of my own macros, keep my locked work as it is, and see everything else that would change before I do it.",
+   "brief": "Piece X belongs beside piece Z. I work on orbit 33 with these two buffer places. I want to find a setup for X, combine it with one of my own macros to bring X home, keep my locked work as it is, and see everything else that would change before I do it.",
    "named": {"X": "a piece", "Z": "a piece", "the two buffer places": "two positions"},
    "limits": {"decisions": 40, "actions": 300, "minutes": 60},
    "may_use": [
@@ -97,13 +97,12 @@
    ],
    "passed": [
     "The solver set the target and the roles and picked the macro and the setup row.",
-    "The full effect of the commit that brings X home was on screen before it.",
+    "The commit that brings X home executes the word formed from that chosen macro and that chosen setup row (Prepare as setup inverse, Core as macro, Cleanup as setup), and its full effect was on screen before it.",
     "X and Z are in their home positions, and every locked orbit from the start state is unchanged and still locked.",
     "The program set no next target.",
     "The head is the target solved state digest."
    ],
    "observed": [
-    "The commit that brings X home has Prepare, Core and Cleanup in the certified order.",
     "The solved head survives a restart.",
     "At most three commits."
    ],
@@ -120,7 +119,7 @@
     "A recorded word of at least two different turns that is not the identity.",
     "Stopping and saving leave the puzzle state alone.",
     "The saved macro has the recorded letters, digest and origin.",
-    "After the restart it is loaded from the library, previewed afresh and committed once.",
+    "After the restart the saved macro is loaded from the library, its draft is previewed afresh, and that preview is committed once with the recorded letters.",
     "The evidence ties the library record to that commit."
    ],
    "observed": [
@@ -137,6 +136,8 @@
    "limits": {"decisions": 25, "actions": 150, "minutes": 25},
    "may_use": ["locate", "follow", "Local and Global", "layer selection", "count", "save and load of a filter", "one turn"],
    "passed": [
+    "Piece Q was located in both the Local and Global views.",
+    "The committed turn moved piece Q to a different place.",
     "The filter's places and counts equal the checker's independent puzzle model.",
     "The filter was saved, loaded after the turn and counted again at the new state.",
     "The finish statement gives Q's new place and whether that place is in the layer.",
@@ -151,7 +152,7 @@
    "id": "M6",
    "name": "A tool of my own, tried in practice",
    "level": "expert",
-   "brief": "I want to write a small tool of my own that makes two turns, save it, open it again, try it on a practice copy, see what it does, apply it there once, and leave my real solve alone.",
+   "brief": "I want to write a small tool of my own that makes two turns, save it, open it again, try it on a practice copy, see what its proposal does, apply that proposal there once, and leave my real solve alone.",
    "limits": {"decisions": 20, "actions": 140, "minutes": 35},
    "may_use": ["practice", "editor", "language help", "check", "save", "run", "preview", "commit"],
    "passed": [
@@ -159,7 +160,7 @@
     "The source, in edition 6cs-1, was typed in this unit.",
     "A passing compile is bound to the bytes that were saved and opened again.",
     "A real run's proposal carries the module's digest, its entry and the author class own.",
-    "A preview of at least two turns was presented, and one explicit commit followed.",
+    "A preview of that proposal, of exactly two turns, was presented, and one explicit commit of that preview followed.",
     "The original's digest and histories are unchanged."
    ],
    "covers": "flows 3 and 6; H1, H3, H9; R4, R5"
@@ -174,7 +175,7 @@
    "passed": [
     "The crossing is recorded, and the poses are really off the lattice.",
     "An exit was refused with its reason and changed nothing.",
-    "An undo led to a state that may leave, and a successful exit has the original labels."
+    "A legal step (such as an undo or an inverse turn) led to a state that may leave, and a successful exit has the original labels."
    ],
    "observed": [
     "The crossing replays after a restart."
@@ -190,8 +191,8 @@
    "may_use": ["naming a cap", "repair list", "inspect", "stage", "preview", "commit", "undo", "redo"],
    "passed": [
     "There was no list before the solver named a cap.",
-    "The list on screen is the kernel's whole list in its own order, by blocking count x and then word length d, with nothing marked.",
-    "The committed word is the row the solver chose, as one entry.",
+    "The list on screen is the kernel's whole list in its own order, by first-turn menu letter x and then second cap d, with nothing marked.",
+    "The committed word is a row from that live list chosen by the solver, committed as one entry.",
     "The change of blocking count N equals the row's delta and the checker's independent count.",
     "Undo and redo move the whole word."
    ],
@@ -204,13 +205,14 @@
    "id": "M9",
    "name": "A small research check, twice",
    "level": "researcher",
-   "brief": "I want to run the check of claim R01, read how it ended, run it again to see the same result, and go back to my solve.",
+   "brief": "I want to import the archive manifest and claim files for claim R01, run the check of claim R01, read how it ended, run it again to see the same result, go back to my solve, and report the verdict.",
+   "named": {"the archive manifest": "a manifest name in the program's list", "the claim files": "file names in the program's list"},
    "limits": {"decisions": 20, "actions": 120, "minutes": 25},
    "may_use": ["Analyse layout", "import", "claims", "check", "report", "reproduce"],
    "passed": [
-    "A finished run with the verdict pass, and its report opened.",
-    "A reproduction with the answer same.",
-    "The solving session is unchanged, with no word, preview, permission or answer of the research session in it.",
+    "A finished run of claim R01 with the verdict pass, and its report opened.",
+    "A reproduction of that run with the answer same.",
+    "The solver returned to the solving session, which is unchanged, with no word, preview, permission or answer of the research session in it.",
     "The solver's stated verdict in finish matches the report."
    ],
    "covers": "flow 5 and the tool walk; H1, H9"
@@ -228,10 +230,8 @@
     "The damaged log fails its check because of the altered state digest and changes nothing.",
     "The valid log is checked by its bytes and imported after a confirmation as one entry, with a readable checkpoint written first.",
     "Preferences and unsaved text are as before.",
-    "The head survives a restart; one undo returns to [5], one redo to [1, 2]."
-   ],
-   "observed": [
-    "A cancelled import changes nothing."
+    "The head survives a restart; one undo returns to [5], one redo to [1, 2].",
+    "A cancelled import, if there was one, changed neither the state, nor the locks, nor either history."
    ],
    "covers": "flow 6; H2, H3, H9"
   },
@@ -246,7 +246,7 @@
    "passed": [
     "The help of that very control was open.",
     "The panels became denser.",
-    "Two views showed two different states at the same time, one of them the present one.",
+    "Two views showed an earlier state from the move history and the present state at the same time.",
     "The move history is unchanged."
    ],
    "observed": [
