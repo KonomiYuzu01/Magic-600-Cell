@@ -685,9 +685,9 @@ pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOUR
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::{
-    rollback_step, Caller, Clock, CommandLayer, Invocation, JobOutput, MonotonicClock, Preview, PreviewState,
-    ProgramJob, Rollback, TowerAtHead, EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW,
-    POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    rollback_step, Caller, Clock, CommandLayer, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock,
+    Played, Position, Preview, PreviewState, ProgramJob, Rollback, TowerAtHead, EXPLORE_ROW, LAYOUT_REDO_ROW,
+    LAYOUT_UNDO_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};

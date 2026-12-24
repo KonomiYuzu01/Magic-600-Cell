@@ -2231,6 +2231,59 @@ fn an_unknown_recording_write_is_read_again_at_the_next_row() {
     assert_eq!((stored.steps.len(), f.recorder.held().recordings.get("s")), (1, Some(&stored)));
 }
 
+/// K2 P1, item 1 (EV4.22): no shell sends an unattended step, so the layer tells the host which commands a playback
+/// dispatched, once each, with the position before and after; a step that is a job is answered by the outcome lookup.
+#[test]
+fn the_host_learns_the_commands_a_playback_dispatched() {
+    let mut f = fixture();
+    f.start("r");
+    f.rotate();
+    f.rotate();
+    f.stop("r");
+    assert!(f.layer.played().is_empty(), "the solver's own presses are the shell's");
+    let played = f.play("r", None);
+    f.layer.run_jobs();
+    let first = f.layer.played().to_vec();
+    assert_eq!(first.len(), 1, "the second waits for the first one's report");
+    assert_eq!((first[0].row.as_str(), &first[0].args), (ROTATE, &rotate_args()));
+    assert_eq!(first[0].before, first[0].after, "a view row changes no state and no history");
+    let state = |f: &F| f.receipt(&first[0].command, &first[0].request).status;
+    assert!(matches!(state(&f), Status::Running(_)), "{:?}", state(&f));
+    let live = f.layer.live_jobs();
+    let rows: Vec<_> = live.iter().map(|job| (job.row.as_str(), job.running)).collect();
+    assert_eq!(rows, [(RECORDING_PLAY_ROW, true), (ROTATE, false)]);
+    assert_eq!((&live[0].command, &live[0].request), (&played.command, &played.request));
+    f.drive();
+    assert!(matches!(state(&f), Status::Completed(_)), "{:?}", state(&f));
+    let numbers: Vec<u64> = f.layer.played().iter().map(|played| played.number).collect();
+    assert_eq!(numbers, [1, 2], "the second step, and no step twice");
+    assert_eq!(f.state("r").status, PlayStatus::Finished);
+}
+
+/// K2 P1, item 1: a recording of more steps than the layer keeps for its host goes on in the next call, so a host that
+/// reads the commands after each call learns every one.
+#[test]
+fn a_long_playback_hides_no_command_from_its_host() {
+    let mut f = fixture();
+    f.start("s");
+    assert!(matches!(f.write("w", &[1]).status, Status::Completed(_)));
+    let step = f.stop("s").steps[0].clone();
+    f.put(vec![recording("long", vec![step; 300])]);
+    f.play("long", None);
+    let mut numbers = Vec::new();
+    for calls in 1.. {
+        f.layer.run_jobs();
+        let last = numbers.last().copied().unwrap_or(0);
+        numbers.extend(f.layer.played().iter().map(|played| played.number).filter(|&number| number > last));
+        if f.state("long").status != PlayStatus::Running {
+            assert_eq!(calls, 2, "the second call plays the rest");
+            break;
+        }
+    }
+    assert_eq!(f.state("long").status, PlayStatus::Finished);
+    assert_eq!(numbers, (1..=300).collect::<Vec<u64>>());
+}
+
 /// EV4.13 under LG1.3 (pinned source: UTF-8, LF line ends, no CR; a `#` comment runs to LF): the generated module's
 /// comments stay one line whatever the recording's name or a call's arguments hold. CR, LF, NEL, U+2028 and U+2029
 /// are written as `\u{...}` escapes, so the text holds no raw line end but LF and no CR, and exactly the header and
