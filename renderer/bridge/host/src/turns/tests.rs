@@ -1,0 +1,120 @@
+//! K2 P1: the reconciliation's steps for what the C interface cannot start until the services package (P3) installs its
+//! rows: a step of the layout history, and the commands a playback dispatches. The services are the tests' own.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use c600_command::{
+    Error, JobOutput, MemoryRecorder, Overlay, Provenance, RecordValue, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW,
+    RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW,
+};
+use c600_kernel::json::{self, Value};
+use c600_kernel::Kernel;
+
+use super::{Puzzle, Turns};
+use crate::results::{Outcome, Source, Step};
+
+/// A provenance reader that accepts every block.
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+fn text(text: &str) -> Value {
+    Value::String(text.to_owned())
+}
+
+/// A followed session with Jumble off in a fresh folder beside the test program (never %TEMP%).
+fn open(name: &str) -> (Turns, PathBuf) {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let (assets, menu) = (checkout.join("assets"), checkout.join("research/jumbling/fixtures/wj-I_a.json"));
+    let program = std::env::current_exe().expect("the test program");
+    let folder = program.with_file_name(format!("p1-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let kernel = Arc::new(Kernel::load(&assets).expect("the model"));
+    let mut turns = Turns::open(kernel, &assets, &folder, &menu, Puzzle::JumbleOff).expect("the session opens");
+    turns.follow();
+    (turns, folder)
+}
+
+/// A step's row, source and outcome, and whether it holds a head for the display.
+fn seen(step: &Step) -> (&str, Source, Outcome, bool) {
+    (step.row.as_deref().unwrap_or("-"), step.source, step.outcome, step.head.is_some())
+}
+
+#[test]
+fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
+    let (mut turns, folder) = open("layout");
+    let row = "theme.select";
+    let layer = turns.layer.as_mut().expect("the layer");
+    layer.set_provenance(Box::new(Reader));
+    layer.serve_row(row, Overlay { module: "tools/design".into(), entry: "theme".into() }).expect("a served row");
+    turns.invoke(row, json::object([("family", text("dawn"))])).expect("the row is sent");
+    assert!(turns.take_steps().is_empty(), "a command whose job goes on has no receipt yet");
+    let job = turns.take_job().expect("the row's job").job;
+    let record = RecordValue { payload: text("dawn"), provenance: "block".into() };
+    let records = [("design/theme".to_owned(), record)].into_iter().collect();
+    let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+    turns.layer.as_mut().expect("the layer").finish_program_job_with(job, Ok(output)).expect("a receipt");
+    turns.reconcile(None);
+    let steps = turns.take_steps();
+    assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Job, Outcome::Committed, false)]);
+    let place = |step: &Step| {
+        ((step.after.moves.undo, step.after.moves.redo), (step.after.layout.undo, step.after.layout.redo))
+    };
+    assert_eq!(place(&steps[0]), ((0, 0), (1, 0)));
+
+    for (chord, row, layout) in [("Ctrl+Alt+KeyZ", LAYOUT_UNDO_ROW, (0, 1)), ("Ctrl+Alt+KeyY", LAYOUT_REDO_ROW, (1, 0))]
+    {
+        turns.key_down(chord, false).expect("a chord");
+        let steps = turns.take_steps();
+        assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [(row, Source::Key, Outcome::Committed, false)]);
+        assert_eq!(place(&steps[0]), ((0, 0), layout), "`{row}` leaves the moves alone");
+    }
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_playback_s_commands_each_get_a_step() {
+    let (mut turns, folder) = open("playback");
+    let row = "camera.rotate";
+    let layer = turns.layer.as_mut().expect("the layer");
+    layer.serve_row(row, Overlay { module: "tools/view".into(), entry: "rotate".into() }).expect("a served row");
+    layer.set_recorder(Box::new(MemoryRecorder::new())).expect("a recorder");
+    let run = |turns: &mut Turns| {
+        let job = turns.take_job()?.job;
+        turns.finish_job(job, Ok(text("done")))
+    };
+    turns.invoke(RECORDING_START_ROW, json::object([("name", text("r"))])).expect("the recording starts");
+    for _ in 0..2 {
+        turns
+            .invoke(row, json::object([("rotation", text("quarter")), ("view", text("main"))]))
+            .expect("the row is sent");
+        run(&mut turns).expect("a receipt");
+    }
+    turns.invoke(RECORDING_STOP_ROW, json::object([("recording", text("r"))])).expect("the recording stops");
+    turns.take_steps();
+
+    turns.invoke(RECORDING_PLAY_ROW, json::object([("recording", text("r"))])).expect("the playback starts");
+    let mut steps = Vec::new();
+    for _ in 0..4 {
+        turns.run_jobs().expect("the playback goes on");
+        run(&mut turns);
+        steps.extend(turns.take_steps());
+    }
+    let child = (row, Source::Playback, Outcome::NoEffect, false);
+    let playback = (RECORDING_PLAY_ROW, Source::Job, Outcome::NoEffect, false);
+    assert_eq!(steps.iter().map(seen).collect::<Vec<_>>(), [child, child, playback]);
+    assert_ne!(steps[0].command, steps[1].command);
+    assert!(steps[..2].iter().all(|step| step.result.as_ref().is_some_and(|result| result.value == text("done"))));
+    drop(turns);
+    let _ = std::fs::remove_dir_all(folder);
+}

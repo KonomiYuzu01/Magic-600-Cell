@@ -640,6 +640,51 @@ pub struct Rollback {
     pub stop: Option<Status>,
 }
 
+/// Where one of the two histories stands (ADR-D01.14; K2 P1, draft): how many of its steps an undo and a redo can still
+/// reach, and the action order at the top of each stack, which its next undo or redo names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryPosition {
+    pub undo: u64,
+    pub redo: u64,
+    pub undo_target: Option<u64>,
+    pub redo_target: Option<u64>,
+}
+
+/// What a host compares before and after a command to learn what it changed (K2 P1, draft): the revision, the newest
+/// action's order, and where the move history and the layout history stand, all read together
+/// ([`CommandLayer::position`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub revision: Revision,
+    pub order: u64,
+    pub moves: HistoryPosition,
+    pub layout: HistoryPosition,
+}
+
+/// A live job (K2 P1, draft; [`CommandLayer::live_jobs`]): its ID, the command and request that started it, its row, and
+/// whether it runs (the host took it, or it is a playback) or still waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveJob {
+    pub id: u64,
+    pub command: String,
+    pub request: String,
+    pub row: String,
+    pub running: bool,
+}
+
+/// A command an unattended playback step dispatched (EV4.22; K2 P1, draft): no shell sent it, so the host learns of it,
+/// and of what it changed, only from [`CommandLayer::played`]. The numbers rise from 1 in this layer's life.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Played {
+    pub number: u64,
+    pub command: String,
+    pub request: String,
+    pub row: String,
+    pub args: Value,
+    pub before: Position,
+    pub after: Position,
+}
+
 /// The gesture, step i and step count k of a multi-step rollback's step from its command ID, `{gesture}#{i}/{k}` with
 /// 1 <= i <= k, both in plain decimal (ADR-D01.15; draft; R2-5, owner, 23 November 2026, decision 4.2). The history
 /// dock groups the steps by the gesture, and k makes "j of k" durable: after a reopen the step ID alone tells a gesture
@@ -2121,6 +2166,55 @@ impl<S: Store> CommandLayer<S> {
         Some((Direction::Redo, (self.redo.len() - at) as u64))
     }
 
+    /// Where the session stands (K2 P1, draft): the revision, the newest action's order and both histories' positions,
+    /// read together, so that a host tells what a command changed by comparing two of them and never by the command's
+    /// row.
+    pub fn position(&self) -> Position {
+        let of = |history| {
+            let (undo, redo) = (self.stack(history, Direction::Undo), self.stack(history, Direction::Redo));
+            HistoryPosition {
+                undo: undo.len() as u64,
+                redo: redo.len() as u64,
+                undo_target: undo.last().copied(),
+                redo_target: redo.last().copied(),
+            }
+        };
+        Position {
+            revision: self.revision.clone(),
+            order: self.order,
+            moves: of(History::Moves),
+            layout: of(History::Layout),
+        }
+    }
+
+    /// The live jobs in the order of their IDs (K2 P1, draft): those that wait, the program jobs the host took and has
+    /// not reported, and the live playbacks. `job.stop` ends any of them. A view runner that a newer request fenced is
+    /// settled already, so it is not live.
+    pub fn live_jobs(&self) -> Vec<LiveJob> {
+        let live = |id: u64, key: Key, row: &str, running: bool| {
+            let request = self.receipts.get(&key).map(|record| record.request.clone()).unwrap_or_default();
+            LiveJob { id, command: key.1, request, row: row.to_owned(), running }
+        };
+        let waiting = self.jobs.iter().map(|job| {
+            let row = match &job.kind {
+                JobKind::Preview { .. } => "operation.preview",
+                JobKind::Program(program) => program.row.as_str(),
+                JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
+                JobKind::Repair { .. } => REPAIR_LIST_ROW,
+                JobKind::Document { row, .. } => row.as_str(),
+            };
+            live(job.id, (job.scope.clone(), job.command.clone()), row, false)
+        });
+        let running = self
+            .running
+            .iter()
+            .map(|(&id, program)| live(id, (program.caller.scope(), program.command.clone()), &program.row, true));
+        let plays = self.rec.plays.iter().map(|(&id, play)| live(id, play.key.clone(), RECORDING_PLAY_ROW, true));
+        let mut jobs: Vec<LiveJob> = waiting.chain(running).chain(plays).collect();
+        jobs.sort_by_key(|job| job.id);
+        jobs
+    }
+
     fn hint(&self, history: History, direction: Direction) -> Option<ActionHint> {
         self.stack(history, direction).last().map(|&target| ActionHint { order: self.order, target })
     }
@@ -2735,6 +2829,8 @@ impl<S: Store> CommandLayer<S> {
                 self.exclusive_free()
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW => Ok(()),
+            // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
+            JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
             RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
                 self.recording_gates(row)
             }

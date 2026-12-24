@@ -19,14 +19,21 @@
 //!   slot 0, cap 0. D02 can select a cap and a proper frame in the host's live twist bindings. Every other key
 //!   reaches the router too; the rows it names that the layer does not build are refused there and change nothing. A
 //!   key whose row the layer builds and that changes the head (`session.undo` and `session.redo` on Ctrl+KeyZ and
-//!   Ctrl+KeyY) is [`Press::Other`]: the host shows the new head, and the control fails, since its replay knows only
-//!   twists.
+//!   Ctrl+KeyY) is [`Press::Other`].
 //! - A measured press is a key-down (not a repeat) whose binding is the puzzle's twist row: committed, or refused by
 //!   the router or the layer. A repeat of a twist key is dropped by the router (EV4.6), so it is never a press.
-//! - The correctness control ([`Turns::check`]) runs once, when the shell closes the session: the live head, the head
-//!   a reopen of the journal replays (`CommandLayer::open_with_menu`), and an independent replay of every committed
-//!   press from the solved state must agree, and the head the shell last saw presented must be the replay's head after
-//!   as many presses as that frame's engine revision counts. With Jumble off the replay is the kernel's: each press's
+//! - One reconciliation (K2 P1; `Turns::reconcile`) runs after every command, whatever sent it: a key, [`Turns::invoke`],
+//!   a finished job, a playback's step. It compares the session's position with the one before
+//!   (`CommandLayer::position`) and makes one [`Step`] per command for the host ([`crate::results`]), with the head on
+//!   the last one that moved the mechanical state. No row's name decides what is drawn.
+//! - The correctness control ([`Turns::close`]) runs once, when the shell closes the session: the live head and the head
+//!   a reopen of the journal replays (`CommandLayer::open_with_menu`) must agree, and the head the shell last saw
+//!   presented must be one the session had at that frame. In its strict form ([`Control::Strict`], a fixture's session,
+//!   and any session from the solved state that only twists changed) an independent replay of every committed press from
+//!   the solved state must agree with both, and the shown head must be the replay's head after as many presses as that
+//!   frame's engine revision counts. In its journal form (a session with an undo, or any other change) the shown head
+//!   must be one the journal passes through, and the newest one when the frame's revision is the newest handed out.
+//!   With Jumble off the replay is the kernel's: each press's
 //!   binding resolved against the menu outside the layer, its retained word derived by the kernel. With Jumble on it
 //!   is the jumbling engine's: the solved poses under the pinned menu, then each press's binding resolved the same
 //!   way and its twist applied exactly. Engine revision [`ENGINE_REVISION`] is the solved labels the host adopts at
@@ -57,8 +64,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use c600_command::{
-    CommandLayer, Error as LayerError, Kind, Overlay, PresentedFrame, PreviewState, ProgramJob, Receipt, Registration,
-    Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, TWIST_ROW,
+    CommandLayer, Error as LayerError, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob, Receipt,
+    Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
 use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
@@ -75,15 +82,18 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
-use c600_session::disk::FsDisk;
+use c600_session::disk::{Disk, FsDisk};
 use c600_session::JournalStore;
 
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
-use crate::ENGINE_REVISION;
+use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
+use crate::services::{self, Services, SessionPlace};
+use crate::{lifecycle, overlay, ENGINE_REVISION};
 
-/// The layer's and the shell's token secret: a fixed draft value, as LX-2's sessions use.
+/// The layer's and the shell's token secret until the lifecycle package gives one ([`lifecycle::secret`]): a fixed draft
+/// value, as LX-2's sessions use.
 const SECRET: [u8; 32] = [7; 32];
 /// The session's name in its journal.
 const SESSION: &str = "c9-shell";
@@ -173,8 +183,67 @@ pub enum Press {
     /// A twist key that the router or the layer refused; the head did not change.
     Refused,
     /// Not a measured press, but another row changed the head (the draft map's `session.undo` and `session.redo`).
-    /// The control's replay knows only twists, so a run with one fails its control.
+    /// The strict control's replay knows only twists, so a fixture's run with one fails its control.
     Other,
+}
+
+/// How a session's close is checked ([`Turns::close`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// Every change must be a measured twist, which the control replays outside the layer: the fixture runs.
+    Strict,
+    /// The head is compared with the journal's. A session from the solved state that only twists changed is still
+    /// checked in the strict form.
+    Journal,
+}
+
+/// What opens a session: [`Turns::create`] or [`Turns::resume`].
+pub struct Opening<'a> {
+    pub kernel: Arc<Kernel>,
+    /// Gives the exact model, [`load_exact`] or a load the host started earlier (the `preload` module).
+    pub exact: Box<dyn FnOnce() -> Result<Arc<Exact>, String> + 'a>,
+    pub folder: &'a Path,
+    /// The twist menu's record file, an object whose `menu` field is the record.
+    pub menu_file: &'a Path,
+    /// The customisation overlay whose keys the session binds.
+    pub overlay: Option<&'a overlay::Overlay>,
+    /// The disk that holds the journal, `None` for the folder's own; a test gives one of the folder that fails.
+    pub disk: Option<Box<dyn Disk>>,
+}
+
+/// The newest frame the shell saw presented, for the closing control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub revision: u64,
+    /// The digest of the head the host adopted at it, empty when it adopted none.
+    pub digest: String,
+    /// The engine revisions up to it that count no change of this session: a picture adopted again at a recovery, and an
+    /// earlier session's.
+    pub uncounted: u64,
+    /// Whether it is the newest engine revision handed out.
+    pub newest: bool,
+}
+
+/// A command the shell sent, for [`Turns::reconcile`].
+struct Sent {
+    source: Source,
+    input: Option<KeyInput>,
+    row: String,
+    args: Value,
+    answer: Result<Receipt, LayerError>,
+}
+
+/// A command whose job has not ended.
+struct Open {
+    source: Source,
+    input: Option<KeyInput>,
+    command: String,
+    request: String,
+    row: String,
+    args: Value,
+    job: Option<u64>,
+    /// The mechanical digest of the state it was sent on.
+    state: String,
 }
 
 pub struct Turns {
@@ -202,8 +271,23 @@ pub struct Turns {
     /// The arguments of every committed press, in order.
     committed: Vec<Value>,
     refused: u64,
-    /// Key-downs that changed the head through another row.
+    /// Changes of the head by anything but a measured twist.
     others: u64,
+    /// How the close is checked, and how many of `committed` the session opened with; `None` when it opened on a state
+    /// whose twists are not known, which no replay from the solved state reaches.
+    control: Control,
+    opened: Option<usize>,
+    /// The position the last reconciliation ended at.
+    at: Position,
+    /// The commands whose jobs have not ended, in the order they were sent.
+    open: Vec<Open>,
+    /// The number of the newest playback step reconciled.
+    played: u64,
+    /// The values of the program jobs just reported to the layer, by job, for the reconciliation that follows.
+    reported: Vec<(u64, Value)>,
+    /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
+    steps: Option<Vec<Step>>,
+    services: Services,
 }
 
 fn menu(exact: &Exact, record: &Value) -> Result<Menu, String> {
@@ -232,7 +316,12 @@ const DECLARED: [Layout; 2] = [Layout::US, Layout::FRENCH];
 
 /// The router's draft default map under the active layout for `puzzle` ([`specs`]).
 pub fn keymap(puzzle: Puzzle) -> Result<KeyMap, String> {
-    KeyMap::apply(&specs(puzzle), &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))
+    checked(&specs(puzzle))
+}
+
+/// The key map of `specs` under the active layout, or why it is refused.
+fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
+    KeyMap::apply(specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))
 }
 
 /// The engine's pending preview as the host shows it: its ID, its literal word's digest, its certified effect's digest
@@ -250,35 +339,56 @@ pub fn row_id(module: &str, entry: &str) -> String {
     format!("tool.{module}.{entry}")
 }
 
-/// What a new and a reopened session both read: the menu record, the exact model, the pinned menu, and the router on
-/// the puzzle's map with the menu pinned by its two digests.
+/// What a new and a reopened session both read: the menu record, the exact model and the pinned menu.
 struct Pinned {
     exact: Arc<Exact>,
     record: Value,
     menu: Menu,
-    router: Router,
     /// The menu's two digests, which a menu letter names ([`Turns::twist_letter`]).
     pin: MenuPin,
 }
 
 impl Pinned {
-    /// `exact` gives the exact model, [`load_exact`] or a load the host started earlier (the `preload` module).
-    fn read(
-        exact: impl FnOnce() -> Result<Arc<Exact>, String>,
-        menu_file: &Path,
-        puzzle: Puzzle,
-    ) -> Result<Pinned, String> {
+    fn read(exact: impl FnOnce() -> Result<Arc<Exact>, String>, menu_file: &Path) -> Result<Pinned, String> {
         let text = std::fs::read(menu_file).map_err(|error| format!("the twist menu file: {error}"))?;
         let file = json::parse(&text).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))?;
         let record = file.get("menu").cloned().ok_or("the twist menu file has no `menu` record")?;
         let exact = exact()?;
         let menu = menu(&exact, &record)?;
         let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
-        let mut keys = Keys::new(vec![Slot { cap: Value::Int(CAP), frame: Value::Null }]);
-        keys.menu = Some(pin.clone());
-        keys.grip = Some(0);
-        Ok(Pinned { exact, record, menu, router: Router::new(keymap(puzzle)?, keys), pin })
+        Ok(Pinned { exact, record, menu, pin })
     }
+}
+
+/// `puzzle`'s key bindings ([`specs`]) with the overlay's changes.
+fn session_specs(overlay: Option<&overlay::Overlay>, puzzle: Puzzle) -> Result<Vec<BindingSpec>, String> {
+    let built_in = specs(puzzle);
+    let Some(overlay) = overlay else { return Ok(built_in) };
+    let changed =
+        Refusal::optional(overlay::specs(overlay, puzzle, &built_in)).map_err(|refusal| refusal.to_string())?;
+    Ok(changed.unwrap_or(built_in))
+}
+
+/// The router on `specs`' map with the menu pinned by its two digests.
+fn router(specs: &[BindingSpec], pin: &MenuPin) -> Result<Router, String> {
+    let mut keys = Keys::new(vec![Slot { cap: Value::Int(CAP), frame: Value::Null }]);
+    keys.menu = Some(pin.clone());
+    keys.grip = Some(0);
+    Ok(Router::new(checked(specs)?, keys))
+}
+
+/// `disk`, or the disk of `folder`.
+fn disk_of(disk: Option<Box<dyn Disk>>, folder: &Path) -> Result<Box<dyn Disk>, String> {
+    match disk {
+        Some(disk) => Ok(disk),
+        None => Ok(Box::new(FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?)),
+    }
+}
+
+/// The token secret of the session in `folder`.
+fn secret(folder: &Path) -> Result<Secret, String> {
+    let given = Refusal::optional(lifecycle::secret(folder)).map_err(|refusal| refusal.to_string())?;
+    Ok(given.unwrap_or_else(|| Secret::fixed(SECRET)))
 }
 
 /// KN3.7's binding from a committed press's arguments: the fields of `field` (`twist.apply`'s `rotation`,
@@ -289,14 +399,27 @@ pub(crate) fn binding(args: &Value, field: &str) -> Result<Binding, String> {
     Binding::from_json(&Value::Object(fields)).map_err(|refusal| format!("the press's binding: {refusal:?}"))
 }
 
-// The last committed press already carries the absolute cap and the canonical menu request.
+// The last committed press already carries the absolute cap and the canonical menu request; a word commit's entry
+// (D02-01) names its last letter.
 fn last_twist(args: &Value) -> Option<Value> {
-    // A word commit's entry (D02-01) names its last letter.
-    let args = letters_of(args).last().copied()?;
-    let cap = args.get("cap")?.clone();
-    let request = args.get("letter")?.get("request")?.as_str()?.strip_suffix('\n')?;
-    let item = request.rsplit_once('|')?.1.parse().ok()?;
-    Some(json::object([("cap", cap), ("item", Value::Int(item))]))
+    let (cap, item) = letters(args)?.last().copied()?;
+    Some(json::object([("cap", Value::Int(cap)), ("item", Value::Int(item))]))
+}
+
+/// Whether `args` are a twist row's or a word's: the control replays such a commit letter by letter.
+pub(crate) fn twists(args: &Value) -> bool {
+    ["letters", "letter", "rotation"].iter().any(|field| args.get(field).is_some())
+}
+
+/// The menu letters of a twist row's or a word's arguments as `(cap, item)`, in order; `None` for other arguments and
+/// for a rotation that is not a menu item.
+pub(crate) fn letters(args: &Value) -> Option<Vec<(i64, i64)>> {
+    let letter = |args: &Value| {
+        let binding = args.get("letter").or_else(|| args.get("rotation"))?;
+        let request = binding.get("request")?.as_str()?.strip_suffix('\n')?;
+        Some((args.get("cap")?.as_i64()?, request.rsplit_once('|')?.1.parse().ok()?))
+    };
+    letters_of(args).into_iter().map(letter).collect()
 }
 
 /// The letters of one committed entry in order: a word commit's `letters`, each `{cap, letter}` (D02-01), or the entry
@@ -306,6 +429,71 @@ fn letters_of(entry: &Value) -> Vec<&Value> {
         Some(letters) => letters.iter().collect(),
         None => vec![entry],
     }
+}
+
+/// Whether the command of `receipt` has not ended: it runs, or its job still waits. An `accepted` without a job is the
+/// layer's last word on a view row.
+fn goes_on(receipt: &Receipt) -> bool {
+    match receipt.status {
+        Status::Running(_) => true,
+        Status::Accepted => receipt.job.is_some(),
+        _ => false,
+    }
+}
+
+impl Open {
+    /// The step of the command's end with `receipt`.
+    fn step(self, receipt: Receipt, result: Option<Typed>, before: Position, after: Position) -> Step {
+        let mut step = Step::of(self.source, self.row, self.args, &Ok(receipt), before, after);
+        if step.source != Source::Playback {
+            step.source = Source::Job;
+        }
+        step.input = self.input;
+        step.job = self.job;
+        if result.as_ref().is_some_and(|result| result.kind == "preview") {
+            step.preview = self.job;
+        }
+        step.result = result;
+        step
+    }
+}
+
+/// The typed result of `open`'s completed job, which its completion names by digest: a preview's summary, a comparison,
+/// a repair list, a document service's answer or the value a program returned (`reported`).
+fn typed(layer: &CommandLayer<JournalStore>, open: &Open, status: &Status, reported: &[(u64, Value)]) -> Option<Typed> {
+    let Status::Completed(completion) = status else { return None };
+    let (job, digest) = (open.job?, completion.result.as_ref()?.digest.clone());
+    let (kind, value) = if let Some(preview) = layer.preview().filter(|preview| preview.id == job) {
+        ("preview", preview.summary())
+    } else if let Some(value) = layer.comparison(job) {
+        ("comparison", value.clone())
+    } else if let Some(value) = layer.repair_list(job) {
+        ("repair_list", value.clone())
+    } else if let Some(value) = layer.document_result(&digest) {
+        ("document", value.clone())
+    } else {
+        ("program_value", reported.iter().find(|(of, _)| *of == job)?.1.clone())
+    };
+    Some(Typed { kind, digest, value, state: open.state.clone() })
+}
+
+/// The steps of the rollback that `command` started, if it did: how many it planned, how many landed, and the status of
+/// the one that stopped it.
+fn rollback(layer: &CommandLayer<JournalStore>, command: &str) -> Option<Value> {
+    let rollback = layer.rollback().filter(|rollback| rollback.gesture == command)?;
+    let text = |text: Option<&str>| text.map_or(Value::Null, |text| Value::String(text.to_owned()));
+    let stop = rollback.stop.as_ref().map_or(Value::Null, |status| {
+        let detail = match status {
+            Status::Refused(error) | Status::Failed(error) => Some(error.detail.as_str()),
+            _ => None,
+        };
+        json::object([("status", text(Some(status.name()))), ("code", text(status.code())), ("message", text(detail))])
+    });
+    Some(json::object([
+        ("of", Value::Int(rollback.of as i64)),
+        ("landed", Value::Int(rollback.landed as i64)),
+        ("stop", stop),
+    ]))
 }
 
 /// The layer's head digest (KN0.2): the pose digest its revision names with Jumble on, the labels' with Jumble off.
@@ -424,23 +612,34 @@ impl Turns {
         menu_file: &Path,
         puzzle: Puzzle,
     ) -> Result<Turns, String> {
-        if std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
+        let opening = Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, disk: None };
+        Turns::create(opening, puzzle)
+    }
+
+    /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet.
+    pub fn create(opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
+        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
+        if disk.is_none() && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
             return Err("the session folder is not empty; a run never reuses a session".to_owned());
         }
-        let Pinned { exact, record, menu, router, pin } = Pinned::read(exact, menu_file, puzzle)?;
-        let disk = FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?;
-        let store = JournalStore::create(Box::new(disk)).map_err(|error| format!("the journal: {error:?}"))?;
+        let pinned = Pinned::read(exact, menu_file)?;
+        let specs = session_specs(overlay, puzzle)?;
+        let secret = secret(folder)?;
+        let store = JournalStore::create(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
         let mut layer = CommandLayer::new(
             kernel.clone(),
             Table::h08(),
-            Secret::fixed(SECRET),
+            secret.clone(),
             store,
             SESSION,
             kernel.solved(),
             ProtectedSet::none(),
         );
+        let Pinned { exact, record, menu, pin } = pinned;
         layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
-        let mut turns = Turns::with(kernel, exact, puzzle, record, folder, layer, router, pin, Vec::new());
+        let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
+        let mut turns = Turns::with(&place, layer, record, pin, specs, secret)?;
+        turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
             turns.enter()?;
         }
@@ -469,66 +668,87 @@ impl Turns {
         menu_file: &Path,
         fixture: &Fixture,
     ) -> Result<Turns, String> {
-        if !folder.is_dir() {
-            return Err("the session folder does not exist; a reopen needs a copy of the fixture's session".to_owned());
-        }
-        let puzzle = fixture.puzzle;
-        let Pinned { exact, record, menu, router, pin } = Pinned::read(exact, menu_file, puzzle)?;
-        let disk = FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?;
-        let store = JournalStore::open(Box::new(disk)).map_err(|error| format!("the journal: {error:?}"))?;
-        let layer = CommandLayer::open_with_menu(
-            kernel.clone(),
-            Table::h08(),
-            Secret::fixed(SECRET),
-            store,
-            exact.clone(),
-            menu,
-        )
-        .map_err(|error| format!("the reopen: {error:?}"))?;
-        if layer.jumbled().is_some() != (puzzle == Puzzle::JumbleOn) {
-            return Err(format!("the reopened session is not in the fixture's puzzle, {}", puzzle.name()));
-        }
-        let digest = head_digest(&layer);
-        if digest != fixture.digest {
-            return Err(format!("the reopened session's state {digest} is not the fixture's {}", fixture.digest));
-        }
-        Ok(Turns::with(kernel, exact, puzzle, record, folder, layer, router, pin, fixture.committed.clone()))
+        let opening = Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, disk: None };
+        Turns::fixed(Turns::resume(opening)?, fixture)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// `turns` as the session of `fixture`: in its puzzle, at its head, and under the strict control, which its committed
+    /// presses begin.
+    pub(crate) fn fixed(mut turns: Turns, fixture: &Fixture) -> Result<Turns, String> {
+        if turns.puzzle != fixture.puzzle {
+            return Err(format!("the reopened session is not in the fixture's puzzle, {}", fixture.puzzle.name()));
+        }
+        let digest = &turns.at.revision.digest;
+        if *digest != fixture.digest {
+            return Err(format!("the reopened session's state {digest} is not the fixture's {}", fixture.digest));
+        }
+        turns.control = Control::Strict;
+        turns.opened = Some(fixture.committed.len());
+        turns.committed = fixture.committed.clone();
+        Ok(turns)
+    }
+
+    /// The session whose journal `opening`'s folder holds, at its newest head and in the puzzle that head is in. Its
+    /// twists before now are not known here, so its close is checked in the journal form.
+    pub fn resume(opening: Opening<'_>) -> Result<Turns, String> {
+        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
+        if !folder.is_dir() {
+            return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
+        }
+        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file)?;
+        let secret = secret(folder)?;
+        let store = JournalStore::open(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
+        let layer =
+            CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
+                .map_err(|error| format!("the reopen: {error:?}"))?;
+        let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
+        let specs = session_specs(overlay, puzzle)?;
+        let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: true };
+        Turns::with(&place, layer, record, pin, specs, secret)
+    }
+
+    /// The session over an opened layer, with the services installed ([`services::install`]).
     fn with(
-        kernel: Arc<Kernel>,
-        exact: Arc<Exact>,
-        puzzle: Puzzle,
+        place: &SessionPlace<'_>,
+        mut layer: CommandLayer<JournalStore>,
         record: Value,
-        folder: &Path,
-        layer: CommandLayer<JournalStore>,
-        router: Router,
         pin: MenuPin,
-        committed: Vec<Value>,
-    ) -> Turns {
+        specs: Vec<BindingSpec>,
+        secret: Secret,
+    ) -> Result<Turns, String> {
+        let router = router(&specs, &pin)?;
         // One key map: the shell's palette names the keys the router binds (LP4-8).
-        let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
+        let mut shell = Shell::new(secret, "shell");
         shell.apply_keymap(router.keymap().clone());
-        Turns {
-            kernel,
-            exact,
-            puzzle,
+        let services =
+            Refusal::optional(services::install(&mut layer, place)).map_err(|refusal| refusal.to_string())?;
+        Ok(Turns {
+            kernel: place.kernel.clone(),
+            exact: place.exact.clone(),
+            puzzle: place.puzzle,
             record,
-            folder: folder.to_path_buf(),
+            folder: place.folder.to_path_buf(),
+            at: layer.position(),
             layer: Some(layer),
             shell,
             router,
             pin,
-            specs: specs(puzzle),
+            specs,
             grip: None,
             menu: None,
             rows: Arc::default(),
             asked: HashMap::new(),
-            committed,
+            committed: Vec::new(),
             refused: 0,
             others: 0,
-        }
+            control: Control::Journal,
+            opened: None,
+            open: Vec::new(),
+            played: 0,
+            reported: Vec::new(),
+            steps: None,
+            services: services.unwrap_or_default(),
+        })
     }
 
     /// `jumble.on` at the head, naming the layer's revision: the entry from the solved witness.
@@ -539,6 +759,7 @@ impl Turns {
             .shell
             .invoke(layer, JUMBLE_ON_ROW, args)
             .map_err(|error| format!("`{JUMBLE_ON_ROW}` was not sent: {}: {}", error.code, error.detail))?;
+        self.at = layer.position();
         match &receipt.status {
             Status::Committed(_) if layer.jumbled().is_some() => Ok(()),
             Status::Refused(error) | Status::Failed(error) => {
@@ -559,33 +780,182 @@ impl Turns {
 
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
-        let chord = Chord::parse(chord).ok_or_else(|| format!("`{chord}` is not a chord"))?;
-        let twist_row = self.puzzle.twist_row();
+        self.key_down_as(chord, repeat, None)
+    }
+
+    /// [`Turns::key_down`] of the posted key `ticket`.
+    pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
+        let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
-        let before = head_digest(layer);
         let previous = layer.revision().clone();
-        let routed = self.router.key(&mut self.shell, layer, KeyEvent::Down { chord, repeat, text: None });
-        let changed = head_digest(layer) != before;
-        let press = match &routed {
-            Routed::Dispatched(dispatch) if dispatch.invocation.row == twist_row => {
-                if matches!(dispatch.receipt.status, Status::Committed(_)) {
-                    self.committed.push(dispatch.invocation.args.clone());
-                    Press::Committed
-                } else {
-                    Press::Refused
+        let (row, args, answer) =
+            match self.router.key(&mut self.shell, layer, KeyEvent::Down { chord, repeat, text: None }) {
+                Routed::Dispatched(dispatch) => {
+                    (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt))
+                }
+                Routed::Refused { row, error } => (row, Value::Null, Err(error)),
+                _ => {
+                    let moved = self.reconcile(None);
+                    return Ok(if moved { Press::Other } else { Press::None });
+                }
+            };
+        let twist = row == self.puzzle.twist_row();
+        let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
+        let input = Some(KeyInput { chord: text.to_owned(), repeat, ticket });
+        let moved = self.reconcile(Some(Sent { source: Source::Key, input, row, args, answer }));
+        Ok(match (twist, committed) {
+            (true, true) => {
+                self.read_ahead(&previous);
+                Press::Committed
+            }
+            (true, false) => {
+                self.refused += 1;
+                Press::Refused
+            }
+            _ if moved => Press::Other,
+            _ => Press::None,
+        })
+    }
+
+    /// The one reconciliation (K2 P1): compares the session's position with the one before, and gives every command that
+    /// ended since its [`Step`]. In order: the command just sent, unless its job goes on, the steps that playbacks
+    /// dispatched, the commands whose jobs ended, and a change that none of them explains. The last step that moved the
+    /// mechanical state carries the head the display adopts. Whether that state moved is the answer.
+    fn reconcile(&mut self, sent: Option<Sent>) -> bool {
+        let Some(layer) = self.layer.as_ref() else { return false };
+        let now = layer.position();
+        let start = std::mem::replace(&mut self.at, now.clone());
+        let played: Vec<_> = layer.played().iter().filter(|child| child.number > self.played).cloned().collect();
+        let mut at = start.clone();
+        let mut steps = Vec::new();
+        if let Some(Sent { source, input, row, args, answer }) = sent {
+            let after = played.first().map_or(&now, |child| &child.before).clone();
+            match answer {
+                Ok(receipt) if goes_on(&receipt) => {
+                    let Receipt { command, request, job, .. } = receipt;
+                    let state = at.revision.digest.clone();
+                    self.open.push(Open { source, input, command, request, row, args, job, state });
+                }
+                answer => {
+                    let mut step = Step::of(source, row, args, &answer, at, after.clone());
+                    step.input = input;
+                    step.rollback = step.command.as_deref().and_then(|command| rollback(layer, command));
+                    steps.push(step);
+                    at = after;
                 }
             }
-            Routed::Refused { row, .. } if row == twist_row => Press::Refused,
-            _ => Press::None,
-        };
-        let press = if changed && press != Press::Committed { Press::Other } else { press };
-        match press {
-            Press::Refused => self.refused += 1,
-            Press::Other => self.others += 1,
-            Press::None => {}
-            Press::Committed => self.read_ahead(&previous),
         }
-        Ok(press)
+        for child in played {
+            self.played = child.number;
+            let Some(receipt) = layer.outcome(&child.command, &child.request) else { continue };
+            if goes_on(&receipt) {
+                let Receipt { command, request, job, .. } = receipt;
+                let (source, state) = (Source::Playback, child.before.revision.digest.clone());
+                let (row, args) = (child.row, child.args);
+                self.open.push(Open { source, input: None, command, request, row, args, job, state });
+            } else {
+                at = child.after.clone();
+                steps.push(Step::of(Source::Playback, child.row, child.args, &Ok(receipt), child.before, child.after));
+            }
+        }
+        for open in std::mem::take(&mut self.open) {
+            let receipt = layer.outcome(&open.command, &open.request).unwrap_or_else(|| Receipt {
+                command: open.command.clone(),
+                request: open.request.clone(),
+                job: open.job,
+                status: Status::UnknownOutcome,
+            });
+            if goes_on(&receipt) {
+                self.open.push(open);
+                continue;
+            }
+            // The one change that no other command explains is this job's own, such as a workspace row's completion.
+            let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
+            let after = if ended { now.clone() } else { at.clone() };
+            let result = typed(layer, &open, &receipt.status, &self.reported);
+            steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));
+        }
+        self.reported.clear();
+        if at != now {
+            steps.push(Step::session(Some(at), now.clone()));
+        }
+        for step in &steps {
+            if step.twisted() {
+                self.committed.push(step.args.clone());
+            } else if step.moved() {
+                self.others += 1;
+            }
+        }
+        if self.steps.is_some() {
+            if let Some(step) = steps.iter_mut().rev().find(|step| step.moved()) {
+                step.head = self.head().ok();
+            }
+            self.steps.as_mut().expect("a host follows").append(&mut steps);
+        }
+        moved(&start.revision, &now.revision)
+    }
+
+    /// Keeps the steps from now on for the host, which takes them with [`Turns::take_steps`].
+    pub(crate) fn follow(&mut self) {
+        self.steps.get_or_insert_default();
+    }
+
+    /// The steps reconciled since the last call, in order; none until the host follows the session.
+    pub(crate) fn take_steps(&mut self) -> Vec<Step> {
+        self.steps.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// The position the last reconciliation ended at.
+    pub(crate) fn position(&self) -> &Position {
+        &self.at
+    }
+
+    /// The layer's live jobs (`CommandLayer::live_jobs`).
+    pub(crate) fn live_jobs(&self) -> Vec<JobRow> {
+        let jobs = self.layer.as_ref().map(CommandLayer::live_jobs).unwrap_or_default();
+        jobs.into_iter()
+            .map(|job| JobRow {
+                owner: M6H_JOB_SESSION,
+                job: job.id,
+                command: job.command,
+                request: job.request,
+                row: Some(job.row),
+                running: job.running,
+            })
+            .collect()
+    }
+
+    /// The session is about to close: the last steps, with every command whose job is still live cancelled.
+    pub(crate) fn end(&mut self) -> Vec<Step> {
+        self.reconcile(None);
+        let mut steps = self.take_steps();
+        for open in std::mem::take(&mut self.open) {
+            let receipt = Receipt {
+                command: open.command.clone(),
+                request: open.request.clone(),
+                job: open.job,
+                status: Status::Cancelled(c600_command::CancelReason::ByUser),
+            };
+            let mut step = open.step(receipt, None, self.at.clone(), self.at.clone());
+            step.code = Some("m6h:cancelled.session_closed".to_owned());
+            step.message = Some("its session closed".to_owned());
+            steps.push(step);
+        }
+        steps
+    }
+
+    /// Binds the keys of `specs` in the one key map that the router and the shell share. A map that is refused changes
+    /// nothing.
+    pub fn rebind(&mut self, specs: Vec<BindingSpec>) -> Result<(), String> {
+        self.router.apply(&specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))?;
+        self.shell.apply_keymap(self.router.keymap().clone());
+        self.specs = specs;
+        Ok(())
+    }
+
+    /// The bindings the session's keys have now.
+    pub fn bindings(&self) -> &[BindingSpec] {
+        &self.specs
     }
 
     /// Routes a key-up.
@@ -668,9 +1038,7 @@ impl Turns {
                 }
             }
         }
-        self.router.apply(&specs, &DECLARED, LAYOUT).map_err(|_| "The grip key map was refused")?;
-        self.shell.apply_keymap(self.router.keymap().clone());
-        self.specs = specs;
+        self.rebind(specs).map_err(|_| "The grip key map was refused")?;
         if let Some(grip) = candidate {
             self.grip = Some(grip);
         }
@@ -912,26 +1280,23 @@ impl Turns {
         chord: Option<&str>,
     ) -> Result<String, String> {
         let row = row_id(module, entry);
-        let mut specs = self.specs.clone();
         let mut bound = None;
         if let Some(chord) = chord {
             if ChordIntent::parse(chord).is_none() {
                 return Err(format!("`{chord}` is not a chord"));
             }
+            let mut specs = self.specs.clone();
             specs.push(BindingSpec::new(&[chord], RoutingClass::Global, &row, vec![]));
-            let map =
-                KeyMap::apply(&specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))?;
-            bound = Some(map);
+            checked(&specs)?;
+            bound = Some(specs);
         }
         let overlay = Overlay { module: module.to_owned(), entry: entry.to_owned() };
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         layer
             .register_overlay_with(&row, Kind::Query, &[], overlay, Registration::labelled(label))
             .map_err(|error| format!("{}: {}", error.code, error.detail))?;
-        if let Some(map) = bound {
-            self.router.apply(&specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))?;
-            self.shell.apply_keymap(map);
-            self.specs = specs;
+        if let Some(specs) = bound {
+            self.rebind(specs)?;
         }
         Ok(row)
     }
@@ -974,15 +1339,10 @@ impl Turns {
     /// ([`Turns::take_job`]).
     pub fn invoke(&mut self, row: &str, args: Value) -> Result<Receipt, String> {
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
-        // A word commit is one revision with its letters in order (D02-01); the control replays it as one entry.
-        let press = (row == JUMBLE_TWIST_ROW || row == JUMBLE_WORD_ROW).then(|| args.clone());
-        let receipt = self.shell.invoke(layer, row, args).map_err(|error| format!("{}: {}", error.code, error.detail))?;
-        if matches!(receipt.status, Status::Committed(_)) {
-            if let Some(press) = press {
-                self.committed.push(press);
-            }
-        }
-        Ok(receipt)
+        let answer = self.shell.invoke(layer, row, args.clone());
+        let row = row.to_owned();
+        self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone() }));
+        answer.map_err(|error| format!("{}: {}", error.code, error.detail))
     }
 
     /// The fixture, a read-only preview and its explicit commit all use the same absolute menu arguments.
@@ -1009,7 +1369,10 @@ impl Turns {
     /// receipt of the solver's command that invoked it, or `None` when the layer no longer holds the job (a commit
     /// ended it).
     pub fn finish_job(&mut self, job: u64, result: Result<Value, LayerError>) -> Option<Receipt> {
-        self.layer.as_mut()?.finish_program_job(job, result)
+        self.reported.extend(result.as_ref().ok().map(|value| (job, value.clone())));
+        let receipt = self.layer.as_mut()?.finish_program_job(job, result);
+        self.reconcile(None);
+        receipt
     }
 
     /// Sets the editor's draft, the word reference `operation.preview`'s key (Ctrl+Enter) reads (`{"recipe": [...]}`),
@@ -1018,10 +1381,23 @@ impl Turns {
         self.shell.draft = draft;
     }
 
-    /// Runs the jobs the layer queued that the layer itself runs, such as a word preview's build; a program job stays
-    /// for [`Turns::take_job`]. The answer is how many ran.
-    pub fn run_jobs(&mut self) -> usize {
-        self.layer.as_mut().map_or(0, |layer| layer.run_jobs())
+    /// Runs the jobs the layer queued that the services ([`services::run_jobs`]) or the layer itself run, such as a word
+    /// preview's build or a playback's next steps; a program job stays for [`Turns::take_job`].
+    pub fn run_jobs(&mut self) -> Result<(), String> {
+        let Some(layer) = self.layer.as_mut() else { return Ok(()) };
+        let ran = match Refusal::optional(services::run_jobs(&mut self.services, layer)) {
+            Ok(Some(values)) => {
+                self.reported.extend(values);
+                Ok(())
+            }
+            Ok(None) => {
+                layer.run_jobs();
+                Ok(())
+            }
+            Err(refusal) => Err(refusal.to_string()),
+        };
+        self.reconcile(None);
+        ran
     }
 
     /// The pending preview while it is fresh, built and not yet ended (`ready` or `presented`) at the layer's state
@@ -1055,28 +1431,41 @@ impl Turns {
         }
     }
 
-    /// The correctness control, once: closes the layer (its lock is released), reopens the journal, replays every
-    /// committed press outside the layer, and compares. `shown` is the engine revision of the newest frame the shell
-    /// saw presented and its head's digest as the host adopted it (revision 1 is the solved labels; with Jumble on
-    /// revision 2 is the solved poses; each committed press adds one). The answer is the run row's
-    /// `correctness_detail` object.
+    /// [`Turns::close`] for a frame of engine revision `shown.0` that showed the digest `shown.1`, on a host that never
+    /// adopted a picture twice.
     pub fn check(&mut self, shown: Option<(u64, String)>) -> Value {
+        self.close(shown.map(|(revision, digest)| Shown { revision, digest, uncounted: 0, newest: false }))
+    }
+
+    /// The correctness control, once: closes the layer (its lock is released), reopens the journal, replays every
+    /// committed press outside the layer in the strict form or reads the states the journal passes through in the
+    /// journal form (`form`; see the module's documentation), and compares. `shown` is the newest frame the shell saw
+    /// presented. In the strict form, revision 1 is the solved labels, with Jumble on revision 2 is the solved poses,
+    /// and each press that changed the head adds one. The answer is the run row's `correctness_detail` object.
+    pub fn close(&mut self, shown: Option<Shown>) -> Value {
         let live = self.layer.take().map(|layer| head_digest(&layer));
         let reopened = self.reopened_digest();
-        let replayed = match self.puzzle {
-            Puzzle::JumbleOff => self.replay(),
-            Puzzle::JumbleOn => self.replay_poses(),
+        let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
+        let replayed = match (strict, self.puzzle) {
+            (true, Puzzle::JumbleOff) => self.replay(),
+            (true, Puzzle::JumbleOn) => self.replay_poses(),
+            (false, _) => self.journal_digests(),
         };
-        let (shown_revision, shown_digest) = shown.map_or((Value::Null, Value::Null), |(revision, digest)| {
-            (Value::Int(revision as i64), Value::String(digest))
-        });
-        let expected = match (&replayed, &shown_revision) {
-            (Ok(prefixes), Value::Int(revision)) if *revision >= 1 => prefixes.get(*revision as usize - 1).cloned(),
+        let expected = match (&replayed, &shown) {
+            (Ok(prefixes), Some(shown)) if strict => shown
+                .revision
+                .checked_sub(1 + shown.uncounted)
+                .and_then(|index| prefixes.get(usize::try_from(index).ok()?).cloned()),
+            (Ok(_), Some(shown)) if shown.newest => live.clone(),
+            (Ok(states), Some(shown)) => states.iter().find(|state| **state == shown.digest).cloned(),
             _ => None,
         };
+        let (shown_revision, shown_digest) = shown.map_or((Value::Null, Value::Null), |shown| {
+            (Value::Int(shown.revision as i64), Value::String(shown.digest))
+        });
         let last = replayed.as_ref().ok().and_then(|prefixes| prefixes.last().cloned());
         let pass = live.is_some()
-            && self.others == 0
+            && (!strict || self.others == 0)
             && reopened.as_ref().ok() == live.as_ref()
             && last == live
             && expected.is_some()
@@ -1087,6 +1476,7 @@ impl Turns {
         }
         json::object([
             ("control", Value::String(CONTROL.to_owned())),
+            ("form", Value::String(if strict { "strict" } else { "journal" }.to_owned())),
             ("pass", Value::Bool(pass)),
             ("committed", Value::Int(self.committed.len() as i64)),
             ("refused", Value::Int(self.refused as i64)),
@@ -1120,12 +1510,32 @@ impl Turns {
         Ok(head_digest(&layer))
     }
 
+    /// The digest of every state the closed session's journal passes through, in order: its first and the one after each
+    /// record.
+    fn journal_digests(&self) -> Result<Vec<String>, String> {
+        let disk = FsDisk::new(&self.folder).map_err(|error| format!("the session folder: {error}"))?;
+        let mut store = JournalStore::open(Box::new(disk)).map_err(|error| format!("the journal: {error:?}"))?;
+        let history = store.history().map_err(|error| format!("the journal's history: {error:?}"))?;
+        if let Some(damage) = history.damaged {
+            return Err(format!("the journal is damaged: {damage:?}"));
+        }
+        let mut digests = vec![history.genesis.digest];
+        digests.extend(history.transactions.into_iter().map(|transaction| transaction.post));
+        Ok(digests)
+    }
+
+    /// Whether the head after the committed press `index` is one more engine revision: a press of this run that gave the
+    /// digest it started from was never adopted. A reopened fixture's presses each count.
+    fn counts(&self, index: usize, digests: &[String], digest: &str) -> bool {
+        self.opened.is_some_and(|opened| index < opened) || digests.last().is_none_or(|last| last != digest)
+    }
+
     /// Jumble off: the digest of the solved state, then of the state after each committed press, by the kernel alone.
     fn replay(&self) -> Result<Vec<String>, String> {
         let pinned = menu(&self.exact, &self.record)?;
         let mut state = self.kernel.solved();
         let mut digests = vec![state.digest().to_owned()];
-        for args in &self.committed {
+        for (index, args) in self.committed.iter().enumerate() {
             let resolution = rotation::resolve(&self.exact, Some(&pinned), &binding(args, "rotation")?)
                 .map_err(|refusal| format!("a press does not resolve: {refusal:?}"))?;
             let word = rotation::retained_word(&self.exact, &resolution)
@@ -1136,7 +1546,9 @@ impl Turns {
                 Ok(Derivation::Refused(refused)) => return Err(format!("the kernel refused a press: {refused:?}")),
                 Err(error) => return Err(format!("the kernel failed: {error:?}")),
             };
-            digests.push(state.digest().to_owned());
+            if self.counts(index, &digests, state.digest()) {
+                digests.push(state.digest().to_owned());
+            }
         }
         Ok(digests)
     }
@@ -1149,7 +1561,7 @@ impl Turns {
         let mut state = State::new(Some(pinned.clone()));
         let mut digests = vec![self.kernel.solved().digest().to_owned(), state.digest(&self.exact)];
         let field = self.puzzle.binding_field();
-        for entry in &self.committed {
+        for (index, entry) in self.committed.iter().enumerate() {
             for args in letters_of(entry) {
                 let resolution = rotation::resolve(&self.exact, Some(&*pinned), &binding(args, field)?)
                     .map_err(|refusal| format!("a press does not resolve: {refusal:?}"))?;
@@ -1160,8 +1572,14 @@ impl Turns {
                     return Err(format!("a press is {} in the replay", outcome.status.as_str()));
                 }
             }
-            digests.push(state.digest(&self.exact));
+            let digest = state.digest(&self.exact);
+            if self.counts(index, &digests, &digest) {
+                digests.push(digest);
+            }
         }
         Ok(digests)
     }
 }
+
+#[cfg(test)]
+mod tests;

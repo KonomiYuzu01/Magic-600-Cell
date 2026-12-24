@@ -8,16 +8,19 @@
 //!
 //! The layouts are tables in `c600_command::keys`, not a platform's: none of this is Windows input or IME evidence
 //! (CT-EV4-05 stays a windows test). No assertion reads a refusal's detail text.
+//!
+//! K2 P1: the default map is also compared row by row with the frozen design's (ADR-D01,
+//! `tools/looklab/data/design/keymap.json`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use c600_command::keys::{default_specs, Arg, BindingSpec, KeyMap, Layout, RoutingClass};
+use c600_command::keys::{default_specs, Arg, BindingSpec, ChordIntent, KeyMap, Layout, RoutingClass};
 use c600_command::{code, CommandLayer, HeadlessFrames, MemoryStore, Receipt, Secret, Shell, Status, Table};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
-use RoutingClass::{Global, List};
+use RoutingClass::{Global, List, Text};
 
 const SECRET: [u8; 32] = [7; 32];
 const TOGGLE: &str = "keyboard.toggle";
@@ -197,4 +200,113 @@ fn the_key_route_refuses_a_name_only_the_router_resolves() {
     f.shell.bind(BindingSpec::new(&["F2"], Global, "camera.zoom", zoom)).unwrap();
     f.press("F2").unwrap();
     assert_eq!(f.shell.sent.len(), before + 1);
+}
+
+/// The design's rows whose key does something else here, each `context key: design's row / this map's`, held until the
+/// change that lets them follow the design. The design is binding (ADR-D01); none of these is a decision to differ.
+///
+/// - `Ctrl+Enter` outside the editor and `Ctrl+Shift+Enter` in it: this map's global `Ctrl+Enter` is the product's only
+///   preview key and a text field keeps a commit row's key (DT-M1 C4), so the two need rows of the text class, which the
+///   router does not read yet (`c600-input/src/router.rs`), and the LP3 oracle's key route (`c600-lp3-oracle`) presses
+///   the chords as they are.
+/// - `L`: `TWIST_KEYS`' third key, which the shell, the session fixtures and the LX-4 runner name.
+/// - `Q`, `W`, `E`, `R`: the draft's four grip slots; the design picks a grip by pointing.
+/// - `Escape`, `Left` and `Right` in a preview: this map has no preview context; its own keys are Ctrl+Shift+Backspace
+///   and Alt with the arrows.
+const HELD: [&str; 11] = [
+    "global W: radial.workspace / grip.select",
+    "global-view R: view.reset / grip.select",
+    "local-view R: view.local.configure / grip.select",
+    "global-view L: view.local / operation.phase.append_twist, twist.apply",
+    "global Ctrl+Enter: operation.execute / operation.preview",
+    "editor Ctrl+Shift+Enter: operation.execute / the text field",
+    "preview Escape: operation.preview.cancel / transient.close",
+    "preview Left: view.preview.scrub / camera.rotate",
+    "preview Right: view.preview.scrub / camera.rotate",
+    "global E: target.current.set / grip.select",
+    "global Q: input.destination.set / grip.select",
+];
+
+/// The design's rows whose key is free here.
+const ABSENT: [&str; 25] = [
+    "global F1: help.open",
+    "global Space: command.find",
+    "global Shift+Slash: help.open",
+    "global 1: workspace.set",
+    "global 2: workspace.set",
+    "global 3: workspace.set",
+    "global 4: workspace.set",
+    "global 5: workspace.set",
+    "global F: workspace.set",
+    "global M: workspace.set",
+    "global T: theme.select",
+    "global D: density.preset.set",
+    "global-view V: radial.view",
+    "local-view V: radial.view",
+    "local-view G: view.global",
+    "global F6: theme.select",
+    "global A: buffer.assign",
+    "global B: buffer.assign",
+    "global H: target.frame.set",
+    "global N: target.next.activate",
+    "global Shift+N: target.next.set",
+    "global Alt+N: target.next.clear",
+    "global P: operation.phase.select",
+    "global U: operation.phase.edit",
+    "global Y: intent.set",
+];
+
+/// K2 P1, item 6: every row of the design's key map has its row here, or stands in one of the two lists above. A row
+/// that starts to differ fails, and so does one that starts to agree while it is still listed. `J` agrees: with the
+/// draft as the input's destination it is the design's `operation.phase.append_twist`, and a live session's twist
+/// otherwise (DT-M1 C4).
+#[test]
+fn the_default_map_follows_the_design_row_by_row() {
+    let file = repository().join("tools/looklab/data/design/keymap.json");
+    let design = json::parse(&std::fs::read(file).expect("the design's key map")).expect("JSON");
+    let field = |row: &Value, name: &str| row.get(name).and_then(Value::as_str).expect("a text").to_owned();
+    let map = KeyMap::default_for("us-qwerty").unwrap();
+    let rows_of = |chord: &str, class: RoutingClass| {
+        let chord = ChordIntent::parse(chord).and_then(|chord| chord.resolve(&Layout::US)).expect("a chord");
+        let of = |spec: &&BindingSpec| {
+            spec.context == class
+                && spec.sequence.len() == 1
+                && spec.sequence[0].resolve(&Layout::US).as_ref() == Some(&chord)
+        };
+        let mut rows: Vec<String> = map.specs().iter().filter(of).map(|spec| spec.command.clone()).collect();
+        rows.sort();
+        rows.dedup();
+        rows
+    };
+    let (mut held, mut absent, mut agreed) = (Vec::new(), Vec::new(), 0);
+    for row in design.get("bindings").and_then(Value::as_array).expect("the design's rows") {
+        let (key, context, command) = (field(row, "key"), field(row, "context"), field(row, "command"));
+        let (modifiers, last) = key.rsplit_once('+').map_or(("", key.as_str()), |(modifiers, last)| (modifiers, last));
+        let code = match last {
+            "Left" | "Right" => format!("Arrow{last}"),
+            _ if last.len() > 1 => last.to_owned(),
+            _ if last.as_bytes()[0].is_ascii_digit() => format!("Digit{last}"),
+            _ => format!("Key{last}"),
+        };
+        let chord = if modifiers.is_empty() { code } else { format!("{modifiers}+{code}") };
+        let mut rows = if context == "editor" { rows_of(&chord, Text) } else { Vec::new() };
+        if rows.is_empty() {
+            rows = rows_of(&chord, Global);
+            // DT-M1 C4: a text field keeps the key of a commit row.
+            if context == "editor" && rows == ["operation.execute"] {
+                rows = vec!["the text field".to_owned()];
+            }
+        }
+        if rows.contains(&command) {
+            agreed += 1;
+            continue;
+        }
+        match rows.is_empty() {
+            true => absent.push(format!("{context} {key}: {command}")),
+            false => held.push(format!("{context} {key}: {command} / {}", rows.join(", "))),
+        }
+    }
+    assert_eq!(held, HELD, "the rows that differ from the design");
+    assert_eq!(absent, ABSENT, "the design's rows without a key here");
+    assert_eq!(agreed, 7, "Escape, undo and redo of both histories, the editor's Ctrl+Enter, and J");
 }

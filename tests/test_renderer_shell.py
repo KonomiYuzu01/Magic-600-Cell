@@ -77,7 +77,7 @@ def rust_symbols() -> list[str]:
 
 def csharp_list(name: str, file: str = "CoreLibrary.cs") -> list[str]:
     source = text(PROJECT / file)
-    block = re.search(rf"\b{name} = new\[\]\s*\{{(.*?)\}};", source, re.S)
+    block = re.search(rf"\b{name} = new(?: string)?\[\]\s*\{{(.*?)\}};", source, re.S)
     assert block, f"{name} in {file}"
     return re.findall(r'"((?:sa2|m6h|m6e)_[a-z_0-9]+)"', block.group(1))
 
@@ -149,11 +149,29 @@ class ShellProject(unittest.TestCase):
         preview_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_preview_[a-z_]+)\(', preview)
         self.assertEqual(preview_exports, ["m6h_preview_bind", "m6h_preview_build", "m6h_preview_scrub", "m6h_preview_clear",
                                            "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report"])
+        results = text(ROOT / "renderer" / "bridge" / "host" / "src" / "results.rs")
+        results_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_[a-z_]+)\(', results)
+        self.assertEqual(results_exports, ["m6h_receipts", "m6h_jobs", "m6h_job_result", "m6h_job_cancel", "m6h_record",
+                                           "m6h_record_lines"])
         exports.extend(preview_exports)
+        exports.extend(results_exports)
         self.assertIn("m6h_create", exports)
         self.assertIn("m6h_slice_check", exports)
         self.assertTrue({"m6h_grip_report", "m6h_grip_set"}.issubset(exports))
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
+        # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
+        self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
+        for package in ["Services", "Lifecycle", "Research", "Overlay"]:
+            module = text(ROOT / "renderer" / "bridge" / "host" / "src" / f"{package.lower()}.rs")
+            partial = text(PROJECT / f"HostLibrary.{package}.cs")
+            self.assertIn("public sealed unsafe partial class HostLibrary", partial)
+            self.assertEqual(csharp_list(f"{package}Exports", f"HostLibrary.{package}.cs"),
+                             re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_[a-z_]+)\(', module), package)
+            self.assertIn(f"{package}Exports", csharp, "Load resolves the package's exports")
+        rust_owners = dict(re.findall(r"pub const M6H_JOB_([A-Z]+): u32 = (\d+);", results))
+        self.assertEqual(rust_owners, {"SESSION": "0", "VIEW": "1", "RESEARCH": "2"})
+        self.assertEqual({name.upper(): value for name, value in
+                          re.findall(r"public const uint Job(\w+) = (\d+);", csharp)}, rust_owners)
         rust_version = re.search(r"pub const M6H_ABI_VERSION: u32 = (\d+);", source)
         csharp_version = re.search(r"public const uint AbiVersion = (\d+);", csharp)
         self.assertTrue(rust_version and csharp_version)
@@ -1790,10 +1808,10 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 16;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 17;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 16;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (16 since the owner's pan over the core's ABI 11; "
+        self.assertIn("public const uint AbiVersion = 17;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (17 since K2 P1's receipts and jobs; 16 since the owner's pan over the core's ABI 11; "
                       "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",
