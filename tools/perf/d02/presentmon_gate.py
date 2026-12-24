@@ -158,7 +158,7 @@ BAR = {'text': ('The renderer selection gate (docs/wiki/decisions/renderer-candi
                   'owner decision 2026-11-27 (gate reading)', 'owner decision 2026-11-20 (LP3 exit, item 9)']}
 DRAFTS = ['window = the last 180 s before the last confirmed presentation (gate_row.py)',
           'discrete GPU = the hardware adapter with the most dedicated video memory',
-          'overclock check = no memory clock reading above the stock 8001 MHz',
+          'overclock check = no memory clock reading above the GPU\'s stock value (gate_conditions.STOCK_MEMORY_MHZ)',
           'cross-check tolerance 1 % in rate, reported only']
 
 
@@ -385,6 +385,8 @@ def condition_reasons(conditions, clocks, vram_luid, capture_facts):
         reasons.add('clock-log-missing')
     elif clocks.get('above_stock'):
         reasons.add('clock-log-above-stock')
+    elif clocks.get('stock_unknown'):
+        reasons.add('clock-log-stock-unknown')
     if conditions.get('gpu_events'):
         reasons.add('gpu-driver-event')
     if conditions.get('gpu_events_unread'):

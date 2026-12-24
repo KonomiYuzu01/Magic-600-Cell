@@ -51,10 +51,10 @@ def capture_row(qpc, ms, *, process=PID, chain=CHAIN, sync='1'):
     return ','.join(values[name] for name in HEADER)
 
 
-def clock_rows(count=10, memory=8001, memory_max=8001):
+def clock_rows(count=10, memory=8001, memory_max=8001, name='NVIDIA GeForce RTX 4070 Laptop GPU'):
     rows = [CLOCK_HEADER]
     for index in range(count):
-        rows.append(f'2026/11/30 20:00:{index * 5:02d}.000, NVIDIA GeForce RTX 4070 Laptop GPU, 566.14, P0, 2175, '
+        rows.append(f'2026/11/30 20:00:{index * 5:02d}.000, {name}, 566.14, P0, 2175, '
                     f'{memory}, 3105, {memory_max}, 97, 72.40, 68')
     return '\n'.join(rows) + '\n'
 
@@ -286,6 +286,7 @@ class ScoreRun(Temp):
                  'driver-unrecorded': {'conditions_record': no_driver},
                  'not-discrete-gpu': {'vram_luid': IGPU},
                  'clock-log-above-stock': {'clocks': clock_rows(memory=8501)},
+                 'clock-log-stock-unknown': {'clocks': clock_rows(name='NVIDIA GeForce RTX 9999')},
                  'clock-log-missing': {'clocks': CLOCK_HEADER + '\n'},
                  'not-cold': {'cold': {'new_process': True, 'no_product_process_at_launch': True,
                                        'fresh_session_copy': True, 'seconds_since_previous_exit': 5.0}},
@@ -425,6 +426,25 @@ class Conditions(unittest.TestCase):
             path.write_text(clock_rows(3, memory_max=8501), encoding='utf-8')
             self.assertTrue(gate_conditions.summarize_clocks(path)['above_stock'])
             self.assertEqual(gate_conditions.summarize_clocks(Path(folder) / 'none.csv')['samples'], 0)
+
+    def test_each_gpu_is_held_to_its_own_stock_memory_clock(self):
+        super_4080 = 'NVIDIA GeForce RTX 4080 SUPER'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'clocks.csv'
+
+            def summary(*parts):
+                path.write_text(''.join(parts), encoding='utf-8')
+                return gate_conditions.summarize_clocks(path)
+
+            stock = summary(clock_rows(3, 11501, 11501, super_4080))
+            self.assertEqual((stock['above_stock'], stock['stock_unknown'], stock['stock_memory_mhz']),
+                             (False, [], {super_4080: 11501}))
+            self.assertTrue(summary(clock_rows(3, 11502, 11501, super_4080))['above_stock'])
+            self.assertTrue(summary(clock_rows(3, 11501, 12001, super_4080))['above_stock'])
+            # A second GPU's higher stock value must not hide the first one's overclock.
+            self.assertTrue(summary(clock_rows(2, 8501, 8501), clock_rows(2, 11501, 11501, super_4080))['above_stock'])
+            unknown = summary(clock_rows(3, 9000, 9000, 'NVIDIA GeForce RTX 9999'))
+            self.assertEqual((unknown['above_stock'], unknown['stock_unknown']), (False, ['NVIDIA GeForce RTX 9999']))
 
     def test_the_clock_and_driver_commands(self):
         command = gate_conditions.clock_command(Path('nvidia-smi.exe'), Path('run.clocks.csv'))
