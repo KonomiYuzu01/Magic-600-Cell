@@ -1,0 +1,215 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B9",
+ "task": "M9",
+ "title": "A small research check, twice",
+ "start": {
+  "text": "A known Full solve, and a separate empty research session with granted files: the archive manifest and the members for the check of claim record R01, which passes and reproduces byte for byte in a test (rust/c600-research/tests/panel.rs).",
+  "sessions": {
+   "solve": {"state": "w0", "moves": ["prepared"], "layout": []},
+   "research": {"state": "r0", "moves": [], "layout": []}
+  }
+ },
+ "twin": "The sample panel, which repeats itself by construction.",
+ "operands": {
+  "manifest": {"type": "Text", "given_by": "fixture", "value": "work/experiments/language-lx/envelope-facts/MANIFEST.json"},
+  "members": {
+   "type": "List<Text>",
+   "given_by": "fixture",
+   "value": [
+    "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+    "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json",
+    "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json",
+    "research/jumbling/restoration/16-six-jams/jams.json"
+   ]
+  },
+  "group": {
+   "type": "Text",
+   "given_by": "brief",
+   "value": "15/macro:research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json#"
+  },
+  "certificate": {
+   "type": "Text",
+   "given_by": "brief",
+   "value": "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json"
+  },
+  "checker": {"type": "Text", "given_by": "script", "value": "s15.macro"},
+  "inputs": {
+   "type": "Map<Text,Text>",
+   "given_by": "script",
+   "value": {
+    "table": "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json",
+    "menu": "fixtures/wj-I_a.menu.json",
+    "jams": "research/jumbling/restoration/16-six-jams/jams.json"
+   }
+  },
+  "digest": {
+   "type": "Text",
+   "given_by": "script",
+   "value": "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472"
+  },
+  "first.check": {"type": "Nat", "given_by": "script", "value": 0}
+ },
+ "note": "Runs and imports live in memory only, so nothing here crosses a restart.",
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "w0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1a",
+   "act": "the Analyse layout",
+   "key": "3",
+   "mark": "-",
+   "expect": {
+    "outcome": "done",
+    "state": "w0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The Analyse layout is shown."]
+   },
+   "disagrees": "The frozen key map gives key 3 to workspace.set, whose undo class is workspace; the text counts the solving session as unchanged at step 5."
+  },
+  {
+   "id": "1b",
+   "in": "research",
+   "act": "open the research session",
+   "mark": "0",
+   "needs": "P8",
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["Another session, with the profile research."]
+   }
+  },
+  {
+   "id": "2a",
+   "in": "research",
+   "command": "research.archive.import",
+   "mark": "S",
+   "needs": "P8",
+   "arguments": {"manifest": {"operand": "manifest"}, "members": {"operand": "members"}},
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The members are imported."]
+   },
+   "note": "The text says the members needed; these are the four that the cited test imports."
+  },
+  {
+   "id": "2b",
+   "in": "research",
+   "command": "research.claims",
+   "mark": "S",
+   "needs": "P8",
+   "arguments": {"group": {"operand": "group"}},
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The claim is ready."]
+   }
+  },
+  {
+   "id": "3a",
+   "in": "research",
+   "command": "research.check.run",
+   "mark": "S",
+   "needs": "P8",
+   "arguments": {
+    "group": {"operand": "group"},
+    "checker": {"operand": "checker"},
+    "certificate": {"operand": "certificate"},
+    "inputs": {"operand": "inputs"},
+    "level": {"value": "poses"},
+    "digest": {"operand": "digest"},
+    "puzzle": {"value": "jumbling"}
+   },
+   "gives": {"run": "Text"},
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The run completes with the verdict pass."]
+   }
+  },
+  {
+   "id": "3b",
+   "in": "research",
+   "act": "look at the busy sign from another panel while the check runs",
+   "mark": "-",
+   "needs": "P8",
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The busy sign is seen outside the panel."]
+   },
+   "note": "It belongs inside step 3a's wait; whether the check runs long enough is unknown (G.4)."
+  },
+  {
+   "id": "4a",
+   "in": "research",
+   "command": "research.check.report",
+   "mark": "S",
+   "needs": "P8",
+   "arguments": {"run": {"from": "3a.run"}, "check": {"operand": "first.check"}},
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The report is open."]
+   }
+  },
+  {
+   "id": "4b",
+   "in": "research",
+   "command": "research.run.reproduce",
+   "mark": "S",
+   "needs": "P8",
+   "arguments": {"run": {"from": "3a.run"}},
+   "expect": {
+    "outcome": "done",
+    "state": "r0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The answer is same."]
+   }
+  },
+  {
+   "id": "5",
+   "act": "go back to the solving session",
+   "mark": "-",
+   "needs": "P8",
+   "expect": {
+    "outcome": "done",
+    "state": "w0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Digest and histories are unchanged.", "The research answer cannot be previewed there."]
+   },
+   "note": "The text names no command and gives no mark; P8 brings the research session."
+  }
+ ],
+ "companions": [
+  {"id": "long-check-cancelled", "text": "A long check seen from another panel, cancelled, the earlier result kept."}
+ ],
+ "must_fail": []
+}
