@@ -71,7 +71,8 @@
     "moves": ["layer", null],
     "layout": [null, null],
     "check": ["The filter is that layer around that cell."]
-   }
+   },
+   "note": "A second run of this command voids the reference and its preview (rust/c600-command/tests/filter_apply.rs)."
   },
   {
    "id": "2b",
@@ -101,8 +102,7 @@
     "moves": ["saved filter", null],
     "layout": [null, null],
     "check": ["One workspace write that holds cell and layer, not a job number."]
-   },
-   "note": "A second run of the row voids the old reference (rust/c600-command/tests/filter_apply.rs)."
+   }
   },
   {
    "id": "4a",

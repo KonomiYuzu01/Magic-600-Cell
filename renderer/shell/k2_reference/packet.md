@@ -125,11 +125,17 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - The paid channel for M3 and M6 waits for the owner's yes, asked once with the estimate from the measured unit.
 - The measured unit: M3 once, on the subscription, with the exact prompt, tools and observations, not scored. It gives the
   four numbers of `spend.estimate`, the time between decisions and whether the limit is enough.
+- Paid runs start only from the main checkout. The ledger covers one checkout with its worktrees; a second clone could make a
+  ledger, and so a cap, of its own. `spend.py create` is run once, there, and a ledger that was copied into another checkout
+  is refused.
 - Before each paid request call `Ledger.reserve` with the unit's name (`run1/M3/1`), the model and the counted tokens of the
-  whole prompt, and send only when it returns. After the reply call `Ledger.settle` with the returned usage, and end the unit,
-  or the run, when it answers with `stop`. `Refused` means that the request is not sent.
+  whole prompt, and send only when it returns. It reserves the prompt at the price of a one-hour cache write and the whole
+  output limit, whatever cache the driver asks for. After the reply call `Ledger.settle` with the whole returned usage, its
+  cache breakdown included, and end the unit, or the run, when it answers with `stop`. `Refused` means that the request is
+  not sent; from `settle` it means that the usage is unknown and the request stays reserved.
 - Turn the SDK's automatic retries off, keep the five-minute cache, set the output limit to 16,000 tokens and offer no
-  server-side tool. A request that timed out or failed without a usage stays reserved.
+  server-side tool. Ask for standard speed and global inference: fast mode and US-only inference cost more than the price
+  table says. A request that timed out or failed without a usage stays reserved.
 - When a unit is dearer than assumed, in this order: shorten the observations (before the freeze, for all units); move M6 to
   the subscription; move M3 there too. No task, check, repetition or effort is dropped to save money. If the estimate for one
   pair is above USD 10, the first two steps are taken without asking.

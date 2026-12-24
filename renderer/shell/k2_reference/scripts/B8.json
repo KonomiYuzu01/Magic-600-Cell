@@ -74,7 +74,7 @@
    "command": "jumble.repair.focus",
    "mark": "D",
    "needs": "P7",
-   "arguments": {"row": {"from": "2b.rows", "pick": "last"}},
+   "arguments": {"row": {"from": "2b.rows", "pick": "last"}, "step": {"value": 1}},
    "undo": "none",
    "expect": {
     "outcome": "done",
@@ -82,7 +82,8 @@
     "moves": ["record 2", null],
     "layout": [null, null],
     "check": ["That row's step is shown."]
-   }
+   },
+   "note": "The text names only the row; the draft row also takes the step, and its first one is taken here."
   },
   {
    "id": "3b",
