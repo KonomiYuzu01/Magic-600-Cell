@@ -571,10 +571,7 @@ impl Results {
     /// The display adopted engine revision `revision`.
     pub(crate) fn adopted(&mut self, revision: u64) {
         for entry in self.entries.iter_mut().rev() {
-            if entry.adopted.is_some() {
-                break;
-            }
-            if entry.engine_revision <= revision {
+            if entry.adopted.is_none() && entry.engine_revision <= revision {
                 entry.adopted = Some(revision);
             }
         }
@@ -762,7 +759,7 @@ impl ShellHost {
                 let args = json::object([("job", number(job))]);
                 let answer = self.turns()?.invoke(c600_command::JOB_STOP_ROW, args).map_err(|e| (M6H_E_HOST, e))?;
                 self.reconcile();
-                self.sync_preview()?;
+                let _ = self.sync_preview();
                 if let Status::Refused(error) | Status::Failed(error) = &answer.status {
                     return Ok((false, Some(Refusal::new(error.code, error.detail.clone()))));
                 }

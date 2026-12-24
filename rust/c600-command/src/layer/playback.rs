@@ -100,7 +100,8 @@ pub(super) struct Rec {
     played: Vec<Played>,
 }
 
-/// How many of the commands a playback dispatched the layer keeps for its host (draft).
+/// How many of the commands a playback dispatched the layer keeps for its host, and how many one
+/// [`CommandLayer::run_jobs`] dispatches at most, so that a host that reads them after each call misses none (draft).
 const PLAYED: usize = 256;
 
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
@@ -425,16 +426,18 @@ impl<S: Store> CommandLayer<S> {
         self.rec.advancing = false;
     }
 
-    /// Runs every live playback job until it waits for a child or ends; the number that moved.
+    /// Runs every live playback job until it waits for a child or ends, or until [`PLAYED`] children were dispatched: the
+    /// next call goes on from there. The number that moved.
     pub(super) fn run_plays(&mut self) -> usize {
         if self.rec.advancing {
             return 0;
         }
         let jobs: Vec<u64> = self.rec.plays.keys().copied().collect();
+        let last = self.rec.issued + PLAYED as u64;
         let mut ran = 0;
         for job in jobs {
             self.rec.advancing = true;
-            let moved = self.play_on(job);
+            let moved = self.play_on(job, last);
             self.rec.advancing = false;
             ran += usize::from(moved);
         }
@@ -798,9 +801,9 @@ impl<S: Store> CommandLayer<S> {
 
     // ----- playing -----
 
-    /// Plays live job `job` from its cursor until a user step, a pending child, a stop or the end (EV4.22). Whether it
-    /// moved.
-    fn play_on(&mut self, job: u64) -> bool {
+    /// Plays live job `job` from its cursor until a user step, a pending child, a stop or the end (EV4.22), or until the
+    /// child numbered `last` was issued. Whether it moved.
+    fn play_on(&mut self, job: u64, last: u64) -> bool {
         let mut moved = false;
         loop {
             let Some(name) = self.rec.plays.get(&job).map(|play| play.name.clone()) else { return moved };
@@ -859,6 +862,9 @@ impl<S: Store> CommandLayer<S> {
                     return true;
                 }
                 continue;
+            }
+            if self.rec.issued == last {
+                return moved;
             }
             let step = &recording.steps[at];
             let row = self.table.row(&step.row).cloned().expect("checked above");

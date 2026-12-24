@@ -2260,6 +2260,30 @@ fn the_host_learns_the_commands_a_playback_dispatched() {
     assert_eq!(f.state("r").status, PlayStatus::Finished);
 }
 
+/// K2 P1, item 1: a recording of more steps than the layer keeps for its host goes on in the next call, so a host that
+/// reads the commands after each call learns every one.
+#[test]
+fn a_long_playback_hides_no_command_from_its_host() {
+    let mut f = fixture();
+    f.start("s");
+    assert!(matches!(f.write("w", &[1]).status, Status::Completed(_)));
+    let step = f.stop("s").steps[0].clone();
+    f.put(vec![recording("long", vec![step; 300])]);
+    f.play("long", None);
+    let mut numbers = Vec::new();
+    for calls in 1.. {
+        f.layer.run_jobs();
+        let last = numbers.last().copied().unwrap_or(0);
+        numbers.extend(f.layer.played().iter().map(|played| played.number).filter(|&number| number > last));
+        if f.state("long").status != PlayStatus::Running {
+            assert_eq!(calls, 2, "the second call plays the rest");
+            break;
+        }
+    }
+    assert_eq!(f.state("long").status, PlayStatus::Finished);
+    assert_eq!(numbers, (1..=300).collect::<Vec<u64>>());
+}
+
 /// EV4.13 under LG1.3 (pinned source: UTF-8, LF line ends, no CR; a `#` comment runs to LF): the generated module's
 /// comments stay one line whatever the recording's name or a call's arguments hold. CR, LF, NEL, U+2028 and U+2029
 /// are written as `\u{...}` escapes, so the text holds no raw line end but LF and no CR, and exactly the header and

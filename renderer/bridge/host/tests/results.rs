@@ -434,6 +434,20 @@ fn a_picture_that_fails_waits_for_the_recovery_and_the_commit_stays() {
     assert_eq!(field(&record, "committed"), int(1), "the twist was sent once");
 }
 
+/// A picture that failed before the session closed needs none any more: the recovery ends the wait.
+#[test]
+fn a_recovery_after_the_close_ends_the_wait_for_a_picture() {
+    let run = Run::open("closed", M6H_PUZZLE_JUMBLE_OFF);
+    run.occupy(2);
+    assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
+    assert_eq!(run.pump(), M6H_E_UNAVAILABLE, "{}", run.error());
+    run.close(1);
+    assert_eq!(run.pump(), M6H_E_UNAVAILABLE, "{}", run.error());
+    run.ok(run.recover());
+    run.ok(run.pump());
+    assert_eq!(run.adopted(), [1, 2], "no session, no new picture");
+}
+
 /// Item 8: a session with an undo closes on its journal.
 #[test]
 fn the_closing_check_passes_after_an_undo() {

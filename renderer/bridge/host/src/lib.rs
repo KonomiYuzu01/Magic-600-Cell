@@ -847,17 +847,22 @@ impl ShellHost {
                 self.publish_local(None)?;
             }
         }
-        if self.awaiting.is_none() {
+        if self.awaiting.is_none() || device.is_err() && self.device_lost() {
             return device;
         }
         self.settle_keys(true)?;
-        if let (Err(_), Some(turns)) = (self.settle(deferred::Wait::Done), self.turns.as_mut()) {
-            let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
-            self.assigned += 1;
-            let revision = self.assigned;
-            self.again.push(revision);
-            let adopted = self.adopt(&head, revision);
-            self.picture(revision, adopted);
+        if self.settle(deferred::Wait::Done).is_err() {
+            if let Some(turns) = self.turns.as_mut() {
+                let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
+                self.assigned += 1;
+                let revision = self.assigned;
+                self.again.push(revision);
+                let adopted = self.adopt(&head, revision);
+                self.picture(revision, adopted);
+            } else {
+                // The session closed, so no head needs a picture: the view keeps the last one.
+                self.awaiting = None;
+            }
         }
         self.settle(deferred::Wait::No)
     }
