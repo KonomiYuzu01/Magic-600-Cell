@@ -28,8 +28,10 @@ Nothing in this table was seen in the product window.
 | R3. A piece, an orbit, a repeated prefix or a part too many is no position: it is refused and nothing changes | K `K2P0R3OnlyAPositionNamesATargetOrABuffer`, `K2P0R3ABufferTakesOnePositionAndNoMore` | Model | P0 |
 | R3. A picked piece still becomes the Target | K `K2P0R3SetTargetWithoutAPositionNamesNothing` | Source text | P0 |
 | R4. With no text field focused the first key always runs its row, and so do further keys at a hand's pace (E, then A 120 ms later) | K `K2P0R4SeparateKeysStillRun` | Model | P0 |
-| R4. Two different keys less than 60 ms apart, which a machine or a paste types, start a run: the first key runs, the rest do not | K `K2P0R4TypedTextRunsNoSeriesOfKeys` | Model | P0 |
-| R4. A word begun in a text field stays text after the field lost the focus: none of the rest runs | K `K2P0R4TypedTextRunsNoSeriesOfKeys` | Model | P0 |
+| R4. Two different keys less than 60 ms apart, which a machine or a paste types, start a run: the first key runs, the second does not. Only two twist keys both run | K `K2P0R4TypedTextRunsNoSeriesOfKeys`, `K2P0R4AMixedBurstIsTyping` | Model | P0 |
+| R4. Such a run goes on only while each further key comes within 60 ms; the next key at a hand's pace runs at once | K `K2P0R4ABurstEndsWithItsPace` | Model | P0 |
+| R4. After a frame longer than 60 ms no run begins: the shell cannot tell how far apart the keys were, so both run | K `K2P0R4AStallBeginsNoRun` | Model, source text | P0 |
+| R4. A word begun in a text field stays text after the field lost the focus, through a stall as well: none of the rest runs until a pause of 0.8 s | K `K2P0R4TypedTextRunsNoSeriesOfKeys`, `K2P0R4AStallBeginsNoRun` | Model | P0 |
 | R4. On the default key map no printing key without Ctrl, Alt or Meta commits, deletes, resets, undoes or redoes, except the twist keys and the two keys named below | K `K2P0R4NoSingleKeyCommitsOrUndoes` | Model | P0 |
 | R4. Twist chains and menus keep their keys | K `K2P0R4SeparateKeysStillRun` | Model | P0 |
 | R4. The shell asks before any key runs | K `K2P0R4TheShellAsksBeforeAnyKeyRuns` | Source text | P0 |
@@ -37,9 +39,11 @@ Nothing in this table was seen in the product window.
 | R4. A held orbit key leaves a text field its digits, and its release ends the jump whatever modifiers are down | K `K2P0R4AHeldOrbitKeyLeavesATextFieldItsDigits`, U `AHeldOrbitKeyLeavesATextFieldItsDigits` | Model, source text, mounted control | P0 |
 | R5. Enter on a typed role keeps it and asks for the position | K `K2P0R5ATypedRoleIsKept`, U `TheTypedRoleStaysInThePalette` | Model, mounted control | P0 |
 | R5. A typed command id with a role comes before every pinned, used or named row | K `K2P0R5ATypedIdWinsOverPinnedAndUsedRows`, U `TheTypedRoleStaysInThePalette` | Model, mounted control | P0 |
+| R5. A search that ends in a buffer's role ("buffer b") lists the row that asks for the position before every pinned, used or named step; a whole alias still names its row | K `K2P0R5ATypedRoleComesBeforeARankedStep`, U `TheTypedRoleStaysInThePalette` | Model, mounted control | P0 |
 | R5. The hint spells a call as the echo does | K `K2P0R5TheHintSpellsTheCallAsTheEchoDoes` | Model | P0 |
 | R5. The console does not echo a refused call | K `K2P0R5ARefusedCallIsNotEchoed`, U `ARefusedCallLeavesNoEcho` | Model, source text, mounted control | P0 |
-| R5. Neither the command bar nor a package's refused script row echoes the call | K `K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall` | Model, source text | P0 |
+| R5. The command bar does not echo a refused call | K `K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall` | Model, source text | P0 |
+| R5. A program's run is echoed when it starts, after the package policy's answer, so a package's preview that is refused when asked or at its turn has no echo | K `K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall`, U `AQueuedRunRefusedAtItsTurnLeavesNoEcho` | Model, source text, mounted control | P0 |
 | R6. No example of the palette, the rail or the solving rows names an answer | K `K2P0R6NoExampleIsAnAnswer` | Model, source text | P0 |
 | R6. No refusal or hint of Locate or Inspect offers a piece or a position | K `K2P0R6LocateAndInspectOfferNoObject` | Model, source text | P0 |
 | R7. F1 answers for the control under the pointer or the focus, or says that there is no help | K `K2P0R7F1AnswersForTheControlOrSaysThereIsNone` | Model, source text | P0 |

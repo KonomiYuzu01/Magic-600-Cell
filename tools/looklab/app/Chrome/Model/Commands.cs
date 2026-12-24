@@ -546,7 +546,14 @@ public sealed class PaletteModel
             // The acceptance run of 8 December 2026 (A1 b): where the search finds nothing, a filter that ends in the
             // argument of a row it names lists that row with its argument (WithArgument).
             IReadOnlyList<PaletteRow> found = Rows(text);
-            return found.Count > 0 ? found : WithArgument(text) ?? found;
+            if (found.Count == 0) return WithArgument(text) ?? found;
+            // K2 P0 (R5 of ADR-D03's acceptance): a search that ends in the first words of a row's argument ("buffer b")
+            // lists that row, which still asks for the rest, before every ranked step, so that Enter runs none of them. A
+            // text that is a row's whole alias names that row, and the ranking stands.
+            string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            bool named = found.Any(r => r.Alias != null && r.Alias.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(words, StringComparer.OrdinalIgnoreCase));
+            PaletteRow? begun = named ? null : found.FirstOrDefault(r => r.Argument == null && Lacks(r) && Given(text, r) != null);
+            return begun == null || begun == found[0] ? found : found.Where(r => r != begun).Prepend(begun).ToArray();
         }
         // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
         if (CallLine.Read(text, registry) is { } call)
@@ -745,32 +752,36 @@ public static class HelpRoute
 // and nothing here guesses it: such a word runs the rows of its letters. What bounds it is the shipped default key map,
 // where no printing key without Ctrl, Alt or Meta commits, deletes, resets, undoes or redoes, apart from the session's own
 // twist keys and the few keys that K2P0R4NoSingleKeyCommitsOrUndoes names. Two things are text, whatever the key map says:
-// - A word that began in a text field goes on after the field lost the focus: none of the rest reaches a row or a twist.
-// - With no field, two different keys closer than Gap come from a machine or a paste. The first has run its row by then;
-//   the rest reach none.
-// A run ends with a pause, or with Enter, Escape or a click (End), after which the next key works at once. The session's
-// own keys (a twist) never begin a run with no field, however fast they come, and neither does one key pressed again and
-// again. A surface that takes keys of its own (a menu, a key capture, a held seat) is exempt.
+// - A word that began in a text field goes on after the field lost the focus: none of the rest reaches a row or a twist,
+//   until a Pause.
+// - With no field, two different keys closer than Gap come from a machine or a paste, unless both are the session's own
+//   (a twist after a twist). The first has run its row by then; the second reaches none, and neither do the keys after
+//   it that each come within Gap. The next key at a hand's pace works at once, so a false start costs one key.
+// The host times a key when it handles it. After a frame longer than Gap (lag) it cannot tell how far apart two keys were,
+// so no run without a field begins with a key it handled then: both keys run. A word of a field goes on through it, by
+// the time that surely passed. Enter, Escape and a click end a run (End). One key pressed again and again begins none. A
+// surface that takes keys of its own (a menu, a key capture, a held seat) is exempt.
 public sealed class TypedRun
 {
-    // Seconds between two presses: closer than Gap two different keys are no hand's; a run lasts until a Pause.
+    // Seconds between two presses: closer than Gap two different keys are no hand's; a field's word lasts until a Pause.
     public const double Gap = .06, Pause = .8;
     private double at = double.NegativeInfinity;
     private string? last;
-    private bool inField, wasOwn;
+    private bool ofField, wasOwn, wasTimed;
     public bool Running { get; private set; }
 
-    public void End() { at = double.NegativeInfinity; last = null; inField = false; wasOwn = false; Running = false; }
+    public void End() { at = double.NegativeInfinity; last = null; ofField = false; wasOwn = false; wasTimed = false; Running = false; }
 
     // One key going down. True when it belongs to a run of typed text, and so must reach no row and no twist. prints: it
-    // types a character; field: a text field has the focus; own: the session's own key; exempt: another surface's.
-    public bool Press(double now, string key, bool prints, bool field, bool own, bool exempt)
+    // types a character; field: a text field has the focus; own: the session's own key; exempt: another surface's; lag:
+    // seconds since the host's frame before.
+    public bool Press(double now, string key, bool prints, bool field, bool own, bool exempt, double lag = 0)
     {
         if (!prints || exempt) { End(); return false; }
-        double since = now - at; bool goesOn = (Running || inField) && since < Pause;
-        bool begins = !own && !wasOwn && last != null && last != key && since < Gap;
-        at = now; last = key; wasOwn = own; inField = field;
-        Running = !field && (goesOn || begins);
+        double since = now - at; bool timed = lag <= Gap, burst = since < Gap && timed && wasTimed;
+        bool word = ofField && since - lag < Pause, begins = last != null && last != key && !(own && wasOwn);
+        at = now; last = key; wasOwn = own; wasTimed = timed; ofField = field || word;
+        Running = !field && (word || (burst && (Running || begins)));
         return Running;
     }
 }

@@ -214,7 +214,7 @@ internal static class LabFrame
         {
             if (Unavailable(command, argument) is { } why) { frame.Say($"{registry.Commands[command].Label}: {why}", true); return; }
             // K2 P0 (R5 of ADR-D03's acceptance): as in the shell, the echo follows the row's handler, and a call that its
-            // handler refused has none; a script row writes its results while it runs, so its call stands before them.
+            // handler refused has none. A script row's own commands are echoed first; a program's run is echoed at its turn.
             bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
             if (script) scripts.Echo(command, argument);
             switch (command)
@@ -223,7 +223,7 @@ internal static class LabFrame
                 case "file.keymap.export": scripts.Export(); break;
                 case "panel.mount": scripts.Mount(argument!); break;
                 case "panel.unmount": if (!scripts.Slots.Unmount(argument!)) frame.Say("No script panel is named " + argument, true); break;
-                case var entry when entry.StartsWith("script.", StringComparison.Ordinal): scripts.Start(entry); break;
+                case var entry when entry.StartsWith("script.", StringComparison.Ordinal): scripts.Start(entry, argument); break;
                 case "command.find" when argument != null: palette.OpenOver(solve.SelectionOf(argument)); break;
                 case "command.find": palette.Open(); break;
                 case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;

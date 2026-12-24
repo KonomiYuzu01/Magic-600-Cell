@@ -35,6 +35,7 @@ internal static class D03UiA
         AHeldOrbitKeyLeavesATextFieldItsDigits(frame, fault);
         TheTypedRoleStaysInThePalette(frame, fault);
         ARefusedCallLeavesNoEcho(frame, fault);
+        AQueuedRunRefusedAtItsTurnLeavesNoEcho(frame, fault);
     }
 
     // K2 wiring package P0, R1 (ADR-D03's acceptance): a click on a rail cell that would unset roles opens a question
@@ -150,7 +151,7 @@ internal static class D03UiA
     }
 
     // R5: on the lab's frame, a call that its handler refuses leaves its refusal and no echo in the console; one that ran
-    // is echoed once. The command bar and the scripts of a package are not driven here (K2P0Tests reads their source).
+    // is echoed once. The command bar is not driven here (K2P0Tests reads its source).
     private static void ARefusedCallLeavesNoEcho(ChromeFrame frame, string fault)
     {
         LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State; int? b = state.BufferB;
@@ -167,6 +168,38 @@ internal static class D03UiA
             Require(state.BufferB == free && Echoes(since).SequenceEqual(new[] { CallLine.Echo("buffer.assign", named) }), fault, "a call that ran is not echoed once");
         }
         finally { if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at)); frame.Flush(); }
+    }
+
+    // R5: a package's preview that the policy allows when it is asked and refuses when its turn comes leaves its refusal and
+    // no echo, and so does one refused when it is asked. A run that takes its turn is echoed once, before its own lines.
+    private static void AQueuedRunRefusedAtItsTurnLeavesNoEcho(ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame); LabKit kit = LabFrame.KitOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        FeedbackModel feedback = LabFrame.InspectOf(frame).Feedback; string kept = scripts.StoreState(); bool pane = frame.Model.IsOpen(LabDemo.PreviewPane);
+        string[] Since(long from) => feedback.Console.TakeLast((int)(feedback.Logged - from)).ToArray();
+        void Solving(bool on)
+        {
+            if (scripts.Solving != on) scripts.List.Tools.GetChildren().OfType<Button>().Single(b => b.Name == "SolvingSession").EmitSignal(BaseButton.SignalName.Pressed);
+            Require(scripts.Solving == on, fault, "the fixture: the session kind did not change");
+        }
+        try
+        {
+            PackageManifest package = scripts.Packages.Single(p => p.Id == "ring-tools");
+            const string row = "script.ring_tools.solve_ring", echo = "ring_tools.solve_ring();"; string refusal = PackageStore.PreviewRefusal(package, ScriptKind.Preview, true)!;
+            scripts.AbortRuns(); scripts.RestoreState("on||" + package.Id + "|practice"); Solving(false);
+            Require(scripts.Find(row) is { Kind: ScriptKind.Preview } && !scripts.Queue.Active.Any(), fault, "the fixture: the package has no preview, or a run waits already");
+            long from = feedback.Logged; kit.Run(row, null);
+            Require(scripts.Queue.Active.Count(i => i.Command == row) == 1 && !Since(from).Contains(echo), fault, "the run does not wait, or is echoed before its turn");
+            Solving(true); scripts.Drain();
+            Require(Since(from).Any(line => line.EndsWith(refusal, StringComparison.Ordinal)) && !Since(from).Contains(echo), fault, "refused at its turn: " + string.Join(" | ", Since(from)));
+            from = feedback.Logged; kit.Run(row, null);
+            Require(!scripts.Queue.Active.Any() && Since(from).Any(line => line.EndsWith(refusal, StringComparison.Ordinal)) && !Since(from).Contains(echo), fault, "refused when asked: " + string.Join(" | ", Since(from)));
+            // The solver's own program is refused by neither; its echo stands before the line of its result.
+            from = feedback.Logged; kit.Run("script.sweep.ring", null); scripts.Drain();
+            List<string> lines = Since(from).ToList(); int called = lines.IndexOf("sweep.ring();"), staged = lines.IndexOf("sweep.ring: preview of 12 moves staged");
+            Require(called >= 0 && staged > called && lines.Count(line => line == "sweep.ring();") == 1, fault, "a run that took its turn: " + string.Join(" | ", lines));
+        }
+        finally { scripts.AbortRuns(); demo.Preview.Discard(); scripts.RestoreState(kept); if (!pane) frame.Model.Close(LabDemo.PreviewPane); frame.Flush(); }
     }
 
     // R4: a printing key with no row does nothing on the frame's key path, and the rail's held orbit key is let go when
@@ -195,12 +228,12 @@ internal static class D03UiA
         LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State;
         CommandPalette palette = frame.Overlays.GetChildren().OfType<CommandPalette>().Single(); int? a = state.BufferA, b = state.BufferB;
         const string entry = "> buffer.assign B ";
-        // A pinned step of the other buffer does not come before the row that the typed id names.
-        PaletteRow step = palette.Model.All("").Single(r => r.Command == "buffer.assign" && r.Argument == "A:next");
+        // The pinned steps of the buffers do not come before the row that the typed words name.
+        PaletteRow[] steps = palette.Model.All("").Where(r => r.Command == "buffer.assign" && r.Argument is "A:next" or "B:next").ToArray();
         try
         {
-            palette.Model.Pin(step, true);
-            foreach (string typed in new[] { "> buffer.assign B", "assign buffer B", "buffer.assign B" })
+            foreach (PaletteRow step in steps) palette.Model.Pin(step, true);
+            foreach (string typed in new[] { "> buffer.assign B", "assign buffer B", "buffer.assign B", "buffer b" })
             {
                 palette.Open(); palette.Type(typed);
                 Require(!palette.Accept() && palette.IsOpen && palette.Query.Text == entry && palette.Query.CaretColumn == entry.Length && (state.BufferA, state.BufferB) == (a, b), fault,
@@ -213,7 +246,7 @@ internal static class D03UiA
         }
         finally
         {
-            palette.Model.Pin(step, step.Pinned);
+            foreach (PaletteRow step in steps) palette.Model.Pin(step, step.Pinned);
             if (palette.IsOpen) palette.Close();
             if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at));
             frame.Flush();

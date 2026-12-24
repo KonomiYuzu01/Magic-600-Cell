@@ -20,11 +20,15 @@ internal static partial class Program
         ("K2P0R3ABufferTakesOnePositionAndNoMore", K2P0R3ABufferTakesOnePositionAndNoMore),
         ("K2P0R4TypedTextRunsNoSeriesOfKeys", K2P0R4TypedTextRunsNoSeriesOfKeys),
         ("K2P0R4SeparateKeysStillRun", K2P0R4SeparateKeysStillRun),
+        ("K2P0R4AMixedBurstIsTyping", K2P0R4AMixedBurstIsTyping),
+        ("K2P0R4ABurstEndsWithItsPace", K2P0R4ABurstEndsWithItsPace),
+        ("K2P0R4AStallBeginsNoRun", K2P0R4AStallBeginsNoRun),
         ("K2P0R4NoSingleKeyCommitsOrUndoes", K2P0R4NoSingleKeyCommitsOrUndoes),
         ("K2P0R4TheShellAsksBeforeAnyKeyRuns", K2P0R4TheShellAsksBeforeAnyKeyRuns),
         ("K2P0R4AHeldOrbitKeyLeavesATextFieldItsDigits", K2P0R4AHeldOrbitKeyLeavesATextFieldItsDigits),
         ("K2P0R5ATypedRoleIsKept", K2P0R5ATypedRoleIsKept),
         ("K2P0R5ATypedIdWinsOverPinnedAndUsedRows", K2P0R5ATypedIdWinsOverPinnedAndUsedRows),
+        ("K2P0R5ATypedRoleComesBeforeARankedStep", K2P0R5ATypedRoleComesBeforeARankedStep),
         ("K2P0R5TheHintSpellsTheCallAsTheEchoDoes", K2P0R5TheHintSpellsTheCallAsTheEchoDoes),
         ("K2P0R5ARefusedCallIsNotEchoed", K2P0R5ARefusedCallIsNotEchoed),
         ("K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall", K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall),
@@ -231,6 +235,51 @@ internal static partial class Program
         for (int i = 0; i < 4; i++) Equal(run.Press(1 + i * .05, "Ctrl+" + i, false, false, false, false), false, "a chord");
     }
 
+    // R4: of two different keys closer than the gap the second is typing, unless both are twist keys: a shortcut and a twist
+    // in either order are no chain of twists. J, K and L are the twist keys here, as in the shell.
+    private static bool K2P0Twist(char key) => key is 'j' or 'k' or 'l';
+    private static void K2P0R4AMixedBurstIsTyping()
+    {
+        Equal(K2P0Reached(new TypedRun(), "bj", 1, .04, K2P0Twist), "b", "B, then the twist key J 40 ms later");
+        Equal(K2P0Reached(new TypedRun(), "jb", 1, .04, K2P0Twist), "j", "the twist key J, then B 40 ms later");
+        foreach (double pace in new[] { 0, .01, .04, .06, .2 }) Equal(K2P0Reached(new TypedRun(), "jk", 1, pace, K2P0Twist), "jk", $"two twist keys {pace} s apart");
+        Equal(K2P0Reached(new TypedRun(), "bjb", 1, .15, K2P0Twist), "bjb", "a shortcut and a twist at the pace of a hand");
+    }
+
+    // R4: a run that began with no field lasts as long as its pace, so a false start costs one key and no chain after it.
+    private static void K2P0R4ABurstEndsWithItsPace()
+    {
+        static string Reached(params (double At, char Key)[] keys)
+        {
+            var run = new TypedRun();
+            return string.Concat(keys.Where(k => !run.Press(k.At, k.Key.ToString(), true, false, K2P0Twist(k.Key), false)).Select(k => k.Key));
+        }
+        Equal(Reached((1, 'e'), (1.04, 'j'), (1.19, 'k'), (1.34, 'l'), (1.49, 'j')), "eklj", "E and J in a burst, then K, L, J 150 ms apart");
+        Equal(Reached((1, 'e'), (1.04, 'a'), (1.19, 'k'), (1.34, 'l'), (1.49, 'j')), "eklj", "E and A in a burst, then K, L, J 150 ms apart");
+        Equal(Reached((1, 'e'), (1.04, 'a'), (1.08, 'k'), (1.12, 'k'), (1.25, 'h')), "eh", "a burst with a twist key in it, then a shortcut");
+    }
+
+    // R4: the shell times a key when it handles it, so after a frame longer than the gap it cannot tell how far apart two
+    // keys were: no run begins with such a key, neither with one handled beside it nor with the next frame's. A word begun
+    // in a text field stays text, since the time that surely passed is what counts there.
+    private static void K2P0R4AStallBeginsNoRun()
+    {
+        var run = new TypedRun(); const double frame = .016, stall = .3;
+        Check(!run.Press(1, "e", true, false, false, false, stall) && !run.Press(1, "a", true, false, false, false, stall), "two keys handled together after a stall");
+        run = new TypedRun();
+        Check(!run.Press(1, "e", true, false, false, false, stall) && !run.Press(1 + frame, "a", true, false, false, false, frame), "a key handled after a stall, and one of the next frame");
+        Check(run.Press(1.03, "c", true, false, false, false, frame), "the fixture: with both keys timed no run begins");
+        Check(new TypedRun() is { } timed && !timed.Press(1, "e", true, false, false, false, frame) && timed.Press(1.01, "a", true, false, false, false, frame), "the fixture: a burst at a steady frame is no typing");
+        run = new TypedRun();
+        Check(!run.Press(5, "x", true, true, false, false, frame) && run.Press(5.9, "a", true, false, false, false, .85), "a word begun in a field runs a key after a stall");
+        Check(run.Press(5.9, "j", true, false, true, false, .85) && run.Press(6.1, "h", true, false, false, false, frame), "the rest of the word runs a key");
+        Check(!run.Press(6.1 + TypedRun.Pause + .05, "h", true, false, false, false, frame), "a pause does not end the word");
+        // The shell passes what it measured and decides nothing itself.
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        Check(shell.Split("private void ReadTyping(InputEvent input)")[1].Split("\n    }\n")[0].Contains("field, own, other, now - _steppedAt)", StringComparison.Ordinal), "the shell does not say how long the frame was");
+        Check(Repo("renderer/shell/project/Shell.cs").Split("public override void _Process(double delta)")[1].Split("return;")[0].Contains("_chrome?.Stepped();", StringComparison.Ordinal), "the shell does not time its frames");
+    }
+
     // The bindings of printing keys without Ctrl or Alt (a key name holds no Meta) whose row commits, deletes, resets, undoes
     // or redoes, by the row's kind and by the words of its id. The session's twist row is the exception by decision.
     private static string[] K2P0Undoing(CommandRegistry registry, Keymap keys)
@@ -338,6 +387,33 @@ internal static partial class Program
             }
     }
 
+    // R5: a search whose last word is a buffer's role and whose other words find the row lists that unfinished row first,
+    // before every step that the solver pinned, used or named, so that Enter asks for the position and moves no buffer. A
+    // text that is a row's whole alias names that row as it did.
+    private static void K2P0R5ATypedRoleComesBeforeARankedStep()
+    {
+        foreach (string step in new[] { "A:next", "B:next" })
+            foreach (string way in new[] { "pinned", "used", "named and pinned", "named and used" })
+                foreach (string role in new[] { "A", "B" })
+                {
+                    PaletteModel model = D03RunFixPalette(true); PaletteRow row = model.All("").Single(r => r.Command == "buffer.assign" && r.Argument == step);
+                    if (way.StartsWith("named", StringComparison.Ordinal)) model.Alias(row, "A B role");
+                    if (way.EndsWith("pinned", StringComparison.Ordinal)) model.Pin(row, true); else model.Used(row);
+                    string typed = "buffer " + role.ToLowerInvariant(); IReadOnlyList<PaletteRow> found = model.Find(typed);
+                    // Without the alias only the step of the same role answers the search.
+                    bool answers = step[0] == role[0] || way.StartsWith("named", StringComparison.Ordinal);
+                    Check(model.Rows(typed).Count > 1 && (model.Rows(typed)[0].Id == row.Id) == answers, "the fixture: the ranking does not put the step first");
+                    Check(found[0].Command == "buffer.assign" && model.Lacks(found[0]), $"with {step} {way}, Enter on \"{typed}\" runs {found[0].Id}");
+                    Equal(model.Given(typed, found[0]), role, $"with {step} {way}, what \"{typed}\" gives");
+                    Sequence(found.Skip(1), model.Rows(typed).Where(r => r != found[0]), "the other rows changed their order");
+                    model.Alias(row, typed.ToUpperInvariant());
+                    Equal(model.Find(typed)[0].Id, row.Id, $"with {step} {way}, a whole alias does not name its row");
+                }
+        // A search with no role in it keeps its ranking.
+        PaletteModel plain = D03RunFixPalette(true); PaletteRow pinned = plain.All("").Single(r => r.Command == "buffer.assign" && r.Argument == "B:next"); plain.Pin(pinned, true);
+        Equal(plain.Find("buffer")[0].Id, pinned.Id, "a search without a role lost its pinned row");
+    }
+
     // R5: the hint writes a call as the echo writes it, by the one speller, and asks only for what is still missing.
     private static void K2P0R5TheHintSpellsTheCallAsTheEchoDoes()
     {
@@ -364,9 +440,9 @@ internal static partial class Program
         Check(run.Contains("CallResult.Refused(", StringComparison.Ordinal), "the shell echoes a call whatever its handler answered");
     }
 
-    // R5: the command bar shows a refusal without the call, and a script row that the package policy refuses is refused where
-    // it is asked, before the console's echo, and asked again when its turn comes. The hosts are read as source text; U
-    // runs the console's part on the lab's frame (ARefusedCallLeavesNoEcho).
+    // R5: the command bar shows a refusal without the call. A script row that the package policy refuses is refused where it
+    // is asked and again when its turn comes, and the one echo of a run follows that second question. The hosts are read as
+    // source text; U runs them on the lab's frame (ARefusedCallLeavesNoEcho, AQueuedRunRefusedAtItsTurnLeavesNoEcho).
     private static void K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall()
     {
         string label = LabRegistry().Commands["buffer.assign"].Label, call = CallLine.Echo("buffer.assign", "B"), why = label + ": it needs a position p####";
@@ -377,10 +453,15 @@ internal static partial class Program
         Check(shell.Contains("KeyNotice.Bar(", StringComparison.Ordinal) && shell.Contains("CallResult.Refused(barSaid, (frame.Said, frame.Message, frame.MessageWarns))", StringComparison.Ordinal), "the shell's command bar echoes a refused call");
         string scripts = Read("app/Live/LabScripts.cs");
         string Method(string head) => scripts.Split(head)[1].Split("\n    }\n")[0];
-        string echo = Method("public void Echo(string command, string? argument)"), start = Method("public void Start(string command)"), run = Method("public void RunEntry(string command)");
-        Check(echo.Contains("PolicyRefusal(", StringComparison.Ordinal) && echo.IndexOf("PolicyRefusal(", StringComparison.Ordinal) < echo.IndexOf("feedback.Log(", StringComparison.Ordinal), "a package's refused preview is echoed");
-        Check(start.Contains("if (Refused(command, entry)) return;", StringComparison.Ordinal) && start.IndexOf("Refused(command, entry)", StringComparison.Ordinal) < start.IndexOf("Queue.Enqueue(", StringComparison.Ordinal), "a package's refused preview joins the queue");
-        Check(run.Contains("if (Refused(command, entry)) return;", StringComparison.Ordinal), "the policy is not asked again when a run's turn comes");
+        string echo = Method("public void Echo(string command, string? argument)"), start = Method("public void Start(string command, string? argument = null)"), run = Method("public void RunEntry(string command, string? echo = null)");
+        Check(echo.IndexOf("if (command.StartsWith(\"script.\", StringComparison.Ordinal) && !BuiltIn(command)) return;", StringComparison.Ordinal) is >= 0 and var own && own < echo.IndexOf("feedback.Log(", StringComparison.Ordinal), "a program's run is echoed before its turn");
+        Check(start.IndexOf("if (Refused(command, entry)) return;", StringComparison.Ordinal) is >= 0 and var asked && asked < start.IndexOf("Queue.Enqueue(", StringComparison.Ordinal) && !start.Contains("feedback.Log(", StringComparison.Ordinal), "a package's refused preview joins the queue, or a run is echoed as it joins");
+        int again = run.IndexOf("if (Refused(command, entry)) return;", StringComparison.Ordinal), told = run.IndexOf("if (echo != null) feedback.Log(echo);", StringComparison.Ordinal);
+        Check(again >= 0 && again < told && told < run.IndexOf("switch (command)", StringComparison.Ordinal), "a run is not echoed after the policy's answer and before its own lines");
+        Check(scripts.Contains("RunEntry(item.Command, item.Echo);", StringComparison.Ordinal), "a queued run does not carry its echo to its turn");
+        var queue = new RunQueue(); var entry = new ScriptProgram("p", "p.6cs", "export fn x() -> Nat effects [snapshot] {\n    return 1;\n}\n").Entries[0]; var ended = new List<string?>(); queue.Finished += item => ended.Add(item.Echo);
+        queue.Enqueue(entry, 0, 1, "p.x();"); queue.Enqueue(entry, 0, 1); for (int i = 0; i < 4; i++) queue.Advance(RunQueue.Cost);
+        Sequence(ended, new[] { "p.x();", null }, "the queue loses a run's echo");
         string lab = Read("app/Live/LabFrame.cs").Split("void Execute(string command, string? argument)")[1].Split("palette.Run += ")[0];
         Check(lab.IndexOf("CallResult.Refused(", StringComparison.Ordinal) > lab.IndexOf("LabSolve.Handles(solving)", StringComparison.Ordinal), "Look Lab's own frame echoes a call before its handler has answered");
     }
@@ -463,5 +544,9 @@ internal static partial class Program
         }
         foreach (string name in core.Where(name => name != nameof(K2P0TheMatrixNamesTestsThatExist)))
             Check(matrix.Contains("`" + name + "`", StringComparison.Ordinal), "the matrix does not name " + name);
+        // What the matrix says of E, A and B is what the key map binds them to.
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), LabRegistry());
+        string[] handed = new[] { "E", "A", "B" }.Select(key => keys.Resolve(key, new[] { Keymap.Global })?.Argument ?? "nothing").ToArray();
+        Check(matrix.Split('\n').Single(line => line.StartsWith("- R3: ", StringComparison.Ordinal)).Contains($"E, A and B and the strip's clicks hand over `{handed[0]}`, `{handed[1]}` and `{handed[2]}`", StringComparison.Ordinal), "the matrix does not say what E, A and B hand over: " + string.Join(", ", handed));
     }
 }

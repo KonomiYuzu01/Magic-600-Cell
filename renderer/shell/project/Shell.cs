@@ -1271,6 +1271,7 @@ public partial class Shell : Control
     public override void _Process(double delta)
     {
         Note(Mark.Shell);
+        _chrome?.Stepped();
         if (_uiFrames)
         {
             _nodesAtShell = Count(Performance.Monitor.ObjectNodeCount);
