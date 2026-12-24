@@ -67,6 +67,15 @@ them ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.m
 - P4 is the first milestone. Its measured size and time re-estimate the rest, and the owner sees the result.
 - A builder works in its own worktree. A model that did not write the change reads it before it merges.
 
+## The Jumble entry and two names, added on 24 December 2026
+
+The owner [approved](../../wiki/decisions/owner-decisions-2026-12-24-jumble-entry.md) both. They are parts of existing packages:
+
+- **P2** creates a new session with the puzzle that the solver chose, standard or jumbling, through `jumble.on` at its start; reopening a
+  session keeps it. The choice has a command row and no surface of its own yet.
+- **P4** or the first package after the picks draws the choice as picked.
+- **P7** and **P8** keep solving Jumble and research data apart in their rows and panels; the words come with the picks.
+
 ## Mathematical names (N1), added on 24 December 2026
 
 0.4 names a cell by its pole in golden-ratio coordinates, an orbit by its incidence structure, and a slot, position or piece by a versioned
@@ -76,8 +85,8 @@ code serves.
 
 - **Not touched by the picks:** the calculation in the engine's layers, checked over every position and slot of the model, `object.copy` in
   both forms, and reading an address back. The written form is being settled anew and 0.4's is input only; the package starts when the owner
-  has decided it ([nine related points](../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md) are decided). A stale, partial or ambiguous address is refused, never guessed. A position's address says nothing about its
-  occupant, and a region word is not a setup.
+  has decided it ([nine related points](../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md) are decided). A stale, partial
+  or ambiguous address is refused, never guessed. A position's address says nothing about its occupant, and a region word is not a setup.
 - **Waits for the picks:** where and how a name appears (`view.names`, inspector, lists).
 - Canonical ids, labels and the model identity do not change. Colour names a class, never one cell or piece
   ([2 October](../../wiki/decisions/owner-decisions-2026-10-02-design.md)).
