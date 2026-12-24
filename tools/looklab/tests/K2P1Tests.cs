@@ -512,7 +512,7 @@ internal static partial class Program
     private static void K2P1ARunningJobIsEchoedOnceAtItsEnd()
     {
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session(); var host = new K2P1Host(); var gate = new SessionGate(LabRegistry(), feed, host); feed.Take(session.Open());
-        UserEvent press = UserEvent.Click("rail"); object orbits = new { orbits = new[] { 0, 4 } }; long Sent() => feed.Invoked + gate.Calls;
+        UserEvent press = UserEvent.Click("rail"); object orbits = new { orbits = new[] { 0, 4 } }; long Sent() => gate.Sent;
         long before = Sent(); host.Invokes = _ => (true, 7, null); Equal(gate.Send("protection.orbit.set", "{}", press), new SentCall(SentState.Running, 7)); Check(Sent() != before, "the window echoes a call that still runs"); Equal(feed.Console.Console.Count, 0, "the echo of a running job");
         feed.Take(session.Did("protection.orbit.set", "step", moves: false, source: "job", args: orbits, job: 7)); Sequence(feed.Console.Console, new[] { "protection.orbit.set(\"0,4\");" }, "its end");
         // One that ends at once, a refusal and a call that did not reach the host.
@@ -521,7 +521,8 @@ internal static partial class Program
         host.Invokes = _ => (false, 0, "the host did not answer"); before = Sent(); Equal(gate.Send("protection.orbit.set", "{}", press), new SentCall(SentState.NotSent, Why: "the host did not answer")); Check(Sent() != before, "a call that was not sent is echoed");
         Equal(feed.Console.Console.Count, 1, string.Join(" | ", feed.Console.Console));
         before = Sent(); feed.Take(session.Twist(3, 5)); Equal(Sent(), before, "a key's receipt hides another row's echo"); feed.Take(session.Did("jumble.word.commit", "step", letters: new[] { (3, 5) })); Check(Sent() != before, "the preview's own commit is echoed twice");
-        Check(Repo("renderer/shell/project/ShellChrome.cs").Contains("if (sample == null && Sent() != sentBefore) return;", StringComparison.Ordinal), "the window's echo asks something else");
+        string chrome = Repo("renderer/shell/project/ShellChrome.cs");
+        Check(chrome.Contains("if (sample == null && Sent() != sentBefore) return;", StringComparison.Ordinal) && chrome.Contains("long Sent() => turns?.Gate?.Sent ?? Feed.Invoked;", StringComparison.Ordinal), "the window's echo asks something else");
     }
 
     // P1-09: the solved picture before any session can be lost, and its recovery is the window's.

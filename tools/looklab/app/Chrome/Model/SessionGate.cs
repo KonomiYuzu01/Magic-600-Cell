@@ -47,6 +47,10 @@ public sealed class SessionGate
     /// that still runs has no echo yet.</summary>
     public long Calls { get; private set; }
 
+    // The calls that went to the session so far: the gate's, and those the preview sends itself, by their receipts. A call
+    // that raises it is echoed from its receipt and not by the window.
+    public long Sent => feed.Invoked + Calls;
+
     /// <summary>
     /// Sends a row once. A row that changes the session (<see cref="Changes"/>) goes only with the solver's action behind it:
     /// the program sends none by itself. A confirmation is the solver's second action; no control asks for one yet, so

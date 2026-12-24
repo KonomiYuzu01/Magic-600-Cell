@@ -408,6 +408,13 @@ internal static partial class Program
                     Sequence(found.Skip(1), model.Rows(typed).Where(r => r != found[0]), "the other rows changed their order");
                     model.Alias(row, typed.ToUpperInvariant());
                     Equal(model.Find(typed)[0].Id, row.Id, $"with {step} {way}, a whole alias does not name its row");
+                    // The alias on another row than the one that the ranking puts first: the row that asks, and another step.
+                    foreach (PaletteRow other in new[] { found[0], model.All("").First(r => r.Command == "buffer.assign" && r.Argument != null && r.Argument != step) })
+                    {
+                        PaletteModel rival = D03RunFixPalette(true); PaletteRow top = rival.All("").Single(r => r.Id == row.Id), named = rival.All("").Single(r => r.Id == other.Id);
+                        rival.Alias(top, typed + " step"); rival.Pin(top, true); rival.Alias(named, typed);
+                        Equal(rival.Rows(typed)[0].Id, top.Id, "the fixture: the pinned step does not lead the ranking"); Equal(rival.Find(typed)[0].Id, named.Id, $"with {step} pinned, the whole alias of {named.Id} does not name it");
+                    }
                 }
         // A search with no role in it keeps its ranking.
         PaletteModel plain = D03RunFixPalette(true); PaletteRow pinned = plain.All("").Single(r => r.Command == "buffer.assign" && r.Argument == "B:next"); plain.Pin(pinned, true);

@@ -548,12 +548,12 @@ public sealed class PaletteModel
             IReadOnlyList<PaletteRow> found = Rows(text);
             if (found.Count == 0) return WithArgument(text) ?? found;
             // K2 P0 (R5 of ADR-D03's acceptance): a search that ends in the first words of a row's argument ("buffer b")
-            // lists that row, which still asks for the rest, before every ranked step, so that Enter runs none of them. A
-            // text that is a row's whole alias names that row, and the ranking stands.
+            // lists that row, which still asks for the rest, before every ranked step, so that Enter runs none of them. Where
+            // such a text is a row's whole alias, it names that row, which then comes first. Any other search keeps its ranking.
             string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            bool named = found.Any(r => r.Alias != null && r.Alias.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(words, StringComparer.OrdinalIgnoreCase));
-            PaletteRow? begun = named ? null : found.FirstOrDefault(r => r.Argument == null && Lacks(r) && Given(text, r) != null);
-            return begun == null || begun == found[0] ? found : found.Where(r => r != begun).Prepend(begun).ToArray();
+            PaletteRow? begun = found.FirstOrDefault(r => r.Argument == null && Lacks(r) && Given(text, r) != null);
+            PaletteRow? first = begun == null ? null : found.FirstOrDefault(r => r.Alias != null && r.Alias.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(words, StringComparer.OrdinalIgnoreCase)) ?? begun;
+            return first == null || first == found[0] ? found : found.Where(r => r != first).Prepend(first).ToArray();
         }
         // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
         if (CallLine.Read(text, registry) is { } call)

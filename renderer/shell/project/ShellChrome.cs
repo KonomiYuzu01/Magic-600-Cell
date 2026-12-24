@@ -605,7 +605,7 @@ public sealed class ShellChrome
             else Feed.Console.Log(CallLine.Echo(command, argument));
         }
         // K2 P1: the calls that went to the session so far: the gate's, and those the preview sends itself.
-        long Sent() => Feed.Invoked + (turns?.Gate?.Calls ?? 0);
+        long Sent() => turns?.Gate?.Sent ?? Feed.Invoked;
         // K2 P1: a row of the session, from the palette, a dock, a menu, a key of a preset or a script, with the solver's action
         // that raised it. The host's own chords go to the session's key queue instead (Shell.SendTurn).
         void SendRow(string command, string? argument, UserEvent? asked)
