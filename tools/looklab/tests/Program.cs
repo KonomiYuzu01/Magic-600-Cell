@@ -463,6 +463,8 @@ internal static partial class Program
         tests.AddRange(D03RunFixCTests());
         // The acceptance run of 8 December 2026 (A8, A14): the fixes' own list.
         tests.AddRange(D03RunFixBTests());
+        // K2 wiring package P0: R1 to R7 of ADR-D03's acceptance.
+        tests.AddRange(K2P0Tests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

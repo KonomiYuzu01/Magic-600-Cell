@@ -28,15 +28,15 @@ internal static partial class Program
         Check(Cell("next").State == "other_orbit" && Cell("residual").Value == "14", "Next in another orbit or the residual numeral");
         // Captured names its revision and keeps the Wanted piece when the Target moves on.
         int wanted = mid.Wanted!.Value; Check(demo.SetFrame("captured") == null && Cell("wanted").State == "set" && Cell("target_frame").Detail == "r 1205", "Captured does not name its revision");
-        Check(demo.SetTarget(null) == null && mid.Wanted == wanted && mid.Target != wanted, "a capture follows the Target");
+        Check(demo.SetTarget("next") == null && mid.Wanted == wanted && mid.Target != wanted, "a capture follows the Target");
         Check(demo.SetFrame("home") == null && mid.Wanted == mid.Target && demo.SetFrame("sideways") != null, "Home does not derive the Wanted piece, or a wrong frame is taken");
         // An ill-formed tuple is shown as invalid and never corrected.
-        while (mid.Problems().Count > 0) demo.SetTarget(null);
+        while (mid.Problems().Count > 0) demo.SetTarget("next");
         int target = mid.Target!.Value, before = mid.BufferA!.Value;
         Check(demo.AssignBuffer("A:" + OrbitAtlas.Position(target)) == null && mid.BufferA == target && mid.Target == target, "an ill-formed tuple was corrected");
         Check(mid.Problems().Single().Text == "Target and Buffer A are one position" && Cell("target").State == "invalid" && Cell("buffer_a").State == "invalid" && Cell("buffer_b").State == "set", "an ill-formed tuple does not show as invalid");
         Check(demo.AssignBuffer("A:" + OrbitAtlas.Position(before)) == null && mid.Problems().Count == 0 && demo.AssignBuffer("C") != null, "the tuple does not become well-formed again");
-        Check(demo.AssignBuffer("B:9999999") == null && Cell("buffer_b").State == "invalid" && demo.AssignBuffer("B") == null && mid.Problems().Count == 0, "a place outside the orbit is not invalid");
+        Check(demo.AssignBuffer("B:9999999") == null && Cell("buffer_b").State == "invalid" && demo.AssignBuffer("B:next") == null && mid.Problems().Count == 0, "a place outside the orbit is not invalid");
         // Next: one action each sets, clears and activates; activating keeps the orbit's tuple.
         int orbit = mid.Orbit; (int nextOrbit, int nextPiece) = mid.Next!.Value;
         Check(demo.ActivateNext() == null && mid.Orbit == nextOrbit && mid.Target == nextPiece && mid.Next == null && mid.BufferA == null, "activating Next");
@@ -46,7 +46,7 @@ internal static partial class Program
         int unknown = atlas.StageOrder[20];
         Check(mid.Classes(unknown).All(c => c.Numeral == "unknown") && !mid.Residuals[unknown].ExactlySolved && mid.Residuals[unknown].Level(7200) == null && mid.Residuals[atlas.StageOrder[0]].ExactlySolved, "unknown reads as zero");
         demo.NextState(); Check(demo.State.Id == "endgame" && demo.State.WantedPlace() == "in A" && demo.State.Classes(demo.State.Orbit).Last() == ("Last buffer", "permitted"), "the endgame at the last buffer");
-        demo.NextState(); Check(demo.State.Cells().Take(5).All(c => c.State == "unset") && demo.SetNext(null) != null && demo.SetTarget(null) == null && Cell("target").State == "set", "a fresh scramble");
+        demo.NextState(); Check(demo.State.Cells().Take(5).All(c => c.State == "unset") && demo.SetNext(null) != null && demo.SetTarget("next") == null && Cell("target").State == "set", "a fresh scramble");
         // The strip states facts: no word of it names a macro or a star.
         foreach (SolvingState state in demo.States)
             Check(!state.Cells().Any(c => (c.Value + " " + c.Detail).Contains("macro", StringComparison.OrdinalIgnoreCase) || (c.Value + c.Detail).Contains("star", StringComparison.OrdinalIgnoreCase)), "the strip names a macro or a star");
@@ -69,7 +69,7 @@ internal static partial class Program
         Check(OrbitRailModel.Order(atlas, false).SequenceEqual(atlas.StageOrder) && OrbitRailModel.Order(atlas, true).SequenceEqual(Enumerable.Range(0, 35)) && OrbitRailModel.OrderLabel == "one admissible order", "the default order is not the seed stage order");
         // The order is the same after the working orbit, the Target and Next change.
         int[] before = OrbitRailModel.Cells(demo.State, false).Select(c => c.Orbit).ToArray();
-        demo.SwitchOrbit("O05"); demo.SetTarget(null); demo.SetNext(null);
+        demo.SwitchOrbit("O05"); demo.SetTarget("next"); demo.SetNext(null);
         Sequence(OrbitRailModel.Cells(demo.State, false).Select(c => c.Orbit), before);
         var cells = OrbitRailModel.Cells(demo.State, false);
         Check(cells.Count(c => c.Working) == 1 && cells.Single(c => c.Working).Orbit == 5 && cells.Count(c => c.Next) == 1, "the working mark or the Next glyph");
