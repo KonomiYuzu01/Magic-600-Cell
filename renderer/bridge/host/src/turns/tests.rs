@@ -82,6 +82,44 @@ fn a_layout_step_is_in_its_own_history_and_moves_nothing() {
     let _ = std::fs::remove_dir_all(folder);
 }
 
+/// Two jobs that end in one poll: the one that wrote a record has the change in its receipt, and the other one has none,
+/// in whichever order they were sent.
+#[test]
+fn two_jobs_that_end_together_keep_their_own_changes() {
+    for (name, rows) in [("first", ["theme.select", "camera.rotate"]), ("last", ["camera.rotate", "theme.select"])] {
+        let (mut turns, folder) = open(name);
+        let layer = turns.layer.as_mut().expect("the layer");
+        layer.set_provenance(Box::new(Reader));
+        for row in rows {
+            layer.serve_row(row, Overlay { module: "tools/design".into(), entry: "run".into() }).expect("a served row");
+        }
+        let mut ended = Vec::new();
+        for row in rows {
+            let theme = row == "theme.select";
+            let args = if theme {
+                json::object([("family", text("dawn"))])
+            } else {
+                json::object([("rotation", text("quarter")), ("view", text("main"))])
+            };
+            turns.invoke(row, args).expect("the row is sent");
+            let record = RecordValue { payload: text("dawn"), provenance: "block".into() };
+            let records = theme.then(|| ("design/theme".to_owned(), record)).into_iter().collect();
+            let job = turns.take_job().expect("the row's job").job;
+            ended.push((job, JobOutput { value: Value::Null, views: Vec::new(), records }));
+        }
+        assert!(turns.take_steps().is_empty(), "both jobs go on");
+        for (job, output) in ended {
+            turns.report(job, Ok(output)).expect("a receipt");
+        }
+        let steps = turns.take_steps();
+        let outcomes =
+            rows.map(|row| (row, if row == "theme.select" { Outcome::Committed } else { Outcome::NoEffect }));
+        assert_eq!(steps.iter().map(|step| (seen(step).0, step.outcome)).collect::<Vec<_>>(), outcomes);
+        drop(turns);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
 #[test]
 fn a_playback_s_commands_each_get_a_step() {
     let (mut turns, folder) = open("playback");

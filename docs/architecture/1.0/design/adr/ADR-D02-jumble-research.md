@@ -143,6 +143,8 @@ frame the researcher's freedom is as high as possible.
   Readouts show true zeros. (framework for "chrome only"; default
   for the value) [data: the product core's per-piece style and line paths for whatever the contact-class mode and the
   never-hidden set draw on pieces; until then the legend shows them armed]
+  Amended by the owner on 24 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)): on the screen a cap shows and accepts the number of its cell, so
+  cap 0 reads C1 and cap 150 reads C151, here and in every clause below. The kernel's index stays in raw data and records.
 
 ### 4. The cap map
 
@@ -208,6 +210,7 @@ frame the researcher's freedom is as high as possible.
   and "above 6" with its largest height (undefined at a count of 0). Local's border shows the named cap's In, Out, A,
   N_c, floor and u. Tabular numerals in fixed slots, one neutral change mark, the unit word "seams". No gauge and no
   "lower is better" colour (DT-J1's A1 and O2 (a)). (framework)
+  Amended by the owner on 24 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md)): the count A reads "Both" on the screen; A_c stays in the theory.
 - **ADR-D02.23** **Height ramp.** One neutral-hue lightness ramp over the pieces' heights: steps 2, 4 and 6, and one
   overflow step above 6 carrying the largest height's numeral. Off by default. A deeper step is a proved fact (height h
   needs at least h/2 more jumble twists), not a verdict. Its companion is a focus layer "height at least k" with its
@@ -271,6 +274,8 @@ frame the researcher's freedom is as high as possible.
     line, always shown when the list is empty and on expand otherwise, names the pin, the menu and the tie rule it ran
     under. A result without coverage is an error.
   (framework)
+  Amended by the owner on 24 December 2026 ([decision](../../../../wiki/decisions/owner-decisions-2026-12-24-notation-form.md)): the columns are `# | first turn | neighbour's turn | last turn | ΔN`,
+  each turn written as in [notation.md](../../../../progress/1.0/notation.md). The record and the order of the rows stay.
 - **ADR-D02.33** The solver picks a row; the program never picks one, never orders the rows by merit and never stages
   a row by itself. Copying a row stages it through `jumble.repair.stage` (requested as CR-15, section 15) as a sealed,
   whole-only fresh preview that writes the repair-pair record. (framework)

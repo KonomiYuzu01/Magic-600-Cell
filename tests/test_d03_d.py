@@ -474,7 +474,7 @@ class D6CommandBar(unittest.TestCase):
         block = chrome[on:on + 1900]
         for needs in ("commandBar.Place = () => { barView = frame.RoutedView; return barView.FooterRect; };",
                       "commandBar.Entering += _ => barSaid = frame.Said;", "commandBar.Ran += typedLine =>",
-                      "frame.SayIn(barView, KeyNotice.Echo("):
+                      "frame.SayIn(barView, KeyNotice.Bar("):
             self.assertIn(needs, block)
         self.assertNotIn(".Place = ", "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs")))
         self.assertIn("public static string Echo(string command, string? argument)", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))

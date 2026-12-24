@@ -60,11 +60,36 @@ them ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.m
 | P8 | Flow 5: decision 5 | P1, joined after P2 | 650 to 1,100 |
 | P9 | Flow 6: documents, logs and import | P2, P3 | 850 to 1,450 |
 | P10 | Acceptance: the flows and the reference scripts without sample data, the 26 look-only parts, deferred minors | all | 600 to 1,100 |
+| N1 | Mathematical names: calculation, copy and reading back (below) | P1; its display after the picks | not estimated by Astra; 600 to 1,000 by Claude |
 
 - P1 owns the shared bridge declarations and the central C# dispatch, so that later packages do not meet in the same files. After it, P2,
   P3 and P8 run side by side; after P4, P5, P7 and P9 do.
 - P4 is the first milestone. Its measured size and time re-estimate the rest, and the owner sees the result.
 - A builder works in its own worktree. A model that did not write the change reads it before it merges.
+
+## The Jumble entry and two names, added on 24 December 2026
+
+The owner [approved](../../wiki/decisions/owner-decisions-2026-12-24-jumble-entry.md) both. They are parts of existing packages:
+
+- **P2** creates a new session with the puzzle that the solver chose, standard or jumbling, through `jumble.on` at its start; reopening a
+  session keeps it. The choice has a command row and no surface of its own yet.
+- **P4** or the first package after the picks draws the choice as picked.
+- **P7** and **P8** keep solving Jumble and research data apart in their rows and panels; the words come with the picks.
+
+## Mathematical names (N1), added on 24 December 2026
+
+0.4 names a cell by its pole in golden-ratio coordinates, an orbit by its incidence structure, and a slot, position or piece by a versioned
+address that can be copied and read back (`work/experiments/magic600-04/mathematical_names.py`, `incidence-address-v1`). 1.0 kept the feature
+on paper only: rows U2-038 to U2-044 of the [dispositions](dispositions/dispositions.md) and the rows `view.names` and `object.copy`, which no
+code serves.
+
+- **Not touched by the picks:** the calculation in the engine's layers, checked over every position and slot of the model, `object.copy` in
+  both forms, and reading an address back. The written form is [notation.md](notation.md) and [notation-names.md](notation-names.md), decided
+  by the owner on 24 December ([decision](../../wiki/decisions/owner-decisions-2026-12-24-notation-form.md)); 0.4's is input only. A stale, partial
+  or ambiguous address is refused, never guessed. A position's address says nothing about its occupant, and a region word is not a setup.
+- **Waits for the picks:** where and how a name appears (`view.names`, inspector, lists).
+- Canonical ids, labels and the model identity do not change. Colour names a class, never one cell or piece
+  ([2 October](../../wiki/decisions/owner-decisions-2026-10-02-design.md)).
 
 ## The customisation layer, in the same round
 

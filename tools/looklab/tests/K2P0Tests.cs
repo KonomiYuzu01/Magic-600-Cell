@@ -13,16 +13,25 @@ internal static partial class Program
     {
         ("K2P0R1ASwitchThatUnsetsRolesIsAsked", K2P0R1ASwitchThatUnsetsRolesIsAsked),
         ("K2P0R2AnUnknownFrameSaysWhy", K2P0R2AnUnknownFrameSaysWhy),
+        ("K2P0R2AnUndefinedRailGivesNoFrameCount", K2P0R2AnUndefinedRailGivesNoFrameCount),
         ("K2P0R3SetTargetWithoutAPositionNamesNothing", K2P0R3SetTargetWithoutAPositionNamesNothing),
         ("K2P0R3ABufferRoleAloneMovesNothing", K2P0R3ABufferRoleAloneMovesNothing),
+        ("K2P0R3OnlyAPositionNamesATargetOrABuffer", K2P0R3OnlyAPositionNamesATargetOrABuffer),
+        ("K2P0R3ABufferTakesOnePositionAndNoMore", K2P0R3ABufferTakesOnePositionAndNoMore),
         ("K2P0R4TypedTextRunsNoSeriesOfKeys", K2P0R4TypedTextRunsNoSeriesOfKeys),
         ("K2P0R4SeparateKeysStillRun", K2P0R4SeparateKeysStillRun),
+        ("K2P0R4NoSingleKeyCommitsOrUndoes", K2P0R4NoSingleKeyCommitsOrUndoes),
         ("K2P0R4TheShellAsksBeforeAnyKeyRuns", K2P0R4TheShellAsksBeforeAnyKeyRuns),
+        ("K2P0R4AHeldOrbitKeyLeavesATextFieldItsDigits", K2P0R4AHeldOrbitKeyLeavesATextFieldItsDigits),
         ("K2P0R5ATypedRoleIsKept", K2P0R5ATypedRoleIsKept),
+        ("K2P0R5ATypedIdWinsOverPinnedAndUsedRows", K2P0R5ATypedIdWinsOverPinnedAndUsedRows),
         ("K2P0R5TheHintSpellsTheCallAsTheEchoDoes", K2P0R5TheHintSpellsTheCallAsTheEchoDoes),
         ("K2P0R5ARefusedCallIsNotEchoed", K2P0R5ARefusedCallIsNotEchoed),
+        ("K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall", K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall),
         ("K2P0R6NoExampleIsAnAnswer", K2P0R6NoExampleIsAnAnswer),
+        ("K2P0R6LocateAndInspectOfferNoObject", K2P0R6LocateAndInspectOfferNoObject),
         ("K2P0R7F1AnswersForTheControlOrSaysThereIsNone", K2P0R7F1AnswersForTheControlOrSaysThereIsNone),
+        ("K2P0TheMatrixNamesTestsThatExist", K2P0TheMatrixNamesTestsThatExist),
     };
 
     private static readonly string[] K2P0Roles = { "Target", "Occupant", "Wanted", "Buffer A", "Buffer B" };
@@ -83,6 +92,17 @@ internal static partial class Program
         Check(Regex.Matches(rail, @"FrameLine\(").Count >= 3, "the rail's tip and its opened cell do not say it");
     }
 
+    // R2: while the rail's solving numerals are undefined (pieces off the lattice), the frame's reason, which is a count,
+    // shows neither in the opened cell nor in the hover text, one that is up already included. Source text: the rail is
+    // a control, and U drives it (AnUndefinedRailGivesNoFrameCount).
+    private static void K2P0R2AnUndefinedRailGivesNoFrameCount()
+    {
+        string rail = Read("app/Chrome/Ui/OrbitRail.cs");
+        Check(rail.Contains("private string? FrameLine(int orbit) => Undefined || ", StringComparison.Ordinal), "the frame's reason does not ask whether the rail is undefined");
+        Equal(Regex.Matches(rail, @"\.FrameUnknown\b(?! says)").Count, 1, "the places that read the frame's reason past FrameLine");
+        Check(rail.Split("public void SetUndefined(bool on)")[1].Split("\n    }\n")[0].Contains("cells.Retip();", StringComparison.Ordinal), "a hover text that is up keeps its count");
+    }
+
     // R3: Set Target with no position names nothing and says what it needs. The step stays under the word "next" alone.
     private static void K2P0R3SetTargetWithoutAPositionNamesNothing()
     {
@@ -125,17 +145,63 @@ internal static partial class Program
         Equal(new SolvingDemo(Atlas).AssignBufferPassing(null), "it needs the role A or B", "no role");
     }
 
+    // R3: only a position names a Target or a buffer: p and digits, or the bare number. An orbit, a piece and a repeated
+    // prefix are refused with the schematic hint and change nothing, by the handler and as the palette hands them over.
+    private static void K2P0R3OnlyAPositionNamesATargetOrABuffer()
+    {
+        PaletteModel model = D03RunFixPalette(true);
+        foreach (string other in new[] { "O12", "pc0012", "pp0012", "ppc0012", "cp12", "Op12", "p", "pc", "p-1", "p 12", "p12x" })
+        {
+            var demo = new SolvingDemo(Atlas); IReadOnlyList<StripCell> before = demo.State.Cells(); int raised = 0; demo.Changed += () => raised++;
+            Equal(demo.SetTarget(other), "it needs a position p####", "Set Target with " + other);
+            foreach (string role in new[] { "A", "B" })
+            {
+                Equal(demo.AssignBuffer(role + ":" + other), "it needs a position p####", "Assign Buffer " + role + " with " + other);
+                Equal(demo.AssignBufferPassing(role + ":" + other), "it needs a position p####", "the row's handler, Buffer " + role + " with " + other);
+            }
+            Check(demo.State.Cells().SequenceEqual(before) && raised == 0, other + " changed the strip");
+        }
+        foreach ((string line, string? argument) in new[] { ("> target.current.set O12", "O12"), ("> buffer.assign B pc0012", "B:pc0012") })
+            Check(model.Find(line) is { Count: 1 } one && one[0].Argument == argument, "the fixture: the palette does not hand over what was typed: " + line);
+        foreach ((string named, int at) in new[] { ("p0012", 12), ("p12", 12), ("12", 12), ("0", 0) })
+        {
+            var demo = new SolvingDemo(Atlas);
+            Equal(demo.SetTarget(named), null, "Set Target with " + named); Equal(demo.State.Target, (int?)at, "the Target named " + named);
+            Equal(demo.AssignBufferPassing("B:" + named), null, "Buffer B with " + named); Equal(demo.State.BufferB, (int?)at, "the Buffer B named " + named);
+        }
+    }
+
+    // R3: a buffer takes one position, or next, and no more. A part too many is refused before anything moves, so it never
+    // reaches a step that does not pass the Target and the other buffer; every step is the passing one.
+    private static void K2P0R3ABufferTakesOnePositionAndNoMore()
+    {
+        const string full = "every unfinished position in this orbit is the Target or Buffer A";
+        var demo = new SolvingDemo(Atlas); Check(demo.Show("endgame"), "no state endgame");
+        Equal(demo.AssignBufferPassing("B:next"), full, "the fixture: the endgame leaves Buffer B a step");
+        IReadOnlyList<StripCell> before = demo.State.Cells(); int raised = 0; demo.Changed += () => raised++;
+        PaletteModel model = D03RunFixPalette(true);
+        string typed = CallLine.Read("buffer.assign(\"B\", \"next\", \"extra\");", LabRegistry())!.Argument!;
+        foreach (string argument in new[] { "B:next:extra", "B:next:", "B:p0001:p0002", "B:p0001:", typed, model.Find("> buffer.assign B:next:extra")[0].Argument! })
+        {
+            Equal(demo.AssignBufferPassing(argument), "it needs a position p####", "Assign Buffer with " + argument);
+            Equal(demo.AssignBuffer(argument), "it needs a position p####", "the plain handler with " + argument);
+        }
+        Equal(demo.AssignBuffer("B:next"), full, "the plain handler's step does not pass the Target and Buffer A");
+        Check(demo.State.Cells().SequenceEqual(before) && raised == 0 && demo.State.Problems().Count == 0, "a refused argument moved a buffer");
+    }
+
     // What a run of presses does: the keys that reach the keymap, at a steady pace and with no text field focused.
     private static string K2P0Reached(TypedRun run, string text, double start, double pace, Func<char, bool>? own = null) =>
         string.Concat(text.Where((letter, i) => !run.Press(start + i * pace, letter.ToString(), true, false, own?.Invoke(letter) == true, false)));
 
-    // R4: a word typed with no field focused reaches at most its first key, and a word whose field lost the focus none.
+    // R4: a text that a machine or a paste types with no field focused reaches its first key only, and a word whose field
+    // lost the focus none.
     private static void K2P0R4TypedTextRunsNoSeriesOfKeys()
     {
         CommandRegistry registry = LabRegistry(); Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
         const string word = "beach";
         Check(word.Count(c => keys.Resolve(char.ToUpperInvariant(c).ToString(), new[] { Keymap.Global }) != null) >= 3, "the fixture: the word holds too few global keys");
-        Equal(K2P0Reached(new TypedRun(), word, 10, .12), "b", "the keys that a typed word reaches");
+        foreach (double pace in new[] { 0, .01, .05 }) Equal(K2P0Reached(new TypedRun(), word, 10, pace), "b", $"the keys that a word typed by a machine reaches, one each {pace} s");
         // The word began in a field, which lost the focus by itself: no key of the rest runs, a twist key included.
         var run = new TypedRun();
         foreach (int i in new[] { 0, 1 }) Check(!run.Press(5 + i * .2, "x", true, true, false, false), "a field's own letters were taken from it");
@@ -147,12 +213,13 @@ internal static partial class Program
         Equal(run.Press(5.05, "j", true, false, true, false), false, "a twist key straight after Enter or a click");
     }
 
-    // R4: what is no typing keeps its keys: one key again and again, keys at the pace of separate acts, a chain of the
-    // session's own twist keys however fast, and a surface that takes keys of its own.
+    // R4: a person's keys keep their rows, quick shortcuts included: one key again and again, different keys at any pace
+    // that hands keep, a chain of the session's own twist keys however fast, and a surface that takes keys of its own.
     private static void K2P0R4SeparateKeysStillRun()
     {
         Equal(K2P0Reached(new TypedRun(), "eeeee", 1, .06), "eeeee", "one key pressed again and again");
-        Equal(K2P0Reached(new TypedRun(), "hxcse", 1, .4), "hxcse", "separate keys");
+        Equal(K2P0Reached(new TypedRun(), "ea", 1, .12), "ea", "E, then A 120 ms later");
+        foreach (double pace in new[] { .07, .12, .2, .4 }) Equal(K2P0Reached(new TypedRun(), "hxcse", 1, pace), "hxcse", $"different keys, one each {pace} s");
         Equal(K2P0Reached(new TypedRun(), "jkljkl", 1, .05, _ => true), "jkljkl", "a chain of twist keys");
         Equal(K2P0Reached(new TypedRun(), "hjk", 1, .1, c => c != 'h'), "hjk", "a twist after a view key");
         var run = new TypedRun();
@@ -162,6 +229,50 @@ internal static partial class Program
         // A key that prints nothing (a chord, an arrow) is never typing.
         run = new TypedRun();
         for (int i = 0; i < 4; i++) Equal(run.Press(1 + i * .05, "Ctrl+" + i, false, false, false, false), false, "a chord");
+    }
+
+    // The bindings of printing keys without Ctrl or Alt (a key name holds no Meta) whose row commits, deletes, resets, undoes
+    // or redoes, by the row's kind and by the words of its id. The session's twist row is the exception by decision.
+    private static string[] K2P0Undoing(CommandRegistry registry, Keymap keys)
+    {
+        var silent = new Regex(@"^(F\d+|Escape|Enter|KpEnter|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Left|Right|Up|Down)$");
+        var undoing = new Regex(@"(^|[._])(commit|execute|delete|remove|clear|discard|drop|reset|undo|redo|rollback|revert|restore)($|[._])");
+        return keys.Bindings.Where(b => !b.Key.Contains("Ctrl+", StringComparison.Ordinal) && !b.Key.Contains("Alt+", StringComparison.Ordinal) && !silent.IsMatch(Keymap.KeyOf(b.Key)))
+            .Where(b => !KeyMapModel.IsTwist(b.Command) && (registry.Commands[b.Command].Kind == "commit" || undoing.IsMatch(b.Command)))
+            .Select(b => $"{b.Key} in {b.Context}: {b.Command}").ToArray();
+    }
+
+    // R4: what stands in for a guess at typing by time. The first key of a stray word always runs its row, and so do the
+    // others at a hand's pace, so on the shipped default key map no single printing key may commit, delete, reset, undo or
+    // redo. The keys named here break that today and stay as they are bound: Reset view (the camera, not the puzzle) and,
+    // in the overlay that the shell puts over the default map with Jumble on, Remove from the block. A new one fails here.
+    private static void K2P0R4NoSingleKeyCommitsOrUndoes()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry), overlaid = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, keys);
+        string[] camera = { "R in global-view: view.reset" };
+        Sequence(K2P0Undoing(registry, keys), camera, "the default key map: " + string.Join("; ", K2P0Undoing(registry, keys)));
+        Sequence(K2P0Undoing(registry, overlaid), camera.Concat(new[] { "Shift+C in global-view: block.remove", "Shift+C in local-view: block.remove" }),
+            "the default key map under its overlay: " + string.Join("; ", K2P0Undoing(registry, overlaid)));
+        // The check sees what it looks for: undo and redo on single keys, which a shipped preset has.
+        Sequence(K2P0Undoing(registry, Keymap.Parse(Read("data/design/keymaps/left-hand.json"), registry, keys)), camera.Concat(new[] { "Z in global: session.undo", "X in global: session.redo" }),
+            "the left-hand preset: " + string.Join("; ", K2P0Undoing(registry, Keymap.Parse(Read("data/design/keymaps/left-hand.json"), registry, keys))));
+        // The one twist row on a printing key, exempt above: in Direct it commits its twist, as the session's own keys do.
+        Sequence(keys.Bindings.Where(b => KeyMapModel.IsTwist(b.Command)).Select(b => b.Key), new[] { "J" }, "the default map's twist keys");
+    }
+
+    // R4: a held orbit key gives its digits up to a text field, as an armed jump does, and its release is read whatever
+    // modifiers are down. Source text for the rail's part: U drives it (AHeldOrbitKeyLeavesATextFieldItsDigits).
+    private static void K2P0R4AHeldOrbitKeyLeavesATextFieldItsDigits()
+    {
+        var jump = new OrbitJump(); var armed = new ArmedJump(jump);
+        armed.Hold(); Check(armed.KeyDown && !armed.Armed, "a held key does not read as held");
+        armed.Release(); Check(!armed.KeyDown && !jump.Held && armed.Digit(0) == null && armed.Digit(1) == null, "digits after the release name an orbit");
+        armed.Arm(); Check(armed.Armed && !armed.KeyDown, "an armed jump reads as a held key"); armed.LetGo();
+        string input = Read("app/Chrome/Ui/OrbitRail.cs").Split("public override void _Input(InputEvent @event)")[1].Split("\n    }\n")[0];
+        Check(input.Contains("if (Jump.Held && key.Pressed)", StringComparison.Ordinal), "a text field takes the digits from an armed jump only");
+        Check(input.Contains("|| (!key.Pressed && Armed.KeyDown)", StringComparison.Ordinal), "a release with a modifier down leaves the jump held");
     }
 
     // R4: the shell asks before a key reaches the host keys, the keymap or the session, and lets every held key go when
@@ -206,6 +317,27 @@ internal static partial class Program
         Check(palette.Contains("Model.Given(Query.Text, row)", StringComparison.Ordinal), "Enter in the palette does not keep what was typed");
     }
 
+    // R5: a whole command id with the first words of its argument names that row, whatever the solver pinned, used or named:
+    // Enter keeps the role and asks for its position, and no step of the other buffer comes first.
+    private static void K2P0R5ATypedIdWinsOverPinnedAndUsedRows()
+    {
+        foreach (string step in new[] { "A:next", "B:next" })
+            foreach (string way in new[] { "pinned", "used", "named" })
+            {
+                PaletteModel model = D03RunFixPalette(true); PaletteRow row = model.All("").Single(r => r.Command == "buffer.assign" && r.Argument == step);
+                if (way == "pinned") model.Pin(row, true); else if (way == "used") model.Used(row); else model.Alias(row, "A B role");
+                foreach (string role in new[] { "A", "B" })
+                    foreach (string typed in new[] { "buffer.assign " + role, "buffer.assign " + role.ToLowerInvariant(), "> buffer.assign " + role })
+                    {
+                        PaletteRow first = model.Find(typed)[0];
+                        Check(first.Command == "buffer.assign" && model.Lacks(first), $"with {step} {way}, Enter on \"{typed}\" runs {first.Id}");
+                        Equal(model.Given(typed, first), role, $"with {step} {way}, what \"{typed}\" gives");
+                    }
+                // The id alone, and an id with a word that is no part of its argument, stay a search.
+                Check(model.AsTyped("buffer.assign") == null && model.AsTyped("buffer.assign position") == null, "a search reads as a call");
+            }
+    }
+
     // R5: the hint writes a call as the echo writes it, by the one speller, and asks only for what is still missing.
     private static void K2P0R5TheHintSpellsTheCallAsTheEchoDoes()
     {
@@ -230,6 +362,27 @@ internal static partial class Program
         int handled = run.IndexOf("case var handled when sample != null", StringComparison.Ordinal), echoed = run.LastIndexOf("Echo(command, argument);", StringComparison.Ordinal);
         Check(handled > 0 && echoed > handled, "the shell echoes a call before its handler has answered");
         Check(run.Contains("CallResult.Refused(", StringComparison.Ordinal), "the shell echoes a call whatever its handler answered");
+    }
+
+    // R5: the command bar shows a refusal without the call, and a script row that the package policy refuses is refused where
+    // it is asked, before the console's echo, and asked again when its turn comes. The hosts are read as source text; U
+    // runs the console's part on the lab's frame (ARefusedCallLeavesNoEcho).
+    private static void K2P0R5TheBarAndTheScriptRowsEchoNoRefusedCall()
+    {
+        string label = LabRegistry().Commands["buffer.assign"].Label, call = CallLine.Echo("buffer.assign", "B"), why = label + ": it needs a position p####";
+        Equal(KeyNotice.Bar(call, label, why, true), why, "the bar after a refused call");
+        Equal(KeyNotice.Bar(call, label, "Buffer B p0001", false), call + " \u00b7 Buffer B p0001", "the bar after a call that ran");
+        Equal(KeyNotice.Bar("nonsense words", null, "unknown word `nonsense`", true), "nonsense words \u00b7 unknown word `nonsense`", "a line that is no call");
+        string shell = Repo("renderer/shell/project/ShellChrome.cs").Split("commandBar.Ran += typedLine =>")[1].Split("};")[0];
+        Check(shell.Contains("KeyNotice.Bar(", StringComparison.Ordinal) && shell.Contains("CallResult.Refused(barSaid, (frame.Said, frame.Message, frame.MessageWarns))", StringComparison.Ordinal), "the shell's command bar echoes a refused call");
+        string scripts = Read("app/Live/LabScripts.cs");
+        string Method(string head) => scripts.Split(head)[1].Split("\n    }\n")[0];
+        string echo = Method("public void Echo(string command, string? argument)"), start = Method("public void Start(string command)"), run = Method("public void RunEntry(string command)");
+        Check(echo.Contains("PolicyRefusal(", StringComparison.Ordinal) && echo.IndexOf("PolicyRefusal(", StringComparison.Ordinal) < echo.IndexOf("feedback.Log(", StringComparison.Ordinal), "a package's refused preview is echoed");
+        Check(start.Contains("if (Refused(command, entry)) return;", StringComparison.Ordinal) && start.IndexOf("Refused(command, entry)", StringComparison.Ordinal) < start.IndexOf("Queue.Enqueue(", StringComparison.Ordinal), "a package's refused preview joins the queue");
+        Check(run.Contains("if (Refused(command, entry)) return;", StringComparison.Ordinal), "the policy is not asked again when a run's turn comes");
+        string lab = Read("app/Live/LabFrame.cs").Split("void Execute(string command, string? argument)")[1].Split("palette.Run += ")[0];
+        Check(lab.IndexOf("CallResult.Refused(", StringComparison.Ordinal) > lab.IndexOf("LabSolve.Handles(solving)", StringComparison.Ordinal), "Look Lab's own frame echoes a call before its handler has answered");
     }
 
     // R6: no example that a hint, a placeholder or a refusal shows names a position, a piece, an orbit or a cap.
@@ -259,6 +412,25 @@ internal static partial class Program
             }
     }
 
+    // R6: what Locate and Inspect answer to a wrong or missing argument offers no piece and no position. The solver's own
+    // word may stand in the answer, since it names what the solver typed.
+    private static void K2P0R6LocateAndInspectOfferNoObject()
+    {
+        var concrete = new Regex(@"\bpc?\d+\b"); SolvingState state = new SolvingDemo(Atlas).State; PaletteModel model = D03RunFixPalette(true); CommandRegistry registry = LabRegistry();
+        Equal(ObjectRows.Form, "it takes a piece pc#### or a position p#### of the working orbit", "the form");
+        foreach (string? typed in new[] { null, "", "  ", "nonsense", "pc", "p", "O12", "pc99999", "p99999", "pc####", "p1 p2 p3" })
+        {
+            string why = ObjectRows.Reason(state, typed) ?? throw new Exception("the fixture: \"" + typed + "\" names an object");
+            string own = string.IsNullOrWhiteSpace(typed) ? why : why.Replace(typed.Trim(), "", StringComparison.Ordinal);
+            Check(!concrete.IsMatch(own), $"the answer to \"{typed}\" offers an object: {why}");
+        }
+        foreach (string text in new[] { ObjectRows.Nothing, model.Needs(ObjectRows.LocateRow, null), registry.Commands[ObjectRows.LocateRow].Help, registry.Commands[ObjectRows.InspectRow].Help })
+            Check(!concrete.IsMatch(text), "a hint of Locate or Inspect offers an object: " + text);
+        // The rows reach these words and no others: the gate and the handler both ask ObjectRows.
+        string solve = Read("app/Live/LabSolve.cs");
+        Check(solve.Contains("ObjectRows.LocateRow => ObjectRows.Reason(Demo.State, argument),", StringComparison.Ordinal) && solve.Contains("why = ObjectRows.Reason(Demo.State, argument);", StringComparison.Ordinal), "Locate's gate or handler has words of its own");
+    }
+
     // R7: F1 answers for the control under the pointer or the focus; with no help for it, it says so, and it never opens
     // the palette. A hint that sends the solver to the palette names the palette's own key, in every mode.
     private static void K2P0R7F1AnswersForTheControlOrSaysThereIsNone()
@@ -272,5 +444,24 @@ internal static partial class Program
         Check(help.Contains("frame.Say(HelpRoute.None, true)", StringComparison.Ordinal) && help.Contains("GuiGetFocusOwner()", StringComparison.Ordinal), "F1 does not read the focus, or is silent with no help");
         string route = shell.Split("// B32 findings: ")[1].Split("var sentences =")[0];
         Check(!route.Contains("if (sample != null)", StringComparison.Ordinal), "outside sample mode a hint still sends the solver to the palette by F1");
+    }
+
+    // The matrix of R1 to R10: each test it names exists, each row that names one says how it checks (model, source text,
+    // mounted control), and each test of this file is named.
+    private static void K2P0TheMatrixNamesTestsThatExist()
+    {
+        string matrix = Repo("docs/progress/1.0/k2-r1-r10-matrix.md"), mounted = Read("app/Live/D03UiA.cs"); string[] core = K2P0Tests().Select(t => t.Name).ToArray();
+        string[][] rows = matrix.Split('\n').Where(line => line.StartsWith("| R", StringComparison.Ordinal)).Select(line => line.Trim('|', ' ').Split('|').Select(cell => cell.Trim()).ToArray()).ToArray();
+        Check(rows.Length >= 30 && rows.All(row => row.Length == 4), "the matrix has rows without the four columns");
+        foreach (string[] row in rows)
+        {
+            string[] names = Regex.Matches(row[1], "`([A-Za-z0-9]+)`").Select(m => m.Groups[1].Value).ToArray();
+            foreach (string name in names)
+                Check(core.Contains(name) || Regex.IsMatch(mounted, @"\bprivate static void " + name + @"\("), "the matrix names a test that does not exist: " + name);
+            Check(names.Length == 0 ? row[1].StartsWith("To write", StringComparison.Ordinal) && row[2] == "-" : Regex.IsMatch(row[2], "^(Model|Source text|Mounted control)(, (model|source text|mounted control))*$"),
+                $"the row does not say how it is checked: {row[0]}: {row[2]}");
+        }
+        foreach (string name in core.Where(name => name != nameof(K2P0TheMatrixNamesTestsThatExist)))
+            Check(matrix.Contains("`" + name + "`", StringComparison.Ordinal), "the matrix does not name " + name);
     }
 }

@@ -64,8 +64,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use c600_command::{
-    CommandLayer, Error as LayerError, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob, Receipt,
-    Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
+    CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
+    Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
 use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
@@ -283,8 +283,8 @@ pub struct Turns {
     open: Vec<Open>,
     /// The number of the newest playback step reconciled.
     played: u64,
-    /// The values of the program jobs just reported to the layer, by job, for the reconciliation that follows.
-    reported: Vec<(u64, Value)>,
+    /// The program job just reported to the layer and the value it returned, for the reconciliation that follows.
+    reported: Option<(u64, Value)>,
     /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
     steps: Option<Vec<Step>>,
     services: Services,
@@ -460,7 +460,12 @@ impl Open {
 
 /// The typed result of `open`'s completed job, which its completion names by digest: a preview's summary, a comparison,
 /// a repair list, a document service's answer or the value a program returned (`reported`).
-fn typed(layer: &CommandLayer<JournalStore>, open: &Open, status: &Status, reported: &[(u64, Value)]) -> Option<Typed> {
+fn typed(
+    layer: &CommandLayer<JournalStore>,
+    open: &Open,
+    status: &Status,
+    reported: Option<&(u64, Value)>,
+) -> Option<Typed> {
     let Status::Completed(completion) = status else { return None };
     let (job, digest) = (open.job?, completion.result.as_ref()?.digest.clone());
     let (kind, value) = if let Some(preview) = layer.preview().filter(|preview| preview.id == job) {
@@ -472,7 +477,7 @@ fn typed(layer: &CommandLayer<JournalStore>, open: &Open, status: &Status, repor
     } else if let Some(value) = layer.document_result(&digest) {
         ("document", value.clone())
     } else {
-        ("program_value", reported.iter().find(|(of, _)| *of == job)?.1.clone())
+        ("program_value", reported.filter(|(of, _)| *of == job)?.1.clone())
     };
     Some(Typed { kind, digest, value, state: open.state.clone() })
 }
@@ -745,7 +750,7 @@ impl Turns {
             opened: None,
             open: Vec::new(),
             played: 0,
-            reported: Vec::new(),
+            reported: None,
             steps: None,
             services: services.unwrap_or_default(),
         })
@@ -872,10 +877,10 @@ impl Turns {
             // The one change that no other command explains is this job's own, such as a workspace row's completion.
             let ended = matches!(receipt.status, Status::Committed(_) | Status::Completed(_));
             let after = if ended { now.clone() } else { at.clone() };
-            let result = typed(layer, &open, &receipt.status, &self.reported);
+            let result = typed(layer, &open, &receipt.status, self.reported.as_ref());
             steps.push(open.step(receipt, result, std::mem::replace(&mut at, after.clone()), after));
         }
-        self.reported.clear();
+        self.reported = None;
         if at != now {
             steps.push(Step::session(Some(at), now.clone()));
         }
@@ -1369,8 +1374,14 @@ impl Turns {
     /// receipt of the solver's command that invoked it, or `None` when the layer no longer holds the job (a commit
     /// ended it).
     pub fn finish_job(&mut self, job: u64, result: Result<Value, LayerError>) -> Option<Receipt> {
-        self.reported.extend(result.as_ref().ok().map(|value| (job, value.clone())));
-        let receipt = self.layer.as_mut()?.finish_program_job(job, result);
+        self.report(job, result.map(JobOutput::of))
+    }
+
+    /// Reports one ended program job and reconciles, so that no other command's change becomes this one's.
+    fn report(&mut self, job: u64, result: Result<JobOutput, LayerError>) -> Option<Receipt> {
+        let layer = self.layer.as_mut()?;
+        self.reported = result.as_ref().ok().map(|output| (job, output.value.clone()));
+        let receipt = layer.finish_program_job_with(job, result);
         self.reconcile(None);
         receipt
     }
@@ -1381,23 +1392,20 @@ impl Turns {
         self.shell.draft = draft;
     }
 
-    /// Runs the jobs the layer queued that the services ([`services::run_jobs`]) or the layer itself run, such as a word
-    /// preview's build or a playback's next steps; a program job stays for [`Turns::take_job`].
+    /// Reports the program jobs that the services finished ([`services::run_jobs`]), one by one, then runs the jobs that
+    /// the layer runs itself, such as a word preview's build or a playback's next steps; another program job stays for
+    /// [`Turns::take_job`].
     pub fn run_jobs(&mut self) -> Result<(), String> {
         let Some(layer) = self.layer.as_mut() else { return Ok(()) };
-        let ran = match Refusal::optional(services::run_jobs(&mut self.services, layer)) {
-            Ok(Some(values)) => {
-                self.reported.extend(values);
-                Ok(())
-            }
-            Ok(None) => {
-                layer.run_jobs();
-                Ok(())
-            }
-            Err(refusal) => Err(refusal.to_string()),
-        };
+        let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
+        for (job, result) in finished.unwrap_or_default() {
+            self.report(job, result);
+        }
+        if let Some(layer) = self.layer.as_mut() {
+            layer.run_jobs();
+        }
         self.reconcile(None);
-        ran
+        Ok(())
     }
 
     /// The pending preview while it is fresh, built and not yet ended (`ready` or `presented`) at the layer's state

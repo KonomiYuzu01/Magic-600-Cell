@@ -648,8 +648,8 @@ public sealed class ShellChrome
             {
                 bool spoke = frame.Said != barSaid;
                 TypedCall? typedCall = CallLine.Read(typedLine, registry);
-                frame.SayIn(barView, KeyNotice.Echo(typedCall != null ? CallLine.Echo(typedCall.Command, typedCall.Argument) : typedLine,
-                    typedCall != null ? registry.Commands[typedCall.Command].Label : null, spoke ? frame.Message : null), spoke && frame.MessageWarns);
+                frame.SayIn(barView, KeyNotice.Bar(typedCall != null ? CallLine.Echo(typedCall.Command, typedCall.Argument) : typedLine,
+                    typedCall != null ? registry.Commands[typedCall.Command].Label : null, spoke ? frame.Message : null, CallResult.Refused(barSaid, (frame.Said, frame.Message, frame.MessageWarns))), spoke && frame.MessageWarns);
             };
             // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
             sample.Solve.DrawsBlocks = true;

@@ -20,7 +20,11 @@ public sealed partial class OrbitRail : PanelContainer
     public int? Hovered => cells.Hover;
     // ADR-D02.6: with Jumble on and pieces off the lattice the rail shows numeral.undefined as a whole.
     public bool Undefined { get; private set; }
-    public void SetUndefined(bool on) { if (Undefined == on) return; Undefined = on; Refresh(); }
+    public void SetUndefined(bool on)
+    {
+        if (Undefined == on) return;
+        Undefined = on; Refresh(); cells.Retip();
+    }
     private readonly Func<TokenSet> tokens; private readonly RailCells cells; private readonly Label head, typed; private readonly Button order; private readonly VBoxContainer column; private Control? expansion;
     // K2 P0 (R1 of ADR-D03's acceptance): the question before a click that would unset roles, in a row under the cells.
     public const string QuestionName = "OrbitQuestion", ConfirmName = "OrbitConfirm", CancelName = "OrbitCancel";
@@ -156,7 +160,7 @@ public sealed partial class OrbitRail : PanelContainer
             left.AddChild(line);
         }
         // K2 P0 (R2 of ADR-D03's acceptance): an orbit whose frame is not known says why.
-        if (FrameLine(s.Residuals[orbit].FrameUnknown) is { } unknown)
+        if (FrameLine(orbit) is { } unknown)
         {
             Label why = ChromeWidgets.Text(unknown, "MicroLabel"); why.Name = "RailFrame"; why.AutowrapMode = TextServer.AutowrapMode.WordSmart; left.AddChild(why);
         }
@@ -190,22 +194,25 @@ public sealed partial class OrbitRail : PanelContainer
     // A held orbit key followed by two digits selects the working orbit. While the key is held the digits are the
     // rail's, and the rail says so beside its label: no key changes meaning silently.
     // A23: the row arms the same jump with no key held. It lets go after its second digit, on Esc, before a key that
-    // a text field would take, and when the rail is not on screen to say it.
+    // a text field would take, and when the rail is not on screen to say it. K2 P0 (R4 of ADR-D03's acceptance): so does
+    // the held key's jump, except that Esc is not the rail's then; and the key's release ends its jump whatever modifiers
+    // are down, so that no later digit is the rail's.
     public override void _Input(InputEvent @event)
     {
         if (@event is not InputEventKey key) return;
-        if (!IsVisibleInTree()) { if (Armed.Armed) LetGo(); return; }
-        if (Armed.Armed && key.Pressed)
+        if (!IsVisibleInTree()) { if (Jump.Held) { Armed.Release(); Refresh(); } return; }
+        if (Jump.Held && key.Pressed)
         {
-            bool escape = key.PhysicalKeycode == Key.Escape;
+            bool escape = Armed.Armed && key.PhysicalKeycode == Key.Escape;
             if (escape || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit)
             {
-                LetGo();
+                Armed.Release(); Refresh();
                 if (escape) GetViewport().SetInputAsHandled();
                 return;
             }
         }
-        if (key.PhysicalKeycode == Key.O && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed)
+        bool alone = !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed;
+        if (key.PhysicalKeycode == Key.O && (alone || (!key.Pressed && Armed.KeyDown)))
         {
             if (key.Pressed && GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit) return;
             if (key.Pressed && !key.Echo) Armed.Hold(); else if (!key.Pressed) Armed.Release();
@@ -236,9 +243,9 @@ public sealed partial class OrbitRail : PanelContainer
     /// <summary>A23: the jump's row. The rail shows the armed jump as it shows the held key.</summary>
     public void Arm() { Armed.Arm(); Refresh(); }
 
-    public void LetGo() { Armed.LetGo(); Refresh(); }
-
-    private static string? FrameLine(string? reason) => reason == null ? null : "Frame unknown: " + reason;
+    // Why the orbit's frame is unknown, or null. The reason is a count of the solving numerals, so with them undefined the
+    // rail does not give it (ADR-D02.6).
+    private string? FrameLine(int orbit) => Undefined || Demo.State.Residuals[orbit].FrameUnknown is not { } reason ? null : "Frame unknown: " + reason;
 
     public string Tip(int orbit)
     {
@@ -246,7 +253,7 @@ public sealed partial class OrbitRail : PanelContainer
         // The acceptance run of 8 December 2026 (A11, A12): the residual in the strip's words ("n of N not exact"),
         // where the Inspector read "Not at Home", and the cell's state: working, Next, solved or open.
         string state = RailStates.Words(OrbitRailModel.Cells(s, ByOrbitId).Single(cell => cell.Orbit == orbit), s);
-        return $"{OrbitAtlas.Name(orbit)} · {f.Orientation} · {f.Pieces} pieces\n{state} ({SolvingDemo.Mark}){(FrameLine(r.FrameUnknown) is { } unknown ? "\n" + unknown : "")}\nLock: {Protections.Words(r.Protection)}\nIts seed touches: {Names(f.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}";
+        return $"{OrbitAtlas.Name(orbit)} · {f.Orientation} · {f.Pieces} pieces\n{state} ({SolvingDemo.Mark}){(FrameLine(orbit) is { } unknown ? "\n" + unknown : "")}\nLock: {Protections.Words(r.Protection)}\nIts seed touches: {Names(f.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}";
     }
 
     // The acceptance run of 8 December 2026 (A12): every cell's state, one line a cell, for the screen's text beside
@@ -272,6 +279,9 @@ internal sealed partial class RailCells : Control
         // D5 (D03-E-07): an orbit's cell drags into the editor as its typed reference.
         ScriptDrag.Source(this, at => At(at) is int orbit ? SixCsService.Reference("orbit", OrbitAtlas.Name(orbit)) : null);
     }
+
+    // The hover text that is up, read again: it is set when the pointer enters a cell and would keep an older reading.
+    public void Retip() { if (Hover is { } orbit) TooltipText = rail.Tip(orbit); }
 
     private float Step => Size.X / OrbitAtlas.Count;
     private int? At(Vector2 at) { var all = rail.Cells(); int i = (int)(at.X / Math.Max(1, Step)); return i >= 0 && i < all.Count && at.Y >= 0 && at.Y <= Size.Y ? all[i].Orbit : null; }

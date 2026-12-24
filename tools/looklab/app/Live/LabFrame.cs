@@ -213,7 +213,10 @@ internal static class LabFrame
         void Execute(string command, string? argument)
         {
             if (Unavailable(command, argument) is { } why) { frame.Say($"{registry.Commands[command].Label}: {why}", true); return; }
-            scripts.Echo(command, argument);
+            // K2 P0 (R5 of ADR-D03's acceptance): as in the shell, the echo follows the row's handler, and a call that its
+            // handler refused has none; a script row writes its results while it runs, so its call stands before them.
+            bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
+            if (script) scripts.Echo(command, argument);
             switch (command)
             {
                 case "keymap.defaults": scripts.Defaults(); break;
@@ -250,6 +253,7 @@ internal static class LabFrame
                 case var solving when LabSolve.Handles(solving): solve.Execute(command, argument, registry.Commands[command].Label); break;
                 default: frame.Say(registry.Commands[command].Label + ": nothing to do for " + argument, true); break;
             }
+            if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) scripts.Echo(command, argument);
         }
         palette.Run += row => Execute(row.Command, row.Argument);
         palette.Command += Execute;
