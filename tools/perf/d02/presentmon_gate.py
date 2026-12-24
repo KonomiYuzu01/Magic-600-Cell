@@ -29,8 +29,8 @@ places it). The run must have presented for at least warm-up plus window seconds
   the window, with their rate and p99 beside PresentMon's. It is reported, never a pass or a fail; a rate more than 1 %
   apart reads `cross_check=differs`.
 - Workload checks: every frame row in the window draws the row's panes; a sweeping row commits at least one twist in
-  the window (key rows with a frame); a turning row's camera turned during the motion (its last dump's
-  `camera_turns` above the dump before the motion). A row with the contact tint (G1, G9, G8, RPI79) or a held
+  the window (key rows with a frame); a turning row has a camera_turn step in that window.
+  A row with the contact tint (G1, G9, G8, RPI79) or a held
   simulation (G8, RPI79) applies renderer/shell/gate_d02.py's checks (the fix round's read, R-G2): the tint held in the
   dumps, the tint drawn at every head the sweeps adopt in the window (R5 row 4), and the simulation's matrix in the core.
   ADR-D03's rows (D11, D24, D13) apply gate_d02.py's d03_problems: the preview ready on the row's side, or the pan's
@@ -114,7 +114,7 @@ ROWS = {
            'd02': True, 'tint': 'contact', 'simulation': 'deutan', 'env': SIMULATION,
            'views': "the simulation matrix held (B14's view style) on G9's two views, the core's matrix on"},
     'G3': {'script': 'gate-g3', 'state': 'wj-ia-300', 'panes': 2, 'sweeps': False, 'turns': False, 'r5': (),
-           'd02': True, 'views': 'two views, the blocked grip with the most recorded certificate points, its glyphs'},
+           'd02': True, 'views': 'two views, the blocked grip with the most recorded certificate points, count only'},
     'G4': {'script': 'gate-g4', 'state': 'deep-2', 'panes': 2, 'sweeps': True, 'turns': False, 'r5': (2,),
            'd02': False, 'views': 'Global chain, Local slice, twists of the named cap'},
     'G6': {'script': 'gate-g6', 'state': 'deep-2', 'panes': 2, 'sweeps': True, 'turns': False, 'r5': (1,),
@@ -158,7 +158,7 @@ BAR = {'text': ('The renderer selection gate (docs/wiki/decisions/renderer-candi
                   'owner decision 2026-11-27 (gate reading)', 'owner decision 2026-11-20 (LP3 exit, item 9)']}
 DRAFTS = ['window = the last 180 s before the last confirmed presentation (gate_row.py)',
           'discrete GPU = the hardware adapter with the most dedicated video memory',
-          'overclock check = no memory clock reading above the stock 8001 MHz',
+          'overclock check = no memory clock reading above the GPU\'s stock value (gate_conditions.STOCK_MEMORY_MHZ)',
           'cross-check tolerance 1 % in rate, reported only']
 
 
@@ -276,7 +276,10 @@ def workload(rows, spec, start, end, dumps):
     twists = sum(1 for row in rows if row.get('t') == 'key' and row.get('frame_id') is not None
                  and type(row.get('qpc')) is int and start <= row['qpc'] <= end)
     turns = None
-    if dumps is not None and len(dumps) >= 2:
+    if spec['turns']:
+        turns = sum(1 for row in rows if row.get('t') == 'steps' and row.get('what') == 'camera_turn'
+                    and type(row.get('qpc')) is int and start <= row['qpc'] <= end)
+    elif dumps is not None and len(dumps) >= 2:
         before, last = dumps[-2].get('camera_turns'), dumps[-1].get('camera_turns')
         if type(before) is int and type(last) is int:
             turns = last - before
@@ -362,6 +365,15 @@ def condition_reasons(conditions, clocks, vram_luid, capture_facts):
         reasons.add('power-unrecorded')
     elif any(source != 'mains' for source in sources):
         reasons.add('not-on-mains')
+    for moment in (start, finish):
+        mode = (moment.get('power') or {}).get('mode')
+        if not isinstance(mode, dict) or not isinstance(mode.get('guid'), str) or not mode['guid'].strip():
+            reasons.add('power-mode-unrecorded')
+    if (not all(capture_facts.get(key) for key in ('sync_interval', 'present_mode', 'allows_tearing'))
+            or any(not value.isdecimal() for value in capture_facts['sync_interval'])
+            or any(value not in ('0', '1') for value in capture_facts['allows_tearing'])
+            or any(value.casefold() in ('', 'na', 'n/a', 'unknown') for value in capture_facts['present_mode'])):
+        reasons.add('vsync-unrecorded')
     listed = ((start.get('gpu') or {}).get('adapters'))
     discrete = gate_conditions.discrete_adapter(listed)
     if discrete is None or vram_luid is None:
@@ -385,6 +397,11 @@ def condition_reasons(conditions, clocks, vram_luid, capture_facts):
         reasons.add('clock-log-missing')
     elif clocks.get('above_stock'):
         reasons.add('clock-log-above-stock')
+    elif clocks.get('stock_unknown'):
+        reasons.add('clock-log-stock-unknown')
+    elif (clocks.get('memory_unrecorded') or not clocks.get('memory_clock_peak_mhz')
+          or not clocks.get('memory_clock_max_mhz')):
+        reasons.add('clock-log-memory-unrecorded')
     if conditions.get('gpu_events'):
         reasons.add('gpu-driver-event')
     if conditions.get('gpu_events_unread'):
@@ -416,6 +433,16 @@ def score_run(directory, spec):
         result['run_id'] = head.get('run_id')
         frequency = head['qpc_frequency']
         conditions = read_json(directory / CONDITIONS)
+        if not isinstance(conditions, dict):
+            raise RunError('conditions-missing')
+        row = conditions.get('row')
+        if not isinstance(row, str) or ROWS.get(row) != spec:
+            reasons.add('row-mismatch')
+        if conditions.get('script') != spec['script']:
+            reasons.add('script-mismatch')
+        # A declared --state dry run is a valid run of another state: judge() holds its row insufficient, never met.
+        if conditions.get('state') != spec['state'] and conditions.get('state_overridden') is not True:
+            reasons.add('state-mismatch')
         trace = (conditions or {}).get('trace') or {}
         short = trace.get('short') is True
         # The gate's window and warm-up, or the short trace's; the record names the trace but never moves the window.
@@ -577,6 +604,12 @@ def build(row, directories, argv, synthetic_flag=False):
     result = {'format': FORMAT, 'row': row, 'views': spec['views'], 'script': spec['script'], 'state': spec['state'],
               'r5_rows': list(spec['r5']), 'runs': public_runs, 'pooled': pooled,
               'line': line(row, verdict, runs, pooled)}
+    if row == 'G3':
+        shell = str(HERE.parents[2] / 'renderer' / 'shell')
+        if shell not in sys.path:
+            sys.path.insert(0, shell)
+        import gate_d02
+        result['count_only'] = gate_d02.ROWS[row]['count_only']
     record = evidence.make_record(
         f'ADR-D02 gate row {row} (PresentMon route)', 'performance', synthetic=synthetic,
         build_identity=next(iter(builds)) if len(builds) == 1 else None, inputs=inputs,

@@ -51,10 +51,10 @@ def capture_row(qpc, ms, *, process=PID, chain=CHAIN, sync='1'):
     return ','.join(values[name] for name in HEADER)
 
 
-def clock_rows(count=10, memory=8001, memory_max=8001):
+def clock_rows(count=10, memory=8001, memory_max=8001, name='NVIDIA GeForce RTX 4070 Laptop GPU'):
     rows = [CLOCK_HEADER]
     for index in range(count):
-        rows.append(f'2026/11/30 20:00:{index * 5:02d}.000, NVIDIA GeForce RTX 4070 Laptop GPU, 566.14, P0, 2175, '
+        rows.append(f'2026/11/30 20:00:{index * 5:02d}.000, {name}, 566.14, P0, 2175, '
                     f'{memory}, 3105, {memory_max}, 97, 72.40, 68')
     return '\n'.join(rows) + '\n'
 
@@ -72,10 +72,11 @@ def conditions(**changes):
                                    'luid': '0x00000000_0x0000B002', 'dedicated_video_memory': 16 << 30,
                                    'software': True}]},
              'driver': {'gpus': [{'name': 'NVIDIA GeForce RTX 4070 Laptop GPU', 'driver_version': '566.14'}]}}
-    record = {'format': presentmon_gate.CONDITIONS_FORMAT, 'row': 'G5S', 'state': 'deep-2', 'state_overridden': False,
+    record = {'format': presentmon_gate.CONDITIONS_FORMAT, 'row': 'G5S', 'script': 'gate-g5s',
+              'state': 'deep-2', 'state_overridden': False,
               'trace': presentmon_run.trace(), 'declared': {'overclock': 'off', 'frame_generation': False},
               'window': {'resolution': '2560x1600', 'source': 'native'}, 'start': start,
-              'end': {'utc': '2026-11-30T20:14:00.00Z', 'power': {'source': 'mains'}},
+              'end': {'utc': '2026-11-30T20:14:00.00Z', 'power': dict(start['power'])},
               'run': {'code': 0, 'mismatches': []}, 'capture': {'complete': True}, 'gpu_events': [],
               'gpu_events_unread': []}
     record.update(changes)
@@ -84,7 +85,8 @@ def conditions(**changes):
 
 def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vram=True, vram_luid=DGPU,
               stall=None, drop_capture=None, capture_from_s=0.0, build=BUILD, chain=CHAIN, cold=None, clocks=None,
-              conditions_record=None, synthetic=False, slow_every=None, tint=None, simulation=None, drawn=True):
+              conditions_record=None, synthetic=False, slow_every=None, tint=None, simulation=None, drawn=True,
+              row='G5S', turn_at_s=None):
     """A run folder as presentmon_run.py and the product leave it: 60 Hz presents for `seconds`, the core confirming
     each one two refreshes later. `stall` = (time s, ms) puts one long interval there; `drop_capture` = (from s, to s)
     leaves PresentMon rows out; `slow_every` = n makes every n-th interval three refreshes. `tint` = a mode: each twist
@@ -113,7 +115,7 @@ def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vr
             frame['engine_revision'] = revision
             if tinted_revision != revision:
                 rows.append({'t': 'tint', 'qpc': qpc - F // 800, 'revision': revision, 'mode': tint, 'bound': 'deep-2',
-                             'head': f'h{revision}', 'style': f'h{revision}', 'drawn': drawn,
+                             'head': f'h{revision}', 'style': f'h{revision}', 'applied_revision': revision, 'drawn': drawn,
                              'tinted': 2400 if drawn else 0, 'global_legend': True, 'local_legend': True})
                 tinted_revision = revision
         rows.append(frame)
@@ -129,6 +131,9 @@ def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vr
             capture.append(capture_row(qpc + 1000, REFRESH_MS, chain=UI_CHAIN))
             capture.append(capture_row(qpc + 2000, REFRESH_MS, process=777))
     end = qpc + round(2 * REFRESH_MS * F / 1000)
+    for i in range(turns):
+        at = 50 * F + round(turn_at_s * F) if turn_at_s is not None else end - (i + 1) * F // 2
+        rows.append({'t': 'steps', 'what': 'camera_turn', 'qpc': at})
     (folder / 'events.jsonl').write_text(''.join(json.dumps(r) + '\n' for r in rows), encoding='utf-8')
     (folder / 'presentmon.csv').write_text('\ufeff' + '\n'.join(capture) + '\n', encoding='utf-8')
     if vram:
@@ -152,7 +157,9 @@ def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vr
                                           + '\n' + json.dumps({'t': 'process_start', 'qpc': F}) + '\n', encoding='utf-8')
     (folder / 'launch.json').write_text(json.dumps({'build_identity': build, 'run_id': folder.name}), encoding='utf-8')
     (folder / 'clocks.csv').write_text(clock_rows() if clocks is None else clocks, encoding='utf-8')
-    (folder / 'pm-conditions.json').write_text(json.dumps(conditions_record or conditions()), encoding='utf-8')
+    spec = presentmon_gate.ROWS[row]
+    data = conditions_record or conditions(row=row, script=spec['script'], state=spec['state'])
+    (folder / 'pm-conditions.json').write_text(json.dumps(data), encoding='utf-8')
     return folder
 
 
@@ -238,9 +245,41 @@ class ScoreRun(Temp):
             with self.subTest(reason=reason):
                 run = presentmon_gate.score_run(write_run(self.temp / reason, **change), self.spec)
                 self.assertIn(reason, run['reasons'])
-        still = presentmon_gate.score_run(write_run(self.temp / 'g3', twist_every_s=0, turns=0),
+        still = presentmon_gate.score_run(write_run(self.temp / 'g3', row='G3', twist_every_s=0, turns=0),
                                           presentmon_gate.ROWS['G3'])
         self.assertEqual(still['reasons'], [])
+
+    def test_g7t_turns_only_during_warmup_do_not_count(self):
+        folder = write_run(self.temp / 'warm', row='G7T', seconds=193, turns=1, turn_at_s=6)
+        run = presentmon_gate.score_run(folder, presentmon_gate.ROWS['G7T'])
+        self.assertEqual(run['reasons'], ['camera-did-not-turn'])
+        self.assertEqual(run['workload']['camera_turns_in_motion'], 0)
+        source = (ROOT / 'renderer/shell/project/Shell.cs').read_text(encoding='utf-8')
+        self.assertIn('if (_camera.Turns > beforeTurns)', source)
+        self.assertIn('_log?.Steps("camera_turn", qpc);', source)
+
+    def test_missing_r5_observations_invalidate_the_run(self):
+        folder = write_run(self.temp / 'observations')
+        for moment in ('start', 'end'):
+            with self.subTest(moment=moment):
+                data = conditions()
+                del data[moment]['power']['mode']
+                (folder / presentmon_gate.CONDITIONS).write_text(json.dumps(data), encoding='utf-8')
+                self.assertIn('power-mode-unrecorded', presentmon_gate.score_run(folder, self.spec)['reasons'])
+        (folder / presentmon_gate.CONDITIONS).write_text(json.dumps(conditions()), encoding='utf-8')
+        path = folder / presentmon_gate.CAPTURE
+        capture = path.read_text(encoding='utf-8-sig')
+        for column in ('SyncInterval', 'PresentMode', 'AllowsTearing'):
+            with self.subTest(column=column):
+                path.write_text(capture.replace(column, 'Absent', 1), encoding='utf-8')
+                self.assertIn('vsync-unrecorded', presentmon_gate.score_run(folder, self.spec)['reasons'])
+        path.write_text(capture.replace('Composed: Flip', 'N/A'), encoding='utf-8')
+        self.assertIn('vsync-unrecorded', presentmon_gate.score_run(folder, self.spec)['reasons'])
+        path.write_text(capture, encoding='utf-8')
+        for field in ('memory', 'memory_max'):
+            with self.subTest(field=field):
+                (folder / presentmon_gate.CLOCKS).write_text(clock_rows(**{field: 'N/A'}), encoding='utf-8')
+                self.assertIn('clock-log-memory-unrecorded', presentmon_gate.score_run(folder, self.spec)['reasons'])
 
     def test_tint_and_simulation_rows_check_the_tint_and_the_matrix(self):
         # The fix round's read, R-G2: the rows with the contact tint (G1, G9, G8, RPI79) and the held simulation (G8,
@@ -250,17 +289,17 @@ class ScoreRun(Temp):
             spec = presentmon_gate.ROWS[row]
             with self.subTest(row=row):
                 self.assertEqual(spec.get('tint'), 'contact')
-                kept = presentmon_gate.score_run(write_run(self.temp / f'{row}-kept', panes=spec['panes'],
+                kept = presentmon_gate.score_run(write_run(self.temp / f'{row}-kept', row=row, panes=spec['panes'],
                                                            tint='contact', simulation=spec.get('simulation')), spec)
                 self.assertEqual(kept['reasons'], [])
                 self.assertEqual(kept['tint'], {'held': [], 'adopted': [], 'simulation': []})
-                lost = presentmon_gate.score_run(write_run(self.temp / f'{row}-lost', panes=spec['panes']), spec)
+                lost = presentmon_gate.score_run(write_run(self.temp / f'{row}-lost', row=row, panes=spec['panes']), spec)
                 want = {'tint-not-held', 'tint-not-drawn-at-heads'} | ({'simulation-not-in-core'}
                                                                        if spec.get('simulation') else set())
                 self.assertEqual(set(lost['reasons']), want)
         self.assertEqual([row for row, spec in presentmon_gate.ROWS.items() if spec.get('simulation') == 'deutan'],
                          ['G8', 'RPI79'])
-        undrawn = presentmon_gate.score_run(write_run(self.temp / 'undrawn', tint='contact', drawn=False),
+        undrawn = presentmon_gate.score_run(write_run(self.temp / 'undrawn', row='G9', tint='contact', drawn=False),
                                             presentmon_gate.ROWS['G9'])
         self.assertEqual(undrawn['reasons'], ['tint-not-drawn-at-heads'])
         plain = presentmon_gate.score_run(write_run(self.temp / 'plain'), self.spec)
@@ -286,6 +325,7 @@ class ScoreRun(Temp):
                  'driver-unrecorded': {'conditions_record': no_driver},
                  'not-discrete-gpu': {'vram_luid': IGPU},
                  'clock-log-above-stock': {'clocks': clock_rows(memory=8501)},
+                 'clock-log-stock-unknown': {'clocks': clock_rows(name='NVIDIA GeForce RTX 9999')},
                  'clock-log-missing': {'clocks': CLOCK_HEADER + '\n'},
                  'not-cold': {'cold': {'new_process': True, 'no_product_process_at_launch': True,
                                        'fresh_session_copy': True, 'seconds_since_previous_exit': 5.0}},
@@ -313,6 +353,48 @@ class Judge(Temp):
         self.assertEqual((verdict, reasons), ('met', []))
         self.assertEqual(pooled['n'], sum(run['presentmon']['n'] for run in runs))
         self.assertEqual(presentmon_gate.judge(runs[:2])[:2], ('insufficient', ['insufficient-runs']))
+
+    def test_slice_captures_cannot_award_the_ring_sheet_row(self):
+        folders = [write_run(self.temp / f'slice-{i}', row='G4', turns=0) for i in range(3)]
+        self.assertEqual(presentmon_gate.build('G4', folders, [])[0]['verdict'], 'met')
+        record, runs = presentmon_gate.build('G6', folders, [])
+        self.assertEqual(record['verdict'], 'invalid')
+        for run in runs:
+            self.assertEqual(run['reasons'], ['row-mismatch', 'script-mismatch'])
+        for field in ('row', 'script', 'state'):
+            with self.subTest(field=field):
+                data = conditions(row='G4', script='gate-g4')
+                data[field] = 'other'
+                (folders[0] / presentmon_gate.CONDITIONS).write_text(json.dumps(data), encoding='utf-8')
+                run = presentmon_gate.score_run(folders[0], presentmon_gate.ROWS['G4'])
+                self.assertEqual(run['reasons'], [f'{field}-mismatch'])
+
+    def test_three_logs_without_memory_readings_are_invalid(self):
+        runs = self.runs(3, clocks=clock_rows(memory='N/A', memory_max='N/A'))
+        self.assertEqual(presentmon_gate.judge(runs)[0], 'invalid')
+        for run in runs:
+            self.assertEqual(run['reasons'], ['clock-log-memory-unrecorded'])
+
+    def test_a_few_memory_readings_do_not_cover_the_run(self):
+        header, *rows = clock_rows(40).splitlines(keepends=True)
+        unread = clock_rows(40, memory='N/A', memory_max='N/A').splitlines(keepends=True)[1:]
+        run = self.runs(1, clocks=''.join([header, *unread[:39], rows[39]]))[0]
+        self.assertTrue(run['reasons'], 'one reading among forty says nothing about the other samples')
+        nearly = write_run(self.temp / 'nearly', clocks=''.join([header, *unread[:2], *rows[2:]]))
+        self.assertEqual(presentmon_gate.score_run(nearly, self.spec)['reasons'], [])
+
+    def test_another_gpu_cannot_supply_the_missing_memory_readings(self):
+        clocks = clock_rows(memory='N/A', memory_max='N/A') + clock_rows(name='NVIDIA GeForce RTX 4080 SUPER')
+        run = self.runs(1, clocks=clocks)[0]
+        self.assertEqual(run['reasons'], ['clock-log-memory-unrecorded'])
+
+    def test_g3_record_is_count_only(self):
+        folder = write_run(self.temp / 'g3', row='G3', twist_every_s=0, turns=0)
+        record, runs = presentmon_gate.build('G3', [folder], [])
+        self.assertEqual(runs[0]['reasons'], [])
+        self.assertNotIn('glyphs', record['result']['views'])
+        self.assertIn('count', record['result']['views'])
+        self.assertEqual(record['result']['count_only'], gate_d02.ROWS['G3']['count_only'])
 
     def test_a_failing_run_fails_the_row_and_builds_must_agree(self):
         runs = self.runs(2)
@@ -359,7 +441,7 @@ class Judge(Temp):
                                           self.spec) for i in range(3)]
         self.assertEqual([run['reasons'] for run in runs], [[], [], []])
         self.assertEqual(presentmon_gate.judge(runs)[:2], ('insufficient', ['short-trace']))
-        moved = conditions(state_overridden=True)
+        moved = conditions(state='deep-1', state_overridden=True)  # as the runner records a --state dry run
         runs = [presentmon_gate.score_run(write_run(self.temp / f'm{i}', conditions_record=moved), self.spec)
                 for i in range(3)]
         self.assertEqual(presentmon_gate.judge(runs)[:2], ('insufficient', ['state-overridden']))
@@ -425,6 +507,25 @@ class Conditions(unittest.TestCase):
             path.write_text(clock_rows(3, memory_max=8501), encoding='utf-8')
             self.assertTrue(gate_conditions.summarize_clocks(path)['above_stock'])
             self.assertEqual(gate_conditions.summarize_clocks(Path(folder) / 'none.csv')['samples'], 0)
+
+    def test_each_gpu_is_held_to_its_own_stock_memory_clock(self):
+        super_4080 = 'NVIDIA GeForce RTX 4080 SUPER'
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'clocks.csv'
+
+            def summary(*parts):
+                path.write_text(''.join(parts), encoding='utf-8')
+                return gate_conditions.summarize_clocks(path)
+
+            stock = summary(clock_rows(3, 11501, 11501, super_4080))
+            self.assertEqual((stock['above_stock'], stock['stock_unknown'], stock['stock_memory_mhz']),
+                             (False, [], {super_4080: 11501}))
+            self.assertTrue(summary(clock_rows(3, 11502, 11501, super_4080))['above_stock'])
+            self.assertTrue(summary(clock_rows(3, 11501, 12001, super_4080))['above_stock'])
+            # A second GPU's higher stock value must not hide the first one's overclock.
+            self.assertTrue(summary(clock_rows(2, 8501, 8501), clock_rows(2, 11501, 11501, super_4080))['above_stock'])
+            unknown = summary(clock_rows(3, 9000, 9000, 'NVIDIA GeForce RTX 9999'))
+            self.assertEqual((unknown['above_stock'], unknown['stock_unknown']), (False, ['NVIDIA GeForce RTX 9999']))
 
     def test_the_clock_and_driver_commands(self):
         command = gate_conditions.clock_command(Path('nvidia-smi.exe'), Path('run.clocks.csv'))
@@ -502,6 +603,21 @@ class Conditions(unittest.TestCase):
 
 
 class Runner(Temp):
+    def test_a_passing_row_must_be_saved(self):
+        args = SimpleNamespace(build=self.temp, short_trace=False, out_root=self.temp, runs=3,
+                               state=None, resolution='2560x1600', foreground=True)
+        lines = []
+        passed = {'verdict': 'met', 'measurement': 'G4', 'passes_bar': True, 'reasons': [], 'result': {'line': 'met'}}
+        with mock.patch.object(presentmon_run, 'product_build', return_value=(self.temp, {})), \
+                mock.patch.object(presentmon_run, 'run_once', return_value=({}, [])), \
+                mock.patch.object(presentmon_gate, 'run_line', return_value='ok'), \
+                mock.patch.object(presentmon_gate, 'build', return_value=(passed, [])), \
+                mock.patch.object(presentmon_gate.evidence, 'write_record', side_effect=OSError('disk full')):
+            code = presentmon_run.run_rows(['G4'], args, {}, presentmon_run.Hooks(out=lines.append),
+                                           presentmon='fake', smi='fake')
+        self.assertTrue(any('disk full' in line for line in lines))
+        self.assertEqual(code, 1)
+
     def test_declared_values_are_required(self):
         declared = presentmon_run.parse_declared(['overclock=off', 'frame_generation=false', 'vantage=performance'])
         self.assertEqual(declared, {'overclock': 'off', 'frame_generation': False, 'vantage': 'performance'})
@@ -595,7 +711,7 @@ class Runner(Temp):
         events = [[], [{'log': 'System', 'provider': 'nvlddmkm', 'id': 153, 'time': 't'}]]
         hooks = presentmon_run.Hooks(popen=popen, run=lambda command, **options: ran.append(command),
                                      sleep=lambda seconds: None, snapshot=lambda smi: snapshot,
-                                     moment=lambda: {'utc': 'end', 'power': {'source': 'mains'}},
+                                     moment=lambda: conditions()['end'],
                                      gpu_events=lambda since: (events.pop(0), []), utc_now=lambda: '2026-11-30T20:00:00Z',
                                      launch=launch, cold=lambda: 0.0, out=lambda text: None)
         args = SimpleNamespace(build=build, short_trace=False, out_root=self.temp / 'rows', runs=3, state=None,

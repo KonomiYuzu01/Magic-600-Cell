@@ -344,6 +344,7 @@ def run_rows(rows, args, declared, hooks, presentmon=None, smi=None):
             presentmon_gate.evidence.write_record(folder / ROW_RECORD, record)
         except OSError as error:
             hooks.out(f'presentmon_run: the row record was not written: {error}')
+            return 1
         hooks.out(record['result']['line'])
         presentmon_gate.evidence.report(record, sys.stdout if hooks.out is print else _Writer(hooks.out))
         code = presentmon_gate.evidence.exit_code(record)

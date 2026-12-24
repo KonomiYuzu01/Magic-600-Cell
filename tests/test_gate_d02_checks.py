@@ -50,7 +50,7 @@ def pick(asked: int, hits: int, misses: int, piece: int | None) -> dict:
     selection = None if piece is None else {"piece": piece, "sticker": piece * 10, "slot": None, "lattice": False,
                                             "view": gate_d02.GLOBAL_VIEW, "revision": 3323}
     return {"selection": selection, "hover": None, "asked": asked, "hits": hits, "misses": misses, "stale": 0,
-            "dropped": 0}
+            "dropped": 0, "asked_ticket": asked, "completed_ticket": hits + misses}
 
 
 def session(build: str = BUILD) -> dict:
@@ -325,7 +325,8 @@ FIRST_REVISION = 3323
 def tint_row(revision: int, qpc: int, state: str, digest: str, **change) -> dict:
     """An adoption's tint event row as ShellTint.Adopted writes it: drawn on its bound sample, with both legends."""
     row = {"t": "tint", "qpc": qpc, "revision": revision, "mode": "contact", "bound": state, "head": digest,
-           "style": digest, "drawn": True, "tinted": 103896, "global_legend": True, "local_legend": True}
+           "style": digest, "applied_revision": revision, "drawn": True, "tinted": 103896,
+           "global_legend": True, "local_legend": True}
     row.update(change)
     return row
 
@@ -376,15 +377,32 @@ class AdoptionTest(unittest.TestCase):
 
     def test_the_shell_writes_the_fields_the_check_reads(self):
         text = SHELL_TINT.read_text(encoding="utf-8")
-        adopted = text[text.index("public static void Adopted(EventLog log, long revision)"):text.index("public static int Tinted(")]
+        adopted = text[text.index("public static void Adopted("):text.index("public static int Tinted(")]
         written = re.findall(r'json\.Write\w+\("(\w+)"', adopted)
         self.assertEqual(written, list(tint_row(1, 1, "s", "d").keys()))
         self.assertIn('json.WriteString("t", "tint");', adopted)
         shell = (ROOT / "renderer" / "shell" / "project" / "Shell.cs").read_text(encoding="utf-8")
         bind = shell[shell.index("if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)"):
                      shell.index("Note(Mark.Bind);")]
-        self.assertIn("D02.ShellTint.Adopted(log, (long)_adoptedRevision);", bind,
-                      "one tint row at each newly adopted revision, after its bind")
+        self.assertIn("_tintAdoptedAt = EventLog.Now();", bind)
+        self.assertNotIn("ShellTint.Adopted(", bind)
+        self.assertLess(shell.index("D02.ShellStyle.Apply("), shell.index("D02.ShellTint.Adopted("))
+        self.assertIn("ShellStyle.AppliedTint", adopted)
+
+    def test_refused_style_invalidates_each_tinted_row(self):
+        # Contact bytes and legends are ready, but this head's native outline was refused.
+        for row in ("G1", "G9", "G8"):
+            for applied in (-1, IN_WINDOW - 1, None):
+                with self.subTest(row=row, applied=applied):
+                    rows = sweep_log(panes=gate_d02.ROWS[row]["panes"])
+                    head = next(r for r in rows if r["t"] == "tint" and r["revision"] == IN_WINDOW)
+                    if applied is None:
+                        del head["applied_revision"]  # old event, no evidence of a send
+                    else:
+                        head["applied_revision"] = applied
+                    problems = self.problems(row, rows)
+                    self.assertTrue(any(f"revision {IN_WINDOW}" in p and "style applied" in p for p in problems),
+                                    problems)
 
     def test_a_tint_drawn_at_every_adopted_head_is_valid(self):
         for row in ("G1", "G9", "G8"):

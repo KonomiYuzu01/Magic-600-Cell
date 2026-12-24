@@ -90,10 +90,6 @@ public static class ShellTint
         host.SetContact(contact, poses?.Poses, poses?.Digest ?? "");
     }
 
-    // R5 row 4 (D02-18): the tint bytes Draw last handed the renderer. Draw runs whenever the mode, the bound style,
-    // the classes or the pose ids change (the host's TintChanged), so these are the current head's.
-    private static (byte[]? Outline, byte[]? Fill) _drawn;
-
     private static void Draw()
     {
         if (_host is not { } host)
@@ -101,7 +97,6 @@ public static class ShellTint
             return;
         }
         var (outline, fill) = host.TintBytes();
-        _drawn = (outline, fill);
         ShellStyle.SetTint(outline, fill,
                            _frame is { } frame && GodotObject.IsInstanceValid(frame) ? Palette(frame.Tokens) : null, host.Overlay);
         RefreshFocus();
@@ -110,19 +105,19 @@ public static class ShellTint
     /// <summary>
     /// R5 row 4 (D02-18): one "tint" event row at each newly adopted revision (a twist's or a repair's new head), after
     /// its bind: the mode, the bound sample, the head's state digest and the bound style's, whether a per-piece tint is
-    /// drawn there (the bytes last handed the renderer), how many pieces it tints, and whether each view's border shows
+    /// drawn there (the style accepted for the submitted revision), how many pieces it tints, and whether each view's border shows
     /// the drawn legend (not the line that says the tint is not drawn at this head). gate_d02.py's adoption check
     /// reads it for G1, G9 and G8.
     /// </summary>
-    public static void Adopted(EventLog log, long revision)
+    public static void Adopted(EventLog log, ulong revision, long adoptedAt, bool submitted)
     {
         if (_host is not { } host)
         {
             return;
         }
-        var (outline, fill) = _drawn;
-        var drawn = outline != null || fill != null;
-        var tinted = Tinted(outline, fill);
+        var applied = submitted ? ShellStyle.AppliedTint : null;
+        var drawn = applied?.Revision == revision && (applied?.Outline != null || applied?.Fill != null);
+        var tinted = drawn ? Tinted(applied?.Outline, applied?.Fill) : 0;
         var global = LegendShown(_frame?.Global, host, drawn);
         var local = LegendShown(_frame?.Local, host, drawn);
         var mode = JumbleTint.Word(host.Tint);
@@ -131,12 +126,13 @@ public static class ShellTint
         log.Append(json =>
         {
             json.WriteString("t", "tint");
-            json.WriteNumber("qpc", EventLog.Now());
+            json.WriteNumber("qpc", adoptedAt);
             json.WriteNumber("revision", revision);
             json.WriteString("mode", mode);
             json.WriteString("bound", bound);
             json.WriteString("head", ShellJumble.StateDigest);
             json.WriteString("style", style);
+            json.WriteNumber("applied_revision", applied is { } sent ? (long)sent.Revision : -1);
             json.WriteBoolean("drawn", drawn);
             json.WriteNumber("tinted", tinted);
             json.WriteBoolean("global_legend", global);

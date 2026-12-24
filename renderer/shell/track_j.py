@@ -1366,15 +1366,18 @@ def load_answers(path: Path, runs: dict) -> tuple[dict, str]:
     return answers, hashlib.sha256(raw).hexdigest()
 
 
-def load_checked(path: Path, key_runs: dict, answers: dict) -> tuple[dict[str, bool], str]:
+def load_checked(path: Path, key_runs: dict, answers: dict, key_sha256: str) -> tuple[dict[str, bool], str]:
     """The integrator's check of the answers in the researcher's own words (Astra D02-21), and the file's sha256:
-    {"format": CHECKED_FORMAT, "runs": {"run-NN": {"words": "...", "names_defect": true or false}}}. Each entry is a
+    {"format": CHECKED_FORMAT, "key_sha256": "...", "runs": {"run-NN": {"words": "...", "names_defect": true or false}}}.
+    The digest covers this sitting's sealed/key.json. Each entry is a
     faulted run whose defect's rule is outside the driver's and whose answer said broken in exactly those words of its
     own; names_defect says whether the words name the defect's rule. Anything else is refused."""
     raw = path.read_bytes()
     doc = json.loads(raw.decode("utf-8"))
     if not isinstance(doc, dict) or doc.get("format") != CHECKED_FORMAT or not isinstance(doc.get("runs"), dict):
         raise ValueError(f"{path.name} is not a {CHECKED_FORMAT} file")
+    if doc.get("key_sha256") != key_sha256:
+        raise ValueError(f"{path.name}: key_sha256 is missing or differs from this sitting's sealed key")
     verdicts = {}
     for run, entry in doc["runs"].items():
         truth = key_runs.get(run)
@@ -1398,12 +1401,14 @@ def score(out: Path, answers_path: Path, effort_path: Path, checked_path: Path |
     over the cap. Each earlier scoring stays in the record's history."""
     root = out / "j0"
     record = json.loads((root / J0_RECORD).read_text(encoding="utf-8"))
-    key = json.loads((root / "sealed" / "key.json").read_text(encoding="utf-8"))
+    key_bytes = (root / "sealed" / "key.json").read_bytes()
+    key = json.loads(key_bytes.decode("utf-8"))
+    key_sha256 = hashlib.sha256(key_bytes).hexdigest()
     if key.get("format") != KEY_FORMAT:
         raise ValueError(f"{root / 'sealed' / 'key.json'} is not a {KEY_FORMAT} file")
     answers, digest = load_answers(answers_path, key["runs"])
     effort = load_effort(effort_path)
-    verdicts, checked_digest = load_checked(checked_path, key["runs"], answers) if checked_path else ({}, None)
+    verdicts, checked_digest = load_checked(checked_path, key["runs"], answers, key_sha256) if checked_path else ({}, None)
     judged, false_alarms = {}, []
     for run, truth in key["runs"].items():
         broken, rules = answers[run]["broken"], answers[run].get("rules", [])
@@ -1427,7 +1432,8 @@ def score(out: Path, answers_path: Path, effort_path: Path, checked_path: Path |
         row["pending_subagent"] = row["id"] in judged and judged[row["id"]]["pending"]
     record["caught_subagent"] = sum(1 for row in record["defects"] if row["caught_subagent"])
     record["caught_any"] = sum(1 for row in record["defects"] if row["caught_driver"] or row["caught_subagent"])
-    record["subagent"] = {"answers": answers_path.name, "answers_sha256": digest, "effort": effort, "cap": CAP,
+    record["subagent"] = {"answers": answers_path.name, "answers_sha256": digest, "key_sha256": key_sha256,
+                          "effort": effort, "cap": CAP,
                           "over_cap": [f"{name} {effort[name]} over {CAP[name]}" for name in CAP
                                        if effort[name] > CAP[name]],
                           "faulted": len(judged), "caught": record["caught_subagent"],
@@ -1914,7 +1920,8 @@ def write_j0(root: Path, record: dict) -> None:
                   for run, words in sub["own_words"].items()]
         if pending:
             lines += ["", f"{len(pending)} answers in the subagent's own words are pending, so J0 is incomplete: check "
-                          "them with `--checked FILE` ({\"format\": \"" + CHECKED_FORMAT + "\", \"runs\": {\"run-NN\": "
+                          "them with `--checked FILE` ({\"format\": \"" + CHECKED_FORMAT + "\", \"key_sha256\": \""
+                          + sub.get("key_sha256", "SHA-256 of sealed/key.json") + "\", \"runs\": {\"run-NN\": "
                           "{\"words\": \"...\", \"names_defect\": true}}})."]
         if record.get("history"):
             lines += ["", f"Earlier scorings: {len(record['history'])}, kept in the record's history."]

@@ -15,8 +15,10 @@ the overclock is never changed, only recorded).
   dedicated GPU memory (gate_d02.GpuMemory's samples, which name the adapter's LUID) sits on that adapter.
 - Driver: nvidia-smi's `name` and `driver_version` (the NVIDIA driver's own tool, not an install).
 - Clock log: nvidia-smi in its loop mode, one row every 5 s for the whole run, into a CSV; `summarize_clocks` reads it.
-  The owner's RTX 4070 Laptop GPU reads a maximum memory clock of 8001 MHz with the overclock off (R5 section 2; the
-  wiki's owner-sitting-2026-11-28 results), so a reading above it contradicts an "overclock off" declaration.
+  STOCK_MEMORY_MHZ holds each gate machine's maximum memory clock with the overclock off: 8001 MHz on the owner's RTX
+  4070 Laptop GPU (R5 section 2; the wiki's owner-sitting-2026-11-28 results) and 11501 MHz on the RTX 4080 SUPER
+  (nvidia-smi on 24 December 2026; NVIDIA's 23 Gbps memory is 11500 MHz). A reading above it contradicts an "overclock
+  off" declaration. A GPU that is not listed has no stock value, so its run is refused until one is recorded here.
 - Vertical sync is read from the capture itself (PresentMon's SyncInterval of the core's swap chain), and frame
   generation is declared (the product has no frame generation path; a driver override is the owner's to rule out).
 - GPU driver events: the System log's nvlddmkm 14 and 153 and Display 4101, and Windows Error Reporting's
@@ -39,8 +41,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from xml.etree import ElementTree
 
-STOCK_MEMORY_MHZ = 8001
+STOCK_MEMORY_MHZ = {'NVIDIA GeForce RTX 4070 Laptop GPU': 8001, 'NVIDIA GeForce RTX 4080 SUPER': 11501}
 CLOCK_PERIOD_MS = 5000
+# The share of a GPU's samples that must hold a memory clock reading; below it the log cannot rule out an overclock.
+CLOCK_COVERAGE = 0.9
 CREATE_NO_WINDOW = 0x08000000
 # nvidia-smi --help-query-gpu names; the order is the clock log's column order.
 CLOCK_QUERY = ('timestamp', 'name', 'driver_version', 'pstate', 'clocks.current.graphics', 'clocks.current.memory',
@@ -324,7 +328,8 @@ def read_clocks(path):
 
 def summarize_clocks(path, stock_memory_mhz=STOCK_MEMORY_MHZ):
     """The clock log's summary: samples, time span, peak and maximum clocks, and whether any memory clock reading (or
-    the maximum-memory-clock column) is above the stock maximum."""
+    the maximum-memory-clock column) is above the stock maximum of the GPU its row names. `stock_unknown` lists the
+    GPUs without a stock value; the judge refuses such a run."""
     rows = read_clocks(path)
     if rows is None:
         return {'samples': 0, 'error': 'the clock log is missing or unreadable'}
@@ -336,15 +341,24 @@ def summarize_clocks(path, stock_memory_mhz=STOCK_MEMORY_MHZ):
         return max(values) if values else None
 
     memory, memory_max = peak('clocks.current.memory'), peak('clocks.max.memory')
-    above = any(value is not None and value > stock_memory_mhz for value in (memory, memory_max))
+    names = sorted({row['name'] for row in rows})
+    own = {name: [row for row in rows if row['name'] == name] for name in names}
+    missing = [name for name in names if any(
+        sum((_number(row[field]) or 0) > 0 for row in own[name]) < CLOCK_COVERAGE * len(own[name])
+        for field in ('clocks.current.memory', 'clocks.max.memory'))]
+    above = any(value is not None and value > stock_memory_mhz[row['name']]
+                for row in rows if row['name'] in stock_memory_mhz
+                for value in (_number(row['clocks.current.memory']), _number(row['clocks.max.memory'])))
     return {'samples': len(rows), 'first': rows[0]['timestamp'], 'last': rows[-1]['timestamp'],
-            'names': sorted({row['name'] for row in rows}), 'drivers': sorted({row['driver_version'] for row in rows}),
+            'names': names, 'drivers': sorted({row['driver_version'] for row in rows}),
             'memory_clock_peak_mhz': memory, 'memory_clock_max_mhz': memory_max,
+            'memory_unrecorded': missing,
             'graphics_clock_peak_mhz': peak('clocks.current.graphics'),
             'graphics_clock_max_mhz': peak('clocks.max.graphics'),
             'p0_samples': sum(1 for row in rows if row['pstate'] == 'P0'),
             'power_peak_w': peak('power.draw'), 'temperature_peak_c': peak('temperature.gpu'),
-            'stock_memory_mhz': stock_memory_mhz, 'above_stock': above}
+            'stock_memory_mhz': {name: stock_memory_mhz[name] for name in names if name in stock_memory_mhz},
+            'stock_unknown': [name for name in names if name not in stock_memory_mhz], 'above_stock': above}
 
 
 def event_query(provider, ids, since):

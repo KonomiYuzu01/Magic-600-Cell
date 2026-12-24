@@ -328,6 +328,7 @@ def adoption_problems(rows: list[dict], row: str, start: int, end: int, spec: di
             (f"mode {mode}", r.get("mode") == mode),
             ("bound sample", isinstance(r.get("bound"), str) and bool(r["bound"])),
             ("style of this head", isinstance(r.get("head"), str) and bool(r["head"]) and r.get("style") == r["head"]),
+            ("style applied to this head", type(r.get("applied_revision")) is int and r["applied_revision"] == revision),
             ("per-piece tint drawn", r.get("drawn") is True),
             ("tinted pieces", isinstance(tinted, int) and not isinstance(tinted, bool) and tinted > 0),
             ("Global legend", r.get("global_legend") is True),
@@ -710,6 +711,10 @@ def click_outcome(dumps: list[dict], index: int):
         return None, "the click's reply was stale or dropped"
     if delta["hits"] + delta["misses"] != 1:
         return None, "the click's reply is pending or lost"
+    ticket = after.get("asked_ticket")
+    if (type(ticket) is not int or ticket < 0 or ticket == before.get("asked_ticket")
+            or type(after.get("completed_ticket")) is not int or after["completed_ticket"] != ticket):
+        return None, "the completed pick ticket cannot be tied to this click"
     selection = after.get("selection")
     if delta["hits"] == 1:
         if not isinstance(selection, dict) or selection.get("view") != GLOBAL_VIEW:
