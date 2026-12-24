@@ -55,6 +55,19 @@ That is 42 topics.
 - An option that the frame-rate gate later refuses falls back to the option that the owner marks as second choice.
 - No rating, count or image from the Taste Lab reaches a subagent, an outside model or a public page.
 
+## Collected art material
+
+The owner allowed on 24 December 2026 that art material is collected from the web at any time and in quantity, without asking again.
+
+- Each item keeps its source page, creator, licence and the topic it was collected for, in a private working folder outside Git.
+- Images come first from the sources approved in the
+  [image-library decision](../../wiki/decisions/owner-decisions-2026-10-03-image-library.md), whose items prove an open licence.
+  Other sites are used when they state an open licence and need no account.
+- Collected items are references. One enters the product, the page or the film only when its licence allows that, and then with its
+  credit. Icons and figures are drawn from the project's own geometry.
+- The collection stays apart from the Taste Lab: it reads and writes no rating, and no Taste Lab image joins it.
+- Requests carry plain search words and no project or personal data.
+
 ## Not verified
 
 Nothing here is built or measured. The time the owner needs for about 120 questions is not known; the page shows progress per section.
