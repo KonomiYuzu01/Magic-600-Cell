@@ -10,7 +10,7 @@ written after A1's inventories are in.
 | | ADR-D01 | This round, at least |
 |---|---|---|
 | Precedents studied in A2 | 48 tools | 120 records |
-| Topics in A3 | 14 | 42 |
+| Topics in A3 | 14 | 47 |
 | Questions for the owner | 42 | 120 |
 | Options | 49, one set per topic | 400, three to five per question |
 | Drawings | one figure folder per topic | one moving drawing per option |
@@ -27,10 +27,11 @@ already answers it; the table is then corrected here.
 | W. Words (7) | W1 icon, label or both; W2 buttons and menus; W3 status and progress; W4 empty and not-built states; W5 refusals and errors; W6 tooltips, help cards and key hints; W7 numbers, units and names |
 | C. Colour and material (7) | C1 the Graphite looks; C2 the Paper looks; C3 sticker material; C4 edges and gaps; C5 selected, related and inactive stickers; C6 panel surfaces and depth; C7 text, code and chart colours |
 | L. Light, fog and shaders (8) | L1 light model and direction; L2 fog by distance; L3 fog by 4D depth; L4 rim and glow; L5 bloom and emissive edges; L6 shadow and ambient occlusion; L7 backgrounds, gradients and light traces; L8 finish effects: gloss, grain, depth of field, thin-film colour |
-| S. Sound, figures and rewards (3) | S1 sound cues, with audio to play; S2 the figure plates; S3 content rewards |
+| S. Sound, figures and rewards (4) | S1 sound cues, with audio to play; S2 the figure plates; S3 content rewards; S4 the whole puzzle solved |
+| E. Learning as levels (4) | E1 what a level is, and the map of levels; E2 how a level teaches, helps and ends; E3 what a level gives, and coming back; E4 the concrete content of the levels |
 | B. Behaviour (3) | B1 the open questions of K2's opening card; B2 the Hyperspeedcube candidates that need a choice; B3 the customisation layer: what a solver sees, safe mode, undoing a change |
 
-That is 42 topics.
+That is 47 topics. The list of questions now has 170 entries; the option round may drop some.
 
 ## Steps
 
@@ -46,8 +47,17 @@ That is 42 topics.
 
 ## Rules for the options
 
-- The frozen rules hold: committed state is always visible, state marks never rely on colour alone, protection conflicts show through
-  every effect, stickers stay distinguishable under the colour-vision checks, and command icons stay monochrome.
+- Large changes to the ADRs are wanted (owner, 24 December 2026): every topic offers at least one option that changes a frozen clause of
+  ADR-D01, ADR-D02 or ADR-D03, names the clause and says what replaces it. It may be the recommended one. A clause changes only when the
+  owner picks such an option; the change is then recorded and the ADR revised before the wiring uses it.
+- Rewards and learning are worked out in concrete form: what each level asks, checks and gives, and what happens when the whole puzzle is
+  solved. A window of congratulation, as earlier puzzle programs had, is one of the options; it would change ADR-D01.55 and the reward
+  rule of 2 October 2026.
+- FL Studio's icons and interface, which the owner likes as "complex and contained" and good to look at, are one reference among others.
+  Nothing is copied from it.
+- These rules hold in every option: the full profile and the model's identity, the human-solve boundary, saving and recovery, and the
+  frame-rate gate; committed state is always visible, state marks never rely on colour alone, protection conflicts show through
+  every effect, stickers stay distinguishable under the colour-vision checks, and command icons stay monochrome unless the owner picks otherwise.
 - Each light or shader option names its route in the render core (inside the sticker shader or a new pass), its interface change and
   its risk to colours and marks. No effect has a measured cost yet, so none is called cheap.
 - The page's 3D drawings run in the browser and show character, not final strength: the product draws 259,800 small stickers, lights
@@ -70,4 +80,4 @@ The owner allowed on 24 December 2026 that art material is collected from the we
 
 ## Not verified
 
-Nothing here is built or measured. The time the owner needs for about 120 questions is not known; the page shows progress per section.
+Nothing here is built or measured. The time the owner needs for about 170 questions is not known; the page shows progress per section.
