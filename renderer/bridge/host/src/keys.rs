@@ -4,10 +4,10 @@
 //! [`Turns`] and every waiting input to its one key worker thread, which routes them in order exactly as the
 //! synchronous [`crate::m6h_key_down`] does (the armed row first, at the head the key will twist, then the key, then
 //! the layer's jobs) and hands `Turns` back with one [`Done`] per input. Only the frame thread applies a `Done` (the
-//! adoption it defers, the answer it queues for the poll), so nothing the frames show moves before its commit answer
-//! exists. While `Turns` is away, every call that needs the session waits for the batch, a call that writes the
-//! session also routes the inputs still waiting first, and a presentation report waits in [`Keys::reports`]. Nothing
-//! here changes what the session writes or its order.
+//! adoption it defers, the receipts, the answer it queues for the poll), so nothing the frames show moves before its
+//! commit answer exists. While `Turns` is away, every call that needs the session waits for the batch, a call that
+//! writes the session also routes the inputs still waiting first, and a presentation report waits in
+//! [`Keys::reports`]. Nothing here changes what the session writes or its order.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -15,7 +15,8 @@ use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use c600_command::PresentedFrame as LayerFrame;
 use c600_display::plan::TransformInput;
 
-use crate::turns::{Head, Press, Turns};
+use crate::results::Step;
+use crate::turns::{Press, Turns};
 
 /// One posted input, in press order.
 pub(crate) enum Input {
@@ -40,8 +41,9 @@ pub(crate) struct Done {
     /// True for a key-down, which the poll always answers; a key-up or focus loss is answered only when it failed.
     pub down: bool,
     pub press: Result<Press, String>,
-    /// The head after a committed press or another head change, which the frame thread defers for adoption.
-    pub head: Option<Result<Head, String>>,
+    /// What the input and the layer's jobs after it did ([`Turns::take_steps`]), which the frame thread applies: a step
+    /// that moved the state holds the head to adopt.
+    pub steps: Vec<Step>,
     /// The armed row, read at the head before the key.
     pub row: Option<Result<Option<TransformInput>, String>>,
 }
@@ -162,21 +164,18 @@ pub(crate) fn route(turns: &mut Turns, posted: Posted) -> Done {
     match posted.input {
         Input::Down { chord, repeat, arm } => {
             let row = arm.map(|(cap, item)| turns.twist_transform(cap, item));
-            let press = turns.key_down(&chord, repeat);
-            let head = match press {
-                Ok(Press::Committed | Press::Other) => Some(turns.head()),
-                _ => None,
-            };
-            turns.run_jobs();
-            Done { ticket: posted.ticket, down: true, press, head, row }
+            let press = turns.key_down_as(&chord, repeat, Some(posted.ticket));
+            // A services package that cannot run at all is answered by the landing's own run (`ShellHost::sync_preview`).
+            let _ = turns.run_jobs();
+            Done { ticket: posted.ticket, down: true, press, steps: turns.take_steps(), row }
         }
         Input::Up(chord) => {
             let press = turns.key_up(&chord).map(|()| Press::None);
-            Done { ticket: posted.ticket, down: false, press, head: None, row: None }
+            Done { ticket: posted.ticket, down: false, press, steps: Vec::new(), row: None }
         }
         Input::FocusLost => {
             let press = turns.focus_lost().map(|()| Press::None);
-            Done { ticket: posted.ticket, down: false, press, head: None, row: None }
+            Done { ticket: posted.ticket, down: false, press, steps: Vec::new(), row: None }
         }
     }
 }

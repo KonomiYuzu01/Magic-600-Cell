@@ -25,12 +25,15 @@ namespace Magic600.Shell;
 /// <see cref="SetViewFocus"/>, Local's own projection, focus cap and spread. Version 13 (ADR-D02 B23, over the core's
 /// ABI 10) adds <see cref="SetViewLayout"/>, the Hopf-ring opening. Version 14 (ADR-D02 B17) adds
 /// <see cref="PickRequest"/> and <see cref="PickPoll"/>, picks in Jumble. Version 16 (the owner's item of 1 December
-/// 2026, over the core's ABI 11) adds <see cref="SetViewPan"/>, a view's pan.
+/// 2026, over the core's ABI 11) adds <see cref="SetViewPan"/>, a view's pan. Version 17 (K2 P1) adds what every
+/// command and job came to: <see cref="Receipts"/>, <see cref="Jobs"/>, <see cref="JobResult"/>,
+/// <see cref="CancelJob"/>, <see cref="Record"/> and <see cref="RecordLines"/>. A later K2 package declares its own calls
+/// in its partial file (HostLibrary.Services.cs, .Lifecycle.cs, .Research.cs, .Overlay.cs).
 /// </summary>
-public sealed unsafe class HostLibrary : IDisposable
+public sealed unsafe partial class HostLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6h_abi_version must answer it.</summary>
-    public const uint AbiVersion = 16;
+    public const uint AbiVersion = 17;
 
     /// <summary>The name of the correctness control that <see cref="CloseSession"/> runs (the run row's).</summary>
     public const string CorrectnessControl = "journal-reopen-and-kernel-replay";
@@ -54,7 +57,8 @@ public sealed unsafe class HostLibrary : IDisposable
     public const int ModelNotLoaded = 2;
     public const int CoreRefused = 3;
     public const int HostRefused = 4;
-    /// <summary>The renderer is unavailable, for example after the device was lost; <see cref="Recover"/> may help.</summary>
+    /// <summary>The renderer is unavailable, for example after the device was lost, or the picture of a commit failed and
+    /// the text begins "display awaiting recovery"; <see cref="Recover"/> may help. No command is sent again.</summary>
     public const int Unavailable = 5;
     /// <summary>An earlier call panicked; only <see cref="LastError"/> and <see cref="Destroy"/> are left.</summary>
     public const int Poisoned = 6;
@@ -84,7 +88,15 @@ public sealed unsafe class HostLibrary : IDisposable
     /// <summary><see cref="ViewResult.Kind"/>: a draft of <see cref="ViewDraft"/>.</summary>
     public const uint ViewKindDraft = 1;
 
-    /// <summary>The library's exports, in the order the Rust source declares them.</summary>
+    /// <summary>The owner of a job in <see cref="CancelJob"/>: the session's command layer.</summary>
+    public const uint JobSession = 0;
+    /// <summary>The owner of a job in <see cref="CancelJob"/>: the view's runs, named by their ticket.</summary>
+    public const uint JobView = 1;
+    /// <summary>The owner of a job in <see cref="CancelJob"/>: the research session.</summary>
+    public const uint JobResearch = 2;
+
+    /// <summary>The library's exports, in the order the Rust source declares them; a package's own are in its partial
+    /// file's list.</summary>
     public static readonly IReadOnlyList<string> Exports = new[]
     {
         "m6h_abi_version",
@@ -156,6 +168,13 @@ public sealed unsafe class HostLibrary : IDisposable
         "m6h_preview_moved",
         "m6h_preview_prefix_moved",
         "m6h_preview_report",
+        // K2 P1: the receipts, the jobs and the checker's record (results.rs).
+        "m6h_receipts",
+        "m6h_jobs",
+        "m6h_job_result",
+        "m6h_job_cancel",
+        "m6h_record",
+        "m6h_record_lines",
     };
 
     /// <summary>A submitted frame, as m6h_frame writes it (the Rust M6hFrame).</summary>
@@ -267,13 +286,16 @@ public sealed unsafe class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var name in Exports)
+            foreach (var names in new[] { Exports, ServicesExports, LifecycleExports, ResearchExports, OverlayExports })
             {
-                if (!NativeLibrary.TryGetExport(library, name, out var address))
+                foreach (var name in names)
                 {
-                    throw new EntryPointNotFoundException($"the host library does not export {name}");
+                    if (!NativeLibrary.TryGetExport(library, name, out var address))
+                    {
+                        throw new EntryPointNotFoundException($"the host library does not export {name}");
+                    }
+                    exports[name] = address;
                 }
-                exports[name] = address;
             }
             var version = ((delegate* unmanaged[Cdecl]<uint>)exports["m6h_abi_version"])();
             if (version != AbiVersion)
@@ -961,6 +983,72 @@ public sealed unsafe class HostLibrary : IDisposable
 
     /// <summary>The JSON answer of the last call of the write-check-run flow.</summary>
     public string Answer(IntPtr host) => Text(host, "m6h_answer");
+
+    /// <summary>
+    /// Reads the receipts after number <paramref name="after"/>, oldest first (K2 P1): one for each command, whatever sent
+    /// it. <see cref="Answer"/> gives {"version", "oldest", "latest", "receipts"}, whose fields results.rs lists;
+    /// <paramref name="latest"/> is the newest number. The shell builds its histories, its availability and its echo from
+    /// these alone.
+    /// </summary>
+    public int Receipts(IntPtr host, ulong after, out ulong latest)
+    {
+        ulong l = 0;
+        var code = ((delegate* unmanaged[Cdecl]<IntPtr, ulong, ulong*, int>)_exports["m6h_receipts"])(host, after, &l);
+        latest = l;
+        return code;
+    }
+
+    /// <summary>Reads the live jobs of every owner and the finished jobs' results (K2 P1); <see cref="Answer"/> gives
+    /// {"version", "jobs", "results"}.</summary>
+    public int Jobs(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_jobs"])(host);
+
+    /// <summary>
+    /// Reads the newest typed result of the command <paramref name="command"/> (K2 P1), with the request
+    /// <paramref name="request"/> and the digest <paramref name="digest"/> when they are not empty.
+    /// <see cref="Answer"/> gives the result with its value and "stale", or null.
+    /// </summary>
+    public int JobResult(IntPtr host, string command, string request, string digest)
+    {
+        var c = Encoding.UTF8.GetBytes(command);
+        var r = Encoding.UTF8.GetBytes(request);
+        var d = Encoding.UTF8.GetBytes(digest);
+        fixed (byte* cb = c)
+        fixed (byte* rb = r)
+        fixed (byte* db = d)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, nuint, int>)
+                _exports["m6h_job_result"])(host, cb, (nuint)c.Length, rb, (nuint)r.Length, db, (nuint)d.Length);
+        }
+    }
+
+    /// <summary>
+    /// Cancels the live job <paramref name="job"/> of <paramref name="owner"/> (<see cref="JobSession"/>,
+    /// <see cref="JobView"/> or <see cref="JobResearch"/>; K2 P1). An earlier result stays.
+    /// <paramref name="cancelled"/> is true when this call ended it; <see cref="Answer"/> gives {"version", "cancelled",
+    /// "code", "message"}.
+    /// </summary>
+    public int CancelJob(IntPtr host, uint owner, ulong job, out bool cancelled)
+    {
+        uint ended = 0;
+        var code = ((delegate* unmanaged[Cdecl]<IntPtr, uint, ulong, uint*, int>)_exports["m6h_job_cancel"])(
+            host, owner, job, &ended);
+        cancelled = ended != 0;
+        return code;
+    }
+
+    /// <summary>Switches the checker's record on or off (K2 P1); it is off until the first call.</summary>
+    public int Record(IntPtr host, bool on) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, uint, int>)_exports["m6h_record"])(host, on ? 1u : 0u);
+
+    /// <summary>Takes the checker's lines that are ready (K2 P1); <see cref="Answer"/> gives them as an array of objects,
+    /// one for each command.</summary>
+    public int RecordLines(IntPtr host, out uint count)
+    {
+        uint n = 0;
+        var code = ((delegate* unmanaged[Cdecl]<IntPtr, uint*, int>)_exports["m6h_record_lines"])(host, &n);
+        count = n;
+        return code;
+    }
 
     /// <summary>
     /// Reads the head's state digests (ADR-D02 B5); <see cref="Answer"/> gives {"digest", "pose_ids_sha256",

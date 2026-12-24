@@ -244,7 +244,7 @@ fn int(record: &Value, key: &str) -> Option<i64> {
 
 #[test]
 fn twist_keys_commit_through_the_command_layer_and_the_control_passes() {
-    assert_eq!(m6h_abi_version(), 16);
+    assert_eq!(m6h_abi_version(), 17);
     let run = Run::new();
     let folder = fresh("pass");
 
@@ -387,8 +387,9 @@ fn a_burst_of_twists_adopts_in_revision_order_ends_on_the_newest_and_the_control
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// K2 P1, item 8: a session with an undo closes on its journal, since the strict replay knows only twists.
 #[test]
-fn an_undo_is_shown_and_fails_the_control() {
+fn an_undo_is_shown_and_the_control_passes_on_the_journal() {
     let run = Run::new();
     let folder = fresh("undo");
     assert_eq!(run.open(&folder, &menu()), M6H_OK, "{}", last_error(run.host));
@@ -399,9 +400,9 @@ fn an_undo_is_shown_and_fails_the_control() {
     run.settle();
     // Two heads were handed out before the pump; the worker builds the newer and the older may never be adopted.
     assert_eq!(run.fake().adoptions.last().map(|adoption| adoption.0), Some(3));
-    assert_eq!(run.close(3), (M6H_OK, 0));
+    assert_eq!(run.close(3), (M6H_OK, 1), "{}", record_of(run.host).canonical());
     let control = record_of(run.host);
-    assert_eq!(control.get("pass"), Some(&Value::Bool(false)));
+    assert_eq!(control.get("form").and_then(Value::as_str), Some("journal"));
     assert_eq!((int(&control, "committed"), int(&control, "other_changes")), (Some(1), Some(1)));
     assert_eq!(control.get("reopened"), control.get("live"), "the journal still replays the live state");
     let _ = std::fs::remove_dir_all(&folder);

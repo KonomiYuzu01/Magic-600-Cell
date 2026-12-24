@@ -71,6 +71,10 @@
 //!   confirmed frame to the layer through the shell (RM.26, ONE.41). The commit is the solver's key press
 //!   (`operation.execute`, whose token the shell mints); a program never commits, and the runtime gets no token.
 //!   [`m6h_answer`] gives the JSON answer of the last of these calls.
+//! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
+//!   recovery ([`turns`]); only a changed mechanical state reaches the adoption worker. The [`results`] module holds what
+//!   it finds: a receipt for each command, the jobs with their typed results, and the checker's record. The modules
+//!   [`services`], [`lifecycle`], [`research`] and [`overlay`] are the later packages' and answer "not installed".
 //!
 //! Calls: a handle is used by one thread at a time, as the core's context is (a `sa2_create` context takes no lock,
 //! and the caller serialises). Every function checks its pointers, catches a panic and answers a status code. A panic
@@ -116,15 +120,21 @@ mod deferred;
 pub mod fixture;
 mod grip;
 mod keys;
+pub mod lifecycle;
+pub mod overlay;
 pub mod preload;
 pub mod preview;
+pub mod research;
+pub mod results;
+pub mod services;
 pub mod turns;
 pub mod view;
 use c600_run::meter::Amounts;
 use c600_runtime::parent::{Config as RuntimeConfig, Runtime};
 use c600_tools::modules::{Identity, ModuleRun};
 use preload::{ExactLoad, Preload};
-use turns::{Head, Pending, Press, Puzzle, Turns};
+use results::{refused, Refusal, Step};
+use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 
 /// The version of this C interface. The shell refuses a library that answers another. Version 2 added the frame's
 /// revisions and the session calls; version 3 the session fixture and the runtime; version 4 the view jobs; version 5
@@ -138,8 +148,8 @@ use turns::{Head, Pending, Press, Puzzle, Turns};
 /// core's ABI 10); version 14 picks in Jumble ([`m6h_pick_request`] and [`m6h_pick_poll`], ADR-D02 B17); version 15
 /// the key queue off the frame thread ([`m6h_key_post`], [`m6h_key_poll`], [`m6h_key_row`] and [`m6h_key_drain`],
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
-/// ABI 11).
-pub const M6H_ABI_VERSION: u32 = 16;
+/// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1).
+pub const M6H_ABI_VERSION: u32 = 17;
 
 pub const M6H_OK: i32 = 0;
 /// A null or malformed argument.
@@ -150,7 +160,8 @@ pub const M6H_E_MODEL: i32 = 2;
 pub const M6H_E_CORE: i32 = 3;
 /// The display host refused; [`m6h_last_error`] gives the reason.
 pub const M6H_E_HOST: i32 = 4;
-/// The renderer is unavailable, for example after the device was lost; [`m6h_recover`] may bring it back.
+/// The renderer is unavailable, for example after the device was lost, or the picture of a commit failed (the text then
+/// begins "display awaiting recovery"); [`m6h_recover`] may bring it back.
 pub const M6H_E_UNAVAILABLE: i32 = 5;
 /// An earlier call panicked; only [`m6h_last_error`] and [`m6h_destroy`] are left.
 pub const M6H_E_POISONED: i32 = 6;
@@ -167,8 +178,8 @@ pub const M6H_PRESS_COMMITTED: u32 = 1;
 /// [`M6hKey::press`]: a twist key that the router or the layer refused; the head did not change.
 pub const M6H_PRESS_REFUSED: u32 = 2;
 /// [`M6hKey::press`]: no measured press, but another row changed the state (the draft map's `session.undo` and
-/// `session.redo`). The host adopts and shows the new state; the correctness control then fails, since its replay
-/// knows only twists.
+/// `session.redo`). The host adopts and shows the new state, and the close is checked against the journal
+/// ([`m6h_close_session`]).
 pub const M6H_PRESS_OTHER: u32 = 3;
 
 /// [`m6h_open_session`]'s `puzzle`: 600-cell-Full with Jumble off, the shell's `jumble-off` (index 0 of its
@@ -394,9 +405,23 @@ pub struct ShellHost {
     pending_styles: [Option<(u64, Option<Vec<u8>>)>; 4],
     /// The thread that builds twist adoptions off the frame thread ([`deferred`]), from the first twist on.
     adoptions: Option<deferred::Worker>,
-    /// An adoption that failed after a frame was submitted, which the next call that adopts answers.
-    failed: Option<Failure>,
+    /// The newest head whose picture failed (K2 P1), until a newer one is installed.
+    awaiting: Option<Awaiting>,
+    /// The engine revisions that [`m6h_recover`] handed to a head that had one already.
+    again: Vec<u64>,
+    /// The first engine revision of the open session, and how many more than its own changes that one counts (an
+    /// earlier session's).
+    start: u64,
+    offset: u64,
+    /// The position a retired session ended at ([`ShellHost::retire_session`]), for the next one's receipt.
+    retired: Option<c600_command::Position>,
     turns: Option<Turns>,
+    /// K2 P1: the receipts, the finished jobs' results and the checker's record ([`results`]).
+    results: results::Results,
+    /// What the packages' own modules keep.
+    pub lifecycle: lifecycle::Lifecycle,
+    pub research: research::Research,
+    pub overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
     /// The correctness control's record, once [`m6h_close_session`] made it.
@@ -426,6 +451,13 @@ pub struct ShellHost {
     answer: String,
     error: String,
     poisoned: bool,
+}
+
+/// A commit whose picture failed (K2 P1): the engine revision handed to its head, and why. The commit stays; the calls
+/// that draw answer [`M6H_E_UNAVAILABLE`] until a newer head is installed, such as [`m6h_recover`]'s.
+struct Awaiting {
+    revision: u64,
+    reason: String,
 }
 
 /// The engine's pending preview as the view shows it: the layer's preview and the engine revision of the publication
@@ -559,6 +591,7 @@ impl ShellHost {
         let Preload { assets, kernel, geometry, exact } = loads;
         let kernel = Arc::new(kernel.join().map_err(model_error)?);
         let geometry = geometry.join().map_err(model_error)?;
+        let overlay = Refusal::optional(overlay::start(&assets, &kernel)).map_err(refused)?;
         let head = Head::Retained(kernel.solved());
         let (base, bundle, primitive) = adoption(&geometry, &head, ENGINE_REVISION)?;
         let limits = LimitProfile::uniform(LIMITS, 1 << 40);
@@ -587,8 +620,16 @@ impl ShellHost {
             pending_transform: None,
             pending_styles: [None, None, None, None],
             adoptions: None,
-            failed: None,
+            awaiting: None,
+            again: Vec::new(),
+            start: ENGINE_REVISION,
+            offset: 0,
+            retired: None,
             turns: None,
+            results: results::Results::default(),
+            lifecycle: lifecycle::Lifecycle::default(),
+            research: research::Research::default(),
+            overlay,
             keys: keys::Keys::default(),
             check: String::new(),
             runtime: None,
@@ -691,17 +732,33 @@ impl ShellHost {
         let local = if self.local_open { self.publish_local(checked_local) } else { Ok(()) };
         for result in [published, local] {
             match result {
-                Err((M6H_E_UNAVAILABLE, _)) | Ok(()) => {}
+                Ok(()) => {}
+                Err((M6H_E_UNAVAILABLE, _)) if self.device_lost() => {}
                 Err(failure) => return Err(failure),
             }
         }
+        self.results.adopted(revision);
         Ok(revision)
     }
 
-    /// A twist key changed the session's head: hands `head` to the adoption worker at the engine revision after the
-    /// newest one handed out, which the answer names, and returns at once; [`ShellHost::settle`] installs it later on
-    /// this thread. Without a worker (its thread did not start or has ended) the head is built and installed here.
-    fn defer(&mut self, head: Head) -> Result<u64, Failure> {
+    /// Whether the device is lost: then [`m6h_recover`] brings it back.
+    fn device_lost(&self) -> bool {
+        self.host.backend.describe_backend().is_err()
+    }
+
+    /// The picture of the head at engine revision `revision` was installed, or failed: a failure waits for
+    /// [`m6h_recover`] or a newer head, and the commit behind it stays.
+    fn picture<T>(&mut self, revision: u64, installed: Result<T, Failure>) {
+        match installed {
+            Ok(_) => self.awaiting = self.awaiting.take().filter(|awaiting| awaiting.revision > revision),
+            Err((_, reason)) => self.awaiting = Some(Awaiting { revision, reason }),
+        }
+    }
+
+    /// The session's head changed: hands `head` to the adoption worker at the engine revision after the newest one
+    /// handed out, which the answer names, and returns at once; [`ShellHost::settle`] installs it later on this thread.
+    /// Without a worker (its thread did not start or has ended) the head is built and installed here.
+    fn defer(&mut self, head: Head) -> u64 {
         let revision = self.assigned + 1;
         let job = deferred::Job {
             revision,
@@ -719,27 +776,24 @@ impl ShellHost {
         };
         self.assigned = revision;
         match refused {
-            None => {
-                self.awaited = Some(revision);
-                Ok(revision)
-            }
+            None => self.awaited = Some(revision),
             Some(job) => {
                 self.adoptions = None;
                 self.awaited = None;
-                let built = deferred::build(&self.geometry, job)?;
-                self.install(built)
+                let installed = deferred::build(&self.geometry, job).and_then(|built| self.install(built));
+                self.picture(revision, installed);
             }
         }
+        revision
     }
 
     /// Installs the newest head the adoption worker has built, if one is ready. With [`deferred::Wait::Done`] it first
     /// waits until the worker has built the newest head handed out, so that afterwards nothing is pending; with
-    /// [`deferred::Wait::Until`] it waits for that build at most until then. A build that failed answers its failure
-    /// when it is the newest; an older one, which a newer head replaced, is dropped.
+    /// [`deferred::Wait::Until`] it waits for that build at most until then. A head whose picture failed (its build, or
+    /// its adoption by the host or the core) awaits the recovery, which every call answers with [`M6H_E_UNAVAILABLE`]
+    /// until then, unless a newer head's build is still pending; an older failed build, which a newer head replaced, is
+    /// dropped.
     fn settle(&mut self, wait: deferred::Wait) -> Result<(), Failure> {
-        if let Some(failure) = self.failed.take() {
-            return Err(failure);
-        }
         let mut newest = None;
         while let Some(awaited) = self.awaited {
             let Some(worker) = &self.adoptions else {
@@ -760,16 +814,106 @@ impl ShellHost {
                 None if matches!(wait, deferred::Wait::Done) => {
                     self.awaited = None;
                     self.adoptions = None;
-                    return Err((M6H_E_HOST, "the adoption worker has stopped".to_owned()));
+                    newest = Some((awaited, Err((M6H_E_HOST, "the adoption worker has stopped".to_owned()))));
                 }
                 None => break,
             }
         }
-        match newest {
-            None => Ok(()),
-            Some((_, Ok(built))) => self.install(built).map(|_| ()),
-            Some((_, Err(failure))) => Err(failure),
+        if let Some((revision, built)) = newest {
+            let installed = built.and_then(|built| self.install(built));
+            self.picture(revision, installed);
         }
+        match &self.awaiting {
+            Some(awaiting) if self.awaited.is_none() => {
+                Err((M6H_E_UNAVAILABLE, format!("display awaiting recovery: {}", awaiting.reason)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
+    /// failed a new one at the next engine revision. It reads the session's head and sends no command.
+    fn recover(&mut self) -> Result<(), Failure> {
+        let device = self.host.recover().map_err(host_error);
+        if device.is_ok() {
+            if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
+                self.host.pump();
+            } else {
+                self.publish()?;
+            }
+            // ADR-D02 B18b: Local likewise.
+            let local = self.host.installed(LOCAL).map(|installed| installed.command);
+            if self.local_open && (local.is_none() || local != self.local_reference) {
+                self.publish_local(None)?;
+            }
+        }
+        if self.awaiting.is_none() || device.is_err() && self.device_lost() {
+            return device;
+        }
+        self.settle_keys(true)?;
+        if self.settle(deferred::Wait::Done).is_err() {
+            if let Some(turns) = self.turns.as_mut() {
+                let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
+                self.assigned += 1;
+                let revision = self.assigned;
+                self.again.push(revision);
+                let adopted = self.adopt(&head, revision);
+                self.picture(revision, adopted);
+            } else {
+                // The session closed, so no head needs a picture: the view keeps the last one.
+                self.awaiting = None;
+            }
+        }
+        self.settle(deferred::Wait::No)
+    }
+
+    /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
+    fn begin_session(&mut self, mut turns: Turns, revision: u64) {
+        turns.follow();
+        let opening = Step::session(self.retired.take(), turns.position().clone());
+        self.start = revision;
+        self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
+        self.again.clear();
+        self.turns = Some(turns);
+        self.receive(opening, revision);
+    }
+
+    /// Ends the open session so that another can take its place (K2 P2): routes every posted key, cancels every live job
+    /// (each command gets its receipt), ends the view run and drops the session with its previews, its tokens and its
+    /// folder's lock. The view keeps the last picture until [`ShellHost::start_session`]. No session open answers
+    /// [`M6H_E_SESSION`].
+    pub fn retire_session(&mut self) -> Result<(), Failure> {
+        self.turns()?;
+        Refusal::optional(lifecycle::closing(&mut self.lifecycle)).map_err(refused)?;
+        let mut turns = self.turns.take().expect("an open session");
+        let steps = turns.end();
+        self.retired = Some(turns.position().clone());
+        drop(turns);
+        self.apply(steps);
+        if let Some(run) = &self.views.run {
+            self.host.cancel(CommandId(run.ticket));
+            self.settle_views();
+        }
+        self.sync_preview()
+    }
+
+    /// Makes `turns` the handle's session after [`ShellHost::retire_session`] and adopts its head at the next engine
+    /// revision, which the answer names (K2 P2). The session stays open when its picture fails, which awaits
+    /// [`m6h_recover`] as a commit's does. A session still open answers [`M6H_E_SESSION`].
+    pub fn start_session(&mut self, mut turns: Turns, folder: &Path) -> Result<u64, Failure> {
+        if self.turns.is_some() || self.keys.busy() {
+            return Err((M6H_E_SESSION, "a session is open".to_owned()));
+        }
+        let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
+        Refusal::optional(lifecycle::opened(&mut self.lifecycle, folder, turns.puzzle())).map_err(refused)?;
+        self.check.clear();
+        let _ = self.settle(deferred::Wait::Done);
+        self.assigned += 1;
+        let revision = self.assigned;
+        self.begin_session(turns, revision);
+        let adopted = self.adopt(&head, revision);
+        self.picture(revision, adopted);
+        Ok(revision)
     }
 
     /// The session's `Turns` for a call that writes the session: every posted key is routed first, in press order.
@@ -798,7 +942,7 @@ impl ShellHost {
         let Some((turns, done)) = back else { return Ok(!self.keys.flying()) };
         self.turns = Some(turns);
         for outcome in done {
-            self.apply_key(outcome)?;
+            self.apply_key(outcome);
         }
         if let Some(turns) = self.turns.as_mut() {
             for report in self.keys.reports.drain(..) {
@@ -819,7 +963,7 @@ impl ShellHost {
         while let Some(posted) = self.keys.waiting.pop_front() {
             let turns = self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let outcome = keys::route(turns, posted);
-            self.apply_key(outcome)?;
+            self.apply_key(outcome);
         }
         self.sync_preview()
     }
@@ -838,28 +982,19 @@ impl ShellHost {
         Ok(())
     }
 
-    /// Brief SF2: one routed input's outcome, as [`m6h_key_down`] applies it: a committed press or another head change
-    /// defers the head's adoption; the answer names the revision handed to that head, and an armed row the revision
-    /// handed to the head it was read at (the one before the key).
-    fn apply_key(&mut self, outcome: keys::Done) -> Result<(), Failure> {
+    /// Brief SF2: one routed input's outcome, as [`m6h_key_down`] applies it: its steps go to the display and to the
+    /// receipts ([`ShellHost::apply`]); the answer names the revision handed to the head after it, and an armed row the
+    /// revision handed to the head it was read at (the one before the key).
+    fn apply_key(&mut self, outcome: keys::Done) {
         let row_revision = self.assigned;
         let row = match outcome.row {
             Some(Ok(Some(row))) if row.plane.is_some() => Some((row, row_revision)),
             _ => None,
         };
-        let ok = |press| (M6H_OK, String::new(), press);
+        self.apply(outcome.steps);
         let (code, error, press) = match outcome.press {
             Err(error) => (M6H_E_INVALID_ARGUMENT, error, M6H_PRESS_NONE),
-            Ok(Press::None) => ok(M6H_PRESS_NONE),
-            Ok(Press::Refused) => ok(M6H_PRESS_REFUSED),
-            Ok(press) => match outcome.head {
-                Some(Ok(head)) => {
-                    self.defer(head)?;
-                    ok(if press == Press::Committed { M6H_PRESS_COMMITTED } else { M6H_PRESS_OTHER })
-                }
-                Some(Err(error)) => (M6H_E_SESSION, error, M6H_PRESS_NONE),
-                None => (M6H_E_HOST, "a head change came without its head".to_owned(), M6H_PRESS_NONE),
-            },
+            Ok(press) => (M6H_OK, String::new(), press_code(press)),
         };
         if outcome.down || code != M6H_OK {
             let engine_revision = self.assigned;
@@ -872,7 +1007,6 @@ impl ShellHost {
                 row,
             });
         }
-        Ok(())
     }
 
     /// Publishes the view's publication under a new command and starts its preparation.
@@ -920,11 +1054,12 @@ impl ShellHost {
         }
     }
 
-    /// Delivers the view jobs that ended, polls the host, and closes the runs it ended.
-    fn poll(&mut self) {
+    /// Delivers the view jobs that ended, polls the host, closes the runs it ended, and polls the research session.
+    fn poll(&mut self) -> Result<(), Failure> {
         self.collect_views();
         self.host.pump();
         self.settle_views();
+        Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)
     }
 
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the
@@ -937,13 +1072,10 @@ impl ShellHost {
         if self.keys.flying() {
             return Ok(());
         }
-        let want = match self.turns.as_mut() {
-            Some(turns) => {
-                turns.run_jobs();
-                turns.pending()
-            }
-            None => None,
-        };
+        let ran = self.turns.as_mut().map_or(Ok(()), Turns::run_jobs);
+        self.reconcile();
+        ran.map_err(|e| (M6H_E_HOST, e))?;
+        let want = self.turns.as_ref().and_then(Turns::pending);
         // A preview is built on the layer's head; while the view still shows an older head (its adoption is pending,
         // or its build failed), the preview waits for that head's adoption.
         let want = want.filter(|_| self.assigned == self.revision);
@@ -988,6 +1120,7 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &[]);
         Ok(frame)
     }
@@ -1059,6 +1192,7 @@ impl ShellHost {
             held: 0,
         };
         self.last_frame = frame;
+        self.results.submitted(&frame);
         self.preview.submitted(frame.sequence, frame.engine_revision, &drawn);
         Ok(frame)
     }
@@ -1164,6 +1298,16 @@ fn intern(code: &str) -> Result<&'static str, Failure> {
 
 /// The most distinct codes [`intern`] keeps.
 pub const CODES: usize = 1024;
+
+/// [`M6hKey::press`] of `press`.
+fn press_code(press: Press) -> u32 {
+    match press {
+        Press::None => M6H_PRESS_NONE,
+        Press::Committed => M6H_PRESS_COMMITTED,
+        Press::Refused => M6H_PRESS_REFUSED,
+        Press::Other => M6H_PRESS_OTHER,
+    }
+}
 
 /// Bytes as lowercase hex.
 fn hex_bytes(bytes: &[u8]) -> String {
@@ -2076,7 +2220,9 @@ pub unsafe extern "C" fn m6h_clear_pane(handle: *mut ShellHost, pane: u32) -> i3
 /// Polls the host: first adopts the newest head a twist key left pending, waiting for its build ([`m6h_key_down`]);
 /// then delivers the view jobs that ended ([`m6h_run_view`]), notices a lost device, and installs ready preparations.
 /// With a session open it also builds the word previews the layer queued and shows the fresh pending one in the view
-/// (LP4-3); a preview waits while the head's adoption is pending.
+/// (LP4-3); a preview waits while the head's adoption is pending. A head whose picture failed answers
+/// [`M6H_E_UNAVAILABLE`] with "display awaiting recovery" and why, after the rest of the poll, until [`m6h_recover`] or
+/// a newer head completes it; its commit stays.
 ///
 /// # Safety
 ///
@@ -2086,9 +2232,10 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            shell.settle(deferred::Wait::Done)?;
-            shell.poll();
-            shell.sync_preview()
+            let picture = shell.settle(deferred::Wait::Done);
+            shell.poll()?;
+            shell.sync_preview()?;
+            picture
         })
     }
 }
@@ -2096,7 +2243,8 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
 /// Polls the host as [`m6h_pump`] does, except that it adopts a pending head only when its build has ended and does
 /// not wait for one, then submits a frame of the view to the surface and writes its sequence, device epoch, surface and
 /// revisions to `*out`. After the submission it waits at most 12 ms for a pending head's build and adopts the build
-/// that ended; if that adoption fails, the next call that adopts answers the failure. A lost device answers [`M6H_E_UNAVAILABLE`]. The frame reports are
+/// that ended. A lost device answers [`M6H_E_UNAVAILABLE`], and so does a head whose picture failed, as [`m6h_pump`]
+/// answers it: then no frame is submitted, since it would show an older state as the current one. The frame reports are
 /// read and dropped here. The frame names the preview the view shows, if any.
 ///
 /// With panes set (version 11, ADR-D02 B18b) the frame is a composite frame of the drawn panes, submitted only when
@@ -2112,9 +2260,10 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
     unsafe {
         with_host(handle, |shell| {
             let entered = Instant::now();
-            shell.settle(deferred::Wait::No)?;
-            shell.poll();
+            let picture = shell.settle(deferred::Wait::No);
+            shell.poll()?;
             shell.sync_preview()?;
+            picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
             let submitting = Instant::now();
             let submitted =
@@ -2132,9 +2281,8 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             // own submission, where the wait for the display takes up the adoption's time, and the same frame draws it.
             // An adoption after the submission cost the frame thread one refresh at each posted twist (G1: 22-26 ms).
             if let Some(wait) = after {
-                if let Err(failure) = shell.settle(wait) {
-                    shell.failed = Some(failure);
-                }
+                // A picture that fails here awaits the recovery, which the next call answers.
+                let _ = shell.settle(wait);
             }
             Ok(())
         })
@@ -2169,7 +2317,11 @@ pub unsafe extern "C" fn m6h_read_presented(
             }
             let rows_read: Result<Vec<_>, Failure> =
                 frames.iter().zip(&times).map(|(frame, time)| M6hPresented::new(frame, time)).collect();
-            shell.presented.extend(rows_read?);
+            let rows_read = rows_read?;
+            for row in &rows_read {
+                shell.results.confirmed(row);
+            }
+            shell.presented.extend(rows_read);
             for frame in &frames {
                 shell.views.confirmed(frame.stamp.sequence);
             }
@@ -2200,28 +2352,17 @@ pub unsafe extern "C" fn m6h_read_presented(
 /// (RM.23). Otherwise the newest one was never installed, because it was published or adopted while the device was
 /// lost, and the library publishes it again.
 ///
+/// A head whose picture failed ([`m6h_pump`]) is adopted again, at the next engine revision; no command is sent. When
+/// that fails too the call answers [`M6H_E_UNAVAILABLE`] as before. With no such head and no removed device the call
+/// changes nothing and answers the core's refusal.
+///
 /// # Safety
 ///
 /// `handle` is a live handle that no other thread is using.
 #[no_mangle]
 pub unsafe extern "C" fn m6h_recover(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
-    unsafe {
-        with_host(handle, |shell| {
-            shell.host.recover().map_err(host_error)?;
-            if shell.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == shell.reference) {
-                shell.host.pump();
-            } else {
-                shell.publish()?;
-            }
-            // ADR-D02 B18b: Local likewise.
-            let local = shell.host.installed(LOCAL).map(|installed| installed.command);
-            if shell.local_open && (local.is_none() || local != shell.local_reference) {
-                shell.publish_local(None)?;
-            }
-            Ok(())
-        })
-    }
+    unsafe { with_host(handle, ShellHost::recover) }
 }
 
 /// `len` bytes at `text` as UTF-8.
@@ -2299,24 +2440,37 @@ pub unsafe extern "C" fn m6h_open_session(
                 Some(load) => preload::exact_result(load.join()),
                 None => preload::load_exact(&assets),
             };
+            let opening = Opening {
+                kernel: shell.kernel.clone(),
+                exact: Box::new(exact),
+                folder,
+                menu_file: menu,
+                // A fixture's run is measured on the built-in keys.
+                overlay: shell.overlay.as_ref().filter(|_| fixture.is_none()),
+                disk: None,
+            };
             let mut turns = match fixture {
-                None => Turns::open_with(shell.kernel.clone(), exact, folder, menu, puzzle),
+                None => Turns::create(opening, puzzle),
                 Some(path) => crate::fixture::read(path).and_then(|fixture| {
                     if fixture.puzzle != puzzle {
                         let names = (fixture.puzzle.name(), puzzle.name());
                         return Err(format!("the session fixture's puzzle is {}, not {}", names.0, names.1));
                     }
-                    Turns::reopen_with(shell.kernel.clone(), exact, folder, menu, &fixture)
+                    Turns::fixed(Turns::resume(opening)?, &fixture)
                 }),
             }
             .map_err(|reason| (M6H_E_SESSION, reason))?;
             let (presses, _) = turns.presses();
             let at = puzzle.opened_at() + presses;
+            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle)).map_err(refused)?;
             if at > ENGINE_REVISION {
                 let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
-                shell.adopt(&head, at)?;
+                if let Err(failure) = shell.adopt(&head, at) {
+                    let _ = lifecycle::closing(&mut shell.lifecycle);
+                    return Err(failure);
+                }
             }
-            shell.turns = Some(turns);
+            shell.begin_session(turns, at);
             if !out_revision.is_null() {
                 out_revision.write(shell.revision);
             }
@@ -2473,8 +2627,9 @@ pub unsafe extern "C" fn m6h_view_draft(handle: *mut ShellHost, digest: *const u
 /// [`m6h_view_draft`] wait for the build. A key that changes the head again before then replaces the pending head: only
 /// the newest is built and adopted. `*out` says which press it was and the engine revision of the session's head after
 /// it, for a committed press the revision that shows it. A chord the router does not know answers
-/// [`M6H_E_INVALID_ARGUMENT`], and no open session [`M6H_E_SESSION`]. A build that fails is answered by the call that
-/// would have adopted it.
+/// [`M6H_E_INVALID_ARGUMENT`], and no open session [`M6H_E_SESSION`]. A picture that fails is answered by the calls that
+/// draw ([`m6h_pump`]), never here: the commit stays, and the key is not sent again. [`m6h_receipts`](results::m6h_receipts)
+/// gives the command's receipt.
 ///
 /// # Safety
 ///
@@ -2492,23 +2647,14 @@ pub unsafe extern "C" fn m6h_key_down(
     unsafe {
         with_host(handle, |shell| {
             let chord = utf8(chord, chord_len, "chord")?;
-            let press = shell.turns()?.key_down(chord, repeat != 0).map_err(|e| (M6H_E_INVALID_ARGUMENT, e))?;
-            let code = match press {
-                Press::None => M6H_PRESS_NONE,
-                Press::Refused => M6H_PRESS_REFUSED,
-                Press::Committed | Press::Other => {
-                    let head = shell.turns()?.head().map_err(|e| (M6H_E_SESSION, e))?;
-                    shell.defer(head)?;
-                    if press == Press::Committed {
-                        M6H_PRESS_COMMITTED
-                    } else {
-                        M6H_PRESS_OTHER
-                    }
-                }
-            };
-            shell.sync_preview()?;
+            let press = shell.turns()?.key_down(chord, repeat != 0);
+            shell.reconcile();
+            let press = press_code(press.map_err(|e| (M6H_E_INVALID_ARGUMENT, e))?);
+            // The key is answered whatever becomes of the preview: a preview that cannot be shown is the next poll's
+            // failure, not the key's.
+            let _ = shell.sync_preview();
             if !out.is_null() {
-                out.write(M6hKey { press: code, reserved: 0, engine_revision: shell.assigned });
+                out.write(M6hKey { press, reserved: 0, engine_revision: shell.assigned });
             }
             Ok(())
         })
@@ -2646,7 +2792,8 @@ pub unsafe extern "C" fn m6h_palette(handle: *mut ShellHost) -> i32 {
 /// UTF-8, `args_len` bytes; empty for none) through the shell, the key route's own path (LP4-3; EV4.2). The host then
 /// builds what the layer queued and shows a fresh pending preview. `*out_job` gets the program job of a `running`
 /// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON). A row the shell
-/// cannot send answers [`M6H_E_HOST`]; a refusal by the layer is a receipt.
+/// cannot send answers [`M6H_E_HOST`]; a refusal by the layer is a receipt. A state that the row changed, whichever row
+/// it is, gets the next engine revision as a key's does; [`m6h_receipts`](results::m6h_receipts) gives what it did.
 ///
 /// # Safety
 ///
@@ -2676,18 +2823,16 @@ pub unsafe extern "C" fn m6h_invoke(
                     .filter(|value| value.as_object().is_some())
                     .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the arguments are no JSON object".to_owned()))?,
             };
-            let receipt = shell.turns()?.invoke(row, args).map_err(|e| (M6H_E_HOST, e))?;
+            let receipt = shell.turns()?.invoke(row, args);
+            shell.reconcile();
+            let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
             if let c600_command::Status::Running(job) = receipt.status {
                 out_job.write(job);
             }
             shell.answer = receipt.to_json().canonical();
-            // A menu twist and a whole word (D02-01) each hand out the next engine revision for adoption.
-            let moves = row == c600_command::JUMBLE_TWIST_ROW || row == c600_command::JUMBLE_WORD_ROW;
-            if moves && matches!(receipt.status, c600_command::Status::Committed(_)) {
-                let head = shell.turns()?.head().map_err(|e| (M6H_E_SESSION, e))?;
-                shell.defer(head)?;
-            }
-            shell.sync_preview()
+            // As for a key: a preview that cannot be shown is the next poll's failure.
+            let _ = shell.sync_preview();
+            Ok(())
         })
     }
 }
@@ -2759,8 +2904,11 @@ pub unsafe extern "C" fn m6h_finish_job(
                 Err(LayerError::new(intern(code)?, text(detail, detail_len, "detail")?))
             };
             let receipt = shell.turns()?.finish_job(job, result);
+            shell.reconcile();
             shell.answer = receipt.map_or_else(|| "null".to_owned(), |receipt| receipt.to_json().canonical());
-            shell.sync_preview()
+            // As for a key: a preview that cannot be shown is the next poll's failure.
+            let _ = shell.sync_preview();
+            Ok(())
         })
     }
 }
@@ -2814,8 +2962,8 @@ pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32 {
 }
 
 /// The JSON answer of the last call of the write-check-run flow ([`m6h_register_row`], [`m6h_palette`],
-/// [`m6h_invoke`], [`m6h_take_job`], [`m6h_finish_job`]), [`m6h_state_digest`] or a grip call, NUL-terminated and sized as
-/// [`m6h_last_error`] sizes its text.
+/// [`m6h_invoke`], [`m6h_take_job`], [`m6h_finish_job`]), [`m6h_state_digest`], a grip call or a call of [`results`],
+/// NUL-terminated and sized as [`m6h_last_error`] sizes its text.
 ///
 /// # Safety
 ///
@@ -2834,7 +2982,9 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
     }
 }
 
-/// Closes the session and runs its correctness control once ([`turns::Turns::check`]). `shown_revision` is the engine
+/// Closes the session and runs its correctness control once ([`turns::Turns::close`]): in the strict form while only
+/// twists changed the session or for a session fixture, else against the journal. A command whose job is still live gets
+/// a cancelled receipt. `shown_revision` is the engine
 /// revision of the newest frame the shell saw presented (0 for none). `*out_pass` gets 1 when the control passed and
 /// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`].
 ///
@@ -2853,10 +3003,20 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             // showed, and those were adopted.
             // Brief SF2: every posted key is routed and answered before the session closes.
             shell.drain_keys()?;
+            Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
-            let shown = (shown_revision != 0)
-                .then(|| (shown_revision, shell.digests.get(&shown_revision).cloned().unwrap_or_default()));
-            let record = turns.check(shown);
+            let steps = turns.end();
+            let shown = (shown_revision != 0).then(|| turns::Shown {
+                revision: shown_revision,
+                digest: Some(shown_revision)
+                    .filter(|&revision| revision >= shell.start)
+                    .and_then(|revision| shell.digests.get(&revision).cloned())
+                    .unwrap_or_default(),
+                uncounted: shell.offset + shell.again.iter().filter(|&&again| again <= shown_revision).count() as u64,
+                newest: shown_revision == shell.assigned,
+            });
+            let record = turns.close(shown);
+            shell.apply(steps);
             let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
             shell.check = record.canonical();
             out_pass.write(u32::from(pass));

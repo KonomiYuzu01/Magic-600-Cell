@@ -1,5 +1,5 @@
 //! The command layer's side of capture and playback (LP4-9; chapter 04 EV4.10 to EV4.23; chapter 05 PS1.30 and
-//! PS1.44): the four `recording.*` rows, `job.stop` for a playback's job, the capture hook on every invocation of the
+//! PS1.44): the four `recording.*` rows, `job.stop`, the capture hook on every invocation of the
 //! shell, the playback job the layer runs itself, the shell's step action and the recovery of playback states. The
 //! data and the tables are in [`crate::recording`].
 //!
@@ -31,10 +31,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use c600_kernel::json::{self, Value};
 
-use super::{refused, steps_json, CommandLayer, Invocation, Key, ProgramJob};
+use super::{refused, steps_json, CommandLayer, Invocation, Key, Played, ProgramJob};
 use crate::forms;
 use crate::jumble::JUMBLE_TWIST_ROW;
-use crate::layer::{Caller, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
+use crate::layer::{Caller, PreviewState, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
 use crate::receipt::{
     code, digest, ActionHint, CancelReason, Completion, CompletionKind, Error, Receipt, ResultRef, Status,
 };
@@ -44,7 +44,7 @@ use crate::recording::{
     Target, DRAFT_PREFIX, SOURCE_PREFIX,
 };
 use crate::store::{identity_json, Fate, Store};
-use crate::table::Row;
+use crate::table::{Lane, Row};
 use crate::twist::TWIST_ROW;
 use crate::worksheet::Worksheet;
 use crate::workspace::RecordValue;
@@ -60,7 +60,7 @@ pub(super) struct Capture {
 /// A live `recording.play` job: the recording it plays and its own receipt's key.
 pub(super) struct Play {
     pub(super) name: String,
-    key: Key,
+    pub(super) key: Key,
 }
 
 /// A playback's child this process dispatched or is about to dispatch.
@@ -96,7 +96,13 @@ pub(super) struct Rec {
     /// A recorder write whose fate was unknown, or a read that failed, since the recorder was last read: what the
     /// layer holds may differ from what the recorder holds until it is read again (`resync`).
     unsettled: bool,
+    /// The commands unattended steps dispatched ([`CommandLayer::played`]), the newest [`PLAYED`] of them.
+    played: Vec<Played>,
 }
+
+/// How many of the commands a playback dispatched the layer keeps for its host, and how many one
+/// [`CommandLayer::run_jobs`] dispatches at most, so that a host that reads them after each call misses none (draft).
+const PLAYED: usize = 256;
 
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
     args.get(name).and_then(Value::as_str).unwrap_or_default()
@@ -135,8 +141,8 @@ impl<S: Store> CommandLayer<S> {
     /// Installs the host's recorder (PS1.30, PS1.44) and recovers what it holds: every pending child is looked up
     /// first ([`CommandLayer::kernel_outcome`], KN5.23) and reconciled at most once; an unknown outcome stops its
     /// playback without a retry; a state still `running` with no live job stops with `KN5:resource_limit.engine_lost`
-    /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows and `job.stop`
-    /// are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its error and not
+    /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows, and `job.stop`
+    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its error and not
     /// installed.
     pub fn set_recorder(&mut self, mut recorder: Box<dyn Recorder>) -> Result<(), Error> {
         let held = recorder.load()?;
@@ -169,6 +175,13 @@ impl<S: Store> CommandLayer<S> {
     /// The playback state of the recording named `name` (PS1.44), as last written.
     pub fn playback(&self, name: &str) -> Option<&PlaybackState> {
         self.rec.playbacks.get(name)
+    }
+
+    /// The newest commands unattended playback steps dispatched in this layer's life, at most [`PLAYED`] of them, oldest
+    /// first (EV4.22; K2 P1, draft), each with its number and the position before and after it. A child that is a job
+    /// may still run: [`CommandLayer::outcome`] answers its receipt.
+    pub fn played(&self) -> &[Played] {
+        &self.rec.played
     }
 
     /// The name of the capture in progress.
@@ -284,7 +297,8 @@ impl<S: Store> CommandLayer<S> {
 
     // ----- hooks the layer calls -----
 
-    /// The gates of the recording rows and `job.stop`: the recorder, and for `recording.convert` the provenance reader.
+    /// The gates of the recording rows, and of `job.stop` when no other job is live: the recorder, and for
+    /// `recording.convert` the provenance reader.
     pub(super) fn recording_gates(&self, row: &Row) -> Result<(), Error> {
         if self.rec.recorder.is_none() {
             return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's recorder", row.id)));
@@ -412,16 +426,18 @@ impl<S: Store> CommandLayer<S> {
         self.rec.advancing = false;
     }
 
-    /// Runs every live playback job until it waits for a child or ends; the number that moved.
+    /// Runs every live playback job until it waits for a child or ends, or until [`PLAYED`] children were dispatched: the
+    /// next call goes on from there. The number that moved.
     pub(super) fn run_plays(&mut self) -> usize {
         if self.rec.advancing {
             return 0;
         }
         let jobs: Vec<u64> = self.rec.plays.keys().copied().collect();
+        let last = self.rec.issued + PLAYED as u64;
         let mut ran = 0;
         for job in jobs {
             self.rec.advancing = true;
-            let moved = self.play_on(job);
+            let moved = self.play_on(job, last);
             self.rec.advancing = false;
             ran += usize::from(moved);
         }
@@ -712,28 +728,34 @@ impl<S: Store> CommandLayer<S> {
         Ok(answer)
     }
 
-    /// `job.stop {job}` (EV4.22): halts a live playback job. Its state stops with `KN7:cancelled.by_user`, keeping a
-    /// pending child for the next play's reconciliation, and the job's receipt is `cancelled(by_user)`; the answer is a
-    /// transient `completed(app)`. A job that is not a live playback's is refused with `KN5:input.row_not_built`: the
-    /// layer builds `job.stop` for a playback's job only (draft). A stop whose write rolls back stops nothing: the job
-    /// stays live and the answer is `failed` with the write's error. One whose fate is unknown ends the job, whose
-    /// receipt is `cancelled(by_user)`, and answers `unknown_outcome`: a state the recorder still holds `running`
-    /// stops with `KN5:resource_limit.engine_lost` at the next play or open.
+    /// `job.stop {job}` (EV4.22; K2 P1, draft): ends a live job, whose receipt is `cancelled(by_user)`; the answer is a
+    /// transient `completed(app)`. A job that waits never runs; one the host runs publishes nothing when it is reported
+    /// ([`CommandLayer::finish_program_job`]). A playback's state stops with `KN7:cancelled.by_user`, keeping a pending
+    /// child for the next play's reconciliation. A job that is not live is refused with `KN5:input.row_not_built`, and
+    /// so is every job of a layer with neither a recorder nor a live job. A playback's stop whose write rolls back stops
+    /// nothing: the job stays live and the answer is `failed` with the write's error. One whose fate is unknown ends the
+    /// job, whose receipt is `cancelled(by_user)`, and answers `unknown_outcome`: a state the recorder still holds
+    /// `running` stops with `KN5:resource_limit.engine_lost` at the next play or open.
     pub(super) fn job_stop(
         &mut self,
         row: &Row,
         args: &BTreeMap<String, Value>,
     ) -> Result<(Option<u64>, Status), Error> {
         forms::check_forms(row, args)?;
-        self.recorder_needed(row)?;
         let Some(job) = nat(args.get("job")) else {
             return refused(code::ARGUMENT_FORM, "`job` is a job ID");
         };
-        let Some(play) = self.rec.plays.remove(&job) else {
-            return refused(code::ROW_NOT_BUILT, format!("job {job} is not a live playback's; only those stop here"));
-        };
         let mut answer =
             Status::Completed(Completion { kind: CompletionKind::App, revision: self.revision.clone(), result: None });
+        if self.stop_waiting(job) || self.stop_running(job) {
+            // The stopped job may be the pending child of a playback (EV4.20).
+            self.reconcile_children();
+            return Ok((None, answer));
+        }
+        self.recorder_needed(row)?;
+        let Some(play) = self.rec.plays.remove(&job) else {
+            return refused(code::ROW_NOT_BUILT, format!("job {job} is not live"));
+        };
         if let Some(state) = self.rec.playbacks.get(&play.name).cloned() {
             let mut next = state;
             next.status = PlayStatus::Stopped(Stop::Code(code::BY_USER.to_owned()));
@@ -751,11 +773,37 @@ impl<S: Store> CommandLayer<S> {
         Ok((None, answer))
     }
 
+    /// Ends job `id` when it still waits, as the solver's cancel of a preview does (`operation.preview.cancel`).
+    fn stop_waiting(&mut self, id: u64) -> bool {
+        let Some(position) = self.jobs.iter().position(|job| job.id == id) else { return false };
+        let job = self.jobs.remove(position).expect("the position is in range");
+        if job.previews() {
+            self.history.insert(id, PreviewState::Cancelled);
+            self.last_seen = None;
+        }
+        self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ByUser));
+        self.generation += 1;
+        true
+    }
+
+    /// Ends program job `id` when the host runs it. A view runner keeps its row's runner slot until the host reports it,
+    /// as one a newer request fenced (LI.23).
+    fn stop_running(&mut self, id: u64) -> bool {
+        let Some(program) = self.running.remove(&id) else { return false };
+        let key = (program.caller.scope(), program.command.clone());
+        if self.table.row(&program.row).is_some_and(|row| row.lane == Lane::View) {
+            self.fenced.insert(id, program);
+        }
+        self.settle(&key, Status::Cancelled(CancelReason::ByUser));
+        self.generation += 1;
+        true
+    }
+
     // ----- playing -----
 
-    /// Plays live job `job` from its cursor until a user step, a pending child, a stop or the end (EV4.22). Whether it
-    /// moved.
-    fn play_on(&mut self, job: u64) -> bool {
+    /// Plays live job `job` from its cursor until a user step, a pending child, a stop or the end (EV4.22), or until the
+    /// child numbered `last` was issued. Whether it moved.
+    fn play_on(&mut self, job: u64, last: u64) -> bool {
         let mut moved = false;
         loop {
             let Some(name) = self.rec.plays.get(&job).map(|play| play.name.clone()) else { return moved };
@@ -815,6 +863,9 @@ impl<S: Store> CommandLayer<S> {
                 }
                 continue;
             }
+            if self.rec.issued == last {
+                return moved;
+            }
             let step = &recording.steps[at];
             let row = self.table.row(&step.row).cloned().expect("checked above");
             // The child: a new invocation with its own command ID and no token (EV4.13, EV4.22), written as pending
@@ -836,7 +887,7 @@ impl<S: Store> CommandLayer<S> {
             };
             let request = self.request(&Caller::Shell, &invocation, &[]);
             let mut next = state.clone();
-            next.pending = Some(Pending { command: command.clone(), request });
+            next.pending = Some(Pending { command: command.clone(), request: request.clone() });
             match self.save_state(&name, next) {
                 Fate::Durable => {}
                 Fate::RolledBack(error) => {
@@ -850,11 +901,18 @@ impl<S: Store> CommandLayer<S> {
                     return true;
                 }
             }
-            let key = (Caller::Shell.scope(), command);
+            let key = (Caller::Shell.scope(), command.clone());
             self.rec.children.insert(key, Child { unattended: true, module: step.module.clone() });
             self.rec.playing = Some(row.id.clone());
+            let (args, before) = (invocation.args.clone(), self.position());
             self.invoke_with_inputs(&Caller::Shell, invocation, Vec::new());
             self.rec.playing = None;
+            let after = self.position();
+            if self.rec.played.len() == PLAYED {
+                self.rec.played.remove(0);
+            }
+            let number = self.rec.issued;
+            self.rec.played.push(Played { number, command, request, row: row.id, args, before, after });
         }
     }
 

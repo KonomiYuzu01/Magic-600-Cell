@@ -4484,7 +4484,7 @@ the layout history (`layout.undo`); each test that reads an undo target names it
     failure with its code and detail unchanged (ERR.7).
   - A negative integer `from` is `EV4:input.recording_state`, as the format packet's `play-from-negative` says, not
     `KN5:input.argument_form`.
-  - `job.stop` stops a playback's job only; another job is `KN5:input.row_not_built`.
+  - `job.stop` stops any live job (since K2's package P1; before, a playback's only).
   - The step's `module` is the closure digest of the module's active version, which `bind_pinned` accepts.
   - A source conversion names each non-word call in a `#` comment and in its `calls`: the draft edition has no
     primitive that invokes a stored view or workspace row. Every control character and U+2028 and U+2029 in a comment
