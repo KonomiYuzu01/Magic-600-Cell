@@ -1,0 +1,182 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B8",
+ "task": "M8",
+ "title": "Choose a repair",
+ "start": {
+  "text": "Jumble on, after the first two records of the I_a journal, no cap named. Caps 57 and 86 are misaligned (rust/c600-command/tests/repair_list.rs).",
+  "sessions": {"solve": {"state": "j2", "jumble": true, "moves": ["record 2"], "layout": []}}
+ },
+ "twin": "A committed word that lowers N and is not in the list, or a list from an older state.",
+ "operands": {"cap": {"type": "CapId", "given_by": "brief", "value": 57}},
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "jumble.repair.list",
+   "mark": "S",
+   "needs": "P7",
+   "arguments": {"snapshot": {"program": "snapshot"}, "max_chunk": {"program": "chunk"}},
+   "omits": ["cap"],
+   "expect": {
+    "outcome": "refused",
+    "code": "KN5:input.argument_form",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["No job starts."]
+   }
+  },
+  {
+   "id": "2a",
+   "command": "jumble.cap.name",
+   "mark": "D",
+   "needs": "P7",
+   "arguments": {"cap": {"operand": "cap"}},
+   "undo": "none",
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["No list starts."]
+   }
+  },
+  {
+   "id": "2b",
+   "command": "jumble.repair.list",
+   "mark": "S",
+   "needs": "P7",
+   "arguments": {"cap": {"operand": "cap"}, "snapshot": {"program": "snapshot"}, "max_chunk": {"program": "chunk"}},
+   "gives": {"rows": "List<RepairRow>"},
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["It equals the kernel's list, every row, in the same order.", "No row is marked."]
+   }
+  },
+  {
+   "id": "3a",
+   "command": "jumble.repair.focus",
+   "mark": "D",
+   "needs": "P7",
+   "arguments": {"row": {"from": "2b.rows", "pick": "last"}, "step": {"value": 1}},
+   "undo": "none",
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["That row's step is shown."]
+   },
+   "note": "The text names only the row; the draft row also takes the step, and its first one is taken here."
+  },
+  {
+   "id": "3b",
+   "command": "jumble.repair.stage",
+   "mark": "D",
+   "needs": "P7",
+   "arguments": {"row": {"from": "2b.rows", "pick": "last"}},
+   "undo": "none",
+   "gives": {"draft": "ResolvedDraftRef", "letters": "List<(CapId,PinnedMenuLetter)>"},
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["The staged word is (57, x), (d, y), and (57, z) only if z is not 0 (F5)."]
+   },
+   "note": "The draft row states no undo class; it is taken as none, because it stages a preview and never commits."
+  },
+  {
+   "id": "4a",
+   "command": "operation.preview",
+   "mark": "-",
+   "needs": "P4",
+   "awaits": "Today's engine refuses operation.preview while Jumble is on (retained_mode in rust/c600-command/src/layer.rs). P4 has to bring a preview that returns the final poses' digest and the protected orbits for step 4b.",
+   "arguments": {"draft": {"from": "3b.draft"}},
+   "gives": {"post": "Digest<poses>", "orbits": "OrbitIds"},
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", null],
+    "layout": [null, null],
+    "check": ["The staged word is presented with its poses."]
+   },
+   "note": "The text says Preview without a mark; B1's package is taken."
+  },
+  {
+   "id": "4b",
+   "command": "jumble.word.commit",
+   "key": "Ctrl+Enter",
+   "mark": "S",
+   "needs": "P1",
+   "arguments": {
+    "letters": {"from": "3b.letters"},
+    "revision": {"program": "revision"},
+    "post": {"from": "4a.post"},
+    "orbits": {"from": "4a.orbits"}
+   },
+   "expect": {
+    "outcome": "done",
+    "state": "j2-repaired",
+    "moves": ["repair", null],
+    "layout": [null, null],
+    "check": ["One entry.", "The poses are as predicted.", "N changed by the row's number."]
+   },
+   "note": "The command is ok; the mark is the commit key's (B.0, N2).",
+   "disagrees": {
+    "key": "The frozen key map gives Ctrl+Enter to operation.execute; the text commits here through jumble.word.commit."
+   }
+  },
+  {
+   "id": "5a",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "j2",
+    "moves": ["record 2", "repair"],
+    "layout": [null, null],
+    "check": ["The whole word is taken back."]
+   }
+  },
+  {
+   "id": "5b",
+   "command": "session.redo",
+   "key": "Ctrl+Y",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "j2-repaired",
+    "moves": ["repair", null],
+    "layout": [null, null],
+    "check": ["The whole word is put back."]
+   }
+  }
+ ],
+ "companions": [
+  {
+   "id": "repair-list-empty-and-closed",
+   "text": "Prefix 1 at cap 57: an empty list. Cap 0 of state wj-ia-300: an error with a reason."
+  }
+ ],
+ "must_fail": []
+}

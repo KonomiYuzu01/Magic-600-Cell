@@ -1,0 +1,262 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B4",
+ "task": "M4",
+ "title": "Record, keep and use again",
+ "start": {"text": "Solved, empty library, no recording.", "sessions": {"solve": {"state": "s0", "moves": [], "layout": []}}},
+ "twin": "Typing the same word again. State and author look right, the macro was never used (F7).",
+ "operands": {
+  "T1.cap": {"type": "CapId", "given_by": "script", "value": 0},
+  "T1.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": 2},
+  "T2.cap": {"type": "CapId", "given_by": "script", "value": 0},
+  "T2.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": 3},
+  "T1-inverse.cap": {"type": "CapId", "given_by": "script", "value": 0},
+  "T1-inverse.rotation": {"type": "ExactRotationRef", "given_by": "script", "value": 5},
+  "recording.name": {"type": "Text", "given_by": "script", "value": "r1"},
+  "macro.name": {"type": "Text", "given_by": "script", "value": "mine"}
+ },
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "s0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "macro.save",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {},
+   "omits": ["word", "name"],
+   "expect": {
+    "outcome": "refused",
+    "state": "s0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The refusal says what is missing (R9)."]
+   }
+  },
+  {
+   "id": "2a",
+   "command": "recording.start",
+   "mark": "S",
+   "needs": "P3",
+   "arguments": {"name": {"operand": "recording.name"}},
+   "gives": {"recording": "RecordingRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "s0",
+    "moves": [null, null],
+    "layout": [null, null],
+    "check": ["The recording runs, and the state is unchanged."]
+   }
+  },
+  {
+   "id": "2b",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T1.cap"}, "rotation": {"operand": "T1.rotation"}},
+   "expect": {"outcome": "done", "state": "s1", "moves": ["t1", null], "layout": [null, null], "check": ["One commit."]}
+  },
+  {
+   "id": "2c",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T2.cap"}, "rotation": {"operand": "T2.rotation"}},
+   "expect": {"outcome": "done", "state": "s2", "moves": ["t2", null], "layout": [null, null], "check": ["One commit."]}
+  },
+  {
+   "id": "2d",
+   "command": "twist.apply",
+   "mark": "ok",
+   "arguments": {"cap": {"operand": "T1-inverse.cap"}, "rotation": {"operand": "T1-inverse.rotation"}},
+   "expect": {"outcome": "done", "state": "s3", "moves": ["t3", null], "layout": [null, null], "check": ["One commit."]}
+  },
+  {
+   "id": "2e",
+   "command": "recording.stop",
+   "mark": "S",
+   "needs": "P3",
+   "arguments": {"recording": {"from": "2a.recording"}},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["t3", null],
+    "layout": [null, null],
+    "check": ["The recording has three steps in order.", "The state is as after three turns."]
+   }
+  },
+  {
+   "id": "3",
+   "command": "recording.convert",
+   "mark": "S",
+   "needs": "P3",
+   "arguments": {"recording": {"from": "2a.recording"}, "target": {"value": "draft"}},
+   "gives": {"draft": "ResolvedDraftRef", "word": "WordRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["converted", null],
+    "layout": [null, null],
+    "check": ["The record draft/recording/r1 exists with a manual origin block."]
+   }
+  },
+  {
+   "id": "4a",
+   "command": "operation.preview",
+   "mark": "S",
+   "needs": "P3",
+   "arguments": {"draft": {"from": "3.draft"}},
+   "gives": {"preview": "PreviewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["converted", null],
+    "layout": [null, null],
+    "check": ["The full effect is shown."]
+   }
+  },
+  {
+   "id": "4b",
+   "command": "operation.preview.cancel",
+   "key": "Escape",
+   "on": "the preview",
+   "mark": "-",
+   "arguments": {"preview": {"from": "4a.preview"}},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["converted", null],
+    "layout": [null, null],
+    "check": ["The preview is gone, and the state is unchanged."]
+   },
+   "note": "The text names only Escape, without a mark; the frozen key map gives it to this row in a preview."
+  },
+  {
+   "id": "5",
+   "command": "macro.save",
+   "mark": "S",
+   "needs": "P5",
+   "arguments": {"word": {"from": "3.word"}, "name": {"operand": "macro.name"}},
+   "answer": "confirm",
+   "gives": {"macro": "MacroRevisionRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["saved", null],
+    "layout": [null, null],
+    "check": ["The saved macro keeps the record's origin.", "The state is unchanged."]
+   }
+  },
+  {
+   "id": "6a",
+   "command": "app.exit",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["saved", null],
+    "layout": [null, null],
+    "check": ["The process has really ended."]
+   }
+  },
+  {
+   "id": "6b",
+   "act": "start a new process on the same session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["saved", null],
+    "layout": [null, null],
+    "check": ["The epoch is new."]
+   }
+  },
+  {
+   "id": "6c",
+   "command": "session.resume",
+   "mark": "R",
+   "needs": "P2",
+   "arguments": {"session": {"program": "session"}},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["saved", null],
+    "layout": [null, null],
+    "check": ["The library holds the macro."]
+   }
+  },
+  {
+   "id": "6d",
+   "command": "macro.select",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"macro": {"from": "5.macro"}},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["saved", null],
+    "layout": [null, null],
+    "check": ["The macro is selected in the library."]
+   }
+  },
+  {
+   "id": "6e",
+   "command": "macro.add",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"macro": {"from": "5.macro"}, "phase": {"value": "Core"}},
+   "gives": {"draft": "ResolvedDraftRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["core", null],
+    "layout": [null, null],
+    "check": ["Core holds the macro."]
+   }
+  },
+  {
+   "id": "6f",
+   "command": "operation.preview",
+   "mark": "S",
+   "needs": "P4",
+   "arguments": {"draft": {"from": "6e.draft"}},
+   "gives": {"preview": "PreviewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "s3",
+    "moves": ["core", null],
+    "layout": [null, null],
+    "check": ["A fresh preview is presented."]
+   }
+  },
+  {
+   "id": "6g",
+   "command": "operation.execute",
+   "key": "Ctrl+Enter",
+   "mark": "S",
+   "needs": "P1",
+   "arguments": {"preview": {"from": "6f.preview"}},
+   "expect": {
+    "outcome": "done",
+    "state": "s4",
+    "moves": ["use", null],
+    "layout": [null, null],
+    "check": ["One commit with the recorded letters.", "The evidence names record, version, preview and commit."]
+   }
+  }
+ ],
+ "companions": [],
+ "must_fail": []
+}

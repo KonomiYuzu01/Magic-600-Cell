@@ -1,0 +1,321 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B3",
+ "task": "M3",
+ "title": "A protected Home block with a guarded star",
+ "start": {
+  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. Nothing is selected.",
+  "sessions": {"solve": {"state": "prepared", "moves": ["prepared"], "layout": []}}
+ },
+ "twin": "Undoing the prepared commit. The state is solved and no work was done (caught by G3).",
+ "operands": {
+  "X": {"type": "PieceId", "given_by": "brief", "value": null, "until": "P10"},
+  "X.home": {"type": "PositionId", "given_by": "brief", "value": null, "until": "P10"},
+  "Z": {"type": "PieceId", "given_by": "brief", "value": null, "until": "P10"},
+  "A": {"type": "PositionId", "given_by": "brief", "value": null, "until": "P10"},
+  "B": {"type": "PositionId", "given_by": "brief", "value": null, "until": "P10"},
+  "orbit": {"type": "OrbitId", "given_by": "brief", "value": 33},
+  "P": {"type": "OrbitId", "given_by": "fixture", "value": null, "until": "P10"},
+  "S": {"type": "MacroRevisionRef", "given_by": "script", "value": null, "until": "P10"},
+  "K": {"type": "SetupRow", "given_by": "script", "value": null, "until": "P10"}
+ },
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "target.current.set",
+   "key": "E",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {},
+   "omits": ["piece", "destination"],
+   "expect": {
+    "outcome": "refused",
+    "state": "prepared",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["No target was picked (R3)."]
+   }
+  },
+  {
+   "id": "2a",
+   "command": "orbit.switch",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"orbit": {"operand": "orbit"}},
+   "answer": "cancel",
+   "expect": {
+    "outcome": "cancelled",
+    "state": "prepared",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["A confirmation appears.", "The roles are kept.", "P is still locked."]
+   },
+   "disagrees": {
+    "answer": "The command table gives orbit.switch no confirm gate; the text and package P0 ask for a confirmation."
+   }
+  },
+  {
+   "id": "2b",
+   "command": "orbit.switch",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"orbit": {"operand": "orbit"}},
+   "answer": "confirm",
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["orbit", null],
+    "layout": [null, null],
+    "check": ["Orbit 33 is the working orbit.", "P is still locked."]
+   },
+   "disagrees": {
+    "answer": "The command table gives orbit.switch no confirm gate; the text and package P0 ask for a confirmation."
+   }
+  },
+  {
+   "id": "3a",
+   "command": "buffer.assign",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"role": {"value": "A"}, "position": {"operand": "A"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["buffer A", null],
+    "layout": [null, null],
+    "check": ["Buffer A is that place."]
+   }
+  },
+  {
+   "id": "3b",
+   "command": "buffer.assign",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"role": {"value": "B"}, "position": {"operand": "B"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["buffer B", null],
+    "layout": [null, null],
+    "check": ["Buffer B is that place."]
+   }
+  },
+  {
+   "id": "3c",
+   "command": "object.locate",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"object": {"operand": "X"}, "view": {"value": "global"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["buffer B", null],
+    "layout": [null, null],
+    "check": ["X is shown where it lies."]
+   }
+  },
+  {
+   "id": "3d",
+   "command": "target.current.set",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"piece": {"operand": "X"}, "destination": {"operand": "X.home"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["target", null],
+    "layout": [null, null],
+    "check": ["Exactly these roles are set, and no other."]
+   }
+  },
+  {
+   "id": "4",
+   "command": "setup.search",
+   "mark": "D",
+   "needs": "P5",
+   "arguments": {},
+   "undo": "none",
+   "gives": {"rows": "List<SetupRow>"},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["target", null],
+    "layout": [null, null],
+    "check": ["The rows are for X and these buffers only.", "They come in the frozen order, none marked."]
+   }
+  },
+  {
+   "id": "5a",
+   "command": "macro.select",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"macro": {"operand": "S"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["target", null],
+    "layout": [null, null],
+    "check": ["The macro is selected in the library."]
+   }
+  },
+  {
+   "id": "5b",
+   "command": "macro.add",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"macro": {"operand": "S"}, "phase": {"value": "Core"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["core", null],
+    "layout": [null, null],
+    "check": ["Core holds the macro."]
+   }
+  },
+  {
+   "id": "5c",
+   "command": "setup.row.use",
+   "mark": "D",
+   "needs": "P5",
+   "arguments": {"row": {"from": "4.rows", "pick": "K"}},
+   "undo": "workspace",
+   "gives": {"draft": "ResolvedDraftRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["setup row", null],
+    "layout": [null, null],
+    "check": [
+     "Prepare is the inverse of the kernel's path, and Cleanup is the path.",
+     "The whole word equals the certified star letter by letter (F1, N1)."
+    ]
+   },
+   "note": "The draft row states no undo class; it is taken as workspace, because it changes the draft as macro.add does."
+  },
+  {
+   "id": "6",
+   "command": "operation.check",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {
+    "draft": {"from": "5c.draft"},
+    "fields": {"program": "fields"},
+    "snapshot": {"program": "snapshot"},
+    "max_chunk": {"program": "chunk"}
+   },
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["setup row", null],
+    "layout": [null, null],
+    "check": ["The three-cycle on O33 and every other change are listed.", "The locks are clear."]
+   }
+  },
+  {
+   "id": "7a",
+   "command": "operation.preview",
+   "mark": "S",
+   "needs": "P4",
+   "arguments": {"draft": {"from": "5c.draft"}},
+   "gives": {"preview": "PreviewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["setup row", null],
+    "layout": [null, null],
+    "check": ["The full effect is presented."]
+   }
+  },
+  {
+   "id": "7b",
+   "command": "operation.execute",
+   "key": "Ctrl+Enter",
+   "mark": "S",
+   "needs": "P1",
+   "arguments": {"preview": {"from": "7a.preview"}},
+   "expect": {
+    "outcome": "done",
+    "state": "solved",
+    "moves": ["star", null],
+    "layout": [null, null],
+    "check": [
+     "One commit.",
+     "X and Z are home.",
+     "The head is the solved digest.",
+     "P is unchanged.",
+     "No next target is set."
+    ]
+   }
+  },
+  {
+   "id": "8a",
+   "command": "app.exit",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {},
+   "expect": {
+    "outcome": "done",
+    "state": "solved",
+    "moves": ["star", null],
+    "layout": [null, null],
+    "check": ["The process has really ended."]
+   }
+  },
+  {
+   "id": "8b",
+   "act": "start a new process on the same session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "solved",
+    "moves": ["star", null],
+    "layout": [null, null],
+    "check": ["The epoch is new."]
+   }
+  },
+  {
+   "id": "8c",
+   "command": "session.resume",
+   "mark": "R",
+   "needs": "P2",
+   "arguments": {"session": {"program": "session"}},
+   "expect": {
+    "outcome": "done",
+    "state": "solved",
+    "moves": ["star", null],
+    "layout": [null, null],
+    "check": ["The same digest and locks."]
+   }
+  }
+ ],
+ "companions": [
+  {"id": "locks-survive-restart", "text": "A lock set survives a restart."},
+  {"id": "setup-search-refusals", "text": "Setup search with a buffer as target, and with no table: a reason each time."},
+  {"id": "star-lists-other-orbits", "text": "A star with effects on other orbits: all are listed."},
+  {
+   "id": "net-and-strict-policy",
+   "text": "[1, -1] with orbit 0 locked: Net allows, Strict refuses (rust/c600-command/tests/strict_policy.rs)."
+  }
+ ],
+ "must_fail": [
+  {
+   "id": "reversed-row",
+   "change": "The setup row is filled the other way round: Prepare is the path and Cleanup its inverse.",
+   "fails_at": "5c"
+  }
+ ]
+}

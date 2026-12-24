@@ -1,0 +1,216 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B6",
+ "task": "M6",
+ "title": "A tool of my own, tried in practice",
+ "start": {
+  "text": "Full after the word [1, 2, 5], the original session untouched, empty editor.",
+  "sessions": {
+   "solve": {"state": "o0", "moves": ["prepared"], "layout": []},
+   "practice": {"state": "o0", "moves": ["prepared"], "layout": []}
+  }
+ },
+ "twin": "The two turns entered by hand, or an imported program with the same word. Same state, other origin.",
+ "operands": {
+  "module": {
+   "type": "Text",
+   "given_by": "script",
+   "value": "edition \"6cs-1\";\nmodule mine requires [];\nexport command tryword() -> record { base: Text, id: Text } effects [preview] {\n    let r = propose(word[1, 3], target(\"operation.preview\"));\n    return record { base = receipt_base(r), id = receipt_id(r) };\n}\n"
+  },
+  "entry": {"type": "ExportedCommand", "given_by": "script", "value": "tryword"},
+  "word": {"type": "WordRef", "given_by": "script", "value": [1, 3]},
+  "file": {"type": "FileRef", "given_by": "script", "value": "mine.6cs"}
+ },
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "in": "practice",
+   "command": "session.practice",
+   "mark": "R",
+   "needs": "P2",
+   "arguments": {"fixture": {"program": "present state"}, "session": {"program": "practice session"}},
+   "undo": "none",
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["A second session with a folder of its own.", "The original's digest is unchanged."]
+   },
+   "disagrees": {
+    "answer": "The command table gives session.practice a confirm gate; the text names no confirmation.",
+    "undo": "The command table gives session.practice a journal entry; the text names none."
+   }
+  },
+  {
+   "id": "2a",
+   "in": "practice",
+   "command": "file.document.new",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"kind": {"value": "script"}},
+   "gives": {"document": "DocumentRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["An empty script is open."]
+   }
+  },
+  {
+   "id": "2b",
+   "in": "practice",
+   "type": "module",
+   "on": "the editor",
+   "mark": "-",
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The source on screen is the typed text."]
+   },
+   "note": "The module's shape is the recorder's (rust/c600-command/src/recording.rs). Compile it before sealing."
+  },
+  {
+   "id": "3a",
+   "in": "practice",
+   "command": "file.document.compile",
+   "key": "Ctrl+B",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"document": {"from": "2a.document"}},
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Passed, bound to these bytes."]
+   },
+   "disagrees": {"key": "ADR-D03.39 gives compile the key Ctrl+B; the frozen key map file has no such binding."}
+  },
+  {
+   "id": "3b",
+   "in": "practice",
+   "command": "file.document.save_as",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"document": {"from": "2a.document"}, "destination": {"operand": "file"}},
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The file is written."]
+   }
+  },
+  {
+   "id": "3c",
+   "in": "practice",
+   "command": "file.document.close",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"document": {"from": "2a.document"}},
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The document is closed."]
+   }
+  },
+  {
+   "id": "3d",
+   "in": "practice",
+   "command": "file.document.open",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"file": {"operand": "file"}},
+   "gives": {"document": "DocumentRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The same bytes."]
+   }
+  },
+  {
+   "id": "4",
+   "in": "practice",
+   "command": "operation.preview",
+   "key": "Ctrl+Enter",
+   "on": "the editor",
+   "mark": "S",
+   "needs": "P6",
+   "arguments": {"draft": {"operand": "entry"}},
+   "gives": {"preview": "PreviewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": [
+     "A child process ran.",
+     "The proposal names module digest, entry and class own.",
+     "It is shown as a preview.",
+     "No commit."
+    ]
+   },
+   "note": "Today's provenance reader refuses it (N6)."
+  },
+  {
+   "id": "5",
+   "in": "practice",
+   "command": "operation.execute",
+   "key": "Ctrl+Shift+Enter",
+   "on": "the editor",
+   "mark": "S",
+   "needs": "P1",
+   "arguments": {"preview": {"from": "4.preview"}},
+   "expect": {
+    "outcome": "done",
+    "state": "o1",
+    "moves": ["own word", null],
+    "layout": [null, null],
+    "check": ["One commit of the operand word in the practice session."]
+   }
+  },
+  {
+   "id": "6",
+   "act": "go back to the original session",
+   "mark": "-",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "o0",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Digest and histories are unchanged."]
+   },
+   "note": "The text names no command and gives no mark; P2 brings the second session."
+  }
+ ],
+ "companions": [
+  {
+   "id": "only-own-words-reach-preview",
+   "text": "Own, imported, unknown and research words, also nested: only own reaches the preview."
+  },
+  {"id": "compile-problem-has-its-place", "text": "Missing closing brace: a problem with its place."}
+ ],
+ "must_fail": []
+}
