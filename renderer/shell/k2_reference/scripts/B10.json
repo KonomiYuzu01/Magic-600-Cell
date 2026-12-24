@@ -1,0 +1,224 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B10",
+ "task": "M10",
+ "title": "Look into a log before taking it over",
+ "start": {
+  "text": "Full after [5], never in Jumble, unusual preferences, one unsaved document, a good log that reaches [1, 2] from the same first state, and a damaged copy. The damage is one changed digit in a recorded state digest.",
+  "sessions": {"solve": {"state": "[5]", "moves": ["prepared"], "layout": []}}
+ },
+ "twin": "Importing a file whose bytes changed after its check.",
+ "operands": {
+  "backup": {"type": "FileRef", "given_by": "script", "value": "backup.c600log"},
+  "good": {"type": "FileRef", "given_by": "fixture", "value": null, "until": "P10"},
+  "damaged": {"type": "FileRef", "given_by": "fixture", "value": null, "until": "P10"}
+ },
+ "note": "The files end in .c600log; .log means an MPUlt log and needs a native profile (F9).",
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "file.log.export",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"history": {"value": "session"}, "format": {"value": "c600log"}, "destination": {"operand": "backup"}},
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["An independent replay of the file reaches [5]."]
+   },
+   "note": "The text says whole session and format log; the layer writes them session and c600log (rust/c600-command/src/documents.rs)."
+  },
+  {
+   "id": "2a",
+   "command": "file.document.open",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"file": {"operand": "damaged"}},
+   "gives": {"document": "DocumentRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The log is shown."]
+   }
+  },
+  {
+   "id": "2b",
+   "command": "file.document.compile",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"document": {"from": "2a.document"}},
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Not passed."]
+   }
+  },
+  {
+   "id": "2c",
+   "command": "file.log.check",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"file": {"operand": "damaged"}},
+   "gives": {"checked": "CheckedFileRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Not passed, with the problem recorded at sealing."]
+   }
+  },
+  {
+   "id": "3",
+   "command": "file.log.import",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"checked": {"from": "2c.checked"}},
+   "answer": "confirm",
+   "expect": {
+    "outcome": "refused",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["The refusal gives the check's own reason, not a missing confirmation (F9)."]
+   }
+  },
+  {
+   "id": "4a",
+   "command": "file.log.check",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"file": {"operand": "good"}},
+   "gives": {"checked": "CheckedFileRef"},
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Passed, bound to the file's bytes."]
+   }
+  },
+  {
+   "id": "4b",
+   "command": "file.log.import",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"checked": {"from": "4a.checked"}},
+   "answer": "cancel",
+   "expect": {
+    "outcome": "cancelled",
+    "state": "[5]",
+    "moves": ["prepared", null],
+    "layout": [null, null],
+    "check": ["Nothing changed."]
+   }
+  },
+  {
+   "id": "5",
+   "command": "file.log.import",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {"checked": {"from": "4a.checked"}},
+   "answer": "confirm",
+   "expect": {
+    "outcome": "done",
+    "state": "[1, 2]",
+    "moves": ["import", null],
+    "layout": [null, null],
+    "check": ["The checkpoint written first can be read.", "One entry.", "Preferences and unsaved text are as before."]
+   }
+  },
+  {
+   "id": "6a",
+   "command": "app.exit",
+   "mark": "S",
+   "needs": "P9",
+   "arguments": {},
+   "expect": {
+    "outcome": "done",
+    "state": "[1, 2]",
+    "moves": ["import", null],
+    "layout": [null, null],
+    "check": ["The process has really ended."]
+   }
+  },
+  {
+   "id": "6b",
+   "act": "start a new process on the same session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "[1, 2]",
+    "moves": ["import", null],
+    "layout": [null, null],
+    "check": ["The epoch is new."]
+   }
+  },
+  {
+   "id": "6c",
+   "command": "session.resume",
+   "mark": "R",
+   "needs": "P2",
+   "arguments": {"session": {"program": "session"}},
+   "expect": {
+    "outcome": "done",
+    "state": "[1, 2]",
+    "moves": ["import", null],
+    "layout": [null, null],
+    "check": ["The head is [1, 2]."]
+   }
+  },
+  {
+   "id": "6d",
+   "command": "session.undo",
+   "key": "Ctrl+Z",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "[5]",
+    "moves": ["prepared", "import"],
+    "layout": [null, null],
+    "check": ["The state is [5]."]
+   }
+  },
+  {
+   "id": "6e",
+   "command": "session.redo",
+   "key": "Ctrl+Y",
+   "mark": "ok",
+   "arguments": {"hint": {"program": "hint"}},
+   "expect": {
+    "outcome": "done",
+    "state": "[1, 2]",
+    "moves": ["import", null],
+    "layout": [null, null],
+    "check": ["The state is [1, 2]."]
+   }
+  }
+ ],
+ "companions": [
+  {"id": "import-refusals", "text": "Wrong model, wrong first state, unreadable checkpoint name, failed write."}
+ ],
+ "must_fail": []
+}

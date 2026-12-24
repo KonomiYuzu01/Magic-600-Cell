@@ -1,0 +1,89 @@
+{
+ "format": "m600-k2-script/1",
+ "id": "B11",
+ "task": "M11",
+ "title": "Find the tools",
+ "start": {
+  "text": "A Full session with several history entries, default settings.",
+  "sessions": {"solve": {"state": "h3", "moves": ["entry 1", "entry 2", "entry 3"], "layout": []}}
+ },
+ "twin": "Typed command names that work while the visible control is hidden.",
+ "operands": {
+  "control": {"type": "TermOrCommandId", "given_by": "brief", "value": null, "until": "P10"},
+  "earlier": {"type": "JournalEntry", "given_by": "script", "value": null, "until": "P10"}
+ },
+ "steps": [
+  {
+   "id": "0",
+   "act": "start the program on the given session folder",
+   "mark": "0",
+   "needs": "P2",
+   "expect": {
+    "outcome": "done",
+    "state": "h3",
+    "moves": ["entry 3", null],
+    "layout": [null, null],
+    "check": ["G1 holds before anything else is done."]
+   }
+  },
+  {
+   "id": "1",
+   "command": "help.open",
+   "key": "F1",
+   "on": "the named control",
+   "mark": "S",
+   "needs": "P0",
+   "arguments": {"topic": {"operand": "control"}},
+   "expect": {
+    "outcome": "done",
+    "state": "h3",
+    "moves": ["entry 3", null],
+    "layout": [null, null],
+    "check": ["Its help is open and no other."]
+   }
+  },
+  {
+   "id": "2",
+   "command": "density.preset.set",
+   "mark": "R",
+   "needs": "C2",
+   "arguments": {"preset": {"free": "a denser step, by the visible control"}},
+   "expect": {
+    "outcome": "done",
+    "state": "h3",
+    "moves": ["entry 3", null],
+    "layout": ["density", null],
+    "check": ["One layout step."]
+   }
+  },
+  {
+   "id": "3",
+   "command": "view.open",
+   "on": "an earlier entry in the history view",
+   "mark": "S",
+   "needs": "P3",
+   "arguments": {"view": {"program": "new view"}, "source": {"operand": "earlier"}},
+   "gives": {"view": "ViewId"},
+   "expect": {
+    "outcome": "done",
+    "state": "h3",
+    "moves": ["entry 3", null],
+    "layout": ["density", null],
+    "check": ["Two bindings and two pictures: the earlier state beside the present one."]
+   }
+  }
+ ],
+ "companions": [
+  {
+   "id": "every-visible-row-answers",
+   "text": "Every visible row in every context works, or refuses with a reason that helps."
+  }
+ ],
+ "must_fail": [
+  {
+   "id": "hidden-density-control",
+   "change": "The density control is hidden and its handler is left in place.",
+   "fails_at": "2"
+  }
+ ]
+}
