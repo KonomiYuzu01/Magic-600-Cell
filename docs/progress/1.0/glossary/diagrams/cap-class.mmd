@@ -1,0 +1,6 @@
+flowchart LR
+  S[cap status] -->|blocked| B[blocked]
+  S -->|admissible| N{N_c}
+  N -->|"N_c = 0"| C[closed]
+  N -->|"N_c = floor, above 0"| F[at floor]
+  N -->|"N_c above floor"| A[above floor]
