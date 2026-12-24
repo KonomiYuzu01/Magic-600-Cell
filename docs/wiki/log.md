@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | Nine conflicts of the new notation settled
+Recorded in [owner-decisions-2026-12-24-notation-conflicts](decisions/owner-decisions-2026-12-24-notation-conflicts.md): nine of the draft's twelve conflicts with frozen clauses, each as recommended; the written form of names and turns stays open.
+
 ## [2026-12-24] decision | The wiring that no pick affects starts now
 Beside the owner's picking, wiring packages P0 and P1 start first, then P2, P3, P8 and C1 side by side; icons, layout, look and wording wait for the picks ([decision](decisions/owner-decisions-2026-12-24-k2-wiring-now.md)).
 

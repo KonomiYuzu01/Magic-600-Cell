@@ -74,8 +74,9 @@ address that can be copied and read back (`work/experiments/magic600-04/mathemat
 on paper only: rows U2-038 to U2-044 of the [dispositions](dispositions/dispositions.md) and the rows `view.names` and `object.copy`, which no
 code serves.
 
-- **Not touched by the picks:** the calculation in the engine's layers, checked name by name against 0.4's module, `object.copy` in both forms,
-  and reading an address back. A stale, partial or ambiguous address is refused, never guessed. A position's address says nothing about its
+- **Not touched by the picks:** the calculation in the engine's layers, checked over every position and slot of the model, `object.copy` in
+  both forms, and reading an address back. The written form is being settled anew and 0.4's is input only; the package starts when the owner
+  has decided it ([nine related points](../../wiki/decisions/owner-decisions-2026-12-24-notation-conflicts.md) are decided). A stale, partial or ambiguous address is refused, never guessed. A position's address says nothing about its
   occupant, and a region word is not a setup.
 - **Waits for the picks:** where and how a name appears (`view.names`, inspector, lists).
 - Canonical ids, labels and the model identity do not change. Colour names a class, never one cell or piece
