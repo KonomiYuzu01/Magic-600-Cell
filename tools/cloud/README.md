@@ -183,7 +183,7 @@ Three ways out, each beyond track E:
 2. **A Remote Desktop session to the VM itself at 2000x1200**, with the GPU used for remote sessions. Cost: a new
    session model (the logon, the run task, the foreground rule, the warm-up and the probe), and a new rehearsal.
 3. **A new J0 draw by the owner at a resolution the VM holds** (for example 1880x1080). This changes J0's protocol, so
-   it needs Fable and the owner.
+   it needs Astra and the owner.
 
 ## The cost cap
 

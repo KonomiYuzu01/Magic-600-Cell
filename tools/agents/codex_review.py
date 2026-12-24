@@ -5,9 +5,9 @@
   python tools/agents/codex_review.py --kind implement --packet <file>
   python tools/agents/codex_review.py --cleanup <call-id> [<call-id> ...]
   python tools/agents/codex_review.py --kind review --packet <file> --effort ultra
-  python tools/agents/codex_review.py --kind review --packet <file> --model gpt-6-astra
+  python tools/agents/codex_review.py --kind review --packet <file> --model gpt-6.2-sol
   python tools/agents/codex_review.py --kind review --packet <file> --speed fast
-  python tools/agents/codex_review.py --kind review --packet <file> --model gpt-6-astra --effort ultra --gate day7-go-no-go
+  python tools/agents/codex_review.py --kind review --packet <file> --effort ultra --gate day7-go-no-go
   python tools/agents/codex_review.py --kind review --packet <file> --model gpt-6.2-astra
 
 The wrapper passes the model, effort and speed tier explicitly and accepts no
@@ -52,16 +52,16 @@ LEDGER = ROOT / "work" / "loop-memory" / "ledgers" / "codex.jsonl"
 WORKTREES = ROOT / "work" / "worktrees"
 CRITICAL_PATHS = ROOT / "tools" / "agents" / "critical_paths.json"
 
-MODELS = ("gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra")
-DEFAULT_MODEL = "gpt-6.1-sol"
+MODELS = ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6-astra")
+DEFAULT_MODEL = "gpt-6.3-astra"
 EFFORTS = ("high", "xhigh", "max", "ultra")
 DEFAULT_EFFORT = "max"
-# Owner, 19 November 2026: the 6.2 models keep the owner's default thinking levels, Astra "Extra" (xhigh) and Sol
-# "Max". Every other model defaults to max. The resolved effort is always passed to Codex explicitly.
-MODEL_DEFAULT_EFFORTS = {"gpt-6.2-astra": "xhigh", "gpt-6.2-sol": "max"}
+# Owner, 23 December 2026: 6.3 Astra, the default model, and 6.2 Sol run at "Extra" (xhigh), as 6.2 Astra has since
+# 19 November. Every other model defaults to max. The resolved effort is always passed to Codex explicitly.
+MODEL_DEFAULT_EFFORTS = {"gpt-6.3-astra": "xhigh", "gpt-6.2-astra": "xhigh", "gpt-6.2-sol": "xhigh"}
 GATES = ("day7-go-no-go", "migration-format-freeze", "architecture-freeze")
-# Owner, 30 November 2026: a gate ruling runs on either Astra, still at --effort ultra and the standard tier.
-GATE_MODELS = ("gpt-6-astra", "gpt-6.2-astra")
+# A gate ruling runs on Astra, 6.3 by default (owner, 23 December 2026), at --effort ultra and the standard tier.
+GATE_MODELS = ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra")
 # Every run sets the tier explicitly so an inherited user preference cannot change it.
 SPEEDS = {"standard": "default", "fast": "fast"}
 HEADER_RE = {
@@ -78,13 +78,15 @@ SUBSCRIPTION_OVERRIDES = ["-c", 'model_provider="openai"', "-c", 'forced_login_m
 # sandbox backend must then be named, or Codex falls back to a mode that rejects every command, even file reads.
 # The unelevated backend needs no administrator setup; it enforces filesystem boundaries but not a network firewall.
 USER_CONFIG_ISOLATION = ["--ignore-user-config"] + (["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else [])
-# The user config is not the only source of MCP servers. Codex 0.171 turns these features on by default: with a ChatGPT
+# The user config is not the only source of MCP servers. Codex 0.180 turns these features on by default: with a ChatGPT
 # sign-in, `plugins` loads the plugins installed on the account (listed by the ChatGPT backend and cached under
 # CODEX_HOME/plugins) and starts their MCP servers outside the sandbox; `apps` connects the hosted ChatGPT connector
 # MCP endpoint; `skill_mcp_dependency_install` adds the MCP servers that a mentioned skill declares. Disabling
-# `remote_plugin` alone leaves installed plugins running. --disable rejects an unknown name, so a renamed feature fails
-# the call instead of being skipped silently.
-ISOLATED_FEATURES = ("plugins", "apps", "remote_plugin", "skill_mcp_dependency_install")
+# `remote_plugin` alone leaves installed plugins running. The browser and computer-use features act on the desktop and
+# the network, and `hooks` runs configured commands, all outside the sandbox. --disable rejects an unknown name, so a
+# renamed feature fails the call instead of being skipped silently.
+ISOLATED_FEATURES = ("plugins", "apps", "remote_plugin", "skill_mcp_dependency_install", "browser_use",
+                     "browser_use_external", "in_app_browser", "computer_use", "hooks")
 MCP_ISOLATION = [arg for feature in ISOLATED_FEATURES for arg in ("--disable", feature)]
 # Anchored to the CLI's own warning line: file contents Codex reads also appear in its log.
 TIER_DROPPED_RE = re.compile(r"^warning: Configured service tier `[^`]+` is not advertised", re.M)

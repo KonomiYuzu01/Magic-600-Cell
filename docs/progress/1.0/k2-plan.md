@@ -16,6 +16,22 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - A second wiring round follows the art and refinement round.
 - The art and refinement round is K2's largest step and gets the most depth.
 
+## What the owner set on 23 December 2026
+
+[Decision](../../wiki/decisions/owner-decisions-2026-12-23-final-sprint.md). Where it differs from the text below, it wins.
+
+- Before K2 starts, the owner finishes step 1 and reads a study of Hyperspeedcube 2.0 against ADR-D03. The study's
+  proposals are candidates for K2's steps; ADR-D03 stays frozen. K2 then waits for the owner's word.
+- Astra takes the work this plan gave to Fable: the solver-agent hand-over packet and the check of the driver and the
+  prompts.
+- The full frame-rate gate, run 1 and run 2 run on the owner's RTX 4080 Super machine. The thresholds are unchanged,
+  the evidence names the GPU, and an acceptance script that takes `-Adapter` gets the adapter's full name.
+- Open work before that gate: `tools/perf/d02/gate_conditions.py` accepts no memory clock above 8001 MHz, the stock
+  value of the RTX 4070 Laptop GPU, and `nvidia-smi` reports a maximum of 11501 MHz for the RTX 4080 Super. As it is,
+  the overclock check would refuse every run there. It needs a stock clock for each GPU, with a test.
+- The Claude Platform credit of USD 100 may pay for part of the solver agent, under a hard cap in code and after one
+  reported estimate.
+
 ## The steps, in order
 
 0. **Entry.** K2 starts when ADR-D03 and LP6 are both done. LP6 froze on 6 December 2026. Before step 3, a backend
@@ -109,7 +125,7 @@ carries no number, so the step numbers here keep their meaning.
    - the six flows pass end to end;
    - the full frame-rate gate passes on the owner's machine;
    - every row from run 1 is closed;
-   - the driver and the prompts are frozen, built only from tested modules, checked by Fable and dry-run on a free
+   - the driver and the prompts are frozen, built only from tested modules, checked by Astra and dry-run on a free
      runner.
 8. **Rehearsal** on GCP with subscription agents and no API: run 2's benchmark, prompts and driver at reduced scale.
    It must pass; otherwise the work returns to step 6. Its results are functional evidence only, and a cloud GPU
@@ -136,13 +152,13 @@ of the program. So:
    or step 6, and an art landing may not turn one red.
 3. Run 2 starts only through its entry gate (step 7).
 4. The rehearsal (step 8) runs run 2's exact inputs before run 2 and must pass.
-5. The driver and the prompts are frozen before the rehearsal, built only from tested modules, checked by Fable and
+5. The driver and the prompts are frozen before the rehearsal, built only from tested modules, checked by Astra and
    dry-run on a free runner. The same holds for run 1.
 6. Defects that the runs find are fixed in the product, each with a test, never by coaching the agents.
 
 ## The formal runs on the owner's machine
 
-- Run 1 and run 2 run locally on the owner's machine (Windows, RTX 4070 Laptop GPU). Their results are actual
+- Run 1 and run 2 run locally on the owner's machine (Windows, RTX 4080 Super). Their results are actual
   Windows/DirectX evidence for that build. Performance claims still need the PresentMon gate.
 - The owner starts each run from commands the integrator gives, after a read-only preflight. The integrator does not
   attach to the owner's computer.

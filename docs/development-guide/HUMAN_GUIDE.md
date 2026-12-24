@@ -15,11 +15,11 @@ This guide is for the owner and any person working on the project. Agents follow
 
 **What the agents do on their own**
 - Claude Opus plans, edits, runs checks and commits. It is the only agent that changes the main worktree.
-- Since 30 November 2026 the sprint rules apply until 1.0 is released: Codex reviews only large content, at most one round per item until you say otherwise; Claude implements; a code change on a critical path gets one read per pull request by a fresh Claude subagent or Gemini; Gemini helps within its pools and GCP runs heavy jobs. The next three points describe the full review rules, which return when you end the sprint rules.
-- Codex reviews every non-trivial plan and every candidate change, read-only, at `max` effort. GPT-6.1 Sol handles routine work. Codex Astra reviews critical, behaviour, contract and design changes, handles escalations and audits, and gives the three final rulings: the stage 2.4 day-7 go/no-go, the migration format freeze and the 1.0 architecture freeze.
+- Since 30 November 2026 the sprint rules apply until 1.0 is released, as you revised them on 23 December 2026: Claude Opus integrates and merges; Codex Astra implements, reviews, decides and solves a large part of the remaining work, with no limit on rounds; Gemini and the Antigravity app take small parts; the three check each other from independent conclusions; a code change on a critical path gets one read per pull request by a model that did not write it; GCP runs only long or heavy jobs. The next two points describe the full review rules, which return when you end the sprint rules.
+- Codex reviews every non-trivial plan and every candidate change, read-only. GPT-6.3 Astra is the default model and GPT-6.2 Sol handles simple work. Codex Astra reviews critical, behaviour, contract and design changes, handles escalations and audits, and gives the three final rulings: the stage 2.4 day-7 go/no-go, the migration format freeze and the 1.0 architecture freeze.
 - Each candidate gets one full review and at most two short verification rounds; remaining blockers come to you as a decision. Every plan check and review runs on the fast tier; only the three final rulings, joint attacks and escalations use the standard tier.
 - Codex also writes code alongside Claude, each packet in its own sandboxed worktree; Claude reviews and merges, and no one reviews their own code. On Windows without administrator setup the sandbox blocks file writes outside the worktree but not network access.
-- Fable, a Claude subagent, joins when a problem resists repeated attempts. Since 15 November 2026 it also runs the three read-only tasks you approved for LP2, one at a time: attacks on the checker, crash tests for the session store and the kernel's differential tests. It finds problems; Claude Opus writes the tests and the fixes.
+- Fable is no longer used (you decided this on 23 December 2026). Codex Astra takes the problems that resist repeated attempts, and Claude or Gemini takes them when the failing work was Astra's.
 - Missing tools from the approved list are installed automatically once you have approved the installer (section 3).
 
 **What they must ask you** (full list in `AGENTS.md`, "Ask the owner")
@@ -36,7 +36,7 @@ This guide is for the owner and any person working on the project. Agents follow
 
 **Budgets**
 - Paid API use is capped cumulatively at USD 100, then 150, then 300. Agents stop and ask before a ceiling is raised. Subscription usage never switches to paid API automatically.
-- Your Claude plan is Ultra. Agents keep Opus for planning and integration, hand broad searches to subagents, and keep reviews small; Codex, which uses your ChatGPT plan, reviews only large content. Gemini has its own budget of about GBP 71 in three pools, and your GCP credit runs heavy jobs on Spot machines with a run-time cap.
+- Your Claude plan is Ultra. Agents keep Opus for planning and integration, hand broad searches to subagents, and keep reviews small; Codex, which uses your ChatGPT plan and its credits but never the paid OpenAI API, takes a large part of the work. Gemini has its own budget of about GBP 71 in three pools, and your GCP credit runs heavy jobs on Spot machines with a run-time cap.
 
 **Stopping a loop**
 - Press Esc in Claude Code to interrupt. The project's Stop hook blocks a stop at most twice per session and then lets the agent stop honestly as "inconclusive".
@@ -48,7 +48,7 @@ This guide is for the owner and any person working on the project. Agents follow
 
 ## 3. First-time setup on Windows
 
-Prerequisites you install yourself: 64-bit CPython 3.11 or later, Git for Windows, Node.js 22 or later, and the Codex CLI (`npm install -g @openai/codex@0.159.0`).
+Prerequisites you install yourself: 64-bit CPython 3.11 or later, Git for Windows, Node.js 22 or later, and the Codex CLI (`npm install -g @openai/codex@0.180.0`).
 
 1. Open a terminal in the repository and run:
    ```powershell
@@ -60,7 +60,7 @@ Prerequisites you install yourself: 64-bit CPython 3.11 or later, Git for Window
    codex login
    codex debug models
    ```
-   `gpt-6.1-sol` and `gpt-6-astra` should both be listed. Optionally set the same defaults in `%USERPROFILE%\.codex\config.toml`: `model = "gpt-6.1-sol"` and `model_reasoning_effort = "max"`. The review wrapper passes these explicitly anyway.
+   `gpt-6.3-astra` and `gpt-6.2-sol` should both be listed. Optionally set the same defaults in `%USERPROFILE%\.codex\config.toml`: `model = "gpt-6.3-astra"` and `model_reasoning_effort = "xhigh"`. The review wrapper passes these explicitly anyway.
 3. Pin the Windows packages you want (this records the exact version and installer hash from winget):
    ```powershell
    python tools/toolchain/bootstrap.py pin drawio
@@ -80,7 +80,7 @@ Prerequisites you install yourself: 64-bit CPython 3.11 or later, Git for Window
 
 ## 4. Daily loop with Claude and Codex
 
-Under the sprint rules of 30 November 2026, step 3 below does not run and step 5 runs once, only for large content: a code change on a critical path gets one read per pull request by a fresh Claude subagent or Gemini, and escalations go to Fable.
+Under the sprint rules, as revised on 23 December 2026, steps 3 and 5 below run when the integrator judges that a task needs them: a code change on a critical path always gets one read per pull request by a model that did not write it, and escalations go to Astra, or to Claude or Gemini when the failing work was Astra's.
 
 1. Start a session. Claude reads the session summary, the briefing and the wiki index.
 2. Give the task in your own words. Say what "done" means if you can.
@@ -89,7 +89,7 @@ Under the sprint rules of 30 November 2026, step 3 below does not run and step 5
 5. Codex reviews the current candidate. Claude answers every finding: **adopt**, **reject with evidence** or **needs verification**.
 6. Claude updates the wiki and commits. Critical files are committed only after a valid review or your explicit exception.
 
-When something keeps failing: after three real attempts Codex diagnoses independently; after two more, Fable is called; the hardest problems get a "joint attack" where Codex and Fable analyse the same packet separately and an experiment decides.
+When something keeps failing: after three real attempts Codex diagnoses independently; after two more, the solver is called (Astra, or Claude or Gemini when the work was Astra's); the hardest problems get a "joint attack" where two models analyse the same packet separately and an experiment decides.
 
 ## 5. The knowledge wiki
 

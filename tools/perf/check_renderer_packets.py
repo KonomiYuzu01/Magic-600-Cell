@@ -101,9 +101,11 @@ def check(directory=DIRECTORY):
                     problems.append(f'{path}: allowed_files must stay under work/experiments/renderer-')
         elif codex_review.CONTRACT_RE.search(text):
             problems.append(f'{path}: a contract block is only allowed with --kind implement')
-        if ('--gate' in text and ('--model gpt-6-astra' not in text or '--effort ultra' not in text
+        # Without --model the wrapper runs its default model, so that one must be a gate model too.
+        models = re.findall(r'--model ([\w.-]*\w)', text) or [codex_review.DEFAULT_MODEL]
+        if ('--gate' in text and (not set(models) & set(codex_review.GATE_MODELS) or '--effort ultra' not in text
                                   or '--speed fast' in text)):
-            problems.append(f'{path}: --gate requires --model gpt-6-astra --effort ultra and forbids --speed fast')
+            problems.append(f'{path}: --gate requires an Astra gate model and --effort ultra, and forbids --speed fast')
         if any(path.name.startswith(f'E-2.4-{number:02d}-') for number in range(1, 6)):
             if 'renderer_gate.py' not in text:
                 problems.append(f'{path}: missing renderer_gate.py')

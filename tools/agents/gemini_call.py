@@ -3,11 +3,11 @@
   python tools/agents/gemini_call.py --task code-read --prompt-file <path> [--file <path> ...]
       [--allow-ignored <path> ...] [--out <file>] [--max-output-tokens N] [--hard-cap-gbp X] [--dry-run]
 
-tools/agents/gemini_models.json maps each task to its pool and model (owner, 30 November 2026). The review pool runs
-code-read (routine critical-path reads), ui-check and text-check on gemini-4-neon, and deep-read (large content: a
-line's finished candidate, a freeze, a core interface) and debug on gemini-4-carbon; the solver pool runs
-solver-assist on gemini-4-carbon and stage3-batch on gemini-4-neon; the stage4 pool runs stage4-copy on gemini-4-neon.
-The file also holds each model's thinking level (HIGH for both), which every request sets explicitly, its dated USD
+tools/agents/gemini_models.json maps each task to its pool and model (owner, 23 December 2026). The review pool runs
+code-read (routine critical-path reads), deep-read (large content: a line's finished candidate, a freeze, a core
+interface), debug and ui-check on gemini-4-neon, and text-check and simple (small, well-defined work) on
+gemini-helium; the solver pool runs solver-assist and stage3-batch, and the stage4 pool stage4-copy, on gemini-4-neon.
+The file also holds each model's thinking level (HIGH for all), which every request sets explicitly, its dated USD
 prices (a call is priced on its UTC day), the share of the input price that cached input bills at, the exchange rate
 and the GBP pools. The key is read from GEMINI_API_KEY only when a request is made and travels only in
 the x-goog-api-key header: never in a URL, the ledger or any output, and error text is scrubbed of it.
@@ -110,7 +110,7 @@ KEY_ENV = "GEMINI_API_KEY"
 THINKING_LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
 TIMEOUT = {"countTokens": 60, "generateContent": 1200}  # seconds; the long-decode guide asks for 20 minutes
 DEFAULT_MAX_OUTPUT = 65536  # thinking and answer together, across every hop
-HOP_TOKENS = 32768  # gemini-4-carbon's per-request cap without streaming; gemini-4-neon's is 65536
+HOP_TOKENS = 32768  # gemini-4-carbon's per-request cap without streaming; gemini-4-neon's and gemini-helium's is 65536
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif", ".avif": "image/avif"}
 DENIED_PARTS = ("*.db", "*.sqlite*", "*-wal", "*-shm", ".env*", "*.key", "*.pem", "*credential*", "*secret*")

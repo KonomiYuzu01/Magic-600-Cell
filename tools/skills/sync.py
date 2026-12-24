@@ -95,7 +95,7 @@ def update_lock(lock: dict) -> None:
             entry["digest"] = tree_digest(contained(SOURCE / name))
         except ValueError as exc:
             raise SystemExit(f"{name}: {exc}")
-    contained(LOCK).write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8")
+    contained(LOCK).write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def main(argv=None) -> int:

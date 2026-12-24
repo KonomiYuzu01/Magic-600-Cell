@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-23] decision | The final sprint's division of work
+Opus stays the integrator, Codex Astra 6.3 takes a large part of the remaining work and all of Fable's, Gemini and the Antigravity app take small parts, and the three check each other from independent conclusions; the frame-rate gate and both formal solver-agent runs move to an RTX 4080 Super machine with unchanged thresholds, and a Hyperspeedcube 2.0 study comes before K2 ([decision](decisions/owner-decisions-2026-12-23-final-sprint.md)).
+
 ## [2026-12-11] decision | The release moves two weeks
 The owner judged the target of 20 December 2026 out of reach and moved it two weeks: 1.0 is released before 3 January 2027, while the sprint rules, the order of the work, the K2 plan and the budgets stay as they are ([decision](decisions/owner-decisions-2026-12-11-release-target.md)).
 

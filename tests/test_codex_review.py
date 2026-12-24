@@ -162,7 +162,7 @@ class CodexReviewTests(unittest.TestCase):
         meta = self.only_meta()
         self.assertTrue(meta["valid"])
         self.assertEqual(meta["verdict"], "pass")
-        self.assertEqual(meta["resolved"], {"model": "gpt-6.1-sol", "effort": "max", "sandbox": "read-only", "provider": "openai"})
+        self.assertEqual(meta["resolved"], {"model": "gpt-6.3-astra", "effort": "xhigh", "sandbox": "read-only", "provider": "openai"})
         entry = self.last_ledger()
         self.assertEqual(entry["outcome"], "pass")
         self.assertIsNone(entry["cost"]["usd"])  # unknown cost is null, never zero
@@ -211,9 +211,10 @@ class CodexReviewTests(unittest.TestCase):
         self.assertEqual(entry["requested"]["model"], "gpt-6-astra")
         self.assertIsNone(entry["gate"])
 
-    def test_6_2_models_use_the_owners_default_efforts(self):
-        cases = [(["--model", "gpt-6.2-astra"], "gpt-6.2-astra", "xhigh"),
-                 (["--model", "gpt-6.2-sol"], "gpt-6.2-sol", "max"),
+    def test_models_use_the_owners_default_efforts(self):
+        cases = [([], "gpt-6.3-astra", "xhigh"),
+                 (["--model", "gpt-6.2-astra"], "gpt-6.2-astra", "xhigh"),
+                 (["--model", "gpt-6.2-sol"], "gpt-6.2-sol", "xhigh"),
                  (["--model", "gpt-6.2-astra", "--effort", "max"], "gpt-6.2-astra", "max"),
                  (["--model", "gpt-6-astra"], "gpt-6-astra", "max")]
         for extra, model, effort in cases:
@@ -225,8 +226,8 @@ class CodexReviewTests(unittest.TestCase):
                 self.assertEqual(entry["requested"]["effort"], effort)
                 self.assertEqual(entry["resolved"]["effort"], effort)
 
-    def test_gates_run_on_either_astra(self):
-        for model in ("gpt-6-astra", "gpt-6.2-astra"):
+    def test_gates_run_on_any_astra(self):
+        for model in ("gpt-6.3-astra", "gpt-6.2-astra", "gpt-6-astra"):
             with self.subTest(model=model):
                 code, _ = self.run_wrapper("pass", "--model", model, "--effort", "ultra", "--gate", "architecture-freeze")
                 self.assertEqual(code, 0)
@@ -237,7 +238,7 @@ class CodexReviewTests(unittest.TestCase):
                 self.assertEqual(entry["resolved"]["effort"], "ultra")
 
     def test_policy_refusals_are_not_ledgered_as_model_calls(self):
-        code, _ = self.run_wrapper("pass", "--gate", "day7-go-no-go", "--effort", "ultra")  # gate without Astra
+        code, _ = self.run_wrapper("pass", "--model", "gpt-6.1-sol", "--gate", "day7-go-no-go", "--effort", "ultra")  # gate without Astra
         self.assertEqual(code, 2)
         self.assertFalse(codex_review.LEDGER.exists())
         self.run_wrapper("pass")
@@ -265,7 +266,8 @@ class CodexReviewTests(unittest.TestCase):
 
     def test_policy_refusals(self):
         cases = [
-            ["--gate", "day7-go-no-go", "--effort", "ultra"],            # gate without Astra
+            ["--model", "gpt-6.1-sol", "--gate", "day7-go-no-go", "--effort", "ultra"],  # gate without Astra
+            ["--gate", "day7-go-no-go"],                                 # gate at the default model's xhigh
             ["--model", "gpt-6-astra", "--gate", "day7-go-no-go"],       # gate below ultra
             ["--model", "gpt-6.2-sol", "--effort", "ultra", "--gate", "day7-go-no-go"],  # gate on Sol
             ["--model", "gpt-6.2-astra", "--gate", "day7-go-no-go"],     # gate at 6.2 Astra's default xhigh
@@ -298,11 +300,11 @@ class CodexReviewTests(unittest.TestCase):
         finally:
             codex_review.run_codex = original
         cmd = seen["cmd"]
-        self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.1-sol")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "gpt-6.3-astra")
         self.assertIn('service_tier="default"', cmd)  # standard tier, always explicit
         self.assertIn('model_provider="openai"', cmd)
         self.assertIn('forced_login_method="chatgpt"', cmd)
-        self.assertIn('model_reasoning_effort="max"', cmd)
+        self.assertIn('model_reasoning_effort="xhigh"', cmd)
         self.assertEqual(cmd[cmd.index("--sandbox") + 1], "read-only")
         self.assertIn("--ignore-user-config", cmd)  # no user MCP servers, plugins or sandbox settings
         if os.name == "nt":
@@ -324,8 +326,10 @@ class CodexReviewTests(unittest.TestCase):
         for cmd in seen:
             after_exec = cmd[cmd.index("exec") + 1:]
             pairs = [after_exec[i:i + 2] for i in range(len(after_exec) - 1)]
-            for feature in ("plugins", "apps", "remote_plugin", "skill_mcp_dependency_install"):
-                self.assertIn(["--disable", feature], pairs)  # account plugins and hosted connectors start MCP servers
+            # Account plugins and hosted connectors start MCP servers; browser, computer use and hooks act outside the sandbox.
+            for feature in ("plugins", "apps", "remote_plugin", "skill_mcp_dependency_install", "browser_use",
+                            "browser_use_external", "in_app_browser", "computer_use", "hooks"):
+                self.assertIn(["--disable", feature], pairs)
 
 
 class TimeoutTest(unittest.TestCase):
