@@ -47,7 +47,7 @@ public static class BlockKeys
     public const string NextRow = "target.block.next", AddRow = "block.add_current", RemoveRow = "block.remove";
     public const string ProtectRow = "protection.position.protect", ReleaseRow = "protection.position.release";
     public const string OrbitSetRow = "protection.orbit.set", OrbitUnlockRow = "protection.orbit.unlock";
-    public const string NoTarget = "no Target is named", BadPosition = "it needs a position such as p0412", BadOrbit = "it needs an orbit from O00 to O34";
+    public const string NoTarget = "no Target is named", BadPosition = SolvingDemo.NeedsPosition, BadOrbit = "it needs an orbit from O00 to O34";
 
     public static bool Handles(string command) => command is NextRow or AddRow or RemoveRow or ProtectRow or ReleaseRow or OrbitSetRow or OrbitUnlockRow;
 

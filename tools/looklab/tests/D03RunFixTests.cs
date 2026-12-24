@@ -36,12 +36,12 @@ internal static partial class Program
         Check(target.Contains("target.current.set|") && target.Contains("target.frame.set|"), "\"target\" does not find the Set Target rows: " + string.Join(", ", target));
         Check(!target.Contains("target.next.set|"), "\"target\" found Set Next by its id");
         Equal(model.Rows("arget").Count, 0, "a part of a word matched");
-        Sequence(Ids("current.set"), new[] { "target.current.set|" }, "a query in id form does not find its row by the id");
+        Sequence(Ids("current.set"), new[] { "target.current.set|", "target.current.set|next" }, "a query in id form does not find its row and the E key's by the id");
         Sequence(Ids("Set Target"), new[] { "target.current.set|" }, "\"Set Target\" is not Set Target's row alone");
         Sequence(Ids("buffer.assign"), new[] { "buffer.assign|" }, "\"buffer.assign\" is not its row without an argument alone");
         // Each word takes a word of its own: "buffer b" is Assign Buffer A or B and the B key's row, not the A key's.
         string[] buffer = Ids("buffer b");
-        Check(buffer.Contains("buffer.assign|") && buffer.Contains("buffer.assign|B") && !buffer.Contains("buffer.assign|A"), "\"buffer b\" lists " + string.Join(", ", buffer));
+        Check(buffer.Contains("buffer.assign|") && buffer.Contains("buffer.assign|B:next") && !buffer.Contains("buffer.assign|A:next"), "\"buffer b\" lists " + string.Join(", ", buffer));
         string[] every = Ids("");
         Sequence(target, every.Where(id => target.Contains(id)), "the match ranked the rows");
         Check(model.Rows("wanted").Any(r => r.Command == "target.current.set") && model.Rows("bookmark").Any(r => r.Command == "target.next.set"), "the shipped words no longer find their rows");
@@ -104,7 +104,7 @@ internal static partial class Program
         PaletteRow Row(PaletteModel m, string command, string? argument) => m.Rows("").First(r => r.Command == command && r.Argument == argument);
         Check(model.Lacks(Row(model, "target.current.set", null)) && model.Lacks(Row(model, "buffer.assign", null)) && model.Lacks(Row(model, ObjectRows.LocateRow, null)),
             "a row that needs its argument does not say so");
-        Check(!model.Lacks(Row(model, "orbit.switch", null)) && !model.Lacks(Row(model, "buffer.assign", "B")) && !model.Lacks(Row(model, "session.undo", null)),
+        Check(!model.Lacks(Row(model, "orbit.switch", null)) && !model.Lacks(Row(model, "buffer.assign", "B:next")) && !model.Lacks(Row(model, "target.current.set", "next")) && !model.Lacks(Row(model, "session.undo", null)),
             "a row that runs as it is lacks an argument");
         Check(!plain.Lacks(Row(plain, "target.current.set", null)), "a host with no forms changed");
         string entry = PaletteModel.Entry("target.current.set");
@@ -113,8 +113,8 @@ internal static partial class Program
             "argument entry does not list the row waiting for its argument");
         Check(model.Find(entry + "p0412") is { Count: 1 } named && named[0] is { Command: "target.current.set", Argument: "p0412" } && !model.Lacks(named[0]),
             "argument entry does not take the typed position");
-        Equal(model.Form("target.current.set")?.Words, "a position such as p0412", "the help's words for Set Target");
-        foreach (string line in new[] { "target.current.set();", "> target.current.set", "buffer.assign()", "object.locate();" })
+        Equal(model.Form("target.current.set")?.Words, "a position p####", "the help's words for Set Target");
+        foreach (string line in new[] { "target.current.set();", "> target.current.set", "buffer.assign()", "buffer.assign(\"B\");", "object.locate();" })
             Check(model.Lacking(line) != null, "a typed call without its argument is not refused: " + line);
         foreach (string line in new[] { "target.current.set(\"p0412\");", "> buffer.assign B p3599", "orbit.switch();", "session.undo();" })
             Equal(model.Lacking(line), null, "a typed call refused: " + line);
@@ -135,7 +135,7 @@ internal static partial class Program
             for (int press = 0; press < free.Length + 2; press++)
             {
                 int? from = role == "A" ? state.BufferA : state.BufferB;
-                Equal(demo.AssignBufferPassing(role), null, $"{role} pressed {press + 1} time(s)");
+                Equal(demo.AssignBufferPassing(role + ":next"), null, $"{role} pressed {press + 1} time(s)");
                 int? now = role == "A" ? state.BufferA : state.BufferB;
                 Equal(now, (int?)free.Where(p => from == null || p > from).DefaultIfEmpty(free[0]).First(), $"{role}'s step from {from}");
                 Check(state.Problems().Count == 0 && state.Target == target && (role == "A" ? state.BufferB : state.BufferA) == other,
@@ -150,7 +150,7 @@ internal static partial class Program
         var end = new SolvingDemo(Atlas);
         Check(end.Show("endgame") && end.State.Unfinished().Count == 2, "the endgame state does not hold two unfinished positions");
         int? b = end.State.BufferB;
-        Equal(end.AssignBufferPassing("B"), "every unfinished position in this orbit is the Target or Buffer A", "B's step in the endgame");
+        Equal(end.AssignBufferPassing("B:next"), "every unfinished position in this orbit is the Target or Buffer A", "B's step in the endgame");
         Equal(end.State.BufferB, b, "a refused step moved Buffer B");
     }
 
@@ -160,7 +160,7 @@ internal static partial class Program
     {
         PaletteModel model = D03RunFixPalette(true);
         Check(model.Lacks(model.Rows("").First(r => r.Command == ObjectRows.LocateRow && r.Argument == null)), "Locate without its object is not asked for");
-        Equal(model.Form(ObjectRows.LocateRow)?.Example, "pc0012", "Locate's example");
+        Equal(model.Form(ObjectRows.LocateRow)?.Example, "pc####", "Locate's example");
         Equal(ObjectRows.Reason(new SolvingDemo(Atlas).State, null), ObjectRows.Form, "the handler's reason without an object");
         string solve = Repo("tools/looklab/app/Live/LabSolve.cs");
         Check(solve.Contains("ObjectRows.LocateRow when argument == null => null,", StringComparison.Ordinal)

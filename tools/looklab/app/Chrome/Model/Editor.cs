@@ -238,7 +238,8 @@ public static class OutputMarks
 }
 
 public enum RunState { Queued, Running, Done, Failed, Aborted }
-public sealed record RunItem(int Id, string Command, string Program, string Entry, ScriptKind Kind, int First, int Last, RunState State, double Progress);
+// Echo is the console line of the call that asked for the run, written when the run's turn comes, or null for none.
+public sealed record RunItem(int Id, string Command, string Program, string Entry, ScriptKind Kind, int First, int Last, RunState State, double Progress, string? Echo = null);
 
 // The visible run queue (ADR-D01.58): runs wait in order, one runs at a time, and Abort ends them all.
 public sealed class RunQueue
@@ -252,9 +253,9 @@ public sealed class RunQueue
     public event Action? Changed;
     public event Action<RunItem>? Finished;
 
-    public RunItem Enqueue(ScriptEntry entry, int first, int last)
+    public RunItem Enqueue(ScriptEntry entry, int first, int last, string? echo = null)
     {
-        var item = new RunItem(next++, entry.Command, entry.Program, entry.Name, entry.Kind, first, last, RunState.Queued, 0);
+        var item = new RunItem(next++, entry.Command, entry.Program, entry.Name, entry.Kind, first, last, RunState.Queued, 0, echo);
         items.Add(item);
         while (items.Count > Kept && items[0].State is not (RunState.Queued or RunState.Running)) items.RemoveAt(0);
         Safe.Raise(Changed);

@@ -1,0 +1,94 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>
+/// What a package's adapter works with (K2 wiring package P1), the same for each one. The shell gives it once, when the
+/// frame stands (<see cref="IShellAdapter.Attach"/>). Every call is on Godot's main thread, which is the host handle's.
+/// </summary>
+/// <param name="Frame">The frame: its panels, panes, views and lines.</param>
+/// <param name="Registry">The command rows with their display names.</param>
+/// <param name="Feed">What the session's receipts say: the history, the jobs, the picture, and every new receipt
+/// (<see cref="SessionFeed.Received"/>).</param>
+/// <param name="Library">The host library, or null in a window without the core.</param>
+/// <param name="Host">The host's handle, or zero without the core.</param>
+/// <param name="Why">The one question whether a row can run now: the reason why not, or null. Keys, the palette and every
+/// control ask it.</param>
+/// <param name="Run">Runs a row as the palette does: asks <paramref name="Why"/>, says a refusal, runs it. The last argument
+/// is the solver's action behind it, or null.</param>
+/// <param name="Send">Sends a row to the session's command layer with its arguments as JSON (m6h_invoke) and takes its
+/// receipt. The last argument is the solver's action behind it: without one, a row that commits or writes to the workspace
+/// is not sent. The answer says whether it was not sent, and why, runs on as a job, or ended; how a command ended is in
+/// its receipt alone (<see cref="SessionGate"/>).</param>
+/// <param name="Switched">The host now runs another session, or none (engine revision 0): the shell forgets the keys and
+/// the state it held for the earlier one and reads the new one's receipts.</param>
+internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, SessionFeed Feed, HostLibrary? Library, IntPtr Host,
+    Func<string, string?, string?> Why, Action<string, string?, UserEvent?> Run, Func<string, string, UserEvent?, SentCall> Send, Action<ulong> Switched);
+
+/// <summary>
+/// The part that every package's adapter shares. Each member has a default, which says "not in this build": a package
+/// overrides what it builds, and Shell.cs and ShellChrome.cs need no edit from it.
+/// </summary>
+internal interface IShellAdapter
+{
+    /// <summary>Why the package's service is not here, in plain words, or null once it is built. While it is not null
+    /// the shell gives the adapter no row.</summary>
+    string? Missing => ShellAdapters.NotBuilt;
+
+    /// <summary>Whether the package carries out this row. Asked before the shell's own rows, never in sample mode.</summary>
+    bool Handles(string command, string? argument) => false;
+
+    /// <summary>Why a row the package handles cannot run now, in plain words, or null.</summary>
+    string? Unavailable(string command, string? argument) => Missing;
+
+    /// <summary>Runs a row the package handles, after <see cref="Unavailable"/> answered null. <paramref name="asked"/> is
+    /// the solver's action that raised it, or null for a call that no action of the solver stands behind.</summary>
+    void Execute(string command, string? argument, UserEvent? asked) { }
+
+    /// <summary>The frame stands. Not called in a window without the frame (M600_CHROME).</summary>
+    void Attach(AdapterSeat seat) { }
+
+    /// <summary>One process step after its 3D frame; <paramref name="adopted"/> is the engine revision the frame drew.</summary>
+    void Step(ulong adopted) { }
+
+    /// <summary>The window closes: no host call after this one.</summary>
+    void Detach() { }
+}
+
+/// <summary>
+/// One adapter for each later package of K2's wiring round 1. Each is made in the package's own file, beside its
+/// interface: ShellAdapters.Lifecycle.cs (P2), ShellAdapters.Services.cs (P3), ShellAdapters.Research.cs (P8) and
+/// ShellAdapters.Overlay.cs (C1, C2).
+/// </summary>
+internal static partial class ShellAdapters
+{
+    public const string NotBuilt = RowWords.NotBuilt;
+
+    private static IShellAdapter[]? _all;
+    public static IReadOnlyList<IShellAdapter> All => _all ??= new IShellAdapter[] { Lifecycle, Services, Research, Overlay };
+
+    /// <summary>The built package that carries out this row, or null: then the shell's own rows answer for it. Sample mode
+    /// keeps its own rows.</summary>
+    public static IShellAdapter? Owner(string command, string? argument) =>
+        ShellChrome.SampleOn ? null : All.FirstOrDefault(adapter => adapter.Missing == null && adapter.Handles(command, argument));
+
+    /// <summary>Calls every adapter; one that throws is reported and never stops the shell's own work.</summary>
+    public static void Each(Action<IShellAdapter> call)
+    {
+        foreach (var adapter in All)
+        {
+            try
+            {
+                call(adapter);
+            }
+            catch (Exception error)
+            {
+                GD.PushError($"a package's adapter failed: {error.Message}");
+            }
+        }
+    }
+}

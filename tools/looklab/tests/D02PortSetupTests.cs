@@ -139,12 +139,12 @@ internal static partial class Program
         demo.Changed += () => search.Follow(demo.State);
         int target = demo.State.Target!.Value;
         Check(search.Run(demo.State, null) == null && search.Slot.State == SlotState.Ready, "the mid state's search did not complete");
-        Check(demo.SetTarget(null) == null && demo.State.Target != target, "the Target did not step");
+        Check(demo.SetTarget("next") == null && demo.State.Target != target, "the Target did not step");
         Check(search.Slot.State == SlotState.Stale && search.Current == null && search.RowLines().Count == 0, "the rows did not go stale with the Target");
         var draft = new OperationDraft(); draft.Append("twist(cell 3, axis 1, +1)");
         Check(search.Fill("1", draft, UserEvent.Click("Fill")) is { } stale && stale.Contains("stale", StringComparison.Ordinal), "a stale row was used");
         Check(demo.SetTarget(OrbitAtlas.Position(target)) == null && search.Slot.State == SlotState.Ready && search.Current != null, "back at its revision the result did not show again");
-        Check(demo.AssignBuffer("B") == null && search.Slot.State == SlotState.Stale, "the rows did not go stale with a buffer");
+        Check(demo.AssignBuffer("B:next") == null && search.Slot.State == SlotState.Stale, "the rows did not go stale with a buffer");
         SolvingState s = demo.State;
         string? wanted = search.Run(s, SetupSearch.WantedArgument);
         if (s.WantedAt is int at && at != s.Target)

@@ -241,20 +241,22 @@
     {
       "key": "E",
       "context": "global",
-      "command": "target.current.set"
+      "command": "target.current.set",
+      "argument": "next",
+      "label": "Target: the following unfinished position"
     },
     {
       "key": "A",
       "context": "global",
       "command": "buffer.assign",
-      "argument": "A",
+      "argument": "A:next",
       "label": "Buffer A: the following unfinished position"
     },
     {
       "key": "B",
       "context": "global",
       "command": "buffer.assign",
-      "argument": "B",
+      "argument": "B:next",
       "label": "Buffer B: the following unfinished position"
     },
     {

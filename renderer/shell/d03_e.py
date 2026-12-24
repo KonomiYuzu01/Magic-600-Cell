@@ -263,7 +263,7 @@ def built_macro() -> str:
 # was never moved (refused), and both zooms back, so the last picture is the opening's.
 LOCATE_BUILT = "lv1-locate"
 LOCATE_ROW, ZOOM_ROW, CENTER_ROW = "object.locate", "camera.zoom", "camera.center"
-LOCATE_FORM = "it takes a piece such as pc0012 or a position such as p0012 of the working orbit"
+LOCATE_FORM = "it takes a piece pc#### or a position p#### of the working orbit"
 NOT_PANNED = "Global's picture is in the middle of its pane already"
 ZOOM_STEP = 1.1
 ZOOMS = (("2", "Global", 2.0), ("local:out", "Local", 1 / ZOOM_STEP), (None, None, None), ("1", "Global", 1.0),

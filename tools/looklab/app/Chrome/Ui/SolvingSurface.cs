@@ -264,9 +264,9 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     {
         switch (slot)
         {
-            case "target": case "occupant": case "wanted": Safe.Raise(Command, "target.current.set", null); break;
-            case "buffer_a": Safe.Raise(Command, "buffer.assign", "A"); break;
-            case "buffer_b": Safe.Raise(Command, "buffer.assign", "B"); break;
+            case "target": case "occupant": case "wanted": Safe.Raise(Command, "target.current.set", "next"); break;
+            case "buffer_a": Safe.Raise(Command, "buffer.assign", "A:next"); break;
+            case "buffer_b": Safe.Raise(Command, "buffer.assign", "B:next"); break;
             case "target_frame": Safe.Raise(Command, "target.frame.set", null); break;
             case "residual": ToggleResidual(); break;
             default: Safe.Raise(Command, "target.next.activate", null); break;

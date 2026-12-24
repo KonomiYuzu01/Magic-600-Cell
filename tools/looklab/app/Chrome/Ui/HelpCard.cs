@@ -11,11 +11,14 @@ public static class HelpTopics
 
     public static void Mark(Control control, string topic) => control.SetMeta(Meta, topic);
 
-    public static string? At(Viewport viewport) => HelpCatalog.UnderCursor(Ancestors(viewport.GuiGetHoveredControl()));
+    public static string? At(Viewport viewport) => Of(viewport.GuiGetHoveredControl());
 
-    private static IEnumerable<string?> Ancestors(Control? hovered)
+    // The topic of a control, or of the nearest of its parents that has one.
+    public static string? Of(Control? control) => HelpCatalog.UnderCursor(Ancestors(control));
+
+    private static IEnumerable<string?> Ancestors(Control? start)
     {
-        for (Node? node = hovered; node != null; node = node.GetParent())
+        for (Node? node = start; node != null; node = node.GetParent())
             if (node is Control control && control.HasMeta(Meta)) yield return control.GetMeta(Meta).AsString();
     }
 }

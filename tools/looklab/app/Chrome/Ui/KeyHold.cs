@@ -11,6 +11,9 @@ public sealed partial class KeyHold : Node
     private string? held;
     private Action? release;
     public string? HeldKey => held;
+    // K2 P0 (R4 of ADR-D03's acceptance): the window lost the focus, for a host whose own held keys (a radial menu's, the
+    // key map's) must be let go with it.
+    public event Action? FocusLost;
 
     public void Hold(string key, Action onRelease)
     {
@@ -41,6 +44,7 @@ public sealed partial class KeyHold : Node
     public override void _Notification(int what)
     {
         if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) Release();
+        if (what is (int)NotificationWMWindowFocusOut or (int)NotificationApplicationFocusOut) Safe.Raise(FocusLost);
     }
 
     public override void _ExitTree() => Release();
