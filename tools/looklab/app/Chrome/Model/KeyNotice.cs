@@ -42,6 +42,11 @@ public static class KeyNotice
         return said.Length == 0 ? call : call + Separator + said;
     }
 
+    // K2 P0 (R5 of ADR-D03's acceptance): what the command bar shows after its line. A call that was refused did not run, so
+    // it is not echoed: the refusal stands alone, as the frame said it. A line that is no call (no label) stays as typed.
+    public static string Bar(string call, string? label, string? result, bool refused) =>
+        refused && label != null ? (result ?? "").Replace('\n', ' ').Replace('\r', ' ').Trim() : Echo(call, label, result);
+
     public static int Count(string line) => line.Split(new[] { ' ', '·' }, StringSplitOptions.RemoveEmptyEntries).Length;
 
     // Whether a line is written in labels: it holds no call form and no statement end.

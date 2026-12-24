@@ -30,8 +30,11 @@ internal static class D03UiA
         AShortenedLabelsFullTextInTheStatusLine(host, frame, fault);
         ARailClickAsksBeforeItUnsetsRoles(frame, fault);
         AnUnknownFrameIsSaidOnTheRail(frame, fault);
+        AnUndefinedRailGivesNoFrameCount(frame, fault);
         HeldAndUnboundKeysDoNothingMore(frame, fault);
+        AHeldOrbitKeyLeavesATextFieldItsDigits(frame, fault);
         TheTypedRoleStaysInThePalette(frame, fault);
+        ARefusedCallLeavesNoEcho(frame, fault);
     }
 
     // K2 wiring package P0, R1 (ADR-D03's acceptance): a click on a rail cell that would unset roles opens a question
@@ -95,6 +98,77 @@ internal static class D03UiA
         finally { rail.Expand(expanded); }
     }
 
+    // R2: while the rail is undefined (pieces off the lattice) neither the opened cell nor the hover text, one that is up
+    // included, gives the frame's count; both have it before and after.
+    private static void AnUndefinedRailGivesNoFrameCount(ChromeFrame frame, string fault)
+    {
+        OrbitRail rail = LabFrame.SolveOf(frame).Rail!; int? expanded = rail.Expanded; bool undefined = rail.Undefined;
+        var cells = rail.FindChild("RailCells", true, false) as RailCells;
+        List<RailCell> all = rail.Cells().ToList(); int at = all.FindIndex(c => rail.Demo.State.Residuals[c.Orbit].UnknownFrames > 0);
+        bool Opened() => rail.FindChild("RailFrame", true, false) != null;
+        bool Said() => rail.Tip(all[at].Orbit).Contains("Frame unknown", StringComparison.Ordinal);
+        bool Up() => cells!.TooltipText.Contains("Frame unknown", StringComparison.Ordinal);
+        try
+        {
+            Require(cells != null && at >= 0, fault, "the fixture: the rail has no cells, or no orbit with a count of unknown frames");
+            rail.SetUndefined(false); rail.Expand(all[at].Orbit);
+            cells!._GuiInput(new InputEventMouseMotion { Position = new Vector2((at + .5f) * cells.Size.X / OrbitAtlas.Count, cells.Size.Y / 2) });
+            Require(rail.Hovered == all[at].Orbit && Opened() && Said() && Up(), fault, "the fixture: the defined rail does not say why the frame is unknown");
+            rail.SetUndefined(true);
+            Require(!Opened() && !Said() && !Up(), fault, $"the undefined rail gives the frame's count: opened {Opened()}, hover text {Said()}, one that is up {Up()}");
+            rail.SetUndefined(false);
+            Require(Opened() && Said() && Up(), fault, "the reason did not come back with the numerals");
+        }
+        finally { rail.SetUndefined(undefined); rail.Expand(expanded); cells?.EmitSignal(Control.SignalName.MouseExited); }
+    }
+
+    // R4: with the orbit key held, a text field that takes the focus gets the digits, and a release of the key with a
+    // modifier down ends the jump. In both the working orbit and the roles stay as they were.
+    private static void AHeldOrbitKeyLeavesATextFieldItsDigits(ChromeFrame frame, string fault)
+    {
+        LabSolve solve = LabFrame.SolveOf(frame); OrbitRail rail = solve.Rail!; Viewport view = frame.GetViewport();
+        int home = solve.Demo.State.Orbit, to = home == 1 ? 2 : 1; string before = string.Join("|", solve.Demo.State.Cells()); var field = new LineEdit();
+        static InputEventKey Event(Key key, bool pressed = true, bool shift = false) => new() { PhysicalKeycode = key, Keycode = key, Pressed = pressed, ShiftPressed = shift };
+        void Digits() { rail._Input(Event(Key.Key0)); rail._Input(Event((Key)((long)Key.Key0 + to))); }
+        bool Kept() => solve.Demo.State.Orbit == home && string.Join("|", solve.Demo.State.Cells()) == before;
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            view.GuiReleaseFocus(); frame.AddChild(field);
+            rail._Input(Event(Key.O)); field.GrabFocus();
+            Require(rail.Jump.Held && view.GuiGetFocusOwner() == field, fault, "the fixture: the orbit key is not held, or the field has not the focus");
+            Digits();
+            Require(!rail.Jump.Held && Kept(), fault, $"the held orbit key took a text field's digits: orbit {solve.Demo.State.Orbit}");
+            view.GuiReleaseFocus();
+            rail._Input(Event(Key.O)); Require(rail.Jump.Held, fault, "the fixture: the orbit key is not held again");
+            rail._Input(Event(Key.O, false, true));
+            Require(!rail.Jump.Held, fault, "the orbit key is still held after its release with Shift down");
+            Digits();
+            Require(Kept(), fault, $"digits after the release switched the orbit to {solve.Demo.State.Orbit}");
+        }
+        finally { rail.Armed.Release(); rail.Refresh(); view.GuiReleaseFocus(); field.GetParent()?.RemoveChild(field); field.QueueFree(); }
+    }
+
+    // R5: on the lab's frame, a call that its handler refuses leaves its refusal and no echo in the console; one that ran
+    // is echoed once. The command bar and the scripts of a package are not driven here (K2P0Tests reads their source).
+    private static void ARefusedCallLeavesNoEcho(ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State; int? b = state.BufferB;
+        FeedbackModel feedback = LabFrame.InspectOf(frame).Feedback;
+        int free = Enumerable.Range(1, 9).First(p => p != state.Target && p != state.BufferA && p != state.BufferB); string named = "B:" + OrbitAtlas.Position(free);
+        string[] Echoes(int since) => feedback.Console.TakeLast((int)feedback.Logged - since).Where(line => line.StartsWith("buffer.assign(", StringComparison.Ordinal)).ToArray();
+        try
+        {
+            int since = (int)feedback.Logged;
+            kit.Run("buffer.assign", "B");
+            Require(state.BufferB == b && frame.MessageWarns && frame.Message?.EndsWith(": it needs a position p####", StringComparison.Ordinal) == true, fault, "the fixture: a role alone is not refused: " + frame.Message);
+            Require(Echoes(since).Length == 0, fault, "a refused call is echoed in the console");
+            kit.Run("buffer.assign", named);
+            Require(state.BufferB == free && Echoes(since).SequenceEqual(new[] { CallLine.Echo("buffer.assign", named) }), fault, "a call that ran is not echoed once");
+        }
+        finally { if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at)); frame.Flush(); }
+    }
+
     // R4: a printing key with no row does nothing on the frame's key path, and the rail's held orbit key is let go when
     // the window loses the focus, so that a later digit is not the rail's.
     private static void HeldAndUnboundKeysDoNothingMore(ChromeFrame frame, string fault)
@@ -121,9 +195,12 @@ internal static class D03UiA
         LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State;
         CommandPalette palette = frame.Overlays.GetChildren().OfType<CommandPalette>().Single(); int? a = state.BufferA, b = state.BufferB;
         const string entry = "> buffer.assign B ";
+        // A pinned step of the other buffer does not come before the row that the typed id names.
+        PaletteRow step = palette.Model.All("").Single(r => r.Command == "buffer.assign" && r.Argument == "A:next");
         try
         {
-            foreach (string typed in new[] { "> buffer.assign B", "assign buffer B" })
+            palette.Model.Pin(step, true);
+            foreach (string typed in new[] { "> buffer.assign B", "assign buffer B", "buffer.assign B" })
             {
                 palette.Open(); palette.Type(typed);
                 Require(!palette.Accept() && palette.IsOpen && palette.Query.Text == entry && palette.Query.CaretColumn == entry.Length && (state.BufferA, state.BufferB) == (a, b), fault,
@@ -136,6 +213,7 @@ internal static class D03UiA
         }
         finally
         {
+            palette.Model.Pin(step, step.Pinned);
             if (palette.IsOpen) palette.Close();
             if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at));
             frame.Flush();

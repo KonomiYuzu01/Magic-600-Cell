@@ -622,8 +622,8 @@ class Fixtures(unittest.TestCase):
         self.assertIn("public IReadOnlyList<int> Unfinished() => Displaced(Orbit).Keys.OrderBy(p => p).ToArray();", solving)
         self.assertIn("IReadOnlyList<int> open = State.Unfinished().Where(p => !pass.Contains(p)).ToArray();", solving)
         # K2 P0 (R3): the step runs by its name, the argument "next"; with no argument these rows name nothing.
-        self.assertIn("int? to = step ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);", solving)
-        self.assertIn("int? to = step ? Step(now) : Number(named);", solving)
+        self.assertIn("int? to = step ? Step(State.Target, State.BufferA, State.BufferB) : PositionOf(argument);", solving)
+        self.assertIn("if (IsNext(named)) return this.AssignBufferPassing(argument);", solving)
         self.assertEqual(PRESSES, 5)
 
     def test_f11_no_command_without_its_argument_and_no_key_run_names_the_named_cap(self):

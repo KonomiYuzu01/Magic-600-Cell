@@ -470,13 +470,16 @@ public sealed class SolvingDemo
     // name, the argument "next" ("next", "A:next").
     public const string NextWord = "next", NeedsPosition = "it needs a position p####";
     private static bool IsNext(string? text) => string.Equals(text?.Trim(), NextWord, StringComparison.OrdinalIgnoreCase);
+    // A position as these two rows take it: "p0412", or its bare number. A piece, an orbit or a repeated prefix is none:
+    // it names something else, and is never read as the position of the same number.
+    private static int? PositionOf(string? text) => text != null && int.TryParse(text.StartsWith('p') ? text.Substring(1) : text, NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
 
     // Each returns null when done, or why not. An ill-formed result is kept and shown. The Target's own step passes
     // Buffer A and Buffer B (T3-M2-2), so it makes no ill-formed tuple; a position the solver names is taken as named.
     public string? SetTarget(string? argument)
     {
         Before(); bool step = IsNext(argument);
-        int? to = step ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);
+        int? to = step ? Step(State.Target, State.BufferA, State.BufferB) : PositionOf(argument);
         if (to == null)
             return !step ? NeedsPosition
                 : State.Unfinished().Count == 0 ? "no unfinished position is listed in this orbit" : "every unfinished position in this orbit is a buffer";
@@ -488,9 +491,11 @@ public sealed class SolvingDemo
         Before();
         string[] parts = (argument ?? "").Split(':'); string role = parts[0].ToUpperInvariant();
         if (role != "A" && role != "B") return "it needs the role A or B";
-        int? now = role == "A" ? State.BufferA : State.BufferB; string? named = parts.Length > 1 ? parts[1] : null; bool step = IsNext(named);
-        int? to = step ? Step(now) : Number(named);
-        if (to == null) return step ? "no unfinished position is listed in this orbit" : NeedsPosition;
+        // One position, or the step, and no more. The one step is BufferSteps', which passes the Target and the other buffer.
+        string? named = parts.Length == 2 ? parts[1] : null;
+        if (IsNext(named)) return this.AssignBufferPassing(argument);
+        int? to = PositionOf(named);
+        if (to == null) return NeedsPosition;
         if (role == "A") State.BufferA = to; else State.BufferB = to;
         Tell(role == "A" ? "buffer_a" : "buffer_b", "wanted"); return null;
     }

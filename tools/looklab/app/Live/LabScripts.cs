@@ -312,11 +312,15 @@ internal sealed class LabScripts
 
     private string Argument(ScriptEntry entry) => programs.First(p => p.Id == entry.Program).Source.Split('\n')[entry.Line - 1].Contains("ring: Nat") ? tuner["ring"] : "";
 
-    // The .6cs line a command-layer action is echoed as in the console log (ADR-D01.57).
+    // The .6cs line a command-layer action is echoed as in the console log (ADR-D01.57). K2 P0 (R5 of ADR-D03's
+    // acceptance): the echo says that a call ran, and a script row's comes before its run, so one that the package policy
+    // refuses now is not echoed.
     public void Echo(string command, string? argument)
     {
         if (quiet || command is "command.find" or "help.open" or "transient.close" or PaletteSelection.ShowAllRow || command.StartsWith("radial.", StringComparison.Ordinal)) return;
-        string word = Find(command) is { } entry ? entry.Program + "." + entry.Name : command;
+        ScriptEntry? entry = Find(command);
+        if (entry != null && PolicyRefusal(entry) != null) return;
+        string word = entry != null ? entry.Program + "." + entry.Name : command;
         feedback.Log(argument == null ? word + "();" : $"{word}(\"{argument}\");");
     }
 
@@ -408,6 +412,8 @@ internal sealed class LabScripts
             case "script.bar": Bar.Ask($"{inspect.Inspector.SelectionCount} {inspect.Inspector.SelectionKind}"); return;
         }
         if (Find(command) is not { } entry) { Fail(command + ": its program no longer exports it"); return; }
+        // K2 P0 (R5): refused where it is asked, so that the caller and the command bar have the answer at once.
+        if (Refused(command, entry)) return;
         (int first, int last) = SixCsService.Region(programs.First(p => p.Id == entry.Program).Source, entry.Line);
         // ADR-D03 D13: the notebook cell's text at this run, so a later edit of the cell is said on its result.
         if (entry.Program == NotebookModule && CellsOf(programs.First(p => p.Id == entry.Program)).FirstOrDefault(c => c.Entry?.Command == command) is { } cell) cellRuns.Ran(cell);
@@ -434,15 +440,23 @@ internal sealed class LabScripts
         if (count > 0) Say(ConsoleKind.Echo, $"aborted {count} run(s)");
     }
 
+    // Why the package policy refuses the entry now (PackageStore.PreviewRefusal), or null; a program of the solver's own has none.
+    private string? PolicyRefusal(ScriptEntry entry) => PackageOf(entry.Program) is { } package ? PackageStore.PreviewRefusal(package, entry.Kind, Solving) : null;
+
+    // Refuses an entry that the policy refuses now, as a refused preview with its reason, and says whether it did.
+    private bool Refused(string command, ScriptEntry entry)
+    {
+        if (PolicyRefusal(entry) is not { } refusal) return false;
+        failed.Add(command); demo.Refuse($"{entry.Program}.{entry.Name}(ring {tuner["ring"]})", PackageOf(entry.Program)!.File, refusal);
+        Say(ConsoleKind.Lock, refusal); List.Refresh(); return true;
+    }
+
     public void RunEntry(string command)
     {
         if (Find(command) is not { } entry) { Fail(command + ": its program no longer exports it"); return; }
         ran.Add(command);
-        if (PackageOf(entry.Program) is { } package && PackageStore.PreviewRefusal(package, entry.Kind, Solving) is { } refusal)
-        {
-            failed.Add(command); demo.Refuse($"{entry.Program}.{entry.Name}(ring {tuner["ring"]})", package.File, refusal);
-            Say(ConsoleKind.Lock, refusal); List.Refresh(); return;
-        }
+        // Asked again when the run's turn comes: a solving session may have begun since it joined the queue.
+        if (Refused(command, entry)) return;
         switch (command)
         {
             case "script.sweep.ring":

@@ -527,10 +527,13 @@ public sealed class PaletteModel
     // matches, one without an argument, or one that starts with another word stays a search. Null when it stays.
     // ADR-D03 A9 (ADR-D03.52): the call form the program echoes, "row(\"argument\");", is typed mode whatever the search
     // finds, because no label or id holds a bracket; the line is read by CallLine, the one reader of a typed call.
+    // K2 P0 (R5 of ADR-D03's acceptance): so is a row id with the first words of its argument ("buffer.assign B"): the
+    // solver named the row, and no pinned, used or ranked row that the search also finds comes before it.
     public string? AsTyped(string text)
     {
         if (text.StartsWith('>') || CallLine.Read(text, registry) is not { } call) return null;
-        if (!CallLine.IsForm(text) && (call.Argument == null || Rows(text).Count > 0)) return null;
+        bool begun = Form(call.Command)?.Begun(call.Argument) is { Count: > 0 };
+        if (!CallLine.IsForm(text) && !begun && (call.Argument == null || Rows(text).Count > 0)) return null;
         return "> " + call.Command + (call.Argument == null ? "" : " " + call.Argument);
     }
 
@@ -736,18 +739,22 @@ public static class HelpRoute
     public static string? Topic(string? named, string? pointer, string? focus) => named ?? pointer ?? focus;
 }
 
-// K2 P0 (R4 of ADR-D03's acceptance): text typed with no text field focused, told apart from separate key presses, so that
-// a word meant for a field that lost the focus runs no series of rows. It reads printing keys only (no Ctrl, Alt or
-// Meta), and only when they come one after another:
+// K2 P0 (R4 of ADR-D03's acceptance): which printing keys are text and no shortcut. With no text field focused a single
+// printing key is a shortcut by the accepted key map, so the first key always runs its row, and so does each further key
+// at a hand's pace: E, then A 120 ms later, are two shortcuts. Time does not tell a person's stray word from shortcuts,
+// and nothing here guesses it: such a word runs the rows of its letters. What bounds it is the shipped default key map,
+// where no printing key without Ctrl, Alt or Meta commits, deletes, resets, undoes or redoes, apart from the session's own
+// twist keys and the few keys that K2P0R4NoSingleKeyCommitsOrUndoes names. Two things are text, whatever the key map says:
 // - A word that began in a text field goes on after the field lost the focus: none of the rest reaches a row or a twist.
-// - With no field, two different keys within Gap are typing. The first has run its row by then; the rest reach none.
+// - With no field, two different keys closer than Gap come from a machine or a paste. The first has run its row by then;
+//   the rest reach none.
 // A run ends with a pause, or with Enter, Escape or a click (End), after which the next key works at once. The session's
 // own keys (a twist) never begin a run with no field, however fast they come, and neither does one key pressed again and
 // again. A surface that takes keys of its own (a menu, a key capture, a held seat) is exempt.
 public sealed class TypedRun
 {
-    // Seconds between two presses: closer than Gap two different keys are typing; a run lasts until a Pause.
-    public const double Gap = .25, Pause = .8;
+    // Seconds between two presses: closer than Gap two different keys are no hand's; a run lasts until a Pause.
+    public const double Gap = .06, Pause = .8;
     private double at = double.NegativeInfinity;
     private string? last;
     private bool inField, wasOwn;

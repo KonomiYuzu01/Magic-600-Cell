@@ -896,8 +896,8 @@ class A14TargetStep(unittest.TestCase):
         solving = (LAB / "app/Chrome/Model/Solving.cs").read_text(encoding="utf-8")
         self.assertIn("Step(State.Target, State.BufferA, State.BufferB)", solving)
         self.assertIn('"every unfinished position in this orbit is a buffer"', solving)
-        # A buffer's own step is not the Target's: it keeps its rule.
-        self.assertIn("Step(now)", solving)
+        # A buffer's own step is not the Target's: BufferSteps passes the Target and the other buffer (K2 P0, R3).
+        self.assertIn("if (IsNext(named)) return this.AssignBufferPassing(argument);", solving)
 
     def test_the_console_test_runs_it(self):
         tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
@@ -1667,7 +1667,7 @@ class A23OrbitJumpRow(unittest.TestCase):
         self.assertIn('        if (Armed.Digit(digit) is { } orbit) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));\n', rail)
         self.assertIn("    public void Arm() { Armed.Arm(); Refresh(); }\n", rail)
         # Esc lets go and is the rail's; a key for a text field lets go and stays the field's; a hidden rail lets go.
-        self.assertIn("        if (!IsVisibleInTree()) { if (Armed.Armed) LetGo(); return; }\n", rail)
+        self.assertIn("        if (!IsVisibleInTree()) { if (Jump.Held) { Armed.Release(); Refresh(); } return; }\n", rail)
         self.assertIn("            if (escape || GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit)\n", rail)
         self.assertIn("                if (escape) GetViewport().SetInputAsHandled();\n", rail)
         # What the rail says is the held key's own text, so an armed jump reads as a held one.
