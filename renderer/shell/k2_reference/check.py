@@ -107,9 +107,9 @@ LIVES = {
 # A refused use ends a preview, but for this code: a press before the preview has been seen long enough
 # (rust/c600-command/tests/settle.rs).
 SPARED = ("KN5:busy.preview_settling",)
-# The steps where the benchmark's text asks for a confirmation and the table does not, or the other way round. No
-# `disagrees` can add one.
-CONFIRMED = {("B3", "2a"): True, ("B3", "2b"): True, ("B6", "1"): False}
+# The steps where the benchmark's text asks for a confirmation and the table does not, or the other way round. Each script
+# has them, with these commands. No `disagrees` can add one.
+CONFIRMED = {("B3", "2a", "orbit.switch"): True, ("B3", "2b", "orbit.switch"): True, ("B6", "1", "session.practice"): False}
 DISAGREEING = ("answer", "key", "undo")
 # The layout history's own two rows are commits that change no state; exploration does not pause them.
 LAYOUT_ROWS = ("layout.undo", "layout.redo")
@@ -319,7 +319,7 @@ class Script:
         self.gives: dict[str, str] = {}
         self.live: dict[str, tuple[str, str]] = {}  # a result that can end: its session and the command that made it
         self.dead: dict[str, str] = {}  # one that has ended: what ended it
-        self.turns: dict[str, tuple[str, str]] = {}  # an entry that a turn returned: its session and its name
+        self.turns: dict[str, tuple[str, tuple]] = {}  # an entry that a turn returned: its session and the entry itself
         self.typed: list[str] = []
         # The states with Jumble on. A state's name covers its mode, so an undo needs no care.
         self.jumbled = {(name, start["state"]) for name, start in doc["start"]["sessions"].items() if start.get("jumble")}
@@ -355,6 +355,9 @@ class Script:
             seen.append(str(step.get("id")))
             self.errors += [f"{at}: {error}" for error in self.step(step)]
             self.leave(step)
+        steps = {(name, step.get("id"), step.get("command")) for step in self.doc["steps"]}
+        self.errors += [f"{name} step {at}: the text's step with {command} is missing"
+                        for script, at, command in CONFIRMED if script == name and (name, at, command) not in steps]
         for row in self.doc.get("must_fail", []):
             if row.get("fails_at") not in seen or not row.get("change"):
                 self.errors.append(f"{name} {row.get('id')}: a broken copy names its change and the step where it fails")
@@ -482,8 +485,8 @@ class Script:
             self.gives[result] = ty
             if command in LIVES:
                 self.live[result] = (here, command)
-            if ty == "JournalEntry":
-                self.turns[result] = (here, step["expect"]["moves"][0])
+            if ty == "JournalEntry" and self.sessions[here]["moves"]:
+                self.turns[result] = (here, self.sessions[here]["moves"][-1])
 
     def row(self, step: dict) -> tuple[dict | None, dict, list[str]]:
         """The step's command row with the argument types the script has to give, and what is wrong with the command."""
@@ -506,7 +509,7 @@ class Script:
         if "undo" in step and "undo" not in disagrees:
             errors.append("a step states an undo class for a draft row, or says how it disagrees with the table")
         gate = "confirm" in row["gates"]
-        due = CONFIRMED.get((self.doc.get("id"), step.get("id")), gate)
+        due = CONFIRMED.get((self.doc.get("id"), step.get("id"), command), gate)
         if due != gate and "answer" not in disagrees:
             errors.append(f"{command}: the table's confirm gate and the text differ, and the step does not say so")
         if outcome(step) != "refused" and due != (step.get("answer") is not None):
@@ -674,8 +677,8 @@ class Script:
         entry, keep = self.turns.get(arguments.get("entry", {}).get("from")), self.known(arguments.get("move"))
         if entry is None:
             return "a partial undo of an unknown entry: it names one that an earlier turn returned"
-        if entry != (here, head[0]):
-            return f"the head {head[0]!r} is not the entry {entry[1]!r}"
+        if entry[0] != here or entry[1] is not head:
+            return f"the head {head[0]!r} is not the entry {entry[1][0]!r} of that turn"
         if keep != 0:
             return f"whether the entry has more than {keep} moves is unknown"
         return None if step["expect"]["state"] == head[1][0] else f"it goes back to {head[1][0]!r}"

@@ -8,10 +8,11 @@ worst case, hands the bytes to the driver's transport once, and books what the r
 - The worst case is the whole prompt at the dearest price a prompt token can have, which is the one-hour cache write, and
   the body's whole `max_tokens`. A prompt has at most as many tokens as the body has bytes, with `HIDDEN` for what the API
   adds and the unit's earlier output for the thinking that a signature may hold. A count of the same body lowers that to
-  the count x 1.15 + 1,000.
+  the count x 1.15 + 1,000; a count above that bound proves it wrong, and the request is not sent.
 - A reservation belongs to the digest of the bytes and to one dispatch. A reply settles it once, with an id that no other
   reply had, the reserved model, and a usage in which every count has a price. Any other reply leaves it reserved and stops
-  everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it.
+  everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it. Two units never
+  have the same body open, so that no exchanged reply moves a cost from one unit to another.
 - The cap is USD 100 for all runs together; a unit of M3 may cost USD 8 and one of M6 USD 4, and no other task is paid. No
   argument raises that: `credit_left` can only make a reservation stricter.
 - From a unit's second request on, a usage without a cache read stops the unit. A usage above its reservation stops
@@ -205,10 +206,12 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict[str, int
             known = value == STANDARD[name]
         elif name == "output_tokens_details":  # parts of the output, which has its price
             known = isinstance(value, dict) and all(whole(part) and part <= tokens["output_tokens"] for part in value.values())
-        elif name == "iterations":  # the attempts of one request: known when they are the counts once more
-            known = (isinstance(value, list) and all(isinstance(one, dict) and one.get("type") == "message" for one in value)
-                     and all(all(whole(one.get(count)) for one in value) and sum(one[count] for one in value) == tokens[count]
-                             for count in COUNTS))
+        elif name == "iterations":  # a body of BODY has one attempt: known when that says what the usage says, and no more
+            known = (isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict)
+                     and value[0].get("type") == "message" and all(count in value[0] for count in COUNTS)
+                     and all(part in (None, usage.get(field), STANDARD.get(field))
+                             or field not in usage and field not in STANDARD and nothing(part)
+                             for field, part in value[0].items() if field != "type"))
         else:
             known = nothing(value)
         if not known:
@@ -371,7 +374,12 @@ class Ledger:
             state = books.units.get(unit, {"settled": 0, "output": 0, "stopped": None})
             if books.stopped or state["stopped"]:
                 raise Refused(f"stopped: {books.stopped or state['stopped']}")
+            digest = hashlib.sha256(payload).hexdigest()
+            if any(row["body"] == digest and row["unit"] != unit for row in books.open.values()):
+                raise Refused("another unit has the same body open: name the unit in metadata.user_id")
             prompt = len(payload) + HIDDEN + state["output"]
+            if counted is not None and counted > prompt:
+                raise Refused("the count is above the bound of the body's bytes")
             if counted is not None:
                 prompt = min(prompt, -(-counted * 115 // 100) + 1_000)
             nano = worst_case(prompt, asked["max_tokens"], asked["model"])
@@ -383,7 +391,7 @@ class Ledger:
             if state["settled"] + books.reserved(unit) + nano > UNIT_CAPS[task[1]]:
                 raise Refused(f"the request does not fit under the cap of a unit of {task[1]}")
             name = f"r{books.requests + 1}"
-            self._append({"kind": "reserve", "id": name, "unit": unit, "body": hashlib.sha256(payload).hexdigest(),
+            self._append({"kind": "reserve", "id": name, "unit": unit, "body": digest,
                           "model": asked["model"], "prompt_tokens": prompt, "output_limit": asked["max_tokens"], "nano": nano,
                           "prices": PRICES_DATE, "rates": price(asked["model"])}, books)
         return name

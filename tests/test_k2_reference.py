@@ -272,6 +272,17 @@ class Checker(unittest.TestCase):
             self.refuses(script, answer(name, None), "a cancelled step was answered with cancel")
         self.refuses("B10", answer("5", "yes"), "an answer is confirm or cancel")
 
+        # What the text asks against the table holds for its own command at its own step, and no script loses that step.
+        def another(script):
+            first = step(script, "1") | {"command": "session.reset", "arguments": {"session": {"program": "session"}}}
+            script["steps"][script["steps"].index(step(script, "1"))] = first
+        self.refuses("B6", another, "B6 step 1: a confirmation is due")
+
+        def renumbered(script):
+            step(script, "2b").pop("answer")
+            step(script, "2b")["id"] = "2c"
+        self.refuses("B3", renumbered, "B3 step 2b: the text's step with orbit.switch is missing")
+
     def test_a_rollback_is_undo_and_redo_steps(self):
         def rolled(state, moves, **to):
             return appended("18", "session.rollback", state, moves, **to)
@@ -311,6 +322,12 @@ class Checker(unittest.TestCase):
         self.assertEqual(partly("B2", one, turn, 0), [])
         self.assertEqual(partly("B2", one, turn, 0, more=(undone, again)), [])
         prepared = [row["id"] for row in BY_ID["B3"]["steps"] if row["id"] < "8"]
+
+        def replaced(script):
+            """Another turn takes the place of the undone one, with its label."""
+            script["operands"]["kept"] = {"type": "Nat", "given_by": "script", "value": 0}
+            put(script, "17", "17a", "5", expect=step(script, "17")["expect"] | {"state": "b", "moves": ["a", None]})
+            appended("18", "session.undo.partial", "S", ["part", None], {"entry": turn, "move": {"operand": "kept"}})(script)
         for found, words in (
                 (partly("B2", two, turn, 0), "the head 'b' is not the entry 'a'"),
                 (partly("B2", two, turn, 0, to="b"), "only a rollback names an entry"),
@@ -318,6 +335,7 @@ class Checker(unittest.TestCase):
                 (partly("B2", one, turn, 999_999_999), "whether the entry has more than 999999999 moves is unknown"),
                 (partly("B2", one, turn, 0, state="a part"), "it goes back to 'S'"),
                 (partly("B2", one, turn, 0, more=(again,)), "the head 'part' is not the entry 'a'"),
+                (broken("B2", replaced), "the head 'a' is not the entry 'a' of that turn"),
                 (partly("B3", prepared, {"operand": "entry"}, 0, state="prepared"), "a partial undo of an unknown entry"),
                 (partly("B11", ("0",), {"operand": "entry"}, 0, state="h2"), "a partial undo of an unknown entry")):
             self.assertTrue(any(words in error for error in found), (words, found))
@@ -805,7 +823,7 @@ class Spending(unittest.TestCase):
         def count(asked):
             asked["max_tokens"] = request["max_tokens"] = 16_001
             request["messages"][0]["content"] += "x"
-            return 10**9
+            return 510_000
         api = Api(usage(hour=585_000, output=16_000))
         self.assertEqual(spend.send("run1/M3/1", request, api, count)[1], {"usd": 5, "stop": None})
         self.assertEqual((len(api.sent[0]), json.loads(api.sent[0])["max_tokens"]), (585_000 - spend.HIDDEN, 16_000))
@@ -814,9 +832,11 @@ class Spending(unittest.TestCase):
 
     def test_every_dispatch_has_its_own_reservation(self):
         self.fill()
-        request = body(500_000)
-        self.lose("run1/M3/1", request)
-        self.refuses("under the cap", "run1/M3/2", request)
+        self.lose("run1/M3/1", body(500_000))
+        self.refuses("under the cap", "run1/M3/1", body(500_000))
+        self.refuses("under the cap", "run1/M3/2", body(500_000, metadata={"user_id": "2"}))
+        # Replies of two units could be exchanged only while both have the same bytes open.
+        self.refuses("another unit has the same body open", "run1/M3/2", body(500_000))
         self.assertEqual(self.ledger.status()["reserved"], 4.32)
 
     def test_the_bound_of_the_prompt(self):
@@ -824,10 +844,13 @@ class Spending(unittest.TestCase):
             return json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])["prompt_tokens"]
         for unit, counted, right in (("a/M3/1", None, 50_000), ("a/M3/2", 10_000, 12_500), ("a/M3/3", 10_001, 12_502),
                                      ("a/M3/4", 45_000, 50_000)):
-            self.lose(unit, body(50_000), count=None if counted is None else lambda asked, counted=counted: counted)
+            count = None if counted is None else lambda asked, counted=counted: counted
+            self.lose(unit, body(50_000, metadata={"user_id": unit}), count=count)
             self.assertEqual(bound(), right, (counted, right))
         for counted in (0, -1, None, 1.5, True):
             self.refuses("a count is", "a/M3/5", body(50_000), count=lambda asked, counted=counted: counted)
+        # A count above the bound shows that the bound is wrong, so nothing is sent.
+        self.refuses("above the bound", "a/M3/5", body(50_000), count=lambda asked: 50_001)
         # Every character counts with its bytes. The thinking of earlier replies may stand in a signature, so their output counts too.
         self.lose("b/M3/1", body(50_000) | {"system": "\u00e9" * 10})
         self.assertEqual(bound(), 50_000 + len(',"system":""') + 20)
@@ -867,7 +890,10 @@ class Spending(unittest.TestCase):
             with self.subTest(total=total, parts=parts):
                 self.unknown(usage() | {"cache_creation_input_tokens": total, "cache_creation": parts})
         once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
-        for odd in ({"output_tokens": None}, {"input_tokens": -1}, {"input_tokens": 1.5}, {"speed": "fast"}, {"inference_geo": "us"},
+        split = {"cache_creation": {five: 0, hour: 10}}
+        for odd in ({"iterations": [once | split]}, {"iterations": [once | {"speed": "fast"}]}, {"iterations": []},
+                    {"iterations": [once | {"server_tool_use": {"web_search_requests": 1}}]}, {"iterations": [{"type": "message"}]},
+                    {"output_tokens": None}, {"input_tokens": -1}, {"input_tokens": 1.5}, {"speed": "fast"}, {"inference_geo": "us"},
                     {"service_tier": "priority"}, {"server_tool_use": {"web_search_requests": 1}}, {"new_tokens": 3}, {"new": [{"n": 1}]},
                     {"output_tokens_details": {"thinking_tokens": 6}}, {"iterations": [once, once]},
                     {"iterations": [once | {"type": "compaction"}]}, {"iterations": [once | {"input_tokens": 1}]}):
@@ -881,7 +907,8 @@ class Spending(unittest.TestCase):
         once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
         more = {"service_tier": "standard", "inference_geo": "global", "speed": "standard", "output_tokens_details": {"thinking_tokens": 4},
                 "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "iterations": [once], "new": {"n": 0, "word": "x"}}
-        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", dict.fromkeys(more))):
+        same = once | {"cache_creation": usage(written=10)["cache_creation"], "speed": "standard", "new": {"n": 0}, "server_tool_use": None}
+        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", dict.fromkeys(more)), ("run1/M3/3", {"iterations": [same]})):
             self.assertIsNone(spend.send(unit, body(100_000), Api(usage(written=10, output=5) | fields))[1]["stop"])
 
     def test_a_reply_settles_only_its_own_reservation(self):
@@ -936,7 +963,7 @@ class Spending(unittest.TestCase):
         self.fill()  # USD 95 are settled; one more request of USD 4.32 fits, two do not.
         go = self.folder / "go"
         code = f"while not Path({str(go)!r}).exists(): time.sleep(0.001)\n" \
-               "try: spend.send(UNIT, body(500_000), lost)\n" \
+               "try: spend.send(UNIT, body(500_000, metadata={'user_id': UNIT}), lost)\n" \
                "except TimeoutError: print('sent')\n" \
                "except spend.Refused as error: print('refused:', error)\n"
         children = [self.child(f"UNIT = 'run1/M3/{n}'\n" + code) for n in range(1, 5)]
@@ -953,7 +980,7 @@ class Spending(unittest.TestCase):
         child.communicate(timeout=60)
         self.assertEqual(child.returncode, 3)
         self.assertEqual(spend.Ledger().status()["open"], ["r20"])
-        self.refuses("under the cap", "run1/M3/2", body(500_000))
+        self.refuses("under the cap", "run1/M3/2", body(500_000, metadata={"user_id": "2"}))
 
     def test_a_process_that_dies_with_the_lock_frees_it(self):
         child = self.child("with spend.locked(spend.LEDGER): os._exit(3)\n")
@@ -964,7 +991,7 @@ class Spending(unittest.TestCase):
         for n in range(3):
             self.lose("run1/M6/1", body(100_000))
         self.refuses("a unit of M6", "run1/M6/1", body(100_000))  # 4 x 1.12 is more than 4
-        self.lose("run1/M6/2", body(100_000))
+        self.lose("run1/M6/2", body(100_000, metadata={"user_id": "2"}))
         for unit in ("run1/M1/1", "run1/M30/1", "M3", "run1/M3/0", "../M3/1"):
             self.refuses("no paid unit", unit, body(3_000))
 
@@ -1059,7 +1086,7 @@ class Spending(unittest.TestCase):
             folder = self.folder / name / "renderer" / "shell" / "k2_reference"
             code = "import sys\nsys.path.insert(0, sys.argv[1])\nimport spend\nsys.path.append(sys.argv[2])\n" \
                    "from test_k2_reference import body, lost\n" \
-                   "try: spend.send(sys.argv[3], body(925_000), lost)\n" \
+                   "try: spend.send(sys.argv[3], body(925_000, metadata={'user_id': sys.argv[3]}), lost)\n" \
                    "except TimeoutError: print('sent')\n" \
                    "except spend.Refused as error: print('refused:', error)\n"
             call = [str(folder / "spend.py"), *words] if words else ["-c", code, str(folder), str(ROOT / "tests"), f"{name}/M3/1"]
@@ -1075,7 +1102,7 @@ class Spending(unittest.TestCase):
         # Twelve requests of USD 7.72 fit under the cap. Both checkouts ask for the last one of them at once.
         spend.LEDGER = home / ".magic600" / "k2-spend" / "ledger.jsonl"
         for n in range(11):
-            self.lose(f"fill/M3/{n + 1}", body(925_000))
+            self.lose(f"fill/M3/{n + 1}", body(925_000, metadata={"user_id": f"{n}"}))
         both = [start("one"), start("two")]
         self.assertEqual(sorted(said(child).split(":")[0] for child in both), ["refused", "sent"])
         self.assertEqual(len(spend.Ledger().status()["open"]), 12)

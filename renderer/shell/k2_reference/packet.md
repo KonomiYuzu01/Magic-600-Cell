@@ -138,7 +138,7 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - `count` asks the free token counting endpoint about the same body. Without it a prompt is bound by its bytes, and then a
   unit that needs twice the planned tokens does not finish under its cap.
 - Each body says `inference_geo` `global`, because the default of a workspace may be the dearer US-only inference, sets
-  `max_tokens` to 16,000, keeps the five-minute cache and offers only the two tools. Fast mode, server-side tools and a
+  `max_tokens` to 16,000, names its unit in `metadata.user_id`, keeps the five-minute cache and offers only the two tools. Fast mode, server-side tools and a
   fallback model are refused.
 - A request without a reply stays reserved at its worst case: after a time-out, and also after a rate limit or an overload.
   So the driver paces its requests, and a unit survives only a few of these.
