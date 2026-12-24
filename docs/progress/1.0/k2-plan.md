@@ -56,6 +56,7 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
    - It asks the API questions for both runs once.
    - The front-end designer and the interaction artist return.
 3. **Wiring round 1** (the greybox): the product shell on the real backend, solve flow first.
+   Its design and packages: [plan](k2-wiring-1-plan.md).
    - The six usable flows run end to end, each control a command-table row. What the flows do not use stays on
      sample data.
    - Hand-offs: ADR-D02's build framework and Astra round 1 (`adr-d02-astra-round-1.md`), LP6's exit packet

@@ -1,0 +1,75 @@
+# K2 wiring round 1: the design and its packages
+
+Status: plan of 24 December 2026 for step 3 of the [K2 plan](k2-plan.md). No wiring code is written. Codex Astra and Claude each wrote a
+design from the [inventory](k2-backend-inventory.md) before reading the other's; this page is the result. Sizes are Astra's estimates.
+Wiring starts after ADR-D03's device sitting unless the owner decides otherwise.
+
+## What both designs found
+
+- The engine's services exist as production code: `DocumentStore` and `JournalRecorder` (`rust/c600-session`), `ModelViews`, the
+  provenance `Reader` and `ActiveVersions` (`rust/c600-tools`). The host links both crates and never installs them.
+- Reopening a journal works already (`Turns::reopen_with` in `renderer/bridge/host/src/turns.rs`), but only for a build fixture.
+- The shell has the seams for real data: `IDocumentStore`, `IDocumentCompiler`, `IJumbleSource`, `ICardReader`, `IResearchSource`.
+
+## Decisions
+
+1. **One place refreshes the picture.** After every invocation, posted key, finished job, playback and recovery, the host compares the
+   session, epoch, mode and state digest with those before. Only a changed mechanical state goes to the adoption worker; protection,
+   workspace, histories and previews refresh on their own. A list of row names is not extended. A durable commit whose picture fails
+   stays committed and visibly awaits recovery; the command is never sent again. History in the shell follows the returned result, not
+   the pressed keys.
+2. **One function installs all services**, on creating and on reopening a session. The editor uses the same document contents. Work that
+   takes long leaves the frame thread; changes to the state stay in one order.
+3. **A session has its own lasting folder**, apart from the diagnostics of a run. Resume locks and replays the journal, checks identity,
+   profile, menu and head, and starts the picture from that head. New and reset need a confirmation and a recovery point; practice is a
+   separate full-model session. Every switch retires old jobs, tokens and previews. The token secret is fresh for each launch and comes
+   from the operating system. The press-by-press closing check stays for measured runs only; a solver's session compares its head with
+   the reopened journal.
+4. **Jumble panels read the live state.** Totals and cap facts come from an immutable snapshot of the current head, menu and protection.
+   The solver names the cap before a repair list runs, and the list keeps the kernel's neutral order. Nothing is picked for the solver.
+5. **Research gets a separate session** with the research profile in the same process. The profile check is not relaxed, and grants,
+   tokens, words, previews and answers never cross into the solving session.
+6. **A `.6cs` result keeps its origin.** The editor's run goes through the child process with the real bridge, and the proposal reaches
+   the preview with its source. Today it runs without a host and passes bare letters
+   (`renderer/bridge/editor/src/lib.rs`, `execute`), which the policy overlay OV-5 cannot attribute.
+
+## Where the designs differed
+
+| Point | Claude | Astra | Taken, and why |
+|---|---|---|---|
+| What triggers a new picture | A changed revision or digest | A changed mechanical state only | Astra's: a protection edit changes the revision and would redraw for nothing |
+| Order | By service | First one complete solve flow, then the rest | Astra's: it measures the pace on a real flow early |
+| `.6cs` origin | Not seen | A blocker for flow 3 | Astra's: confirmed in the source |
+| Checkpoint names | Not seen | Any read error counts as a free name | Astra's: confirmed (`rust/c600-session/src/documents.rs`, `checkpoint`); a file that cannot be read could be overwritten |
+| Filters | A package of their own, largest risk | Inside the block flow | Astra's place; the stored filter's redesign is decided at that package's start |
+
+## Packages
+
+| Package | Content | After | Lines |
+|---|---|---|---|
+| P0 | R1 to R7: no answer in a hint, no picked target, no stray typing, confirmed orbit switch | - | 350 to 650 |
+| P1 | Decision 1, and one route for availability and results | P0 | 800 to 1,300 |
+| P2 | Decision 3; checkpoint names (H2, part of H3) | P1 | 950 to 1,600 |
+| P3 | Decision 2 | P1 | 650 to 1,050 |
+| P4 | Flow 1 end to end: preview, commit, undo, Reset view, History buttons (H1, H4, H5) | P2, P3 | 900 to 1,500 |
+| P5 | Flow 2: one block, orbit first, under protection; macros, recording, filters (R8 to R10, H8) | P4 | 1,100 to 1,900 |
+| P6 | Flow 3: decision 6 | P1, joined after P4 | 1,100 to 1,900 |
+| P7 | Flow 4: decision 4 | P4 | 1,000 to 1,700 |
+| P8 | Flow 5: decision 5 | P1, joined after P2 | 650 to 1,100 |
+| P9 | Flow 6: documents, logs and import | P2, P3 | 850 to 1,450 |
+| P10 | Acceptance: the flows and the reference scripts without sample data, the 26 look-only parts, deferred minors | all | 600 to 1,100 |
+
+- P1 owns the shared bridge declarations and the central C# dispatch, so that later packages do not meet in the same files. After it, P2,
+  P3 and P8 run side by side; after P4, P5, P7 and P9 do.
+- P4 is the first milestone. Its measured size and time re-estimate the rest, and the owner sees the result.
+- A builder works in its own worktree. A model that did not write the change reads it before it merges.
+
+## Left out of this round
+
+Layout and keymap files (the customisation overlay owns them), `macro.compose`, real branches, notebook cells, `structure.find`, logs with
+Jumble on, new lessons and any new draft command. A control that is not built says so in plain words.
+
+## Not verified
+
+Nothing was built, run or measured for this plan. The predicted defects are read from the source and get a failing test first. Astra's
+design is call `20261224T095134Z-c4108c0e` (private record).
