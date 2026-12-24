@@ -377,16 +377,21 @@ class ShellProject(unittest.TestCase):
         except Exception as error:  # key_to_frame refuses a row kind it does not know
             self.fail(f"E2 refuses the tint row: {error}")
         tint = text(PROJECT / "D02" / "ShellTint.cs")
-        adopted = tint[tint.index("public static void Adopted(EventLog log, long revision)"):tint.index("public static int Tinted(")]
+        adopted = tint[tint.index("public static void Adopted("):tint.index("public static int Tinted(")]
         self.assertIn('json.WriteString("t", "tint");', adopted)
-        self.assertIn("var (outline, fill) = _drawn;", adopted)
-        self.assertIn("_drawn = (outline, fill);", tint[tint.index("private static void Draw()"):])
+        self.assertIn("ShellStyle.AppliedTint", adopted)
+        self.assertIn("applied?.Revision == revision", adopted)
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        apply = style[style.index("public static int Apply("):style.index("private static (int? Hovered, int? Selected) PieceMarks")]
+        self.assertLess(apply.index("AppliedTint = null;"), apply.index("if (!sendAdopted)"))
+        outline = apply.index("library.SetPieceStyle(host, revision, HostLibrary.StyleOutline")
+        self.assertIn("return code;", apply[outline:apply.index("library.SetPieceStyle(host, revision, HostLibrary.StyleFill")])
+        self.assertGreater(apply.index("AppliedTint = (revision, tint, heights);"), apply.rindex("return code;"))
         shell = text(PROJECT / "Shell.cs")
-        bind = shell[shell.index("if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)"):
-                     shell.index("Note(Mark.Bind);")]
-        self.assertEqual(bind.count("D02.ShellTint.Adopted(log, (long)_adoptedRevision);"), 1)
-        self.assertLess(bind.index('log.Steps("bind", asking, summed.ToArray());'),
-                        bind.index("D02.ShellTint.Adopted(log, (long)_adoptedRevision);"))
+        self.assertEqual(shell.count("D02.ShellTint.Adopted("), 1)
+        self.assertLess(shell.index("library.Frame(_host, out var frame);"), shell.index("D02.ShellTint.Adopted("))
+        self.assertIn("code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision", shell)
+        self.assertLess(shell.index("D02.ShellTint.Adopted("), shell.index("_adoptedRevision = frame.EngineRevision;"))
 
     def test_the_event_log_writes_the_rows_the_ui_skew_tool_reads(self):
         sys.path.insert(0, str(ROOT / "tools" / "perf" / "c9"))
@@ -3149,6 +3154,7 @@ class D02TrackJ0(unittest.TestCase):
                              (0, {run: [words]}, [run]), "D02-21: words of its own stay pending until checked")
             checked = out / "outside-checked.json"
             checked.write_text(json.dumps({"format": track.CHECKED_FORMAT,
+                                           "key_sha256": hashlib.sha256((out / "e/j0/sealed/key.json").read_bytes()).hexdigest(),
                                            "runs": {run: {"words": words, "names_defect": True}}}), encoding="utf-8")
             code, scored = track.score(out / "e", out / "outside.json", effort, checked)
             self.assertEqual((scored["caught_subagent"], scored["subagent"]["pending"]), (1, []))
@@ -3293,7 +3299,9 @@ class D02TrackJ0(unittest.TestCase):
             checked = out / "checked.json"
 
             def check(entries):
-                checked.write_text(json.dumps({"format": track.CHECKED_FORMAT, "runs": entries}), encoding="utf-8")
+                digest = hashlib.sha256((out / "j/j0/sealed/key.json").read_bytes()).hexdigest()
+                checked.write_text(json.dumps({"format": track.CHECKED_FORMAT, "key_sha256": digest, "runs": entries}),
+                                   encoding="utf-8")
                 return track.score(out / "j", out / "answers.json", effort, checked)[1]
             scored = check({run["opus-03"]: {"words": said["opus-03"], "names_defect": True},
                             run["opus-01"]: {"words": said["opus-01"], "names_defect": False}})

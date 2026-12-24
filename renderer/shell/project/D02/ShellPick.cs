@@ -52,6 +52,7 @@ public static class ShellPick
     private static (uint X, uint Y)? _hover;
     private static DateTime _hoverAt = DateTime.MinValue;
     private static int _asked, _hits, _misses, _stale, _dropped;
+    private static ulong? _askedTicket, _completedTicket;
 
     /// <summary>A click at a surface pixel: the next frame asks the ID pass there.</summary>
     public static void Click(uint x, uint y, ulong? view = null) => _click = (x, y, null, view);
@@ -92,6 +93,7 @@ public static class ShellPick
             if (code == HostLibrary.Ok)
             {
                 Pending.Add((ticket, null, click.Take, click.View));
+                _askedTicket = ticket;
                 _asked++;
             }
             // ADR-D02 B17: keep the click until a current frame's ID resources are ready.
@@ -142,6 +144,7 @@ public static class ShellPick
                 : null;
             if (isClick)
             {
+                _completedTicket = t;
                 if (picked is null)
                 {
                     _misses++;
@@ -234,6 +237,8 @@ public static class ShellPick
         json.WriteNumber("misses", _misses);
         json.WriteNumber("stale", _stale);
         json.WriteNumber("dropped", _dropped);
+        if (_askedTicket is ulong asked) json.WriteNumber("asked_ticket", asked);
+        if (_completedTicket is ulong completed) json.WriteNumber("completed_ticket", completed);
         json.WriteEndObject();
     }
 

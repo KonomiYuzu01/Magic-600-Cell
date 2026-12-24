@@ -152,12 +152,16 @@ public static class ShellStyle
     private static bool _sliceSent;
     public static bool SliceSent => _sliceSent;
 
+    // Only this step's successful, bound send can attest to a tint at the adopted head.
+    internal static (ulong Revision, byte[]? Outline, byte[]? Fill)? AppliedTint { get; private set; }
+
     /// <summary>
     /// Sends the piece style for the revision the next frame draws when it changed or the selection did; answers the
     /// first refusal's code, else <see cref="HostLibrary.Ok"/>.
     /// </summary>
     public static int Apply(HostLibrary library, IntPtr host, ulong revision, ulong? bound)
     {
+        AppliedTint = null;
         // B18 (for B20): the certified transform of the twist at the cap Local draws, read once per cap and revision.
         ShellTurn.Note(library, host, revision);
         // B18 rest: a committed twist's sweep advances its phase; a half-turn's flash starts or ends its outline.
@@ -262,6 +266,7 @@ public static class ShellStyle
             code = library.SetViewStyle(host, 4, PreviewStyle(previewInk));
             if (code != HostLibrary.Ok) return code;
         }
+        if (stateStyle) AppliedTint = (revision, tint, heights);
         SentOutline = outline;
         SentFill = fill;
         SentStyleOutline = styleOutline;

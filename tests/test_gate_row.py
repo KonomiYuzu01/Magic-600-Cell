@@ -197,7 +197,7 @@ def pick(asked: int, hits: int = 0, misses: int = 0, stale: int = 0, dropped: in
     selection = None if piece is None else {"piece": piece, "sticker": piece * 10, "slot": None, "lattice": False,
                                             "view": view, "revision": 3}
     return {"selection": selection, "hover": None, "asked": asked, "hits": hits, "misses": misses, "stale": stale,
-            "dropped": dropped}
+            "dropped": dropped, "asked_ticket": asked, "completed_ticket": hits + misses}
 
 
 class GateScriptTest(unittest.TestCase):
@@ -293,6 +293,19 @@ class GateScriptTest(unittest.TestCase):
         self.assertEqual(found["hopf_rings"]["pieces"], {9})
         script = self.gate_d02.occlusion_script("deep-2", (2, 3), (0.3, 0.25, 0.7, 0.75))
         self.assertEqual(sum(1 for s in script["steps"] if "click" in s), 12)
+
+    def test_an_older_reply_cannot_complete_the_grid_click(self):
+        before = pick(1)
+        for outcome, after in (("hit", pick(2, hits=1, piece=4)), ("miss", pick(2, misses=1))):
+            with self.subTest(outcome=outcome):
+                dumps = [{"pick": before}, {"do": "click 0.25 0.5"}, {"pick": after}]
+                result, reason = self.gate_d02.click_outcome(dumps, 1)
+                self.assertIsNone(result)
+                self.assertIn("ticket", reason)
+                after["completed_ticket"] = after["asked_ticket"]
+                self.assertEqual(self.gate_d02.click_outcome(dumps, 1)[0], outcome)
+                del after["asked_ticket"], after["completed_ticket"]
+                self.assertIsNone(self.gate_d02.click_outcome(dumps, 1)[0])
 
     def test_a_retained_selection_never_counts_for_a_click(self):
         # D02-12: Global piece 4 is selected; the next click's reply is stale, still pending, dropped (another view) or

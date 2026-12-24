@@ -8,6 +8,7 @@ repository's own harness files are never opened. Nothing is built or launched.
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import sys
@@ -60,6 +61,40 @@ class HarnessOnlyFiles(unittest.TestCase):
         folder = self.temp / "plant" / "clean-1"
         self.assertEqual(track.plant({"id": "clean-1", "change": []}, folder, source=self.samples), [])
         self.assertEqual(files(folder / "samples"), set(KEPT))
+
+    def test_a_checked_answer_belongs_to_its_sealed_key(self):
+        track = shell_module("track_j")
+        answers, effort, checked = (self.temp / name for name in ("answers.json", "effort.json", "checked.json"))
+        words = "the wrong unit"
+        answers.write_text(json.dumps({"run-04": {"broken": True, "rules": [words]}}), encoding="utf-8")
+        effort.write_text(json.dumps(dict.fromkeys(track.CAP, 1)), encoding="utf-8")
+
+        def sitting(name, rule):
+            root = self.temp / name / "j0"
+            (root / "sealed").mkdir(parents=True)
+            key = {"format": track.KEY_FORMAT, "nonce": name,
+                   "runs": {"run-04": {"label": "opus-01", "broken": True, "rule": rule}}}
+            (root / "sealed/key.json").write_text(json.dumps(key), encoding="utf-8")
+            record = {"planted": 1, "defects": [{"id": "opus-01", "caught_driver": False}],
+                      "replay": {"words": 9, "bound": 9, "problems": []}, "false_alarms": [],
+                      "run_problems": {}, "packet": {"problems": []}}
+            (root / track.J0_RECORD).write_text(json.dumps(record), encoding="utf-8")
+            return root.parent
+
+        a, b = sitting("a", "wrong-unit"), sitting("b", "caption-order")
+        digest = hashlib.sha256((a / "j0/sealed/key.json").read_bytes()).hexdigest()
+        judgment = {"format": track.CHECKED_FORMAT, "key_sha256": digest,
+                    "runs": {"run-04": {"words": words, "names_defect": True}}}
+        checked.write_text(json.dumps(judgment), encoding="utf-8")
+        with unittest.mock.patch.object(track, "write_j0") as save:
+            self.assertEqual(track.score(a, answers, effort, checked)[1]["caught_subagent"], 1)
+            with self.assertRaisesRegex(ValueError, "key_sha256"):
+                track.score(b, answers, effort, checked)
+            del judgment["key_sha256"]
+            checked.write_text(json.dumps(judgment), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "key_sha256"):
+                track.score(a, answers, effort, checked)
+            save.assert_called_once()
 
     def test_the_product_stage_leaves_them_out(self):
         project = self.temp / "staged"

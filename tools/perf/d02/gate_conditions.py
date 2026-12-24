@@ -340,12 +340,16 @@ def summarize_clocks(path, stock_memory_mhz=STOCK_MEMORY_MHZ):
 
     memory, memory_max = peak('clocks.current.memory'), peak('clocks.max.memory')
     names = sorted({row['name'] for row in rows})
+    missing = [name for name in names if any(
+        not any(row['name'] == name and (_number(row[field]) or 0) > 0 for row in rows)
+        for field in ('clocks.current.memory', 'clocks.max.memory'))]
     above = any(value is not None and value > stock_memory_mhz[row['name']]
                 for row in rows if row['name'] in stock_memory_mhz
                 for value in (_number(row['clocks.current.memory']), _number(row['clocks.max.memory'])))
     return {'samples': len(rows), 'first': rows[0]['timestamp'], 'last': rows[-1]['timestamp'],
             'names': names, 'drivers': sorted({row['driver_version'] for row in rows}),
             'memory_clock_peak_mhz': memory, 'memory_clock_max_mhz': memory_max,
+            'memory_unrecorded': missing,
             'graphics_clock_peak_mhz': peak('clocks.current.graphics'),
             'graphics_clock_max_mhz': peak('clocks.max.graphics'),
             'p0_samples': sum(1 for row in rows if row['pstate'] == 'P0'),

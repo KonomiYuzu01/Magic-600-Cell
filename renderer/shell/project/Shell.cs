@@ -65,6 +65,7 @@ public partial class Shell : Control
     private ulong? _boundRevision;
     // The engine revision the last submitted frame drew: the adopted head, shown on screen or not.
     private ulong _adoptedRevision;
+    private long? _tintAdoptedAt;
     private Vector2I _size;
     /// <summary>The 3D frame submitted in this process frame, for the next ui_frame row.</summary>
     private ulong? _submittedThisFrame;
@@ -669,7 +670,12 @@ public partial class Shell : Control
         var carried = D02.ShellJumble.On && _session && !menuPointer && FollowViewDrag(@event);
         // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
         // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
+        var beforeTurns = _camera.Turns;
         var turned = !carried && D02.ShellJumble.On && (Turn(@event) | Pan(@event));
+        if (_camera.Turns > beforeTurns)
+        {
+            _log?.Steps("camera_turn", qpc);
+        }
         if (turned)
         {
             GetViewport().SetInputAsHandled();
@@ -1407,6 +1413,12 @@ public partial class Shell : Control
         var submitted = EventLog.Now();
         var code = library.Frame(_host, out var frame);
         var returned = EventLog.Now();
+        if (_log is { } tintLog && _tintAdoptedAt is long adoptedAt)
+        {
+            D02.ShellTint.Adopted(tintLog, _adoptedRevision, adoptedAt,
+                code == HostLibrary.Ok && frame.EngineRevision == _adoptedRevision);
+            _tintAdoptedAt = null;
+        }
         if (code == HostLibrary.Ok)
         {
             _log?.Frame(frame, submitted, returned);
@@ -1530,8 +1542,8 @@ public partial class Shell : Control
                 }
                 summed.Add(("bind", digested, bound));
                 log.Steps("bind", asking, summed.ToArray());
-                // R5 row 4 (D02-18): the tint at this adopted head, one "tint" row per adoption.
-                D02.ShellTint.Adopted(log, (long)_adoptedRevision);
+                // Keep the adoption's QPC. Only the next step can submit this head's bound style.
+                _tintAdoptedAt = EventLog.Now();
             }
         }
         Note(Mark.Bind);
