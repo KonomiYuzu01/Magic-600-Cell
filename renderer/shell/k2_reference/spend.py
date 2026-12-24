@@ -208,7 +208,8 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict[str, int
             known = isinstance(value, dict) and all(whole(part) and part <= tokens["output_tokens"] for part in value.values())
         elif name == "iterations":  # a body of BODY has one attempt: known when that says what the usage says, and no more
             known = (isinstance(value, list) and len(value) == 1 and isinstance(value[0], dict)
-                     and value[0].get("type") == "message" and all(count in value[0] for count in COUNTS)
+                     and value[0].get("type") == "message"
+                     and all(whole(value[0].get(count)) and value[0][count] == tokens[count] for count in COUNTS)
                      and all(part in (None, usage.get(field), STANDARD.get(field))
                              or field not in usage and field not in STANDARD and nothing(part)
                              for field, part in value[0].items() if field != "type"))

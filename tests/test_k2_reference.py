@@ -893,6 +893,8 @@ class Spending(unittest.TestCase):
         split = {"cache_creation": {five: 0, hour: 10}}
         for odd in ({"iterations": [once | split]}, {"iterations": [once | {"speed": "fast"}]}, {"iterations": []},
                     {"iterations": [once | {"server_tool_use": {"web_search_requests": 1}}]}, {"iterations": [{"type": "message"}]},
+                    {"iterations": [once | dict.fromkeys(spend.COUNTS)]}, {"iterations": [once | {"output_tokens": 5.0}]},
+                    {"iterations": [once | {"input_tokens": False}]},
                     {"output_tokens": None}, {"input_tokens": -1}, {"input_tokens": 1.5}, {"speed": "fast"}, {"inference_geo": "us"},
                     {"service_tier": "priority"}, {"server_tool_use": {"web_search_requests": 1}}, {"new_tokens": 3}, {"new": [{"n": 1}]},
                     {"output_tokens_details": {"thinking_tokens": 6}}, {"iterations": [once, once]},
