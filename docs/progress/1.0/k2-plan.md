@@ -37,6 +37,17 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 
 **K2 started on 24 December 2026** (owner: [decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-start.md)): step 1 is done, with no Nexus cards.
 
+## What the owner set on 24 December 2026
+
+[Decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md). Where it differs from the text below, it wins.
+
+- Step 3 starts only when step 2 is over: A1 to A3 end in one private web page with animated drawings, and the owner finishes picking on it.
+- The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
+  core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.
+- The customisation layer is built together with wiring round 1, no longer after it.
+- The USD 100 of Claude credit pays only part of the solver agent and is spent sparingly: a fixed, cached prompt prefix, the batch price for
+  judgements that need one answer, a higher effort only for units that failed, and one measured unit before the estimate.
+
 ## The steps, in order
 
 0. **Entry.** K2 starts when ADR-D03 and LP6 are both done. LP6 froze on 6 December 2026. Before step 3, a backend
@@ -88,9 +99,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
      says the surface was never launched) and `renderer/bridge/host/src/lib.rs`.
    - Done when the six flows and every reference script pass.
 
-**After wiring round 1: the customisation overlay** (owner, 11 December 2026:
-[decision](../../wiki/decisions/owner-decisions-2026-12-11-customisation-overlay.md)). It runs before run 1 and
-carries no number, so the step numbers here keep their meaning.
+**With wiring round 1: the customisation overlay** (owner, 11 December 2026:
+[decision](../../wiki/decisions/owner-decisions-2026-12-11-customisation-overlay.md); built together with step 3 since
+24 December 2026). It is done before run 1 and carries no number, so the step numbers here keep their meaning.
 
 - Three zones. The kernel (engine, checkers, model files, policy table, session store) is read-only and checked by
   digest at startup. The product zone (layouts, panels, menus, command presentation, themes, keymaps and the built-in

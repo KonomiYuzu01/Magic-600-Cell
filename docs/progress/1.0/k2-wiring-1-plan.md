@@ -2,7 +2,8 @@
 
 Status: plan of 24 December 2026 for step 3 of the [K2 plan](k2-plan.md). No wiring code is written. Codex Astra and Claude each wrote a
 design from the [inventory](k2-backend-inventory.md) before reading the other's; this page is the result. Sizes are Astra's estimates.
-Wiring starts after ADR-D03's device sitting unless the owner decides otherwise.
+Wiring starts when the owner has finished picking on K2's planning page, and the customisation layer is built with it
+([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md)).
 
 ## What both designs found
 
@@ -64,9 +65,25 @@ Wiring starts after ADR-D03's device sitting unless the owner decides otherwise.
 - P4 is the first milestone. Its measured size and time re-estimate the rest, and the owner sees the result.
 - A builder works in its own worktree. A model that did not write the change reads it before it merges.
 
+## The customisation layer, in the same round
+
+Scope and sizes are those of the [decision of 11 December](../../wiki/decisions/owner-decisions-2026-12-11-customisation-overlay.md),
+about 10,000 lines with tests. Each part starts as soon as the wiring it stands on has merged.
+
+| Package | Content | After | Lines |
+|---|---|---|---|
+| C1 | The overlay file, its damage handling, safe mode on one key, and the kernel's digest check at startup | P1 | about 4,000 |
+| C2 | The library's layout, density, keymap and theme functions on command rows | P1 | about 1,500 |
+| C3 | Forking and reverting a built-in `.6cs` module | P6 | about 1,000 |
+| C4 | The solver's own view in a panel slot, with the second batch of script customisation | P6 | about 1,000 |
+| C5 | ADR-D01.4 held against overlays, the overlay's digest in run records, the tests and one product-window script | C1 to C4 | about 2,500 |
+
+C1 and C2 touch the layout and keymap code that P4 and P5 use, so P1 also fixes who writes those files. If the round runs late, C4 and
+then C3 are the first parts proposed for after 1.0, as that decision says.
+
 ## Left out of this round
 
-Layout and keymap files (the customisation overlay owns them), `macro.compose`, real branches, notebook cells, `structure.find`, logs with
+`macro.compose`, real branches, notebook cells, `structure.find`, logs with
 Jumble on, new lessons and any new draft command. A control that is not built says so in plain words.
 
 ## Not verified

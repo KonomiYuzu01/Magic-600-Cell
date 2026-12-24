@@ -1,0 +1,58 @@
+---
+id: owner-decisions-2026-12-24-k2-planning-first
+type: decision
+status: verified
+visibility: public
+summary: Owner decision of 24 December 2026 - K2's wiring starts only after the planning round ends with the owner's picks on a complete web page with animated drawings; icons, fewer words, colour and material feel, light fog and shaders get very detailed options there; the customisation layer is built together with the wiring; the USD 100 Claude credit pays only part of the solver agent and is spent sparingly.
+related: [owner-decisions-2026-12-24-k2-start, owner-decisions-2026-12-11-customisation-overlay, owner-decisions-2026-12-09-k2-waits-for-taste-lab, owner-decisions-2026-12-09-k2-render-core, owner-decisions-2026-12-23-final-sprint, owner-decisions-2026-12-07-adr-d03-a4]
+supersedes: []
+claims:
+  - {id: k2-wiring-after-picks, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-planning-topics, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-fog-and-shaders-in, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-customisation-with-wiring, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-claude-credit-part, evidence_kind: decision, checked_at: 2026-12-24}
+---
+
+# Owner decision: K2 plans first, then wires (24 December 2026)
+
+The integrator had proposed to run the art preparation, the device sitting and wiring round 1 side by side. The owner decided
+otherwise the same day. The words are the owner's, translated.
+
+## Wiring starts after the owner's picks (k2-wiring-after-picks)
+
+"The wiring starts only when the planning is over." The planning is A1 to A3 for K2's lines, delivered as one complete web page
+with animated drawings, and it ends when the owner has finished picking on that page. The page takes the form of the pick pages of
+ADR-D02 and ADR-D03: a question, its options with the recommended one marked, and a moving drawing of the option in focus. It is
+private to the owner.
+
+## What the page covers in great detail (k2-planning-topics)
+
+Icons, the cut in words on screen, colour and material feel, and light fog and shaders each get "extremely detailed" options with
+animations.
+
+## Light fog and shaders are in scope (k2-fog-and-shaders-in)
+
+The owner asked that they be included for certain. This settles the scene-materials question of
+[9 December](owner-decisions-2026-12-09-k2-waits-for-taste-lab.md) (its item 12): the render core draws them. The exact changes to the
+core follow the picks. The rules of the [render-core decision](owner-decisions-2026-12-09-k2-render-core.md) hold for them: each is
+measured by the full frame-rate gate on the owner's machine, and a look that fails the gate loses that effect.
+
+## The customisation layer is built with the wiring (k2-customisation-with-wiring)
+
+"The freer version, 6cs-2 as mentioned before, that is, the customisation layer, is developed together with the wiring." This
+replaces one point of the [decision of 11 December](owner-decisions-2026-12-11-customisation-overlay.md): the layer no longer waits
+for wiring round 1 to end. The three zones, the safe mode and everything a program may not change stay as decided there.
+
+The integrator's reading, which the owner may correct: "6cs-2" names the customisation layer here, not a new edition of the language.
+The layer needs no new syntax, so `6cs-1` and `c600-ir-1` stay frozen, and the language revision window stays where the
+[K2 plan](../../progress/1.0/k2-plan.md) has it.
+
+## The Claude credit (k2-claude-credit-part)
+
+The USD 100 of Claude Platform credit pays only for a part of the solver agent, and its use is to be optimised. The hard cap in code
+and the one reported estimate of [23 December](owner-decisions-2026-12-23-final-sprint.md) stay.
+
+## Not decided here
+
+The other questions of K2's opening card, and when the device sitting runs.

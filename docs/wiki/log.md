@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | K2 plans first, then wires
+K2's wiring starts only after the owner has picked on one web page with animated drawings that ends A1 to A3; icons, fewer words, colour and material, light fog and shaders get very detailed options there, and the customisation layer is built together with the wiring ([decision](decisions/owner-decisions-2026-12-24-k2-planning-first.md)).
+
 ## [2026-12-24] decision | K2 starts
 The owner finished the reduced Taste Lab selection, makes no Nexus card in this round, and gave the word for K2 ([decision](decisions/owner-decisions-2026-12-24-k2-start.md)); the questions kept open since 9 December go on K2's opening card.
 
