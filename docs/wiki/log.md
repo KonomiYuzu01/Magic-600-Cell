@@ -3,7 +3,7 @@
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
 ## [2026-12-24] decision | The Jumble entry and two clear names
-Recorded in [owner-decisions-2026-12-24-jumble-entry](decisions/owner-decisions-2026-12-24-jumble-entry.md): a new session offers the standard or the jumbling puzzle, and solving Jumble and research data are kept apart in the interface.
+Recorded in [owner-decisions-2026-12-24-jumble-entry](decisions/owner-decisions-2026-12-24-jumble-entry.md): a new session offers the standard or the jumbling puzzle, and solving Jumble and research data are kept apart in the interface. The Lean export is marked experimental, and the Lean theory is built once before the release.
 
 ## [2026-12-24] decision | Nine conflicts of the new notation settled
 Recorded in [owner-decisions-2026-12-24-notation-conflicts](decisions/owner-decisions-2026-12-24-notation-conflicts.md): nine of the draft's twelve conflicts with frozen clauses, each as recommended; the written form of names and turns stays open.
