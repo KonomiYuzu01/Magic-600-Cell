@@ -921,7 +921,7 @@ internal static partial class Program
         // E: the Target steps to the following unfinished position, and the record says from where to where, and who.
         IReadOnlyList<StripCell> before = demo.State.Cells(); string was = Cell("target").Value;
         demo.By = "E" + KeyNotice.Separator + "Set Target";
-        Equal(demo.SetTarget(null), null, "E's row");
+        Equal(demo.SetTarget("next"), null, "E's row");
         demo.By = null;
         StripDelta e = demo.Delta ?? throw new InvalidOperationException("E left no record");
         string now = Cell("target").Value;
@@ -968,7 +968,7 @@ internal static partial class Program
         int told = changed;
         demo.Settle(); demo.Settle();
         Equal((demo.Delta, settled, changed), ((StripDelta?)null, 1, told), "settling");
-        Equal(demo.SetTarget(null), null, "a Target in the new orbit");
+        Equal(demo.SetTarget("next"), null, "a Target in the new orbit");
         Check(demo.Delta != null, "no record after settling");
         demo.NextState();
         Equal(demo.Delta, null, "another demo state kept a record");

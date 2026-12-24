@@ -8,7 +8,30 @@ namespace Magic600.Chrome;
 // argument entry asks for. Example: one argument of that form, as typed after the row's id. Kinds: the command table's
 // kinds of its words, in order, which read the last words of a filter as the argument (ArgumentReader). Needed: the
 // row never runs without it; a row that also runs bare (orbit.switch steps to the next orbit) is not Needed.
-public sealed record ArgumentForm(string Words, string Example, IReadOnlyList<string> Kinds, bool Needed = true);
+// K2 P0 (R6 of ADR-D03's acceptance): Words and Example are schematic ("p####", "O##"). They never name a position, a
+// piece, an orbit or a cap, which a solver could take as an answer, and no handler takes them as they stand.
+public sealed record ArgumentForm(string Words, string Example, IReadOnlyList<string> Kinds, bool Needed = true)
+{
+    // K2 P0 (R5): an argument of several words has the words of each, in the order of Kinds; one word has only Words.
+    public IReadOnlyList<string>? Parts { get; init; }
+
+    // The words of this form that an argument gives already, each spelled as the handler reads it, or null where it is
+    // no beginning of one: a word of the wrong kind is the handler's to refuse, and a whole argument lacks nothing.
+    public IReadOnlyList<string>? Begun(string? argument)
+    {
+        if (argument == null) return Array.Empty<string>();
+        string[] words = argument.Split(CallLine.Join);
+        if (words.Length >= Kinds.Count) return null;
+        string?[] read = words.Select((word, i) => ArgumentReader.Read(Kinds[i], word)).ToArray();
+        return read.Any(word => word == null) ? null : read.OfType<string>().ToArray();
+    }
+
+    // What is still asked for after an argument's first words, and one call's argument with those words in it.
+    public string Missing(string? given) =>
+        Parts != null && Begun(given) is { Count: > 0 } have ? string.Join(" and ", Parts.Skip(have.Count)) : Words;
+    public string ExampleFrom(string? given) =>
+        Begun(given) is { Count: > 0 } have ? string.Join(CallLine.Join, have.Concat(Example.Split(CallLine.Join).Skip(have.Count))) : Example;
+}
 
 // The acceptance run of 8 December 2026 (A1 b): one word read as an argument of a kind: a position (p0412), a piece
 // (pc0012), an object (either of them), an orbit (O12), a cap number (91), or one value of a choice (A|B). The word comes
@@ -52,26 +75,27 @@ public static class SampleArguments
 {
     private static readonly IReadOnlyDictionary<string, ArgumentForm> Forms = new Dictionary<string, ArgumentForm>(StringComparer.Ordinal)
     {
-        ["target.current.set"] = new("a position such as p0412", "p0412", new[] { "PositionId" }),
-        ["buffer.assign"] = new("the role A or B and a position such as p3599", "B p3599", new[] { "A|B", "PositionId" }),
-        [ObjectRows.LocateRow] = new("a piece such as pc0012 or a position such as p0012 of the working orbit", "pc0012", new[] { "CanonicalObjectRef" }),
-        ["orbit.switch"] = new("an orbit such as O12", "O12", new[] { "OrbitId" }, false),
-        ["jumble.cap.name"] = new("a cap number such as 91", "91", new[] { ArgumentReader.CapNumber }, false),
+        ["target.current.set"] = new("a position p####", "p####", new[] { "PositionId" }),
+        ["buffer.assign"] = new("the role A or B and a position p####", "role:p####", new[] { "A|B", "PositionId" }) { Parts = new[] { "the role A or B", "a position p####" } },
+        [ObjectRows.LocateRow] = new("a piece pc#### or a position p#### of the working orbit", "pc####", new[] { "CanonicalObjectRef" }),
+        ["orbit.switch"] = new("an orbit O##", "O##", new[] { "OrbitId" }, false),
+        ["jumble.cap.name"] = new("a cap number ###", "###", new[] { ArgumentReader.CapNumber }, false),
     };
 
     public static ArgumentForm? Form(string command) => Forms.TryGetValue(command, out ArgumentForm? form) ? form : null;
 }
 
-// The acceptance run of 8 December 2026 (A4): the A and B keys' step (buffer.assign with a role alone) passes the Target
-// and the other buffer, as the Target's own step (E) passes both buffers (T3-M2-2), so a step never makes an ill-formed
-// tuple; where every unfinished position is one of them it refuses and says so. A position the solver names outright,
-// and any other argument, goes to AssignBuffer as it was, and is taken as named.
+// The acceptance run of 8 December 2026 (A4): a buffer's step passes the Target and the other buffer, as the Target's own
+// step passes both buffers (T3-M2-2), so a step never makes an ill-formed tuple; where every unfinished position is one
+// of them it refuses and says so. A position the solver names outright, and any other argument, goes to AssignBuffer as
+// it was, and is taken as named. K2 P0 (R3 of ADR-D03's acceptance): the step is asked for by its name, "A:next" or
+// "B:next"; a role alone names no position, and AssignBuffer refuses it.
 public static class BufferSteps
 {
     public static string? AssignBufferPassing(this SolvingDemo demo, string? argument)
     {
-        string role = (argument ?? "").Trim().ToUpperInvariant();
-        if (role is not ("A" or "B")) return demo.AssignBuffer(argument);
+        string[] parts = (argument ?? "").Split(CallLine.Join); string role = parts[0].Trim().ToUpperInvariant();
+        if (role is not ("A" or "B") || parts.Length != 2 || !string.Equals(parts[1].Trim(), SolvingDemo.NextWord, StringComparison.OrdinalIgnoreCase)) return demo.AssignBuffer(argument);
         SolvingState state = demo.State;
         int? now = role == "A" ? state.BufferA : state.BufferB, other = role == "A" ? state.BufferB : state.BufferA;
         IReadOnlyList<int> unfinished = state.Unfinished();

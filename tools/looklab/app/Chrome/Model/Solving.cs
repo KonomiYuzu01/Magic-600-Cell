@@ -94,6 +94,24 @@ public sealed class OrbitResidual
     public OrbitLock Lock => Protections.Lock(Protection);
     // In the endgame: the last buffer as identity, permitted or impossible. Null outside the endgame.
     public string? LastBuffer { get; set; }
+    // K2 P0 (R2 of ADR-D03's acceptance): why the orbit's frame is not known, or null where it is known. Whoever gives
+    // the state may give its own reason (UnknownGiven); with none the classes say it: the pieces with no known frame,
+    // or the counts that are not given. It is set exactly where the rail's cell has the status "unknown_frame".
+    public string? UnknownGiven { get; set; }
+    public string? FrameUnknown
+    {
+        get
+        {
+            if (Known && UnknownFrames == 0) return null;
+            if (UnknownGiven != null) return UnknownGiven;
+            if (UnknownFrames is > 0 and int n) return n == 1 ? "1 piece has no known frame" : n.ToString(CultureInfo.InvariantCulture) + " pieces have no known frame";
+            string[] missing = new (string Class, int? Count)[]
+            {
+                ("positions not at Home", NotHome), ("wrong buffer occupants", WrongBuffer), ("orientation errors", Orientation), ("unknown frames", UnknownFrames),
+            }.Where(c => c.Count == null).Select(c => c.Class).ToArray();
+            return missing.Length == 4 ? "no counts are given for this orbit" : "no count is given of its " + string.Join(", ", missing);
+        }
+    }
     public bool Known => NotHome != null && WrongBuffer != null && Orientation != null && UnknownFrames != null;
     // ADR-D03.28 (the outside review's A-2): the pieces at Home that are not exact, by a wrong orientation or an
     // unknown frame. The positions not at Home do not count them and no class states them apart, so whoever gives
@@ -266,11 +284,60 @@ public sealed class SolvingState
     public bool SwitchOrbit(int orbit)
     {
         if (orbit < 0 || orbit >= OrbitAtlas.Count || orbit == Orbit) return false;
+        OrbitTuple back = Kept(orbit);
         kept[Orbit] = new OrbitTuple(Target, BufferA, BufferB, Frame, CapturedWanted, CapturedRevision);
         Orbit = orbit;
-        OrbitTuple back = kept.TryGetValue(orbit, out OrbitTuple? found) ? found : new OrbitTuple(null, null, null, TargetFrameKind.Home, null, 0);
         (Target, BufferA, BufferB, Frame, CapturedWanted, CapturedRevision) = (back.Target, back.BufferA, back.BufferB, back.Frame, back.CapturedWanted, back.CapturedRevision);
         return true;
+    }
+
+    // The tuple an orbit gets back when it becomes the working orbit: its own, or an empty one.
+    private OrbitTuple Kept(int orbit) => kept.TryGetValue(orbit, out OrbitTuple? found) ? found : new OrbitTuple(null, null, null, TargetFrameKind.Home, null, 0);
+
+    // K2 P0 (R1 of ADR-D03's acceptance): the roles that are set now and that a switch to this orbit would leave unset,
+    // in the strip's words and order. It reads both tuples and changes nothing.
+    public IReadOnlyList<string> UnsetBy(int orbit)
+    {
+        if (orbit < 0 || orbit >= OrbitAtlas.Count || orbit == Orbit) return Array.Empty<string>();
+        OrbitTuple back = Kept(orbit);
+        bool Holds(int? position, int of) => position is { } p && p >= 0 && p < Atlas.Orbits[of].Pieces;
+        var roles = new (string Word, bool Now, bool Then)[]
+        {
+            ("Target", Target != null, back.Target != null),
+            ("Occupant", Holds(Target, Orbit), Holds(back.Target, orbit)),
+            ("Wanted", Wanted != null, (back.Frame == TargetFrameKind.Home ? back.Target : back.CapturedWanted) != null),
+            ("Buffer A", BufferA != null, back.BufferA != null),
+            ("Buffer B", BufferB != null, back.BufferB != null),
+        };
+        return roles.Where(role => role.Now && !role.Then).Select(role => role.Word).ToArray();
+    }
+}
+
+// K2 P0 (R1 of ADR-D03's acceptance): the question before a switch of the working orbit that would unset roles, asked as
+// History asks before it switches lines: asking changes nothing, declining leaves everything as it was, and confirming
+// gives the orbit once, for the host to switch by orbit.switch. A switch with nothing to lose is not asked. Any change
+// of the strip closes the question, because it was about the state before that change.
+public sealed class OrbitGate
+{
+    private readonly SolvingDemo demo;
+    // Make it before the views that show it listen to the demo, so that they redraw with the question closed.
+    public OrbitGate(SolvingDemo demo) { this.demo = demo; demo.Changed += Decline; }
+
+    public int? Asking { get; private set; }
+
+    public bool Ask(int orbit) { Asking = demo.State.UnsetBy(orbit).Count > 0 ? orbit : null; return Asking != null; }
+    public void Decline() => Asking = null;
+    public int? Confirm() { int? orbit = Asking; Asking = null; return orbit; }
+
+    // The question in words; empty while nothing is asked.
+    public string Question
+    {
+        get
+        {
+            if (Asking is not { } orbit) return "";
+            IReadOnlyList<string> roles = demo.State.UnsetBy(orbit);
+            return $"Switch to {OrbitAtlas.Name(orbit)}? It unsets {(roles.Count < 2 ? string.Concat(roles) : string.Join(", ", roles.SkipLast(1)) + " and " + roles[^1])}.";
+        }
     }
 }
 
@@ -398,14 +465,20 @@ public sealed class SolvingDemo
         return open[0];
     }
 
+    // K2 P0 (R3 of ADR-D03's acceptance): a position is named by the solver. With none, Set Target and Assign Buffer name
+    // nothing and say what they need. The step to the next unfinished position runs only where it is asked for by its
+    // name, the argument "next" ("next", "A:next").
+    public const string NextWord = "next", NeedsPosition = "it needs a position p####";
+    private static bool IsNext(string? text) => string.Equals(text?.Trim(), NextWord, StringComparison.OrdinalIgnoreCase);
+
     // Each returns null when done, or why not. An ill-formed result is kept and shown. The Target's own step passes
     // Buffer A and Buffer B (T3-M2-2), so it makes no ill-formed tuple; a position the solver names is taken as named.
     public string? SetTarget(string? argument)
     {
-        Before();
-        int? to = argument == null ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);
+        Before(); bool step = IsNext(argument);
+        int? to = step ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);
         if (to == null)
-            return argument != null ? "it needs a position such as p0412"
+            return !step ? NeedsPosition
                 : State.Unfinished().Count == 0 ? "no unfinished position is listed in this orbit" : "every unfinished position in this orbit is a buffer";
         State.Target = to; Tell("target", "occupant", "wanted"); return null;
     }
@@ -415,9 +488,9 @@ public sealed class SolvingDemo
         Before();
         string[] parts = (argument ?? "").Split(':'); string role = parts[0].ToUpperInvariant();
         if (role != "A" && role != "B") return "it needs the role A or B";
-        int? now = role == "A" ? State.BufferA : State.BufferB;
-        int? to = parts.Length > 1 ? Number(parts[1]) : Step(now);
-        if (to == null) return parts.Length > 1 ? "it needs a position such as A:p0412" : "no unfinished position is listed in this orbit";
+        int? now = role == "A" ? State.BufferA : State.BufferB; string? named = parts.Length > 1 ? parts[1] : null; bool step = IsNext(named);
+        int? to = step ? Step(now) : Number(named);
+        if (to == null) return step ? "no unfinished position is listed in this orbit" : NeedsPosition;
         if (role == "A") State.BufferA = to; else State.BufferB = to;
         Tell(role == "A" ? "buffer_a" : "buffer_b", "wanted"); return null;
     }
@@ -446,7 +519,7 @@ public sealed class SolvingDemo
     {
         Before();
         int? piece = argument == null ? State.Wanted : Number(argument);
-        if (piece == null) return argument == null ? "there is no Wanted piece to bookmark" : "it needs a piece such as pc0412";
+        if (piece == null) return argument == null ? "there is no Wanted piece to bookmark" : "it needs a piece pc####";
         State.Next = (State.Orbit, piece.Value); Tell("next"); return null;
     }
 

@@ -22,6 +22,9 @@ public sealed partial class OrbitRail : PanelContainer
     public bool Undefined { get; private set; }
     public void SetUndefined(bool on) { if (Undefined == on) return; Undefined = on; Refresh(); }
     private readonly Func<TokenSet> tokens; private readonly RailCells cells; private readonly Label head, typed; private readonly Button order; private readonly VBoxContainer column; private Control? expansion;
+    // K2 P0 (R1 of ADR-D03's acceptance): the question before a click that would unset roles, in a row under the cells.
+    public const string QuestionName = "OrbitQuestion", ConfirmName = "OrbitConfirm", CancelName = "OrbitCancel";
+    private readonly OrbitGate gate; private HBoxContainer? question; private int? questioned; private Control? focused;
     public event Action<string, string?>? Command;
 
     public OrbitRail(SolvingDemo demo, Func<TokenSet> tokens)
@@ -35,6 +38,7 @@ public sealed partial class OrbitRail : PanelContainer
         order = new Button { Name = "RailOrder", ThemeTypeVariation = "ToolButton", TooltipText = "A setting: the seed stage order, or orbit-id order. The state never changes the order." };
         order.Pressed += () => SetOrder(!ByOrbitId); top.AddChild(order);
         cells = new RailCells(this, tokens); column.AddChild(cells);
+        gate = new OrbitGate(demo);
         demo.Changed += () => { if (IsInstanceValid(this)) Refresh(); };
         Refresh();
     }
@@ -60,14 +64,47 @@ public sealed partial class OrbitRail : PanelContainer
     public IReadOnlyList<string?> Glyphs => Cells().Select(cell => instruments ? InstrumentRoles.Orientation(cell.Group) : null).ToArray();
     public void Recolour() => Refresh();
 
-    // A click selects the working orbit; a click on the working orbit opens and closes its cell in place.
+    // A click selects the working orbit; a click on the working orbit opens and closes its cell in place. A click that
+    // would unset a role asks first (OrbitGate) and switches nothing until it is confirmed; the held O and two digits,
+    // and the orbit.switch row, name the orbit on the keyboard and are not asked.
     public void Choose(int orbit)
     {
         // D-F5: raised on every click, the one that only opens or closes the working orbit's cell too: the facts follow the
         // cell the solver last clicked, and that click names the same orbit, so the entry shown is the same one.
         Safe.Raise(Chosen, orbit);
-        if (orbit == Demo.State.Orbit) { Expanded = Expanded == orbit ? null : orbit; Refresh(); }
-        else Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
+        if (orbit == Demo.State.Orbit) { gate.Decline(); Expanded = Expanded == orbit ? null : orbit; Refresh(); }
+        else if (gate.Ask(orbit)) Refresh();
+        else { Refresh(); Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit)); }
+    }
+
+    private void Decline() { gate.Decline(); Refresh(); }
+    private void Confirm() { int? orbit = gate.Confirm(); Refresh(); if (orbit is { } to) Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(to)); }
+
+    // The question's row, built when a question opens and taken away when it closes. Confirm takes the keyboard: Enter
+    // confirms, Tab goes to Cancel, Escape declines. The control that had the keyboard before gets it back.
+    private void Ask()
+    {
+        if (questioned == gate.Asking) return;
+        if (question != null)
+        {
+            bool held = GetViewport()?.GuiGetFocusOwner() is { } owner && question.IsAncestorOf(owner);
+            column.RemoveChild(question); question.QueueFree(); question = null;
+            if (held && focused != null && IsInstanceValid(focused) && focused.IsVisibleInTree()) focused.GrabFocus();
+        }
+        else focused = GetViewport()?.GuiGetFocusOwner();
+        questioned = gate.Asking;
+        if (questioned == null) { focused = null; return; }
+        question = new HBoxContainer { Name = "OrbitQuestionRow" };
+        Label words = ChromeWidgets.Text(gate.Question, "AccentLabel", true); words.Name = QuestionName; question.AddChild(words);
+        var yes = new OwnedButton(ConfirmName, "Confirm", gate.Question); var no = new OwnedButton(CancelName, "Cancel", "Keep the working orbit");
+        yes.Pressed += Confirm; no.Pressed += Decline;
+        foreach (OwnedButton button in new[] { yes, no })
+        {
+            button.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { button.AcceptEvent(); Decline(); } };
+            question.AddChild(button);
+        }
+        column.AddChild(question); column.MoveChild(question, cells.GetIndex() + 1);
+        if (yes.IsVisibleInTree()) yes.GrabFocus();
     }
 
     public void Expand(int? orbit) { Expanded = orbit; Refresh(); }
@@ -96,6 +133,7 @@ public sealed partial class OrbitRail : PanelContainer
         cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();
         if (expansion != null) { column.RemoveChild(expansion); expansion.QueueFree(); expansion = null; }
         if (Expanded is { } open) { expansion = Expansion(open, t); column.AddChild(expansion); }
+        Ask();
     }
 
     private static string Names(IEnumerable<int> ids) { string[] all = ids.Select(OrbitAtlas.Name).ToArray(); return all.Length == 0 ? "none" : string.Join(" ", all); }
@@ -116,6 +154,11 @@ public sealed partial class OrbitRail : PanelContainer
             Label number = ChromeWidgets.Text(Undefined ? Numeral.Undefined.Word : numeral, "ReadoutLabel");
             number.AddThemeColorOverride("font_color", t.C(Undefined ? Numeral.Undefined.Role : numeral == "unknown" ? "text.dim" : "text.primary")); line.AddChild(number);
             left.AddChild(line);
+        }
+        // K2 P0 (R2 of ADR-D03's acceptance): an orbit whose frame is not known says why.
+        if (FrameLine(s.Residuals[orbit].FrameUnknown) is { } unknown)
+        {
+            Label why = ChromeWidgets.Text(unknown, "MicroLabel"); why.Name = "RailFrame"; why.AutowrapMode = TextServer.AutowrapMode.WordSmart; left.AddChild(why);
         }
         var right = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; right.AddThemeConstantOverride("separation", 0); row.AddChild(right);
         IReadOnlyList<int> open = s.Displaced(orbit).Keys.OrderBy(p => p).ToArray();
@@ -176,6 +219,13 @@ public sealed partial class OrbitRail : PanelContainer
         if (!key.Echo) Type(digit);
     }
 
+    // K2 P0 (R4 of ADR-D03's acceptance): a held orbit key is let go when the window loses the focus, because its release
+    // then never arrives. A jump that its row armed holds no key and stays.
+    public override void _Notification(int what)
+    {
+        if ((what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) && Jump.Held && !Armed.Armed) { Armed.Release(); Refresh(); }
+    }
+
     // The same jump for a host that feeds the digits itself (a test, a key map).
     public void Type(int digit)
     {
@@ -188,13 +238,15 @@ public sealed partial class OrbitRail : PanelContainer
 
     public void LetGo() { Armed.LetGo(); Refresh(); }
 
+    private static string? FrameLine(string? reason) => reason == null ? null : "Frame unknown: " + reason;
+
     public string Tip(int orbit)
     {
         SolvingState s = Demo.State; OrbitFacts f = s.Atlas.Orbits[orbit]; OrbitResidual r = s.Residuals[orbit];
         // The acceptance run of 8 December 2026 (A11, A12): the residual in the strip's words ("n of N not exact"),
         // where the Inspector read "Not at Home", and the cell's state: working, Next, solved or open.
         string state = RailStates.Words(OrbitRailModel.Cells(s, ByOrbitId).Single(cell => cell.Orbit == orbit), s);
-        return $"{OrbitAtlas.Name(orbit)} · {f.Orientation} · {f.Pieces} pieces\n{state} ({SolvingDemo.Mark})\nLock: {Protections.Words(r.Protection)}\nIts seed touches: {Names(f.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}";
+        return $"{OrbitAtlas.Name(orbit)} · {f.Orientation} · {f.Pieces} pieces\n{state} ({SolvingDemo.Mark}){(FrameLine(r.FrameUnknown) is { } unknown ? "\n" + unknown : "")}\nLock: {Protections.Words(r.Protection)}\nIts seed touches: {Names(f.Touches)}\nTouched by the seeds of: {Names(s.Atlas.TouchedBy(orbit))}";
     }
 
     // The acceptance run of 8 December 2026 (A12): every cell's state, one line a cell, for the screen's text beside
@@ -249,7 +301,9 @@ internal sealed partial class RailCells : Control
             // pixel higher, so its ticks end above the track.
             if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))
                 Group(cell.Group, new Vector2(mid, line + 7), GlyphRadius, t.C("rail.cell.group"));
-            // The residual level: length carries quantity. Unknown is hatched, apart from an empty track.
+            // The residual level: length carries quantity. Unknown is hatched, apart from an empty track. K2 P0 (R2):
+            // where cell.Status is "unknown_frame", s.Residuals[cell.Orbit].FrameUnknown says why; a mark for it belongs
+            // here, beside the track, and none is drawn yet.
             var track = new Rect2(x + 3, line + 15, step - 6, 4);
             DrawRect(track, t.C("panel.border"), false, 1);
             if (cell.Level is { } level && !rail.Undefined) { if (level > 0) DrawRect(new Rect2(track.Position, new Vector2(Math.Max(2, track.Size.X * (float)level), track.Size.Y)), t.C("rail.status." + (cell.Status == "permitted_residual" ? "permitted_residual" : "open"))); }

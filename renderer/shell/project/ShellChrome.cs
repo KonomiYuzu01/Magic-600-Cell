@@ -352,8 +352,8 @@ public sealed class ShellChrome
             sample.Solve.Rail.OrderChanged += history.Refresh;
             history.Refresh();
         }
-        // ADR-D01.74: outside sample mode the key map's key is the key list's (Shift+/), so F1 keeps ADR-D02.12's
-        // help route; its List button opens the list, and the key sets are the keymaps folder's presets.
+        // ADR-D01.74: outside sample mode the key map's key is the key list's (Shift+/), so F1 keeps contextual
+        // help; its List button opens the list, and the key sets are the keymaps folder's presets.
         if (sample == null)
         {
             keyMap = new KeyMapPanel(frame, registry) { ShowArgument = HelpCatalog.Keys };
@@ -365,6 +365,13 @@ public sealed class ShellChrome
         {
             keyMap = sample.Keys;
         }
+        // K2 P0 (R4 of ADR-D03's acceptance): the window's lost focus lets a held radial menu and a held key map go; their
+        // keys' releases never arrive. The endless time keeps the release from being the short press that pins the map.
+        keyHold.FocusLost += () =>
+        {
+            if (radial.Held) radial.Close();
+            if (keyMap is { Shown.Held: true }) keyMap.Shown.Release(double.PositiveInfinity);
+        };
         // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
         RowsA.Keys = keyMap;
         // ADR-D03 A7 (D03-P-02): file.keymap.apply applies a key set file as one layout-history step (ADR-D01.14).
@@ -445,7 +452,11 @@ public sealed class ShellChrome
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
                 return;
             }
-            sample?.Echo(command, argument);
+            // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
+            // and a call that its handler refused is not echoed. A script row writes its results into the console while
+            // it runs, so its call stands before them.
+            bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
+            if (script) sample?.Echo(command, argument);
             switch (command)
             {
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
@@ -488,10 +499,12 @@ public sealed class ShellChrome
                     break;
                 case "target.current.set" when pickedTarget != null && argument == null: pickedTarget(); break;
                 case "help.open":
-                    var topic = argument ?? HelpTopics.At(frame.GetViewport());
+                    // K2 P0 (R7 of ADR-D03's acceptance): F1 answers for the control under the pointer, else for the focused
+                    // one, and with no help for it says so. It opens the palette no more (ADR-D02.12's F1 route).
+                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.GetViewport()), TopicOf(frame.GetViewport().GuiGetFocusOwner()));
                     // ADR-D01.74: the key list's topic pins the key map, or lets it go; its List button opens the list.
                     if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else sheet.Open(); }
-                    else if (topic == null) palette.Open(); // ADR-D02.12's F1 route when the pointer has no help topic.
+                    else if (topic == null) frame.Say(HelpRoute.None, true);
                     else if (helpCatalog.Resolve(topic) is { } resolved) helpCard.Open(helpCatalog.Card(resolved), frame.GetLocalMousePosition());
                     else frame.Say("No help topic named " + topic, true);
                     break;
@@ -543,6 +556,7 @@ public sealed class ShellChrome
                 // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
                 case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
+            if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) sample?.Echo(command, argument);
         }
         // ADR-D03 A11 (ADR-D03.53): Esc with nothing open and a job running. The first press arms the stop of the job
         // started last and stops nothing; the second stops the armed job. The notice names the job; the key names itself.
@@ -815,19 +829,13 @@ public sealed class ShellChrome
                 frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);
             // B6: the Jumble host in Solve, fed at each shown revision; Local shows its sections.
             var (names, empty, nothing) = ShellJumble.Words(folder);
-            // B32 findings: in sample mode Local's hint names the key that opens the palette; outside sample mode F1 with
-            // no help topic opens the palette (PR 446's reading). The cap map's refusal ("F1 › jumble.cap.unname") is
-            // routed the same way. The acceptance run of 8 December 2026 (A13): the sample's key map is on Shift+/ now,
-            // and F1 is contextual help, which opens the palette only off every help topic, so the hint keeps the
-            // palette's own key.
-            Func<string, string>? paletteWords = null;
-            if (sample != null)
-            {
-                string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == "help.open" && b.Argument == null)?.Key;
-                string paletteKeys = keymap.KeysFor("command.find", null);
-                paletteWords = words => ShellJumble.PaletteRoute(words, taken, paletteKeys);
-                empty = paletteWords(empty);
-            }
+            // B32 findings: Local's hint and the cap map's refusal name a row by F1, the key that once opened the palette.
+            // The acceptance run of 8 December 2026 (A13), and K2 P0 (R7): F1 is contextual help alone, in every mode, so
+            // these words name the palette's own key.
+            string? taken = keymap.Bindings.FirstOrDefault(b => b.Command == "help.open" && b.Argument == null)?.Key;
+            string paletteKeys = keymap.KeysFor("command.find", null);
+            Func<string, string> paletteWords = words => ShellJumble.PaletteRoute(words, taken, paletteKeys);
+            empty = paletteWords(empty);
             var sentences = ShellJumble.Sentences(folder);
             Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"]);
             Jumble.PaletteWords = paletteWords;
@@ -1129,9 +1137,46 @@ public sealed class ShellChrome
         return takes;
     }
 
+    // K2 P0 (R7 of ADR-D03's acceptance): the help topic of a control or of the nearest of its parents that has one
+    // (HelpTopics.Mark), as HelpTopics.At reads it for the pointer.
+    private static string? TopicOf(Control? control)
+    {
+        var topics = new List<string?>();
+        for (Node? node = control; node != null; node = node.GetParent())
+            if (node is Control owner && owner.HasMeta("help_topic")) topics.Add(owner.GetMeta("help_topic").AsString());
+        return HelpCatalog.UnderCursor(topics);
+    }
+
+    // K2 P0 (R4 of ADR-D03's acceptance): the printing keys of a run of typed text with no text field focused (TypedRun).
+    // SawInput reads every event once, before anything here acts on it; TakePreviewKey keeps such a key, and its
+    // release, from the preview, the host keys, the keymap and the session.
+    private readonly TypedRun _typed = new();
+    private readonly HashSet<Key> _stray = new();
+
+    private void ReadTyping(InputEvent input)
+    {
+        if (input is InputEventMouseButton { Pressed: true }) { _typed.End(); return; }
+        if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
+        _stray.Remove(key.PhysicalKeycode);
+        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        var owner = Frame.GetViewport()?.GuiGetFocusOwner();
+        var field = owner is LineEdit or TextEdit;
+        // A twist key is the session's. The space bar follows a word but begins none, so it opens the palette at once.
+        var own = key.Keycode == Key.Space || ShellTurn.ItemOf(PhysicalChord(name)) != null
+            || (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is { } binding && KeyMapModel.IsTwist(binding.Command));
+        var other = !field && (Frame.KeyCapture != null || Frame.OpenOverlay != null || owner is IOwnKeys || ShellJumble.Host?.SeatHeld == true);
+        var ran = _typed.Running;
+        if (!_typed.Press(Time.GetTicksMsec() / 1000.0, name, KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode), field, own, other)) return;
+        _stray.Add(key.PhysicalKeycode);
+        if (!ran) Frame.Say("No text field has the focus: typed text runs no keys", true);
+    }
+
+    private bool Stray(InputEventKey key) => key.Pressed ? _stray.Contains(key.PhysicalKeycode) : _stray.Remove(key.PhysicalKeycode);
+
     /// <summary>ADR-D03 A11 (ADR-D03.53): any input other than the stop key lets a standing stop arm go.</summary>
     internal void SawInput(InputEvent input)
     {
+        ReadTyping(input);
         if (_stopArm is not { Armed: not null } jobs) return;
         if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }
         if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
@@ -1145,6 +1190,7 @@ public sealed class ShellChrome
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.
     internal bool TakePreviewKey(InputEventKey key)
     {
+        if (Stray(key)) return true;
         if (!key.Pressed) return _previewKeys.Remove(key.PhysicalKeycode);
         if (_previewKeys.Contains(key.PhysicalKeycode)) return true;
         if (_preview is not { Pending: true }) return false;
