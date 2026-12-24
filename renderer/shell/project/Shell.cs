@@ -1455,7 +1455,7 @@ public partial class Shell : Control
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
             _adoptedRevision = frame.EngineRevision;
-            Drawn(frame.EngineRevision);
+            _chrome?.Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);
             repairPreview?.Follow();
             D02.ShellTurn.Framed(frame.EngineRevision);
             D02.ShellStatus.Framed(frame);
@@ -1499,6 +1499,7 @@ public partial class Shell : Control
                     EachModule(module => module.OnPresented(row));
                 }
                 _shownRevision = Math.Max(_shownRevision, _presented[i].EngineRevision);
+                Confirmed(_presented[i].Sequence);
                 if (_firstShown is null && _firstSubmitted is { } first && _presented[i].Sequence >= first)
                 {
                     _firstShown = (_presented[i].Sequence, _presented[i].DisplayQpc);

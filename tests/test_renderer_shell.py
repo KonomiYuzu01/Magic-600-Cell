@@ -1552,8 +1552,8 @@ class SampleMode(unittest.TestCase):
         chrome = text(PROJECT / "ShellChrome.cs")
         takes = chrome[chrome.index("    public bool Takes(InputEventKey key)"):chrome.index("    private readonly TypedRun _typed")]
         # K2 P1: SessionRows.ChromeTakes (the core lane tests it) says whose a key is; in sample mode the rule is as before.
-        self.assertIn("var takes = Frame.Claims(name, binding => SessionRows.ChromeTakes(binding.Command, _carries(binding.Command, binding.Argument), "
-                      "_sessionOpen(), SampleOn) &&\n"
+        self.assertIn("return Frame.Claims(name, binding => SessionRows.ChromeTakes(binding.Command, _carries(binding.Command, binding.Argument), "
+                      "_sessionOpen(), SampleOn, chord) &&\n"
                       "            !(_live && KeyMapModel.IsTwist(binding.Command)) &&\n"
                       "            !(_live && binding.Command == ViewPanes.LocalRow && ShellTurn.ItemOf(PhysicalChord(name)) != null));",
                       takes)
@@ -2296,7 +2296,8 @@ class D02Documents(unittest.TestCase):
 class D02Session(unittest.TestCase):
     def test_the_shell_mounts_and_routes_the_session_rows(self):
         chrome = text(PROJECT / "ShellChrome.cs")
-        mount = chrome.index("ShellSession.Load(frame, registry, sample, history, Moves, Execute);")
+        # K2 P1: the timer's buttons hand the solver's click on with their row.
+        mount = chrome.index('ShellSession.Load(frame, registry, sample, history, Moves, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("session timer")));')
         self.assertLess(chrome.index("ShellDocuments.Load(frame, registry, sample);"), mount)
         self.assertLess(mount, chrome.index("ChromeErrors.Mount(frame"))
         self.assertIn("_ when ShellSession.Handles(command) => ShellSession.Unavailable(command)", chrome)

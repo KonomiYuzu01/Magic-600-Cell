@@ -111,7 +111,8 @@ public static class PanelJobs
     {
         foreach ((string origin, string panel) in panels)
         {
-            if (jobs.Tasks.LastOrDefault(t => t.Origin == origin && t.State == TaskState.Running) is { } running) states.SetBusy(panel, running.Name, running.Id);
+            // K2 P1: a job whose stop was asked still works until the host says that it ended.
+            if (jobs.Tasks.LastOrDefault(t => t.Origin == origin && t.State is TaskState.Running or TaskState.Stopping) is { } running) states.SetBusy(panel, running.Name, running.Id);
             else if (states.BusyOf(panel) is { Job: not null }) states.SetBusy(panel, null);
         }
         states.ArmedJob = jobs.Armed;

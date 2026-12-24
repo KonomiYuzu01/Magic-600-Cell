@@ -23,10 +23,11 @@ public enum HistoryWay { Step, Undo, Redo }
 public sealed record HistoryPlace(int? CursorBefore, int? LengthBefore, int Cursor, int Length, string? Undo, string? Redo);
 
 // One command's receipt. Moved: the mechanical state changed; a protection step or a grip map is a step of the same
-// history and moves no piece. EngineRevision: the first frame at it or later shows the state after the command.
+// history and moves no piece. EngineRevision: the first frame at it or later shows the state after the command. Opens: it
+// is a session's opening and no command; what it gives as the place before is the place the retired session ended at.
 public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket, string? Row, string? Args, IReadOnlyList<Letter> Letters,
     CommandOutcome Outcome, string? Code, string? Message, string Session, bool Moved, HistoryChange Changed, HistoryWay? Way, int Steps,
-    HistoryPlace Moves, HistoryPlace Layout, ulong? Preview, ulong? Job, PictureState Picture, ulong EngineRevision)
+    HistoryPlace Moves, HistoryPlace Layout, ulong? Preview, ulong? Job, PictureState Picture, ulong EngineRevision, bool Opens)
 {
     public const int Version = 1;
 
@@ -51,6 +52,9 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
         JsonElement history = r.GetProperty("history"), after = r.GetProperty("after"), before = r.GetProperty("before"), display = r.GetProperty("display");
         string Of(JsonElement revision, string field) => revision.GetProperty(field).GetString()!;
         bool moved = before.ValueKind != JsonValueKind.Object || new[] { "session", "mode", "digest" }.Any(field => Of(before, field) != Of(after, field));
+        // An engine epoch never comes back, so the same session opened again has another one.
+        bool opens = Of(r, "source") == "session" && (before.ValueKind != JsonValueKind.Object || Of(before, "session") != Of(after, "session")
+            || before.GetProperty("epoch").GetRawText() != after.GetProperty("epoch").GetRawText());
         return new CommandReceipt(r.GetProperty("sequence").GetInt64(), Of(r, "source"), Number(r, "ticket"), Words(r, "row"),
             r.GetProperty("args") is { ValueKind: JsonValueKind.Object } args ? args.GetRawText() : null,
             r.GetProperty("letters") is { ValueKind: JsonValueKind.Array } letters
@@ -64,7 +68,7 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
             Of(history, "changed") switch { "mechanical" => HistoryChange.Mechanical, "workspace" => HistoryChange.Workspace, _ => HistoryChange.None },
             Words(history, "how") switch { "step" => HistoryWay.Step, "undo" => HistoryWay.Undo, "redo" => HistoryWay.Redo, _ => null },
             history.GetProperty("steps").GetInt32(), Place(history.GetProperty("mechanical")), Place(history.GetProperty("workspace")),
-            Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64());
+            Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens);
     }
 
     private static PictureState PictureOf(string state) =>
@@ -127,21 +131,38 @@ public sealed class RecoveryLimit
 public static class SessionRows
 {
     public const string Undo = "session.undo", Redo = "session.redo", Stop = "job.stop", Reconnect = "app.reconnect";
-    // An undo or a redo that lets a protected orbit go needs the solver's word: the host refuses it without.
-    public const string Confirm = "confirm";
     public const string NoSession = "no session is open", NothingToUndo = "nothing to undo", NothingToRedo = "nothing to redo", NoJob = "no job is running",
-        PictureCurrent = "the picture is up to date";
+        NoRecovery = "the picture needs no recovery";
     public static bool Handles(string command) => command is Undo or Redo or Stop or Reconnect;
 
+    // Whether the host's own key map binds this physical chord to this row of the history
+    // (rust/c600-command/src/keys/keymap.rs, lines 326 and 327). No other chord of a preset reaches the row there.
+    public static bool HostBinds(string command, string? chord) => (command, chord) is (Undo, "Ctrl+KeyZ") or (Redo, "Ctrl+KeyY");
+
     // Whether the window answers a key that has a row, or the session's own router does. A row the window can run is the
-    // window's. With a session open an undo or a redo is the session's, unless the receipts say there is none to take
-    // back; so is a row the window cannot run, whose refusal the session's receipt then gives. With none open the key is
-    // the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before.
-    public static bool ChromeTakes(string command, string? why, bool session, bool sample)
+    // window's. With a session open an undo or a redo by the host's own chord is the session's, whose key queue keeps the
+    // order of the keys, unless the receipts say there is none to take back; by any other chord it is the window's, which
+    // sends the row. A row the window cannot run is the session's, whose receipt gives the refusal. With none open the key
+    // is the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before.
+    public static bool ChromeTakes(string command, string? why, bool session, bool sample, string? chord)
     {
         if (sample) return why == null;
-        if (session && command is Undo or Redo) return why != null;
+        if (session && command is Undo or Redo) return why != null || !HostBinds(command, chord);
         return why == null || !session;
+    }
+}
+
+// Who answers a key, the window (true) or the session, is fixed at its press and holds until its release. A row that can
+// run no more, or an overlay that opens, while the key is down moves neither its repeats nor its release to the other.
+public sealed class KeyOwners
+{
+    private readonly Dictionary<long, bool> held = new();
+
+    public bool Window(long key, bool pressed, bool echo, Func<bool> takes)
+    {
+        if (!pressed) return held.Remove(key, out bool owner) && owner;
+        if (echo && held.TryGetValue(key, out bool first)) return first;
+        return held[key] = takes();
     }
 }
 
@@ -171,14 +192,19 @@ public sealed class SessionFeed
     public FeedbackModel Console { get; } = new() { Kept = 100 };
     /// <summary>The newest receipt's number: what the next read asks the receipts after.</summary>
     public ulong Latest { get; private set; }
+    /// <summary>The newest receipt of the open session, or null while none is open.</summary>
     public CommandReceipt? Last { get; private set; }
-    public PictureState Picture { get; private set; }
+    /// <summary>The receipts so far of commands that a control, the console or a package sent, and no key or job. A call
+    /// that got one is echoed from it.</summary>
+    public long Invoked { get; private set; }
 
     /// <summary>Each receipt, in order, once the history has followed it.</summary>
     public event Action<CommandReceipt>? Received;
     /// <summary>The line a receipt gives the solver, and whether it warns. A command that ran says nothing.</summary>
     public event Action<string, bool>? Said;
     public event Action? PictureChanged;
+    /// <summary>The session was retired and none is open.</summary>
+    public event Action? Closed;
 
     private string Label(string? row) => row != null && registry.Commands.TryGetValue(row, out ChromeCommand? command) ? command.Label : row ?? "Session";
 
@@ -190,29 +216,70 @@ public sealed class SessionFeed
         {
             newest = receipt;
             if ((ulong)receipt.Sequence <= Latest) continue;
+            // The host keeps a limited number of receipts: a number that is left out is one it dropped.
+            bool gap = Latest > 0 && (ulong)receipt.Sequence != Latest + 1;
             Latest = (ulong)receipt.Sequence; Last = receipt; fresh.Add(receipt);
-            Follow(receipt);
+            if (receipt.Source == "invoke") Invoked++;
+            wanted = receipt.EngineRevision; Settle();
+            Follow(receipt, gap);
             Jobs.Ended(receipt);
             if (Echo(receipt) is { } line) Console.Log(line);
             Safe.Raise(Received, receipt);
             if (Line(receipt) is { } said) Safe.Raise(Said, said.Text, said.Warns);
         }
-        if (newest != null && (ulong)newest.Sequence == Latest && !lost) Show(newest.Picture);
+        if (newest is { Picture: PictureState.AwaitingRecovery } && (ulong)newest.Sequence == Latest) Lost();
         return fresh;
     }
 
-    /// <summary>A frame drew this engine revision. The picture is current from the newest command's revision on; an older
-    /// one is the last confirmed picture, and the newest state's is still to come.</summary>
-    public void Drawn(ulong engineRevision)
+    /// <summary>
+    /// The session is retired and none is open: nothing of it stays but the console's lines and the last picture. The
+    /// receipts' numbers are the handle's and go on, so the next session's opening is not taken for a gap.
+    /// </summary>
+    public void End()
     {
-        bool was = lost; lost = false;
-        if (Last == null || engineRevision >= Last.EngineRevision) Show(PictureState.Current);
-        else if (was) Show(PictureState.Pending);
+        Last = null; session = null; Begin(0); Jobs.Reset();
+        Safe.Raise(Closed);
     }
 
-    /// <summary>No frame can be drawn now: the picture failed, or the device is gone. It stands until a frame is drawn.</summary>
-    public void Lost() { lost = true; Show(PictureState.AwaitingRecovery); }
+    /// <summary>
+    /// Where the newest command's picture is. It is current only once a frame that shows the command's revision was seen
+    /// to be presented; what a receipt calls current is only installed. Until then it is pending, and what is on the screen
+    /// is the last confirmed picture.
+    /// </summary>
+    public PictureState Picture { get; private set; } = PictureState.Pending;
+    // The frames submitted and not seen to be presented yet, oldest first, each with the revision that its picture shows.
+    private readonly Queue<(ulong Sequence, ulong Shows)> frames = new();
+    public const int FramesKept = 1024;
+    private ulong wanted;
+    private ulong? drawn;
     private bool lost;
+
+    /// <summary>A frame was submitted, with the engine revision of its labels and the one of the publication it draws. A held
+    /// one names the last frame again, so it says nothing and ends no recovery.</summary>
+    public void Submitted(ulong sequence, ulong engineRevision, ulong publicationRevision, bool held)
+    {
+        if (held) return;
+        frames.Enqueue((sequence, Math.Min(engineRevision, publicationRevision)));
+        if (frames.Count > FramesKept) frames.Dequeue();
+        lost = false; Settle();
+    }
+
+    /// <summary>The core confirmed that this frame was presented. An older one not confirmed by now never will be.</summary>
+    public void Presented(ulong sequence)
+    {
+        while (frames.TryPeek(out var frame) && frame.Sequence <= sequence)
+        {
+            frames.Dequeue();
+            if (frame.Sequence == sequence) drawn = frame.Shows;
+        }
+        Settle();
+    }
+
+    /// <summary>No frame can be drawn now: the picture failed, or the device is gone. It stands until a frame is submitted,
+    /// and no frame from before it confirms a picture.</summary>
+    public void Lost() { frames.Clear(); drawn = null; lost = true; Settle(); }
+
+    private void Settle() => Show(lost ? PictureState.AwaitingRecovery : drawn is { } shows && shows >= wanted ? PictureState.Current : PictureState.Pending);
 
     /// <summary>What the solver is told of a picture that awaits recovery: the row that recovers it.</summary>
     public string RecoveryWords => AwaitingWords + ": run " + Label(SessionRows.Reconnect);
@@ -220,14 +287,16 @@ public sealed class SessionFeed
 
     private void Show(PictureState picture) { if (picture == Picture) return; Picture = picture; Safe.Raise(PictureChanged); }
 
-    // The move history follows the numbers of the receipt. Where they do not continue what is shown (another session, or
-    // receipts that were dropped), it starts again at the place the receipt gives.
-    private void Follow(CommandReceipt receipt)
+    // The move history follows the numbers of the receipt. A session's opening starts it at the place it gives, without an
+    // entry, whatever the session before it left. Where the receipts do not continue what is shown (some were dropped, or
+    // the opening was), it starts again before the first of them; equal numbers do not say that the steps are the same.
+    private void Follow(CommandReceipt receipt, bool gap)
     {
         HistoryPlace at = receipt.Moves;
-        bool other = receipt.Session != session; session = receipt.Session;
-        if (at.CursorBefore is not int before || at.LengthBefore is not int length) { Begin(at.Length); return; }
-        if (other || length != origin + Moves.Entries.Count || Shown(before) != Moves.Cursor) Begin(length, before);
+        bool other = receipt.Opens || receipt.Session != session; session = receipt.Session;
+        if (other) Jobs.Reset();
+        if (receipt.Opens || at.CursorBefore is not int before || at.LengthBefore is not int length) { Begin(at.Length); return; }
+        if (gap || other || length != origin + Moves.Entries.Count || Shown(before) != Moves.Cursor) Begin(length, before);
         if (receipt.Changed != HistoryChange.Mechanical) return;
         switch (receipt.Way)
         {
@@ -293,25 +362,30 @@ public sealed class SessionFeed
     /// </summary>
     public string? Why(string command, string? argument, bool waiting = false)
     {
-        if (Last == null) return SessionRows.NoSession;
         switch (command)
         {
+            // The picture is the window's and a job may be another owner's: neither needs an open session.
+            case SessionRows.Reconnect: return Picture == PictureState.AwaitingRecovery ? null : SessionRows.NoRecovery;
+            case SessionRows.Stop: return Jobs.Named(argument) == null ? SessionRows.NoJob : null;
             case SessionRows.Undo or SessionRows.Redo:
-                if (argument is not (null or SessionRows.Confirm)) return "nothing to do for " + argument;
+                if (Last == null) return SessionRows.NoSession;
+                if (argument != null) return "nothing to do for " + argument;
                 return waiting ? null : command == SessionRows.Undo ? Last.Moves.Undo == null ? SessionRows.NothingToUndo : null
                     : Last.Moves.Redo == null ? SessionRows.NothingToRedo : null;
-            case SessionRows.Stop: return Jobs.Named(argument) == null ? SessionRows.NoJob : null;
-            case SessionRows.Reconnect: return Picture == PictureState.AwaitingRecovery ? null : SessionRows.PictureCurrent;
             default: return RowWords.NotBuilt;
         }
     }
 
-    /// <summary>The arguments of the next undo or redo, from the newest receipt; null where there is none to send.</summary>
-    public string? Args(string command, string? argument)
+    /// <summary>The arguments of the next undo or redo, from the newest receipt; null where there is none to send. They carry
+    /// no confirmation: an undo that lets a protected orbit go is refused by the host, whose reason the solver sees.</summary>
+    public string? Args(string command)
     {
         string? hint = command == SessionRows.Undo ? Last?.Moves.Undo : command == SessionRows.Redo ? Last?.Moves.Redo : null;
-        return hint == null ? null : "{\"hint\":" + hint + (argument == SessionRows.Confirm ? ",\"confirm\":true}" : "}");
+        return hint == null ? null : "{\"hint\":" + hint + "}";
     }
+
+    /// <summary>Says why one of the session's rows did not do what it was asked.</summary>
+    internal void Refused(string row, string? why) => Safe.Raise(Said, $"{Label(row)}: {RowWords.Plain(why) ?? "refused"}", true);
 }
 
 // A live job and a finished job's result, as m6h_jobs lists them. Owner is "session", "view" or "research".
@@ -320,8 +394,8 @@ public sealed record SessionResult(string Owner, ulong Job, string Command, stri
 
 /// <summary>
 /// The jobs of every owner, for any dock: the live ones, the finished ones' results and the stop. The same jobs are tasks
-/// of Feedback, so the existing panels, the busy sign on a tab and its Cancel work on them unchanged; a cancel there asks
-/// the host (Stopping), and the job's end comes back from the host.
+/// of Feedback, so the existing panels, the busy sign on a tab and its Cancel work on them unchanged. A cancel there asks
+/// the host (Stopping), and the task is stopping until the host answers: only the host ends a job (SessionGate).
 /// </summary>
 public sealed class SessionJobs
 {
@@ -333,17 +407,19 @@ public sealed class SessionJobs
     public event Action? Changed;
     /// <summary>The solver stops this job: the host's m6h_job_cancel, sent once.</summary>
     public event Action<SessionJob>? Stopping;
+    /// <summary>How a view job that is over ended, by the host's record of it (<see cref="OfView"/>); null when it has none.</summary>
+    public Func<ulong, TaskState?>? ViewEnd { get; set; }
     private readonly Func<string, string> label;
     private readonly Dictionary<(string Owner, ulong Job), int> tasks = new();
+    // What the host said of a job's end before the list left the job out: a session job's receipt, and a stop it confirmed.
     private readonly Dictionary<ulong, CommandOutcome> ends = new();
-    private bool telling;
+    private readonly HashSet<(string Owner, ulong Job)> stopped = new();
 
     public SessionJobs(Func<string, string> label)
     {
         this.label = label;
-        Feedback.Ended += task =>
+        Feedback.Asks = task =>
         {
-            if (telling || task.State != TaskState.Cancelled) return;
             foreach (SessionJob job in Live.Where(j => tasks.TryGetValue((j.Owner, j.Job), out int id) && id == task.Id).ToArray()) Safe.Raise(Stopping, job);
         };
     }
@@ -356,16 +432,53 @@ public sealed class SessionJobs
         return ulong.TryParse(argument.AsSpan(cut + 1), NumberStyles.None, CultureInfo.InvariantCulture, out ulong id) ? Live.FirstOrDefault(j => j.Owner == owner && j.Job == id) : null;
     }
 
-    /// <summary>Stops a job, as the Cancel of its task does.</summary>
-    public void Stop(SessionJob job)
-    {
-        if (!tasks.TryGetValue((job.Owner, job.Job), out int id) || !Feedback.Cancel(id)) Safe.Raise(Stopping, job);
-    }
+    /// <summary>Asks for a job's stop, as the Cancel of its task does. A job whose stop is asked is not asked again.</summary>
+    public void Stop(SessionJob job) { if (tasks.TryGetValue((job.Owner, job.Job), out int id)) Feedback.Cancel(id); }
+
+    // The host confirmed that the stop ended the job; the next list leaves the job out.
+    internal void Confirmed(SessionJob job) => stopped.Add((job.Owner, job.Job));
+
+    // The host did not take the stop. Whether the job goes on: its task runs again.
+    internal bool GoesOn(SessionJob job) => Live.Any(j => (j.Owner, j.Job) == (job.Owner, job.Job)) && tasks.TryGetValue((job.Owner, job.Job), out int id) && Feedback.Resume(id);
 
     // A session job's receipt says how it ended; the next list no longer has the job.
     internal void Ended(CommandReceipt receipt) { if (receipt.Job is { } job) ends[job] = receipt.Outcome; }
 
-    /// <summary>Takes an answer of m6h_jobs.</summary>
+    /// <summary>How a view job ended by its record: the status of m6h_view_result (0 pending, 1 published, 2 refused) and, for a
+    /// refused one, its refusal as {"code", "reason"}. A run that was replaced, superseded or stopped has a cancelled code.</summary>
+    public static TaskState? OfView(uint status, string? refusal)
+    {
+        if (status != 2) return status == 1 ? TaskState.Ok : null;
+        using JsonDocument document = J.Parse(refusal ?? "{}");
+        string code = document.RootElement.TryGetProperty("code", out JsonElement named) ? named.GetString() ?? "" : "";
+        return code.Contains(":cancelled.", StringComparison.Ordinal) ? TaskState.Cancelled : code.EndsWith(":unknown_outcome", StringComparison.Ordinal) ? TaskState.Unknown : TaskState.Failed;
+    }
+
+    // How a job that the list no longer has ended, by its terminal record. Nothing is guessed: unknown when nothing says.
+    private TaskState EndOf((string Owner, ulong Job) key)
+    {
+        if (key.Owner == "session")
+            return !ends.TryGetValue(key.Job, out CommandOutcome told) ? TaskState.Unknown : told switch
+            {
+                CommandOutcome.Committed or CommandOutcome.NoEffect => TaskState.Ok, CommandOutcome.Refused => TaskState.Failed,
+                CommandOutcome.Cancelled => TaskState.Cancelled, _ => TaskState.Unknown,
+            };
+        if (Results.Any(r => (r.Owner, r.Job) == key)) return TaskState.Ok;
+        return (key.Owner == "view" ? ViewEnd?.Invoke(key.Job) : null) ?? (stopped.Contains(key) ? TaskState.Cancelled : TaskState.Unknown);
+    }
+
+    // The session is over: its jobs with it. Another session gives their numbers again, so nothing said of them stays. The
+    // view's and the research's jobs have numbers of their own, and the next list says of them.
+    internal void Reset()
+    {
+        foreach (var (key, id) in tasks.Where(t => t.Key.Owner == "session").ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }
+        ends.Clear();
+        if (Live.All(j => j.Owner != "session") && Results.All(r => r.Owner != "session")) return;
+        Live = Live.Where(j => j.Owner != "session").ToArray(); Results = Results.Where(r => r.Owner != "session").ToArray();
+        Safe.Raise(Changed);
+    }
+
+    /// <summary>Takes an answer of m6h_jobs. The receipts up to it must have been taken.</summary>
     public void Take(string answer)
     {
         using JsonDocument document = J.Parse(answer);
@@ -376,23 +489,13 @@ public sealed class SessionJobs
             Text(j, "request"), Row(j), Text(j, "state") == "running")).ToArray();
         SessionResult[] results = root.GetProperty("results").EnumerateArray().Select(r => new SessionResult(Text(r, "owner"), r.GetProperty("job").GetUInt64(), Text(r, "command"),
             Text(r, "request"), Row(r), Text(r, "type"), Text(r, "digest"), r.GetProperty("stale").GetBoolean(), r.GetProperty("dropped").GetBoolean())).ToArray();
-        if (live.SequenceEqual(Live) && results.SequenceEqual(Results)) return;
+        bool same = live.SequenceEqual(Live) && results.SequenceEqual(Results);
         Live = live; Results = results;
-        telling = true;
-        try
-        {
-            foreach (var (key, id) in tasks.Where(t => live.All(j => (j.Owner, j.Job) != t.Key)).ToArray())
-            {
-                tasks.Remove(key);
-                CommandOutcome? end = key.Owner == "session" && ends.Remove(key.Job, out CommandOutcome told) ? told
-                    : results.Any(r => (r.Owner, r.Job) == key) ? CommandOutcome.Committed : null;
-                if (end is CommandOutcome.Committed or CommandOutcome.NoEffect) Feedback.Finish(id, true);
-                else if (end is CommandOutcome.Refused or CommandOutcome.Unknown) Feedback.Finish(id, false);
-                else Feedback.Cancel(id);
-            }
-            foreach (SessionJob job in live.Where(j => !tasks.ContainsKey((j.Owner, j.Job)))) tasks[(job.Owner, job.Job)] = Feedback.Start(job.Row is { } row ? label(row) : $"{job.Owner} job {job.Job}", Origin, true).Id;
-        }
-        finally { telling = false; }
-        Safe.Raise(Changed);
+        foreach (var (key, id) in tasks.Where(t => live.All(j => (j.Owner, j.Job) != t.Key)).ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }
+        foreach (SessionJob job in live.Where(j => !tasks.ContainsKey((j.Owner, j.Job)))) tasks[(job.Owner, job.Job)] = Feedback.Start(job.Row is { } row ? label(row) : $"{job.Owner} job {job.Job}", Origin, true).Id;
+        // What was said of a job that is not in the list any more is told now.
+        foreach (ulong job in ends.Keys.Where(job => !tasks.ContainsKey(("session", job))).ToArray()) ends.Remove(job);
+        stopped.IntersectWith(tasks.Keys);
+        if (!same) Safe.Raise(Changed);
     }
 }

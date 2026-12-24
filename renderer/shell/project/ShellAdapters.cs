@@ -18,13 +18,16 @@ namespace Magic600.Shell;
 /// <param name="Host">The host's handle, or zero without the core.</param>
 /// <param name="Why">The one question whether a row can run now: the reason why not, or null. Keys, the palette and every
 /// control ask it.</param>
-/// <param name="Run">Runs a row as the palette does: asks <paramref name="Why"/>, says a refusal, runs it.</param>
+/// <param name="Run">Runs a row as the palette does: asks <paramref name="Why"/>, says a refusal, runs it. The last argument
+/// is the solver's action behind it, or null.</param>
 /// <param name="Send">Sends a row to the session's command layer with its arguments as JSON (m6h_invoke) and takes its
-/// receipt. The answer is why it could not be sent, or null; how the command ended is in the receipt alone.</param>
+/// receipt. The last argument is the solver's action behind it: without one, a row that commits or writes to the workspace
+/// is not sent. The answer says whether it was not sent, and why, runs on as a job, or ended; how a command ended is in
+/// its receipt alone (<see cref="SessionGate"/>).</param>
 /// <param name="Switched">The host now runs another session, or none (engine revision 0): the shell forgets the keys and
 /// the state it held for the earlier one and reads the new one's receipts.</param>
 internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, SessionFeed Feed, HostLibrary? Library, IntPtr Host,
-    Func<string, string?, string?> Why, Action<string, string?> Run, Func<string, string, string?> Send, Action<ulong> Switched);
+    Func<string, string?, string?> Why, Action<string, string?, UserEvent?> Run, Func<string, string, UserEvent?, SentCall> Send, Action<ulong> Switched);
 
 /// <summary>
 /// The part that every package's adapter shares. Each member has a default, which says "not in this build": a package

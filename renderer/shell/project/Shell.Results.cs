@@ -10,11 +10,12 @@ namespace Magic600.Shell;
 /// <see cref="SessionFeed"/>, sends the rows of the session, recovers a picture and calls the packages' adapters. What the
 /// window shows of a command follows from the receipt, whatever sent it: a key, a control, the console or a job.
 /// </summary>
-public partial class Shell
+public partial class Shell : ISessionHost
 {
     // m6h_jobs waits for the keys on their way, so it is asked only when none is, and seldom while no job runs.
     private const double JobsBusy = .25, JobsIdle = 1;
     private double _jobsNext;
+    private long _jobsRead;
     private readonly RecoveryLimit _recovery = new();
     private (bool Global, bool Local)? _viewsTold;
     /// <summary>What the solver is told once the frame stands, when the lifecycle's session did not open.</summary>
@@ -28,11 +29,14 @@ public partial class Shell
     /// <summary>Whether a posted key waits for its answer: the newest receipt is then older than the state a next command
     /// meets.</summary>
     internal bool KeysWaiting => _posted.Count > 0;
+    /// <summary>The one way of a row to the session, once the frame stands.</summary>
+    internal SessionGate? Gate { get; private set; }
 
     /// <summary>The frame stands: the receipts so far are read, and each package's adapter gets its seat.</summary>
     private void AttachResults(ShellChrome chrome)
     {
-        chrome.Feed.Jobs.Stopping += StopJob;
+        Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
+        chrome.Feed.Jobs.ViewEnd = ViewEnded;
         TakeReceipts();
         if (_startWords is { } words)
         {
@@ -40,13 +44,13 @@ public partial class Shell
             chrome.Frame.Say(RowWords.Plain(words)!, true);
         }
         var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
-            (command, argument) => ShellChrome.Run?.Invoke(command, argument), Send, Switched);
+            chrome.RunAsked, Gate.Send, Switched);
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
     }
 
     /// <summary>Reads the receipts the chrome has not seen. Where the newest one's picture is follows from the frames: one that
-    /// draws its revision (<see cref="Drawn"/>), or none at all (<see cref="FollowRecovery"/>).</summary>
+    /// shows its revision and was presented (<see cref="Confirmed"/>), or none at all (<see cref="FollowRecovery"/>).</summary>
     internal void TakeReceipts()
     {
         if (!_session || _hostLibrary is not { } library || _chrome?.Feed is not { } feed)
@@ -74,7 +78,8 @@ public partial class Shell
 
     private void FollowJobs(HostLibrary library)
     {
-        if (!_session || KeysWaiting || _chrome is null || Seconds() < _jobsNext)
+        // A job of the research needs no open session.
+        if (KeysWaiting || _chrome is null || Seconds() < _jobsNext)
         {
             return;
         }
@@ -89,7 +94,15 @@ public partial class Shell
         }
         if (library.Jobs(_host) == HostLibrary.Ok)
         {
-            jobs.Take(library.Answer(_host));
+            // The list first, then the receipts: a job that is not in the list any more has its receipt by then. A list that
+            // a receipt's listener has read meanwhile is the newer one.
+            var answer = library.Answer(_host);
+            var read = ++_jobsRead;
+            TakeReceipts();
+            if (read == _jobsRead)
+            {
+                jobs.Take(answer);
+            }
         }
         else
         {
@@ -98,27 +111,32 @@ public partial class Shell
         _jobsNext = Seconds() + (jobs.Live.Count > 0 ? JobsBusy : JobsIdle);
     }
 
-    /// <summary>
-    /// Sends a row to the session's command layer: the one way for the palette, the controls, the console and the
-    /// packages. The answer is why it could not be sent, or null; how the command ended is said by its receipt. A twist, an
-    /// undo or a redo by its key goes to the host's key queue instead (<see cref="SendTurn"/>), whose journal write is
-    /// off this thread, and gives the same receipt. A command is sent once: neither a pending picture nor a recovery
-    /// sends it again.
-    /// </summary>
-    internal string? Send(string row, string args)
+    /// <summary>How a view job that is over ended, by the host's record of its ticket.</summary>
+    private TaskState? ViewEnded(ulong ticket) =>
+        _hostLibrary is { } library && library.GetViewResult(_host, ticket, out var record) == HostLibrary.Ok
+            ? SessionJobs.OfView(record.Status, record.Status == HostLibrary.ViewStatusRefused ? library.LastError(_host) : null) : null;
+
+    // What the gate asks of the host (SessionGate has the rules).
+    bool ISessionHost.Open => _session && _hostLibrary is not null;
+
+    (bool Taken, ulong Job, string? Why) ISessionHost.Invoke(string row, string args)
     {
-        if (!_session || _hostLibrary is not { } library)
-        {
-            return SessionRows.NoSession;
-        }
-        var why = library.Invoke(_host, row, args, out _) == HostLibrary.Ok ? null : library.LastError(_host);
-        TakeReceipts();
-        ReadJobs(library);
-        return why;
+        var library = _hostLibrary!;
+        return library.Invoke(_host, row, args, out var job) == HostLibrary.Ok ? (true, job, null) : (false, 0, library.LastError(_host));
     }
 
-    /// <summary>Answers every posted key, so that the newest receipt is of the state the next command meets.</summary>
-    internal void SettleKeys()
+    void ISessionHost.Read()
+    {
+        TakeReceipts();
+        if (_hostLibrary is { } library && _host != IntPtr.Zero)
+        {
+            ReadJobs(library);
+        }
+    }
+
+    string? ISessionHost.Recover() => Reconnect();
+
+    void ISessionHost.SettleKeys()
     {
         if (!KeysWaiting || _hostLibrary is not { } library)
         {
@@ -132,36 +150,27 @@ public partial class Shell
         TakeReceipts();
     }
 
-    private void StopJob(SessionJob job)
+    (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job)
     {
-        if (!_session || _hostLibrary is not { } library)
+        if (_host == IntPtr.Zero || _hostLibrary is not { } library)
         {
-            return;
+            return (false, false, SessionRows.NoSession);
         }
         var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, _ => HostLibrary.JobSession };
-        string? why;
-        if (library.CancelJob(_host, owner, job.Job, out var cancelled) != HostLibrary.Ok)
+        if (library.CancelJob(_host, owner, job.Job, out var ended) != HostLibrary.Ok)
         {
-            why = library.LastError(_host);
+            return (false, false, library.LastError(_host));
         }
-        else
-        {
-            using var answer = JsonDocument.Parse(library.Answer(_host));
-            why = cancelled || !answer.RootElement.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String ? null : message.GetString();
-        }
-        TakeReceipts();
-        ReadJobs(library);
-        if (RowWords.Plain(why) is { } words)
-        {
-            _chrome?.Frame.Say(words, true);
-        }
+        using var answer = JsonDocument.Parse(library.Answer(_host));
+        var why = ended || !answer.RootElement.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String ? null : message.GetString();
+        return (true, ended, why);
     }
 
-    /// <summary>A frame drew this engine revision. The tries of the recovery count again only once the picture is current: a
-    /// picture that fails each time lets frames of the older state through between two tries.</summary>
-    private void Drawn(ulong revision)
+    /// <summary>The core confirmed that this frame was presented. The tries of the recovery count again only once the picture is
+    /// current: a picture that fails each time lets frames of the older state through between two tries.</summary>
+    private void Confirmed(ulong sequence)
     {
-        _chrome?.Feed.Drawn(revision);
+        _chrome?.Feed.Presented(sequence);
         if (_chrome is null || _chrome.Feed.Picture == PictureState.Current)
         {
             _recovery.Drawn();
@@ -217,23 +226,25 @@ public partial class Shell
     }
 
     /// <summary>The host runs another session, or none (0). The keys and the state held for the earlier one are forgotten;
-    /// the new one's opening receipt starts its history.</summary>
+    /// the new one's opening receipt starts its history, and with none the feed keeps nothing of the earlier one.</summary>
     private void Switched(ulong revision)
     {
         if (repairPreview is { Pending: true })
         {
             ShellChrome.Run?.Invoke(D02.ShellPreview.CancelRow, null);
         }
+        // The retired session's last receipts, the ends of its jobs among them.
+        TakeReceipts();
         _posted.Clear();
         D02.ShellMotion.KeysAnswered(0, false);
         _openRevision = revision;
         _session = revision != 0;
         _boundRevision = null;
-        TakeReceipts();
-        if (_session && _hostLibrary is { } library)
+        if (!_session)
         {
-            ReadJobs(library);
+            _chrome?.Feed.End();
         }
+        ((ISessionHost)this).Read();
         if (_session)
         {
             D02.ShellStyle.Committed(revision);
