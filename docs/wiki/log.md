@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | K2 starts
+The owner finished the reduced Taste Lab selection, makes no Nexus card in this round, and gave the word for K2 ([decision](decisions/owner-decisions-2026-12-24-k2-start.md)); the questions kept open since 9 December go on K2's opening card.
+
 ## [2026-12-23] decision | What K2 takes from the Hyperspeedcube study
 The owner took the study's ten candidates into the K2 plan, had unbuilt rows refuse in plain words without K2's row name, and kept camera and view-filter steps outside both histories in 1.0, which amends ADR-D01.14; no K2 work starts ([decision](decisions/owner-decisions-2026-12-23-k2-candidates.md)).
 

@@ -35,6 +35,8 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The Claude Platform credit of USD 100 may pay for part of the solver agent, under a hard cap in code and after one
   reported estimate.
 
+**K2 started on 24 December 2026** (owner: [decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-start.md)): step 1 is done, with no Nexus cards.
+
 ## The steps, in order
 
 0. **Entry.** K2 starts when ADR-D03 and LP6 are both done. LP6 froze on 6 December 2026. Before step 3, a backend

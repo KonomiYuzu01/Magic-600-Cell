@@ -1,7 +1,7 @@
 {
   "schema": 2,
-  "updated": "2026-12-11",
-  "current": "1.0-adr-d03",
+  "updated": "2026-12-24",
+  "current": "1.0-k2",
   "paid_api_ceiling_usd": 100,
   "tracks": [{"id": "0.4.1", "title": "0.4.1"}, {"id": "stage-2", "title": "Stage 2"}, {"id": "migration", "title": "1.0 migration (path B)"}, {"id": "jumbling", "title": "1.0 jumbling puzzle"}, {"id": "language", "title": "1.0 language"}, {"id": "lp4", "title": "1.0 LP4 authoring environment"}, {"id": "lp5", "title": "1.0 language LP5 (research expressiveness)"}, {"id": "design", "title": "1.0 design shell (ADR-D02, ADR-D03)"}, {"id": "k2", "title": "1.0 K2: wiring, runs and art"}, {"id": "stage-3", "title": "Stage 3"}],
   "steps": [
@@ -225,10 +225,10 @@
       {"id": "freeze", "title": "ADR-D03 frozen", "weight": 1, "done": true, "evidence": "https://github.com/KonomiYuzu01/Magic-600-Cell/pull/523"},
       {"id": "sitting", "title": "Device sitting on the owner's machine", "weight": 2, "done": false, "evidence": null}
      ]},
-    {"id": "1.0-k2", "track": "k2", "title": "K2: wiring, two solver-agent runs, art and refinement", "status": "blocked", "acceptance": "Run 2 passes the whole benchmark on the owner's machine the first time, after its entry gate (every reference script, the six flows end to end, the full frame-rate gate, every run 1 row closed, a frozen driver) and a passing rehearsal.", "acceptance_source": "docs/progress/1.0/k2-plan.md", "blocker": null,
+    {"id": "1.0-k2", "track": "k2", "title": "K2: wiring, two solver-agent runs, art and refinement", "status": "in_progress", "acceptance": "Run 2 passes the whole benchmark on the owner's machine the first time, after its entry gate (every reference script, the six flows end to end, the full frame-rate gate, every run 1 row closed, a frozen driver) and a passing rehearsal.", "acceptance_source": "docs/progress/1.0/k2-plan.md", "blocker": null,
      "items": [
       {"id": "entry", "title": "Entry: ADR-D03 and LP6 done, and the backend inventory of every part with its measured cost", "weight": 1, "done": false, "evidence": null},
-      {"id": "taste-lab", "title": "Reduced Taste Lab selection by the owner (about 250 class A and 250 class B images)", "weight": 2, "done": false, "evidence": null},
+      {"id": "taste-lab", "title": "Reduced Taste Lab selection by the owner (about 250 class A and 250 class B images)", "weight": 2, "done": true, "evidence": "docs/wiki/decisions/owner-decisions-2026-12-24-k2-start.md"},
       {"id": "a1-a4", "title": "A1 to A4 for each K2 line: art script, benchmark, reference scripts and the opening card", "weight": 3, "done": false, "evidence": null},
       {"id": "wiring-1", "title": "Wiring round 1: the six usable flows on the real backend, with ADR-D03's issues R1 to R10 fixed", "weight": 6, "done": false, "evidence": null},
       {"id": "run-1", "title": "Run 1 on the owner's machine: the whole program on its backend at small scale", "weight": 2, "done": false, "evidence": null},
