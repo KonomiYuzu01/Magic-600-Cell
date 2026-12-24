@@ -1322,7 +1322,7 @@ internal static partial class Program
         // The echo's line: the call, then what the handler said without the label it repeats; a silent call shows alone.
         string label = registry.Commands["buffer.assign"].Label;
         Equal(KeyNotice.Echo("buffer.assign(\"B:p3599\");", label, "Buffer B p0012 \u2192 p3599; Wanted changed"), "buffer.assign(\"B:p3599\"); \u00b7 Buffer B p0012 \u2192 p3599; Wanted changed", "a call with its result");
-        Equal(KeyNotice.Echo("buffer.assign(\"C\");", label, label + ": it needs the role A or B"), "buffer.assign(\"C\"); \u00b7 it needs the role A or B", "a refusal without its label");
+        Equal(KeyNotice.Bar("buffer.assign(\"C\");", label, label + ": it needs the role A or B", true), label + ": it needs the role A or B", "a refusal without its call");
         Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", null), "orbit.switch();", "a silent call");
         Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", "Switch orbit"), "orbit.switch();", "a call that said only its label");
         Equal(KeyNotice.Echo("nonsense words", null, "unknown word `nonsense`"), "nonsense words \u00b7 unknown word `nonsense`", "a line the bar could not read");

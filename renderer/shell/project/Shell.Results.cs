@@ -1,0 +1,271 @@
+using System;
+using System.Text.Json;
+using Godot;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>
+/// K2's package P1, the shell's half of the results: it reads the host's receipts and jobs into the chrome's
+/// <see cref="SessionFeed"/>, sends the rows of the session, recovers a picture and calls the packages' adapters. What the
+/// window shows of a command follows from the receipt, whatever sent it: a key, a control, the console or a job.
+/// </summary>
+public partial class Shell : ISessionHost
+{
+    // m6h_jobs waits for the keys on their way, so it is asked only when none is, and seldom while no job runs.
+    private const double JobsBusy = .25, JobsIdle = 1;
+    private double _jobsNext;
+    private long _jobsRead;
+    private readonly RecoveryLimit _recovery = new();
+    private (bool Global, bool Local)? _viewsTold;
+    /// <summary>What the solver is told once the frame stands, when the lifecycle's session did not open.</summary>
+    private string? _startWords;
+    private bool _attached;
+
+    private static double Seconds() => Time.GetTicksMsec() / 1000.0;
+
+    /// <summary>Whether a session is open.</summary>
+    internal bool SessionOpen => _session;
+    /// <summary>Whether a posted key waits for its answer: the newest receipt is then older than the state a next command
+    /// meets.</summary>
+    internal bool KeysWaiting => _posted.Count > 0;
+    /// <summary>The one way of a row to the session, once the frame stands.</summary>
+    internal SessionGate? Gate { get; private set; }
+
+    /// <summary>The frame stands: the receipts so far are read, and each package's adapter gets its seat.</summary>
+    private void AttachResults(ShellChrome chrome)
+    {
+        Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
+        chrome.Feed.Jobs.ViewEnd = ViewEnded;
+        TakeReceipts();
+        if (_startWords is { } words)
+        {
+            _startWords = null;
+            chrome.Frame.Say(RowWords.Plain(words)!, true);
+        }
+        var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
+            chrome.RunAsked, Gate.Send, Switched);
+        _attached = true;
+        ShellAdapters.Each(adapter => adapter.Attach(seat));
+    }
+
+    /// <summary>Reads the receipts the chrome has not seen. Where the newest one's picture is follows from the frames: one that
+    /// shows its revision and was presented (<see cref="Confirmed"/>), or none at all (<see cref="FollowRecovery"/>).</summary>
+    internal void TakeReceipts()
+    {
+        if (!_session || _hostLibrary is not { } library || _chrome?.Feed is not { } feed)
+        {
+            return;
+        }
+        if (library.Receipts(_host, feed.Latest, out var latest) != HostLibrary.Ok)
+        {
+            GD.PushWarning($"m6h_receipts: {library.LastError(_host)}");
+            return;
+        }
+        if (latest == feed.Latest)
+        {
+            return;
+        }
+        foreach (var receipt in feed.Take(library.Answer(_host)))
+        {
+            // The first frame of a new state draws with its slice and status bytes, whatever sent the command (LF1).
+            if (receipt.Moved && receipt.Outcome == CommandOutcome.Committed && receipt.Source != "session")
+            {
+                D02.ShellStyle.Committed(receipt.EngineRevision);
+            }
+        }
+    }
+
+    private void FollowJobs(HostLibrary library)
+    {
+        // A job of the research needs no open session.
+        if (KeysWaiting || _chrome is null || Seconds() < _jobsNext)
+        {
+            return;
+        }
+        ReadJobs(library);
+    }
+
+    private void ReadJobs(HostLibrary library)
+    {
+        if (_chrome?.Feed.Jobs is not { } jobs)
+        {
+            return;
+        }
+        if (library.Jobs(_host) == HostLibrary.Ok)
+        {
+            // The list first, then the receipts: a job that is not in the list any more has its receipt by then. A list that
+            // a receipt's listener has read meanwhile is the newer one.
+            var answer = library.Answer(_host);
+            var read = ++_jobsRead;
+            TakeReceipts();
+            if (read == _jobsRead)
+            {
+                jobs.Take(answer);
+            }
+        }
+        else
+        {
+            GD.PushWarning($"m6h_jobs: {library.LastError(_host)}");
+        }
+        _jobsNext = Seconds() + (jobs.Live.Count > 0 ? JobsBusy : JobsIdle);
+    }
+
+    /// <summary>How a view job that is over ended, by the host's record of its ticket.</summary>
+    private TaskState? ViewEnded(ulong ticket) =>
+        _hostLibrary is { } library && library.GetViewResult(_host, ticket, out var record) == HostLibrary.Ok
+            ? SessionJobs.OfView(record.Status, record.Status == HostLibrary.ViewStatusRefused ? library.LastError(_host) : null) : null;
+
+    // What the gate asks of the host (SessionGate has the rules).
+    bool ISessionHost.Open => _session && _hostLibrary is not null;
+
+    (bool Taken, ulong Job, string? Why) ISessionHost.Invoke(string row, string args)
+    {
+        var library = _hostLibrary!;
+        return library.Invoke(_host, row, args, out var job) == HostLibrary.Ok ? (true, job, null) : (false, 0, library.LastError(_host));
+    }
+
+    void ISessionHost.Read()
+    {
+        TakeReceipts();
+        if (_hostLibrary is { } library && _host != IntPtr.Zero)
+        {
+            ReadJobs(library);
+        }
+    }
+
+    string? ISessionHost.Recover() => Reconnect();
+
+    void ISessionHost.SettleKeys()
+    {
+        if (!KeysWaiting || _hostLibrary is not { } library)
+        {
+            return;
+        }
+        if (library.KeyDrain(_host) != HostLibrary.Ok)
+        {
+            GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
+        }
+        PollKeys(library);
+        TakeReceipts();
+    }
+
+    (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job)
+    {
+        if (_host == IntPtr.Zero || _hostLibrary is not { } library)
+        {
+            return (false, false, SessionRows.NoSession);
+        }
+        var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, _ => HostLibrary.JobSession };
+        if (library.CancelJob(_host, owner, job.Job, out var ended) != HostLibrary.Ok)
+        {
+            return (false, false, library.LastError(_host));
+        }
+        using var answer = JsonDocument.Parse(library.Answer(_host));
+        var why = ended || !answer.RootElement.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String ? null : message.GetString();
+        return (true, ended, why);
+    }
+
+    /// <summary>The core confirmed that this frame was presented. The tries of the recovery count again only once the picture is
+    /// current: a picture that fails each time lets frames of the older state through between two tries.</summary>
+    private void Confirmed(ulong sequence)
+    {
+        _chrome?.Feed.Presented(sequence);
+        if (_chrome is null || _chrome.Feed.Picture == PictureState.Current)
+        {
+            _recovery.Drawn();
+        }
+    }
+
+    /// <summary>
+    /// No frame was drawn: a picture could not be made, or the device is gone. The last confirmed picture stays, the
+    /// commands stay as they ended, and the recovery takes the session's head without sending any again. Each try uses up an
+    /// engine revision, so there are few; then the recovery row asks for one (<see cref="Reconnect"/>).
+    /// </summary>
+    private void FollowRecovery(HostLibrary library)
+    {
+        TakeReceipts();
+        _chrome?.Feed.Lost();
+        // A window without the frame has no recovery row: there the tries go on at the longest wait.
+        if (!_recovery.Try(Seconds(), _chrome is null))
+        {
+            return;
+        }
+        var reason = library.LastError(_host);
+        if (Reconnect() is { } why)
+        {
+            GD.PushWarning($"frame: {reason}; m6h_recover: {why}");
+        }
+        else
+        {
+            GD.PushWarning($"frame: {reason}");
+        }
+        if (_recovery.Spent && _chrome is { } chrome)
+        {
+            chrome.Frame.Say(chrome.Feed.RecoveryWords, true);
+        }
+    }
+
+    /// <summary>The recovery row (app.reconnect): one m6h_recover. The answer is why it failed, or null.</summary>
+    internal string? Reconnect()
+    {
+        if (_host == IntPtr.Zero || _hostLibrary is not { } library)
+        {
+            return SessionRows.NoSession;
+        }
+        if (library.Recover(_host) != HostLibrary.Ok)
+        {
+            return library.LastError(_host);
+        }
+        if (_surface is { } surface)
+        {
+            _log?.SwapChain(surface.SwapChain());
+        }
+        TakeReceipts();
+        return null;
+    }
+
+    /// <summary>The host runs another session, or none (0). The keys and the state held for the earlier one are forgotten;
+    /// the new one's opening receipt starts its history, and with none the feed keeps nothing of the earlier one.</summary>
+    private void Switched(ulong revision)
+    {
+        if (repairPreview is { Pending: true })
+        {
+            ShellChrome.Run?.Invoke(D02.ShellPreview.CancelRow, null);
+        }
+        // The retired session's last receipts, the ends of its jobs among them.
+        TakeReceipts();
+        _posted.Clear();
+        D02.ShellMotion.KeysAnswered(0, false);
+        _openRevision = revision;
+        _session = revision != 0;
+        _boundRevision = null;
+        if (!_session)
+        {
+            _chrome?.Feed.End();
+        }
+        ((ISessionHost)this).Read();
+        if (_session)
+        {
+            D02.ShellStyle.Committed(revision);
+        }
+    }
+
+    /// <summary>One process step of the packages, after the shell's own work.</summary>
+    private void StepPackages()
+    {
+        if (!_attached || _chrome is not { } chrome)
+        {
+            return;
+        }
+        static bool Drawn(Rect2I opening) => opening.Size.X > 0 && opening.Size.Y > 0;
+        var views = (Global: Drawn(chrome.Opening()), Local: Drawn(chrome.LocalOpening()));
+        if (_viewsTold != views)
+        {
+            _viewsTold = views;
+            ShellAdapters.Each(adapter => (adapter as IServicesAdapter)?.Views(views.Global, views.Local));
+        }
+        var adopted = _adoptedRevision;
+        ShellAdapters.Each(adapter => adapter.Step(adopted));
+    }
+}
