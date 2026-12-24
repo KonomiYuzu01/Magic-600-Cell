@@ -226,8 +226,8 @@ internal static partial class Program
         Check(!CallResult.Refused(4, (5, "invalid: Target and Buffer A are one position", true)), "a call that ran and left an ill-formed tuple reads as refused");
         string solve = Read("app/Live/LabSolve.cs");
         Check(solve.Contains("bad.Count > 0 ? \"" + CallResult.Invalid + "\" + bad[0].Text", StringComparison.Ordinal), "the words of a call that ran changed");
-        string run = Repo("renderer/shell/project/ShellChrome.cs").Split("void ExecuteAt(string command")[1].Split("bool EscStops(")[0];
-        int handled = run.IndexOf("case var handled when sample != null", StringComparison.Ordinal), echoed = run.LastIndexOf("sample?.Echo(command, argument);", StringComparison.Ordinal);
+        string run = Repo("renderer/shell/project/ShellChrome.cs").Split("void ExecuteAt(string command")[1].Split("void Echo(string command")[0];
+        int handled = run.IndexOf("case var handled when sample != null", StringComparison.Ordinal), echoed = run.LastIndexOf("Echo(command, argument);", StringComparison.Ordinal);
         Check(handled > 0 && echoed > handled, "the shell echoes a call before its handler has answered");
         Check(run.Contains("CallResult.Refused(", StringComparison.Ordinal), "the shell echoes a call whatever its handler answered");
     }

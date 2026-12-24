@@ -44,7 +44,14 @@ public sealed class ShellChrome
     public ChromeFrame Frame { get; }
     /// <summary>Runs a row as the palette does (unavailable reason, echo, then the row): the D02 script player's command step.</summary>
     public static Action<string, string?>? Run { get; private set; }
-    public MoveHistory Moves { get; } = new();
+    /// <summary>K2 P1: what the session's receipts say. History, the availability of the session's rows, the echo, the line
+    /// and the jobs all come from it.</summary>
+    internal SessionFeed Feed { get; }
+    internal CommandRegistry Registry { get; }
+    /// <summary>K2 P1: the one question whether a row can run now: the reason why not in plain words, or null. Keys, the
+    /// palette, the radial menus, the docks and the bars all ask it.</summary>
+    internal Func<string, string?, string?> Why => _unavailable;
+    public MoveHistory Moves => Feed.Moves;
     /// <summary>
     /// Sample mode (B4a): ADR-D01's whole frame on sample data, behind launch.py --sample, or null when it is off. The
     /// views, the History dock, the readouts and the session's undo and redo stay the real session's.
@@ -64,12 +71,16 @@ public sealed class ShellChrome
     private readonly Readout? _queue;
     private readonly HashSet<Key> _taken = new();
     private readonly Func<string, string?, string?> _unavailable;
+    // The same before the explore state's gate: whether the window carries the row at all, so a key of a row that only the
+    // gate refuses stays the window's, which says why (Takes).
+    private readonly Func<string, string?, string?> _carries;
+    private readonly Func<bool> _sessionOpen;
     private ViewPresets? _presets;
     private readonly ShellPreview? _preview;
     private readonly HashSet<Key> _previewKeys = new();
     private readonly Action<Vector2>? _openContextMenu;
     // ADR-D03 A11 (ADR-D03.53): the sample jobs whose stop a first Esc arms, with D02 on; null otherwise.
-    private readonly FeedbackModel? _stopArm;
+    private FeedbackModel? _stopArm;
     // ADR-D03 B8 (ADR-D03.29): the sample strip's commands, whose change record the next command settles; with D02 on.
     private readonly SolvingDemo? _strip;
     private ulong _shown;
@@ -137,7 +148,11 @@ public sealed class ShellChrome
             look.FollowSystem(DisplayServer.IsDarkMode());
         }
         look.SetSystemScale(Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3));
-        var frame = Frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { OpenGround = live, LocalDrawn = live && ShellJumble.On };
+        // K2 P1: the solver's overlay (C1, C2) lies over the product's theme, layouts and keymap, where a build has it.
+        ShellAdapters.Laid?.Look(look);
+        var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
+        workspaces = ShellAdapters.Laid?.Layouts(workspaces) ?? workspaces;
+        var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
@@ -160,6 +175,8 @@ public sealed class ShellChrome
         }
         frame.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
 
+        var registry = Registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(folder, "command-table.json")));
+        Feed = new SessionFeed(registry, () => DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture));
         // ADR-D01.14: the layout history, shared by History's dock and the layout rows.
         var layouts = new LayoutHistory();
         var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);
@@ -207,7 +224,6 @@ public sealed class ShellChrome
             : ChromeBody.PaneState("notdrawn", "Global view: the core is not loaded");
         frame.SetMainViews(global, ChromeBody.PaneState("notdrawn", "Local view: not drawn yet"));
 
-        var registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(folder, "command-table.json")));
         // ADR-D02's build (B4): with D02 on, its draft rows follow the table's and the Jumble rows show their display names.
         // ADR-D03 (A0): its draft rows follow D02's, with D02 on only; the palette marks each one "draft row".
         IReadOnlyList<string> d03Drafts = Array.Empty<string>();
@@ -244,6 +260,7 @@ public sealed class ShellChrome
         // ADR-D03 A13 (ADR-D03.7, .50): with D02 on, the D03 key overlay lies over the default keys: T and D are let go,
         // and the layout keys run layout-history rows, never workspace.set. Key sets and sample mode start from it.
         if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
+        keymap = ShellAdapters.Laid?.Keys(keymap, registry) ?? keymap;
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
         // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
@@ -262,8 +279,16 @@ public sealed class ShellChrome
         frame.AddPane("gallery", "Gallery", gallery);
         // ADR-D03 A22 (ADR-D01.18; D03-L-08): the palette's list, for the "Show all" row's gate (made below).
         PaletteModel? listed = null;
+        // K2 P1: the rows of the session that the shell sends itself (SessionRows). Sample mode keeps its own history rows
+        // and its own jobs; the picture is the core's in every mode.
+        Shell? turns = live ? parent as Shell : null;
+        _sessionOpen = () => turns?.SessionOpen == true;
+        bool SessionRow(string command) => SessionRows.Handles(command) && (SampleOn ? turns != null && command == SessionRows.Reconnect : true);
         string? Unavailable(string command, string? argument) => command switch
         {
+            // K2 P1: a package that is built answers for its rows first, then the session's receipts for its own.
+            _ when ShellAdapters.Owner(command, argument) is { } package => package.Unavailable(command, argument),
+            _ when SessionRow(command) => Feed.Why(command, argument, turns?.KeysWaiting == true),
             // B28: a research row naming a research object (or a tab row) is the research pane's. B29: the pane says
             // why one is unavailable (a start before its budget, the two CR-17 rows).
             _ when ShellResearch.Model is { } research && ResearchModel.Handles(command, argument) => research.Unavailable(command, argument),
@@ -308,8 +333,11 @@ public sealed class ShellChrome
             _ => NotHere,
         };
         // ADR-D01.39: the explore state's gate runs first for every caller; it adds a refusal, never removes one.
-        _unavailable = Unavailable;
-        var gated = ShellExplore.State.Compose(Unavailable, registry);
+        // K2 P1: whoever wrote a reason, it reaches the solver in plain words (RowWords).
+        _carries = Unavailable;
+        var explored = ShellExplore.State.Compose(Unavailable, registry);
+        string? gated(string command, string? argument) => RowWords.Plain(explored(command, argument));
+        _unavailable = gated;
         var commands = new PaletteModel(registry, keymap, gated);
         listed = commands;
         var palette = new CommandPalette(commands, () => frame.Tokens);
@@ -456,9 +484,12 @@ public sealed class ShellChrome
             // and a call that its handler refused is not echoed. A script row writes its results into the console while
             // it runs, so its call stands before them.
             bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
-            if (script) sample?.Echo(command, argument);
+            if (script) Echo(command, argument);
+            ulong receiptBefore = Feed.Latest;
             switch (command)
             {
+                case var built when ShellAdapters.Owner(built, argument) is { } package: package.Execute(command, argument, asked); break;
+                case var ofSession when SessionRow(ofSession): SendRow(command, argument); break;
                 // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
                 // its own view rows go to the track that carries them out on this dock, before sample mode's History.
                 case var own when asked == RowsA.DockPress && ShellRows.Handles(own, argument): ShellRows.Execute(command, argument, asked); break;
@@ -501,7 +532,7 @@ public sealed class ShellChrome
                 case "help.open":
                     // K2 P0 (R7 of ADR-D03's acceptance): F1 answers for the control under the pointer, else for the focused
                     // one, and with no help for it says so. It opens the palette no more (ADR-D02.12's F1 route).
-                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.GetViewport()), TopicOf(frame.GetViewport().GuiGetFocusOwner()));
+                    var topic = HelpRoute.Topic(argument, HelpTopics.At(frame.GetViewport()), HelpTopics.Of(frame.GetViewport().GuiGetFocusOwner()));
                     // ADR-D01.74: the key list's topic pins the key map, or lets it go; its List button opens the list.
                     if (topic == HelpCatalog.Keys) { if (keyMap != null) keyMap.Shown.Pin(!keyMap.Shown.Pinned); else if (sheet.IsOpen) sheet.Close(); else sheet.Open(); }
                     else if (topic == null) frame.Say(HelpRoute.None, true);
@@ -520,7 +551,8 @@ public sealed class ShellChrome
                     // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
                     // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.
-                    else if (sample != null && (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest())) { }
+                    // K2 P1: outside sample mode the jobs are the session's.
+                    else if (sample != null ? (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest()) : (Feed.Jobs.Feedback.ArmsFirst ? EscStops(Feed.Jobs.Feedback) : Feed.Jobs.Feedback.CancelLatest())) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
                     else if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
                     break;
@@ -556,7 +588,30 @@ public sealed class ShellChrome
                 // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
                 case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
-            if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) sample?.Echo(command, argument);
+            // K2 P1: a call the session answered is echoed from its receipt; any other by its handler's result.
+            if (sample == null && Feed.Latest != receiptBefore) return;
+            if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) Echo(command, argument);
+        }
+        // The console's echo of a call the window carried out itself: the sample's console, or the session's.
+        void Echo(string command, string? argument)
+        {
+            if (sample != null) sample.Echo(command, argument);
+            else Feed.Console.Log(CallLine.Echo(command, argument));
+        }
+        // K2 P1: a row of the session, from the palette, a dock or a script. Its keys go to the session's key queue
+        // (Shell.SendTurn). The keys on their way are answered first, so the undo names the step the solver sees.
+        void SendRow(string command, string? argument)
+        {
+            turns?.SettleKeys();
+            string? why = gated(command, argument);
+            if (why == null)
+                switch (command)
+                {
+                    case SessionRows.Stop: Feed.Jobs.Stop(Feed.Jobs.Named(argument)!); break;
+                    case SessionRows.Reconnect: why = turns?.Reconnect(); break;
+                    default: why = turns?.Send(command, Feed.Args(command, argument)!); break;
+                }
+            if (RowWords.Plain(why) is { } words) frame.Say($"{registry.Commands[command].Label}: {words}", true);
         }
         // ADR-D03 A11 (ADR-D03.53): Esc with nothing open and a job running. The first press arms the stop of the job
         // started last and stops nothing; the second stops the armed job. The notice names the job; the key names itself.
@@ -645,6 +700,7 @@ public sealed class ShellChrome
             panelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };
             PanelJobs.Show(panelStates, jobs, jobPanels);
         }
+        AttachFeed(history, Execute, live && sample == null, keyMap);
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
         if (ShellResearch.Pane is { } researchPane)
@@ -847,7 +903,7 @@ public sealed class ShellChrome
             {
                 _preview = preview = owner.AttachPreview(frame, host, bar,
                     () => (motions.Seconds("twist.preview", design, look.ReducedMotion), design.Curves[motions["twist.preview"].Curve]),
-                    CommitPreviewLetter, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")));
+                    (_, _) => owner.TakeReceipts(), (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")));
                 // PV-7: the bar's operation.execute commits this preview (RowsA).
                 RowsA.Presented = preview;
                 // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview
@@ -979,6 +1035,62 @@ public sealed class ShellChrome
         Describe();
     }
 
+    // K2 P1: what the window draws of the feed. The line a receipt gives is the frame's notice; the mark of a picture that
+    // awaits recovery runs the recovery row; the dock's undo and redo follow the receipts; the jobs are the Tasks panel's
+    // rows and its tab's busy sign, whose Cancel stops the job. Sample mode keeps its own Console, Tasks and jobs.
+    private const string RecoveryGlyph = "severity.warning";
+
+    private void AttachFeed(HistoryPanel history, Action<string, string?> execute, bool own, KeyMapPanel? keyMap)
+    {
+        ChromeFrame frame = Frame;
+        Feed.Said += (line, warns) => { if (GodotObject.IsInstanceValid(frame)) frame.Say(line, warns); };
+        bool awaiting = false;
+        Feed.PictureChanged += () =>
+        {
+            bool now = Feed.Picture == PictureState.AwaitingRecovery;
+            if (now == awaiting) return;
+            awaiting = now; Describe();
+        };
+        frame.PressMarks.Add(RecoveryGlyph);
+        frame.MarkPressed += (_, mark) => { if (mark.Glyph == RecoveryGlyph) execute(SessionRows.Reconnect, null); };
+        (bool Undo, bool Redo)? offered = null;
+        Feed.Received += _ =>
+        {
+            var now = (Feed.Why(SessionRows.Undo, null) == null, Feed.Why(SessionRows.Redo, null) == null);
+            if (now == offered) return;
+            offered = now;
+            if (GodotObject.IsInstanceValid(history)) history.Refresh();
+        };
+        if (!own) return;
+        var tasks = new FeedbackPanel(Feed.Jobs.Feedback, FeedbackPanel.Kind.Tasks, () => frame.Tokens);
+        frame.SetContent("tasks", tasks);
+        // The Console panel draws every line again at each new one, so it is made when it is first seen. It has no typed
+        // line here: nothing in this window reads one.
+        var place = new VBoxContainer { Name = "ConsolePlace" };
+        FeedbackPanel? console = null;
+        place.VisibilityChanged += () =>
+        {
+            if (console != null || !place.IsVisibleInTree()) return;
+            console = new FeedbackPanel(Feed.Console, FeedbackPanel.Kind.Console, () => frame.Tokens) { SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+            console.Input.Visible = false;
+            place.AddChild(console);
+        };
+        frame.SetContent("console", place);
+        void Dress()
+        {
+            if (GodotObject.IsInstanceValid(tasks)) tasks.Refresh();
+            if (console != null && GodotObject.IsInstanceValid(console)) console.Refresh();
+        }
+        frame.Rebuilt += Dress; frame.Recoloured += Dress;
+        var panels = new Dictionary<string, string>(StringComparer.Ordinal) { [SessionJobs.Origin] = "tasks" };
+        FeedbackModel jobs = Feed.Jobs.Feedback;
+        jobs.Changed += () => PanelJobs.Show(frame.PanelStates, jobs, panels);
+        frame.PanelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(frame.PanelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };
+        if (!ShellJumble.On) return;
+        jobs.ArmsFirst = true; _stopArm = jobs;
+        if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
+    }
+
     // ADR-D03 C23 (ADR-D01.36, .45; D03-F-02): each drawn view's line. Its gestures are the shell's own, as icons
     // with their words on the line's row: the pointer's with D02 on, the pick and the menu with a session, and
     // Global's twist keys last. Its values end with the view's zoom, set and effective where the two differ. Local
@@ -1022,12 +1134,19 @@ public sealed class ShellChrome
         _position.Show(HistoryReadouts.Position(Moves));
         ShellSession.Describe(_live && _shown <= int.MaxValue ? (int)_shown : null);
         Frame.Global.ClearMarks();
-        if (_live)
+        // K2 P1: a picture that awaits recovery is the last confirmed one, not the committed state's, and its mark says so.
+        bool awaits = _live && Feed.Picture == PictureState.AwaitingRecovery;
+        if (awaits)
+        {
+            Frame.Global.AddMark(RecoveryGlyph, "awaiting recovery", "severity.warning", Feed.RecoveryWords);
+        }
+        else if (_live)
         {
             Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
         }
         Frame.Local.ClearMarks();
         DescribeViewLines();
+        if (awaits && Frame.LocalDrawn) Frame.Local.AddMark(RecoveryGlyph, "awaiting recovery", "severity.warning", Feed.RecoveryWords);
         ViewLink.Mark(Frame, _rotationLink);
         // C12: the switchers read the present presets' names again.
         _presets?.Refresh();
@@ -1109,8 +1228,9 @@ public sealed class ShellChrome
 
     /// <summary>
     /// The one router's question (no key does both): whether the chrome takes this key event. A key-down the chrome
-    /// takes keeps its key-up as well. A bound command the shell's chrome cannot carry out is not taken, so an undo
-    /// or a redo still reaches the session. With a live session a twist key is the session's too: sample mode's
+    /// takes keeps its key-up as well. A bound command the shell's chrome cannot carry out is not taken, so the session
+    /// answers for it; an undo or a redo reaches the session's key queue unless its receipts say there is nothing to undo
+    /// or redo, and without a session every key's reason is said here. With a live session a twist key is the session's too: sample mode's
     /// draft phase carries out the twist row, and taking J for it would keep the router from twisting. The frame's
     /// own keys (a key capture, an open overlay, the host keys and text focus) are still taken first.
     /// </summary>
@@ -1127,7 +1247,8 @@ public sealed class ShellChrome
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
         // The Local row's key (L in Global) is also the router's twist key KeyL: in a live session the twist keeps it,
         // and the row runs from the palette or a script.
-        var takes = Frame.Claims(name, binding => _unavailable(binding.Command, binding.Argument) == null &&
+        // K2 P1: SessionRows.ChromeTakes says which of the two answers a key that has a row.
+        var takes = Frame.Claims(name, binding => SessionRows.ChromeTakes(binding.Command, _carries(binding.Command, binding.Argument), _sessionOpen(), SampleOn) &&
             !(_live && KeyMapModel.IsTwist(binding.Command)) &&
             !(_live && binding.Command == ViewPanes.LocalRow && ShellTurn.ItemOf(PhysicalChord(name)) != null));
         if (takes)
@@ -1135,16 +1256,6 @@ public sealed class ShellChrome
             _taken.Add(key.PhysicalKeycode);
         }
         return takes;
-    }
-
-    // K2 P0 (R7 of ADR-D03's acceptance): the help topic of a control or of the nearest of its parents that has one
-    // (HelpTopics.Mark), as HelpTopics.At reads it for the pointer.
-    private static string? TopicOf(Control? control)
-    {
-        var topics = new List<string?>();
-        for (Node? node = control; node != null; node = node.GetParent())
-            if (node is Control owner && owner.HasMeta("help_topic")) topics.Add(owner.GetMeta("help_topic").AsString());
-        return HelpCatalog.UnderCursor(topics);
     }
 
     // K2 P0 (R4 of ADR-D03's acceptance): the printing keys of a run of typed text with no text field focused (TypedRun).
@@ -1203,45 +1314,12 @@ public sealed class ShellChrome
         return true;
     }
 
-    // D02-01: a repair word commits as one engine revision and one undo step, so it is one History entry that lists its
-    // letters in order.
-    private void CommitPreviewLetter(string word, ulong revision)
-    {
-        var moves = word.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        var name = moves.Length == 1 ? $"Twist {word}" : $"Repair {word}";
-        Moves.Commit("hand", name, DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), $"{name} at revision {revision}", moves);
-    }
-
     /// <summary>A key name of the key map ("L", "Shift+L") as the router's physical chord ("KeyL", "Shift+KeyL").</summary>
     internal static string PhysicalChord(string name)
     {
         var at = name.LastIndexOf('+') + 1;
         return name.Substring(0, at) + "Key" + name.Substring(at);
     }
-
-    /// <summary>A twist the session committed: a History entry at the engine revision that shows it.</summary>
-    public void Committed(string chord, ulong revision)
-    {
-        var inverse = chord.Contains("Shift+", StringComparison.Ordinal);
-        var key = chord.Substring(chord.LastIndexOf('+') + 1).Replace("Key", "", StringComparison.Ordinal);
-        var name = $"twist {key}{(inverse ? "′" : "")}";
-        Moves.Commit("hand", name, DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), $"{name} at revision {revision.ToString(CultureInfo.InvariantCulture)}", new[] { name });
-    }
-
-    /// <summary>An undo or a redo the session carried out: the History cursor follows.</summary>
-    public void Stepped(string chord)
-    {
-        if (chord.EndsWith("KeyZ", StringComparison.Ordinal) && !chord.Contains("Shift+", StringComparison.Ordinal))
-        {
-            Moves.Undo();
-        }
-        else
-        {
-            Moves.Redo();
-        }
-    }
-
-    public void Refused(string chord) => Frame.Say($"{chord}: the session refused this twist", true);
 
     /// <summary>The engine revision of the newest presentation the core confirmed.</summary>
     public void Shown(ulong revision)

@@ -465,6 +465,8 @@ internal static partial class Program
         tests.AddRange(D03RunFixBTests());
         // K2 wiring package P0: R1 to R7 of ADR-D03's acceptance.
         tests.AddRange(K2P0Tests());
+        // K2 wiring package P1: the host's receipts and jobs in the window's model.
+        tests.AddRange(K2P1Tests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

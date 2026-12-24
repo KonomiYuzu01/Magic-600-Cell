@@ -358,7 +358,28 @@ public sealed class MoveHistory
     {
         if (!Origins.Contains(origin)) throw J.Error(origin, "unknown origin");
         if (moves.Count == 0) throw J.Error(name, "a transaction holds at least one move");
-        if (CommitRefusal != null) return null;
+        return CommitRefusal != null ? null : Append(origin, name, time, statement, moves);
+    }
+
+    // K2 P1: a step the session's receipt reports. It is in the history already, so nothing here can refuse it, and it may
+    // hold no move: a protection change is a step of the same history and moves no piece.
+    public HistoryEntry Record(string origin, string name, string time, string statement, IReadOnlyList<string> moves)
+    {
+        if (!Origins.Contains(origin)) throw J.Error(origin, "unknown origin");
+        Inner = 0;
+        return Append(origin, name, time, statement, moves);
+    }
+
+    // K2 P1: another session: its history starts empty. The ids run on, so none names two entries.
+    public void Clear()
+    {
+        if (entries.Count == 0 && branches.Count == 0) return;
+        entries.Clear(); branches.Clear(); Cursor = 0; Inner = 0; chosen = null;
+        Did("clear");
+    }
+
+    private HistoryEntry Append(string origin, string name, string time, string statement, IReadOnlyList<string> moves)
+    {
         if (Cursor < entries.Count)
         {
             branches.Add(new HistoryBranch(Cursor == 0 ? "start" : entries[Cursor - 1].Id, entries.Skip(Cursor).ToArray()));

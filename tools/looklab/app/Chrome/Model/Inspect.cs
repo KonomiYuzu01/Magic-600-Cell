@@ -349,6 +349,9 @@ public sealed record TaskItem(int Id, string Name, string Origin, bool ReadsStat
 public sealed class FeedbackModel
 {
     public const int ConsoleKept = 500;
+    // K2 P1: how many console lines this model keeps. The panel draws every kept line again at each new one, so a console
+    // that gets one line per twist keeps fewer.
+    public int Kept { get; init; } = ConsoleKept;
     public IReadOnlyList<Problem> Problems => problems;
     public IReadOnlyList<string> Console => console;
     public IReadOnlyList<TaskItem> Tasks => tasks;
@@ -394,7 +397,7 @@ public sealed class FeedbackModel
 
     public void Log(string line)
     {
-        console.Add(line); Logged++; if (console.Count > ConsoleKept) console.RemoveAt(0);
+        console.Add(line); Logged++; if (console.Count > Kept) console.RemoveAt(0);
         Safe.Raise(Changed);
     }
 
