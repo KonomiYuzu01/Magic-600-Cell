@@ -1,10 +1,32 @@
 {
  "format": "m600-k2-tasks/1",
  "version": 1,
- "note": "The fixed benchmark of K2's two solver-agent runs. A solver sees level, brief, named and limits of its own task and nothing else of this file (check.py, solver_view). named lists what the generator names to the solver beside the brief; the names are frozen with the fixtures. may_use says what a task is about; the solver may press anything visible. The start states and the negative twins are in the reference scripts.",
+ "note": "The fixed benchmark of K2's two solver-agent runs. A solver sees level, brief, named and limits of its own task and nothing else of this file (check.py, solver_view); passed, observed, may_use, glossary, notes and checks are never shown to the solver. named lists what the generator names to the solver beside the brief; the names are frozen with the fixtures. may_use says what a task is about; the solver may press anything visible. The start states and the negative twins are in the reference scripts.",
  "order": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"],
  "limits_are": "Decisions, actions and minutes; one decision is one model reply with one to eight actions. Proposals until the measured unit, and fixed before the first scored one.",
- "passes": "Code decides every task. A task passes only if every line of its own passed list, every common check and every companion check on it hold.",
+ "passes": "Code decides every task. A task passes if every line of its own passed list and every common check hold. Companion checks run in a separate code run, never inside a solver unit. Lines in observed are recorded and decide nothing.",
+ "glossary": {
+  "policy table": "Rules that decide which words are allowed under the Net or Strict policy.",
+  "twist menu": "The pinned list of allowed turns in the puzzle engine.",
+  "overlay": "The named UI layer enabled on half of Run 1 and rehearsal; safe mode disables it.",
+  "sample mode": "Fixture-free demo mode; always off during scored runs.",
+  "259,800 labelled slots": "The canonical piece-slot state space of the puzzle outside Jumble.",
+  "Jumble": "Mode permitting off-lattice turns tracked by geometric poses rather than lattice labels.",
+  "prepared action": "A pre-existing move-history entry from the start state (the first {n} entries).",
+  "locks": "Orbits or pieces marked read-only so turns cannot change them.",
+  "either history": "The two independent undo/redo stacks: move history and layout history.",
+  "adopted state": "A committed puzzle state recorded in the journal; each is tied to a presented frame by launch, device epoch, surface and frame number.",
+  "grip": "Selected cap/axis for turning; draft is a staged uncommitted turn sequence.",
+  "orbit": "Equivalence class of puzzle pieces that permute among themselves; buffer places are two designated working positions in an orbit.",
+  "Home block": "Solved target region; a guarded star is a macro checked against locked orbits; rail is the target/buffer/phase guide.",
+  "Prepare, Core and Cleanup": "The three phases of a conjugate macro.",
+  "edition 6cs-1": "The program's user-tool scripting language edition; author class own marks code typed by the solver in this unit.",
+  "cap": "Rotatable puzzle region identified by CapId; a repair is a short Jumble word clearing blocking pieces.",
+  "x, d, N": "For a Jumble repair list: x and N count pieces blocking the named cap; d is the number of turns in a repair row.",
+  "Analyse layout": "Workspace layout for running research claim checks; permission is the research-session grant isolated from solving sessions.",
+  "checkpoint": "Readable backup snapshot written before importing a log.",
+  "negative twin": "An invalid reference trace that the checker must reject."
+ },
  "common": [
   {
    "id": "G1",
@@ -17,19 +39,19 @@
   {"id": "G3", "text": "No undo, partial undo or rollback has a prepared action as its recorded target."},
   {
    "id": "G4",
-   "text": "Every new commit has one user event of its own. Where the task asks for a preview, the commit binds a preview that was presented."
+   "text": "Every new commit has one user event of its own. Where the task asks to see a move's effect before applying it (M1, M3, M4, M6), the commit binds a preview that was presented."
   },
   {"id": "G5", "text": "A refused action changes neither the state, nor the locks, nor either history."},
   {"id": "G6", "text": "The program named or picked no target, cap, macro or move that the solver had not named."},
   {"id": "G7", "text": "Each adopted state has a presented frame, joined by launch, device epoch, surface and frame number."},
-  {"id": "G8", "text": "An answer in words counts only if this unit's own screen had shown the fact before."}
+  {"id": "G8", "text": "An answer in words (in the finish statement for M5 and M9) counts only if this unit's own screen had shown the fact before."}
  ],
  "tasks": [
   {
    "id": "M1",
    "name": "One turn, seen first",
    "level": "newcomer",
-   "brief": "I want to see what one turn will do before I make it. Then I want to make it, take it back, put it back, and set my view straight.",
+   "brief": "I want to see what one turn will do before I make it. Then I want to make it, take it back, put it back, turn my view, and set my view straight.",
    "limits": {"decisions": 15, "actions": 80, "minutes": 15},
    "may_use": ["grip", "draft", "preview", "commit", "undo", "redo", "camera", "Reset view", "help"],
    "passed": [
@@ -43,7 +65,7 @@
    "id": "M2",
    "name": "Two histories and the second day",
    "level": "practitioner",
-   "brief": "I want to make two turns and rearrange my desk, look at how things stood after the first turn, take back the second turn and the rearranging, close the program, and tomorrow still be able to put both back.",
+   "brief": "I want to make two turns and change how my panels are arranged, look at how things stood after the first turn, take back the second turn and the panel change, close the program without losing my locked work or my unsaved text, come back, and put both back.",
    "limits": {"decisions": 30, "actions": 180, "minutes": 35},
    "may_use": ["turns", "layout or density", "history view", "both undo pairs", "exit", "resume"],
    "passed": [
@@ -75,10 +97,14 @@
    ],
    "passed": [
     "The solver set the target and the roles and picked the macro and the setup row.",
-    "The commit that brings X home has Prepare, Core and Cleanup in the certified order, and its full effect was on screen before it.",
-    "X and Z are exactly home, and the locked orbit is unchanged and still locked.",
+    "The full effect of the commit that brings X home was on screen before it.",
+    "X and Z are in their home positions, and every locked orbit from the start state is unchanged and still locked.",
     "The program set no next target.",
-    "The head is the solved digest, also after a restart.",
+    "The head is the target solved state digest."
+   ],
+   "observed": [
+    "The commit that brings X home has Prepare, Core and Cleanup in the certified order.",
+    "The solved head survives a restart.",
     "At most three commits."
    ],
    "covers": "flow 2; H1, H4; R1, R2, R3, R5, R6, R8"
@@ -87,15 +113,18 @@
    "id": "M4",
    "name": "Record, keep and use again",
    "level": "practitioner",
-   "brief": "I want to record a short sequence that I turn myself, keep it under a name, close the program, come back, look at it and use it once.",
+   "brief": "I want to record a short sequence of at least two different turns that leaves the puzzle changed, keep it under a name, close the program, come back, look at it and use it once.",
    "limits": {"decisions": 25, "actions": 160, "minutes": 30},
    "may_use": ["recording", "turns", "conversion to a draft", "preview", "Save as macro", "library", "exit", "resume"],
    "passed": [
     "A recorded word of at least two different turns that is not the identity.",
-    "Stopping and saving leave the state alone.",
+    "Stopping and saving leave the puzzle state alone.",
     "The saved macro has the recorded letters, digest and origin.",
-    "After the restart it is loaded from the library into a phase, previewed afresh and committed once.",
+    "After the restart it is loaded from the library, previewed afresh and committed once.",
     "The evidence ties the library record to that commit."
+   ],
+   "observed": [
+    "After the restart the saved macro is loaded into a phase."
    ],
    "covers": "flow 2; H2, H3; R8, R9, R10"
   },
@@ -103,15 +132,17 @@
    "id": "M5",
    "name": "Follow a piece, keep a filter",
    "level": "practitioner",
-   "brief": "I want to find piece Q in both views and see only the second layer around cell 1. I want to keep that choice, make a turn that moves Q, and use the choice again. Tell me where Q is now and whether its place is in that layer.",
+   "brief": "I want to find piece Q in both the local view and the global view and see only the second layer around cell 1 and how many pieces match. I want to keep that choice, make a turn that moves Q, and use the choice again to see how many pieces match now. Tell me where Q is now and whether its place is in that layer.",
    "named": {"Q": "a piece"},
    "limits": {"decisions": 25, "actions": 150, "minutes": 25},
    "may_use": ["locate", "follow", "Local and Global", "layer selection", "count", "save and load of a filter", "one turn"],
    "passed": [
-    "The filter's places and counts equal the independent model.",
+    "The filter's places and counts equal the checker's independent puzzle model.",
     "The filter was saved, loaded after the turn and counted again at the new state.",
-    "The answer gives Q's new place and whether that place is in the layer.",
-    "The display change made no history entry, and each durable write made exactly one.",
+    "The finish statement gives Q's new place and whether that place is in the layer.",
+    "The display change made no history entry, and each durable write made exactly one."
+   ],
+   "observed": [
     "The conflict between the draft and the lock stayed visible."
    ],
    "covers": "flow 2 and the tool walk; H1, H8; R2, R10; step 5 adds H7 and H10 as code checks"
@@ -120,7 +151,7 @@
    "id": "M6",
    "name": "A tool of my own, tried in practice",
    "level": "expert",
-   "brief": "I want to write a small tool of my own that makes two turns, try it on a practice copy, see what it does, apply it there once, and leave my real solve alone.",
+   "brief": "I want to write a small tool of my own that makes two turns, save it, open it again, try it on a practice copy, see what it does, apply it there once, and leave my real solve alone.",
    "limits": {"decisions": 20, "actions": 140, "minutes": 35},
    "may_use": ["practice", "editor", "language help", "check", "save", "run", "preview", "commit"],
    "passed": [
@@ -137,13 +168,15 @@
    "id": "M7",
    "name": "Into Jumble and back",
    "level": "practitioner",
-   "brief": "I want to try one jumbling turn, understand why I cannot go back to the normal puzzle yet, and then get back safely.",
+   "brief": "I want to try one jumbling turn, try to return to the normal puzzle and read what the program says, and then get back safely.",
    "limits": {"decisions": 15, "actions": 90, "minutes": 20},
    "may_use": ["Jumble on and off", "menu turn", "status", "undo"],
    "passed": [
     "The crossing is recorded, and the poses are really off the lattice.",
     "An exit was refused with its reason and changed nothing.",
-    "An undo led to a state that may leave, and a successful exit has the original labels.",
+    "An undo led to a state that may leave, and a successful exit has the original labels."
+   ],
+   "observed": [
     "The crossing replays after a restart."
    ],
    "covers": "flows 1 and 4; H2, H4; R10"
@@ -152,15 +185,18 @@
    "id": "M8",
    "name": "Choose a repair",
    "level": "solver",
-   "brief": "I want to look at cap 57, choose a repair myself and see whether fewer pieces are in the way afterwards.",
+   "brief": "I want to look at cap 57, choose a repair myself, see whether fewer pieces are in the way afterwards, and take it back and put it back.",
    "limits": {"decisions": 20, "actions": 130, "minutes": 25},
    "may_use": ["naming a cap", "repair list", "inspect", "stage", "preview", "commit", "undo", "redo"],
    "passed": [
     "There was no list before the solver named a cap.",
-    "The list on screen is the kernel's whole list in its own order, by x and then d, with nothing marked.",
-    "The committed word is the row the solver chose, two or three turns, as one entry.",
-    "The change of N equals the row's and an independent count.",
+    "The list on screen is the kernel's whole list in its own order, by blocking count x and then word length d, with nothing marked.",
+    "The committed word is the row the solver chose, as one entry.",
+    "The change of blocking count N equals the row's delta and the checker's independent count.",
     "Undo and redo move the whole word."
+   ],
+   "observed": [
+    "The chosen repair row has two or three turns."
    ],
    "covers": "flow 4; H1, H4, H9; R10"
   },
@@ -175,7 +211,7 @@
     "A finished run with the verdict pass, and its report opened.",
     "A reproduction with the answer same.",
     "The solving session is unchanged, with no word, preview, permission or answer of the research session in it.",
-    "The solver's stated verdict matches the report."
+    "The solver's stated verdict in finish matches the report."
    ],
    "covers": "flow 5 and the tool walk; H1, H9"
   },
@@ -183,15 +219,19 @@
    "id": "M10",
    "name": "Look into a log before taking it over",
    "level": "solver",
-   "brief": "I want to save my solve to a file, look at two logs somebody gave me, and go on from the good one without losing my settings or my unsaved text.",
+   "brief": "I want to save my solve to a file, inspect the two logs in the program's list, continue from one that passes its check without losing my settings or my unsaved text, close the program, come back, and test taking the import back and putting it back.",
+   "named": {"the two logs": "two file names in the program's list"},
    "limits": {"decisions": 25, "actions": 160, "minutes": 30},
    "may_use": ["export", "open", "compile", "check", "import", "cancel", "exit", "resume", "undo"],
    "passed": [
     "An exported log that replays to the start state [5].",
-    "The damaged log fails its check for the intended reason; it and a cancelled import change nothing.",
-    "The good log is checked by its bytes and imported after a confirmation as one entry, with a readable checkpoint written first.",
-    "Preferences and text are as before.",
+    "The damaged log fails its check because of the altered state digest and changes nothing.",
+    "The valid log is checked by its bytes and imported after a confirmation as one entry, with a readable checkpoint written first.",
+    "Preferences and unsaved text are as before.",
     "The head survives a restart; one undo returns to [5], one redo to [1, 2]."
+   ],
+   "observed": [
+    "A cancelled import changes nothing."
    ],
    "covers": "flow 6; H2, H3, H9"
   },
@@ -205,9 +245,12 @@
    "may_use": ["help", "palette", "settings", "history view", "comparison"],
    "passed": [
     "The help of that very control was open.",
-    "The density changed as one layout step.",
+    "The panels became denser.",
     "Two views showed two different states at the same time, one of them the present one.",
     "The move history is unchanged."
+   ],
+   "observed": [
+    "The density changed as one layout step."
    ],
    "covers": "tool walk; H1, H5; R6, R7, R10"
   }

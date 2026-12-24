@@ -668,7 +668,8 @@ def usage(new=0, written=0, read=0, output=0, hour=0):
 
 def body(prompt=10_000, output=16_000, **fields):
     """A request whose prompt is bound to exactly `prompt` tokens when it is its unit's first one."""
-    made = {"model": spend.MODEL, "max_tokens": output, "inference_geo": "global", "messages": [{"role": "user", "content": ""}]} | fields
+    made = {"model": spend.MODEL, "max_tokens": output, "inference_geo": "global", "service_tier": "standard_only",
+            "messages": [{"role": "user", "content": ""}]} | fields
     made["messages"][0]["content"] = "x" * (prompt - spend.HIDDEN - len(json.dumps(made, separators=(",", ":"))))
     return made
 
@@ -784,7 +785,7 @@ class Spending(unittest.TestCase):
                     ({"model": "claude-opus-9"}, "no price is known"), ({"odd": {1, 2}}, "no JSON"), ({"system": "\ud800"}, "no JSON")):
                 with self.subTest(unit=unit, fields=fields):
                     self.refuses(words, unit, body(5_000) | fields)
-            for missing in ("inference_geo", "messages", "max_tokens", "model"):
+            for missing in ("inference_geo", "service_tier", "messages", "max_tokens", "model"):
                 self.refuses(f"no {missing}", unit, {name: value for name, value in body(5_000).items() if name != missing})
             self.lose(unit, body(size))  # exactly the USD 5 of the total, and exactly the USD 4 of a unit of M6
             self.refuses("under the cap", unit, body(3_000, 1))
@@ -908,10 +909,100 @@ class Spending(unittest.TestCase):
         # The fields of the API reference: an empty count, or a second look at a count that has its price already.
         once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
         more = {"service_tier": "standard", "inference_geo": "global", "speed": "standard", "output_tokens_details": {"thinking_tokens": 4},
-                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "iterations": [once], "new": {"n": 0, "word": "x"}}
-        same = once | {"cache_creation": usage(written=10)["cache_creation"], "speed": "standard", "new": {"n": 0}, "server_tool_use": None}
-        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", dict.fromkeys(more)), ("run1/M3/3", {"iterations": [same]})):
+                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "iterations": [once]}
+        nullable = {"output_tokens_details": None, "server_tool_use": None, "iterations": None}
+        same = once | {"cache_creation": usage(written=10)["cache_creation"], "speed": "standard", "server_tool_use": None}
+        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", nullable), ("run1/M3/3", {"iterations": [same]})):
             self.assertIsNone(spend.send(unit, body(100_000), Api(usage(written=10, output=5) | fields))[1]["stop"])
+
+    def test_a1_count_below_payload_lower_bound_is_refused(self):
+        self.fill()
+        self.refuses("below the lower bound", "run1/M3/1", body(585_000), count=lambda asked: 1)
+
+    def test_a2_take_checks_settled_amount_and_whole_counts(self):
+        self.lose("run1/M3/1", body(100_000))
+        prev = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])["chain"]
+        good_raw, good_head = self.path.read_bytes(), self.head.read_bytes()
+        bad_settles = (
+            {"kind": "settle", "id": "r1", "reply": "f1", "nano": 0,
+             "usage": {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 10},
+             "unit_stopped": None, "run_stopped": None},
+            {"kind": "settle", "id": "r1", "reply": "f2", "nano": 0,
+             "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": -500_000},
+             "unit_stopped": None, "run_stopped": None},
+        )
+        for rec in bad_settles:
+            self.path.write_bytes(good_raw)
+            self.head.write_bytes(good_head)
+            with open(self.path, "ab") as file:
+                file.write((json.dumps(rec | {"chain": spend.chained(rec, prev)}, separators=(",", ":")) + "\n").encode("utf-8"))
+            self.assertRaises(spend.Damaged, self.ledger.status)
+
+    def test_a3_service_tier_standard_only_is_required(self):
+        req = {k: v for k, v in body(10_000).items() if k != "service_tier"}
+        self.refuses("no service_tier", "run1/M3/1", req)
+
+    def test_a4_unknown_field_and_unknown_string_in_usage_are_refused(self):
+        once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
+        for odd in ({"pricing_tier": "long_context_2x"}, {"new": {"n": 0, "word": "x"}},
+                    {"server_tool_use": {"web_search_requests": "50"}},
+                    {"iterations": [once | {"billing_tier": "priority"}]}):
+            with self.subTest(odd=odd):
+                self.unknown(usage(written=10, output=5) | odd)
+
+    def test_a5_transport_no_retry_rule_is_documented(self):
+        doc = " ".join((spend.send.__doc__ or "").split())
+        packet = " ".join(text("packet.md").split())
+        self.assertIn("cannot observe retries inside `transport`", doc)
+        self.assertIn("cannot detect retries inside `transport`", packet)
+
+    def test_a6_standard_none_and_output_details_exceeding_total_are_refused(self):
+        for odd in ({"service_tier": None}, {"inference_geo": None}, {"speed": None},
+                    {"output_tokens_details": {"thinking_tokens": 4, "text_tokens": 4}},
+                    {"output_tokens_details": {"audio_tokens": 1}}):
+            with self.subTest(odd=odd):
+                self.unknown(usage(written=10, output=5) | odd)
+
+    def test_a7_thinking_block_counts_output_of_all_units(self):
+        spend.send("run1/M3/1", body(10_000), Api(usage(written=5_000, output=12_000)))
+        req = {"model": spend.MODEL, "max_tokens": 1_000, "inference_geo": "global", "service_tier": "standard_only",
+               "messages": [{"role": "user", "content": "hi"},
+                            {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "sig"}]},
+                            {"role": "user", "content": "next"}]}
+        self.lose("run1/M3/2", req)
+        row = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertGreaterEqual(row["prompt_tokens"], 12_000 + spend.HIDDEN)
+
+    def test_a8_non_plain_string_body_keys_are_refused(self):
+        class DupKey(str):
+            def __hash__(self):
+                return id(self)
+
+            def __eq__(self, other):
+                return self is other
+        req = {DupKey("max_tokens"): 100_000, DupKey("inference_geo"): "us"} | body(10_000, 1)
+        self.refuses("not a plain string", "run1/M3/1", req)
+
+    def test_a9_non_finite_or_negative_credit_left_is_refused(self):
+        for bad in ("NaN", float("nan"), "Infinity", float("inf"), "-1", "notanumber", True):
+            with self.subTest(bad=bad):
+                self.fresh()
+                self.refuses("finite number of zero or more", "run1/M3/1", body(10_000), credit_left=bad)
+
+    def test_a10_iterations_cache_creation_mismatch_and_type_coercion_are_refused(self):
+        five, hour = "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"
+        omit = {"input_tokens": 0, "cache_creation_input_tokens": 1_000, "cache_read_input_tokens": 0, "output_tokens": 5,
+                "iterations": [{"type": "message", "input_tokens": 0, "cache_creation_input_tokens": 1_000,
+                                "cache_read_input_tokens": 0, "output_tokens": 5, "cache_creation": {five: 0, hour: 0}}]}
+        coerced = usage(written=1, output=5) | {
+            "iterations": [{"type": "message", "input_tokens": 0, "cache_creation_input_tokens": 1,
+                            "cache_read_input_tokens": 0, "output_tokens": 5, "cache_creation": {five: 1.0, hour: False}}]}
+        for odd in (omit, coerced):
+            self.unknown(odd)
+
+    def test_a11_huge_usage_count_is_refused_without_overflow(self):
+        self.unknown(usage(new=10**350))
+        self.assertEqual(self.ledger.status()["open"], ["r1"])
 
     def test_a_reply_settles_only_its_own_reservation(self):
         self.fill()

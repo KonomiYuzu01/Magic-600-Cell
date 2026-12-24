@@ -136,18 +136,18 @@ ORDINALS = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh
 BUFFERS = "these two buffer places"
 # The digest of each text that a solver sees (`digests`). Renew one only after you have read the new text for a hint.
 SEEN = {
-    "M1": "f676993ad11427b58826f51f47bd42b6030bfb466e55bfd450018a6b634cb3d4",
-    "M2": "06469e44b9e0382b1de8e07a3e059ca9181f8a9944fe1a4da333ca5edcbe0088",
+    "M1": "1809dfe7ddcc09c1395742d579f1411c348129e9a3fa9ad1fdc8658dadc3a670",
+    "M2": "c56eb8001dea5668f745225d5251cdcb2deebe92e766db395d55dd5df3cc5837",
     "M3": "2a4c90fe4dfd633d8815077b5ee4964f89ce5342c12b88811ec0b408e16f6710",
-    "M4": "b6cacb68421e03a88891569889a606e6a08b1ba647c48476637412923ccd740a",
-    "M5": "02987bcb67971839a7d150c2316ac1d4eee824ea9133a135920f4d2480b64ea5",
-    "M6": "3c918411dd5b8c1f749fbb13911212552e245b651b0e6fcf919eb1de4d7581f0",
-    "M7": "7eee5869fb48b7bd93163b29aefbce609cae20e0419fe9128e5687f2d447f98b",
-    "M8": "f0660c301e8ff5587fcdb43f25a1b4b0338f11962ed4d140bf36cec1431dd15a",
+    "M4": "39f6a5321dfb4e6e84ff812b25e811daa2503c26d5acd8c7d16e8a5c93f6cdb0",
+    "M5": "496834d1159708e0bd97e7cf7c5dd1eb2a72c58c577bab2eab317fd8b78f504d",
+    "M6": "850eb3fa0246408edba0feb436fb3c6c2d6d2cb73ffd19dd51d28a11aacc20ff",
+    "M7": "ea8971b00b1ffc84f24a652308376c228f81e295e4812e827679413e09641b5d",
+    "M8": "148c7a91a32f2acf8b7d0b0f09555b5f1d0839177b48c46956e23497bfdfd261",
     "M9": "229acf5f67831df9979b9b2e9103a205b517394ac0a0e3ff7da540941af95202",
-    "M10": "cf07e008ad7d8390d01e6c044e32df94acf5600761afc9385a15eac38e51a7ae",
+    "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
-    "prompt": "e4016b9401ed26bf4473d8728cf6395308ca453b9c00a4036eb21f095790ae3e",
+    "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
 }
 
@@ -249,7 +249,7 @@ def told_there(command: str, argument: str, name: str, spec: dict) -> str:
 def called(name: str, spec: dict) -> str | None:
     """The key of the task's `named` under which the generator gives this operand; None when the brief says its value."""
     place = "the two buffer places" if name in ("A", "B") else name.removesuffix(".home")
-    return {"PieceId": name, "PositionId": place, "TermOrCommandId": f"this {name}"}.get(spec["type"])
+    return {"PieceId": name, "PositionId": place, "TermOrCommandId": f"this {name}", "FileRef": "the two logs"}.get(spec["type"])
 
 
 def says(task: dict, phrase: str) -> bool:
@@ -293,6 +293,9 @@ def check_tasks(doc: dict) -> list[str]:
         for field in ("brief", "passed", "may_use", "covers"):
             if not task.get(field):
                 errors.append(f"{name}: {field} is missing")
+        if "observed" in task and (not isinstance(task["observed"], list)
+                                   or not all(isinstance(line, str) and line for line in task["observed"])):
+            errors.append(f"{name}: observed is a list of non-empty lines")
     if [row.get("id") for row in doc.get("common", [])] != [f"G{n}" for n in range(1, 9)]:
         errors.append("tasks: the common checks are G1 to G8")
     checks = [row.get("id") for row in doc.get("checks", [])]
@@ -367,7 +370,8 @@ class Script:
         """What is wrong with the operands' names: each has one of its own, and the brief's and the task's objects match."""
         names = [operand.casefold() for operand in self.operands]
         errors = [f": two operands are named {operand!r}" for operand in sorted({n for n in names if names.count(n) > 1})]
-        given = {operand: spec for operand, spec in self.operands.items() if spec.get("given_by") == "brief"}
+        given = {operand: spec for operand, spec in self.operands.items()
+                 if spec.get("given_by") == "brief" or (spec.get("given_by") == "fixture" and spec.get("type") == "FileRef")}
         objects = {operand: called(operand, spec) for operand, spec in given.items()}
         named = self.task.get("named") or {}
         errors += [f" {operand}: {self.task.get('id')} names no {thing!r}" for operand, thing in objects.items()
