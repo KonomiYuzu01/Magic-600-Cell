@@ -1273,7 +1273,7 @@ public sealed class ShellChrome
     private readonly HashSet<Key> _stray = new();
     // When the last frame's process step began: a key is timed when it is handled, so a long frame hides when it was pressed.
     private double _steppedAt;
-    internal void Stepped() => _steppedAt = Time.GetTicksMsec() / 1000.0;
+    internal void FrameBegan() => _steppedAt = Time.GetTicksMsec() / 1000.0;
 
     private void ReadTyping(InputEvent input)
     {

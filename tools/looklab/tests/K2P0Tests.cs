@@ -277,7 +277,7 @@ internal static partial class Program
         // The shell passes what it measured and decides nothing itself.
         string shell = Repo("renderer/shell/project/ShellChrome.cs");
         Check(shell.Split("private void ReadTyping(InputEvent input)")[1].Split("\n    }\n")[0].Contains("field, own, other, now - _steppedAt)", StringComparison.Ordinal), "the shell does not say how long the frame was");
-        Check(Repo("renderer/shell/project/Shell.cs").Split("public override void _Process(double delta)")[1].Split("return;")[0].Contains("_chrome?.Stepped();", StringComparison.Ordinal), "the shell does not time its frames");
+        Check(Repo("renderer/shell/project/Shell.cs").Split("public override void _Process(double delta)")[1].Split("return;")[0].Contains("_chrome?.FrameBegan();", StringComparison.Ordinal), "the shell does not time its frames");
     }
 
     // The bindings of printing keys without Ctrl or Alt (a key name holds no Meta) whose row commits, deletes, resets, undoes
