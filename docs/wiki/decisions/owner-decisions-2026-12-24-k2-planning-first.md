@@ -29,7 +29,8 @@ private to the owner.
 ## What the page covers in great detail (k2-planning-topics)
 
 Icons, the cut in words on screen, colour and material feel, and light fog and shaders each get "extremely detailed" options with
-animations.
+animations. The owner added the same day that this A1 to A4 is to be larger than the earlier ones, about two to three times the content of
+the largest, ADR-D01's. The [scope page](../../progress/1.0/k2-planning-scope.md) turns that into numbers and topics.
 
 ## Light fog and shaders are in scope (k2-fog-and-shaders-in)
 

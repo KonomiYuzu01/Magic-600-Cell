@@ -42,6 +42,7 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 [Decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md). Where it differs from the text below, it wins.
 
 - Step 3 starts only when step 2 is over: A1 to A3 end in one private web page with animated drawings, and the owner finishes picking on it.
+- The round holds two to three times the content of ADR-D01's A1 to A4: [scope](k2-planning-scope.md).
 - The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
   core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.
 - The customisation layer is built together with wiring round 1, no longer after it.
