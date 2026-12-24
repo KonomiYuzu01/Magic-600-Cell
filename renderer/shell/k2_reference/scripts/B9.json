@@ -77,7 +77,9 @@
     "layout": [null, null],
     "check": ["The Analyse layout is shown."]
    },
-   "disagrees": "The frozen key map gives key 3 to workspace.set, whose undo class is workspace; the text counts the solving session as unchanged at step 5."
+   "disagrees": {
+    "undo": "The frozen key map gives key 3 to workspace.set, whose undo class is workspace; the text counts the solving session as unchanged at step 5."
+   }
   },
   {
    "id": "1b",
@@ -139,7 +141,7 @@
     "digest": {"operand": "digest"},
     "puzzle": {"value": "jumbling"}
    },
-   "gives": {"run": "Text"},
+   "gives": {"run": "ResearchRun"},
    "expect": {
     "outcome": "done",
     "state": "r0",

@@ -63,7 +63,9 @@
     "layout": [null, null],
     "check": ["A confirmation appears.", "The roles are kept.", "P is still locked."]
    },
-   "disagrees": "The command table gives orbit.switch no confirm gate; the text and package P0 ask for a confirmation."
+   "disagrees": {
+    "answer": "The command table gives orbit.switch no confirm gate; the text and package P0 ask for a confirmation."
+   }
   },
   {
    "id": "2b",
@@ -79,7 +81,9 @@
     "layout": [null, null],
     "check": ["Orbit 33 is the working orbit.", "P is still locked."]
    },
-   "disagrees": "The command table gives orbit.switch no confirm gate; the text and package P0 ask for a confirmation."
+   "disagrees": {
+    "answer": "The command table gives orbit.switch no confirm gate; the text and package P0 ask for a confirmation."
+   }
   },
   {
    "id": "3a",

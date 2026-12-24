@@ -1,31 +1,37 @@
 """The spending guard of K2's paid solver-agent units: one locked ledger, one hard cap, a reservation before every request.
 
-The driver asks `Ledger.reserve` before each request and sends the request only when that returns. The reservation is the
-worst case: the whole prompt at the dearest price a prompt token can have, which is the one-hour cache write whatever cache
-the driver asks for, and the whole output limit. After the reply `Ledger.settle` books what the returned usage costs, at the
-rates that its reservation wrote down. A request that timed out, or whose process died, stays reserved at its worst case
-until its usage is known; nothing else releases it. The driver keeps the SDK's retries off, so one reservation is one
-request.
+`send` is the only way to the API. It checks the final request body against the list of what has a price here, reserves the
+worst case, hands the bytes to the driver's transport once, and books what the returned usage costs.
 
-- The cap is USD 100 for all runs together. No argument and no environment variable raises it: `credit_left` can only
-  make a reservation stricter, and the ledger has one fixed place, the private work/ folder of the main checkout.
-- The ledger covers one checkout with its worktrees, and no more: a second clone could make a ledger, and so a cap, of its
-  own. So paid runs start only from the main checkout (packet.md), and a ledger that was made in another checkout is
-  refused.
-- A unit of M3 may cost USD 8 and one of M6 USD 4. No other task is paid.
+- The body may hold only what `BODY` lists: the priced model, text, client tools, cache lifetimes with a price, global
+  inference at standard speed. Server tools, fallbacks, containers, images, files and every other field are refused.
+- The worst case is the whole prompt at the dearest price a prompt token can have, which is the one-hour cache write, and
+  the body's whole `max_tokens`. A prompt has at most as many tokens as the body has bytes, with `HIDDEN` for what the API
+  adds and the unit's earlier output for the thinking that a signature may hold. A count of the same body lowers that to
+  the count x 1.15 + 1,000.
+- A reservation belongs to the digest of the bytes and to one dispatch. A reply settles it once, with an id that no other
+  reply had, the reserved model, and a usage in which every count has a price. Any other reply leaves it reserved and stops
+  everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it.
+- The cap is USD 100 for all runs together; a unit of M3 may cost USD 8 and one of M6 USD 4, and no other task is paid. No
+  argument raises that: `credit_left` can only make a reservation stricter.
 - From a unit's second request on, a usage without a cache read stops the unit. A usage above its reservation stops
-  everything, because the prompt was counted wrongly.
-- A missing or damaged ledger, an unknown model and an unknown usage refuse the request. A usage is also unknown when its
-  cache breakdown contradicts its total or counts something that has no price here. `create` makes the ledger once.
+  everything, because the bound was wrong.
 
-Each line of the ledger is one JSON record, chained to the line before by its SHA-256, so a changed line is found. A last
-line that was cut off is not repaired: a person looks at it.
+The ledger lies under the home folder, so every checkout of one user shares it, and `create` makes it once. Each of its
+lines is one JSON record, chained to the line before by its SHA-256. A second small file, the head, holds the number and
+the chain of the last record and is written after it. So a changed, cut, shortened or older ledger is refused, and one
+without its head too; after a crash between the two writes the ledger is one record longer, and that record counts. A
+person looks at a refused ledger; it is not repaired here.
+
+What this does not stop: a person who edits both files by hand, puts back an older copy of both, removes both, changes this
+file, or works as another user or with another home folder has another budget. The spend limit of the account in the Claude
+Console is the independent second lock.
 
     python -B renderer/shell/k2_reference/spend.py estimate   the cost formula on the planned cases
     python -B renderer/shell/k2_reference/spend.py create     makes the ledger, once
     python -B renderer/shell/k2_reference/spend.py status     what is settled, reserved and left
 
-It holds no API client and sends nothing. Standard library only.
+It holds no API client, reads no key and calls nothing by itself. Standard library only.
 """
 from __future__ import annotations
 
@@ -36,12 +42,10 @@ import os
 import re
 import sys
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]
 
 # Amounts are whole nano-dollars, so no sum is rounded: USD 1 for a million tokens is 1,000 nano-dollars for one token.
 USD = 1_000_000_000
@@ -56,29 +60,42 @@ PRICES = {"claude-opus-5-6": {"input": 4_000, "write_5m": 5_000, "write_1h": 8_0
 
 RATES = ("input", "write_5m", "write_1h", "read", "output")
 
-LEDGER_FORMAT = "m600-k2-spend/2"
+# The tokens that the API adds to a prompt: its own text about tools is 285 for Claude Opus 5.6, and each tool and turn has a
+# frame of a few tokens. The rest is room.
+HIDDEN = 2_000
+
+# What a request may hold, after the reference of POST /v1/messages (read on PRICES_DATE), as shapes for `odd`. Only these
+# fields and values have a known price. Without `inference_geo` a workspace's own default would choose, and "us" costs more.
+CACHE = {"type": {"ephemeral"}, "ttl": {"5m", "1h"}}
+TEXT = {"type": {"text"}, "text": str, "citations": None, "cache_control": CACHE}
+BLOCKS = [(TEXT,
+           {"type": {"thinking"}, "thinking": str, "signature": str},
+           {"type": {"redacted_thinking"}, "data": str},
+           {"type": {"tool_use"}, "id": str, "name": str, "input": dict, "caller": {"type": {"direct"}}, "toolset_name": None,
+            "cache_control": CACHE},
+           {"type": {"tool_result"}, "tool_use_id": str, "content": (str, [TEXT]), "is_error": bool, "cache_control": CACHE})]
+BODY = {
+    "model": str, "max_tokens": int, "inference_geo": {"global"}, "service_tier": {"standard_only"},
+    "messages": [{"role": {"user", "assistant", "system"}, "content": (str, BLOCKS)}],
+    "system": (str, [TEXT]),
+    "tools": [{"type": {"custom"}, "name": str, "description": str, "input_schema": dict, "strict": bool,
+               "eager_input_streaming": bool, "cache_control": CACHE}],
+    "tool_choice": {"type": {"auto"}, "disable_parallel_tool_use": bool},
+    "thinking": {"type": {"adaptive"}, "display": {"summarized", "omitted"}},
+    "output_config": {"effort": {"low", "medium", "high", "xhigh", "max"}},
+    "cache_control": CACHE, "stream": bool, "metadata": {"user_id": str}}
+NEEDED = ("model", "max_tokens", "inference_geo", "messages")
+
+# A returned usage: the four counts with a price, the two parts of the cache writes, and what has to be standard.
+COUNTS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
+WRITES = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+STANDARD = {"service_tier": "standard", "inference_geo": "global", "speed": "standard"}
+
+LEDGER_FORMAT = "m600-k2-spend/3"
+LEDGER = Path.home() / ".magic600" / "k2-spend" / "ledger.jsonl"
 UNIT = re.compile(r"[a-z0-9-]+/(M\d+)/[1-9]\d*")
 LOCK_SECONDS = 30.0
 NO_LEDGER = "there is no ledger: `create` makes it once, and a lost one is looked for first"
-
-
-def main_checkout() -> Path:
-    """The checkout this file belongs to; a linked worktree's .git file leads to the one it was made from."""
-    git = ROOT / ".git"
-    if not git.is_file():
-        return ROOT
-    own = Path(git.read_text(encoding="utf-8").split("gitdir:", 1)[1].strip())
-    return (own / (own / "commondir").read_text(encoding="utf-8").strip()).resolve().parent
-
-
-def ledger_path() -> Path:
-    """The ledger's one place, in the main checkout's work/ folder, which Git ignores."""
-    return main_checkout() / "work" / "k2-runs" / "spend-ledger.jsonl"
-
-
-LEDGER = ledger_path()
-# What the ledger remembers of the checkout it was made in: its folder, as a digest, so that no path is written down.
-CHECKOUT = hashlib.sha256(os.path.normcase(main_checkout()).encode("utf-8")).hexdigest()
 
 
 class Refused(Exception):
@@ -121,25 +138,81 @@ def whole(value: object) -> bool:
     return type(value) is int and value >= 0
 
 
-def usage_cost(usage: dict, rates: dict[str, int]) -> tuple[int, dict[str, int]]:
-    """The cost of a returned usage at `rates`, and its token counts. A usage without all four counts is unknown, and so is
-    one whose cache breakdown is not the total: the API returns it as the sum of the five-minute and the one-hour writes. A
-    write without a breakdown may have been either, so it costs what a one-hour write costs."""
-    unknown = Refused("the usage is unknown: the request stays reserved")
-    names = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")
-    if not isinstance(usage, dict) or not all(whole(usage.get(name)) for name in names):
-        raise unknown
-    tokens = {name: usage[name] for name in names}
+def odd(value: object, shape: object, where: str) -> str | None:
+    """Where `value` first leaves `shape`, or None. A shape is a type, None, a set of words, a list with the shape of every
+    item, a dict with the shape of every field that may be there, or a tuple of shapes of which one has to fit."""
+    if isinstance(shape, tuple):
+        found = [odd(value, one, where) for one in shape]
+        return None if None in found else max(found, key=len)
+    if isinstance(shape, dict) and type(value) is dict:
+        found = [odd(one, shape[name], f"{where}.{name}") if name in shape else f"{where}.{name}" for name, one in value.items()]
+        return next((place for place in found if place), None)
+    if isinstance(shape, list) and type(value) is list:
+        found = (odd(one, shape[0], f"{where}[{number}]") for number, one in enumerate(value))
+        return next((place for place in found if place), None)
+    if isinstance(shape, set):
+        return None if type(value) is str and value in shape else where
+    return None if value is None and shape is None or type(value) is shape else where
+
+
+def authorized(body: dict) -> tuple[bytes, dict]:
+    """The bytes to send for `body`, and what they say. A body with anything that has no known price is refused."""
+    try:
+        payload = json.dumps(body, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError) as error:
+        raise Refused(f"the body is no JSON: {error}") from None
+    asked = json.loads(payload)
+    place = odd(asked, BODY, "body")
+    if place:
+        raise Refused(f"{place} is not on the list of what has a price")
+    for name in NEEDED:
+        if name not in asked:
+            raise Refused(f"the body has no {name}")
+    price(asked["model"])
+    if not 0 < asked["max_tokens"] <= OUTPUT_LIMIT:
+        raise Refused(f"max_tokens is at most {OUTPUT_LIMIT}, and not 0")
+    return payload, asked
+
+
+def nothing(value: object) -> bool:
+    """Whether a field that this file does not know counts nothing."""
+    if isinstance(value, (dict, list)):
+        return all(map(nothing, value.values() if isinstance(value, dict) else value))
+    return value is None or isinstance(value, str) or type(value) in (int, float) and value == 0
+
+
+def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, dict[str, int]]:
+    """The cost of a returned usage at `rates`, and its four counts. It is refused as unknown when a count is missing, when
+    the parts of the cache writes are not their total, and when anything else in it counts something or is not standard. A
+    write without its parts may have been either, so it costs what a one-hour write costs."""
+    if not isinstance(usage, dict) or not all(whole(usage.get(name)) for name in COUNTS):
+        raise Refused("the usage is unknown")
+    tokens = {name: usage[name] for name in COUNTS}
     written = tokens["cache_creation_input_tokens"]
     parts = usage.get("cache_creation")
     if parts is None:
-        parts = {"ephemeral_1h_input_tokens": written}
+        parts = {WRITES[1]: written}
     if not isinstance(parts, dict):
-        raise unknown
-    five, hour = (parts.get(name, 0) for name in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"))
-    others = [value for name, value in parts.items() if name not in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")]
-    if not whole(five) or not whole(hour) or five + hour != written or any(value not in (0, None) for value in others):
-        raise unknown
+        raise Refused("the usage is unknown")
+    five, hour = (parts.get(name, 0) for name in WRITES)
+    if not whole(five) or not whole(hour) or five + hour != written or not nothing(
+            [value for name, value in parts.items() if name not in WRITES]):
+        raise Refused("the usage is unknown: its cache writes do not add up")
+    for name, value in usage.items():
+        if name in COUNTS or name == "cache_creation" or value is None:
+            continue
+        if name in STANDARD:
+            known = value == STANDARD[name]
+        elif name == "output_tokens_details":  # parts of the output, which has its price
+            known = isinstance(value, dict) and all(whole(part) and part <= tokens["output_tokens"] for part in value.values())
+        elif name == "iterations":  # the attempts of one request: known when they are the counts once more
+            known = (isinstance(value, list) and all(isinstance(one, dict) and one.get("type") == "message" for one in value)
+                     and all(all(whole(one.get(count)) for one in value) and sum(one[count] for one in value) == tokens[count]
+                             for count in COUNTS))
+        else:
+            known = nothing(value)
+        if not known:
+            raise Refused(f"the usage is unknown: {name} has no price here")
     return (rates["input"] * tokens["input_tokens"] + rates["write_1h"] * hour + rates["write_5m"] * five
             + rates["read"] * tokens["cache_read_input_tokens"] + rates["output"] * tokens["output_tokens"]), tokens
 
@@ -187,30 +260,36 @@ class Books:
         self.settled = 0
         self.open: dict[str, dict] = {}
         self.units: dict[str, dict] = {}
+        self.replies: set[str] = set()
         self.requests = 0
         self.stopped: str | None = None
+        self.records = 0
         self.chain = ""
 
     def take(self, record: dict) -> None:
         if record["kind"] == "reserve":
-            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "stopped": None})
+            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": 0, "stopped": None})
             unit["requests"] += 1
             self.requests += 1
             if record["id"] != f"r{self.requests}":
                 raise ValueError("a reservation is out of order")
-            if not all(whole(record["rates"][name]) for name in RATES):
-                raise ValueError("a reservation has no rates")
+            if not all(whole(record["rates"][name]) for name in RATES) or not whole(record["nano"]):
+                raise ValueError("a reservation has no amount")
             self.open[record["id"]] = record | {"request": unit["requests"]}
         elif record["kind"] == "settle":
             unit = self.units[self.open.pop(record["id"])["unit"]]
+            if not whole(record["nano"]) or record["reply"] in self.replies:
+                raise ValueError("a settlement has no amount or a reply that was booked before")
+            self.replies.add(record["reply"])
             unit["settled"] += record["nano"]
+            unit["output"] += record["usage"]["output_tokens"]
             self.settled += record["nano"]
             unit["stopped"] = unit["stopped"] or record["unit_stopped"]
             self.stopped = self.stopped or record["run_stopped"]
+        elif record["kind"] == "stop":
+            self.stopped = self.stopped or record["run_stopped"]
         else:
             raise ValueError(f"unknown record {record['kind']!r}")
-        if not whole(record["nano"]):
-            raise ValueError("an amount is a whole number")
 
     def reserved(self, unit: str | None = None) -> int:
         return sum(row["nano"] for row in self.open.values() if unit in (None, row["unit"]))
@@ -221,62 +300,81 @@ class Ledger:
 
     def __init__(self) -> None:
         self.path = LEDGER
+        self.head = LEDGER.with_name("head.json")
 
     def create(self) -> None:
         """Makes the ledger, once. An existing one is never replaced, because an empty ledger would free the cap."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with locked(self.path):
-            if self.path.exists():
-                raise Refused("the ledger exists already")
-            self._append({"kind": "open", "format": LEDGER_FORMAT, "checkout": CHECKOUT}, "")
+            if self.path.exists() or self.head.exists():
+                raise Refused("the ledger, or its head, exists already")
+            self._append({"kind": "open", "format": LEDGER_FORMAT}, Books())
 
-    def _append(self, record: dict, before: str) -> None:
-        line = json.dumps(record | {"chain": chained(record, before)}, separators=(",", ":")) + "\n"
+    def _append(self, record: dict, books: Books) -> None:
+        chain = chained(record, books.chain)
         with open(self.path, "ab") as file:
-            file.write(line.encode("utf-8"))
+            file.write((json.dumps(record | {"chain": chain}, separators=(",", ":")) + "\n").encode("utf-8"))
             file.flush()
             os.fsync(file.fileno())
+        self._mark(books.records + 1, chain)
+
+    def _mark(self, records: int, chain: str) -> None:
+        """Moves the head on. Until the new one is in place the old one stays."""
+        fresh = self.head.with_suffix(".new")
+        with open(fresh, "wb") as file:
+            file.write(json.dumps({"records": records, "chain": chain}, separators=(",", ":")).encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(fresh, self.head)
 
     def _read(self) -> Books:
         if not self.path.is_file():
             raise Damaged(NO_LEDGER)
+        if not self.head.is_file():
+            raise Damaged("the ledger has no head, so nobody knows whether its end is there")
         books = Books()
         raw = self.path.read_bytes()
         try:
+            head = json.loads(self.head.read_bytes())
             if not raw.endswith(b"\n"):
                 raise ValueError("the last line is cut off")
-            for number, line in enumerate(raw.decode("utf-8").splitlines()):
+            for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
                 record = json.loads(line)
                 chain = record.pop("chain")
                 if chain != chained(record, books.chain):
-                    raise ValueError(f"line {number + 1} was changed")
-                books.chain = chain
-                if number:
+                    raise ValueError(f"line {number} was changed")
+                books.records, books.chain = number, chain
+                if number == head["records"] and chain != head["chain"]:
+                    raise ValueError("it differs from its head")
+                if number > 1:
                     books.take(record)
                 elif record.get("kind") != "open" or record.get("format") != LEDGER_FORMAT:
                     raise ValueError(f"the first line is no {LEDGER_FORMAT}")
-                elif record["checkout"] != CHECKOUT:
-                    raise Damaged("this ledger was made in another checkout, which may still spend from it")
+            if not whole(head["records"]) or not head["records"] or books.records > head["records"] + 1:
+                raise ValueError("it runs on beyond its head")
+            if books.records < head["records"]:
+                raise ValueError("it is shorter than its head: records are missing")
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise Damaged(f"the ledger is damaged: {error}") from None
+        if books.records > head["records"]:  # a process died between the last record and its head
+            self._mark(books.records, books.chain)
         return books
 
-    def reserve(self, unit: str, model: str, prompt_tokens: int, output_limit: int = OUTPUT_LIMIT,
-                credit_left: str | int | None = None) -> str:
-        """Reserves one request at its worst case and answers its id, or refuses, and then the request is not sent.
-        `credit_left` is what the account still holds, in dollars, when that is less than the cap leaves."""
+    def _reserve(self, unit: str, payload: bytes, asked: dict, counted: int | None, credit_left: str | int | None) -> str:
+        """Reserves one request at its worst case and answers its id, or refuses."""
         task = UNIT.fullmatch(unit)
         if not task or task[1] not in UNIT_CAPS:
             raise Refused(f"{unit!r} is no paid unit; a unit is named run/task/number, and the paid tasks are "
                           f"{' and '.join(UNIT_CAPS)}")
-        if not whole(prompt_tokens) or not prompt_tokens or not whole(output_limit) or not 0 < output_limit <= OUTPUT_LIMIT:
-            raise Refused(f"a request has a counted prompt and an output limit of at most {OUTPUT_LIMIT}")
-        nano = worst_case(prompt_tokens, output_limit, model)
         with locked(self.path):
             books = self._read()
-            state = books.units.get(unit, {"settled": 0, "stopped": None})
+            state = books.units.get(unit, {"settled": 0, "output": 0, "stopped": None})
             if books.stopped or state["stopped"]:
                 raise Refused(f"stopped: {books.stopped or state['stopped']}")
+            prompt = len(payload) + HIDDEN + state["output"]
+            if counted is not None:
+                prompt = min(prompt, -(-counted * 115 // 100) + 1_000)
+            nano = worst_case(prompt, asked["max_tokens"], asked["model"])
             reserved = books.reserved() + nano
             if books.settled + reserved > CAP:
                 raise Refused("the request does not fit under the cap")
@@ -285,28 +383,38 @@ class Ledger:
             if state["settled"] + books.reserved(unit) + nano > UNIT_CAPS[task[1]]:
                 raise Refused(f"the request does not fit under the cap of a unit of {task[1]}")
             name = f"r{books.requests + 1}"
-            self._append({"kind": "reserve", "id": name, "unit": unit, "model": model, "prompt_tokens": prompt_tokens,
-                          "output_limit": output_limit, "nano": nano, "prices": PRICES_DATE, "rates": price(model)},
-                         books.chain)
+            self._append({"kind": "reserve", "id": name, "unit": unit, "body": hashlib.sha256(payload).hexdigest(),
+                          "model": asked["model"], "prompt_tokens": prompt, "output_limit": asked["max_tokens"], "nano": nano,
+                          "prices": PRICES_DATE, "rates": price(asked["model"])}, books)
         return name
 
-    def settle(self, name: str, usage: dict) -> dict:
+    def _settle(self, name: str, answer: object) -> dict:
         """Books what the request really cost, at the rates of its reservation: a table that changed since then reprices
-        nothing. `stop` says why the unit, or everything, ends here, and is None otherwise. An unknown usage books nothing,
-        and the request stays reserved."""
+        nothing. A reply that does not belong to it, or that nobody can price, books nothing and stops everything."""
         with locked(self.path):
             books = self._read()
-            row = books.open.get(name)
-            if row is None:
-                raise Refused(f"no open reservation is named {name!r}")
-            nano, tokens = usage_cost(usage, row["rates"])
+            row = books.open[name]
+            try:
+                sent, reply = answer if isinstance(answer, tuple) and len(answer) == 2 else (None, None)
+                if sent != row["body"]:
+                    raise Refused("the answer belongs to another request")
+                if not isinstance(reply, dict) or not isinstance(reply.get("id"), str) or not reply["id"]:
+                    raise Refused("the reply has no id")
+                if reply["id"] in books.replies:
+                    raise Refused(f"the reply {reply['id']} was booked before")
+                if reply.get("model") != row["model"]:
+                    raise Refused("another model replied")
+                nano, tokens = usage_cost(reply.get("usage"), row["rates"])
+            except Refused as error:
+                self._append({"kind": "stop", "id": name, "run_stopped": f"{name}: {error}"}, books)
+                raise Refused(f"{error}; {name} stays reserved, and nothing more is sent") from None
             prompt = sum(tokens.values()) - tokens["output_tokens"]
             over = prompt > row["prompt_tokens"] or tokens["output_tokens"] > row["output_limit"] or nano > row["nano"]
-            record = {"kind": "settle", "id": name, "nano": nano, "usage": tokens,
+            record = {"kind": "settle", "id": name, "reply": reply["id"], "nano": nano, "usage": tokens,
                       "unit_stopped": "no cache read from the second request on"
                       if row["request"] > 1 and not tokens["cache_read_input_tokens"] else None,
                       "run_stopped": f"{name} used more than its reservation" if over else None}
-            self._append(record, books.chain)
+            self._append(record, books)
         return {"usd": nano / USD, "stop": record["run_stopped"] or record["unit_stopped"]}
 
     def status(self) -> dict:
@@ -317,6 +425,26 @@ class Ledger:
                 "open": sorted(books.open), "stopped": books.stopped,
                 "units": {unit: {"requests": state["requests"], "settled": state["settled"] / USD, "stopped": state["stopped"]}
                           for unit, state in books.units.items()}}
+
+
+def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], count: Callable[[dict], int] | None = None,
+         credit_left: str | int | None = None) -> tuple[dict, dict]:
+    """Sends one request of `unit`, or raises `Refused`, and answers the reply and {"usd", "stop"}: `stop` says why the unit,
+    or everything, ends here. `transport` gets the bytes to send, sends them once, without a retry, and answers the SHA-256
+    of what it sent and the reply as a dict. `count` gets the same body and answers its counted tokens. `credit_left` is
+    what the account still holds, in dollars, when that is less than the cap leaves. Whatever the transport raises comes
+    through, and the request stays reserved."""
+    payload, asked = authorized(body)
+    counted = None
+    if count is not None:
+        counted = count(json.loads(payload))
+        if not whole(counted) or not counted:
+            raise Refused("a count is a positive whole number")
+    ledger = Ledger()
+    name = ledger._reserve(unit, payload, asked, counted, credit_left)
+    answer = transport(payload)
+    booked = ledger._settle(name, answer)
+    return answer[1], booked
 
 
 # The planned units: a prefix of 12,000 tokens and 1,000 tokens of observation for each decision.

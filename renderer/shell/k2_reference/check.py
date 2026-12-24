@@ -7,34 +7,39 @@ A script is a list of steps. A step is one of three things: a `command` of the c
 name, an `act` that no command row names, or a `type` of an operand's text. An argument is one of:
 
 - {"operand": NAME}: an operand of the script. `given_by` says whose it is: `brief` when the task names it to the
-  solver, and then the task's brief has to say it; `script` when the reference chose it in the solver's place (a solution);
-  `fixture` when the start state holds it.
+  solver, and then it is one of the task's `named` objects or the brief says its value; `script` when the reference chose it
+  in the solver's place (a solution); `fixture` when the start state holds it.
 - {"from": "STEP.RESULT"}: a result that an earlier completed step `gives`, of the type that its command returns; with
-  "pick", one row of a list: `last`, or an operand of the row's type. A preview dies with its cancel, a refusal of its use,
-  a newer preview, a restart and any commit.
+  "pick", one row of a list: `last`, or an operand of the row's type. What a command returns comes in no other way, but for
+  PROVIDED. Previews, lists and predicates end (LIVES), and then no completed step takes them.
 - {"value": V}: a word of a closed vocabulary. Any other literal belongs in the operands, where the leak test reads it.
 - {"free": TEXT}: a display value that the player binds at sealing.
 - {"program": WHAT}: a value that the program supplies beside the solver's act, never a target or a choice.
 
 A UserActionToken is never written: the solver's act makes it (as the layer's own check of names leaves it out).
 `expect` holds the outcome, the state after the step, and for each history its undo and its redo target after the step.
-The checker plays the histories by the command's undo class and compares; a rollback and a partial undo name their entry
-with `to`. `answer` is the solver's to a confirmation. `mark` is the benchmark text's: ok, S (engine code without its
-route), R (a table row without code), D (a draft row), 0 (no row), - (the text gives none); `needs` is the package that
-brings what is missing. `disagrees` says where the text and the source differ; the text is kept.
+The checker plays the histories by the command's undo class and compares; a rollback names its entry with `to`. `answer` is
+the solver's to a confirmation. `mark` is the benchmark text's: ok, S (engine code without its route), R (a table row without
+code), D (a draft row), 0 (no row), - (the text gives none); `needs` is the package that brings what is missing, and
+`awaits` says that a result is one that P4 has yet to bring. `disagrees` says by field where the text and the source differ;
+the text is kept, and only that field's check is left out.
 
     python -B renderer/shell/k2_reference/check.py
 
-prints each script's waiting list and exits with 1 when anything is wrong. It calls no model and opens no window.
+prints each script's waiting list and exits with 1 when anything is wrong. What a solver sees is pinned: a changed brief,
+prompt or reminder fails until somebody has read it for a hint and renewed its digest in SEEN. No search of the wording can
+do that. It calls no model and opens no window.
 Standard library only.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import sys
 from functools import cache
+from itertools import combinations
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -65,8 +70,8 @@ DRAFT_ARGUMENTS = {
 # What a completed command returns to later steps. The table's rows name no results; their notes and the engine's code do.
 RETURNS = {
     "twist.apply": {"entry": "JournalEntry"}, "operation.phase.append_twist": {"draft": "ResolvedDraftRef"},
-    "operation.preview": {"preview": "PreviewId", "post": "Digest<poses>", "orbits": "OrbitIds"},
-    "view.open": {"view": "ViewId"}, "setup.search": {"rows": "List<SetupRow>"}, "setup.row.use": {"draft": "ResolvedDraftRef"},
+    "operation.preview": {"preview": "PreviewId"}, "view.open": {"view": "ViewId"},
+    "setup.search": {"rows": "List<SetupRow>"}, "setup.row.use": {"draft": "ResolvedDraftRef"},
     "recording.start": {"recording": "RecordingRef"}, "recording.convert": {"draft": "ResolvedDraftRef", "word": "WordRef"},
     "macro.save": {"macro": "MacroRevisionRef"}, "macro.add": {"draft": "ResolvedDraftRef"},
     "structure.layer": {"filter": "FilterRef"}, "filter.preview": {"preview": "FilterPreviewRef"},
@@ -74,9 +79,38 @@ RETURNS = {
     "file.document.new": {"document": "DocumentRef"}, "file.document.open": {"document": "DocumentRef"},
     "file.log.check": {"checked": "CheckedFileRef"}, "jumble.repair.list": {"rows": "List<RepairRow>"},
     "jumble.repair.stage": {"draft": "ResolvedDraftRef", "letters": "List<(CapId,PinnedMenuLetter)>"},
-    "research.check.run": {"run": "Text"},
+    "research.check.run": {"run": "ResearchRun"},
 }
+# What a preview with Jumble on has to return, once P4 brings one: today's engine refuses operation.preview there
+# (retained_mode in rust/c600-command/src/layer.rs), and its preview with Jumble off returns no poses.
+AWAITED = {"post": "Digest<poses>", "orbits": "OrbitIds"}
+# The table says Text for a run; it is the one that research.check.run returned.
+NARROWER = {("research.check.report", "run"): "ResearchRun", ("research.run.reproduce", "run"): "ResearchRun"}
+# A value of a type that a command returns, or that is a row of its list, comes only from a step. The start states hold two:
+PROVIDED = {
+    ("B3", "MacroRevisionRef"): "the library has three macros before the first step",
+    ("B11", "JournalEntry"): "the history has three entries before the first step",
+}
+MADE = {ty for results in (*RETURNS.values(), AWAITED) for ty in results.values()}
+MADE |= {ty[5:-1] for ty in MADE if ty.startswith("List<")}
 PREVIEWS = ("operation.preview", "filter.preview")
+# The commands whose results end, each with the later ones that end them: a newer result, or a change of what it was made
+# from. A restart ends them all and a commit all but a predicate, which is a workspace record: only a new write of it, an
+# undo's included, ends it with its previews (rust/c600-command/src/filter.rs).
+PREDICATES = ("structure.layer", "filter.load")
+REWRITES = (*PREDICATES, "session.undo", "session.redo", "session.rollback")
+LIVES = {
+    "operation.preview": ("operation.preview",), "filter.preview": REWRITES, "structure.layer": REWRITES,
+    "filter.load": REWRITES, "jumble.repair.list": ("jumble.repair.list", "jumble.cap.name"),
+    "setup.search": ("setup.search", "orbit.switch", "buffer.assign", "target.current.set"),
+}
+# A refused use ends a preview, but for this code: a press before the preview has been seen long enough
+# (rust/c600-command/tests/settle.rs).
+SPARED = ("KN5:busy.preview_settling",)
+# The steps where the benchmark's text asks for a confirmation and the table does not, or the other way round. No
+# `disagrees` can add one.
+CONFIRMED = {("B3", "2a"): True, ("B3", "2b"): True, ("B6", "1"): False}
+DISAGREEING = ("answer", "key", "undo")
 # The layout history's own two rows are commits that change no state; exploration does not pause them.
 LAYOUT_ROWS = ("layout.undo", "layout.redo")
 # What the program may supply beside the solver's act, with its type.
@@ -96,10 +130,26 @@ TARGETS = ("PieceId", "PositionId", "OrbitId", "CellId", "CanonicalObjectRef")
 TARGET_ARGUMENTS = (("jumble.cap.name", "cap"), ("jumble.repair.list", "cap"), ("structure.layer", "layer"))
 CHOICES = ("CapId", "ExactRotationRef", "PinnedMenuLetter", "MacroRevisionRef", "WordRef", "ResolvedDraftRef", "SetupRow",
            "RepairRow", "List<(CapId,PinnedMenuLetter)>")
-STEP_FIELDS = {"id", "in", "command", "act", "type", "key", "on", "mark", "needs", "arguments", "omits", "answer", "undo",
-               "gives", "to", "expect", "note", "disagrees"}
+STEP_FIELDS = {"id", "in", "command", "act", "type", "key", "on", "mark", "needs", "awaits", "arguments", "omits", "answer",
+               "undo", "gives", "to", "expect", "note", "disagrees"}
 ORDINALS = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
 BUFFERS = "these two buffer places"
+# The digest of each text that a solver sees (`digests`). Renew one only after you have read the new text for a hint.
+SEEN = {
+    "M1": "f676993ad11427b58826f51f47bd42b6030bfb466e55bfd450018a6b634cb3d4",
+    "M2": "06469e44b9e0382b1de8e07a3e059ca9181f8a9944fe1a4da333ca5edcbe0088",
+    "M3": "2a4c90fe4dfd633d8815077b5ee4964f89ce5342c12b88811ec0b408e16f6710",
+    "M4": "b6cacb68421e03a88891569889a606e6a08b1ba647c48476637412923ccd740a",
+    "M5": "02987bcb67971839a7d150c2316ac1d4eee824ea9133a135920f4d2480b64ea5",
+    "M6": "3c918411dd5b8c1f749fbb13911212552e245b651b0e6fcf919eb1de4d7581f0",
+    "M7": "7eee5869fb48b7bd93163b29aefbce609cae20e0419fe9128e5687f2d447f98b",
+    "M8": "f0660c301e8ff5587fcdb43f25a1b4b0338f11962ed4d140bf36cec1431dd15a",
+    "M9": "229acf5f67831df9979b9b2e9103a205b517394ac0a0e3ff7da540941af95202",
+    "M10": "cf07e008ad7d8390d01e6c044e32df94acf5600761afc9385a15eac38e51a7ae",
+    "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
+    "prompt": "e4016b9401ed26bf4473d8728cf6395308ca453b9c00a4036eb21f095790ae3e",
+    "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
+}
 
 
 def load(path: Path) -> dict:
@@ -153,7 +203,10 @@ def form(ty: str, value: object) -> bool:
 
 
 def fits(ty: str, given: str) -> bool:
-    """Whether a value of type `given` can stand where the table asks for `ty`, which may be a union or optional."""
+    """Whether a value of type `given` can stand where the table asks for `ty`, which may be a union or optional. A
+    vocabulary is one type, and its words are none."""
+    if words(ty):
+        return words(ty) == words(given)
     parts = [part.strip() for part in ty.removesuffix("?").split("|")]
     return any(given == part or given in ACCEPTS.get(part, ()) for part in parts)
 
@@ -193,6 +246,12 @@ def told_there(command: str, argument: str, name: str, spec: dict) -> str:
             ("buffer.assign", "position"): BUFFERS}.get((command, argument)) or told(name, spec)
 
 
+def called(name: str, spec: dict) -> str | None:
+    """The key of the task's `named` under which the generator gives this operand; None when the brief says its value."""
+    place = "the two buffer places" if name in ("A", "B") else name.removesuffix(".home")
+    return {"PieceId": name, "PositionId": place, "TermOrCommandId": f"this {name}"}.get(spec["type"])
+
+
 def says(task: dict, phrase: str) -> bool:
     return re.search(rf"(?i)(?<!\w){re.escape(phrase)}(?!\w)", task.get("brief", "")) is not None
 
@@ -202,6 +261,18 @@ def says(task: dict, phrase: str) -> bool:
 def solver_view(task: dict) -> dict:
     """All that a solver sees of its task; the prompt, its level's cards and the window are the rest (packet.md)."""
     return {name: task[name] for name in SOLVER_FIELDS if name in task}
+
+
+def marked(text: str, name: str) -> str:
+    """The part of solver_prompt.md that is sent."""
+    return re.search(rf"<!-- {name}:start -->\n(.+?)\n<!-- {name}:end -->", text, re.S)[1]
+
+
+def digests(tasks: dict, prompt: str) -> dict[str, str]:
+    """The digest of each text that a solver sees: its task's part, the prompt and the reminder."""
+    texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in tasks["tasks"]}
+    texts |= {name: marked(prompt, name) for name in ("prompt", "reminder")}
+    return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
 
 
 def check_tasks(doc: dict) -> list[str]:
@@ -246,8 +317,12 @@ class Script:
         self.doc, self.table, self.task, self.errors = doc, table, task, []
         self.operands: dict[str, dict] = doc.get("operands", {})
         self.gives: dict[str, str] = {}
-        self.previews: dict[str, tuple[str, str]] = {}  # a preview's result: its session and the command that made it
-        self.dead: dict[str, str] = {}  # a dead preview's result: what ended it
+        self.live: dict[str, tuple[str, str]] = {}  # a result that can end: its session and the command that made it
+        self.dead: dict[str, str] = {}  # one that has ended: what ended it
+        self.turns: dict[str, tuple[str, str]] = {}  # an entry that a turn returned: its session and its name
+        self.typed: list[str] = []
+        # The states with Jumble on. A state's name covers its mode, so an undo needs no care.
+        self.jumbled = {(name, start["state"]) for name, start in doc["start"]["sessions"].items() if start.get("jumble")}
         self.sessions = {
             name: {"state": start["state"], "moves": [(entry, None) for entry in start["moves"]], "moves redo": [],
                    "layout": [(entry, None) for entry in start["layout"]], "layout redo": [], "exploring": False}
@@ -267,6 +342,7 @@ class Script:
                 self.errors.append(f"{name} {operand}: {spec['value']!r} is not a {spec['type']}")
             if spec.get("given_by") == "brief" and not says(self.task, told(operand, spec)):
                 self.errors.append(f"{name} {operand}: the brief of {self.task.get('id')} does not say {told(operand, spec)!r}")
+        self.errors += [f"{name}{error}" for error in self.bound()]
         for field in ("title", "twin", "steps"):
             if not self.doc.get(field):
                 self.errors.append(f"{name}: {field} is missing")
@@ -284,8 +360,49 @@ class Script:
                 self.errors.append(f"{name} {row.get('id')}: a broken copy names its change and the step where it fails")
         return self.errors
 
+    def bound(self) -> list[str]:
+        """What is wrong with the operands' names: each has one of its own, and the brief's and the task's objects match."""
+        names = [operand.casefold() for operand in self.operands]
+        errors = [f": two operands are named {operand!r}" for operand in sorted({n for n in names if names.count(n) > 1})]
+        given = {operand: spec for operand, spec in self.operands.items() if spec.get("given_by") == "brief"}
+        objects = {operand: called(operand, spec) for operand, spec in given.items()}
+        named = self.task.get("named") or {}
+        errors += [f" {operand}: {self.task.get('id')} names no {thing!r}" for operand, thing in objects.items()
+                   if thing is not None and thing not in named]
+        errors += [f": no operand stands for {thing!r}, which {self.task.get('id')} names" for thing in named
+                   if thing not in objects.values()]
+        for (one, spec), (other, second) in combinations(given.items(), 2):
+            if spec["type"] == second["type"] and spec["value"] is not None and spec["value"] == second["value"]:
+                errors.append(f": {one} and {other} are one {spec['type']}")
+        return errors
+
+    def known(self, spec: dict | None) -> object:
+        """The value of an argument, when the script has it."""
+        spec = spec or {}
+        return self.operands.get(spec.get("operand"), spec).get("value")
+
+    def returned(self, step: dict) -> dict:
+        """What the step's command returns here. A recording that is converted to source gives a source record, which is no
+        draft and no word (rust/c600-command/src/layer/playback.rs)."""
+        command = step.get("command")
+        if command == "recording.convert" and self.known(step.get("arguments", {}).get("target")) != "draft":
+            return {}
+        if self.jumble_preview(step):
+            return AWAITED if "awaits" in step else {}
+        return RETURNS.get(command, {})
+
+    def jumble_preview(self, step: dict) -> bool:
+        """Whether the step is a preview with Jumble on, which only P4 brings."""
+        here = self.where(step)
+        return step.get("command") == "operation.preview" and here in self.sessions \
+            and (here, self.sessions[here]["state"]) in self.jumbled
+
     def step(self, step: dict) -> list[str]:
         errors = [f"unknown field {field!r}" for field in sorted(set(step) - STEP_FIELDS)]
+        disagrees = step.get("disagrees")
+        if "disagrees" in step and (not isinstance(disagrees, dict) or not disagrees or set(disagrees) - set(DISAGREEING)
+                                    or not all(isinstance(text, str) and text for text in disagrees.values())):
+            return errors + [f"a disagreement names its field, one of {', '.join(DISAGREEING)}, and says what differs"]
         if sum(kind in step for kind in ("command", "act", "type")) != 1:
             return errors + ["a step is one command, one act or one typed text"]
         mark, needs = step.get("mark"), step.get("needs")
@@ -295,7 +412,9 @@ class Script:
             errors.append("a step that is not ok needs one package, and one that is ok needs none")
         if "type" in step and self.operands.get(step["type"], {}).get("type") != "Text":
             errors.append(f"no text operand is named {step['type']!r}")
-        returned = RETURNS.get(step.get("command"), {})
+        if "awaits" in step and not (self.jumble_preview(step) and needs == "P4"):
+            errors.append("only a preview with Jumble on awaits P4")
+        returned = self.returned(step)
         errors += [f"{step.get('command', 'an act')} returns no {result!r} of type {ty}"
                    for result, ty in step.get("gives", {}).items() if returned.get(result) != ty]
         if step.get("gives") and outcome(step) != "done":
@@ -306,8 +425,8 @@ class Script:
             errors.append("a cancelled step was answered with cancel")
         elif outcome(step) == "done" and step.get("answer") == "cancel":
             errors.append("a completed step was not cancelled")
-        if "to" in step and step.get("command") not in ("session.rollback", "session.undo.partial"):
-            errors.append("only a rollback and a partial undo name an entry")
+        if "to" in step and step.get("command") != "session.rollback":
+            errors.append("only a rollback names an entry")
         row, arguments = None, {}
         if "command" in step:
             row, arguments, found = self.row(step)
@@ -315,7 +434,7 @@ class Script:
         elif mark in ("S", "R", "D"):
             errors.append(f"an act has no command row, so its mark is not {mark}")
         key = step.get("key")
-        if key and "command" in step and (key, step["command"]) not in self.table.keys and not step.get("disagrees"):
+        if key and "command" in step and (key, step["command"]) not in self.table.keys and "key" not in (disagrees or {}):
             errors.append(f"the frozen key map does not give {key} to {step['command']}")
         if row is not None:
             for name, spec in step.get("arguments", {}).items():
@@ -331,37 +450,40 @@ class Script:
         return step.get("in") or next(iter(self.sessions))
 
     def end(self, why: str, ended) -> None:
-        """Ends each live preview for which `ended(result, session, command)` holds."""
-        for result, (session, command) in list(self.previews.items()):
+        """Ends each live result for which `ended(result, session, command)` holds."""
+        for result, (session, command) in list(self.live.items()):
             if ended(result, session, command):
                 self.dead[result] = why
-                del self.previews[result]
+                del self.live[result]
 
     def leave(self, step: dict) -> None:
-        """What a step leaves for the later ones: its results if it completed, and the previews that it ended. The engine
-        keeps one pending preview of a word, which a newer one replaces, and any number of previews of filters."""
-        command, here = step.get("command"), self.where(step)
+        """What a step leaves for the later ones: its results if it completed, without those that it ended (LIVES)."""
+        command, here, arguments = step.get("command"), self.where(step), step.get("arguments", {})
         # A preview is one step's: with it end all the results of that step.
-        named = [spec["from"].split(".")[0] for spec in step.get("arguments", {}).values()
-                 if isinstance(spec, dict) and "from" in spec]
-        if outcome(step) == "refused":
-            self.end("its use was refused", lambda result, *_: result.split(".")[0] in named)
+        named = [spec["from"].split(".")[0] for spec in arguments.values() if isinstance(spec, dict) and "from" in spec]
+        if outcome(step) == "refused" and step["expect"].get("code") not in SPARED:
+            self.end("its use was refused", lambda result, _, maker: maker in PREVIEWS and result.split(".")[0] in named)
         if outcome(step) != "done":
             return
+        if "type" in step:
+            self.typed.append(str(self.operands.get(step["type"], {}).get("value")))
         if command == "operation.preview.cancel":
-            self.end("it was cancelled", lambda result, *_: result.split(".")[0] in named)
-        elif command == "operation.preview":
-            self.end("a newer preview replaced it", lambda _, session, maker: (session, maker) == (here, command))
+            self.end("it was cancelled", lambda result, _, maker: maker in PREVIEWS and result.split(".")[0] in named)
         elif command == "app.exit" or step.get("act", "").startswith("start "):
             self.end("the program was restarted", lambda *_: True)
             for session in self.sessions.values():
                 session["exploring"] = False
-        elif self.table.rows.get(command, {}).get("kind") == "commit" and command not in LAYOUT_ROWS:
-            self.end("the state changed", lambda _, session, maker: session == here)
+        else:
+            self.end(f"a later {command} ended it", lambda _, session, maker: session == here and command in LIVES[maker])
+            if self.table.rows.get(command, {}).get("kind") == "commit" and command not in LAYOUT_ROWS:
+                self.end("the state changed", lambda _, session, maker: session == here and maker not in PREDICATES)
         for result, ty in step.get("gives", {}).items():
-            self.gives[f"{step.get('id')}.{result}"] = ty
-            if command in PREVIEWS:
-                self.previews[f"{step.get('id')}.{result}"] = (here, command)
+            result = f"{step.get('id')}.{result}"
+            self.gives[result] = ty
+            if command in LIVES:
+                self.live[result] = (here, command)
+            if ty == "JournalEntry":
+                self.turns[result] = (here, step["expect"]["moves"][0])
 
     def row(self, step: dict) -> tuple[dict | None, dict, list[str]]:
         """The step's command row with the argument types the script has to give, and what is wrong with the command."""
@@ -380,13 +502,18 @@ class Script:
             return None, {}, [f"unknown command {command!r}"]
         row = self.table.rows[command]
         errors = []
-        if "undo" in step and not step.get("disagrees"):
+        disagrees = step.get("disagrees", {})
+        if "undo" in step and "undo" not in disagrees:
             errors.append("a step states an undo class for a draft row, or says how it disagrees with the table")
-        answered = step.get("answer") is not None
-        if outcome(step) != "refused" and answered != ("confirm" in row["gates"]) and not step.get("disagrees"):
-            errors.append(f"{command}: the table's confirm gate and the step's answer to it differ")
-        return row | {"undo": step.get("undo", row["undo"])}, \
-            {name: ty for name, ty in row["arguments"].items() if ty != "UserActionToken"}, errors
+        gate = "confirm" in row["gates"]
+        due = CONFIRMED.get((self.doc.get("id"), step.get("id")), gate)
+        if due != gate and "answer" not in disagrees:
+            errors.append(f"{command}: the table's confirm gate and the text differ, and the step does not say so")
+        if outcome(step) != "refused" and due != (step.get("answer") is not None):
+            errors.append("a confirmation is due, and the step has no answer to it" if due else
+                          "no confirmation is due, and the step answers one")
+        arguments = {name: NARROWER.get((command, name), ty) for name, ty in row["arguments"].items() if ty != "UserActionToken"}
+        return row | {"undo": step.get("undo", row["undo"])}, arguments, errors
 
     def missing(self, step: dict, arguments: dict) -> list[str]:
         omits = step.get("omits", [])
@@ -417,12 +544,19 @@ class Script:
             owner = operand["given_by"]
             if not fits(ty, operand["type"]):
                 errors.append(f"{name}: {given} is a {operand['type']}, not a {ty}")
+            if operand["type"] in MADE and (self.doc.get("id"), operand["type"]) not in PROVIDED:
+                errors.append(f"{name}: a {operand['type']} comes only from a step that returns it")
+            if operand["type"] == "ExportedCommand" and not any(
+                    re.search(rf"\bexport command {re.escape(str(operand['value']))}\b", text) for text in self.typed):
+                errors.append(f"{name}: no typed text exports the command {operand['value']!r}")
             if owner == "brief":
                 there = told_there(step["command"], name, given, operand)
                 if not says(self.task, there):
                     errors.append(f"{name}: the brief of {self.task.get('id')} does not say {there!r}")
                 elif there == BUFFERS != told(given, operand):
                     errors.append(f"{name}: {given} is not what the brief calls {there!r}")
+                elif there == BUFFERS and given != self.known(step["arguments"].get("role")):
+                    errors.append(f"{name}: {given} is not the place of the role {self.known(step['arguments'].get('role'))!r}")
         else:
             result = self.gives.get(given)
             if result is None:
@@ -430,8 +564,8 @@ class Script:
             if outcome(step) != "refused":
                 if given in self.dead:
                     errors.append(f"{name}: {given} is dead: {self.dead[given]}")
-                elif self.previews.get(given, (self.where(step),))[0] != self.where(step):
-                    errors.append(f"{name}: {given} belongs to the session {self.previews[given][0]!r}")
+                elif self.live.get(given, (self.where(step),))[0] != self.where(step):
+                    errors.append(f"{name}: {given} belongs to the session {self.live[given][0]!r}")
             if "pick" in spec:
                 rows = re.fullmatch(r"List<(\w+)>", result)
                 result = rows[1] if rows else f"{result}, which is no list"
@@ -470,8 +604,7 @@ class Script:
         state has no states, because taking it back would undo a prepared action (G3)."""
         command, expect = step["command"], step["expect"]
         if command == "explore.set":
-            on = step.get("arguments", {}).get("on", {})
-            session["exploring"] = self.operands.get(on.get("operand"), on).get("value") is not False
+            session["exploring"] = self.known(step.get("arguments", {}).get("on")) is not False
             return []
         if session["exploring"] and row["kind"] == "commit" and command not in LAYOUT_ROWS:
             return ["commits are paused while exploration is on"]
@@ -482,7 +615,7 @@ class Script:
         if command == "session.rollback":
             return self.rollback(session, step)
         if command == "session.undo.partial":
-            wrong = self.partial(done, step)
+            wrong = self.partial(done, step, self.where(step))
             if wrong:
                 return [wrong]
         if row["undo"] == "none":
@@ -493,6 +626,9 @@ class Script:
         before = session["state"]
         if row["kind"] == "commit":
             session["state"] = expect["state"]
+            here = self.where(step)
+            if command == "jumble.on" or (here, before) in self.jumbled and command != "jumble.off":
+                self.jumbled.add((here, expect["state"]))
         done.append((name, (before, session["state"])))
         redo.clear()
         return []
@@ -529,18 +665,20 @@ class Script:
             errors = ["its target is a prepared action (G3)"]
         return errors
 
-    @staticmethod
-    def partial(done: list, step: dict) -> str | None:
-        """What is wrong with a partial undo. It goes back inside the head, which has to be a commit, and the row's note says
-        that it is a commit itself: a new entry, which one undo takes back."""
-        if "to" not in step:
-            return "a partial undo names the entry it goes back into"
-        head, states = done[-1] if done else (None, None)
-        if head != step["to"]:
-            return f"the head is {head!r} and not {step['to']!r}"
-        if states is None:
-            return "it takes back a prepared action (G3)"
-        return f"{head!r} made no move" if states[0] == states[1] else None
+    def partial(self, done: list, step: dict, here: str) -> str | None:
+        """What is wrong with a partial undo {entry, move}. The head has to be that entry with more than `move` of its moves
+        applied (rust/c600-command/src/layer.rs), and the row's note says that it is a new entry, which one undo takes back.
+        A menu item is a word of one or more letters, so no script knows how many moves its turn has. Only 0 is certain,
+        which goes back to the entry's start; a second partial undo of the same entry then has nothing to take back."""
+        arguments, head = step.get("arguments", {}), done[-1] if done else (None, None)
+        entry, keep = self.turns.get(arguments.get("entry", {}).get("from")), self.known(arguments.get("move"))
+        if entry is None:
+            return "a partial undo of an unknown entry: it names one that an earlier turn returned"
+        if entry != (here, head[0]):
+            return f"the head {head[0]!r} is not the entry {entry[1]!r}"
+        if keep != 0:
+            return f"whether the entry has more than {keep} moves is unknown"
+        return None if step["expect"]["state"] == head[1][0] else f"it goes back to {head[1][0]!r}"
 
 
 def waiting(script: dict) -> dict[str, list[str]]:
@@ -582,11 +720,8 @@ def patterns(name: str, value: object, ty: str = "") -> list[str]:
 
 def solution(script: dict) -> dict[str, list[str]]:
     """The operands that the reference chose in the solver's place, with the forms in which a text would give them away."""
-    found = {name: patterns(name, spec["value"], spec["type"]) for name, spec in script["operands"].items()
-             if spec["given_by"] == "script" and spec["value"] is not None}
-    if any(spec.get("pick") == "last" for step in script["steps"] for spec in step.get("arguments", {}).values()):
-        found["pick"] = [r"(?i)\b(?:last|final|bottom)\s+(?:row|repair|entry|item|one)\b"]
-    return found
+    return {name: patterns(name, spec["value"], spec["type"]) for name, spec in script["operands"].items()
+            if spec["given_by"] == "script" and spec["value"] is not None}
 
 
 def leaks(script: dict, text: str, public: frozenset[str] = frozenset()) -> list[str]:
@@ -602,12 +737,17 @@ def public_forms(scripts: list[dict]) -> frozenset[str]:
 
 
 def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[str]:
-    """No solution stands in a file that leaves this folder's private side, and none at all in what its own solver sees."""
+    """No solution stands in a file that leaves this folder's private side, and none at all in what its own solver sees. The
+    patterns find a number or a text; a hint in other words is for the reader who renews the digest."""
     errors, public = [], public_forms(scripts)
     prompt = (folder / "solver_prompt.md").read_text(encoding="utf-8")
     for name in ("tasks.json", "packet.md", "solver_prompt.md"):
         text = (folder / name).read_text(encoding="utf-8")
         errors += [f"{name} gives away {found}" for script in scripts for found in leaks(script, text, public)]
+    for name, digest in digests(tasks, prompt).items():
+        if SEEN.get(name) != digest:
+            what = f"what the solver of {name} sees" if name.startswith("M") else f"the {name}"
+            errors.append(f"{what} has changed: read it for a hint at a solution, then renew SEEN[{name!r}] to {digest}")
     by_id = {task["id"]: task for task in tasks["tasks"]}
     for script in scripts:
         if script["task"] in by_id:
@@ -664,11 +804,16 @@ def main() -> int:
         names = [name for name, spec in script["operands"].items() if spec["value"] is None]
         if names:
             print(f"  {script['id']:<4}{', '.join(names)}")
+    print("\nResults that no engine returns yet")
+    for script in scripts:
+        for step in script["steps"]:
+            if step.get("awaits"):
+                print(f"  {script['id']} step {step['id']}: {step['awaits']}")
     print("\nWhere the text and the source disagree (the text is kept)")
     for script in scripts:
         for step in script["steps"]:
-            if step.get("disagrees"):
-                print(f"  {script['id']} step {step['id']}: {step['disagrees']}")
+            for field, text in step.get("disagrees", {}).items():
+                print(f"  {script['id']} step {step['id']}, {field}: {text}")
     return 1 if errors else 0
 
 

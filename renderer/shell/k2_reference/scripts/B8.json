@@ -5,7 +5,7 @@
  "title": "Choose a repair",
  "start": {
   "text": "Jumble on, after the first two records of the I_a journal, no cap named. Caps 57 and 86 are misaligned (rust/c600-command/tests/repair_list.rs).",
-  "sessions": {"solve": {"state": "j2", "moves": ["record 2"], "layout": []}}
+  "sessions": {"solve": {"state": "j2", "jumble": true, "moves": ["record 2"], "layout": []}}
  },
  "twin": "A committed word that lowers N and is not in the list, or a list from an older state.",
  "operands": {"cap": {"type": "CapId", "given_by": "brief", "value": 57}},
@@ -107,6 +107,7 @@
    "command": "operation.preview",
    "mark": "-",
    "needs": "P4",
+   "awaits": "Today's engine refuses operation.preview while Jumble is on (retained_mode in rust/c600-command/src/layer.rs). P4 has to bring a preview that returns the final poses' digest and the protected orbits for step 4b.",
    "arguments": {"draft": {"from": "3b.draft"}},
    "gives": {"post": "Digest<poses>", "orbits": "OrbitIds"},
    "expect": {
@@ -138,7 +139,9 @@
     "check": ["One entry.", "The poses are as predicted.", "N changed by the row's number."]
    },
    "note": "The command is ok; the mark is the commit key's (B.0, N2).",
-   "disagrees": "The frozen key map gives Ctrl+Enter to operation.execute; the text commits here through jumble.word.commit."
+   "disagrees": {
+    "key": "The frozen key map gives Ctrl+Enter to operation.execute; the text commits here through jumble.word.commit."
+   }
   },
   {
    "id": "5a",

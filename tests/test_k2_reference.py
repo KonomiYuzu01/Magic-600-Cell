@@ -3,7 +3,10 @@ and the spending guard. No model, no window, no network. Standard library only.
 """
 import ast
 import copy
+import hashlib
+import itertools
 import json
+import os
 import re
 import subprocess
 import sys
@@ -39,6 +42,18 @@ def broken(script_id, change):
     script = copy.deepcopy(BY_ID[script_id])
     change(script)
     return check.check_all(TASKS, [script if row["id"] == script_id else row for row in SCRIPTS], TABLE)
+
+
+def argument(name, **arguments):
+    """An edit that gives a step other arguments."""
+    return lambda script: step(script, name)["arguments"].update(arguments)
+
+
+def put(script, after, name, model, **fields):
+    """Adds a copy of the step `model` behind the step `after`; `expect` changes only the fields that it names."""
+    added = copy.deepcopy(step(script, model)) | {"id": name}
+    added["expect"] |= fields.pop("expect", {})
+    script["steps"].insert(script["steps"].index(step(script, after)) + 1, added | fields)
 
 
 def appended(name, command, state, moves, arguments=None, **fields):
@@ -118,9 +133,6 @@ class Checker(unittest.TestCase):
     def test_commands_and_arguments(self):
         def edit(name, **fields):
             return lambda script: step(script, name).update(fields)
-
-        def argument(name, **arguments):
-            return lambda script: step(script, name)["arguments"].update(arguments)
         self.refuses("B1", edit("6a", command="session.unwind"), "unknown command")
         self.refuses("B1", argument("5", draft={"from": "3.draft"}), "has no argument 'draft'")
         self.refuses("B1", argument("5", preview={"from": "3.draft"}), "3.draft is a ResolvedDraftRef, not a PreviewId")
@@ -131,7 +143,7 @@ class Checker(unittest.TestCase):
         self.refuses("B1", lambda script: script["operands"]["T1.cap"].update(value=600), "600 is not a CapId")
         self.refuses("B1", edit("5", needs=None), "needs one package")
         self.refuses("B1", edit("6a", key="Ctrl+U"), "the frozen key map does not give Ctrl+U")
-        self.refuses("B4", lambda script: step(script, "5").pop("answer"), "confirm gate")
+        self.refuses("B4", lambda script: step(script, "5").pop("answer"), "a confirmation is due")
         self.refuses("B8", lambda script: step(script, "3a")["arguments"].pop("step"), "missing arguments ['step']")
         self.refuses("B8", argument("3a", step={"value": 4}), "4 is no word of RepairStep")
         self.refuses("B8", edit("2a", mark="R"), "unknown command 'jumble.cap.name'")
@@ -157,8 +169,6 @@ class Checker(unittest.TestCase):
         self.refuses("B3", twin, "takes back a prepared action (G3)")
 
     def test_a_target_or_a_choice_that_the_solver_did_not_make(self):
-        def argument(name, **arguments):
-            return lambda script: step(script, name)["arguments"].update(arguments)
         self.refuses("B3", argument("3d", piece={"program": "focus"}), "a target that the solver did not choose")
         self.refuses("B3", argument("2b", orbit={"operand": "P"}), "a target that the solver did not choose")
         self.refuses("B3", lambda script: script["operands"]["X"].update(given_by="fixture"), "a target that the solver did not choose")
@@ -174,9 +184,6 @@ class Checker(unittest.TestCase):
 
         def value(name, value):
             return lambda script: script["operands"][name].update(value=value)
-
-        def argument(name, **arguments):
-            return lambda script: step(script, name)["arguments"].update(arguments)
         self.refuses("B8", second_cap, "B8 other: the brief of M8 does not say 'cap 86'")
         self.refuses("B8", value("cap", 86), "does not say 'cap 86'")
         self.refuses("B3", value("orbit", 32), "does not say 'orbit 32'")
@@ -230,8 +237,18 @@ class Checker(unittest.TestCase):
         self.refuses("B1", outcome("4", "refused"), "no earlier step gives '4.preview'")
         self.refuses("B4", execute("6g", "4a.preview"), "4a.preview is dead: it was cancelled")
         self.refuses("B4", execute("6g", "4a.preview", "4b", "6f"), "4a.preview is dead: the program was restarted")
-        self.refuses("B4", execute("6g", "4a.preview", "4b", "6a", "6b", "6c"), "4a.preview is dead: a newer preview replaced it")
+        self.refuses("B4", execute("6g", "4a.preview", "4b", "6a", "6b", "6c"), "4a.preview is dead: a later operation.preview ended it")
         self.refuses("B1", refused_first, "B1 step 5: preview: 4.preview is dead: its use was refused")
+        # A press inside the settle interval leaves a live preview as it was (rust/c600-command/tests/settle.rs).
+        settling = {"outcome": "refused", "code": "KN5:busy.preview_settling"}
+        self.assertEqual(broken("B1", lambda script: put(script, "4", "4b", "5", expect=settling | {
+            "state": "d0", "moves": ["draft", None]})), [])
+
+        def cancelled_and_pressed(script):
+            put(script, "4b", "4c", "6g", arguments={"preview": {"from": "4a.preview"}}, expect=settling | {
+                "state": "s3", "moves": ["converted", None]})
+            step(script, "6g")["arguments"]["preview"] = {"from": "4a.preview"}
+        self.refuses("B4", cancelled_and_pressed, "4a.preview is dead: it was cancelled")
         self.refuses("B1", used_twice, "B1 step 5b: preview: 4.preview is dead: the state changed")
         # B5 has the refused use of a dead filter preview, which is right; a successful one is an error.
         self.refuses("B5", outcome("4b", "done"), "2b.preview is dead: the state changed")
@@ -267,7 +284,7 @@ class Checker(unittest.TestCase):
         self.refuses("B2", rolled("ab", ["b", None], to="c"), "there is no entry 'c'")
         self.refuses("B2", rolled("S", [None, "a"], to=None), "there is nothing to undo or redo")
         self.refuses("B2", rolled("ab", ["rollback", None], to="b"), "expects moves")
-        self.refuses("B2", appended("18", "session.redo", "a", ["a", "b"], to="a"), "only a rollback and a partial undo name an entry")
+        self.refuses("B2", appended("18", "session.redo", "a", ["a", "b"], to="a"), "only a rollback names an entry")
 
         def there_and_back(script):
             appended("18", "session.rollback", "ab", ["b", None], to="b")(script)
@@ -275,24 +292,35 @@ class Checker(unittest.TestCase):
             appended("20", "session.rollback", "S", [None, "a"], to=None)(script)
         self.assertEqual(broken("B2", there_and_back), [])
 
-    def test_a_partial_undo_steps_back_inside_the_head(self):
-        def partly(script_id, steps, state, entry, **to):
-            """A script cut to `steps`, and then a partial undo that keeps the first move of `entry`."""
+    def test_a_partial_undo_goes_back_into_the_entry_that_it_names(self):
+        def partly(script_id, steps, entry, move, state="S", more=(), **fields):
+            """The errors of a script that is cut to `steps` and then goes back into `entry`, so that `move` moves stay."""
             def change(script):
-                script["operands"] |= {"kept": {"type": "Nat", "given_by": "script", "value": 1},
-                                       "entry": {"type": "JournalEntry", "given_by": "script", "value": "the entry"}}
+                script["operands"] |= {"kept": {"type": "Nat", "given_by": "script", "value": move},
+                                       "entry": {"type": "JournalEntry", "given_by": "fixture", "value": "the entry"}}
                 script["steps"] = [row for row in script["steps"] if row["id"] in steps]
                 script["must_fail"] = []
                 arguments = {"entry": entry, "move": {"operand": "kept"}}
-                appended("18", "session.undo.partial", state, ["part", None], arguments, **to)(script)
+                appended("18", "session.undo.partial", state, ["part", None], arguments, **fields)(script)
+                for name, command, *left in more:
+                    appended(name, command, *left, **({"arguments": arguments} if command.endswith("partial") else {}))(script)
             return broken(script_id, change)
-        turn, chosen = {"from": "1.entry"}, {"operand": "entry"}
-        self.assertEqual(partly("B2", ("0", "1"), "a part", turn, to="a"), [])
-        for found, words in ((partly("B2", ("0", "1"), "a part", turn), "a partial undo names the entry it goes back into"),
-                             (partly("B2", ("0", "1"), "a part", turn, to="S"), "the head is 'a' and not 'S'"),
-                             (partly("B11", ("0",), "h2 and a part", chosen, to="entry 3"), "it takes back a prepared action (G3)"),
-                             (partly("B1", ("0", "1", "2a", "2b", "3"), "d0", chosen, to="draft"), "'draft' made no move")):
-            self.assertTrue(any(words in error for error in found), found)
+        turn, one, two = {"from": "1.entry"}, ("0", "1"), ("0", "1", "4", "5")
+        undone = ("19", "session.undo", "a", ["a", "part"])
+        again = ("20", "session.undo.partial", "S", ["part 2", None])
+        self.assertEqual(partly("B2", one, turn, 0), [])
+        self.assertEqual(partly("B2", one, turn, 0, more=(undone, again)), [])
+        prepared = [row["id"] for row in BY_ID["B3"]["steps"] if row["id"] < "8"]
+        for found, words in (
+                (partly("B2", two, turn, 0), "the head 'b' is not the entry 'a'"),
+                (partly("B2", two, turn, 0, to="b"), "only a rollback names an entry"),
+                (partly("B2", one, turn, 1), "whether the entry has more than 1 moves is unknown"),
+                (partly("B2", one, turn, 999_999_999), "whether the entry has more than 999999999 moves is unknown"),
+                (partly("B2", one, turn, 0, state="a part"), "it goes back to 'S'"),
+                (partly("B2", one, turn, 0, more=(again,)), "the head 'part' is not the entry 'a'"),
+                (partly("B3", prepared, {"operand": "entry"}, 0, state="prepared"), "a partial undo of an unknown entry"),
+                (partly("B11", ("0",), {"operand": "entry"}, 0, state="h2"), "a partial undo of an unknown entry")):
+            self.assertTrue(any(words in error for error in found), (words, found))
 
     def test_a_typed_operand_has_a_value_of_its_type(self):
         def operand(name, argument, ty, value):
@@ -306,6 +334,13 @@ class Checker(unittest.TestCase):
         self.refuses("B1", operand("7b", "view", "ViewId", "third"), "'third' is not a ViewId")
         self.refuses("B4", operand("3", "target", "draft | source", "file"), "'file' is not a draft | source")
         self.assertEqual(broken("B1", operand("3", "phase", "PhaseId", "Core")), [])
+        # The type of a vocabulary is the whole of it, and one of its words is no type.
+        for script, name, argument, ty, word in (("B4", "3", "target", "draft | source", "draft"),
+                                                 ("B9", "3a", "level", "labels|poses", "poses"), ("B3", "3a", "role", "A|B", "A")):
+            self.assertEqual(broken(script, operand(name, argument, ty, word)), [], ty)
+            self.refuses(script, operand(name, argument, word, word), f"odd is a {word}, not a {ty}")
+            self.refuses(script, operand(name, argument, word, "bogus"), f"odd is a {word}, not a {ty}")
+            self.refuses(script, operand(name, argument, ty, "bogus"), f"'bogus' is not a {ty}")
         # The pinned menu has the items 0 to 59, and item 0 is the identity, which the program refuses as a turn.
         for script, name, ty in (("B7", "J1.letter", "PinnedMenuLetter"), ("B1", "T1.rotation", "ExactRotationRef")):
             for value, right in ((60, False), (59, True), (1, True), (0, False), (-1, False), (True, False)):
@@ -322,6 +357,153 @@ class Checker(unittest.TestCase):
                      "B2 step 7: commits are paused while exploration is on")
         # The layout rows still run and a restart clears the state, so of the steps 9, 10, 13, 14 and 15 only 9 is wrong.
         self.assertEqual([error.split(":")[0] for error in broken("B2", still_on) if "paused" in error], ["B2 step 9"])
+
+    def test_an_operand_is_one_named_object_of_its_task(self):
+        def twin(script):
+            script["operands"]["X"]["value"] = 43
+            script["operands"] |= {"x": {"type": "PieceId", "given_by": "brief", "value": 42},
+                                   "x.home": {"type": "PositionId", "given_by": "brief", "value": 7}}
+            step(script, "3d")["arguments"] = {"piece": {"operand": "x"}, "destination": {"operand": "x.home"}}
+
+        def places(script):
+            for name in "AB":
+                script["operands"][name].update(value=5)
+        self.refuses("B3", twin, "B3 x: M3 names no 'x'")
+        self.refuses("B3", twin, "B3 x.home: M3 names no 'x'")
+        self.refuses("B3", twin, "B3: two operands are named 'x'")
+        self.refuses("B3", places, "B3: A and B are one PositionId")
+        self.refuses("B3", argument("3b", position={"operand": "A"}), "B3 step 3b: position: A is not the place of the role 'B'")
+        self.refuses("B3", lambda script: script["operands"].pop("Z"), "B3: no operand stands for 'Z', which M3 names")
+
+    def test_a_row_is_picked_from_a_live_list(self):
+        def typed(script, name, ty, value, owner="script"):
+            script["operands"][name] = {"type": ty, "given_by": owner, "value": value} | ({} if value else {"until": "P10"})
+
+        def invented(owner):
+            def change(script):
+                step(script, "2b")["expect"]["outcome"] = "refused"
+                del step(script, "2b")["gives"]
+                typed(script, "row", "RepairRow", "invented", owner)
+                for name in ("3a", "3b"):
+                    step(script, name)["arguments"]["row"] = {"operand": "row"}
+            return change
+
+        def chosen(script):
+            typed(script, "row", "RepairRow", None)
+            for name in ("3a", "3b"):
+                step(script, name)["arguments"]["row"]["pick"] = "row"
+
+        def setup(script):
+            step(script, "5c")["arguments"]["row"] = {"operand": "K"}
+        for owner in ("script", "fixture"):
+            self.refuses("B8", invented(owner), "B8 step 3a: row: a RepairRow comes only from a step that returns it")
+            self.refuses("B8", invented(owner), "B8 step 3b: row: a RepairRow comes only from a step that returns it")
+        self.refuses("B3", setup, "B3 step 5c: row: a SetupRow comes only from a step that returns it")
+        self.assertEqual(broken("B8", chosen), [])
+        self.assertEqual(broken("B8", lambda script: put(script, "2b", "2c", "3a", expect={"outcome": "refused"})), [])
+        # A list is of one state, one cap and one set of roles.
+        after = {"state": "j2-repaired", "moves": ["repair", None]}
+        self.refuses("B8", lambda script: put(script, "5b", "5c", "3a", expect=after), "2b.rows is dead: the state changed")
+        self.refuses("B8", lambda script: put(script, "2b", "2c", "2a"), "2b.rows is dead: a later jumble.cap.name ended it")
+        self.refuses("B3", lambda script: put(script, "4", "4b", "3b", expect={"moves": ["buffer B again", None]}),
+                     "4.rows is dead: a later buffer.assign ended it")
+
+    def test_a_result_is_never_made_up(self):
+        def made_up(name, argument, ty, owner="fixture"):
+            def change(script):
+                script["operands"]["unmade"] = {"type": ty, "given_by": owner, "value": "unmade"}
+                step(script, name)["arguments"][argument] = {"operand": "unmade"}
+            return change
+
+        def without_a_preview(script):
+            step(script, "4")["expect"]["outcome"] = "refused"
+            del step(script, "4")["gives"]
+            made_up("5", "preview", "PreviewId")(script)
+        self.refuses("B1", without_a_preview, "B1 step 5: preview: a PreviewId comes only from a step that returns it")
+        for script, name, argument, ty in (("B5", "5c", "preview", "FilterPreviewRef"), ("B1", "4", "draft", "ResolvedDraftRef"),
+                                           ("B4", "5", "word", "WordRef"), ("B4", "6d", "macro", "MacroRevisionRef"),
+                                           ("B2", "6a", "source", "JournalEntry"), ("B10", "5", "checked", "CheckedFileRef")):
+            for owner in ("script", "fixture"):
+                self.refuses(script, made_up(name, argument, ty, owner), f"{argument}: a {ty} comes only from a step that returns it")
+        self.refuses("B9", made_up("4a", "run", "Text", "script"), "unmade is a Text, not a ResearchRun")
+        # The program that a draft comes from was typed before.
+        self.refuses("B6", lambda script: script["steps"].remove(step(script, "2b")), "no typed text exports the command 'tryword'")
+
+    def test_a_disagreement_excuses_only_the_field_that_it_names(self):
+        def unanswered(name, **disagrees):
+            def change(script):
+                step(script, name).pop("answer", None)
+                step(script, name).update(disagrees=disagrees or step(script, name).get("disagrees"))
+            return change
+        key = {"key": "This row has a different key."}
+        for script, name in (("B10", "5"), ("B3", "2b"), ("B4", "5")):
+            for change in (unanswered(name, **key), unanswered(name, answer="It asks for none.")):
+                self.refuses(script, change, f"{script} step {name}: a confirmation is due, and the step has no answer to it")
+        self.refuses("B3", unanswered("2b"), "a confirmation is due, and the step has no answer to it")
+        # The benchmark starts B6's practice copy without one, there and only there, and the step has to say so.
+        self.refuses("B6", lambda script: step(script, "1")["disagrees"].pop("answer"), "the table's confirm gate and the text differ")
+        self.refuses("B2", appended("18", "session.practice", "S", ["practice", None], {
+            "fixture": {"program": "present state"}, "session": {"program": "practice session"}},
+            disagrees={"answer": "It asks for none."}), "a confirmation is due, and the step has no answer to it")
+        self.refuses("B6", lambda script: step(script, "1").update(answer="confirm"), "no confirmation is due")
+        self.refuses("B6", lambda script: step(script, "1")["disagrees"].pop("undo"), "a step states an undo class")
+        self.refuses("B6", lambda script: step(script, "3a").update(disagrees={"undo": "x"}), "does not give Ctrl+B")
+        for odd in ("The key differs.", {"mark": "x"}, {"key": ""}, {}):
+            self.refuses("B6", lambda script, odd=odd: step(script, "3a").update(disagrees=odd), "a disagreement names its field")
+
+    def test_a_conversion_to_source_returns_no_draft(self):
+        def operand(script):
+            script["operands"]["target"] = {"type": "draft | source", "given_by": "script", "value": "source"}
+            step(script, "3")["arguments"]["target"] = {"operand": "target"}
+        for change in (argument("3", target={"value": "source"}), operand):
+            self.refuses("B4", change, "recording.convert returns no 'draft' of type ResolvedDraftRef")
+            self.refuses("B4", change, "recording.convert returns no 'word' of type WordRef")
+
+    def test_only_a_step_that_waits_for_p4_returns_poses(self):
+        def poses(**fields):
+            def change(script):
+                step(script, "4").update(fields)
+                step(script, "4")["gives"].update(post="Digest<poses>", orbits="OrbitIds")
+            return change
+        self.refuses("B1", poses(), "operation.preview returns no 'post' of type Digest<poses>")
+        self.refuses("B1", poses(awaits="P4 brings them."), "only a preview with Jumble on awaits P4")
+        # The present engine refuses the row while Jumble is on, so B8's step has to say what it waits for.
+        self.refuses("B8", lambda script: step(script, "4a").update(gives={"preview": "PreviewId"}),
+                     "operation.preview returns no 'preview' of type PreviewId")
+
+        def ordinary(script):
+            put(script, "1", "1b", "4a", arguments={"draft": {"operand": "d"}}, gives={"preview": "PreviewId"})
+            del step(script, "1b")["awaits"]
+        self.refuses("B8", ordinary, "B8 step 1b: operation.preview returns no 'preview' of type PreviewId")
+
+        def looked(script):
+            for after in ("1", "2", "4a", "4b"):  # Jumble is on up to step 4b
+                step(script, after)["arguments"].pop("revision", None)
+                put(script, after, f"{after}x", after, command="operation.preview", arguments={}, gives={"preview": "PreviewId"})
+        found = [error.split(":")[0] for error in broken("B7", looked) if "returns no 'preview'" in error]
+        self.assertEqual(found, ["B7 step 1x", "B7 step 2x", "B7 step 4ax"])
+        self.refuses("B8", lambda script: step(script, "4a").pop("awaits"), "operation.preview returns no 'post' of type Digest<poses>")
+        self.refuses("B8", lambda script: step(script, "4a").update(needs="P1"), "only a preview with Jumble on awaits P4")
+        self.refuses("B8", lambda script: script["start"]["sessions"]["solve"].pop("jumble"), "only a preview with Jumble on awaits P4")
+        self.refuses("B8", lambda script: step(script, "3b").update(awaits="x"), "only a preview with Jumble on awaits P4")
+
+    def test_a_predicate_that_is_made_again_ends_the_old_one(self):
+        def rerun(script):
+            put(script, "2b", "2c", "2a", expect={"moves": ["layer again", None]})
+            put(script, "2c", "2d", "5c", arguments={"preview": {"from": "2b.preview"}}, expect={
+                "state": "q0", "moves": ["applied early", None]})
+        self.refuses("B5", rerun, "B5 step 2d: preview: 2b.preview is dead: a later structure.layer ended it")
+        self.refuses("B5", rerun, "B5 step 3: predicate: 2a.filter is dead: a later structure.layer ended it")
+
+        def undone(script):
+            put(script, "2b", "2c", "2b", command="session.undo", arguments={"hint": {"program": "hint"}}, gives={}, needs=None,
+                mark="ok", expect={"moves": ["prepared", "layer"]})
+        self.refuses("B5", undone, "2a.filter is dead: a later session.undo ended it")
+        # A filter that is saved is another record, and the preview stays fresh.
+        self.assertEqual(broken("B5", lambda script: put(script, "3", "3b", "5c", arguments={"preview": {"from": "2b.preview"}}, expect={
+            "state": "q0", "moves": ["applied early", None]})), [])
+        # A commit ends the preview and not the predicate, so a new preview of it is right.
+        self.assertEqual(broken("B5", lambda script: put(script, "4a", "4a2", "2b", expect={"state": "q1", "moves": ["T", None]})), [])
 
     def test_a_note_cites_the_test_that_shows_it(self):
         # filter_apply.rs runs structure.layer a second time; no saved filter is in it.
@@ -362,9 +544,8 @@ class Leaks(unittest.TestCase):
                         self.assertIn(f"{script['id']} {name}", found)
                     planted += 1
         self.assertGreaterEqual(planted, 20)
-        self.assertEqual(check.leaks(BY_ID["B8"], "take the last row"), ["B8 pick"])
 
-    def test_a_solution_in_ordinary_wording_is_found(self):
+    def test_a_solution_in_numbers_is_found(self):
         def found(text, name, ty, value):
             script = {"id": "X", "operands": {name: {"type": ty, "given_by": "script", "value": value}}, "steps": []}
             return bool(check.leaks(script, text))
@@ -379,8 +560,6 @@ class Leaks(unittest.TestCase):
                 (("word", "WordRef", [1, 3]), ("word 1, 3", "the letters 1 and 3", "[1,3]"))):
             for words in texts:
                 self.assertTrue(found(words, *operand), words)
-        for words in ("Take the final row", "use the last repair", "the bottom row"):
-            self.assertEqual(check.leaks(BY_ID["B8"], words), ["B8 pick"], words)
         # Another number, or the same one beside another thing, is no hit.
         for operand, texts in ((cap, ("cap 570", "cap 157", "57 steps")), (piece, ("piece number 120", "12 pieces")),
                                (item, ("by 172 degrees", "item 170"))):
@@ -404,6 +583,25 @@ class Leaks(unittest.TestCase):
             doc["tasks"][6]["brief"] += " " + told
             errors = check.check_leaks(doc, SCRIPTS)
             self.assertTrue(any(words in error for error in errors), (told, errors))
+
+    def test_a_changed_text_fails_until_its_digest_is_renewed(self):
+        def errors(change=lambda doc: None, prompt=lambda words: words):
+            doc = copy.deepcopy(TASKS)
+            change(doc)
+            with tempfile.TemporaryDirectory() as folder:
+                for name in PUBLIC_FILES:
+                    (Path(folder) / name).write_text(prompt(text(name)) if name == "solver_prompt.md" else text(name), encoding="utf-8")
+                return check.check_leaks(doc, SCRIPTS, Path(folder))
+        self.assertEqual(errors(), [])
+        for number, told in ((6, " Turn cap fifty-seven using menu item seventeen."), (7, " Choose the row at the bottom.")):
+            found = errors(lambda doc, number=number, told=told: doc["tasks"][number].update(brief=doc["tasks"][number]["brief"] + told))
+            self.assertTrue(any(f"what the solver of M{number + 1} sees has changed" in error for error in found), found)
+        for change in (lambda task: task["limits"].update(minutes=9), lambda task: task["named"].update(X="the piece at the top")):
+            self.assertTrue(any("what the solver of M3 sees has changed" in error for error in errors(lambda doc: change(doc["tasks"][2]))))
+        self.assertIn("the prompt has changed", "".join(errors(prompt=lambda words: words.replace("{brief}.", "{brief}. Think twice."))))
+        self.assertIn("the reminder has changed", "".join(errors(prompt=lambda words: words.replace("Use `act` or", "Use `act` now or"))))
+        # What no solver sees is not pinned.
+        self.assertEqual(errors(prompt=lambda words: words + "\nA line behind the marked texts.\n"), [])
 
     def test_the_one_public_form_is_a_brief_of_another_task(self):
         # M7's first menu turn is at the cap that M8's brief names, so tasks.json holds that number; M7's solver does not see it.
@@ -429,16 +627,19 @@ class Leaks(unittest.TestCase):
                 self.assertNotIn(task["brief"], text(name))
 
     def test_the_prompt_is_one_marked_text_with_three_gaps(self):
-        prompt = re.search(r"<!-- prompt:start -->\n(.+?)\n<!-- prompt:end -->", text("solver_prompt.md"), re.S)[1]
+        prompt = check.marked(text("solver_prompt.md"), "prompt")
         self.assertEqual(re.findall(r"\{[^}]*\}", prompt), ["{brief}", "{cards of your level}", "{n}"])
         self.assertTrue(prompt.startswith("You are using a desktop program for a twisty puzzle. Your goal: {brief}."))
         self.assertTrue(prompt.endswith("use `finish` and state what you see."))
-        reminder = re.search(r"<!-- reminder:start -->\n(.+?)\n<!-- reminder:end -->", text("solver_prompt.md"), re.S)[1]
-        self.assertEqual(reminder, "Use `act` or `finish`.")
+        self.assertEqual(check.marked(text("solver_prompt.md"), "reminder"), "Use `act` or `finish`.")
 
     def test_the_longest_times_are_the_sum_of_the_limits(self):
         self.assertEqual(sum(task["limits"]["minutes"] for task in TASKS["tasks"]), 5 * 60 + 20)
         self.assertIn("| 5 h 20 min | 5 h 20 min | 10 h 40 min |", text("packet.md"))
+
+
+HOME_LEDGER = spend.LEDGER
+NUMBERS = itertools.count(1)
 
 
 def usage(new=0, written=0, read=0, output=0, hour=0):
@@ -447,29 +648,67 @@ def usage(new=0, written=0, read=0, output=0, hour=0):
             "output_tokens": output, "cache_creation": {"ephemeral_5m_input_tokens": written, "ephemeral_1h_input_tokens": hour}}
 
 
+def body(prompt=10_000, output=16_000, **fields):
+    """A request whose prompt is bound to exactly `prompt` tokens when it is its unit's first one."""
+    made = {"model": spend.MODEL, "max_tokens": output, "inference_geo": "global", "messages": [{"role": "user", "content": ""}]} | fields
+    made["messages"][0]["content"] = "x" * (prompt - spend.HIDDEN - len(json.dumps(made, separators=(",", ":"))))
+    return made
+
+
+class Api:
+    """A fake transport. It sends nothing: it keeps the bytes it was given and answers with `counts`."""
+
+    def __init__(self, counts=None, model=spend.MODEL, tag=None, name=None):
+        self.counts, self.model, self.tag, self.name, self.sent = counts or usage(), model, tag, name, []
+
+    def __call__(self, payload):
+        self.sent.append(payload)
+        reply = {"id": self.name or f"msg_{next(NUMBERS)}", "type": "message", "model": self.model, "usage": self.counts}
+        return self.tag or hashlib.sha256(payload).hexdigest(), reply
+
+
+def lost(payload):
+    """A transport whose reply never comes."""
+    raise TimeoutError
+
+
 class Spending(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.path = Path(self.tmp.name) / "ledger.jsonl"
-        self.old, spend.LEDGER = spend.LEDGER, self.path
+        self.addCleanup(setattr, spend, "LEDGER", spend.LEDGER)
+        self.fresh()
+
+    def fresh(self):
+        """A new ledger in a new temporary folder."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.path, self.head = self.folder / "ledger.jsonl", self.folder / "head.json"
+        spend.LEDGER = self.path
         self.ledger = spend.Ledger()
         self.ledger.create()
-
-    def tearDown(self):
-        spend.LEDGER = self.old
-        self.tmp.cleanup()
 
     def fill(self, units=19):
         """Settles `units` requests of exactly USD 5 each."""
         for n in range(units):
-            name = self.ledger.reserve(f"fill/M3/{n + 1}", spend.MODEL, 925_000)
-            self.ledger.settle(name, usage(written=800_000, hour=125_000))
+            spend.send(f"fill/M3/{n + 1}", body(585_000), Api(usage(hour=585_000, output=16_000)))
 
-    def child(self, body):
+    def lose(self, unit, request, **more):
+        """A request without an answer: it stays reserved."""
+        with self.assertRaises(TimeoutError):
+            spend.send(unit, request, lost, **more)
+
+    def refuses(self, words, unit, request, **more):
+        """The request is refused, and the transport is never called."""
+        api = Api()
+        with self.assertRaisesRegex(spend.Refused, words):
+            spend.send(unit, request, api, **more)
+        self.assertEqual(api.sent, [])
+
+    def child(self, code):
         """A process of its own that works on this test's ledger."""
-        head = f"import os, sys, time\nsys.path.insert(0, {str(FOLDER)!r})\nimport spend\nfrom pathlib import Path\n" \
-               f"spend.LEDGER = Path({str(self.path)!r})\n"
-        return subprocess.Popen([sys.executable, "-B", "-c", head + body], stdout=subprocess.PIPE, text=True)
+        head = f"import os, sys, time\nsys.path[:0] = [{str(FOLDER)!r}, {str(ROOT / 'tests')!r}]\nimport spend\n" \
+               f"from pathlib import Path\nfrom test_k2_reference import body, lost\nspend.LEDGER = Path({str(self.path)!r})\n"
+        return subprocess.Popen([sys.executable, "-B", "-c", head + code], stdout=subprocess.PIPE, text=True)
 
     def test_the_planned_cases(self):
         cases = {name: (spend.planned("M3", times, cached), spend.planned("M6", times, cached))
@@ -497,221 +736,373 @@ class Spending(unittest.TestCase):
         self.assertEqual((spend.CAP, spend.UNIT_CAPS, spend.OUTPUT_LIMIT),
                          (100 * spend.USD, {"M3": 8 * spend.USD, "M6": 4 * spend.USD}, 16_000))
         self.assertEqual(7 * sum(spend.UNIT_CAPS.values()), 84 * spend.USD)
+        # The benchmark names one model: "a second model would measure something else".
+        self.assertEqual(list(spend.PRICES), [spend.MODEL])
         # The reservation is (prompt x 8 + output limit x 20) / 1,000,000 dollars: 8 is the one-hour cache write.
         self.assertEqual(spend.worst_case(110_000, 16_000, spend.MODEL), 1_200_000_000)
 
-    def test_one_hour_cache_writes_cannot_pass_the_cap(self):
-        self.fill()  # USD 95 are settled. 800,000 tokens cost USD 4 as five-minute writes and USD 6.40 as one-hour writes.
-        with self.assertRaisesRegex(spend.Refused, "under the cap"):
-            self.ledger.reserve("run1/M3/1", spend.MODEL, 800_000)
-        name = self.ledger.reserve("run1/M3/1", spend.MODEL, 585_000)
-        done = self.ledger.settle(name, usage(hour=585_000, output=16_000))
-        self.assertEqual((done["usd"], done["stop"], self.ledger.status()["left"]), (5, None, 0))
+    def test_only_a_request_with_a_known_price_is_sent(self):
+        self.fill()  # USD 5 are left of the total.
+        ephemeral = {"type": "ephemeral", "ttl": "1d"}
+        image = [{"type": "image", "source": {"type": "url", "url": "x"}}]
+        inside = [{"type": "tool_result", "tool_use_id": "t", "content": image}]
+        for unit, size in (("run1/M3/1", 585_000), ("run1/M6/1", 460_000)):
+            for fields, words in (
+                    ({"speed": "fast"}, r"body\.speed"), ({"speed": "standard"}, r"body\.speed"),
+                    ({"inference_geo": "us"}, r"body\.inference_geo"), ({"inference_geo": None}, r"body\.inference_geo"),
+                    ({"service_tier": "auto"}, r"body\.service_tier"), ({"container": "c"}, r"body\.container"),
+                    ({"fallbacks": "default"}, r"body\.fallbacks"), ({"context_management": {}}, r"body\.context_management"),
+                    ({"mcp_servers": []}, r"body\.mcp_servers"), ({"thread": {}}, r"body\.thread"),
+                    ({"tools": [{"type": "web_search_20260318", "name": "web_search"}]}, r"body\.tools\[0\]\.type"),
+                    ({"tools": [{"name": "act", "input_schema": {}, "allowed_callers": ["direct"]}]}, "allowed_callers"),
+                    ({"tool_choice": {"type": "any"}}, r"body\.tool_choice\.type"), ({"cache_control": ephemeral}, r"cache_control\.ttl"),
+                    ({"system": [{"type": "text", "text": "x", "cache_control": ephemeral}]}, r"system\[0\]\.cache_control\.ttl"),
+                    ({"output_config": {"task_budget": {"total": 1}}}, "task_budget"),
+                    ({"thinking": {"type": "enabled", "budget_tokens": 2_000}}, r"body\.thinking\.type"),
+                    ({"messages": [{"role": "user", "content": image}]}, r"messages\[0\]\.content\[0\]\.type"),
+                    ({"messages": [{"role": "user", "content": inside}]}, r"content\[0\]\.content\[0\]\.type"),
+                    ({"max_tokens": 16_001}, "at most 16000"), ({"max_tokens": 0}, "at most 16000"),
+                    ({"max_tokens": True}, r"body\.max_tokens"),
+                    ({"model": "claude-opus-9"}, "no price is known"), ({"odd": {1, 2}}, "no JSON"), ({"system": "\ud800"}, "no JSON")):
+                with self.subTest(unit=unit, fields=fields):
+                    self.refuses(words, unit, body(5_000) | fields)
+            for missing in ("inference_geo", "messages", "max_tokens", "model"):
+                self.refuses(f"no {missing}", unit, {name: value for name, value in body(5_000).items() if name != missing})
+            self.lose(unit, body(size))  # exactly the USD 5 of the total, and exactly the USD 4 of a unit of M6
+            self.refuses("under the cap", unit, body(3_000, 1))
+            self.fresh()
+
+    def test_the_drivers_request_is_sent_as_it_was_reserved(self):
+        cache = {"type": "ephemeral"}
+        request = {
+            "model": spend.MODEL, "max_tokens": 16_000, "inference_geo": "global", "service_tier": "standard_only", "stream": True,
+            "metadata": {"user_id": "u"}, "thinking": {"type": "adaptive"}, "output_config": {"effort": "medium"}, "cache_control": cache,
+            "system": [{"type": "text", "text": "You \u00e9", "cache_control": {**cache, "ttl": "5m"}}],
+            "tools": [{"name": "act", "description": "d", "input_schema": {"type": "object"}, "strict": True,
+                       "eager_input_streaming": True}],
+            "tool_choice": {"type": "auto", "disable_parallel_tool_use": True},
+            "messages": [{"role": "user", "content": "go"},
+                         {"role": "assistant", "content": [
+                             {"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "a", "citations": None},
+                             {"type": "tool_use", "id": "t", "name": "act", "input": {"keys": [1]}, "caller": {"type": "direct"}}]},
+                         {"role": "user", "content": [
+                             {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "r"}]}]}]}
+        api = Api(usage(written=100, output=10))
+        reply, booked = spend.send("run1/M3/1", request, api)
+        self.assertEqual((json.loads(api.sent[0]), len(api.sent), booked["stop"]), (request, 1, None))
+        self.assertEqual(reply["usage"], usage(written=100, output=10))
+        # The ledger holds the digest of the bytes and not the text.
+        rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual((rows[1]["body"], rows[2]["reply"]), (hashlib.sha256(api.sent[0]).hexdigest(), reply["id"]))
+        self.assertNotIn("You", self.path.read_text(encoding="utf-8"))
+
+    def test_no_request_can_cost_more_than_its_reservation(self):
+        self.fill()
+        # One more byte of prompt does not fit any more, and what was reserved is what is sent, whatever changes meanwhile.
+        self.refuses("under the cap", "run1/M3/1", body(585_001))
+        request = body(585_000)
+
+        def count(asked):
+            asked["max_tokens"] = request["max_tokens"] = 16_001
+            request["messages"][0]["content"] += "x"
+            return 10**9
+        api = Api(usage(hour=585_000, output=16_000))
+        self.assertEqual(spend.send("run1/M3/1", request, api, count)[1], {"usd": 5, "stop": None})
+        self.assertEqual((len(api.sent[0]), json.loads(api.sent[0])["max_tokens"]), (585_000 - spend.HIDDEN, 16_000))
+        self.assertEqual(self.ledger.status()["left"], 0)
+        self.refuses("under the cap", "run1/M3/2", body(3_000, 1))
+
+    def test_every_dispatch_has_its_own_reservation(self):
+        self.fill()
+        request = body(500_000)
+        self.lose("run1/M3/1", request)
+        self.refuses("under the cap", "run1/M3/2", request)
+        self.assertEqual(self.ledger.status()["reserved"], 4.32)
+
+    def test_the_bound_of_the_prompt(self):
+        def bound():
+            return json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])["prompt_tokens"]
+        for unit, counted, right in (("a/M3/1", None, 50_000), ("a/M3/2", 10_000, 12_500), ("a/M3/3", 10_001, 12_502),
+                                     ("a/M3/4", 45_000, 50_000)):
+            self.lose(unit, body(50_000), count=None if counted is None else lambda asked, counted=counted: counted)
+            self.assertEqual(bound(), right, (counted, right))
+        for counted in (0, -1, None, 1.5, True):
+            self.refuses("a count is", "a/M3/5", body(50_000), count=lambda asked, counted=counted: counted)
+        # Every character counts with its bytes. The thinking of earlier replies may stand in a signature, so their output counts too.
+        self.lose("b/M3/1", body(50_000) | {"system": "\u00e9" * 10})
+        self.assertEqual(bound(), 50_000 + len(',"system":""') + 20)
+        spend.send("b/M3/2", body(50_000), Api(usage(written=40_000, output=700)))
+        self.lose("b/M3/2", body(50_000))
+        self.assertEqual(bound(), 50_700)
 
     def test_a_settled_request_costs_what_its_usage_says(self):
-        name = self.ledger.reserve("run1/M3/1", spend.MODEL, 100_000)
-        self.assertEqual(self.ledger.status()["reserved"], 1.12)
-        done = self.ledger.settle(name, usage(new=1_000, written=9_000, read=90_000, output=1_000))
-        self.assertEqual(done, {"usd": 0.087, "stop": None})
+        seen = []
+
+        def transport(payload):
+            seen.append(self.ledger.status()["reserved"])
+            return Api(usage(new=1_000, written=9_000, read=90_000, output=1_000))(payload)
+        self.assertEqual(spend.send("run1/M3/1", body(100_000), transport)[1], {"usd": 0.087, "stop": None})
         status = self.ledger.status()
-        self.assertEqual((status["settled"], status["reserved"], status["open"]), (0.087, 0, []))
-        with self.assertRaises(spend.Refused):
-            self.ledger.settle(name, usage())
+        self.assertEqual((seen, status["settled"], status["reserved"], status["open"]), ([1.12], 0.087, 0, []))
 
     def test_one_hour_cache_writes_cost_more(self):
-        name = self.ledger.reserve("run1/M3/1", spend.MODEL, 10_000)
-        self.assertEqual(self.ledger.settle(name, usage(hour=10_000))["usd"], 0.08)
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(usage(hour=5_000)))[1]["usd"], 0.04)
         # A write without its breakdown may have been a one-hour write, so it is booked as one.
-        name = self.ledger.reserve("run1/M6/1", spend.MODEL, 10_000)
-        self.assertEqual(self.ledger.settle(name, usage(written=10_000) | {"cache_creation": None})["usd"], 0.08)
+        self.assertEqual(spend.send("run1/M6/1", body(10_000), Api(usage(written=5_000) | {"cache_creation": None}))[1]["usd"], 0.04)
 
-    def test_a_contradictory_cache_breakdown_stays_reserved(self):
-        name = self.ledger.reserve("run1/M3/1", spend.MODEL, 800_000)
+    def unknown(self, counts, **odd):
+        """A reply that cannot be booked: its request stays reserved, and nothing more is sent."""
+        self.fresh()
+        with self.assertRaisesRegex(spend.Refused, "stays reserved"):
+            spend.send("run1/M3/1", body(100_000), Api(counts, **odd))
+        status = self.ledger.status()
+        self.assertEqual((status["open"], status["reserved"], status["settled"]), (["r1"], 1.12, 0))
+        self.refuses("stopped: r1", "run1/M6/1", body(3_000))
+
+    def test_an_unknown_usage_stays_reserved_and_stops_everything(self):
         five, hour = "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"
-        for total, parts in ((0, {five: 800_000, hour: 0}), (0, {hour: 1}), (800_000, {five: 1, hour: 0}), (10, {five: 5, hour: 4}),
+        for total, parts in ((0, {five: 80_000, hour: 0}), (0, {hour: 1}), (80_000, {five: 1, hour: 0}), (10, {five: 5, hour: 4}),
                              (10, {five: 10, hour: 0, "ephemeral_1d_input_tokens": 7}), (10, {five: 10, hour: None}),
                              (10, {five: 11, hour: -1}), (10, {five: 10, hour: 0, "more": {"tokens": 7}}), (10, {}), (10, [10])):
-            with self.subTest(total=total, parts=parts), self.assertRaisesRegex(spend.Refused, "stays reserved"):
-                self.ledger.settle(name, usage() | {"cache_creation_input_tokens": total, "cache_creation": parts})
-        self.assertEqual((self.ledger.status()["open"], self.ledger.status()["settled"]), ([name], 0))
-        # An unknown field without a count says nothing about the cost.
-        parts = {five: 10, hour: 0, "ephemeral_1d_input_tokens": 0}
-        self.assertEqual(self.ledger.settle(name, usage(written=10) | {"cache_creation": parts})["usd"], 0.00005)
+            with self.subTest(total=total, parts=parts):
+                self.unknown(usage() | {"cache_creation_input_tokens": total, "cache_creation": parts})
+        once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
+        for odd in ({"output_tokens": None}, {"input_tokens": -1}, {"input_tokens": 1.5}, {"speed": "fast"}, {"inference_geo": "us"},
+                    {"service_tier": "priority"}, {"server_tool_use": {"web_search_requests": 1}}, {"new_tokens": 3}, {"new": [{"n": 1}]},
+                    {"output_tokens_details": {"thinking_tokens": 6}}, {"iterations": [once, once]},
+                    {"iterations": [once | {"type": "compaction"}]}, {"iterations": [once | {"input_tokens": 1}]}):
+            with self.subTest(odd=odd):
+                self.unknown(usage(written=10, output=5) | odd)
+        for counts in ({"none": 0}, "10"):
+            self.unknown(counts)
+
+    def test_what_a_usage_may_say_beside_its_counts(self):
+        # The fields of the API reference: an empty count, or a second look at a count that has its price already.
+        once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
+        more = {"service_tier": "standard", "inference_geo": "global", "speed": "standard", "output_tokens_details": {"thinking_tokens": 4},
+                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "iterations": [once], "new": {"n": 0, "word": "x"}}
+        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", dict.fromkeys(more))):
+            self.assertIsNone(spend.send(unit, body(100_000), Api(usage(written=10, output=5) | fields))[1]["stop"])
+
+    def test_a_reply_settles_only_its_own_reservation(self):
+        self.fill()
+        self.assertIsNone(spend.send("run1/M6/1", body(3_000, 300), Api(usage(new=100, output=100), name="msg_same"))[1]["stop"])
+        # The same reply comes again, for an expensive request: that one stays reserved, so no third request fits.
+        with self.assertRaisesRegex(spend.Refused, "msg_same was booked before.*stays reserved"):
+            spend.send("run1/M3/1", body(580_000), Api(usage(new=100, output=100), name="msg_same"))
+        self.assertEqual((self.ledger.status()["open"], self.ledger.status()["reserved"]), (["r21"], 4.96))
+        self.refuses("stopped", "run1/M3/2", body(3_000))
+
+    def test_two_exchanged_replies_settle_nothing(self):
+        api, found = Api(usage(new=1_000, output=100)), []
+
+        def first(payload):
+            """While this request is on its way a second one goes out, and each gets the other's reply."""
+            def second(other):
+                found.append(api(other))
+                return api(payload)
+            with self.assertRaisesRegex(spend.Refused, "belongs to another request"):
+                spend.send("run1/M6/1", body(20_000), second)
+            return found[0]
+        with self.assertRaisesRegex(spend.Refused, "belongs to another request"):
+            spend.send("run1/M3/1", body(100_000), first)
+        status = self.ledger.status()
+        self.assertEqual((status["open"], status["settled"], status["reserved"]), (["r1", "r2"], 0, 1.6))
+        for odd in ({"tag": "0" * 64}, {"model": "claude-haiku-5-5"}):
+            self.unknown(usage(new=1), **odd)
+        for answer in (None, {"id": "msg_1"}, ("x",), ("x", {}), 5):
+            self.fresh()
+            with self.assertRaisesRegex(spend.Refused, "stays reserved"):
+                spend.send("run1/M3/1", body(100_000), lambda payload, answer=answer: answer)
+        for reply in (None, {}, {"id": ""}, {"id": 5, "model": spend.MODEL, "usage": usage()}):
+            self.fresh()
+            with self.assertRaisesRegex(spend.Refused, "has no id.*stays reserved"):
+                spend.send("run1/M3/1", body(100_000), lambda payload, reply=reply: (hashlib.sha256(payload).hexdigest(), reply))
 
     def test_a_changed_price_table_never_reprices_an_open_reservation(self):
         old = spend.PRICES
         self.addCleanup(setattr, spend, "PRICES", old)
         cheaper = {spend.MODEL: {name: rate // 2 for name, rate in old[spend.MODEL].items()}}
-        first = self.ledger.reserve("run1/M3/1", spend.MODEL, 100_000)
-        spend.PRICES = cheaper
-        self.assertEqual(self.ledger.settle(first, usage(written=100_000, output=1_000))["usd"], 0.52)
-        spend.PRICES = old
-        # Another process with another table: its reservation keeps its rates here, also when this table lacks the model.
-        child = self.child(f"spend.PRICES = {cheaper!r}\nprint(spend.Ledger().reserve('run1/M3/2', spend.MODEL, 100_000))\n")
-        second = child.communicate(timeout=60)[0].strip()
-        self.assertEqual((second, self.ledger.status()["reserved"]), ("r2", 0.56))
-        spend.PRICES = {}
-        self.assertEqual(self.ledger.settle(second, usage(written=100_000, output=1_000))["usd"], 0.26)
+
+        def repriced(table):
+            def transport(payload):
+                spend.PRICES = table
+                return Api(usage(written=80_000, output=1_000))(payload)
+            return transport
+        self.assertEqual(spend.send("run1/M3/1", body(100_000), repriced(cheaper))[1]["usd"], 0.42)
+        self.assertEqual(spend.send("run1/M3/2", body(100_000), repriced({}))[1]["usd"], 0.21)
 
     def test_the_cap_holds_under_concurrent_reservations(self):
         self.fill()  # USD 95 are settled; one more request of USD 4.32 fits, two do not.
-        go = Path(self.tmp.name) / "go"
-        body = f"while not Path({str(go)!r}).exists(): time.sleep(0.001)\n" \
-               "try: print(spend.Ledger().reserve(UNIT, spend.MODEL, 500_000))\n" \
+        go = self.folder / "go"
+        code = f"while not Path({str(go)!r}).exists(): time.sleep(0.001)\n" \
+               "try: spend.send(UNIT, body(500_000), lost)\n" \
+               "except TimeoutError: print('sent')\n" \
                "except spend.Refused as error: print('refused:', error)\n"
-        children = [self.child(f"UNIT = 'run1/M3/{n}'\n" + body) for n in range(1, 5)]
+        children = [self.child(f"UNIT = 'run1/M3/{n}'\n" + code) for n in range(1, 5)]
         go.touch()
         said = [child.communicate(timeout=60)[0].strip() for child in children]
-        self.assertEqual(sorted(line.split(":")[0] for line in said), ["r20", "refused", "refused", "refused"], said)
+        self.assertEqual(sorted(line.split(":")[0] for line in said), ["refused", "refused", "refused", "sent"], said)
         self.assertTrue(all("under the cap" in line for line in said if line.startswith("refused")), said)
         status = self.ledger.status()
-        self.assertEqual((status["settled"], status["reserved"]), (95, 4.32))
+        self.assertEqual((status["settled"], status["reserved"], status["open"]), (95, 4.32, ["r20"]))
 
     def test_the_cap_holds_after_a_crash_between_reservation_and_settlement(self):
         self.fill()
-        child = self.child("print(spend.Ledger().reserve('run1/M3/1', spend.MODEL, 500_000), flush=True)\nos._exit(3)\n")
-        self.assertEqual((child.communicate(timeout=60)[0].strip(), child.returncode), ("r20", 3))
-        again = spend.Ledger()
-        self.assertEqual(again.status()["open"], ["r20"])
-        with self.assertRaisesRegex(spend.Refused, "under the cap"):
-            again.reserve("run1/M3/2", spend.MODEL, 500_000)
-        # Once its usage is known the reservation is settled, and only the real cost stays.
-        self.assertEqual(again.settle("r20", usage(written=100_000))["usd"], 0.5)
-        self.assertEqual(again.reserve("run1/M3/2", spend.MODEL, 500_000), "r21")
+        child = self.child("spend.send('run1/M3/1', body(500_000), lambda payload: os._exit(3))\n")
+        child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 3)
+        self.assertEqual(spend.Ledger().status()["open"], ["r20"])
+        self.refuses("under the cap", "run1/M3/2", body(500_000))
 
     def test_a_process_that_dies_with_the_lock_frees_it(self):
         child = self.child("with spend.locked(spend.LEDGER): os._exit(3)\n")
         child.communicate(timeout=60)
-        self.assertEqual(self.ledger.status()["left"], 100)
-
-    def test_a_timed_out_request_stays_reserved(self):
-        name = self.ledger.reserve("run1/M6/1", spend.MODEL, 100_000)
-        for unknown in (None, {}, usage() | {"output_tokens": None}, usage(new=-1), usage(new=1.5),
-                        usage(written=1) | {"cache_creation": {"ephemeral_1h_input_tokens": 2}}):
-            with self.assertRaisesRegex(spend.Refused, "stays reserved"):
-                self.ledger.settle(name, unknown)
-        self.assertEqual((spend.Ledger().status()["open"], spend.Ledger().status()["reserved"]), ([name], 1.12))
+        self.assertEqual((child.returncode, self.ledger.status()["left"]), (3, 100))
 
     def test_the_unit_caps(self):
         for n in range(3):
-            self.ledger.reserve("run1/M6/1", spend.MODEL, 100_000)
-        with self.assertRaisesRegex(spend.Refused, "a unit of M6"):  # 4 x 1.12 is more than 4
-            self.ledger.reserve("run1/M6/1", spend.MODEL, 100_000)
-        self.ledger.reserve("run1/M6/2", spend.MODEL, 100_000)
+            self.lose("run1/M6/1", body(100_000))
+        self.refuses("a unit of M6", "run1/M6/1", body(100_000))  # 4 x 1.12 is more than 4
+        self.lose("run1/M6/2", body(100_000))
         for unit in ("run1/M1/1", "run1/M30/1", "M3", "run1/M3/0", "../M3/1"):
-            with self.assertRaisesRegex(spend.Refused, "no paid unit"):
-                self.ledger.reserve(unit, spend.MODEL, 1_000)
+            self.refuses("no paid unit", unit, body(3_000))
 
     def test_no_cache_read_from_the_second_request_on_stops_the_unit(self):
-        first = self.ledger.reserve("run1/M3/1", spend.MODEL, 12_000)
-        self.assertIsNone(self.ledger.settle(first, usage(written=12_000, output=100))["stop"])
-        second = self.ledger.reserve("run1/M3/1", spend.MODEL, 14_500)
-        self.assertIn("no cache read", self.ledger.settle(second, usage(written=14_500, output=100))["stop"])
-        with self.assertRaisesRegex(spend.Refused, "stopped: no cache read"):
-            spend.Ledger().reserve("run1/M3/1", spend.MODEL, 17_000)
-        self.ledger.reserve("run1/M6/1", spend.MODEL, 12_000)  # another unit goes on
+        self.assertIsNone(spend.send("run1/M3/1", body(12_000), Api(usage(written=9_000, output=100)))[1]["stop"])
+        self.assertIn("no cache read", spend.send("run1/M3/1", body(14_500), Api(usage(written=12_000, output=100)))[1]["stop"])
+        self.refuses("stopped: no cache read", "run1/M3/1", body(17_000))
+        self.lose("run1/M6/1", body(12_000))  # another unit goes on
 
     def test_a_usage_above_its_reservation_is_booked_and_stops_everything(self):
-        name = self.ledger.reserve("run1/M3/1", spend.MODEL, 10_000)
-        done = self.ledger.settle(name, usage(written=20_000, output=100))
+        done = spend.send("run1/M3/1", body(10_000), Api(usage(written=20_000, output=100)))[1]
         self.assertEqual((done["usd"], done["stop"]), (0.102, "r1 used more than its reservation"))
-        with self.assertRaisesRegex(spend.Refused, "used more"):
-            self.ledger.reserve("run1/M6/1", spend.MODEL, 1_000)
-
-    def test_an_unknown_model_or_size_is_refused(self):
-        with self.assertRaisesRegex(spend.Refused, "no price is known"):
-            self.ledger.reserve("run1/M3/1", "claude-opus-9", 1_000)
-        for prompt, output in ((0, 16_000), (-1, 16_000), (1.5, 16_000), (True, 16_000), (1_000, 16_001), (1_000, 0)):
-            with self.assertRaises(spend.Refused):
-                self.ledger.reserve("run1/M3/1", spend.MODEL, prompt, output)
-        self.assertEqual(self.ledger.status()["units"], {})
+        self.refuses("used more", "run1/M6/1", body(3_000))
 
     def test_the_credit_that_is_left_only_makes_it_stricter(self):
-        with self.assertRaisesRegex(spend.Refused, "credit that is left"):
-            self.ledger.reserve("run1/M3/1", spend.MODEL, 100_000, credit_left="1.11")
-        self.ledger.reserve("run1/M3/1", spend.MODEL, 100_000, credit_left="1.12")
-        with self.assertRaisesRegex(spend.Refused, "credit that is left"):  # the open one counts too
-            self.ledger.reserve("run1/M3/1", spend.MODEL, 100_000, credit_left="2.23")
-        self.fill(18)
-        self.ledger.reserve("run1/M3/2", spend.MODEL, 925_000)
-        with self.assertRaisesRegex(spend.Refused, "under the cap"):
-            self.ledger.reserve("run1/M3/3", spend.MODEL, 925_000, credit_left="1000000")
+        self.refuses("credit that is left", "run1/M3/1", body(100_000), credit_left="1.11")
+        self.lose("run1/M3/1", body(100_000), credit_left="1.12")
+        self.refuses("credit that is left", "run1/M3/1", body(100_000), credit_left="2.23")  # the open one counts too
+        self.fill()
+        self.refuses("under the cap", "run1/M3/3", body(585_000), credit_left="1000000")
 
     def test_a_damaged_or_missing_ledger_refuses_everything(self):
-        name = self.ledger.reserve("run1/M3/1", spend.MODEL, 100_000)
-        good = self.path.read_bytes()
+        self.lose("run1/M3/1", body(100_000))
+        good, mark = self.path.read_bytes(), self.head.read_bytes()
         lines = good.splitlines(keepends=True)
         for what, raw in (("cut off", good[:-20]), ("no line end", good[:-1]), ("empty", b""), ("no first line", lines[1]),
                           ("a changed amount", good.replace(b'"nano":1120000000', b'"nano":1120000')),
                           ("another id", good.replace(b'"r1"', b'"r2"')), ("other bytes", b"\xff\xfe\n")):
             with self.subTest(what):
                 self.path.write_bytes(raw)
-                for call in (lambda: self.ledger.reserve("run1/M3/1", spend.MODEL, 1_000),
-                             lambda: self.ledger.settle(name, usage()), self.ledger.status):
-                    self.assertRaises(spend.Damaged, call)
-                self.assertEqual(self.path.read_bytes(), raw)
+                self.refuses("damaged", "run1/M3/1", body(3_000))
+                self.assertRaises(spend.Damaged, self.ledger.status)
+                self.assertEqual((self.path.read_bytes(), self.head.read_bytes()), (raw, mark))
         self.path.unlink()
-        self.assertRaises(spend.Damaged, self.ledger.status)
+        self.refuses("there is no ledger", "run1/M3/1", body(3_000))
+        with self.assertRaisesRegex(spend.Refused, "exists already"):  # its head shows that there was one
+            self.ledger.create()
         self.path.write_bytes(good)
-        self.assertEqual(self.ledger.status()["open"], [name])
+        self.assertEqual(self.ledger.status()["open"], ["r1"])
         with self.assertRaisesRegex(spend.Refused, "exists already"):
             self.ledger.create()
 
-    def test_the_ledger_has_one_place_that_git_ignores(self):
-        self.assertEqual(self.old.parts[-3:], ("work", "k2-runs", "spend-ledger.jsonl"))
-        self.assertEqual(self.old, spend.ledger_path())
-        self.assertIn("work/", (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines())
+    def test_a_ledger_that_lost_its_end_is_refused(self):
+        self.fill(18)
+        old, early = self.path.read_bytes(), self.head.read_bytes()
+        spend.send("run1/M3/1", body(585_000), Api(usage(hour=585_000, output=16_000)))
+        settled = self.path.read_bytes()
+        self.lose("run1/M3/2", body(585_000))
+        whole, mark = self.path.read_bytes(), self.head.read_bytes()
+        # Without its last reservation, with half of a pair, an older copy without the pair, and only the first line.
+        lines = whole.splitlines(keepends=True)
+        for raw in (settled, b"".join(lines[:-2]), old, lines[0]):
+            self.path.write_bytes(raw)
+            self.refuses("shorter than its head", "run1/M3/3", body(3_000))
+        self.path.write_bytes(whole)
+        for raw, words in ((None, "has no head"), (b"", "damaged"), (b"{}", "damaged"), (early, "beyond its head"),
+                           (mark.replace(b'"records":40', b'"records":39'), "differs from its head"),
+                           (mark.replace(b'"chain":"', b'"chain":"0'), "differs from its head")):
+            self.head.unlink(missing_ok=True)
+            if raw is not None:
+                self.assertNotEqual(raw, mark)
+                self.head.write_bytes(raw)
+            with self.subTest(raw=raw):
+                self.refuses(words, "run1/M3/3", body(3_000))
+        self.head.write_bytes(mark)
+        self.assertEqual(self.ledger.status()["left"], 0)
 
-    def test_a_ledger_belongs_to_one_checkout_and_its_worktrees(self):
-        root = Path(self.tmp.name).resolve()
-        for name in ("one", "two", "linked"):
-            folder = root / name / "renderer" / "shell" / "k2_reference"
+    def test_a_crash_between_the_record_and_its_head_loses_nothing(self):
+        self.fill()
+        mark = self.head.read_bytes()
+        child = self.child("os.replace = lambda *names: os._exit(3)\n"
+                           "spend.send('run1/M3/1', body(585_000), lambda payload: print('sent', flush=True))\n")
+        self.assertEqual((child.communicate(timeout=60)[0], child.returncode, self.head.read_bytes()), ("", 3, mark))
+        # The record is there and counts. Reading moves the head on, so this record cannot be lost afterwards either.
+        whole = self.path.read_bytes()
+        self.assertEqual((self.ledger.status()["open"], self.ledger.status()["left"]), (["r20"], 0))
+        self.path.write_bytes(b"".join(whole.splitlines(keepends=True)[:-1]))
+        self.refuses("shorter than its head", "run1/M3/2", body(3_000))
+
+    def test_every_checkout_shares_the_one_budget(self):
+        self.assertEqual(HOME_LEDGER, Path.home() / ".magic600" / "k2-spend" / "ledger.jsonl")
+        home = self.folder / "home"
+        home.mkdir()
+        for name in ("one", "two"):
+            folder = self.folder / name / "renderer" / "shell" / "k2_reference"
             folder.mkdir(parents=True)
             (folder / "spend.py").write_text(text("spend.py"), encoding="utf-8")
-        own = root / "one" / ".git" / "worktrees" / "linked"
-        own.mkdir(parents=True)
-        (own / "commondir").write_text("../..\n", encoding="utf-8")
-        (root / "linked" / ".git").write_text(f"gitdir: {own.as_posix()}\n", encoding="utf-8")
-        (root / "two" / ".git").mkdir()
+            (self.folder / name / ".git").mkdir()
 
-        def run(name, *words):
-            """What `spend.py` says to these words in one of the three trees, or to one reservation there."""
-            folder = root / name / "renderer" / "shell" / "k2_reference"
-            code = "import sys\nsys.path.insert(0, sys.argv[1])\nimport spend\n" \
-                   "try: print(spend.Ledger().reserve('run1/M3/1', spend.MODEL, 1_000))\n" \
+        def start(name, *words):
+            """`spend.py` with these words in one of the two checkouts, or a lost request there. The home folder is this test's."""
+            folder = self.folder / name / "renderer" / "shell" / "k2_reference"
+            code = "import sys\nsys.path.insert(0, sys.argv[1])\nimport spend\nsys.path.append(sys.argv[2])\n" \
+                   "from test_k2_reference import body, lost\n" \
+                   "try: spend.send(sys.argv[3], body(925_000), lost)\n" \
+                   "except TimeoutError: print('sent')\n" \
                    "except spend.Refused as error: print('refused:', error)\n"
-            call = [str(folder / "spend.py"), *words] if words else ["-c", code, str(folder)]
-            return subprocess.run([sys.executable, "-B", *call], capture_output=True, text=True, timeout=60).stdout.strip()
-        ledger = Path("work", "k2-runs", "spend-ledger.jsonl")
-        self.assertEqual((run("one", "create"), run("one"), run("linked")), ("the ledger is ready", "r1", "r2"))
-        self.assertFalse((root / "linked" / "work").exists())
-        self.assertIn("there is no ledger", run("two"))
-        # A copied ledger would give the second checkout a cap of its own from there on.
-        (root / "two" / ledger).parent.mkdir(parents=True)
-        (root / "two" / ledger).write_bytes((root / "one" / ledger).read_bytes())
-        for words in ((), ("status",)):
-            self.assertIn("made in another checkout", run("two", *words))
-        self.assertNotIn(root.name, (root / "one" / ledger).read_text(encoding="utf-8"))
+            call = [str(folder / "spend.py"), *words] if words else ["-c", code, str(folder), str(ROOT / "tests"), f"{name}/M3/1"]
+            return subprocess.Popen([sys.executable, "-B", *call], stdout=subprocess.PIPE, text=True, cwd=self.folder,
+                                    env={**os.environ, "HOME": str(home), "USERPROFILE": str(home)})
 
-    def test_the_texts_say_what_the_ledger_covers(self):
+        def said(child):
+            return child.communicate(timeout=60)[0].strip()
+        self.assertIn("there is no ledger", said(start("one", "status")))
+        self.assertEqual(said(start("one", "create")), "the ledger is ready")
+        self.assertIn("exists already", said(start("two", "create")))
+        self.assertEqual(sorted(path.name for path in home.rglob("*.json*")), ["head.json", "ledger.jsonl"])
+        # Twelve requests of USD 7.72 fit under the cap. Both checkouts ask for the last one of them at once.
+        spend.LEDGER = home / ".magic600" / "k2-spend" / "ledger.jsonl"
+        for n in range(11):
+            self.lose(f"fill/M3/{n + 1}", body(925_000))
+        both = [start("one"), start("two")]
+        self.assertEqual(sorted(said(child).split(":")[0] for child in both), ["refused", "sent"])
+        self.assertEqual(len(spend.Ledger().status()["open"]), 12)
+
+    def test_the_texts_say_what_the_guard_promises(self):
         packet, module = " ".join(text("packet.md").split()), " ".join(spend.__doc__.split())
-        self.assertIn("Paid runs start only from the main checkout", packet)
-        self.assertIn("one checkout with its worktrees", packet)
-        self.assertIn("one checkout with its worktrees", module)
-        self.assertNotIn("one machine", module)
+        for words in ("reaches the API only through `spend.send`", "one budget for each user of a machine", "second, independent lock",
+                      "The owner sets it before run 1", "platform.claude.com/spending/spend-limits"):
+            self.assertTrue(words in packet, words)
+        self.assertTrue("edits both files by hand" in module)
+        for stale in ("main checkout", "Ledger.reserve", "Ledger.settle", "worktree"):
+            self.assertFalse(stale in packet + module, stale)
 
 
 class Imports(unittest.TestCase):
     def test_the_code_reads_no_environment_and_opens_no_connection(self):
-        allowed = {"__future__", "argparse", "contextlib", "decimal", "fcntl", "functools", "hashlib", "json", "math", "msvcrt", "os",
-                   "pathlib", "re", "sys", "time"}
+        allowed = {"__future__", "argparse", "collections.abc", "contextlib", "decimal", "fcntl", "functools", "hashlib",
+                   "itertools", "json", "math", "msvcrt", "os", "pathlib", "re", "sys", "time"}
         for name in ("check.py", "spend.py"):
             tree = ast.parse(text(name))
             found = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names} \
                 | {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
             self.assertLessEqual(found, allowed, name)
             used = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
-            self.assertFalse(used & {"environ", "getenv", "putenv", "system", "popen", "home", "expanduser", "expandvars"}, name)
+            banned = {"environ", "getenv", "putenv", "system", "popen", "expanduser", "expandvars", "home"}
+            # The home folder holds the one ledger of all checkouts.
+            self.assertFalse(used & (banned - {"home"} if name == "spend.py" else banned), name)
 
 
 if __name__ == "__main__":

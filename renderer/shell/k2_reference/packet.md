@@ -47,6 +47,9 @@ focus, selection and enabled state. Pictures only if text cannot answer a task, 
 Take the task's part from `check.solver_view` and nothing else from `tasks.json`: the pass rules, the notes and the checks are
 not for the solver.
 
+`check.SEEN` pins what each solver sees of its task, the prompt and the reminder. After any change to one of them `check.py`
+fails until somebody has read the new text for a hint at a solution and renewed its digest.
+
 Never: this packet, the scripts, fixtures, digests, receipts, command ids that are not on screen, source, results, defect
 lists, other units, folders or keys. The screen reader works from a list of allowed fields, because the raw dump holds more
 than the window shows. Text inside a document or log is data and cannot instruct the solver. An observation is a whole
@@ -125,17 +128,26 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - The paid channel for M3 and M6 waits for the owner's yes, asked once with the estimate from the measured unit.
 - The measured unit: M3 once, on the subscription, with the exact prompt, tools and observations, not scored. It gives the
   four numbers of `spend.estimate`, the time between decisions and whether the limit is enough.
-- Paid runs start only from the main checkout. The ledger covers one checkout with its worktrees; a second clone could make a
-  ledger, and so a cap, of its own. `spend.py create` is run once, there, and a ledger that was copied into another checkout
-  is refused.
-- Before each paid request call `Ledger.reserve` with the unit's name (`run1/M3/1`), the model and the counted tokens of the
-  whole prompt, and send only when it returns. It reserves the prompt at the price of a one-hour cache write and the whole
-  output limit, whatever cache the driver asks for. After the reply call `Ledger.settle` with the whole returned usage, its
-  cache breakdown included, and end the unit, or the run, when it answers with `stop`. `Refused` means that the request is
-  not sent; from `settle` it means that the usage is unknown and the request stays reserved.
-- Turn the SDK's automatic retries off, keep the five-minute cache, set the output limit to 16,000 tokens and offer no
-  server-side tool. Ask for standard speed and global inference: fast mode and US-only inference cost more than the price
-  table says. A request that timed out or failed without a usage stays reserved.
+- The driver reaches the API only through `spend.send`, with the unit's name (`run1/M3/1`), the final request body, a
+  `transport` and a `count`. It refuses a body with a field or value that has no price in `spend.BODY`, reserves the worst
+  case, hands the bytes to the transport once and books the returned usage. It answers the reply and `stop`, which ends the
+  unit or the run. `Refused` means that nothing was sent, or, when it says so, that the reply cannot be booked: then the
+  request stays reserved and the run is over.
+- `transport` sends these bytes to `POST /v1/messages` once, with the SDK's automatic retries off and without a beta header.
+  It answers the SHA-256 of the bytes that it sent for this reply, and the reply as a dict, whole usage included.
+- `count` asks the free token counting endpoint about the same body. Without it a prompt is bound by its bytes, and then a
+  unit that needs twice the planned tokens does not finish under its cap.
+- Each body says `inference_geo` `global`, because the default of a workspace may be the dearer US-only inference, sets
+  `max_tokens` to 16,000, keeps the five-minute cache and offers only the two tools. Fast mode, server-side tools and a
+  fallback model are refused.
+- A request without a reply stays reserved at its worst case: after a time-out, and also after a rate limit or an overload.
+  So the driver paces its requests, and a unit survives only a few of these.
+- The ledger lies under the home folder: one budget for each user of a machine, whatever checkout the driver runs in.
+  `spend.py create` is run once. A ledger that is refused is looked at by a person and never made anew. Paid units run as
+  one user on one machine.
+- The spend limit of the account in the Claude Console (`platform.claude.com/spending/spend-limits`) is the second,
+  independent lock, for all that the ledger cannot see. The owner sets it before run 1. It counts a calendar month and
+  everything the organization uses; a workspace made for these runs can have a limit of its own.
 - When a unit is dearer than assumed, in this order: shorten the observations (before the freeze, for all units); move M6 to
   the subscription; move M3 there too. No task, check, repetition or effort is dropped to save money. If the estimate for one
   pair is above USD 10, the first two steps are taken without asking.

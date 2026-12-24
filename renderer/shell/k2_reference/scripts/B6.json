@@ -50,7 +50,10 @@
     "layout": [null, null],
     "check": ["A second session with a folder of its own.", "The original's digest is unchanged."]
    },
-   "disagrees": "The command table gives session.practice a confirm gate and a journal entry; the text names neither."
+   "disagrees": {
+    "answer": "The command table gives session.practice a confirm gate; the text names no confirmation.",
+    "undo": "The command table gives session.practice a journal entry; the text names none."
+   }
   },
   {
    "id": "2a",
@@ -98,7 +101,7 @@
     "layout": [null, null],
     "check": ["Passed, bound to these bytes."]
    },
-   "disagrees": "ADR-D03.39 gives compile the key Ctrl+B; the frozen key map file has no such binding."
+   "disagrees": {"key": "ADR-D03.39 gives compile the key Ctrl+B; the frozen key map file has no such binding."}
   },
   {
    "id": "3b",
