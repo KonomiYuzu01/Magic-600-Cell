@@ -3,7 +3,7 @@ id: owner-decisions-2026-12-24-k2-planning-first
 type: decision
 status: verified
 visibility: public
-summary: Owner decision of 24 December 2026 - K2's wiring starts only after the planning round ends with the owner's picks on a complete web page with animated drawings; icons, fewer words, colour and material feel, light fog and shaders get very detailed options there; the customisation layer is built together with the wiring; the USD 100 Claude credit pays only part of the solver agent and is spent sparingly.
+summary: Owner decision of 24 December 2026 - K2's wiring starts only after the planning round ends with the owner's picks on a complete web page with animated drawings; icons, fewer words, colour and material feel, light fog and shaders get very detailed options there; the customisation layer is built together with the wiring; the options include large changes to the ADRs, the layout, both theme families and the scenes; the USD 100 Claude credit pays only part of the solver agent and is spent sparingly.
 related: [owner-decisions-2026-12-24-k2-start, owner-decisions-2026-12-11-customisation-overlay, owner-decisions-2026-12-09-k2-waits-for-taste-lab, owner-decisions-2026-12-09-k2-render-core, owner-decisions-2026-12-23-final-sprint, owner-decisions-2026-12-07-adr-d03-a4]
 supersedes: []
 claims:
@@ -12,6 +12,8 @@ claims:
   - {id: k2-fog-and-shaders-in, evidence_kind: decision, checked_at: 2026-12-24}
   - {id: k2-customisation-with-wiring, evidence_kind: decision, checked_at: 2026-12-24}
   - {id: k2-claude-credit-part, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-large-changes-offered, evidence_kind: decision, checked_at: 2026-12-24}
+  - {id: k2-rewards-and-levels, evidence_kind: decision, checked_at: 2026-12-24}
 ---
 
 # Owner decision: K2 plans first, then wires (24 December 2026)
@@ -53,6 +55,22 @@ The layer needs no new syntax, so `6cs-1` and `c600-ir-1` stay frozen, and the l
 
 The USD 100 of Claude Platform credit pays only for a part of the solver agent, and its use is to be optimised. The hard cap in code
 and the one reported estimate of [23 December](owner-decisions-2026-12-23-final-sprint.md) stay.
+
+## Large changes are offered (k2-large-changes-offered)
+
+"Do not be sparing with large changes to the ADRs; the options should include such choices." The owner said the same of the overall layout,
+of the Graphite and Paper theme families and of the three scenes, and asked that enough reference material is gathered before options and
+recommendations are written. An option that changes a frozen clause names it. ADR-D01, ADR-D02 and ADR-D03 stay frozen until the owner picks
+such an option; the change is then recorded and the ADR revised.
+
+The owner likes the icons and the interface of FL Studio, "complex and contained" and good to look at. It is a reference, not the main
+inspiration.
+
+## Sound, rewards and learning by levels (k2-rewards-and-levels)
+
+The round also covers the concrete content of sound, of the rewards and of learning as levels to be passed. The owner recalled that earlier
+programs congratulated in a window once the puzzle was fully solved. That is an option on the page, not yet a decision: the reward rule of
+[2 October](owner-decisions-2026-10-02-design.md), small, in place and never modal, stands until the owner picks otherwise.
 
 ## Not decided here
 
