@@ -167,7 +167,7 @@ internal sealed class LabScripts
         Queue.Finished += item =>
         {
             if (tasks.Remove(item.Id, out int task)) feedback.Finish(task, true);
-            RunEntry(item.Command);
+            RunEntry(item.Command, item.Echo);
         };
         Queue.Changed += () => { if (GodotObject.IsInstanceValid(List)) List.Refresh(); };
         // ADR-D03 D13: a mounted notebook shows each cell's run and result as they change.
@@ -313,15 +313,12 @@ internal sealed class LabScripts
     private string Argument(ScriptEntry entry) => programs.First(p => p.Id == entry.Program).Source.Split('\n')[entry.Line - 1].Contains("ring: Nat") ? tuner["ring"] : "";
 
     // The .6cs line a command-layer action is echoed as in the console log (ADR-D01.57). K2 P0 (R5 of ADR-D03's
-    // acceptance): the echo says that a call ran, and a script row's comes before its run, so one that the package policy
-    // refuses now is not echoed.
+    // acceptance): the echo says that a call ran, so a program's entry is echoed when its run starts (RunEntry), not here.
     public void Echo(string command, string? argument)
     {
         if (quiet || command is "command.find" or "help.open" or "transient.close" or PaletteSelection.ShowAllRow || command.StartsWith("radial.", StringComparison.Ordinal)) return;
-        ScriptEntry? entry = Find(command);
-        if (entry != null && PolicyRefusal(entry) != null) return;
-        string word = entry != null ? entry.Program + "." + entry.Name : command;
-        feedback.Log(argument == null ? word + "();" : $"{word}(\"{argument}\");");
+        if (command.StartsWith("script.", StringComparison.Ordinal) && !BuiltIn(command)) return;
+        feedback.Log(argument == null ? command + "();" : $"{command}(\"{argument}\");");
     }
 
     // A program's text changed, in the editor or in a notebook cell: its entry points, its problems and what its
@@ -398,8 +395,9 @@ internal sealed class LabScripts
         ProgramEdited(edited, true);
     }
 
-    // Every run goes through the visible queue; the lab's own script commands act at once.
-    public void Start(string command)
+    // Every run goes through the visible queue; the lab's own script commands act at once. The run takes the echo of its call
+    // with it to its turn; a typed line's run has none, because the console holds the line as it was typed.
+    public void Start(string command, string? argument = null)
     {
         switch (command)
         {
@@ -417,7 +415,7 @@ internal sealed class LabScripts
         (int first, int last) = SixCsService.Region(programs.First(p => p.Id == entry.Program).Source, entry.Line);
         // ADR-D03 D13: the notebook cell's text at this run, so a later edit of the cell is said on its result.
         if (entry.Program == NotebookModule && CellsOf(programs.First(p => p.Id == entry.Program)).FirstOrDefault(c => c.Entry?.Command == command) is { } cell) cellRuns.Ran(cell);
-        RunItem item = Queue.Enqueue(entry, first, last); failed.Remove(command);
+        RunItem item = Queue.Enqueue(entry, first, last, quiet ? null : CallLine.Echo(entry.Program + "." + entry.Name, argument)); failed.Remove(command);
         tasks[item.Id] = feedback.Start($"{entry.Program}.{entry.Name}", "script", entry.Kind != ScriptKind.View).Id;
     }
 
@@ -440,23 +438,23 @@ internal sealed class LabScripts
         if (count > 0) Say(ConsoleKind.Echo, $"aborted {count} run(s)");
     }
 
-    // Why the package policy refuses the entry now (PackageStore.PreviewRefusal), or null; a program of the solver's own has none.
-    private string? PolicyRefusal(ScriptEntry entry) => PackageOf(entry.Program) is { } package ? PackageStore.PreviewRefusal(package, entry.Kind, Solving) : null;
-
-    // Refuses an entry that the policy refuses now, as a refused preview with its reason, and says whether it did.
+    // Refuses an entry that the package policy refuses now (PackageStore.PreviewRefusal), as a refused preview with its
+    // reason, and says whether it did. A program of the solver's own is never refused here.
     private bool Refused(string command, ScriptEntry entry)
     {
-        if (PolicyRefusal(entry) is not { } refusal) return false;
-        failed.Add(command); demo.Refuse($"{entry.Program}.{entry.Name}(ring {tuner["ring"]})", PackageOf(entry.Program)!.File, refusal);
+        if (PackageOf(entry.Program) is not { } package || PackageStore.PreviewRefusal(package, entry.Kind, Solving) is not { } refusal) return false;
+        failed.Add(command); demo.Refuse($"{entry.Program}.{entry.Name}(ring {tuner["ring"]})", package.File, refusal);
         Say(ConsoleKind.Lock, refusal); List.Refresh(); return true;
     }
 
-    public void RunEntry(string command)
+    public void RunEntry(string command, string? echo = null)
     {
         if (Find(command) is not { } entry) { Fail(command + ": its program no longer exports it"); return; }
         ran.Add(command);
-        // Asked again when the run's turn comes: a solving session may have begun since it joined the queue.
+        // Asked again when the run's turn comes: a solving session may have begun since it joined the queue. The call is echoed
+        // only here, after the answer and before the run's own lines.
         if (Refused(command, entry)) return;
+        if (echo != null) feedback.Log(echo);
         switch (command)
         {
             case "script.sweep.ring":

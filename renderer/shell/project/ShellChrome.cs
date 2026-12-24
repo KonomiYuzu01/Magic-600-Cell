@@ -486,8 +486,8 @@ public sealed class ShellChrome
                 return;
             }
             // K2 P0 (R5 of ADR-D03's acceptance): the console's echo says that a call ran, so it follows the row's handler,
-            // and a call that its handler refused is not echoed. A script row writes its results into the console while
-            // it runs, so its call stands before them.
+            // and a call that its handler refused is not echoed. A script row's own commands are echoed first; a program's
+            // run is echoed at its turn (LabScripts).
             bool script = command.StartsWith("script.", StringComparison.Ordinal); int saidBefore = frame.Said;
             if (script) Echo(command, argument);
             long sentBefore = Sent();
@@ -1271,6 +1271,9 @@ public sealed class ShellChrome
     // release, from the preview, the host keys, the keymap and the session.
     private readonly TypedRun _typed = new();
     private readonly HashSet<Key> _stray = new();
+    // When the last frame's process step began: a key is timed when it is handled, so a long frame hides when it was pressed.
+    private double _steppedAt;
+    internal void Stepped() => _steppedAt = Time.GetTicksMsec() / 1000.0;
 
     private void ReadTyping(InputEvent input)
     {
@@ -1280,12 +1283,12 @@ public sealed class ShellChrome
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
         var owner = Frame.GetViewport()?.GuiGetFocusOwner();
         var field = owner is LineEdit or TextEdit;
-        // A twist key is the session's. The space bar follows a word but begins none, so it opens the palette at once.
-        var own = key.Keycode == Key.Space || ShellTurn.ItemOf(PhysicalChord(name)) != null
+        // A twist key is the session's.
+        var own = ShellTurn.ItemOf(PhysicalChord(name)) != null
             || (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is { } binding && KeyMapModel.IsTwist(binding.Command));
         var other = !field && (Frame.KeyCapture != null || Frame.OpenOverlay != null || owner is IOwnKeys || ShellJumble.Host?.SeatHeld == true);
-        var ran = _typed.Running;
-        if (!_typed.Press(Time.GetTicksMsec() / 1000.0, name, KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode), field, own, other)) return;
+        var ran = _typed.Running; var now = Time.GetTicksMsec() / 1000.0;
+        if (!_typed.Press(now, name, KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode), field, own, other, now - _steppedAt)) return;
         _stray.Add(key.PhysicalKeycode);
         if (!ran) Frame.Say("No text field has the focus: typed text runs no keys", true);
     }

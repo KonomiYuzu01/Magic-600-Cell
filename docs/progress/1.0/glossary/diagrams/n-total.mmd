@@ -1,4 +1,3 @@
 flowchart LR
-  CC[cut cells on every rotated cut] --> Q{"covered on one side, not by the same alignment domain on the other?"}
-  K["fixed core: the lattice's alignment domain"] -.- Q
-  Q -->|count| N[N: total misalignment]
+  F["every alignment domain's frame"] --> S[its seams, off-grip seams included]
+  S -->|count them all| N[N: total misalignment]

@@ -1,4 +1,4 @@
 flowchart LR
-  G[grip] --> Q{any straddlers?}
-  Q -->|none| C[clean grip: every twist admissible]
-  Q -->|some| B[blocked]
+  C[cap] --> Q{admissible?}
+  Q -->|yes| G[its grip is clean: every twist admissible]
+  Q -->|no, a straddler| B[blocked]
