@@ -186,7 +186,7 @@ impl Host for Proxy<'_> {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         match self.call(Call::Sink(sink, value, bytes))? {
             Answer::Delivered => Ok(()),
             other => Err(refused(other)),

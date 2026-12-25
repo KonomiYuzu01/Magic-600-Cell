@@ -1340,7 +1340,7 @@ impl Host for Checker {
         }
     }
 
-    fn sink(&mut self, _: &Sink, _: &c600_run::value::Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &c600_run::value::Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err("the jumbling tool writes nothing")
     }
 }

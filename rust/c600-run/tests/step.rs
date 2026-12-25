@@ -68,7 +68,7 @@ impl Host for Engine {
         }
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Ok(())
     }
 }

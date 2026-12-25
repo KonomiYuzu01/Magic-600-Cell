@@ -528,7 +528,7 @@ fn serve_call(host: &mut dyn Host, forwarded: &Forwarded, codes: &mut Codes) -> 
                 None => refused(codes, error.code),
             },
         },
-        Forwarded::Sink(sink, value, bytes) => match host.sink(&sink.as_sink(), value, bytes) {
+        Forwarded::Sink(sink, value, bytes) => match host.sink(&sink.as_sink(), value, bytes, None) {
             Ok(()) => Answer::Delivered,
             Err(code) => refused(codes, code),
         },

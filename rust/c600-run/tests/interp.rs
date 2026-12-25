@@ -243,7 +243,7 @@ impl Host for Recorder {
             _ => Err(meter::code::NOT_GRANTED),
         }
     }
-    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.sunk.push((format!("{sink:?}"), bytes.to_vec()));
         Ok(())
     }

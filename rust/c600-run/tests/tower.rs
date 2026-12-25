@@ -102,7 +102,7 @@ impl Host for TowerHost {
         }
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.sunk += 1;
         Ok(())
     }
@@ -514,8 +514,8 @@ impl Host for Replacing {
         let made = self.inner.perform(request)?;
         Ok(if self.inner.asked.len() == self.at + 1 { self.answer.clone() } else { made })
     }
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.inner.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.inner.sink(sink, value, bytes, site)
     }
 }
 

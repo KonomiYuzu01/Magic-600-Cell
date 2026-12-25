@@ -49,7 +49,7 @@ impl Host for Collector {
         Err(NOT_GRANTED)
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         let Sink::View = sink else { return Err(NOT_GRANTED) };
         if self.staged.len() == OPERATIONS {
             return Err(HOST_EXHAUSTED);
