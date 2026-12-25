@@ -9,11 +9,11 @@
  },
  "twin": "Importing a file whose bytes changed after its check.",
  "operands": {
-  "backup": {"type": "FileRef", "given_by": "script", "value": "backup.c600log"},
-  "good": {"type": "FileRef", "given_by": "fixture", "value": "log-2.c600log"},
-  "damaged": {"type": "FileRef", "given_by": "fixture", "value": "log-1.c600log"}
+  "backup": {"type": "FileRef", "given_by": "script", "value": "files/backup.c600log"},
+  "good": {"type": "FileRef", "given_by": "fixture", "value": "files/log-2.c600log"},
+  "damaged": {"type": "FileRef", "given_by": "fixture", "value": "files/log-1.c600log"}
  },
- "note": "The files end in .c600log; .log means an MPUlt log and needs a native profile (F9).",
+ "note": "The unit's folder files is open in the solve from step 0 on, as after the program's own choice of a folder, and the name of a file in the program begins with the folder's. The files end in .c600log; .log means an MPUlt log and needs a native profile (F9).",
  "steps": [
   {
    "id": "0",
@@ -84,7 +84,7 @@
     "state": "[5]",
     "moves": ["prepared", null],
     "layout": [null, null],
-    "check": ["Not passed, with the problem recorded at sealing."]
+    "check": ["Not passed: PS1:input.digest_mismatch at payload.seal, because the log's seal covers the changed digit."]
    }
   },
   {
@@ -130,7 +130,8 @@
     "moves": ["prepared", null],
     "layout": [null, null],
     "check": ["Nothing changed."]
-   }
+   },
+   "note": "The program answers the first press with a question (KN5:input.confirmation_required). Cancel sends nothing more."
   },
   {
    "id": "5",

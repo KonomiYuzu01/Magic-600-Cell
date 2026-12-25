@@ -2,7 +2,7 @@
   "format": "magic600-d02-script/1",
   "name": "d03-d-document-rows",
   "resolution": "1280x720",
-  "note": "ADR-D03 D9 outside sample mode (ADR-D03.44, .2): every document row is offered and refuses with the one reason, that the document services are not in this build yet; no document opens, closes or compiles.",
+  "note": "ADR-D03 D9 outside sample mode (ADR-D03.44, .2) with K2 P3's document services: every document row is offered and does what the open session does. A log is made, a file of no open folder and a script's name for the log are refused with the session's reasons, the log compiles clean, and it closes only when its text is discarded.",
   "steps": [
     {
       "wait_ms": 3000
@@ -26,7 +26,14 @@
       "command": "file.document.compile"
     },
     {
+      "wait_ms": 1000
+    },
+    {
       "command": "file.document.close"
+    },
+    {
+      "command": "file.document.close",
+      "argument": "discard"
     }
   ]
 }

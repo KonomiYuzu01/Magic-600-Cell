@@ -249,7 +249,7 @@ class Driver(Sandbox):
         self.addCleanup(setattr, solve_test.d02_run, "FIXTURES", kept)
         (self.root / "fixtures" / "wj-ia-300").mkdir(parents=True)
         (self.root / "fixtures" / "wj-ia-300" / "fixture.json").write_text("{}")
-        shell = FakeShell(lines=["cap 91 · above floor · N_c 957"], extra={"named": 91})
+        shell = FakeShell(lines=["cap C92 · above floor · N_c 957"], extra={"named": 91})
         with self.assertRaises(ValueError):  # a Jumble state needs the window lane
             solve_test.run_unit("researcher/lj1-cap", self.script(unit_script("researcher/lj1-cap", [{"chord": "A"}])),
                                 self.out("l1"), "chrome", player=shell)
@@ -885,7 +885,7 @@ class Fix(Sandbox):
     def test_f11_a_named_item_completes_only_when_a_dump_shows_it_named(self):
         # E-F11: an answer read without naming the task's item completed the unit (three units completed by chance).
         # A fixture that names an item completes only when its answer is the truth and a dump of that attempt shows
-        # the item where the task names it: the strip's Target or Buffer B reading the position, or cap 91 named with
+        # the item where the task names it: the strip's Target or Buffer B reading the position, or cap C92 named with
         # the cap map's line reading its N_c.
         def played(unit, answer, **shell):
             self.n += 1
@@ -911,11 +911,13 @@ class Fix(Sandbox):
             ("novice/lv5-wanted", "at p0001", {"lines": ["Target", "p3415"]}, False),
             ("novice/lv5-buffer", held, {"lines": ["Buffer B", "p3599", held]}, True),
             ("novice/lv5-buffer", held, {"lines": ["Buffer A", "p3599", held]}, False),
-            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"]}, False),
-            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"],
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap C92 · above floor · N_c {n_c} · floor 1"]}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap C92 · above floor · N_c {n_c} · floor 1"],
                                          "extra": {"named": 91}}, True),
-            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c}0"], "extra": {"named": 91}}, False),
-            ("researcher/lj1-cap", n_c, {"lines": [f"cap 9 · above floor · N_c {n_c}"], "extra": {"named": 9}}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap C92 · above floor · N_c {n_c}0"], "extra": {"named": 91}}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap C10 · above floor · N_c {n_c}"], "extra": {"named": 9}}, False),
+            # The line names the cell: one that shows the cap's ID is not the task's.
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"], "extra": {"named": 91}}, False),
         ]
         for unit, answer, shell, done in cases:
             with self.subTest(unit=unit, answer=answer, shell=shell):

@@ -80,27 +80,28 @@ fn lifecycle_requires_a_bound_confirmed_shell_press_and_replays_the_witness() {
 }
 
 #[test]
-fn profile_and_entropy_fail_closed_and_the_new_row_has_no_puzzle_argument() {
+fn profile_and_entropy_fail_closed_and_a_layer_makes_no_new_solve_with_a_puzzle() {
     assert!(Secret::from_os(|| Err(std::io::Error::other("failed"))).is_err());
     assert_eq!(format!("{:?}", Secret::from_os(|| Ok([33; 32])).unwrap()), "Secret(..)");
     let (mut layer, mut shell) = fixture(Profile::Research);
     let resume = json::object([("session", Value::String("solve".into()))]);
     assert_eq!(shell.invoke(&mut layer, "session.resume", resume).unwrap().status.code(), Some(code::NOT_GRANTED));
     let (mut layer, mut shell) = fixture(Profile::Solving);
-    let mut args = action("session.new", true);
-    if let Value::Object(fields) = &mut args {
-        fields.insert("puzzle".into(), Value::String("jumble-on".into()));
+    // The table names the argument, which the host reads. The layer refuses it, for its own puzzle too.
+    for puzzle in ["jumble-on", "jumble-off"] {
+        let mut args = action("session.new", true);
+        if let Value::Object(fields) = &mut args {
+            fields.insert("puzzle".into(), Value::String(puzzle.into()));
+        }
+        assert_eq!(shell.invoke(&mut layer, "session.new", args).unwrap().status.code(), Some(code::ARGUMENT_FORM));
+        assert_eq!(layer.position().order, 0);
     }
-    assert_eq!(shell.invoke(&mut layer, "session.new", args).unwrap().status.code(), Some(code::ARGUMENT_FORM));
-    assert_eq!(layer.position().order, 0);
 }
 
 fn jumble_fixture() -> (CommandLayer, Shell, Arc<c600_jumble::Context>, c600_jumble::twist::Menu) {
     static CTX: OnceLock<Arc<c600_jumble::Context>> = OnceLock::new();
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let ctx = CTX
-        .get_or_init(|| Arc::new(c600_jumble::Context::load(&repo.join("assets")).unwrap()))
-        .clone();
+    let ctx = CTX.get_or_init(|| Arc::new(c600_jumble::Context::load(&repo.join("assets")).unwrap())).clone();
     let record = json::parse(&std::fs::read(repo.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
     let menu = c600_jumble::twist::Menu::from_record(&ctx, record.get("menu").unwrap()).unwrap();
     let (mut layer, shell) = fixture(Profile::Solving);
@@ -183,8 +184,10 @@ fn jumble_reset_at_solved_and_repeated_resets_bound_length_and_replay_witness() 
         c600_jumble::twist::Menu::from_record(
             &ctx,
             json::parse(
-                &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../research/jumbling/fixtures/wj-I_a.json"))
-                    .unwrap(),
+                &std::fs::read(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../research/jumbling/fixtures/wj-I_a.json"),
+                )
+                .unwrap(),
             )
             .unwrap()
             .get("menu")
@@ -205,8 +208,10 @@ fn jumble_reset_at_solved_and_repeated_resets_bound_length_and_replay_witness() 
         c600_jumble::twist::Menu::from_record(
             &ctx,
             json::parse(
-                &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../research/jumbling/fixtures/wj-I_a.json"))
-                    .unwrap(),
+                &std::fs::read(
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../research/jumbling/fixtures/wj-I_a.json"),
+                )
+                .unwrap(),
             )
             .unwrap()
             .get("menu")
@@ -270,9 +275,8 @@ fn non_solved_jumble_off_reset_replays_and_rejects_tampered_recipe_or_confirm() 
     let job = shell.invoke(&mut layer, "operation.preview", c600_command::draft_args(&recipe)).unwrap().job.unwrap();
     layer.run_jobs();
     c600_command::HeadlessFrames::new().present(&mut shell, &mut layer, job).unwrap();
-    let commit = shell
-        .invoke(&mut layer, "operation.execute", json::object([("preview", Value::Int(job as i64))]))
-        .unwrap();
+    let commit =
+        shell.invoke(&mut layer, "operation.execute", json::object([("preview", Value::Int(job as i64))])).unwrap();
     assert!(matches!(commit.status, Status::Committed(_)));
     let reset = shell.invoke(&mut layer, "session.reset", action("session.reset", true)).unwrap();
     assert!(matches!(reset.status, Status::Committed(_)), "{:?}", reset.status);
@@ -301,5 +305,10 @@ fn session_resume_checks_exclusive_lane() {
     assert!(matches!(queued.status, Status::Running(_)));
     let resume = json::object([("session", Value::String("solve".into()))]);
     let answer = shell.invoke(&mut layer, "session.resume", resume).unwrap();
-    assert_eq!(answer.status.code(), Some(code::LANE_FULL), "session.resume must respect exclusive lane: {:?}", answer.status);
+    assert_eq!(
+        answer.status.code(),
+        Some(code::LANE_FULL),
+        "session.resume must respect exclusive lane: {:?}",
+        answer.status
+    );
 }

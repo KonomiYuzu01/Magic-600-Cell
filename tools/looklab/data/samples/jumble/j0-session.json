@@ -2,14 +2,14 @@
  "format": "magic600-d02-j0-session/1",
  "state": "wj-ia-300",
  "resolution": "2000x1200",
- "note": "B33's fixed session for J0 (section 7 of docs/progress/1.0/adr-d02-build-framework.md), played in a fresh product shell on wj-ia-300's session fixture, in sample mode, once per planted defect and twice clean, each time from its own copy of Look Lab's samples (launch.py --d02-data). It names cap 150, opens Local's Cap covers and Repair list, sets a threshold, shows the contact and height tints and the contact tint again, names the blocked cap 0, focuses domain 5 and reads the research pane's Claims. The checks read the screens against the repository's samples, never against the planted copy.",
+ "note": "B33's fixed session for J0 (section 7 of docs/progress/1.0/adr-d02-build-framework.md), played in a fresh product shell on wj-ia-300's session fixture, in sample mode, once per planted defect and twice clean, each time from its own copy of Look Lab's samples (launch.py --d02-data). It names cap C151, opens Local's Cap covers and Repair list, sets a threshold, shows the contact and height tints and the contact tint again, names the blocked cap C1, focuses domain 5 and reads the research pane's Claims. The checks read the screens against the repository's samples, never against the planted copy.",
  "steps": [
   {
    "wait_ms": 2500
   },
   {
    "op": "jumble.cap.name",
-   "argument": "150",
+   "argument": "C151",
    "wait_ms": 1500
   },
   {
@@ -46,7 +46,7 @@
   },
   {
    "op": "jumble.cap.name",
-   "argument": "0",
+   "argument": "C1",
    "wait_ms": 1500
   },
   {
@@ -88,7 +88,7 @@
    "rule": "cap-readouts",
    "at": [
     [
-     "jumble.cap.name 150",
+     "jumble.cap.name C151",
      150
     ]
    ]
@@ -96,7 +96,7 @@
   {
    "rule": "cap-map",
    "at": [
-    "jumble.cap.name 150"
+    "jumble.cap.name C151"
    ]
   },
   {
@@ -108,7 +108,7 @@
    "rule": "blocked-undefined",
    "at": [
     [
-     "jumble.cap.name 0",
+     "jumble.cap.name C1",
      0
     ]
    ]
@@ -153,12 +153,12 @@
    "rule": "never-hidden",
    "at": [
     [
-     "jumble.cap.name 150",
+     "jumble.cap.name C151",
      150,
      null
     ],
     [
-     "jumble.cap.name 0",
+     "jumble.cap.name C1",
      0,
      null
     ],
@@ -208,7 +208,7 @@
    "rule": "total-n",
    "at": [
     "start",
-    "jumble.cap.name 150"
+    "jumble.cap.name C151"
    ]
   }
  ]

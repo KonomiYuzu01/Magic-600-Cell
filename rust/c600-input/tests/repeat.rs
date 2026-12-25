@@ -20,7 +20,8 @@ use c600_input::{Destination, DropReason, Focus, Key, KeyEvent, Routed, REPEAT_A
 use c600_kernel::json::{self, Value};
 
 use common::{
-    code_of, derived, fixture, list, retained, rotation, row, sent, text, word, Fixture, CAPS, TOOL, TOOL_KEY,
+    code_of, derived, fixture, list, retained, rotation, row, sent, text, word, Fixture, CAPS, PREVIEW_KEY, TOOL,
+    TOOL_KEY,
 };
 
 const REPEATS: usize = 20;
@@ -126,17 +127,17 @@ fn held_camera_list_and_scrub_keys_repeat_and_each_repeat_resolves_at_its_own_ev
 /// Built legs: the preview leg queues one job; the cancel, commit, undo and redo legs settle once in the layer (one
 /// journal transaction each for commit, undo and redo); each twist key commits once through `twist.apply` against the
 /// pinned menu (one journal transaction each; the twist leg below shows the state it reaches); the tool-command leg
-/// queues one program job. Routing-only legs: the grip, workspace-append (a twist key in the draft destination), toggle
+/// queues one program job. A draft twist writes one phase record. Routing-only legs: the grip, toggle
 /// and Escape legs reach the layer once, and the layer refuses those rows as `KN5:input.row_not_built`.
 #[test]
 fn held_state_changing_keys_are_admitted_once_however_many_repeats_arrive() {
     let mut f = fixture("key", "us-qwerty");
     f.pin_menu();
     f.router.context.grip = Some(0);
-    f.router.context.phase = Some(text("phase-1"));
+    f.router.context.phase = Some(text("Core"));
 
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let preview = hold_once(&mut f, "Ctrl+Enter");
+    let preview = hold_once(&mut f, PREVIEW_KEY);
     assert!(matches!(status(&preview), Status::Running(_)));
     f.build_and_present(preview.receipt().unwrap());
     assert_eq!(f.layer.run_jobs(), 0, "the repeats queued no job");
@@ -145,9 +146,9 @@ fn held_state_changing_keys_are_admitted_once_however_many_repeats_arrive() {
     assert!(matches!(status(&cancel), Status::Completed(_)));
     assert!(f.shell.presented().is_none());
 
-    let preview = hold_once(&mut f, "Ctrl+Enter");
+    let preview = hold_once(&mut f, PREVIEW_KEY);
     f.build_and_present(preview.receipt().unwrap());
-    let commit = hold_once(&mut f, "Ctrl+Shift+Enter");
+    let commit = hold_once(&mut f, "Ctrl+Enter");
     assert!(matches!(status(&commit), Status::Committed(_)));
     assert_eq!(f.layer.store().log.len(), 1);
 
@@ -169,7 +170,8 @@ fn held_state_changing_keys_are_admitted_once_however_many_repeats_arrive() {
     f.router.context.destination = Destination::Draft;
     let append = hold_once(&mut f, "KeyJ");
     assert_eq!(row(&append), "operation.phase.append_twist");
-    assert_eq!(code_of(append.receipt().unwrap()), code::ROW_NOT_BUILT);
+    assert!(matches!(status(&append), Status::Completed(_)));
+    assert_eq!(f.layer.records()["solving/draft/core"].version, 1);
     f.router.context.destination = Destination::Live;
 
     assert_eq!(row(&hold_once(&mut f, "F9")), "keyboard.toggle");
@@ -183,7 +185,7 @@ fn held_state_changing_keys_are_admitted_once_however_many_repeats_arrive() {
     assert!(f.layer.take_program_job().is_some());
     assert!(f.layer.take_program_job().is_none(), "the repeats queued no program job");
 
-    assert_eq!(f.layer.store().log.len(), 5);
+    assert_eq!(f.layer.store().log.len(), 6);
     assert_eq!(f.layer.run_jobs(), 0);
     // Fourteen held keys, one invocation each; the prefix key `Ctrl+KeyG` reached nothing.
     assert_eq!(f.reached(), 14);
@@ -213,12 +215,12 @@ fn held_key_state_is_released_on_focus_loss() {
     // A preview key whose key-up is lost with the focus: while held, an unflagged key-down is a repeat and is dropped;
     // after the focus loss the next key-down is a fresh press.
     f.shell.draft = Some(word_draft(&word(&[1])));
-    assert!(matches!(status(&f.down("Ctrl+Enter")), Status::Running(_)));
-    assert!(matches!(f.down("Ctrl+Enter"), Routed::Dropped(DropReason::NotRepeatable(_))));
+    assert!(matches!(status(&f.down(PREVIEW_KEY)), Status::Running(_)));
+    assert!(matches!(f.down(PREVIEW_KEY), Routed::Dropped(DropReason::NotRepeatable(_))));
     assert_eq!(f.layer.run_jobs(), 1);
     f.key(KeyEvent::FocusLost);
-    assert!(matches!(f.key(KeyEvent::repeat("Ctrl+Enter")), Routed::Dropped(DropReason::NotHeld)));
-    assert!(matches!(status(&f.down("Ctrl+Enter")), Status::Running(_)));
+    assert!(matches!(f.key(KeyEvent::repeat(PREVIEW_KEY)), Routed::Dropped(DropReason::NotHeld)));
+    assert!(matches!(status(&f.down(PREVIEW_KEY)), Status::Running(_)));
     assert_eq!(f.layer.run_jobs(), 1);
     assert_eq!(f.reached(), 6);
 
@@ -251,12 +253,12 @@ fn busy_input_is_refused_and_never_queued() {
     f.preview(&[2]);
     f.layer.hold_commit_lane(true);
     let before = f.reached();
-    let commit = f.down("Ctrl+Shift+Enter");
+    let commit = f.down("Ctrl+Enter");
     assert_eq!(code_of(commit.receipt().unwrap()), code::COMMIT_IN_FLIGHT);
     for _ in 0..REPEATS {
-        assert!(matches!(f.key(KeyEvent::repeat("Ctrl+Shift+Enter")), Routed::Dropped(_)));
+        assert!(matches!(f.key(KeyEvent::repeat("Ctrl+Enter")), Routed::Dropped(_)));
     }
-    f.up("Ctrl+Shift+Enter");
+    f.up("Ctrl+Enter");
     let undo = f.tap("Ctrl+KeyZ");
     assert_eq!((row(&undo), code_of(undo.receipt().unwrap())), ("session.undo".into(), code::COMMIT_IN_FLIGHT));
     assert_eq!(f.reached(), before + 2);
@@ -267,13 +269,13 @@ fn busy_input_is_refused_and_never_queued() {
     assert_eq!(f.reached(), before + 2);
     let refused = commit.receipt().unwrap();
     assert_eq!(code_of(&f.layer.outcome(&refused.command, &refused.request).unwrap()), code::COMMIT_IN_FLIGHT);
-    assert!(matches!(status(&f.tap("Ctrl+Shift+Enter")), Status::Committed(_)), "a fresh press commits");
+    assert!(matches!(status(&f.tap("Ctrl+Enter")), Status::Committed(_)), "a fresh press commits");
     assert_eq!(f.layer.store().log.len(), 2);
 
     // The exclusive lane: a second preview press while one preview job is queued is refused, and one job runs.
     f.shell.draft = Some(word_draft(&word(&[3])));
-    assert!(matches!(status(&f.tap("Ctrl+Enter")), Status::Running(_)));
-    assert_eq!(code_of(f.tap("Ctrl+Enter").receipt().unwrap()), code::LANE_FULL);
+    assert!(matches!(status(&f.tap(PREVIEW_KEY)), Status::Running(_)));
+    assert_eq!(code_of(f.tap(PREVIEW_KEY).receipt().unwrap()), code::LANE_FULL);
     assert_eq!(f.layer.run_jobs(), 1);
     assert_eq!(f.layer.run_jobs(), 0);
 

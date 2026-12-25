@@ -9,7 +9,7 @@ mod common;
 use c600_command::{word_draft, Status};
 use c600_input::{DropReason, Focus, KeyEvent, Routed};
 
-use common::{fixture, row, word, Fixture};
+use common::{fixture, row, word, Fixture, PREVIEW_KEY};
 
 fn status(routed: &Routed) -> &Status {
     &routed.receipt().unwrap_or_else(|| panic!("nothing reached the layer: {routed:?}")).status
@@ -18,10 +18,10 @@ fn status(routed: &Routed) -> &Status {
 /// Previews, presents and commits `letters` by the router's keys.
 fn commit(f: &mut Fixture, letters: &[i64]) {
     f.shell.draft = Some(word_draft(&word(letters)));
-    let Status::Running(id) = *status(&f.tap("Ctrl+Enter")) else { panic!("the preview was not admitted") };
+    let Status::Running(id) = *status(&f.tap(PREVIEW_KEY)) else { panic!("the preview was not admitted") };
     assert_eq!(f.layer.run_jobs(), 1);
     f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
-    assert!(matches!(status(&f.tap("Ctrl+Shift+Enter")), Status::Committed(_)));
+    assert!(matches!(status(&f.tap("Ctrl+Enter")), Status::Committed(_)));
 }
 
 /// CT-EV4-05 (synthetic, part: the headless half; not run: the actual Windows IME, text-undo and focus-loss half): a

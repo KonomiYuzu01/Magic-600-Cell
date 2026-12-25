@@ -71,11 +71,11 @@ internal static partial class Program
     // A10: "click '91' was not found": a cap map cell is clicked by its cap's number, as a rail cell by its id.
     private static void D03RunFixA10CapMapCellsAreClickedByNumber()
     {
-        Equal(CapLayout.Clicked("91"), (int?)91, "a cap's number");
-        Equal(CapLayout.Clicked("cap 91"), (int?)91, "a cap's name");
-        Equal(CapLayout.Clicked("0"), (int?)0, "cap 0");
-        Equal(CapLayout.Clicked("599"), (int?)599, "the last cap");
-        foreach (string other in new[] { "600", "091", "", "N_c", "9a", "cap", "-1", "O12" })
+        Equal(CapLayout.Clicked("C92"), (int?)91, "a cap's cell name");
+        Equal(CapLayout.Clicked("cap C92"), (int?)91, "a cap's name");
+        Equal(CapLayout.Clicked("C1"), (int?)0, "cap C1");
+        Equal(CapLayout.Clicked("C600"), (int?)599, "the last cap");
+        foreach (string other in new[] { "91", "0", "599", "600", "C0", "C601", "C092", "", "N_c", "C9a", "cap", "-1", "O12" })
             Equal(CapLayout.Clicked(other), (int?)null, "not a cap: " + other);
         string player = RunFixRepo("renderer/shell/project/D02/ShellJumble.cs");
         Check(player.Contains("case CapMapControl map when CapLayout.Clicked(wanted) is int cap && map.CellRect(cap) is Rect2 cell:", StringComparison.Ordinal), "click_text does not find cap map cells");
@@ -90,7 +90,7 @@ internal static partial class Program
     {
         var slice = new CutSlice();
         string none = slice.Line(0, true, false);
-        Check(none.StartsWith("Cut slice at cap 0: " + CutSlice.NoCapNamed, StringComparison.Ordinal) && !none.Contains("blocked", StringComparison.Ordinal), "with no cap named: " + none);
+        Check(none.StartsWith("Cut slice at cap C1: " + CutSlice.NoCapNamed, StringComparison.Ordinal) && !none.Contains("blocked", StringComparison.Ordinal), "with no cap named: " + none);
         Check(none.Contains(CutSlice.CutCellsUnavailable, StringComparison.Ordinal), "the unavailable cut cells are not said");
         Check(slice.Line(0, true).Contains("(blocked)", StringComparison.Ordinal) && slice.Line(0, true, true) == slice.Line(0, true), "a named blocked cap no longer says so");
         Check(RunFixRepo("renderer/shell/project/Shell.cs").Contains("D02.ShellSlice.Line(cap, _chrome?.Jumble?.Naming.Named != null)", StringComparison.Ordinal), "the shell does not say whether a cap is named");
@@ -100,7 +100,7 @@ internal static partial class Program
     private static void D03RunFixA10ReadoutValuesCarryTheirNames()
     {
         var readout = new CapReadout(91, Numeral.Of(530), Numeral.Of(611), Numeral.Of(92), Numeral.Of(957), Numeral.Of(81), Numeral.Of(0));
-        Equal(ReadoutSlot.Line(readout.Slots("seams")), "cap 91 · In 530 · Out 611 · A 92 · N_c 957 seams · floor 81 · u 0", "the row's words");
+        Equal(ReadoutSlot.Line(readout.Slots("seams")), "cap C92 · In 530 · Out 611 · A 92 · N_c 957 seams · floor 81 · u 0", "the row's words");
         var pending = new CapReadout(5, Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Pending, Numeral.Pending);
         Check(ReadoutSlot.Line(pending.Slots("seams")).Contains("A pending", StringComparison.Ordinal), "a pending value lost its name");
         Check(Read("app/Chrome/Ui/ScreenText.cs").Contains("ReadoutRow readout => readout.Words,", StringComparison.Ordinal), "the screen's text does not read the row's words");

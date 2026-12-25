@@ -142,6 +142,13 @@ public static class ShellSlice
         Restyle = true;
     }
 
+    /// <summary>K2 P2: another solve is open; the named turn and the last refusal were the earlier one's.</summary>
+    public static void Forget()
+    {
+        FocusLost();
+        Model.Forget();
+    }
+
     public static byte[]? MovingAt(ulong revision) =>
         _ghost?.Revision == revision ? ShellTurn.InsideFor(_previewRow, revision) : null;
 

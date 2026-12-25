@@ -240,7 +240,8 @@ fn write_record(layer: &mut CommandLayer, shell: &mut Shell, record: &str) {
 
 /// One step of the layout history: `keymap.name`, which [`populated_layer`] serves, writes `name`.
 fn name_keymap(layer: &mut CommandLayer, shell: &mut Shell, name: &str) {
-    let args = json::object([("keymap", text("k1")), ("name", text(name))]);
+    let keymap = json::object([("digest", text(&"0".repeat(64))), ("revision", Value::Int(0))]);
+    let args = json::object([("keymap", keymap), ("name", text(name))]);
     let receipt = shell.invoke(layer, "keymap.name", args).unwrap();
     assert!(matches!(receipt.status, Status::Running(_)), "layout row failed: {:?}", receipt.status);
     let job = layer.take_program_job().expect("layout program job").job;

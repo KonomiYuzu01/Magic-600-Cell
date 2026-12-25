@@ -40,6 +40,15 @@ public sealed class SessionTimer
         return null;
     }
 
+    /// <summary>K2 P2: another solve is open. The time starts again from zero; a running timer runs on and a paused one
+    /// stays paused.</summary>
+    public void Restart(double now)
+    {
+        accumulated = 0;
+        if (Running) startedAt = now;
+        Safe.Raise(Changed);
+    }
+
     /// <summary>B17: starts a paused timer and pauses a running one. True where the timer runs after it.</summary>
     public bool Toggle(double now)
     {

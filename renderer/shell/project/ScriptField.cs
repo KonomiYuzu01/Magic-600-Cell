@@ -1,0 +1,153 @@
+using System;
+using System.Linq;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>What the code field has to show: a text, and why it takes no change, or null. Other: it is not the script that the
+/// field showed before, so nothing that was found in that one is of it. Refused: it is a change that the session did not take,
+/// and the solver copies it or takes the session's text.</summary>
+internal sealed record ScriptView(string Text, string? Unavailable, bool Other, bool Refused)
+{
+    /// <summary>What a field that has this text does with the view: whether it gets the view's text, and whether it starts anew, so
+    /// that its own way back ends there and the text is checked again. It does with every other text and with every other script, also
+    /// with one of the same text: neither what is on the way back nor what was found is that script's.</summary>
+    public (bool Sets, bool Anew) Over(string text) => (text != Text, text != Text || Other);
+}
+
+/// <summary>The editor's code field: the text that it has, how it takes a view, and what it shows with no script open.</summary>
+internal sealed record CodeText(Func<string> Text, Action<ScriptView> Show, string Empty);
+
+/// <summary>
+/// The editor's code field as a view of the session's scripts. The session owns every text: each change goes to it in the same
+/// event, against the text that the field showed (<see cref="SessionServices.Edit"/>). The one text that is only here is a
+/// change that the session refused. The field then stops and keeps it until the solver chose. While the session or a log is
+/// shown, the field keeps its script for as long as that is open. With no script it shows the starter, which takes no change.
+/// </summary>
+internal sealed class ScriptField
+{
+    public const string NoScript = "no script is open · New document makes one", CopyLabel = "Copy", TakeLabel = "Take the session's text";
+
+    // A change that the session refused: the script as the field showed it, the text and why. Copied: the solver has it elsewhere too.
+    private sealed record Refusal(HeldDocument Of, string Name, string Text, string Why, bool Copied);
+
+    private readonly SessionServices _services;
+    private CodeText? _code;
+    // The script that the field shows, at that text of it, or null, and why the field takes no change, or null.
+    private HeldDocument? _shown;
+    private string? _why = SessionRows.NoSession;
+    private Refusal? _refused;
+    // The field's own form of the text that it was given or that was read from it last: what differs from it, the solver typed.
+    // A field has one form of line end; the script keeps its own.
+    private string _read = "";
+    private bool _crlf;
+
+    public ScriptField(SessionServices services) => _services = services;
+
+    /// <summary>The field itself, or null without an editor.</summary>
+    public CodeText? Code
+    {
+        set
+        {
+            Read();
+            _code = value;
+            Give(true);
+        }
+    }
+
+    /// <summary>The refused text that is nowhere but here, or null: nothing may replace it, and nobody leaves without a question that
+    /// names it.</summary>
+    public (string Name, string Text)? Kept => _refused is { Copied: false } text ? (text.Name, text.Text) : null;
+
+    /// <summary>The same as a reason, or null. A change that the field has not told of yet goes to the session first: a field tells of
+    /// it at the end of the step, and a key or a click may come before that.</summary>
+    public string? Held()
+    {
+        Read();
+        return Kept == null ? null : Words;
+    }
+
+    /// <summary>The same for a row on this document. A copy does not end it: the field still shows a text that the row would not act
+    /// on, until the session's text or another script is in it.</summary>
+    public string? Held(Document of) =>
+        Held() ?? (_refused is { } text && of.Kind == DocumentKind.Script && (of.Id == text.Of.Id || of == _services.Set.Active) ? Words : null);
+
+    private string Words => $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied · take the session's text" : " · copy it or take the session's text");
+
+    /// <summary>Gives the session what the solver typed.</summary>
+    public void Read()
+    {
+        if (_refused != null || _why != null || _shown is not { } shown || _code?.Text() is not { } typed || typed == _read)
+        {
+            return;
+        }
+        _read = typed;
+        var text = _crlf ? typed.Replace("\n", "\r\n", StringComparison.Ordinal) : typed;
+        // The text is kept here from the start, and goes only once the session has said that it has it.
+        var name = _services.Set.Documents.FirstOrDefault(document => shown.Is(document.Held))?.Name ?? shown.Id;
+        _refused = new Refusal(shown, name, text, SessionFeed.OutcomeUnknown, false);
+        var (made, why) = _services.Edit(shown, text);
+        if (made != null)
+        {
+            (_shown, _refused) = (made, null);
+            return;
+        }
+        _refused = _refused with { Why = why! };
+        Give(false);
+    }
+
+    /// <summary>The solver copies the refused text. It stays in view, and another script may take its place from here
+    /// on.</summary>
+    public void Copy(Action<string> clipboard)
+    {
+        if (_refused is { } text)
+        {
+            clipboard(text.Text);
+            _refused = text with { Copied = true };
+            Give(false);
+        }
+    }
+
+    /// <summary>The solver gives the refused text up for the session's.</summary>
+    public void Take()
+    {
+        if (_refused != null)
+        {
+            _refused = null;
+            Bind(true);
+        }
+    }
+
+    /// <summary>Shows what the field has to show now, where that is another text than it has.</summary>
+    public void Bind(bool again = false)
+    {
+        Read();
+        var active = _services.Set.Active is { Kind: DocumentKind.Script } script ? script : null;
+        var due = (active ?? _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true))?.Held;
+        // A refused text goes for another script once the solver has a copy of it, or where the session has it after all and only its
+        // answer did not read.
+        if (_refused is { } refused && (due == null || (refused.Of.Is(due) ? due.Text != refused.Text : !refused.Copied)))
+        {
+            return;
+        }
+        var why = _services.Unread ?? (due == null ? NoScript : due.Unreadable);
+        var other = !(due?.Is(_shown) ?? _shown == null);
+        again |= _refused != null || other || why != _why || due?.Edit != _shown?.Edit;
+        (_shown, _why, _refused) = (due, why, null);
+        if (again)
+        {
+            _crlf = due?.Text?.Contains("\r\n", StringComparison.Ordinal) == true;
+            Give(other);
+        }
+    }
+
+    private void Give(bool other)
+    {
+        if (_code is { } code)
+        {
+            var text = _refused?.Text ?? (_shown == null ? code.Empty : _shown.Text ?? "");
+            code.Show(new ScriptView(text.Replace("\r\n", "\n", StringComparison.Ordinal), _refused != null ? Words : _why, other, _refused != null));
+            _read = code.Text();
+        }
+    }
+}

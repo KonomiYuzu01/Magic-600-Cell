@@ -1,0 +1,186 @@
+{
+  "format": "magic600-overlay",
+  "version": 1,
+  "layouts": [
+    {
+      "id": "analyse",
+      "name": "Analyse",
+      "arrangement": {
+        "docks": {
+          "left": null,
+          "right": "history",
+          "bottom": "problems"
+        },
+        "pair": {
+          "arrangement": "stacked",
+          "ratio": 0.2
+        },
+        "focus": false,
+        "centre": {
+          "split": "horizontal",
+          "ratio": 0.1,
+          "a": {
+            "tabs": [
+              "research"
+            ],
+            "active": 0
+          },
+          "b": {
+            "split": "vertical",
+            "ratio": 0.9,
+            "a": {
+              "tabs": [
+                "pair"
+              ],
+              "active": 0
+            },
+            "b": {
+              "tabs": [
+                "preview"
+              ],
+              "active": 0
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "blcke-4d",
+      "name": "Blöcke 4D",
+      "arrangement": {
+        "docks": {
+          "left": "scripts",
+          "right": null,
+          "bottom": null
+        },
+        "pair": {
+          "arrangement": "side",
+          "ratio": 0.5
+        },
+        "focus": false,
+        "centre": {
+          "split": "horizontal",
+          "ratio": 0.6,
+          "a": {
+            "tabs": [
+              "pair"
+            ],
+            "active": 0
+          },
+          "b": {
+            "tabs": [
+              "editor"
+            ],
+            "active": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "gallery",
+      "name": "Gallery",
+      "arrangement": {
+        "docks": {
+          "left": null,
+          "right": null,
+          "bottom": null
+        },
+        "pair": {
+          "arrangement": "side",
+          "ratio": 0.8
+        },
+        "focus": false,
+        "centre": {
+          "split": "horizontal",
+          "ratio": 0.3333333333333333,
+          "a": {
+            "tabs": [
+              "pair"
+            ],
+            "active": 0
+          },
+          "b": {
+            "tabs": [
+              "gallery",
+              "history"
+            ],
+            "active": 1
+          }
+        }
+      }
+    }
+  ],
+  "keymap": [
+    {
+      "key": "F7",
+      "context": "global-view",
+      "command": "display.frame.toggle"
+    },
+    {
+      "key": "Ctrl+F9",
+      "context": "global",
+      "command": "theme.select",
+      "argument": "next",
+      "label": "Next theme"
+    },
+    {
+      "key": "F9",
+      "context": "global",
+      "command": "help.open"
+    },
+    {
+      "key": "Shift+Slash",
+      "context": "global",
+      "command": ""
+    }
+  ],
+  "theme": {
+    "density": "comfortable",
+    "character": "other",
+    "knobs": {
+      "graphite": {
+        "accentHue": 0,
+        "contrast": 0.85,
+        "gridIntensity": 0,
+        "tone": -0.06
+      },
+      "paper": {
+        "accentHue": 360,
+        "blackLevel": 0.12,
+        "contrast": 1.2,
+        "gridIntensity": 1,
+        "tone": 0.06
+      }
+    },
+    "colours": {
+      "graphite": {
+        "border.subtle": [
+          0.3333333333333333,
+          0.1,
+          7
+        ],
+        "text.primary": [
+          0,
+          0,
+          0
+        ]
+      },
+      "paper": {
+        "border.subtle": [
+          0.3333333333333333,
+          0.1,
+          7
+        ],
+        "text.primary": [
+          1,
+          0.4,
+          360
+        ]
+      }
+    },
+    "scale": 4,
+    "scene": "inspecting",
+    "family": "paper"
+  },
+  "tools": []
+}

@@ -3,8 +3,9 @@
 
 use c600_archive::import::{CheckResult, OccurrenceOutcome, Recognition, INVALID_FORMAT};
 use c600_archive::{
-    export_check_bundle, import_archive, Discrimination, Discriminator, GrantedFile, GrantedFiles, ImportReport,
-    ImportTable, ImportTableRef, Limits, LimitsRef, DIGEST_MISMATCH, FORMAT, SCOPE_NOT_IMMUTABLE, SIZE_LIMIT,
+    export_check_bundle, import_archive, import_archive_until, Discrimination, Discriminator, GrantedFile,
+    GrantedFiles, ImportReport, ImportTable, ImportTableRef, Limits, LimitsRef, CANCELLED, DIGEST_MISMATCH, FORMAT,
+    SCOPE_NOT_IMMUTABLE, SIZE_LIMIT,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::archive::{crc32, Zip};
@@ -544,4 +545,45 @@ fn a_run_record_letter_count_that_overflows_refuses_the_import() {
     assert!(matches!(r.members[r.member("w.ia16.gz").unwrap()].recognition, Recognition::Referenced { .. }));
     let refused = run_with(fixture(&i64::MAX.to_string()).granted(), &Limits::research_archive()).unwrap_err();
     assert_eq!(refused.code, FORMAT);
+}
+
+/// P8-11: a stop ends the import at whatever point it asks, with nothing more done and nothing returned, and whatever
+/// grows with the data asks more often: the bytes of a digest, the rows of a manifest and the leaves of a record.
+#[test]
+fn a_stop_ends_the_import_wherever_it_asks() {
+    let until = |fixture: &Fixture, last: usize| {
+        let (table, discriminator) = (ImportTable::edition_1(), Discriminator::edition_1());
+        let table = ImportTableRef { table: &table, discriminator: &discriminator };
+        let asked = std::cell::Cell::new(0);
+        let stop = || {
+            asked.set(asked.get() + 1);
+            asked.get() > last
+        };
+        let report = import_archive_until(fixture.granted(), table, LimitsRef(&Limits::research_archive()), &stop);
+        (asked.get(), report)
+    };
+    let word = b"\x01\x00".to_vec();
+    let run_record = format!(
+        r#"{{"format":"runner-run/3","steps":[{{"word":"w.ia16.gz","encoding":"ia16","word_sha256":"{}","letters":1}}]}}"#,
+        sha256_hex(&word)
+    );
+    let fixture = || {
+        stage_fixture()
+            .record("a/scan.json", SCAN, true)
+            .record("a/pstar.json", RUN, true)
+            .record("run.json", &run_record, false)
+            .auxiliary("w.ia16.gz", &gzip(&word))
+    };
+    let (asks, whole) = until(&fixture(), usize::MAX);
+    assert_eq!(format!("{:?}", whole.unwrap()), format!("{:?}", run(fixture().granted())));
+    for last in 0..asks {
+        let (asked, stopped) = until(&fixture(), last);
+        assert_eq!((asked, stopped.unwrap_err().code), (last + 1, CANCELLED));
+    }
+    let more = |fixture: Fixture| until(&fixture, usize::MAX).0 - asks;
+    assert!(more(fixture().auxiliary("big.bin", &vec![7; 16 * 64 * 1024])) >= 16);
+    let rows = vec![r#"{"status":"budget"}"#; 500].join(",");
+    assert!(
+        more(fixture().record("b/scan.json", &format!(r#"{{"format":"t3p-scan/1","rows":[{rows}]}}"#), false)) >= 500
+    );
 }

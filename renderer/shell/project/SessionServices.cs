@@ -1,0 +1,1055 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>What <see cref="SessionServices"/> asks of the host: the exports of renderer/bridge/host/src/services.rs, the value
+/// of a finished job (m6h_job_result), and a row's send. A call that was not taken gives its reason. The rules are behind it, so
+/// they are tested without a host (tools/looklab/tests/K2P3Tests.cs), and <see cref="ServiceAnswers"/> reads what it answers.</summary>
+internal interface IServiceHost
+{
+    /// <summary>Answers the keys on their way, one of which may open another session, and takes the receipts: why it did not, or
+    /// null.</summary>
+    string? Prepare();
+    (bool Taken, string Answer, string Why) Services();
+    (bool Taken, string Answer, string Why) OpenFolder(string folder);
+    (bool Taken, string Answer, string Why) Documents();
+    (bool Taken, string Answer, string Why) Document(string document);
+    /// <summary>Changes the text of the document that <paramref name="expect"/> names, where the session has it as that says.</summary>
+    (bool Taken, string Answer, string Why) Edit(string expect, string contents);
+    (bool Taken, string Answer, string Why) ActiveModule(string module, string digest);
+    (bool Taken, string Answer, string Why) Views();
+    (bool Taken, string Answer, string Why) Result(string command, string request, string digest);
+    /// <summary>Sends a row for the session that <paramref name="expect"/> says the solver saw (<see cref="Expect"/>).</summary>
+    SentCall Send(string row, string args, UserEvent? asked, string expect);
+}
+
+/// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
+/// its id. Copies: it is the field's refused text, which can be copied. Saved: the yes to the question loses nothing of it, since the
+/// session writes it into its log then.</summary>
+internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false)
+{
+    public const string Lost = "This would be lost:", Kept = "This would be saved:";
+    /// <summary>Whether it is a text of the solver's, and not a job, a preview or a setting of the window.</summary>
+    public bool Text => SaveAs != null || Copies || Saved;
+
+    /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
+    public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
+        new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
+}
+
+/// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
+/// sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's.</summary>
+internal sealed record Replacing(string Row, HeldDocument Of, string File, string? Format);
+
+/// <summary>What the solver has to know before they leave. Neither words nor losses: they can go. Mark: the state that the
+/// question is about, or null where they go. Next: what the exit says after a yes, where the session was for another state than they
+/// were shown and has kept nothing yet, or null where a yes ends it.</summary>
+internal sealed record Parting(IReadOnlyList<string> Words, IReadOnlyList<Loss> Losses, string? Mark, ToldUnsaved? Next = null)
+{
+    public bool Goes => Words.Count + Losses.Count == 0;
+}
+
+/// <summary>
+/// The session's documents, recorder and views in the window (K2 wiring package P3). The host owns them; this keeps the
+/// window's <see cref="DocumentSet"/> equal to the session's store, sends the rows, and takes the answers of compile, check
+/// and export when their jobs end. No call here waits for a job.
+///
+/// Every call about a document or the session carries what the window showed of it when the solver acted (<see cref="Expect"/>),
+/// and the host does nothing where it is another one by now. So nothing is read anew to make a call fit, and no text is kept
+/// here: the field has at most the one that the session refused (<see cref="ScriptField"/>).
+/// </summary>
+internal sealed class SessionServices
+{
+    private const string New = "file.document.new", Open = "file.document.open", Save = "file.document.save",
+        SaveAs = "file.document.save_as", Compile = "file.document.compile", Close = "file.document.close",
+        Export = "file.log.export", Check = "file.log.check",
+        Start = RecordingCall.Start, Stop = RecordingCall.Stop, Play = RecordingCall.Play, Convert = RecordingCall.Convert,
+        OpenView = "view.open", CloseView = "view.close", Exit = "app.exit";
+    private const string Discard = "discard";
+    private const int LongestPause = 64;
+    /// <summary>The live session's name among the documents.</summary>
+    public const string SessionId = "session";
+    public const string NoPath = "give a path", NoName = "give the recording a name", NoTarget = "choose draft or source",
+        NoStep = "a step is a whole number, counted from 0", BusyWords = "the session is busy";
+
+    /// <summary>The store and the compiler of the window's document set outside sample mode. The host reads, writes and
+    /// compiles, so nothing is read here, and a write or a compile that came here would be a mistake.</summary>
+    private sealed class HostsOwn : IDocumentStore, IDocumentCompiler
+    {
+        public byte[]? Read(string path) => null;
+        public void Write(string path, byte[] bytes) => throw new InvalidOperationException("the session writes its documents");
+        public CompileResult Script(int number, string digest, string text) => throw new InvalidOperationException("the session compiles its documents");
+        public CompileResult Log(int number, string digest, string text) => Script(number, digest, text);
+    }
+
+    // What became of a row. Why: it did not do what was asked. Said: the solver has been told that already. Told: the document
+    // that its own receipt names. Call: the call itself, also where nothing was done.
+    private readonly record struct Did(string? Why, bool Said = false, SentCall? Call = null, ToldRow? Told = null);
+
+    // A job of this opening whose answer is awaited, and what it was asked for: the document at the text that was shown, or the
+    // file and the folder that its name stood for. Quiet: the window asked, not the solver. End: its last receipt, which names
+    // the answer.
+    private sealed record Awaited(string Row, ulong Job, HeldDocument? Of, string? File, string? Folder, string? Format, bool Quiet)
+    {
+        public CommandReceipt? End { get; set; }
+    }
+
+    // A folder that the solver opened, as they spelled it last, and its name in the open session, or null where it did not open.
+    private sealed class Grant
+    {
+        public required string Folder { get; set; }
+        public string? Name { get; set; }
+    }
+
+    private readonly SessionFeed _feed;
+    private readonly IServiceHost _host;
+    private readonly Dictionary<string, string> _absent = new(StringComparer.Ordinal);
+    // The folders the solver opened, in the order of their first opening, and the modules' active versions: a session starts
+    // with none, so each opening gets them again. The host gives the names in that order, so a folder keeps its place.
+    private readonly List<Grant> _grants = new();
+    private readonly Dictionary<string, string> _versions = new(StringComparer.Ordinal);
+    // The folder that each name was last given for, in any session. A name that the host gives to another folder at an
+    // opening is off until the solver opens that folder again.
+    private readonly Dictionary<string, Grant> _given = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _off = new(StringComparer.Ordinal);
+    private readonly List<Awaited> _awaited = new();
+    // The logs just opened: a log is compiled once when it opens.
+    private readonly Queue<HeldDocument> _logs = new();
+    private readonly HashSet<string> _views = new(StringComparer.Ordinal);
+    private IReadOnlyList<ToldRecording>? _recordings;
+
+    // The opening of the session that the receipts show, or null while none is open, and the live session's own log in it.
+    private string? _opening;
+    private HeldDocument _session = ServiceAnswers.Session("", null);
+    // The newest receipt, and how many of them left the documents to be read again.
+    private long _seen, _moved;
+    // What of the session is still to be read, and why the last reading of the documents failed. The next one waits for as many
+    // steps as _waits says, unless a row needs it.
+    private bool _begin, _first, _unread, _viewsUnread, _gap, _changed;
+    private string? _failed;
+    private int _pause, _waits;
+    // The document that a row opened, which comes into view once the session's documents are read.
+    private HeldDocument? _wanted;
+    // The files that are there and that a row of this opening did not write over, in the order of their questions (Asking).
+    private readonly List<Replacing> _there = new();
+
+    public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host)
+    {
+        (Set, _feed, _host) = (set, feed, host);
+        Field = new ScriptField(this);
+        _seen = (long)feed.Latest;
+        Enter(feed.Last?.Opening);
+        feed.Received += Follow;
+        feed.Closed += () => Enter(null);
+    }
+
+    /// <summary>The set that <see cref="Set"/> starts as: the session alone, whose recorder is off.</summary>
+    public static DocumentSet Documents()
+    {
+        var own = new HostsOwn();
+        var set = new DocumentSet(own, own);
+        set.Record(false);
+        return set;
+    }
+
+    /// <summary>The open documents of the session's store, as the window shows them.</summary>
+    public DocumentSet Set { get; }
+
+    /// <summary>The editor's code field.</summary>
+    public ScriptField Field { get; }
+
+    /// <summary>The open documents with text that is in no file, as the window shows them.</summary>
+    public IReadOnlyList<HeldDocument> Unsaved => Set.Documents.Where(document => document.Dirty).Select(document => document.Held!).ToArray();
+
+    /// <summary>What the window calls a document.</summary>
+    public string Name(HeldDocument of) => Find(of.Id)?.Name ?? of.Id;
+
+    /// <summary>The ids of the documents that came back from the last exit's log, and the files that keep what could not.</summary>
+    public IReadOnlyList<string> Back { get; private set; } = Array.Empty<string>();
+    public IReadOnlyList<string> Kept { get; private set; } = Array.Empty<string>();
+
+    /// <summary>Why the window has no documents of a session, or may show them as they were, or null.</summary>
+    public string? Unread => Absent(New) ?? _failed;
+
+    /// <summary>The recording that runs, or null.</summary>
+    public string? Recording { get; private set; }
+
+    /// <summary>What a row came to, where its receipt does not say it: the row that did not run and why, or null and the
+    /// words of one that did.</summary>
+    public event Action<string?, string>? Said;
+
+    /// <summary>Whether something that the window shows changed since the last question.</summary>
+    public bool TakeChange()
+    {
+        var changed = _changed;
+        _changed = false;
+        return changed;
+    }
+
+    public static bool Handles(string command) =>
+        DocumentSet.Handles(command) || command is Export or Check or Start or Stop or Play or Convert or OpenView or CloseView;
+
+    /// <summary>Why a row cannot run now, or null. It reads nothing of the host.</summary>
+    public string? Reason(string command, string? argument)
+    {
+        // A row of the documents would replace the field's refused text, or leave it out.
+        if ((Absent(command) ?? (DocumentSet.Handles(command) || command == Export ? Field.Held() : null)) is { } no)
+        {
+            return no;
+        }
+        if (!OnDocument(command))
+        {
+            return Refuses(command, argument, null);
+        }
+        var (document, rest) = Target(command, argument);
+        return document == null ? $"no open document `{rest}`" : Field.Held(document) ?? Refuses(command, rest, document);
+    }
+
+    // The session, or the service that the row needs, is not there.
+    private string? Absent(string command) => _opening == null ? SessionRows.NoSession
+        : _absent.GetValueOrDefault(command.StartsWith("recording.", StringComparison.Ordinal) ? "recording" : command.StartsWith("view.", StringComparison.Ordinal) ? "views" : "documents");
+
+    private static bool OnDocument(string command) => command is Save or SaveAs or Compile or Close;
+
+    private string? Refuses(string command, string? argument, Document? document)
+    {
+        switch (command)
+        {
+            // Only the restore at a start finds a file that changed on disk, and the session's store has none.
+            case DiskChoice.Row:
+                return RowWords.NotBuilt;
+            case Open:
+                return string.IsNullOrWhiteSpace(argument) ? NoPath : null;
+            case Export:
+                return string.IsNullOrWhiteSpace(Destination(argument).File) ? NoPath : null;
+            case Check:
+                return string.IsNullOrWhiteSpace(argument) && Set.Active is not { Kind: DocumentKind.Log, Path: not null } ? NoPath : null;
+            case Stop when string.IsNullOrEmpty(argument):
+                return Recording == null ? Document.NotRecording : null;
+            case Start or Stop or Play or Convert:
+                if (argument == null || RecordingCall.Of(argument) is not { Name.Length: > 0 } call)
+                {
+                    return NoName;
+                }
+                return command == Play && call.Beside != null && call.Step == null ? NoStep
+                    : command == Convert && call.Beside is not ("draft" or "source") ? $"{NoTarget}: {(call with { Beside = "draft" }).Line(Convert)}" : null;
+            // The renderer has no surface for a further view; one that a program opened can be closed.
+            case OpenView:
+                return RowWords.NotBuilt;
+            case CloseView:
+                return argument != null && _views.Contains(argument.Trim()) ? null : RowWords.NotBuilt;
+            // The host says whether a path is free. Its store saves the session's own log too, which a set with a store of its
+            // own does not.
+            case SaveAs:
+                return string.IsNullOrWhiteSpace(argument) ? NoPath : null;
+            case Save when document!.Kind == DocumentKind.Session:
+                return null;
+            default:
+                return document != null ? Set.Unavailable(document, command, argument) : Set.Unavailable(command, argument);
+        }
+    }
+
+    /// <summary>Whether the open row's argument names no file but matches open documents: the window then opens its
+    /// searchable list with it.</summary>
+    public bool Searches(string? argument) =>
+        !string.IsNullOrWhiteSpace(argument) && !IsPath(argument) && Tab(argument) == null && Set.Search(argument).Count > 0;
+
+    /// <summary>Runs a row, or says why it does not run. A refusal of the host is said from its receipt.</summary>
+    public void Run(string command, string? argument, UserEvent? asked)
+    {
+        if (Act(command, argument, asked) is { Why: { } why, Said: false })
+        {
+            Tell(command, why, true);
+        }
+        Settle();
+    }
+
+    /// <summary>Runs one of the rows of a document, for a part of the window that needs the outcome: why it did not do what was
+    /// asked, or null.</summary>
+    public string? Done(string command, string argument, UserEvent? asked)
+    {
+        var why = Act(command, argument, asked).Why;
+        Settle();
+        return why;
+    }
+
+    /// <summary>Whether a file waits for the solver's word.</summary>
+    public bool Asks => _there.Count > 0;
+
+    /// <summary>The next file that the solver is asked about, once each, or null.</summary>
+    public Replacing? TakeQuestion()
+    {
+        var file = _there.FirstOrDefault();
+        _there.RemoveRange(0, file == null ? 0 : 1);
+        return file;
+    }
+
+    // The solver is asked about one document and one file once: a newer question takes the place of the one that waits, and with it
+    // the text that they saw last.
+    private void Asking(Replacing file)
+    {
+        var waits = _there.FindIndex(one => (one.Of.Id, one.File) == (file.Of.Id, file.File));
+        if (waits < 0)
+        {
+            _there.Add(file);
+        }
+        else
+        {
+            _there[waits] = file;
+        }
+    }
+
+    /// <summary>The solver said yes: the row goes again, for the file, the text and the opening that they were asked about. Where the
+    /// session has something else by now, the host does nothing.</summary>
+    public void Replace(Replacing file, UserEvent asked)
+    {
+        if ((Absent(file.Row) ?? (Find(file.Of.Id) is { } document ? Field.Held(document) : Field.Held())) is { } no)
+        {
+            Tell(file.Row, no, true);
+        }
+        else if (Write(file, asked, true) is { Why: { } why, Said: false })
+        {
+            Tell(file.Row, why, true);
+        }
+        Settle();
+    }
+
+    /// <summary>Shows another open document. Why not, or null: the field may have a text that the solver has to decide on.</summary>
+    public string? Select(string id)
+    {
+        if (Field.Held() is { } held)
+        {
+            return held;
+        }
+        _wanted = null;
+        if (!Set.Activate(id))
+        {
+            return $"no open document `{id}`";
+        }
+        Field.Bind();
+        _changed = true;
+        return null;
+    }
+
+    /// <summary>The field's change of a script: the session gets it at once, against the text that the field showed. The document
+    /// as it is then, or why the session did not say that it has the text.</summary>
+    public (HeldDocument? Made, string? Why) Edit(HeldDocument shown, string text)
+    {
+        var expect = Expect.Document(shown);
+        var (taken, answer, why) = _host.Edit(expect, text);
+        var told = taken ? ServiceAnswers.Edited(answer) : null;
+        if (told is { Code: ServiceAnswers.Busy })
+        {
+            // Keys are on their way. They are answered once, and the same edit goes again: still against what the field showed.
+            _host.Prepare();
+            (taken, answer, why) = _host.Edit(expect, text);
+            told = taken ? ServiceAnswers.Edited(answer) : null;
+        }
+        _changed = true;
+        if (told?.Made is { Unreadable: null } made && made.Is(shown) && made.Digest == ServiceAnswers.Hash(text) && _opening == shown.Opening)
+        {
+            Set.Hold(made with { Text = text });
+            return (made with { Text = text }, null);
+        }
+        // What the window shows may be no more.
+        _unread = true;
+        return (null, !taken ? ServiceAnswers.Plain(why) : told?.Code switch
+        {
+            ServiceAnswers.Stale => SessionGate.Changed,
+            ServiceAnswers.Busy => BusyWords,
+            _ => SessionFeed.OutcomeUnknown,
+        });
+    }
+
+    /// <summary>The solver gives the field's refused text up: the field shows what the session has now.</summary>
+    public void Take()
+    {
+        _unread = true;
+        Refresh(true);
+        Field.Take();
+        _changed = true;
+    }
+
+    /// <summary>Asks the session for its documents, for a question that is about all of them.</summary>
+    public void Look()
+    {
+        _host.Prepare();
+        _unread = _opening != null;
+        Refresh(true);
+    }
+
+    /// <summary>The solver leaves. The session writes itself with every unsaved document into its log, from where its next opening
+    /// brings them back (app.exit), for exactly the unsaved documents that the window shows. What that does not keep, the
+    /// field's refused text and the losses of the window's other parts are what the solver decides on. <paramref name="decided"/> is
+    /// the question that they decided on: they go while it is still all that would be lost, and are asked anew otherwise. An exit for
+    /// another state than the session's does nothing: they see what would be lost now, and their yes asks for the exit again, for
+    /// exactly what that question named.</summary>
+    public Parting Leave(UserEvent asked, IReadOnlyList<Loss> others, Parting? decided = null)
+    {
+        var words = new List<string>();
+        var losses = new List<Loss>();
+        Field.Read();
+        if (decided is { Next: null })
+        {
+            // The decision is for nothing that came since, so the session is asked for its documents once more.
+            _unread = _opening != null;
+            Refresh(true);
+            if (decided.Mark == State(others))
+            {
+                return new Parting(words, losses, null);
+            }
+        }
+        if (_opening is { } opening && !_absent.ContainsKey("documents"))
+        {
+            var shown = decided?.Next ?? new ToldUnsaved(opening, Unsaved.Select(UnsavedMark.Of).ToArray());
+            var did = Send(Exit, new { }, asked, Expect.Unsaved(shown.Opening, shown.Documents));
+            var told = did.Why == null ? ServiceAnswers.Exited(did.Call?.Receipt) : null;
+            // The solver sees what the session has now, and decides on that.
+            Refresh(true);
+            if (told == null || told.Documents < shown.Documents.Count || told.File == null && shown.Documents.Count > 0)
+            {
+                words.Add($"The session was not saved: {did.Why ?? SessionFeed.OutcomeUnknown}");
+                if (ServiceAnswers.Unsaved(did.Call?.Answer) is { } now)
+                {
+                    losses.AddRange(now.Documents.Select(mark => Find(mark.Document) is { } document ? new Loss(document.Name, document.Id, Saved: true) : new Loss(mark.Document, Saved: true)));
+                    losses.AddRange(Rest(others));
+                    return new Parting(words, losses, Mark(others), now);
+                }
+                if (_failed is { } failed)
+                {
+                    words.Add($"Its documents cannot be read, and more may be unsaved: {failed}");
+                }
+                losses.AddRange(Set.Documents.Where(document => document.Dirty).Select(document => new Loss(document.Name, document.Id)));
+            }
+            else
+            {
+                if (told.Unwritten is { } file)
+                {
+                    words.Add($"`{file}` was not written: {told.Why}");
+                }
+                // The session has kept every text, and the solver decided on the rest.
+                if (decided?.Next != null && decided.Mark == Mark(others))
+                {
+                    return new Parting(words, losses, State(others));
+                }
+            }
+        }
+        losses.AddRange(Rest(others));
+        return new Parting(words, losses, State(others));
+    }
+
+    // What the session cannot keep: the field's refused text and the other parts' losses.
+    private IEnumerable<Loss> Rest(IReadOnlyList<Loss> others) =>
+        (Field.Kept is { } text ? new[] { new Loss($"{text.Name}: the text that the session did not take", Copies: true) } : Array.Empty<Loss>()).Concat(others);
+
+    private string Mark(IReadOnlyList<Loss> others) => JsonSerializer.Serialize(new { text = Field.Kept?.Text, others });
+
+    // What a question is about: the documents as the window shows them, whether it knows of a change that it has not read, and the
+    // rest.
+    private string State(IReadOnlyList<Loss> others) =>
+        JsonSerializer.Serialize(new { _opening, _moved, _unread, unsaved = Expect.Unsaved("", Unsaved.Select(UnsavedMark.Of)), rest = Mark(others) });
+
+    /// <summary>One step of the window: a new session's services, the documents that a command changed, and the answers
+    /// whose jobs ended. It asks the host only after a receipt or a result that calls for it.</summary>
+    public void Settle()
+    {
+        if (_opening != null)
+        {
+            Refresh(false);
+            TakeResults();
+            if (!_unread && !_begin && _logs.Count > 0 && _awaited.Count == 0 && _logs.Dequeue() is var log && Set.Documents.Any(document => document.Held == log && document.Lamp == CompileLamp.NotCompiled))
+            {
+                Await(Compile, new { document = log.Id }, null, log, log.File, null, true);
+            }
+        }
+        Field.Bind();
+    }
+
+    /// <summary>The solver activated a version of a module of their own (m6e_activate).</summary>
+    public void Activated(string module, string digest)
+    {
+        _versions[module] = digest;
+        if (_opening != null)
+        {
+            _host.ActiveModule(module, digest);
+            // Whether a recording plays depends on it.
+            _unread = true;
+        }
+    }
+
+    /// <summary>The main views that the window draws changed: the session's views, and whether they still follow it, are read
+    /// again.</summary>
+    public void ViewsChanged()
+    {
+        if (_opening != null)
+        {
+            ReadServices();
+            _viewsUnread = true;
+        }
+    }
+
+    // The receipts.
+
+    private void Follow(CommandReceipt receipt)
+    {
+        var lost = _seen > 0 && receipt.Sequence != _seen + 1;
+        _seen = receipt.Sequence;
+        if (receipt.Opening != (_opening ?? ""))
+        {
+            Enter(receipt.Opening);
+        }
+        else if (lost)
+        {
+            // What the lost ones did is not known, so all of it is read again.
+            _moved++;
+            _unread = _viewsUnread = _gap = true;
+        }
+        if (receipt.Opens)
+        {
+            return;
+        }
+        var ran = receipt.Outcome is CommandOutcome.Committed or CommandOutcome.NoEffect;
+        if (receipt.Job is { } job && _awaited.Find(one => one.Job == job && one.Row == receipt.Row) is { } awaited)
+        {
+            awaited.End = receipt;
+            if (!ran)
+            {
+                _awaited.Remove(awaited);
+                // The file came to be there after the export was admitted.
+                if (awaited is { Row: Export, File: { } file } && Meets(receipt))
+                {
+                    Asking(new Replacing(Export, _session, file, awaited.Format));
+                }
+            }
+        }
+        // Another part of the window may send these rows too, so they are followed whatever sent them.
+        if (receipt.Row is not { } row || !ran && receipt.Outcome != CommandOutcome.Unknown)
+        {
+            return;
+        }
+        if (row.StartsWith("file.document.", StringComparison.Ordinal) && row != Compile || RecordingCall.Is(row))
+        {
+            _moved++;
+            _unread = true;
+        }
+        _viewsUnread |= row.StartsWith("view.", StringComparison.Ordinal);
+        if (ran && row is Start or Stop)
+        {
+            Recording = row == Start ? ServiceAnswers.Given(receipt, "name") : null;
+            Set.Record(Recording != null);
+            _changed = true;
+        }
+    }
+
+    // Another opening of a session, or none. The documents, folder names, jobs and recorder of the earlier one are not its own.
+    private void Enter(string? opening)
+    {
+        _opening = string.IsNullOrEmpty(opening) ? null : opening;
+        _session = ServiceAnswers.Session(_opening ?? "", null);
+        _moved++;
+        _begin = _first = _unread = _viewsUnread = _opening != null;
+        (_gap, _failed, _pause, _waits, _wanted, _recordings, Recording) = (false, null, 0, 0, null, null, null);
+        Back = Kept = Array.Empty<string>();
+        _absent.Clear();
+        _off.Clear();
+        _awaited.Clear();
+        _logs.Clear();
+        _there.Clear();
+        _views.Clear();
+        foreach (var grant in _grants)
+        {
+            grant.Name = null;
+        }
+        Set.Hold(Array.Empty<HeldDocument>());
+        Set.Record(false);
+        _changed = true;
+    }
+
+    // The calls of the host.
+
+    // Sends a row for what the window showed. The feed says a refusal from its receipt; a call that was not taken has none.
+    private Did Send(string row, object args, UserEvent? asked, string expect)
+    {
+        var call = _host.Send(row, JsonSerializer.Serialize(args), asked, expect);
+        var did = call switch
+        {
+            { State: SentState.Running } => new Did(null, Call: call),
+            { State: SentState.NotSent } => new Did(ServiceAnswers.Plain(call.Why), Call: call),
+            { Receipt: null } => Unknown(),
+            { Receipt.Outcome: CommandOutcome.Unknown } => Unknown(true),
+            { Receipt: { Outcome: CommandOutcome.Committed or CommandOutcome.NoEffect } receipt } => new Did(null, Call: call, Told: ServiceAnswers.Row(receipt)),
+            _ => new Did(RowWords.Plain(call.Receipt.Message) ?? "refused", true, call),
+        };
+        // What the window shows may be no more.
+        _unread |= did.Why != null;
+        return did;
+    }
+
+    // Nobody knows what the row did: the documents are read again, and the row is not sent again.
+    private Did Unknown(bool said = false)
+    {
+        _unread = true;
+        return new Did(SessionFeed.OutcomeUnknown, said);
+    }
+
+    // Reads what a receipt called for: why not, or null when the documents are read. Now: something waits for it. Otherwise a
+    // reading that failed is tried again after a pause, which grows.
+    private string? Refresh(bool now)
+    {
+        if (_opening == null || !_begin && !_unread && !_viewsUnread)
+        {
+            return null;
+        }
+        if (!now && _waits > 0)
+        {
+            _waits--;
+            return _failed;
+        }
+        var why = (_begin ? Begin() : null) ?? (_unread ? ReadDocuments() : null);
+        var views = why == null && _viewsUnread ? ReadViews() : null;
+        _changed |= _failed != why;
+        _failed = why;
+        (_waits, _pause) = why == null && views == null ? (0, 0) : (_pause, Math.Clamp(_pause * 2, 1, LongestPause));
+        return why;
+    }
+
+    // What a new session gets: the folders in their order, and the modules' versions.
+    private string? Begin()
+    {
+        if (ReadServices() is { } why)
+        {
+            return why;
+        }
+        foreach (var grant in _absent.ContainsKey("documents") ? Array.Empty<Grant>() : _grants.ToArray())
+        {
+            var (taken, answer, _) = _host.OpenFolder(grant.Folder);
+            if (!taken || ServiceAnswers.Folder(answer) is not { } name)
+            {
+                continue;
+            }
+            grant.Name = name;
+            if (!_given.TryAdd(name, grant) && _given[name] != grant)
+            {
+                _off.Add(name);
+            }
+        }
+        foreach (var (module, digest) in _versions)
+        {
+            _host.ActiveModule(module, digest);
+        }
+        _begin = false;
+        return null;
+    }
+
+    private string? ReadServices()
+    {
+        var (taken, answer, why) = _host.Services();
+        if (!taken || ServiceAnswers.Services(answer) is not { } absent)
+        {
+            return taken ? ServiceAnswers.Unreadable : ServiceAnswers.Plain(why);
+        }
+        // The folders are opened to the documents' service once it is there.
+        _begin |= _absent.ContainsKey("documents") && !absent.ContainsKey("documents");
+        _unread |= _begin;
+        _absent.Clear();
+        foreach (var (service, reason) in absent)
+        {
+            _absent[service] = reason;
+        }
+        return null;
+    }
+
+    // All of the documents, from one answer, or none: what the window has stays until every part of the answer is read.
+    private string? ReadDocuments()
+    {
+        if (_absent.ContainsKey("documents"))
+        {
+            _unread = false;
+            return null;
+        }
+        var (taken, answer, why) = _host.Documents();
+        if (!taken || ServiceAnswers.Inventory(answer) is not { } told)
+        {
+            return taken ? ServiceAnswers.Unreadable : ServiceAnswers.Plain(why);
+        }
+        // Another session is open by now, and its receipt is on its way.
+        if (told.Session.Opening != _opening)
+        {
+            return SessionGate.Changed;
+        }
+        var held = new List<HeldDocument>();
+        foreach (var one in told.Documents)
+        {
+            // The text is read only when it is another one.
+            if (Find(one.Id)?.Held is { } had && had.Is(one) && (had.Edit, had.Digest) == (one.Edit, one.Digest))
+            {
+                held.Add(one with { Text = had.Text });
+                continue;
+            }
+            (taken, answer, why) = _host.Document(one.Id);
+            if (!taken || ServiceAnswers.Contents(answer, one) is not { } read)
+            {
+                return taken ? ServiceAnswers.Unreadable : ServiceAnswers.Plain(why);
+            }
+            held.Add(read);
+        }
+        _unread = false;
+        Set.Hold(held);
+        (_session, _recordings, Back, Kept) = (told.Session, told.Recordings, told.Back, told.Kept);
+        if (_first && told.Active is { } active)
+        {
+            Set.Activate(active);
+        }
+        _first = false;
+        Comes();
+        _changed = true;
+        return null;
+    }
+
+    // The document that a row opened is read, and comes into view.
+    private void Comes()
+    {
+        var wanted = _wanted;
+        _wanted = null;
+        if (wanted == null || Find(wanted.Id) is not { } opened || opened.Kind != DocumentKind.Session && !wanted.Is(opened.Held))
+        {
+            return;
+        }
+        Set.Activate(opened.Id);
+        // One that was just made has nothing to check yet.
+        if (opened is { Kind: DocumentKind.Log, Path: not null })
+        {
+            _logs.Enqueue(opened.Held!);
+        }
+        Tell(Open, "opened " + opened.Name);
+    }
+
+    private string? ReadViews()
+    {
+        var (taken, answer, why) = _absent.ContainsKey("views") ? (true, "", "") : _host.Views();
+        var views = answer.Length > 0 ? ServiceAnswers.Views(answer) : Array.Empty<string>();
+        if (!taken || views == null)
+        {
+            return taken ? ServiceAnswers.Unreadable : why;
+        }
+        _viewsUnread = false;
+        _views.Clear();
+        _views.UnionWith(views);
+        return null;
+    }
+
+    // The rows.
+
+    // Does what the solver asked for, in the session and with the document and the text that the window shows them.
+    private Did Act(string command, string? argument, UserEvent? asked)
+    {
+        if (Reason(command, argument) is { } no)
+        {
+            return new Did(no);
+        }
+        var (target, rest) = OnDocument(command) ? Target(command, argument)
+            : (null, !string.IsNullOrEmpty(argument) ? argument : command == Check ? Set.Active.Path : command == Stop ? Recording : argument);
+        var shown = target?.Held ?? _session;
+        var expect = target != null ? Expect.Document(shown) : Expect.Opening(_opening!);
+        var recording = RecordingCall.Is(command) ? RecordingCall.Of(rest!) : new RecordingCall("");
+        switch (command)
+        {
+            case New:
+                var made = Send(command, new { kind = rest }, asked, expect);
+                return made.Why != null ? made : made.Told is { Made: true, Of: { File: null } of } && of.Kind == (rest == "log" ? DocumentKind.Log : DocumentKind.Script) ? Shows(made) : Unknown();
+            case Open:
+                return OpenFile(rest!, asked, expect);
+            case Save:
+                return Saved(shown, Send(command, new { document = shown.Id }, asked, expect), command, shown.File);
+            case SaveAs:
+                var (destination, unnamed) = FileOf(rest!);
+                return destination == null ? new Did(unnamed) : Write(new Replacing(command, shown, destination, null), asked, false);
+            case Compile:
+                return Await(command, new { document = shown.Id }, asked, shown, shown.File, null, false);
+            case Close:
+                var closed = Send(command, rest == Discard ? new { document = shown.Id, discard = true } : new { document = shown.Id }, asked, expect);
+                if (closed.Why != null || !Of(closed.Told, shown) || closed.Told!.Discarded != shown.Dirty)
+                {
+                    return closed.Why != null ? closed : Unknown();
+                }
+                Tell(command, "closed " + target!.Name);
+                return closed;
+            case Check:
+                var (read, unopened) = FileOf(rest!);
+                return read == null ? new Did(unopened) : Await(command, new { file = read }, asked, null, read, null, false, expect);
+            case Export:
+                var (format, named) = Destination(rest);
+                var (written, unplaced) = FileOf(named);
+                return written == null ? new Did(unplaced) : Write(new Replacing(command, _session, written, format), asked, false);
+            case Start:
+                return Send(command, new { name = recording.Name }, asked, expect);
+            case Stop:
+                return Send(command, new { recording = recording.Name }, asked, expect);
+            case Play:
+                // Whether a recording plays can change without a receipt of its own.
+                _unread = true;
+                Refresh(true);
+                return Unplayable(recording) is { } silent ? new Did(silent)
+                    : Send(command, recording.Step is { } from ? new { recording = recording.Name, from } : new { recording = recording.Name }, asked, expect);
+            case Convert:
+                return Send(command, new { recording = recording.Name, target = recording.Beside }, asked, expect);
+            default:
+                return Send(command, new { view = rest!.Trim() }, asked, expect);
+        }
+    }
+
+    // A Save As or an export. A file that is there stays until the solver says that it goes (replace), and they are asked.
+    private Did Write(Replacing file, UserEvent? asked, bool replace)
+    {
+        var did = file.Row == Export
+            ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
+            : Saved(file.Of, Send(SaveAs, new { document = file.Of.Id, destination = file.File }, asked, Expect.Document(file.Of, replace)), SaveAs, file.File);
+        // The call itself says so, or the job that it started and that was over before it returned: the file came in between.
+        if (did.Said && (ServiceAnswers.IsThere(did.Call?.Answer) || did.Call is { Job: not null, Receipt: { } end } && Meets(end)))
+        {
+            Asking(file);
+        }
+        return did;
+    }
+
+    // Whether a job ended because the file that it was to write is there.
+    private static bool Meets(CommandReceipt end) => end is { Outcome: CommandOutcome.Refused, Code: ServiceAnswers.Confirm };
+
+    // Whether a row's own receipt is of the document at the text that the window showed.
+    private static bool Of(ToldRow? told, HeldDocument shown) => told != null && told.Of.Is(shown) && told.Of.Edit == shown.Edit && (shown.Kind == DocumentKind.Session || told.Of.Digest == shown.Digest);
+
+    // The document that the row's own receipt names comes into view once the session's documents are read.
+    private Did Shows(Did did)
+    {
+        (_wanted, _unread) = (did.Told!.Of, true);
+        Refresh(true);
+        return did;
+    }
+
+    private Did OpenFile(string argument, UserEvent? asked, string expect)
+    {
+        // A word that is no path names a tab. What a path means is the host's to say.
+        if (!IsPath(argument) && Tab(argument) is { } tab)
+        {
+            _wanted = null;
+            Set.Activate(tab.Id);
+            _changed = true;
+            Tell(Open, "opened " + tab.Name);
+            return default;
+        }
+        var (file, why) = FileOf(argument);
+        if (file == null)
+        {
+            return new Did(why);
+        }
+        var did = Send(Open, new { file }, asked, expect);
+        // The document that has the file may have another name of it, and it may be the session's own log.
+        return did.Why != null ? did : did.Told != null ? Shows(did) : Unknown();
+    }
+
+    // The receipt of a save names the file that has the text now. The session's own log has a name of its own until one is chosen.
+    private Did Saved(HeldDocument shown, Did did, string row, string? file)
+    {
+        if (did.Why != null || !Of(did.Told, shown) || did.Told!.Of is not { File: { } saved, Digest.Length: > 0 } of || saved != (file ?? saved) || shown.Kind == DocumentKind.Session && of.Dirty)
+        {
+            return did.Why != null ? did : Unknown();
+        }
+        Tell(row, "saved " + (shown.Kind == DocumentKind.Session ? Set.Documents[0].Name : Path.GetFileName(saved)));
+        return did;
+    }
+
+    // Why the session's list says that a recording does not play as asked. One that is not listed is the host's to refuse.
+    private string? Unplayable(RecordingCall call) =>
+        _recordings?.FirstOrDefault(one => one.Name == call.Name) is not { } recording ? null
+        : recording.Why ?? (call.Step >= recording.Steps ? $"`{call.Name}` has no step {call.Step}; its steps are counted from 0" : null);
+
+    private Did Await(string row, object args, UserEvent? asked, HeldDocument? of, string? file, string? format, bool quiet, string? expect = null)
+    {
+        var folder = FolderOf(file);
+        var did = Send(row, args, asked, expect ?? Expect.Document(of!));
+        if (did.Why == null && did.Call is { Job: { } job } call)
+        {
+            _awaited.Add(new Awaited(row, job, of, file, folder, format, quiet) { End = call.State == SentState.Ended ? call.Receipt : null });
+        }
+        return did;
+    }
+
+    private void TakeResults()
+    {
+        if (_gap)
+        {
+            // The last receipt of a job that runs no more may be among the lost ones.
+            _gap = false;
+            foreach (var job in _awaited.Where(job => job.End == null && _feed.Jobs.Live.All(live => live.Job != job.Job)).ToArray())
+            {
+                _awaited.Remove(job);
+                Unanswered(job);
+            }
+        }
+        foreach (var job in _awaited.Where(job => job.End != null).ToArray())
+        {
+            _awaited.Remove(job);
+            // The answer that the job's last receipt names, once. One that is not wholly that job's is none.
+            if (job.End is not { Command: { } command, Request: { } request, Result: var (type, digest) } || _host.Result(command, request, digest) is not (true, var answer, _)
+                || ServiceAnswers.Result(answer) is not { Value: { } value } result
+                || (result.Owner, result.Job, result.Row, result.Command, result.Request, result.Type, result.Digest, result.Opening) != (SessionId, job.Job, job.Row, command, request, type, digest, _opening)
+                || !Take(job, value))
+            {
+                Unanswered(job);
+            }
+        }
+    }
+
+    private void Unanswered(Awaited job)
+    {
+        if (!job.Quiet)
+        {
+            Tell(job.Row, SessionFeed.OutcomeUnknown, true);
+        }
+    }
+
+    // One answer: whether it is of what was asked for. Where the document or the folder is another one by now, it says nothing.
+    private bool Take(Awaited job, JsonElement value)
+    {
+        if (job.Row == Export)
+        {
+            if (ServiceAnswers.Exported(value) != (job.Format!, job.File!))
+            {
+                return false;
+            }
+            if (SameFolder(job.Folder, FolderOf(job.File)))
+            {
+                Tell(job.Row, "saved " + Path.GetFileName(job.File));
+            }
+            return true;
+        }
+        if (ServiceAnswers.Found(value, job.Row == Check ? "file" : "document") is not { } found || found.Of != (job.Of?.Id ?? job.File))
+        {
+            return false;
+        }
+        if (job.Of is not { } asked)
+        {
+            if (SameFolder(job.Folder, FolderOf(job.File)))
+            {
+                // The file may have changed since its check read it, so the message names the bytes.
+                Tell(job.Row, $"{job.File} as read · {found.Digest} · {found.Problems.Concat(found.Gates.Select(gate => gate.Detail)).FirstOrDefault() ?? CompileLamp.Clean.Word()}");
+            }
+            return true;
+        }
+        if ((found.Edit, found.Digest) != (asked.Edit, asked.Digest) || Set.Compiled(asked, found.Problems, found.Gates, found.State) is not { } compiled)
+        {
+            return found.Edit != null;
+        }
+        _changed = true;
+        if (!job.Quiet)
+        {
+            Tell(job.Row, (compiled == Set.Active ? "" : (compiled.Path ?? compiled.Name) + " · ") + compiled.Lamp.Word());
+        }
+        return true;
+    }
+
+    // The arguments.
+
+    private Document? Find(string id) => Set.Documents.FirstOrDefault(document => document.Id == id);
+
+    // What a row acts on, and the rest of its argument: the open document that the argument names by its id, or the one shown
+    // where it names none. The console echoes a call as id:rest, so a call that is typed again names its document. With no
+    // document, the rest is the id that no open document has.
+    private (Document? Document, string? Argument) Target(string command, string? argument)
+    {
+        var text = argument?.Trim() ?? "";
+        if (text.Length == 0)
+        {
+            return (Set.Active, null);
+        }
+        if (command == SaveAs)
+        {
+            var colon = Path.IsPathFullyQualified(text.Trim('"')) ? -1 : text.IndexOf(':');
+            return colon >= 0 ? Named(text[..colon], text[(colon + 1)..])
+                : !IsPath(text) && Find(text) is { } alone ? (alone, null) : (Set.Active, text);
+        }
+        if (command != Close)
+        {
+            return Named(text, null);
+        }
+        var cut = text.LastIndexOf(':');
+        return text == Discard ? (Set.Active, Discard) : cut >= 0 && text[(cut + 1)..] is Discard or "true" ? Named(text[..cut], Discard) : Named(text, null);
+
+        (Document?, string?) Named(string name, string? rest) => Find(name) is { } named ? (named, rest) : (null, name);
+    }
+
+    private static bool IsPath(string text) => text.IndexOfAny(new[] { '/', '\\' }) >= 0;
+
+    // The one open document that a word on the row of tabs names, or null.
+    private Document? Tab(string word)
+    {
+        var name = word.Trim();
+        var named = Set.Documents.Where(document => document.Id == name || string.Equals(document.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return named.Length == 1 ? named[0] : null;
+    }
+
+    // An export's format and file: [session:][format:]file. The file's name says the format when the argument does not.
+    private static (string Format, string File) Destination(string? argument)
+    {
+        var file = (argument ?? "").Trim();
+        if (file.StartsWith(SessionId + ":", StringComparison.Ordinal))
+        {
+            file = file[(SessionId.Length + 1)..];
+        }
+        foreach (var format in new[] { "c600log", "c600", "mpult" })
+        {
+            if (file.StartsWith(format + ":", StringComparison.Ordinal))
+            {
+                return (format, file[(format.Length + 1)..]);
+            }
+        }
+        bool Ends(string end) => file.TrimEnd('"').EndsWith(end, StringComparison.OrdinalIgnoreCase);
+        return (Ends(".c600.json") || Ends(".c600.json.gz") ? "c600" : Ends(".log") ? "mpult" : "c600log", file);
+    }
+
+    // The host's name of a file, or null and why there is none. A full path opens its folder to the session first; any other goes
+    // as it was typed, and the host says what it means.
+    private (string? File, string? Why) FileOf(string typed)
+    {
+        var path = typed.Trim().Trim('"');
+        if (!Path.IsPathFullyQualified(path))
+        {
+            return _off.Contains(path.Split('/')[0]) ? (null, $"the folder of `{path}` is not open") : (path, null);
+        }
+        if (Path.GetDirectoryName(path) is not { Length: > 0 } folder || Path.GetFileName(path) is not { Length: > 0 } file)
+        {
+            return (null, NoPath);
+        }
+        var (taken, answer, why) = _host.OpenFolder(folder);
+        if (!taken || ServiceAnswers.Folder(answer) is not { } name)
+        {
+            return (null, taken ? ServiceAnswers.Unreadable : ServiceAnswers.Plain(why));
+        }
+        // The same folder may be spelled in two ways, and the host gives it one name. A folder that is named again keeps its place.
+        var grant = _grants.Find(one => one.Name == name) ?? _grants.Find(one => SameFolder(one.Folder, folder));
+        if (grant == null)
+        {
+            _grants.Add(grant = new Grant { Folder = folder });
+        }
+        (grant.Folder, grant.Name) = (folder, name);
+        _given[name] = grant;
+        _off.Remove(name);
+        return (name + "/" + file, null);
+    }
+
+    // The folder that a file's name stands for now, or null.
+    private string? FolderOf(string? file) => file != null ? _grants.Find(one => one.Name == file.Split('/')[0])?.Folder : null;
+
+    private static bool SameFolder(string? one, string? other)
+    {
+        static string? Plain(string? folder) => folder == null ? null : Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+        return string.Equals(Plain(one), Plain(other), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    private void Tell(string row, string words, bool refused = false) => Safe.Raise(Said, refused ? row : null, words);
+}

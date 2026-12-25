@@ -145,7 +145,7 @@ public static class KeyMapModel
     {
         string[] held = new[] { ctrl ? "Ctrl" : null, alt ? "Alt" : null, shift ? "Shift" : null }.Where(m => m != null).ToArray()!;
         return $"Key set: {keySet} · {Place(contexts)} · " + (held.Length == 0 ? "no modifier held" : "with " + string.Join("+", held))
-            + (grip is { Ready: true } ? $" · grip: cap {grip.Cap.ToString(CultureInfo.InvariantCulture)}, frame {grip.Frame.ToString(CultureInfo.InvariantCulture)}" : "");
+            + (grip is { Ready: true } ? $" · grip: cap {CapNaming.Cell(grip.Cap)}, frame {grip.Frame.ToString(CultureInfo.InvariantCulture)}" : "");
     }
 
     // ADR-D01.74's "never silently": every key a keymap change gave another meaning, in each context it changed in.
@@ -363,6 +363,9 @@ public sealed class KeySets
         new(defaults, Directory.Exists(folder)
             ? Directory.GetFiles(folder, "*.json").OrderBy(p => p, StringComparer.Ordinal).Select(p => (Path.GetFileNameWithoutExtension(p), File.ReadAllText(p))).ToArray()
             : Array.Empty<(string, string)>(), registry);
+
+    // Each preset over the defaults, by its name.
+    public IReadOnlyDictionary<string, Keymap> Presets => presets.ToDictionary(preset => preset.Key, preset => Keymap.Parse(preset.Value, registry, defaults), StringComparer.Ordinal);
 
     // Why the key set row cannot run here: no key sets, or none with that name. Null: it runs; no name takes the next.
     // ADR-D03 A7 (ADR-D01.14): a key set is a layout-history step. Step names it; LayoutPart is the key set's part of

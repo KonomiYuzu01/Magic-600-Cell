@@ -917,8 +917,8 @@ internal static class D03UiA
         }
     }
 
-    // Fix 5: in the palette, the hint's phrase "jumble.cap.name 91" without ">" shows typed mode's one row before Enter,
-    // and Enter runs that row, the same as "> jumble.cap.name 91"; a search is unchanged.
+    // Fix 5: in the palette, the hint's phrase "jumble.cap.name C92" without ">" shows typed mode's one row before Enter,
+    // and Enter runs that row, the same as "> jumble.cap.name C92"; a search is unchanged.
     private static void PaletteRunsTheHintAsWritten(Node host, ChromeFrame frame, string fault)
     {
         string root = OS.GetCmdlineUserArgs()[0];
@@ -930,14 +930,14 @@ internal static class D03UiA
         var ran = new List<PaletteRow>();
         palette.Run += ran.Add;
         host.AddChild(palette);
-        palette.Open(); palette.Type("> jumble.cap.name 91");
+        palette.Open(); palette.Type("> jumble.cap.name C92");
         PaletteRow[] typed = palette.Rows.ToArray();
-        palette.Open(); palette.Type("jumble.cap.name 91");
-        Require(palette.Rows.Count == 1 && typed.Length == 1 && palette.Rows[0] == typed[0] && palette.Rows[0].Argument == "91", fault,
+        palette.Open(); palette.Type("jumble.cap.name C92");
+        Require(palette.Rows.Count == 1 && typed.Length == 1 && palette.Rows[0] == typed[0] && palette.Rows[0].Argument == "C92", fault,
             "the hint's phrase does not list typed mode's row before Enter");
         Require(palette.Accept() && ran.Count == 1 && ran[0] == typed[0] && !palette.IsOpen, fault, "Enter on the hint's phrase did not run its row");
-        palette.Open(); palette.Type("cap 91");
-        Require(palette.Rows.SequenceEqual(model.Rows("cap 91")), fault, "a filter with another first word is no longer a search");
+        palette.Open(); palette.Type("cap C92");
+        Require(palette.Rows.SequenceEqual(model.Rows("cap C92")), fault, "a filter with another first word is no longer a search");
         palette.Close(); palette.QueueFree();
     }
 

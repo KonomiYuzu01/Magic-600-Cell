@@ -52,7 +52,7 @@ use c600_view as view;
 
 const V1: ViewId = ViewId(1);
 const BIG: u64 = 1 << 40;
-const COMMIT: &str = "Ctrl+Shift+Enter";
+const COMMIT: &str = "Ctrl+Enter";
 
 fn assets() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("assets")

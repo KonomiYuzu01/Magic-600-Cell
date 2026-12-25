@@ -199,6 +199,13 @@ public sealed partial class ViewFrame : PanelContainer
         string? words = named ? PickLayer.Status(layers) : null;
         if (pickLayer != words) { pickLayer = words; RefreshStatus(); }
     }
+    // K2 P2: the view shows no pick layer any more (the session changed to the jumbled puzzle, which draws none).
+    public void DropPickLayer()
+    {
+        int at = added.FindIndex(shown => IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot);
+        if (at >= 0) ReplaceMarks(added[at].Mark.Glyph, null);
+        if (pickLayer != null) { pickLayer = null; RefreshStatus(); }
+    }
     public string? PickLayerWords => pickLayer;
     private string? pickLayer;
 
@@ -305,7 +312,9 @@ public sealed partial class ChromeFrame : Control
 
     public FrameModel Model { get; } = new();
     public TokenSet Tokens { get; private set; }
-    public WorkspaceSet Workspaces { get; }
+    public WorkspaceSet Workspaces { get; private set; }
+    // The layouts that the frame was made with: the program's own, whatever the solver's file adds to them later.
+    private readonly WorkspaceSet shipped;
     public string Workspace { get; private set; }
     public HBoxContainer BarTools { get; } = new();
     public Label Health { get; } = ChromeWidgets.Text("", "DimLabel");
@@ -424,7 +433,7 @@ public sealed partial class ChromeFrame : Control
 
     public ChromeFrame(TokenSet tokens, WorkspaceSet workspaces)
     {
-        Tokens = tokens; Workspaces = workspaces; Workspace = workspaces.Order[0];
+        Tokens = tokens; Workspaces = shipped = workspaces; Workspace = workspaces.Order[0];
         Name = "ChromeFrame";
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         Model.Changed += () => { dirty = true; NoteLayoutChange(); };
@@ -531,7 +540,13 @@ public sealed partial class ChromeFrame : Control
         get => keeps;
         set { if (keeps != null) keeps.Changed -= KeepsChanged; keeps = value; if (keeps != null) keeps.Changed += KeepsChanged; dirty = true; }
     }
-    private void KeepsChanged() => dirty = true;
+    // The saved layouts changed, or the prepared one. A sheet shows the preview that is held and no other: whoever ends or
+    // replaces it, its sheet closes.
+    private void KeepsChanged()
+    {
+        dirty = true;
+        if (PreviewSheet is { IsOpen: true } sheet && !ReferenceEquals(sheet.Preview, previews?.Current)) sheet.Close();
+    }
     // Whether the frame stands in a layout yet (it is made with the first preset's name and no arrangement), and
     // whether the bar shows the name field of "Save as".
     private bool entered, naming;
@@ -541,7 +556,7 @@ public sealed partial class ChromeFrame : Control
     // A layout is a preset or one the user saved; a saved layout never takes a preset's name or id.
     public bool HasWorkspace(string id) => OwnArrangement(id) != null;
     public string WorkspaceName(string id) => Workspaces.Names.TryGetValue(id, out string? name) ? name : keeps?.Name(id) ?? id;
-    public IEnumerable<string> PresetNames => Workspaces.Order.Concat(Workspaces.Names.Values);
+    public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Workspaces);
     private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
 
     // ADR-D03 C20 (ADR-D03.6): a layout that a program prepared, for a host that holds layout previews (the shell with
@@ -599,6 +614,13 @@ public sealed partial class ChromeFrame : Control
     // The pointer makes the step that follows (a drop that ends a drag): it is not named.
     public void PointerActs() { if (changes != null) changes.Pointer = true; }
 
+    // K2 C2: a pane that was dropped, or a divider that was let go, changed the arrangement; it is told once for each drag.
+    public event Action? Dragged;
+    private string? dragFrom;
+    internal void DragBegins() => dragFrom = Model.Store();
+    internal void DragEnds() { string? from = dragFrom; dragFrom = null; if (from != null && Model.Store() != from) Safe.Raise(Dragged); }
+    private void TellDrag(SplitContainer split) { split.DragStarted += DragBegins; split.DragEnded += DragEnds; }
+
     public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);
 
     private void ShowLayoutMarks()
@@ -629,6 +651,7 @@ public sealed partial class ChromeFrame : Control
             };
             PreviewSheet.Dismissed += _ => DismissLayoutPreview();
         }
+        PreviewSheet.Changes = previews.Changes;
         PreviewSheet.Show(preview, previews.Boxes(preview.Value), previews.Closes(preview.Value), previews.Opens(preview.Value), previews.Stale ? LayoutPreviews.StaleReason(preview) : null, LayoutTitle);
         return true;
     }
@@ -681,6 +704,20 @@ public sealed partial class ChromeFrame : Control
         if (id == Workspace) baseline = Model.Store();
         naming = false; dirty = true;
         return true;
+    }
+
+    // K2 C2: the frame takes the layouts of the solver's overlay, while the window is made and after each change of them. A
+    // layout whose own arrangement is another now shows that one; the others keep their edits, the one in use too.
+    public void TakeWorkspaces(WorkspaceSet next, string? show = null)
+    {
+        (IReadOnlyList<string> changed, string shown) = LayoutPreviews.Taking(Model, Workspaces, next, Workspace, show);
+        Workspaces = next; dirty = true;
+        if (!entered) { Workspace = shown; return; }
+        void Forget() { foreach (string id in changed) keeps?.Forget(id); }
+        Forget();
+        // Leaving a layout keeps the arrangement it had: one that is gone, or is another now, lets that go as well.
+        if (shown != Workspace) { SelectWorkspace(shown); Forget(); }
+        else if (changed.Contains(shown)) ResetWorkspace(shown);
     }
 
     public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey);
@@ -914,6 +951,8 @@ public sealed partial class ChromeFrame : Control
     }
 
     public void Invalidate() => dirty = true;
+    // Whether the frame stands as it was last told to: its next picture shows the layout in use.
+    public bool Built => !dirty;
     public void Flush() { if (dirty) Build(); }
 
     // The most of the window's width one side dock's panel takes (owner, 26 November 2026: the pair always fits).
@@ -1099,6 +1138,8 @@ public sealed partial class ChromeFrame : Control
         // C19: the layouts the user saved follow the presets, by their names.
         foreach (string id in keeps?.Saved ?? Array.Empty<string>())
         {
+            // K2 C2: one that the solver's file has is among the layouts above.
+            if (keeps!.Filed(id, Workspaces) != null) continue;
             bool modified = id == Workspace && WorkspaceModified; string name = WorkspaceName(id);
             Button tab = ChromeWidgets.Tool(name + (modified ? " •" : ""), "Saved layout: " + name + (modified ? " (rearranged)" : ""), true, "TabButton");
             tab.Name = SavedTab(name); tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);
@@ -1322,6 +1363,7 @@ public sealed partial class ChromeFrame : Control
         }
         else split.AddChild(Local);
         split.DragEnded += () => { if (!Model.SetPairArrangement(Model.PairArrangement, Math.Clamp(Ratio(split), .2, .8))) dirty = true; };
+        TellDrag(split);
         int icon = Tokens.Px("icon.small");
         Button arrange = ChromeWidgets.Tool("", side ? "Stack Global over Local" : "Put Global and Local side by side"); ChromeIcons.Apply(arrange, side ? "pair.stacked" : "pair.side", icon);
         arrange.Pressed += () => Model.SetPairArrangement(side ? "stacked" : "side", Model.PairRatio);
@@ -1348,6 +1390,7 @@ public sealed partial class ChromeFrame : Control
             a.SizeFlagsStretchRatio = (float)node.Ratio; b.SizeFlagsStretchRatio = (float)(1 - node.Ratio);
             split.AddChild(a); split.AddChild(b);
             split.DragEnded += () => Model.Resize(node, Ratio(split));
+            TellDrag(split);
             return split;
         }
         if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }

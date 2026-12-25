@@ -4,7 +4,7 @@
  "task": "M9",
  "title": "A small research check, twice",
  "start": {
-  "text": "A known Full solve, and a separate empty research session with granted files: the archive manifest and the members for the check of claim record R01, which passes and reproduces byte for byte in a test (rust/c600-research/tests/panel.rs).",
+  "text": "A known Full solve, and beside it the files that the separate empty research session of step 1b is granted: the archive manifest, the claim files, and the other files that the preflight and the check of claim record R01 read. The check passes and reproduces byte for byte in a test (rust/c600-research/tests/panel.rs).",
   "sessions": {
    "solve": {"state": "w0", "moves": ["prepared"], "layout": []},
    "research": {"state": "r0", "moves": [], "layout": []}
@@ -50,7 +50,7 @@
   },
   "first.check": {"type": "Nat", "given_by": "script", "value": 0}
  },
- "note": "Runs and imports live in memory only, so nothing here crosses a restart.",
+ "note": "The research session keeps its imports and runs in its own folder, and file grants last only while it is open. No step here restarts the program.",
  "steps": [
   {
    "id": "0",
@@ -93,7 +93,8 @@
     "moves": [null, null],
     "layout": [null, null],
     "check": ["Another session, with the profile research."]
-   }
+   },
+   "note": "The program makes a new session beside the solve, and every file of the start state is granted to it under its name before step 2a."
   },
   {
    "id": "2a",
@@ -109,7 +110,7 @@
     "layout": [null, null],
     "check": ["The members are imported."]
    },
-   "note": "The text says the members needed; these are the four that the cited test imports."
+   "note": "The text says the members needed; these are the four that the cited test imports. What else the claim needs is granted and not imported."
   },
   {
    "id": "2b",

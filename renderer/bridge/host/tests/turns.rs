@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
+use c600_command::keys::{BindingSpec, ChordIntent, RoutingClass};
+use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
 use c600_display::jumble;
 use c600_display::pick::{LabelProjection, Partial, Projection};
 use c600_display::plan::{ObjectId, StateRef};
@@ -704,8 +706,9 @@ fn kernel() -> Arc<Kernel> {
     Arc::new(Kernel::load(&assets()).expect("the model"))
 }
 
-/// ADR-D02 finding D02-01: a whole word commits through `jumble.word.commit` as one engine revision. The host keeps
-/// it as one committed entry, and the control at the close replays its letters in order and passes.
+/// ADR-D02 finding D02-01: a whole word that a frame showed commits through `jumble.word.commit` as one engine
+/// revision. The host keeps it as one committed entry, and the control at the close replays its letters in order and
+/// passes.
 #[test]
 fn a_word_commit_is_one_revision_and_the_control_replays_its_letters() {
     let letters = [(0u32, 1u64), (0, 2), (0, 3)];
@@ -726,8 +729,18 @@ fn a_word_commit_is_one_revision_and_the_control_replays_its_letters() {
         .collect();
     control.check(None);
     let (mut turns, folder) = jumble_on("word-commit");
+    let word = Value::Array(word);
+    let draft = json::object([("draft", json::object([("letters", word.clone())]))]);
+    turns.invoke("operation.preview", draft).expect("the preview is sent");
+    turns.run_jobs().expect("the preview is built");
+    let pending = turns.pending().expect("the word's preview");
+    let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
+    let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: 1 };
+    let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
+    assert_eq!(turns.present(&frame).expect("the preview's frame"), Some(pending.id));
     let args = json::object([
-        ("letters", Value::Array(word)),
+        ("letters", word),
+        ("preview", Value::Int(pending.id as i64)),
         ("revision", turns.revision_ref().expect("the revision")),
         ("post", Value::String(post.clone())),
         ("orbits", Value::Array(Vec::new())),
@@ -807,7 +820,11 @@ fn a_twist_that_moves_a_protected_orbit_has_no_transform_row() {
     assert!(turns.twist_transform(0, 1).expect("a row").is_some(), "unprotected, item 1 is admissible");
     let orbits = json::object([("orbits", Value::Array(vec![Value::Int(0)]))]);
     let receipt = turns.invoke("protection.orbit.set", orbits).expect("the row is sent");
-    assert!(matches!(receipt.status.name(), "completed" | "committed"), "protecting orbit 0: {}", receipt.status.name());
+    assert!(
+        matches!(receipt.status.name(), "completed" | "committed"),
+        "protecting orbit 0: {}",
+        receipt.status.name()
+    );
     assert!(turns.twist_transform(0, 1).expect("a row").is_none(), "a protected orbit's pieces would move: no row");
     let refused = turns.twist_letter(0, 1).expect_err("the command layer refuses the press");
     assert!(refused.contains("piece_would_move"), "{refused}");
@@ -983,7 +1000,11 @@ fn a_base_pick_resolves_to_its_slot() {
         .expect("the base session opens");
     assert_eq!(turns.key_down("KeyJ", false), Ok(Press::Committed));
     let state = turns.state().expect("the labels");
-    let (slot, &label) = state.labels().iter().enumerate().find(|&(slot, &label)| slot != label as usize)
+    let (slot, &label) = state
+        .labels()
+        .iter()
+        .enumerate()
+        .find(|&(slot, &label)| slot != label as usize)
         .expect("the twist moved a sticker");
     let sticker = label as u32;
     let geometry = GeometryInput::load(&assets()).expect("the geometry");
@@ -1343,5 +1364,36 @@ fn a_frame_never_mixes_revisions() {
     let rows = run.present();
     assert_eq!(rows.last().map(|row| (row.sequence, row.engine_revision)), Some((shown.sequence, 2)));
     assert_eq!(run.close(2), (M6H_OK, 1), "{}", last_error(run.host));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// K2, package C2: a new key map takes the place of the old one whole. A map that is refused leaves every key as it was;
+/// one that applies lets go of the keys that are held and of a prefix that waits for its second key.
+#[test]
+fn rebind_is_atomic_and_releases_held_input() {
+    let folder = fresh("rebind");
+    let kernel = Arc::new(Kernel::load(&checkout().join("assets")).expect("the model"));
+    let open =
+        Turns::open(kernel, &checkout().join("assets"), Path::new(&folder), Path::new(&menu()), Puzzle::JumbleOff);
+    let mut turns = open.expect("the session");
+    let bindings = turns.bindings().to_vec();
+    let group = bindings.iter().find(|spec| spec.sequence.len() == 2).expect("a prefix group").clone();
+    let undo = bindings.iter().find(|spec| spec.command == "session.undo").expect("the key of undo").clone();
+
+    // Refused: undo's key a second time, after a binding that would hold alone.
+    let new = BindingSpec::new(&["Ctrl+Alt+Shift+F11"], RoutingClass::Global, "display.frame.toggle", vec![]);
+    let taken = BindingSpec { command: "display.frame.toggle".into(), args: vec![], ..undo };
+    turns.rebind([bindings.clone(), vec![new.clone(), taken]].concat()).unwrap_err();
+    assert_eq!(turns.bindings(), bindings);
+    assert_eq!(turns.key_down("KeyJ", false), Ok(Press::Committed), "the keys do what they did");
+    assert_eq!(turns.key_down("KeyJ", true), Ok(Press::None), "held");
+
+    // The old map waits for the group's second key. The new map does not: the second key is a key of its own.
+    let ChordIntent::Physical(first) = group.sequence[0] else { panic!("a physical group") };
+    assert_eq!(turns.key_down(&first.to_string(), false), Ok(Press::None));
+    turns.rebind([bindings.clone(), vec![new]].concat()).expect("the new map");
+    assert_eq!(turns.bindings().len(), bindings.len() + 1);
+    assert_eq!(turns.key_down("KeyJ", false), Ok(Press::Committed), "neither held nor the group's second key");
+    let _ = turns.close(None);
     let _ = std::fs::remove_dir_all(&folder);
 }

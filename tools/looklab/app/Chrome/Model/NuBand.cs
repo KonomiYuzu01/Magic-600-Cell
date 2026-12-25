@@ -207,6 +207,9 @@ public sealed class NuCorrections
     public void Unmark(int id) { if (marks.Remove(id)) { Checked = null; Safe.Raise(Changed); } }
     public void ClearSet() { marks.Clear(); Checked = null; Safe.Raise(Changed); }
 
+    // K2 P2: another solve is open. The set was marked for the earlier one's state.
+    public void Forget() { Previewed = null; ClearSet(); }
+
     public void ClearCheck()
     {
         if (Checked == null) return;

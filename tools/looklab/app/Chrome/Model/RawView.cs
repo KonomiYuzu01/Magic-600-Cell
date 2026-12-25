@@ -117,6 +117,6 @@ public sealed class RawView
         var tick = H <= MeetingTick + 1e-9 ? "all 80 meeting poles inside"
             : string.Create(CultureInfo.InvariantCulture, $"tick at h {MeetingTick:0.000}: all 80 meeting poles inside");
         var keys = (Antipode ? AntipodeKey + " removes the antipode chart" : AntipodeKey + " adds the antipode chart") + ", " + NarrowKey + "/" + WidenKey + " the clip";
-        return string.Create(CultureInfo.InvariantCulture, $"Raw view at cap {c}: stereographic from its pole · clip h {H:0.000} ({Degrees:0.0}°) · {tick} · {keys} · {Caption}");
+        return string.Create(CultureInfo.InvariantCulture, $"Raw view at cap {CapNaming.Cell(c)}: stereographic from its pole · clip h {H:0.000} ({Degrees:0.0}°) · {tick} · {keys} · {Caption}");
     }
 }
