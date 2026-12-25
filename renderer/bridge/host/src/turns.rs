@@ -209,6 +209,9 @@ pub struct Opening<'a> {
     pub menu_file: &'a Path,
     /// The customisation overlay whose keys the session binds.
     pub overlay: Option<&'a overlay::Overlay>,
+    /// The proof that the program's files were checked. The menu is read through it, so the bytes that are used are the
+    /// bytes that were checked.
+    pub gate: &'a overlay::Gate,
     /// The disk that holds the journal, `None` for the folder's own; a test gives one of the folder that fails.
     pub disk: Option<Box<dyn Disk>>,
 }
@@ -252,6 +255,8 @@ pub struct Turns {
     kernel: Arc<Kernel>,
     exact: Arc<Exact>,
     puzzle: Puzzle,
+    /// The kernel check proof this session was constructed with.
+    gate: overlay::Gate,
     /// The menu record, read again for the reopen and the replay (a `Menu` is not `Clone`).
     record: Value,
     folder: PathBuf,
@@ -352,14 +357,34 @@ struct Pinned {
 }
 
 impl Pinned {
-    fn read(exact: impl FnOnce() -> Result<Arc<Exact>, String>, menu_file: &Path) -> Result<Pinned, String> {
-        let text = std::fs::read(menu_file).map_err(|error| format!("the twist menu file: {error}"))?;
+    fn read(
+        exact: impl FnOnce() -> Result<Arc<Exact>, String>,
+        menu_file: &Path,
+        gate: &overlay::Gate,
+    ) -> Result<Pinned, String> {
+        let text = match gate.verify_menu(menu_file).map_err(|refusal| refusal.to_string())? {
+            Some(checked) => checked,
+            None => std::fs::read(menu_file).map_err(|error| format!("the twist menu file: {error}"))?,
+        };
         let file = json::parse(&text).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))?;
         let record = file.get("menu").cloned().ok_or("the twist menu file has no `menu` record")?;
         let exact = exact()?;
         let menu = menu(&exact, &record)?;
         let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
         Ok(Pinned { exact, record, menu, pin })
+    }
+}
+
+/// The twist menu of `menu_file`, read through the host's proof as a session's opening reads it.
+pub(super) fn checked_menu(exact: Arc<Exact>, menu_file: &Path, gate: &overlay::Gate) -> Result<Menu, String> {
+    Pinned::read(move || Ok(exact), menu_file, gate).map(|pinned| pinned.menu)
+}
+
+/// Refuses a proof that another overlay's check gave.
+fn own_gate(gate: &overlay::Gate, overlay: Option<&overlay::Overlay>) -> Result<(), String> {
+    match overlay {
+        Some(overlay) if !gate.belongs_to(overlay) => Err("the kernel check proof belongs to another host".to_owned()),
+        _ => Ok(()),
     }
 }
 
@@ -620,17 +645,20 @@ impl Turns {
         menu_file: &Path,
         puzzle: Puzzle,
     ) -> Result<Turns, String> {
-        let opening = Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, disk: None };
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let opening =
+            Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, gate: &gate, disk: None };
         Turns::create(opening, puzzle)
     }
 
     /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet.
     pub fn create(opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
-        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
+        let Opening { kernel, exact, folder, menu_file, overlay, gate, disk } = opening;
+        own_gate(gate, overlay)?;
         if disk.is_none() && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
             return Err("the session folder is not empty; a run never reuses a session".to_owned());
         }
-        let pinned = Pinned::read(exact, menu_file)?;
+        let pinned = Pinned::read(exact, menu_file, gate)?;
         let specs = session_specs(overlay, puzzle)?;
         let secret = secret(folder)?;
         let store = JournalStore::create(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
@@ -646,7 +674,7 @@ impl Turns {
         let Pinned { exact, record, menu, pin } = pinned;
         layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
-        let mut turns = Turns::with(&place, layer, record, pin, specs, secret)?;
+        let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
         turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
             turns.enter()?;
@@ -676,7 +704,9 @@ impl Turns {
         menu_file: &Path,
         fixture: &Fixture,
     ) -> Result<Turns, String> {
-        let opening = Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, disk: None };
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let opening =
+            Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, gate: &gate, disk: None };
         Turns::fixed(Turns::resume(opening)?, fixture)
     }
 
@@ -706,11 +736,12 @@ impl Turns {
         opening: Opening<'_>,
         pending: Option<c600_session::command_store::PendingOpen>,
     ) -> Result<Turns, String> {
-        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
+        let Opening { kernel, exact, folder, menu_file, overlay, gate, disk } = opening;
+        own_gate(gate, overlay)?;
         if !folder.is_dir() {
             return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
         }
-        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file)?;
+        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file, gate)?;
         let secret = secret(folder)?;
         let store = match pending {
             Some(pending) => JournalStore::open_pending(pending),
@@ -723,12 +754,18 @@ impl Turns {
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: true };
-        Turns::with(&place, layer, record, pin, specs, secret)
+        Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)
+    }
+
+    /// The kernel check proof that this session was constructed with.
+    pub fn gate(&self) -> &overlay::Gate {
+        &self.gate
     }
 
     /// The session over an opened layer, with the services installed ([`services::install`]).
     fn with(
         place: &SessionPlace<'_>,
+        gate: overlay::Gate,
         mut layer: CommandLayer<JournalStore>,
         record: Value,
         pin: MenuPin,
@@ -747,6 +784,7 @@ impl Turns {
             kernel: place.kernel.clone(),
             exact: place.exact.clone(),
             puzzle: place.puzzle,
+            gate,
             record,
             folder: place.folder.to_path_buf(),
             at: layer.position(),

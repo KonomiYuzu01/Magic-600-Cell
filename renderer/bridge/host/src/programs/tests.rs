@@ -11,6 +11,7 @@ use c600_command::table::Kind;
 use c600_command::{HeadlessFrames, Overlay, Registration, JOB_STOP_ROW};
 use c600_digest::sha256;
 use c600_module::{resolve, Manifest};
+use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
 
 use super::*;
 use crate::preload::load_exact;
@@ -34,22 +35,114 @@ fn open(name: &str) -> (Turns, Bench, PathBuf) {
     (turns, bench, folder)
 }
 
+/// As `open`, in a packaged program whose files were checked and whose language runtime is a copy of `sort`: the session,
+/// its bench, the runtime's binary and the folder of the package, which holds the session too.
+fn open_packaged(name: &str) -> (Turns, Bench, PathBuf, PathBuf) {
+    let program = std::env::current_exe().expect("the test program");
+    let build = program.with_file_name(format!("p6-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&build);
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let sort = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows")).join("System32/sort.exe");
+    let mut files = vec![
+        ("engine", "native/sa2_interop.dll".to_owned(), None),
+        ("engine", "native/draw_vs.dxil".to_owned(), None),
+        ("host libraries", "host/c600_shell_host.dll".to_owned(), None),
+        ("host libraries", "lx4/c600_shell_lx4.dll".to_owned(), None),
+        ("host libraries", "editor/c600_shell_editor.dll".to_owned(), None),
+        ("language runtime", "runtime/c600-runtime.exe".to_owned(), Some(sort)),
+        ("twist menu", "menu/wj-I_a.json".to_owned(), Some(checkout.join("research/jumbling/fixtures/wj-I_a.json"))),
+    ];
+    for entry in std::fs::read_dir(checkout.join("assets")).expect("the model's files") {
+        let path = entry.expect("a model file").path();
+        files.push(("model files", format!("assets/{}", path.file_name().unwrap().to_str().unwrap()), Some(path)));
+    }
+    let listed = files.iter().map(|(part, name, source)| {
+        let path = build.join(name);
+        let bytes = source.as_ref().map_or_else(|| name.as_bytes().to_vec(), |source| std::fs::read(source).unwrap());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        json::object([("part", text(*part)), ("path", text(name.clone())), ("sha256", text(sha256_hex(&bytes)))])
+    });
+    let list = json::object([
+        ("files", Json::Array(listed.collect())),
+        ("format", text("magic600-kernel-files")),
+        ("version", Json::Int(1)),
+    ])
+    .canonical();
+    let digest = sha256_hex(list.as_bytes());
+    let identity = sha256_hex(json::object([(LIST_PART, text(digest.clone()))]).canonical().as_bytes());
+    let part = json::object([("path", text(LIST)), ("sha256", text(digest))]);
+    let record = json::object([
+        ("format", text("magic600-c9-product-build-v1")),
+        ("identity", text(format!("c9-product-{}", &identity[..16]))),
+        ("parts", json::object([(LIST_PART, part)])),
+    ]);
+    std::fs::write(build.join(LIST), list).unwrap();
+    std::fs::write(build.join(RECORD), record.canonical()).unwrap();
+
+    let assets = build.join("assets");
+    let kernel = Arc::new(Kernel::load(&assets).expect("the model"));
+    let checked = overlay::start_with_mode(&assets, &kernel, true).expect("the check starts");
+    let gate = overlay::gate(&checked).expect("the package's files are as built");
+    let turns = Turns::create(
+        Opening {
+            kernel,
+            exact: Box::new(|| load_exact(&assets)),
+            folder: &build.join("session"),
+            menu_file: &build.join("menu/wj-I_a.json"),
+            overlay: None,
+            gate: &gate,
+            disk: None,
+        },
+        Puzzle::JumbleOff,
+    )
+    .expect("the session opens");
+    let runtime = build.join("runtime/c600-runtime.exe");
+    let (mut turns, bench) = begun_on(turns, runtime.to_str().unwrap());
+    turns.register_row("mine", "shown", "Shown", None).expect("the row");
+    (turns, bench, runtime, build)
+}
+
+/// Appends a byte to the binary, which still runs.
+fn tamper(runtime: &Path) {
+    let mut bytes = std::fs::read(runtime).unwrap();
+    bytes.push(0);
+    std::fs::write(runtime, bytes).unwrap();
+}
+
+/// Runs the program and expects that its start is refused, because the binary at the runtime's path is not the one built.
+fn refused_start(turns: &mut Turns) {
+    let job = invoke(turns).0;
+    until(turns, "the refused run", |turns| turns.programs.flight.is_none());
+    let run = turns.programs.run.as_ref().expect("the run");
+    assert_eq!((run.job, run.status), (job, "failed"));
+    let error = run.error.as_ref().expect("why it failed");
+    assert!(error.detail.contains(overlay::KERNEL_CHANGED), "{error:?}");
+}
+
 /// The session in `folder`, as `open` opens it.
 fn session(folder: &Path, open: impl FnOnce(Opening<'_>) -> Turns) -> Turns {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let assets = checkout.join("assets");
+    let gate = overlay::checkout_gate().expect("a checkout");
     open(Opening {
         kernel: Arc::new(Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder,
         menu_file: &checkout.join("research/jumbling/fixtures/wj-I_a.json"),
         overlay: None,
+        gate: &gate,
         disk: None,
     })
 }
 
 /// The session as its host begins it, with the program installed, and the bench of its host.
-fn begun(mut turns: Turns) -> (Turns, Bench) {
+fn begun(turns: Turns) -> (Turns, Bench) {
+    begun_on(turns, "sort")
+}
+
+/// As `begun`, with the runtime's binary at `runtime`.
+fn begun_on(mut turns: Turns, runtime: &str) -> (Turns, Bench) {
     turns.follow();
     let bench = Bench::default();
     turns.programs.begin(&bench);
@@ -88,7 +181,7 @@ fn begun(mut turns: Turns) -> (Turns, Bench) {
         ("text", text(SOURCE)),
     ]);
     bench.lock().document.tell(Some(&sha256_hex(SOURCE.as_bytes())), Author::Own, Vec::new());
-    turns.programs.install(&bundle, "sort").expect("the program is installed");
+    turns.programs.install(&bundle, runtime).expect("the program is installed");
     (turns, bench)
 }
 
@@ -296,4 +389,36 @@ fn no_thread_of_a_run_is_left() {
     bench.close();
     assert_eq!((bench.lock().workers.len(), stop.lock().ended), (0, true), "the run has ended");
     let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The first run of a packaged program starts only the runtime that the program was built with: neither a binary that
+/// changed since the check nor another one that the panel names.
+#[test]
+fn program_initial_start_requires_checked_runtime() {
+    let (mut turns, bench, runtime, build) = open_packaged("first-start");
+    tamper(&runtime);
+    refused_start(&mut turns);
+    turns.programs.runtime = Some(PathBuf::from("sort"));
+    refused_start(&mut turns);
+    drop(turns);
+    bench.close();
+    let _ = std::fs::remove_dir_all(build);
+}
+
+/// A run after one whose child ended checks the binary again.
+#[test]
+fn program_restart_requires_checked_runtime() {
+    let (mut turns, bench, runtime, build) = open_packaged("restart");
+    let first = invoke(&mut turns).0;
+    // Windows keeps the binary of a running child from being written.
+    until(&mut turns, "the first child", |_| std::fs::OpenOptions::new().append(true).open(&runtime).is_err());
+    cancel(&mut turns, first);
+    until(&mut turns, "the cancelled run", |turns| turns.programs.flight.is_none());
+    assert_eq!(turns.programs.run.as_ref().map(|run| run.status), Some("cancelled"));
+    returned(&bench);
+    tamper(&runtime);
+    refused_start(&mut turns);
+    drop(turns);
+    bench.close();
+    let _ = std::fs::remove_dir_all(build);
 }

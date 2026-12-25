@@ -422,16 +422,16 @@ pub struct ShellHost {
     /// What the packages' own modules keep.
     pub lifecycle: lifecycle::Lifecycle,
     pub research: research::Research,
-    pub overlay: Option<overlay::Overlay>,
+    pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
     /// Whether a text field currently holds keyboard focus (`m6h_set_focus(M6H_FOCUS_TEXT)`).
     text_focus: bool,
     /// The correctness control's record, once [`m6h_close_session`] made it.
     check: String,
-    /// The language runtime's process and its program, once [`m6h_load_runtime`] started it and until the first
-    /// view job moves it to the worker; dropping it ends the process.
-    runtime: Option<(Runtime, PathBuf)>,
+    /// The language runtime's process, its program path, and the kernel check proof, once [`m6h_load_runtime`] started
+    /// it and until the first view job moves them to the worker; dropping it ends the process.
+    runtime: Option<(Runtime, PathBuf, overlay::Gate)>,
     /// The command of the newest reference publication ([`ShellHost::publish`]).
     reference: Option<CommandId>,
     /// ADR-D02 B18b: whether Local is open (it is never closed) and drawn, and the command of its newest reference
@@ -929,10 +929,31 @@ impl ShellHost {
         }
     }
 
+    /// The handle's customisation overlay and kernel check, read only.
+    pub fn overlay(&self) -> Option<&overlay::Overlay> {
+        self.overlay.as_ref()
+    }
+
+    /// Waits for the startup kernel check and returns its proof, or refuses with [`M6H_E_SESSION`].
+    pub fn gate(&self) -> Result<overlay::Gate, Failure> {
+        let overlay = self
+            .overlay
+            .as_ref()
+            .ok_or_else(|| (M6H_E_SESSION, "the customisation overlay is not installed".to_owned()))?;
+        overlay::gate(overlay).map_err(|refusal| (M6H_E_SESSION, refusal.to_string()))
+    }
+
     /// Makes `turns` the handle's session after [`ShellHost::retire_session`] and adopts its head at the next engine
-    /// revision, which the answer names (K2 P2). The session stays open when its picture fails, which awaits
-    /// [`m6h_recover`] as a commit's does. A session still open answers [`M6H_E_SESSION`].
+    /// revision, which the answer names (K2 P2). Checks that `turns` was constructed under this handle's kernel check
+    /// proof. The session stays open when its picture fails, which awaits [`m6h_recover`] as a commit's does. A session
+    /// still open answers [`M6H_E_SESSION`].
     pub fn start_session(&mut self, mut turns: Turns, folder: &Path) -> Result<u64, Failure> {
+        let Some(overlay) = self.overlay.as_ref() else {
+            return Err((M6H_E_SESSION, "the customisation overlay is not installed".to_owned()));
+        };
+        if !turns.gate().belongs_to(overlay) {
+            return Err((M6H_E_SESSION, "the kernel check proof does not belong to this host".to_owned()));
+        }
         if self.turns.is_some() || self.keys.busy() {
             return Err((M6H_E_SESSION, "a session is open".to_owned()));
         }
@@ -2515,6 +2536,8 @@ pub unsafe extern "C" fn m6h_open_session(
                 Some(load) => preload::exact_result(load.join()),
                 None => preload::load_exact(&assets),
             };
+            // A fixture's run leaves the overlay's keys out, never the check of the program's files or its twist menu.
+            let gate = shell.gate()?;
             let opening = Opening {
                 kernel: shell.kernel.clone(),
                 exact: Box::new(exact),
@@ -2522,6 +2545,7 @@ pub unsafe extern "C" fn m6h_open_session(
                 menu_file: menu,
                 // A fixture's run is measured on the built-in keys.
                 overlay: shell.overlay.as_ref().filter(|_| fixture.is_none()),
+                gate: &gate,
                 disk: None,
             };
             let mut turns = match fixture {
@@ -2554,11 +2578,34 @@ pub unsafe extern "C" fn m6h_open_session(
     }
 }
 
-/// Starts the language runtime's process (route RT1) from `program` and waits for its hello, as
-/// [`m6h_load_runtime`] does.
-pub fn start_runtime(program: &Path) -> Result<Runtime, String> {
-    let mut runtime = Runtime::new(RuntimeConfig::new(program));
-    runtime.start().map_err(|fault| format!("the runtime did not start: {fault}"))?;
+/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it. This is the one
+/// function in the host that calls `Runtime::start`, covering both initial startup and restarting a dead child.
+pub(crate) fn ensure_runtime(
+    runtime: &mut Runtime,
+    program: &Path,
+    gate: &overlay::Gate,
+) -> Result<(), c600_runtime::Fault> {
+    gate.verify_runtime(program).map_err(|refusal| c600_runtime::Fault {
+        kind: c600_runtime::FaultKind::Spawn,
+        detail: refusal.to_string(),
+        exit: None,
+        stderr: String::new(),
+    })?;
+    runtime.config_mut().program = program.to_path_buf();
+    runtime.start()
+}
+
+/// Starts the language runtime's process (route RT1) from `program` after checking its bytes through `gate`, and waits
+/// for its hello, as [`m6h_load_runtime`] does.
+pub fn start_runtime(program: &Path, gate: &overlay::Gate) -> Result<Runtime, String> {
+    let mut runtime = Runtime::new(RuntimeConfig::new(PathBuf::new()));
+    ensure_runtime(&mut runtime, program, gate).map_err(|fault| {
+        if fault.detail.starts_with(overlay::KERNEL_CHANGED) {
+            fault.detail
+        } else {
+            format!("the runtime did not start: {fault}")
+        }
+    })?;
     Ok(runtime)
 }
 
@@ -2580,8 +2627,9 @@ pub unsafe extern "C" fn m6h_load_runtime(handle: *mut ShellHost, program: *cons
             if shell.runtime.is_some() || shell.views.worker.is_some() {
                 return Err((M6H_E_RUNTIME, "this handle has started its runtime already".to_owned()));
             }
-            let runtime = start_runtime(Path::new(program)).map_err(|reason| (M6H_E_RUNTIME, reason))?;
-            shell.runtime = Some((runtime, PathBuf::from(program)));
+            let gate = shell.gate().map_err(|(_, reason)| (M6H_E_RUNTIME, reason))?;
+            let runtime = start_runtime(Path::new(program), &gate).map_err(|reason| (M6H_E_RUNTIME, reason))?;
+            shell.runtime = Some((runtime, PathBuf::from(program), gate));
             Ok(())
         })
     }

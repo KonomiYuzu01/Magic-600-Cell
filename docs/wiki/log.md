@@ -2,6 +2,18 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] update | The expert unit is played by the agent throughout
+The draft in `docs/progress/1.0/k2-expert-units.md` no longer lets the driver repeat shown inputs on the other orbits: every start and every commit is the solver's own, as the [solving-aid boundary](decisions/owner-decisions-2026-12-06-solving-aid-boundary.md) asks. The owner's thresholds are unchanged.
+
+## [2026-12-24] decision | No deadline for now, no cut corners
+The owner set the release target aside while development goes on and ruled out cut corners: [owner-decisions-2026-12-24-no-deadline](decisions/owner-decisions-2026-12-24-no-deadline.md). `AGENTS.md`, the briefing and the wiring plan follow.
+
+## [2026-12-24] decision | Thresholds of the standard expert unit
+The owner took the recommended thresholds: at least 95% prepared by the solver's own scripts, at most 900 commits and at most 100 hours. Recorded in [owner-decisions-2026-12-24-solver-run-expert](decisions/owner-decisions-2026-12-24-solver-run-expert.md).
+
+## [2026-12-24] decision | The expert level of the solver runs
+Recorded what the owner asks of the expert level on both puzzles in [owner-decisions-2026-12-24-solver-run-expert](decisions/owner-decisions-2026-12-24-solver-run-expert.md): automation and total time on the standard puzzle, a generalising research result on the jumbling puzzle. The step count of 0.4's planner is no longer the base. The thresholds are a draft for the owner in `docs/progress/1.0/k2-expert-units.md`.
+
 ## [2026-12-24] decision | How names and turns are written
 Recorded in [owner-decisions-2026-12-24-notation-form](decisions/owner-decisions-2026-12-24-notation-form.md): corner letters with the plain id or the number of moves beside them, and the last three conflicts, all as recommended. ADR-D01.47, ADR-D02.12, .22 and .32 are amended, and the notation stands in [notation.md](../progress/1.0/notation.md).
 

@@ -68,7 +68,7 @@ use c600_tools::tool::{checker, contract};
 use c600_tools::workspace::Reader;
 
 use crate::turns::{row_id, Turns};
-use crate::{intern, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
+use crate::{intern, overlay, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT};
 
 /// The version of this module's answers.
 pub const PROGRAMS_VERSION: i64 = 1;
@@ -846,20 +846,17 @@ fn start(turns: &mut Turns) -> Result<(), String> {
     Ok(())
 }
 
-/// What the session gives for a start of the runtime's child. Package C1 (branch claude/k2-c1) adds the session's proof
-/// here, `gate: overlay::Gate` from `Turns::gate`.
+/// What the session gives for a start of the runtime's child: its binary, and the session's proof of the kernel check.
 struct Given {
     program: PathBuf,
+    gate: overlay::Gate,
 }
 
 /// Starts the runtime's child for a run, the first one and each one after a child that ended: the only place that starts
-/// a child for a program, since [`Runtime::start_only_by_hand`] keeps a run from starting one. It has the shape of C1's
-/// `crate::ensure_runtime(runtime, program, gate)`, which verifies the binary first and which it becomes when C1 is in.
-/// Missing until then: the check of `program` against the package's manifest (`Gate::verify_runtime`), and with it the
-/// refusal of a path that the panel names in a packaged program.
+/// a child for a program, since [`Runtime::start_only_by_hand`] keeps a run from starting one. The binary's bytes are
+/// checked first, so a packaged program runs only the runtime that it was built with, whatever path the panel names.
 fn ensure_runtime(runtime: &mut Runtime, given: &Given) -> Result<(), Fault> {
-    runtime.config_mut().program = given.program.clone();
-    runtime.start()
+    crate::ensure_runtime(runtime, &given.program, &given.gate)
 }
 
 fn runtime_at(program: &Path) -> Runtime {
@@ -896,7 +893,7 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
         policy: layer.policy(),
     };
     let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
-    let given = Given { program: path.clone() };
+    let given = Given { program: path.clone(), gate: turns.gate().clone() };
     let run = ModuleRun::of_job(job, Vec::new(), Identity::full());
     let (outbox, messages) = mpsc::channel();
     let stop = Arc::new(Stop::default());
