@@ -3,13 +3,17 @@
 //! A [`BindingSpec`] records each chord as a physical key code or, for DT-M1 Q2 (b)'s office chords only, as a
 //! character with its modifiers. [`KeyMap::apply`] checks the specs under every declared layout and resolves them under
 //! the active one; any finding refuses the whole map before it applies, so the shell and the router keep their
-//! previous map. [`KeyMap::bind`] checks the map with one more spec in the same way (LP4-8).
+//! previous map. [`KeyMap::bind`] checks the map with one more spec in the same way (LP4-8). [`Guard`] holds the keys
+//! that a solver's script does not change (K2's package C2).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use c600_kernel::json::{self, Value};
 
 use crate::keys::binding::{Arg, Binding, Destination, RoutingClass};
 use crate::keys::chord::{Chord, Mods};
 use crate::keys::layout::Layout;
+use crate::table::{Kind, Table};
 
 /// The codes the key-map checks raise: EV4.3's three, each an active row of chapter 13 ([`crate::code`]).
 pub mod code {
@@ -285,6 +289,104 @@ impl KeyMap {
     pub fn bindings(&self) -> &[Binding] {
         &self.bindings
     }
+}
+
+/// The keys and the rows that no script changes (K2's package C2; draft), read from the command table and from key maps,
+/// so that no key is named here. A row is guarded when it is of the family (the part of its ID before the first dot) of
+/// a commit row or of a row that a map binds to a grip slot, the current grip, an item of the twist menu or one input
+/// destination, and when the host names it. A guarded row's keys are the first chords of its sequences under every
+/// declared layout, and the ones the host adds with [`Guard::keep`], such as the held seats'.
+#[derive(Clone, Debug)]
+pub struct Guard {
+    families: BTreeSet<String>,
+    rows: BTreeSet<String>,
+    chords: BTreeMap<Chord, String>,
+    layouts: Vec<Layout>,
+}
+
+impl Guard {
+    /// The guard of `table` and of every one of `maps`, with `rows` guarded too.
+    pub fn new<'a>(
+        table: &Table,
+        maps: impl IntoIterator<Item = &'a [BindingSpec]>,
+        rows: impl IntoIterator<Item = &'a str>,
+        layouts: &[Layout],
+    ) -> Guard {
+        let mechanical = |spec: &&BindingSpec| {
+            let twists = |arg: &Arg| {
+                matches!(arg, Arg::SlotCap(_) | Arg::SlotFrame(_) | Arg::GripCap | Arg::MenuItem(_) | Arg::Phase)
+            };
+            spec.destination.is_some() || spec.args.iter().any(|(_, arg)| twists(arg))
+        };
+        let specs: Vec<&BindingSpec> = maps.into_iter().flatten().collect();
+        let commits = table.rows().filter(|row| row.kind == Kind::Commit).map(|row| row.id.as_str());
+        let bound = specs.iter().copied().filter(mechanical).map(|spec| spec.command.as_str());
+        let mut guard = Guard {
+            families: commits.chain(bound).map(|row| family(row).to_owned()).collect(),
+            rows: rows.into_iter().map(str::to_owned).collect(),
+            chords: BTreeMap::new(),
+            layouts: layouts.to_vec(),
+        };
+        for spec in specs.into_iter().filter(|spec| guard.keeps_row(&spec.command)).collect::<Vec<_>>() {
+            for layout in layouts {
+                if let Some(chord) = spec.sequence.first().and_then(|intent| intent.resolve(layout)) {
+                    guard.keep(chord, &spec.command);
+                }
+            }
+        }
+        guard
+    }
+
+    /// Guards `chord` for `row`, unless another row keeps it already.
+    pub fn keep(&mut self, chord: Chord, row: &str) {
+        self.chords.entry(chord).or_insert_with(|| row.to_owned());
+    }
+
+    /// Whether the keys of `row` are guarded, and no script binds a key to it.
+    pub fn keeps_row(&self, row: &str) -> bool {
+        self.rows.contains(row) || self.families.contains(family(row))
+    }
+
+    /// The row that keeps `chord`, in every context.
+    pub fn keeper(&self, chord: &Chord) -> Option<&str> {
+        self.chords.get(chord).map(String::as_str)
+    }
+
+    /// Whether `after` passes the key-map checks under every declared layout and leads each guarded row's keys where
+    /// `before` leads them. The reason, otherwise.
+    pub fn same_routes(&self, before: &[BindingSpec], after: &[BindingSpec]) -> Result<(), String> {
+        let active = self.layouts.first().map_or("", Layout::id);
+        if let Some(finding) = check(after, &self.layouts, active).into_iter().next() {
+            return Err(finding.detail);
+        }
+        let guarded = |specs: &[BindingSpec]| -> Vec<BindingSpec> {
+            specs.iter().filter(|spec| self.keeps_row(&spec.command)).cloned().collect()
+        };
+        let (before, after) = (guarded(before), guarded(after));
+        for (some, all) in [(&before, &after), (&after, &before)] {
+            if let Some(spec) = some.iter().find(|spec| !all.contains(spec)) {
+                return Err(format!("the keys of {} stay as they are", spec.command));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn family(row: &str) -> &str {
+    row.split('.').next().unwrap_or(row)
+}
+
+/// Whether a script may bind a key to `row` of `table`, as far as the row tells: a stored view row that takes no
+/// required argument, or a row that a language module registered with no argument and no capability granted. [`Guard`]
+/// says which of them it keeps.
+pub fn bindable(table: &Table, row: &str) -> bool {
+    let Some(found) = table.row(row) else { return false };
+    let bare = found.arguments.values().all(|ty| ty.ends_with('?'));
+    let shown = match table.language_defined(row) {
+        true => matches!(found.kind, Kind::Query | Kind::View) && found.grants.is_empty(),
+        false => found.kind == Kind::View && !found.job,
+    };
+    bare && shown
 }
 
 fn int(n: i64) -> Value {

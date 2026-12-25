@@ -109,7 +109,7 @@ public static class RowWords
     {
         if (reason == null) return null;
         string words = Bracket.Replace(reason, "").Trim();
-        return words.Length == 0 || Named.IsMatch(words) ? NotBuilt : words;
+        return words.Length == 0 || Named.IsMatch(words) ? NotBuilt : CapNaming.Said(words);
     }
 }
 
@@ -335,7 +335,7 @@ public sealed class SessionFeed
     }
 
     // The console's line of a command that ran: the call with the arguments the solver gives, as CallLine writes and reads
-    // it. A command that was refused, stopped or whose end is unknown is not echoed as one that ran.
+    // it; a cap reads as its cell, while the receipt keeps its ID. A command that was refused, stopped or whose end is unknown is not echoed as one that ran.
     private string? Echo(CommandReceipt receipt)
     {
         if (receipt.Row is not { } row || receipt.Outcome is not (CommandOutcome.Committed or CommandOutcome.NoEffect)) return null;
@@ -345,7 +345,8 @@ public sealed class SessionFeed
         var given = new List<string>();
         foreach (CommandArgument argument in command.Arguments)
             if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null)
-                given.Add(value.ValueKind == JsonValueKind.String ? value.GetString()! : value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(v => v.ValueKind == JsonValueKind.Number)
+                given.Add(argument.Kind.TrimEnd('?') == "CapId" && value.TryGetInt32(out int cap) && cap is >= 0 and < CapLayout.Caps ? CapNaming.Cell(cap)
+                    : value.ValueKind == JsonValueKind.String ? value.GetString()! : value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(v => v.ValueKind == JsonValueKind.Number)
                     ? string.Join(",", value.EnumerateArray().Select(v => v.GetRawText())) : value.GetRawText());
         return CallLine.Echo(row, given.Count == 0 ? null : string.Join(CallLine.Join, given));
     }

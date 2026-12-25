@@ -689,7 +689,7 @@ internal static partial class Program
         Equal(Cell(buffer, "buffer_b", true), tasks["lv5-buffer"].Answer, "lv5-buffer's answer is not the piece the strip says Buffer B holds");
 
         CapMapModel map = Rim("wj-ia-300");
-        int cap = Named("lj1-cap", @"\bcap (\d+)\b");
+        int cap = Named("lj1-cap", @"\bcap C(\d+)\b") - 1;
         foreach (int by in new[] { 1, -1 })
             for (int presses = 1; presses <= 5; presses++)
             {

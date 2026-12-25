@@ -648,7 +648,11 @@ internal static partial class Program
         Order(Body(results, "ISessionHost.Cancel(SessionJob job)"), "a job's stop", "library.CancelJob(", "library.Answer(_host)", "FollowSolve();");
         Order(Body(chrome, "        void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)").Split("// The console's echo of a call")[0], "a row of the frame", "FlushMotion();", "turns?.FollowSolve() == true", "SessionRows.OtherSession", "if (gated(command, argument) is { } why)", "switch (command)", "turns?.FollowSolve();");
         Order(Body(grip, "internal static void Connect("), "the grip", "library.GripReport(host)", "library.Answer(host)", "if (follow())", "Model.Set(");
-        Order(Body(grip, "private static string? Request("), "a grip's row", "library.GripReport(_host)", "if (_follow()) return SessionRows.OtherSession;", "library.GripSet(_host");
+        // A row and the radial take the grip the same way: the report first, and the grip only in the solve that was asked in.
+        Order(Body(grip, "private static string? Request("), "a grip's row", "Report(library)", "if (refused != null) return refused;", "return Take(library, cap, frame);");
+        Check(grip.Contains("Report(library).Refused ?? Take(library, cap, frame)", StringComparison.Ordinal), "the radial takes the grip without asking whose solve it is");
+        Order(Body(grip, "private static (string Told, string? Refused) Report("), "a grip's report", "library.GripReport(_host)", "library.Answer(_host)", "_follow() ? SessionRows.OtherSession");
+        Order(Body(grip, "private static string? Take("), "taking a grip", "library.GripSet(_host", "library.Answer(_host)", "if (_follow()) return SessionRows.OtherSession;", "Model.Set(");
         // No other call that ends the keys goes unfollowed: the ones that read its answer are the only ones before that. The
         // repair preview makes its own inside a row or a step of the shell, and each of those follows it. The end of the session
         // leaves none to follow.

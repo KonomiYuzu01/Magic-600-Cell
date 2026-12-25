@@ -18,7 +18,7 @@ internal static partial class Program
         Equal(cards.Pin(null), "select a cap or name one first");
         Equal(cards.Track(null), "select a piece first");
         for (int cap = 17; cap < 22; cap++) Equal(cards.Pin(cap), null);
-        Equal(cards.Cards[0].Title, "Cap 17");
+        Equal(cards.Cards[0].Title, "Cap C18");
         Equal(cards.Pin(17), "that subject is already pinned");
         Equal(cards.Track(4021), null);
         PinnedCard tracked = cards.Cards[^1];

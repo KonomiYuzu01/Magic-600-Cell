@@ -213,7 +213,7 @@ fn text(s: &str) -> Value {
 fn field<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     value.get(name)?.as_str().filter(|s| !s.is_empty())
 }
-fn id() -> Result<String, Failure> {
+pub(super) fn id() -> Result<String, Failure> {
     Ok(sha256_hex(&os_random_bytes().map_err(fail)?))
 }
 fn path_text(path: &Path) -> Result<&str, Failure> {

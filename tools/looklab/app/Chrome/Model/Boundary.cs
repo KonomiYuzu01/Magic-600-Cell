@@ -51,10 +51,14 @@ public static class PreviewAdmission
         solvingSession && (origin == Origin.Research || provenance.Contains(Origin.Research)) ? ResearchRefused : null;
 }
 
-// One letter of a word: a twist of a cap by an item of its menu, written "cap·item".
+// One letter of a word: a twist of a cap by an item of its menu. ToString is what a person reads: the cap's cell, as the
+// kept checks write it (C58·12). A letter does not carry the menu its item belongs to, so its turn is not written in
+// corner letters here (PinnedMenu does that where the menu is known). Json is what a dump, a record or a log holds: the
+// cap's ID (57·12).
 public readonly record struct Letter(int Cap, int Item)
 {
-    public override string ToString() => Cap.ToString(CultureInfo.InvariantCulture) + "·" + Item.ToString(CultureInfo.InvariantCulture);
+    public override string ToString() => KeptChecks.Glyph(Cap, Item);
+    public string Json() => Cap.ToString(CultureInfo.InvariantCulture) + "·" + Item.ToString(CultureInfo.InvariantCulture);
 }
 
 // A copied repair row in a word (ADR-D02.32): its letters stay together, it is removed whole and never edited.
@@ -122,18 +126,22 @@ public sealed class StagedWord
         return true;
     }
 
-    // The word as text, a sealed span in brackets.
-    public string Text()
+    // The word as text, a sealed span in brackets: Text is read on the screen and names cells, Json is a dump's or a
+    // record's and keeps the caps' IDs.
+    public string Text() => Written(letter => letter.ToString());
+    public string Json() => Written(letter => letter.Json());
+
+    private string Written(Func<Letter, string> letter)
     {
         var parts = new List<string>();
         for (int i = 0; i < letters.Count;)
         {
             if (SpanAt(i) is { } span && span.Start == i)
             {
-                parts.Add("[" + string.Join(" ", letters.Skip(i).Take(span.Length)) + "]");
+                parts.Add("[" + string.Join(" ", letters.Skip(i).Take(span.Length).Select(letter)) + "]");
                 i += span.Length;
             }
-            else parts.Add(letters[i++].ToString());
+            else parts.Add(letter(letters[i++]));
         }
         return string.Join(" ", parts);
     }

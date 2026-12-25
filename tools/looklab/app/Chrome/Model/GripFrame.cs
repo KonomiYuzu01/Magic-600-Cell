@@ -111,10 +111,42 @@ public sealed class GripFrame
     public string? PathReason(string? argument) =>
         !Ready ? NeedsSession : PathOf(argument) is not { } path ? BadPath : path.Present ? AlreadySet : path.Frame == null ? NotTaken : null;
 
-    // What a path stands for now, as the argument of grip.select (the cap, then the frame); null when it cannot run.
-    public string? Selection(string? argument) =>
-        PathReason(argument) == null && PathOf(argument) is { Frame: int frame }
-            ? Cap.ToString(CultureInfo.InvariantCulture) + " " + frame.ToString(CultureInfo.InvariantCulture) : null;
+    // What a path stands for now: the cap's ID and the frame, as the numbers they are; null when it cannot run.
+    public (int Cap, int Frame)? Selection(string? argument) =>
+        PathReason(argument) == null && PathOf(argument) is { Frame: int frame } ? (Cap, frame) : null;
+
+    public const string BadSelection = "Use a cap and optional frame";
+
+    // What grip.select's argument names, or why it names nothing. A person types a cell and, if they like, a frame 0 to
+    // 11 (C151 3). The host's form is an object with the cap's ID ({"cap":150,"frame":3}). No argument, or an object
+    // without a cap, is the picked cell.
+    public static (int? Cap, int Frame, string? Error) Chosen(string? argument)
+    {
+        int? cap = null; int frame = 0;
+        if (string.IsNullOrWhiteSpace(argument)) return (null, 0, null);
+        if (argument.TrimStart().StartsWith('{'))
+        {
+            try
+            {
+                using JsonDocument json = JsonDocument.Parse(argument);
+                foreach (JsonProperty field in json.RootElement.EnumerateObject())
+                {
+                    if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetInt32(out int value)) return (null, 0, BadSelection);
+                    if (field.Name == "cap" && value is >= 0 and < CapLayout.Caps) cap = value;
+                    else if (field.Name == "frame" && value is >= 0 and < 12) frame = value;
+                    else return (null, 0, BadSelection);
+                }
+                return (cap, frame, null);
+            }
+            catch (JsonException) { return (null, 0, BadSelection); }
+        }
+        string[] parts = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var (named, error) = CapNaming.Parse(parts[0]);
+        if (error != null) return (null, 0, error);
+        if (parts.Length > 2 || parts.Length == 2 && (!int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out frame) || frame is < 0 or >= 12))
+            return (null, 0, BadSelection);
+        return (named, frame, null);
+    }
 
     // The Grip frame radial: a sector for each corner that can take mark 1, with the three frames that put it there.
     // An entry runs the path row with its two keys, as its palette row does (ADR-D01.20); null with no grip.
