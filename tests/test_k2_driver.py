@@ -864,8 +864,8 @@ class Surroundings(Case):
         listed, program = self.folder / "private.txt", self.folder / "program"
         listed.write_text(f"{SECRET}\nD:\\w\\Secret Project\n", encoding="utf-8")
         texts = surroundings.private(listed, self.MACHINE)
-        self.assertLessEqual({"ada", "ENGINE-1", "C:\\Users\\ada", SECRET, "D:\\w\\Secret Project", str(Path.home()), str(ROOT)}, set(texts))
-        texts = [SECRET, "D:\\w\\Secret Project", "Zo\u00eb"]
+        self.assertLessEqual({"ada", "ENGINE-1", "C:\\Users\\ada", SECRET, "X:\\Secret Project", str(Path.home()), str(ROOT)}, set(texts))
+        texts = [SECRET, "X:\\Secret Project", "Zo\u00eb"]
         program.mkdir()
         (self.world / "session").mkdir(parents=True)
         (program / "game.exe").write_bytes(b"\0" * 100)
