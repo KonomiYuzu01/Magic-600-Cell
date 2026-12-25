@@ -530,6 +530,45 @@ class Checker(unittest.TestCase):
         citing = [row["command"] for row in BY_ID["B5"]["steps"] if "filter_apply.rs" in row.get("note", "")]
         self.assertEqual(citing, ["structure.layer"])
 
+    def test_k2_14_m10_fixed_neutral_log_names_and_distinct_checks(self):
+        self.assertEqual({BY_ID["B10"]["operands"][n]["value"] for n in ("good", "damaged")},
+                         {"log-1.c600log", "log-2.c600log"})
+
+        def collapsed(script):
+            del script["operands"]["damaged"]
+            for s in script["steps"]:
+                if s.get("arguments", {}).get("file") == {"operand": "damaged"}:
+                    s["arguments"]["file"] = {"operand": "good"}
+        self.refuses("B10", collapsed, "two distinct log operands")
+
+        def same_check(script):
+            step(script, "2c")["arguments"]["file"] = {"operand": "good"}
+        self.refuses("B10", same_check, "file.log.check")
+
+        for good_name, damaged_name in (("ValidLog.c600log", "DamagedLog.c600log"),
+                                        ("log_a.c600log", "log_b.c600log"),
+                                        ("log-1.c600log", "log-1.c600log"),
+                                        (None, None)):
+            def renamed(script, g=good_name, d=damaged_name):
+                script["operands"]["good"] = {"type": "FileRef", "given_by": "fixture", "value": g} | ({"until": "P10"} if g is None else {})
+                script["operands"]["damaged"] = {"type": "FileRef", "given_by": "fixture", "value": d} | ({"until": "P10"} if d is None else {})
+            self.assertTrue(broken("B10", renamed), (good_name, damaged_name))
+
+        def swapped(script):
+            script["operands"]["good"]["value"], script["operands"]["damaged"]["value"] = (
+                script["operands"]["damaged"]["value"], script["operands"]["good"]["value"])
+        self.assertEqual(broken("B10", swapped), [])
+
+    def test_k2_21_m9_binds_run_to_imported_files(self):
+        m9 = next(task for task in TASKS["tasks"] if task["id"] == "M9")
+        joined = " ".join(m9["passed"]).lower()
+        self.assertIn("manifest", joined)
+        self.assertIn("claim files", joined)
+        self.assertIn("digest", joined)
+        self.assertIn("import", joined)
+        self.refuses("B9", lambda script: script["steps"].remove(step(script, "2a")), "research.archive.import")
+        self.refuses("B9", lambda script: step(script, "2a")["expect"].update(outcome="refused"), "research.archive.import")
+
     def test_tasks(self):
         for change, words in ((lambda doc: doc["order"].reverse(), "the order is"),
                               (lambda doc: doc["tasks"][0]["limits"].pop("minutes"), "M1: limits"),
@@ -666,9 +705,10 @@ def usage(new=0, written=0, read=0, output=0, hour=0):
             "output_tokens": output, "cache_creation": {"ephemeral_5m_input_tokens": written, "ephemeral_1h_input_tokens": hour}}
 
 
-def body(prompt=10_000, output=16_000, **fields):
+def body(prompt=10_000, output=16_000, unit="run1/M3/1", **fields):
     """A request whose prompt is bound to exactly `prompt` tokens when it is its unit's first one."""
-    made = {"model": spend.MODEL, "max_tokens": output, "inference_geo": "global", "messages": [{"role": "user", "content": ""}]} | fields
+    made = {"model": spend.MODEL, "max_tokens": output, "inference_geo": "global", "service_tier": "standard_only",
+            "metadata": {"user_id": unit}, "messages": [{"role": "user", "content": ""}]} | fields
     made["messages"][0]["content"] = "x" * (prompt - spend.HIDDEN - len(json.dumps(made, separators=(",", ":"))))
     return made
 
@@ -676,12 +716,14 @@ def body(prompt=10_000, output=16_000, **fields):
 class Api:
     """A fake transport. It sends nothing: it keeps the bytes it was given and answers with `counts`."""
 
-    def __init__(self, counts=None, model=spend.MODEL, tag=None, name=None):
-        self.counts, self.model, self.tag, self.name, self.sent = counts or usage(), model, tag, name, []
+    def __init__(self, counts=None, model=spend.MODEL, tag=None, name=None, stop_reason="end_turn"):
+        self.counts, self.model, self.tag, self.name, self.stop_reason, self.sent = (
+            counts or usage(), model, tag, name, stop_reason, [])
 
     def __call__(self, payload):
         self.sent.append(payload)
-        reply = {"id": self.name or f"msg_{next(NUMBERS)}", "type": "message", "model": self.model, "usage": self.counts}
+        reply = {"id": self.name or f"msg_{next(NUMBERS)}", "type": "message", "model": self.model,
+                 "stop_reason": self.stop_reason, "usage": self.counts}
         return self.tag or hashlib.sha256(payload).hexdigest(), reply
 
 
@@ -708,7 +750,8 @@ class Spending(unittest.TestCase):
     def fill(self, units=19):
         """Settles `units` requests of exactly USD 5 each."""
         for n in range(units):
-            spend.send(f"fill/M3/{n + 1}", body(585_000), Api(usage(hour=585_000, output=16_000)))
+            unit = f"fill/M3/{n + 1}"
+            spend.send(unit, body(585_000, unit=unit), Api(usage(hour=585_000, output=16_000)))
 
     def lose(self, unit, request, **more):
         """A request without an answer: it stays reserved."""
@@ -783,18 +826,20 @@ class Spending(unittest.TestCase):
                     ({"max_tokens": True}, r"body\.max_tokens"),
                     ({"model": "claude-opus-9"}, "no price is known"), ({"odd": {1, 2}}, "no JSON"), ({"system": "\ud800"}, "no JSON")):
                 with self.subTest(unit=unit, fields=fields):
-                    self.refuses(words, unit, body(5_000) | fields)
-            for missing in ("inference_geo", "messages", "max_tokens", "model"):
-                self.refuses(f"no {missing}", unit, {name: value for name, value in body(5_000).items() if name != missing})
-            self.lose(unit, body(size))  # exactly the USD 5 of the total, and exactly the USD 4 of a unit of M6
-            self.refuses("under the cap", unit, body(3_000, 1))
+                    self.refuses(words, unit, body(5_000, unit=unit) | fields)
+            for missing in ("inference_geo", "service_tier", "messages", "max_tokens", "model", "metadata"):
+                self.refuses(f"no {missing}", unit, {name: value for name, value in body(5_000, unit=unit).items() if name != missing})
+            self.lose(unit, body(size, unit=unit))  # exactly the USD 5 of the total, and exactly the USD 4 of a unit of M6
+            self.refuses("under the cap", unit, body(3_000, 1, unit=unit))
             self.fresh()
 
     def test_the_drivers_request_is_sent_as_it_was_reserved(self):
+        # First turn settles output so the second turn may carry a thinking block (K2-12).
+        spend.send("run1/M3/1", body(3_000, 1_000, unit="run1/M3/1"), Api(usage(written=50, output=10)))
         cache = {"type": "ephemeral"}
         request = {
             "model": spend.MODEL, "max_tokens": 16_000, "inference_geo": "global", "service_tier": "standard_only", "stream": True,
-            "metadata": {"user_id": "u"}, "thinking": {"type": "adaptive"}, "output_config": {"effort": "medium"}, "cache_control": cache,
+            "metadata": {"user_id": "run1/M3/1"}, "thinking": {"type": "adaptive"}, "output_config": {"effort": "medium"}, "cache_control": cache,
             "system": [{"type": "text", "text": "You \u00e9", "cache_control": {**cache, "ttl": "5m"}}],
             "tools": [{"name": "act", "description": "d", "input_schema": {"type": "object"}, "strict": True,
                        "eager_input_streaming": True}],
@@ -805,13 +850,13 @@ class Spending(unittest.TestCase):
                              {"type": "tool_use", "id": "t", "name": "act", "input": {"keys": [1]}, "caller": {"type": "direct"}}]},
                          {"role": "user", "content": [
                              {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "r"}]}]}]}
-        api = Api(usage(written=100, output=10))
+        api = Api(usage(written=100, read=50, output=10))
         reply, booked = spend.send("run1/M3/1", request, api)
         self.assertEqual((json.loads(api.sent[0]), len(api.sent), booked["stop"]), (request, 1, None))
-        self.assertEqual(reply["usage"], usage(written=100, output=10))
+        self.assertEqual(reply["usage"], usage(written=100, read=50, output=10))
         # The ledger holds the digest of the bytes and not the text.
         rows = [json.loads(line) for line in self.path.read_text(encoding="utf-8").splitlines()]
-        self.assertEqual((rows[1]["body"], rows[2]["reply"]), (hashlib.sha256(api.sent[0]).hexdigest(), reply["id"]))
+        self.assertEqual((rows[3]["body"], rows[4]["reply"]), (hashlib.sha256(api.sent[0]).hexdigest(), reply["id"]))
         self.assertNotIn("You", self.path.read_text(encoding="utf-8"))
 
     def test_no_request_can_cost_more_than_its_reservation(self):
@@ -828,15 +873,15 @@ class Spending(unittest.TestCase):
         self.assertEqual(spend.send("run1/M3/1", request, api, count)[1], {"usd": 5, "stop": None})
         self.assertEqual((len(api.sent[0]), json.loads(api.sent[0])["max_tokens"]), (585_000 - spend.HIDDEN, 16_000))
         self.assertEqual(self.ledger.status()["left"], 0)
-        self.refuses("under the cap", "run1/M3/2", body(3_000, 1))
+        self.refuses("under the cap", "run1/M3/2", body(3_000, 1, unit="run1/M3/2"))
 
     def test_every_dispatch_has_its_own_reservation(self):
         self.fill()
         self.lose("run1/M3/1", body(500_000))
         self.refuses("under the cap", "run1/M3/1", body(500_000))
-        self.refuses("under the cap", "run1/M3/2", body(500_000, metadata={"user_id": "2"}))
-        # Replies of two units could be exchanged only while both have the same bytes open.
-        self.refuses("another unit has the same body open", "run1/M3/2", body(500_000))
+        self.refuses("under the cap", "run1/M3/2", body(500_000, unit="run1/M3/2"))
+        # Another unit cannot reuse run1/M3/1's body because metadata.user_id must match the unit.
+        self.refuses("metadata.user_id must equal the unit", "run1/M3/2", body(500_000))
         self.assertEqual(self.ledger.status()["reserved"], 4.32)
 
     def test_the_bound_of_the_prompt(self):
@@ -845,17 +890,17 @@ class Spending(unittest.TestCase):
         for unit, counted, right in (("a/M3/1", None, 50_000), ("a/M3/2", 10_000, 12_500), ("a/M3/3", 10_001, 12_502),
                                      ("a/M3/4", 45_000, 50_000)):
             count = None if counted is None else lambda asked, counted=counted: counted
-            self.lose(unit, body(50_000, metadata={"user_id": unit}), count=count)
+            self.lose(unit, body(50_000, unit=unit), count=count)
             self.assertEqual(bound(), right, (counted, right))
         for counted in (0, -1, None, 1.5, True):
-            self.refuses("a count is", "a/M3/5", body(50_000), count=lambda asked, counted=counted: counted)
+            self.refuses("a count is", "a/M3/5", body(50_000, unit="a/M3/5"), count=lambda asked, counted=counted: counted)
         # A count above the bound shows that the bound is wrong, so nothing is sent.
-        self.refuses("above the bound", "a/M3/5", body(50_000), count=lambda asked: 50_001)
+        self.refuses("above the bound", "a/M3/5", body(50_000, unit="a/M3/5"), count=lambda asked: 50_001)
         # Every character counts with its bytes. The thinking of earlier replies may stand in a signature, so their output counts too.
-        self.lose("b/M3/1", body(50_000) | {"system": "\u00e9" * 10})
+        self.lose("b/M3/1", body(50_000, unit="b/M3/1") | {"system": "\u00e9" * 10})
         self.assertEqual(bound(), 50_000 + len(',"system":""') + 20)
-        spend.send("b/M3/2", body(50_000), Api(usage(written=40_000, output=700)))
-        self.lose("b/M3/2", body(50_000))
+        spend.send("b/M3/2", body(50_000, unit="b/M3/2"), Api(usage(written=40_000, output=700)))
+        self.lose("b/M3/2", body(50_000, unit="b/M3/2"))
         self.assertEqual(bound(), 50_700)
 
     def test_a_settled_request_costs_what_its_usage_says(self):
@@ -871,7 +916,7 @@ class Spending(unittest.TestCase):
     def test_one_hour_cache_writes_cost_more(self):
         self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(usage(hour=5_000)))[1]["usd"], 0.04)
         # A write without its breakdown may have been a one-hour write, so it is booked as one.
-        self.assertEqual(spend.send("run1/M6/1", body(10_000), Api(usage(written=5_000) | {"cache_creation": None}))[1]["usd"], 0.04)
+        self.assertEqual(spend.send("run1/M6/1", body(10_000, unit="run1/M6/1"), Api(usage(written=5_000) | {"cache_creation": None}))[1]["usd"], 0.04)
 
     def unknown(self, counts, **odd):
         """A reply that cannot be booked: its request stays reserved, and nothing more is sent."""
@@ -880,7 +925,7 @@ class Spending(unittest.TestCase):
             spend.send("run1/M3/1", body(100_000), Api(counts, **odd))
         status = self.ledger.status()
         self.assertEqual((status["open"], status["reserved"], status["settled"]), (["r1"], 1.12, 0))
-        self.refuses("stopped: r1", "run1/M6/1", body(3_000))
+        self.refuses("stopped: r1", "run1/M6/1", body(3_000, unit="run1/M6/1"))
 
     def test_an_unknown_usage_stays_reserved_and_stops_everything(self):
         five, hour = "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"
@@ -908,19 +953,339 @@ class Spending(unittest.TestCase):
         # The fields of the API reference: an empty count, or a second look at a count that has its price already.
         once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
         more = {"service_tier": "standard", "inference_geo": "global", "speed": "standard", "output_tokens_details": {"thinking_tokens": 4},
-                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "iterations": [once], "new": {"n": 0, "word": "x"}}
-        same = once | {"cache_creation": usage(written=10)["cache_creation"], "speed": "standard", "new": {"n": 0}, "server_tool_use": None}
-        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", dict.fromkeys(more)), ("run1/M3/3", {"iterations": [same]})):
-            self.assertIsNone(spend.send(unit, body(100_000), Api(usage(written=10, output=5) | fields))[1]["stop"])
+                "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0}, "iterations": [once]}
+        nullable = {"service_tier": None, "inference_geo": None, "speed": None,
+                    "output_tokens_details": None, "server_tool_use": None, "iterations": None}
+        same = once | {"cache_creation": usage(written=10)["cache_creation"], "speed": "standard", "server_tool_use": None}
+        for unit, fields in (("run1/M3/1", more), ("run1/M3/2", nullable), ("run1/M3/3", {"iterations": [same]})):
+            self.assertIsNone(spend.send(unit, body(100_000, unit=unit), Api(usage(written=10, output=5) | fields))[1]["stop"])
+
+    def test_a1_count_below_payload_lower_bound_is_refused(self):
+        self.fill()
+        self.refuses("below the lower bound", "run1/M3/1", body(585_000), count=lambda asked: 1)
+
+    def test_a2_take_checks_settled_amount_and_whole_counts(self):
+        self.lose("run1/M3/1", body(100_000))
+        prev = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])["chain"]
+        good_raw, good_head = self.path.read_bytes(), self.head.read_bytes()
+        bad_settles = (
+            {"kind": "settle", "id": "r1", "reply": "f1", "nano": 0,
+             "usage": {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 10},
+             "unit_stopped": None, "run_stopped": None},
+            {"kind": "settle", "id": "r1", "reply": "f2", "nano": 0,
+             "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": -500_000},
+             "unit_stopped": None, "run_stopped": None},
+        )
+        for rec in bad_settles:
+            self.path.write_bytes(good_raw)
+            self.head.write_bytes(good_head)
+            with open(self.path, "ab") as file:
+                file.write((json.dumps(rec | {"chain": spend.chained(rec, prev)}, separators=(",", ":")) + "\n").encode("utf-8"))
+            self.assertRaises(spend.Damaged, self.ledger.status)
+
+    def test_a3_service_tier_standard_only_is_required(self):
+        req = {k: v for k, v in body(10_000).items() if k != "service_tier"}
+        self.refuses("no service_tier", "run1/M3/1", req)
+
+    def test_a4_unknown_field_and_unknown_string_in_usage_are_refused(self):
+        once = {"type": "message", "input_tokens": 0, "output_tokens": 5, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 10}
+        for odd in ({"pricing_tier": "long_context_2x"}, {"new": {"n": 0, "word": "x"}},
+                    {"server_tool_use": {"web_search_requests": "50"}},
+                    {"iterations": [once | {"billing_tier": "priority"}]}):
+            with self.subTest(odd=odd):
+                self.unknown(usage(written=10, output=5) | odd)
+
+    def test_a5_transport_no_retry_rule_is_documented(self):
+        doc = " ".join((spend.send.__doc__ or "").split())
+        packet = " ".join(text("packet.md").split())
+        self.assertIn("cannot observe retries inside `transport`", doc)
+        self.assertIn("cannot detect retries inside `transport`", packet)
+
+    def test_a6_output_details_exceeding_total_are_refused(self):
+        for odd in ({"output_tokens_details": {"thinking_tokens": 4, "text_tokens": 4}},
+                    {"output_tokens_details": {"audio_tokens": 1}}):
+            with self.subTest(odd=odd):
+                self.unknown(usage(written=10, output=5) | odd)
+
+    def test_a8_non_plain_string_body_keys_are_refused(self):
+        class DupKey(str):
+            def __hash__(self):
+                return id(self)
+
+            def __eq__(self, other):
+                return self is other
+        req = {DupKey("max_tokens"): 100_000, DupKey("inference_geo"): "us"} | body(10_000, 1)
+        self.refuses("only plain dict, list, str, int, float, bool and None", "run1/M3/1", req)
+
+    def test_a9_non_finite_or_negative_credit_left_is_refused(self):
+        for bad in ("NaN", float("nan"), "Infinity", float("inf"), "-1", "notanumber", True):
+            with self.subTest(bad=bad):
+                self.fresh()
+                self.refuses("finite number of zero or more", "run1/M3/1", body(10_000), credit_left=bad)
+
+    def test_a10_iterations_cache_creation_mismatch_and_type_coercion_are_refused(self):
+        five, hour = "ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"
+        omit = {"input_tokens": 0, "cache_creation_input_tokens": 1_000, "cache_read_input_tokens": 0, "output_tokens": 5,
+                "iterations": [{"type": "message", "input_tokens": 0, "cache_creation_input_tokens": 1_000,
+                                "cache_read_input_tokens": 0, "output_tokens": 5, "cache_creation": {five: 0, hour: 0}}]}
+        coerced = usage(written=1, output=5) | {
+            "iterations": [{"type": "message", "input_tokens": 0, "cache_creation_input_tokens": 1,
+                            "cache_read_input_tokens": 0, "output_tokens": 5, "cache_creation": {five: 1.0, hour: False}}]}
+        for odd in (omit, coerced):
+            self.unknown(odd)
+
+    def test_a11_huge_usage_count_is_refused_without_overflow(self):
+        self.unknown(usage(new=10**350))
+        self.assertEqual(self.ledger.status()["open"], ["r1"])
+
+    def test_k2_01_cap_never_trusts_count_only_unit_cap_does(self):
+        self.fill()  # $95 settled
+        # Spend another $4.50 -> $99.50 settled, $0.50 left globally
+        spend.send("fill/M3/20", body(522_500, unit="fill/M3/20"), Api(usage(hour=522_500, output=16_000)))
+        # Full bound for 165,000 bytes is $1.64 (> $0.50), while count=10_000 would be $0.42 (<= $0.50).
+        self.refuses("under the cap", "run1/M3/1", body(165_000), count=lambda asked: 10_000)
+        # Unit cap STILL uses count when global cap has room for the full bound.
+        self.fresh()
+        spend.send("run1/M6/1", body(125_000, unit="run1/M6/1"), Api(usage(hour=125_000, output=16_000)))  # $1.32
+        # 300,000 bytes + 16,000 prior output -> full bound $2.848 (1.32 + 2.848 = 4.168 > $4 unit cap),
+        # while count=100_000 -> unit bound $1.248 (fits M6), and global cap still reserves the full $2.848.
+        self.lose("run1/M6/1", body(300_000, unit="run1/M6/1"), count=lambda asked: 100_000)
+        st = self.ledger.status()
+        self.assertEqual((st["settled"], st["reserved"]), (1.32, 2.848))
+
+    def test_k2_02_unfinished_stop_reason_stops_run_and_keeps_reservation(self):
+        for bad in (None, "", "streaming"):
+            with self.subTest(stop_reason=bad):
+                self.unknown(usage(new=100, output=3), stop_reason=bad)
+
+    def test_k2_03_metadata_user_id_must_match_unit(self):
+        self.refuses("metadata.user_id must equal the unit", "run1/M3/1", body(10_000, unit="run1/M6/1"))
+        self.refuses("no metadata.user_id", "run1/M3/1", body(10_000, metadata={}))
+
+    def test_k2_04_nullable_standard_fields_and_null_cache_counts(self):
+        null_std = usage(written=100, output=10) | {"service_tier": None, "inference_geo": None, "speed": None}
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(null_std))[1]["stop"])
+        # Null cache count books the whole reservation ($0.40) and lets the run go on.
+        null_cache = {"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                      "output_tokens": 10, "cache_creation": None}
+        _, booked = spend.send("run1/M3/2", body(10_000, unit="run1/M3/2"), Api(null_cache))
+        self.assertEqual(booked, {"usd": 0.4, "stop": None})
+        row = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertTrue(row["booked_reservation"])
+        self.assertIsNone(self.ledger.status()["stopped"])
+        # Next request still runs cleanly.
+        self.assertIsNone(spend.send("run1/M3/3", body(10_000, unit="run1/M3/3"), Api(usage(written=100, output=10)))[1]["stop"])
+
+    def test_k2_12_thinking_blocks_own_unit_only_and_refuse_before_output(self):
+        def thinking_req(unit):
+            return {"model": spend.MODEL, "max_tokens": 1_000, "inference_geo": "global", "service_tier": "standard_only",
+                    "metadata": {"user_id": unit},
+                    "messages": [{"role": "user", "content": "hi"},
+                                 {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": "sig"}]},
+                                 {"role": "user", "content": "next"}]}
+        # Refused before this unit has settled output.
+        self.refuses("before this unit has settled output", "run1/M6/1", thinking_req("run1/M6/1"))
+        # Another unit settles huge output (500,000); M6 settles 1,000.
+        for n in range(5):
+            unit = f"fill/M3/{n + 1}"
+            spend.send(unit, body(10_000, unit=unit), Api(usage(written=1_000, output=16_000)))
+        spend.send("run1/M6/1", body(10_000, unit="run1/M6/1"), Api(usage(written=1_000, output=1_000)))
+        # Without count: includes only M6's own 1,000 output, not fill's 80,000.
+        self.lose("run1/M6/1", thinking_req("run1/M6/1"))
+        row = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertLess(row["prompt_tokens"], 5_000)
+        self.assertGreaterEqual(row["prompt_tokens"], 1_000 + spend.HIDDEN)
+        # With count: still includes M6's own 1,000 output.
+        self.lose("run1/M6/1", thinking_req("run1/M6/1"), count=lambda asked: 100)
+        row2 = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertEqual(row2["prompt_tokens"], -(-100 * 115 // 100) + 1_000 + 1_000)
+
+    def test_k2_13_plan_advance_reservation_multiples(self):
+        def finishes(task, times, with_thinking):
+            prefix, decisions, obs0, rep0 = spend.PLAN[task]
+            obs, rep = round(times * obs0), round(times * rep0)
+            rates = spend.PRICES[spend.MODEL]
+            settled = output_so_far = 0
+            for k in range(1, decisions + 1):
+                prompt = prefix + k * obs + (k - 1) * rep
+                bound = -(-prompt * 115 // 100) + 1_000 + (output_so_far if with_thinking and k > 1 else 0)
+                if settled + spend.worst_case(bound, spend.OUTPUT_LIMIT, spend.MODEL) > spend.UNIT_CAPS[task]:
+                    return False
+                write = (prefix + obs) if k == 1 else (obs + rep)
+                read = 0 if k == 1 else (prefix + (k - 1) * obs + (k - 2) * rep)
+                settled += rates["write_5m"] * write + rates["read"] * read + rates["output"] * rep
+                output_so_far += rep
+            return True
+
+        def max_multiple(task, with_thinking):
+            lo, hi = 0, 400
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if finishes(task, mid / 100, with_thinking):
+                    lo = mid
+                else:
+                    hi = mid - 1
+            return lo / 100
+        self.assertEqual((max_multiple("M3", False), max_multiple("M6", False)), (2.54, 2.26))
+        self.assertEqual((max_multiple("M3", True), max_multiple("M6", True)), (2.19, 1.91))
+        self.assertFalse(finishes("M3", 3.0, False))
+        self.assertFalse(finishes("M6", 3.0, False))
+        packet = " ".join(text("packet.md").split())
+        for needle in ("2.54x", "2.26x", "2.19x", "1.91x"):
+            self.assertIn(needle, packet)
+
+    def test_k2_16_tuples_and_subclasses_in_body_are_refused(self):
+        class DupKey(str):
+            def __hash__(self):
+                return id(self)
+
+            def __eq__(self, other):
+                return self is other
+        req = body(10_000, 1) | {"tools": ({DupKey("type"): "web_search_20250305", "type": "custom",
+                                             "name": "act", "input_schema": {}},)}
+        self.refuses("only plain dict, list, str, int, float, bool and None", "run1/M3/1", req)
+
+    def test_k2_17_older_ledger_format_is_refused_with_reason(self):
+        rec = {"kind": "open", "format": "m600-k2-spend/3"}
+        chain = spend.chained(rec, "")
+        self.path.write_bytes((json.dumps(rec | {"chain": chain}, separators=(",", ":")) + "\n").encode("utf-8"))
+        self.head.write_bytes(json.dumps({"records": 1, "chain": chain}, separators=(",", ":")).encode("utf-8"))
+        with self.assertRaisesRegex(spend.Damaged, "older ledger format 'm600-k2-spend/3'; expected 'm600-k2-spend/4'"):
+            self.ledger.status()
+
+    def test_k2_01_unit_cap_not_guarantee_and_largest_step(self):
+        max_prompt = (spend.CAP - spend.OUTPUT_LIMIT * spend.PRICES[spend.MODEL]["output"]) // spend.PRICES[spend.MODEL]["write_1h"]
+        overshoots = {}
+        for task in ("M3", "M6"):
+            self.fresh()
+            unit = f"run1/{task}/1"
+            req = body(max_prompt, spend.OUTPUT_LIMIT, unit=unit)
+            floor = spend.text_bytes(req) // spend.MAX_BYTES_PER_TOKEN
+            _, booked = spend.send(unit, req, Api(usage(hour=max_prompt, output=spend.OUTPUT_LIMIT)), count=lambda _, f=floor: f)
+            self.assertEqual(booked["usd"], spend.CAP / spend.USD)
+            self.assertIsNotNone(booked["stop"])
+            self.assertEqual(self.ledger.status()["left"], 0)
+            self.refuses("stopped", unit, body(3_000, 1, unit=unit))
+            overshoots[task] = round(booked["usd"] - spend.UNIT_CAPS[task] / spend.USD)
+            self.fresh()
+            self.refuses("under the cap", unit, body(max_prompt + 1, spend.OUTPUT_LIMIT, unit=unit), count=lambda _, f=floor: f)
+        self.assertEqual(overshoots, {"M3": 92, "M6": 96})
+        rates = spend.PRICES[spend.MODEL]
+        self.assertEqual((1_000_000 * rates["write_5m"] + spend.OUTPUT_LIMIT * rates["output"]) / spend.USD, 5.32)
+        self.assertIn("USD 5.32", text("packet.md"))
+        # A request without a reply weighs its full bound against its unit: no second one follows on a wrong count.
+        self.fresh()
+        unit, req = "run1/M6/1", body(900_000, spend.OUTPUT_LIMIT, unit="run1/M6/1")
+        floor = spend.text_bytes(req) // spend.MAX_BYTES_PER_TOKEN
+        def lost(payload):
+            raise TimeoutError("no reply")
+        with self.assertRaises(TimeoutError):
+            spend.send(unit, req, lost, count=lambda _: floor)
+        self.assertEqual(len(self.ledger.status()["open"]), 1)
+        self.refuses("under the cap of a unit", unit, body(1_000, 1, unit=unit))
+        module = " ".join((spend.__doc__ or "").split())
+        packet = " ".join(text("packet.md").split())
+        for doc in (module, packet):
+            self.assertIn("USD 100 cap is a guarantee", doc)
+            self.assertIn("past its cap by one request", doc)
+            self.assertIn("never past the USD 100", doc)
+        for needle in (f"USD {overshoots['M3']}", f"USD {overshoots['M6']}"):
+            self.assertIn(needle, packet)
+
+    def test_k2_19_null_cache_overrun_books_known_charges_and_stops(self):
+        self.fill(19)  # $95 settled
+        spend.send("fill/M3/20", body(460_000, 16_000, unit="fill/M3/20"), Api(usage(hour=460_000, output=16_000)))  # +$4 = $99
+        overrun = {"input_tokens": 30_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
+                   "output_tokens": 16_000, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        _, booked = spend.send("run1/M3/1", body(10_000, 16_000, unit="run1/M3/1"), Api(overrun))
+        self.assertEqual(booked, {"usd": 0.44, "stop": "r21 used more than its reservation"})
+        st = self.ledger.status()
+        self.assertEqual((st["settled"], st["stopped"]), (99.44, "r21 used more than its reservation"))
+        row = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertNotIn("booked_reservation", row)
+        self.refuses("stopped: r21 used more than its reservation", "run1/M3/2", body(35_000, 16_000, unit="run1/M3/2"))
+        # Known charges within cap_nano still book cap_nano, but known prompt above bound still stops everything.
+        self.fresh()
+        prompt_over = {"input_tokens": 20_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
+                       "output_tokens": 0, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        _, booked2 = spend.send("run1/M3/1", body(10_000, 16_000, unit="run1/M3/1"), Api(prompt_over))
+        self.assertEqual(booked2, {"usd": 0.4, "stop": "r1 used more than its reservation"})
+        self.assertTrue(json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])["booked_reservation"])
+
+    def test_k2_20_schema_enforcement_failed_settles_and_is_documented(self):
+        strict_req = body(10_000, 16_000) | {"tools": [{"type": "custom", "name": "act", "description": "d",
+                                                        "input_schema": {"type": "object"}, "strict": True}]}
+        _, booked = spend.send("run1/M3/1", strict_req, Api(usage(new=2_200, output=45), stop_reason="schema_enforcement_failed"))
+        self.assertEqual(booked, {"usd": (2_200 * 4_000 + 45 * 20_000) / spend.USD, "stop": None})
+        st = self.ledger.status()
+        self.assertEqual((st["open"], st["stopped"]), ([], None))
+        # A resend is a new request with its own reservation.
+        _, resent = spend.send("run1/M3/1", strict_req, Api(usage(new=100, read=2_100, output=50)))
+        self.assertIsNone(resent["stop"])
+        packet = " ".join(text("packet.md").split())
+        for reason in spend.STOP_REASONS:
+            self.assertIn(reason, packet)
+        self.assertIn("throws such a reply away", packet)
+        self.assertIn("new request with its own reservation", packet)
+
+    def test_k2_04_null_write_sum_with_parts_and_consecutive_null_reads(self):
+        # Null creation aggregate with populated breakdown counts the parts.
+        zero_parts = {"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                      "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        _, b1 = spend.send("run1/M3/1", body(10_000), Api(zero_parts))
+        self.assertEqual(b1, {"usd": (100 * 4_000 + 10 * 20_000) / spend.USD, "stop": None})
+        self.assertNotIn("booked_reservation", json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1]))
+        nonzero_parts = {"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 500,
+                         "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 200, "ephemeral_1h_input_tokens": 50}}
+        _, b2 = spend.send("run1/M3/1", body(10_000), Api(nonzero_parts))
+        expected = (100 * 4_000 + 200 * 5_000 + 50 * 8_000 + 500 * 200 + 10 * 20_000) / spend.USD
+        self.assertEqual(b2, {"usd": expected, "stop": None})
+        self.assertIsNone(self.ledger.status()["stopped"])
+        # Empty breakdown with null aggregate is still refused; disagreeing sum and parts are still refused.
+        self.unknown({"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                      "output_tokens": 10, "cache_creation": {}})
+        self.unknown(usage(written=100, output=10) | {"cache_creation": {"ephemeral_5m_input_tokens": 50, "ephemeral_1h_input_tokens": 0}})
+        # A breakdown that lacks a part is unknown, not zero: the reservation stays and nothing more is sent (K2-22).
+        for part in spend.WRITES:
+            self.unknown({"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                          "output_tokens": 10, "cache_creation": {part: 0}})
+        # A null read count is no proof of a cache miss: it books the whole reservation and never stops the unit.
+        self.fresh()
+        null_read = {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
+                     "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=1_000, read=0, output=10)))[1]["stop"])
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40008, "stop": None})
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=100, read=500, output=10)))[1]["stop"])
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40024, "stop": None})
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40032, "stop": None})
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=100, read=500, output=10)))[1]["stop"])
+        self.assertIsNone(spend.send("run1/M6/1", body(10_000, unit="run1/M6/1"), Api(usage(written=100, output=10)))[1]["stop"])
+
+    def test_k2_18_readonly_status_changes_no_file(self):
+        self.fill()
+        mark = self.head.read_bytes()
+        child = self.child("os.replace = lambda *names: os._exit(3)\n"
+                           "spend.send('run1/M3/1', body(585_000), lambda payload: print('sent', flush=True))\n")
+        child.communicate(timeout=60)
+        lock = self.path.with_suffix(".lock")
+        lock.unlink(missing_ok=True)
+        new_head = self.head.with_suffix(".new")
+        new_head.unlink(missing_ok=True)
+        before_files = sorted(p.name for p in self.folder.iterdir())
+        status = self.ledger.status(readonly=True)
+        self.assertEqual((status["open"], status["left"]), (["r20"], 0))
+        self.assertEqual(self.head.read_bytes(), mark)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), before_files)
+        self.assertFalse(lock.exists())
 
     def test_a_reply_settles_only_its_own_reservation(self):
         self.fill()
-        self.assertIsNone(spend.send("run1/M6/1", body(3_000, 300), Api(usage(new=100, output=100), name="msg_same"))[1]["stop"])
+        self.assertIsNone(spend.send("run1/M6/1", body(3_000, 300, unit="run1/M6/1"), Api(usage(new=100, output=100), name="msg_same"))[1]["stop"])
         # The same reply comes again, for an expensive request: that one stays reserved, so no third request fits.
         with self.assertRaisesRegex(spend.Refused, "msg_same was booked before.*stays reserved"):
             spend.send("run1/M3/1", body(580_000), Api(usage(new=100, output=100), name="msg_same"))
         self.assertEqual((self.ledger.status()["open"], self.ledger.status()["reserved"]), (["r21"], 4.96))
-        self.refuses("stopped", "run1/M3/2", body(3_000))
+        self.refuses("stopped", "run1/M3/2", body(3_000, unit="run1/M3/2"))
 
     def test_two_exchanged_replies_settle_nothing(self):
         api, found = Api(usage(new=1_000, output=100)), []
@@ -931,7 +1296,7 @@ class Spending(unittest.TestCase):
                 found.append(api(other))
                 return api(payload)
             with self.assertRaisesRegex(spend.Refused, "belongs to another request"):
-                spend.send("run1/M6/1", body(20_000), second)
+                spend.send("run1/M6/1", body(20_000, unit="run1/M6/1"), second)
             return found[0]
         with self.assertRaisesRegex(spend.Refused, "belongs to another request"):
             spend.send("run1/M3/1", body(100_000), first)
@@ -959,7 +1324,7 @@ class Spending(unittest.TestCase):
                 return Api(usage(written=80_000, output=1_000))(payload)
             return transport
         self.assertEqual(spend.send("run1/M3/1", body(100_000), repriced(cheaper))[1]["usd"], 0.42)
-        self.assertEqual(spend.send("run1/M3/2", body(100_000), repriced({}))[1]["usd"], 0.21)
+        self.assertEqual(spend.send("run1/M3/2", body(100_000, unit="run1/M3/2"), repriced({}))[1]["usd"], 0.21)
 
     def test_the_cap_holds_under_concurrent_reservations(self):
         self.fill()  # USD 95 are settled; one more request of USD 4.32 fits, two do not.
@@ -982,7 +1347,7 @@ class Spending(unittest.TestCase):
         child.communicate(timeout=60)
         self.assertEqual(child.returncode, 3)
         self.assertEqual(spend.Ledger().status()["open"], ["r20"])
-        self.refuses("under the cap", "run1/M3/2", body(500_000, metadata={"user_id": "2"}))
+        self.refuses("under the cap", "run1/M3/2", body(500_000, unit="run1/M3/2"))
 
     def test_a_process_that_dies_with_the_lock_frees_it(self):
         child = self.child("with spend.locked(spend.LEDGER): os._exit(3)\n")
@@ -991,29 +1356,29 @@ class Spending(unittest.TestCase):
 
     def test_the_unit_caps(self):
         for n in range(3):
-            self.lose("run1/M6/1", body(100_000))
-        self.refuses("a unit of M6", "run1/M6/1", body(100_000))  # 4 x 1.12 is more than 4
-        self.lose("run1/M6/2", body(100_000, metadata={"user_id": "2"}))
+            self.lose("run1/M6/1", body(100_000, unit="run1/M6/1"))
+        self.refuses("a unit of M6", "run1/M6/1", body(100_000, unit="run1/M6/1"))  # 4 x 1.12 is more than 4
+        self.lose("run1/M6/2", body(100_000, unit="run1/M6/2"))
         for unit in ("run1/M1/1", "run1/M30/1", "M3", "run1/M3/0", "../M3/1"):
-            self.refuses("no paid unit", unit, body(3_000))
+            self.refuses("no paid unit", unit, body(3_000, unit=unit))
 
     def test_no_cache_read_from_the_second_request_on_stops_the_unit(self):
         self.assertIsNone(spend.send("run1/M3/1", body(12_000), Api(usage(written=9_000, output=100)))[1]["stop"])
         self.assertIn("no cache read", spend.send("run1/M3/1", body(14_500), Api(usage(written=12_000, output=100)))[1]["stop"])
         self.refuses("stopped: no cache read", "run1/M3/1", body(17_000))
-        self.lose("run1/M6/1", body(12_000))  # another unit goes on
+        self.lose("run1/M6/1", body(12_000, unit="run1/M6/1"))  # another unit goes on
 
     def test_a_usage_above_its_reservation_is_booked_and_stops_everything(self):
         done = spend.send("run1/M3/1", body(10_000), Api(usage(written=20_000, output=100)))[1]
         self.assertEqual((done["usd"], done["stop"]), (0.102, "r1 used more than its reservation"))
-        self.refuses("used more", "run1/M6/1", body(3_000))
+        self.refuses("used more", "run1/M6/1", body(3_000, unit="run1/M6/1"))
 
     def test_the_credit_that_is_left_only_makes_it_stricter(self):
         self.refuses("credit that is left", "run1/M3/1", body(100_000), credit_left="1.11")
         self.lose("run1/M3/1", body(100_000), credit_left="1.12")
         self.refuses("credit that is left", "run1/M3/1", body(100_000), credit_left="2.23")  # the open one counts too
         self.fill()
-        self.refuses("under the cap", "run1/M3/3", body(585_000), credit_left="1000000")
+        self.refuses("under the cap", "run1/M3/3", body(585_000, unit="run1/M3/3"), credit_left="1000000")
 
     def test_a_damaged_or_missing_ledger_refuses_everything(self):
         self.lose("run1/M3/1", body(100_000))
@@ -1041,13 +1406,13 @@ class Spending(unittest.TestCase):
         old, early = self.path.read_bytes(), self.head.read_bytes()
         spend.send("run1/M3/1", body(585_000), Api(usage(hour=585_000, output=16_000)))
         settled = self.path.read_bytes()
-        self.lose("run1/M3/2", body(585_000))
+        self.lose("run1/M3/2", body(585_000, unit="run1/M3/2"))
         whole, mark = self.path.read_bytes(), self.head.read_bytes()
         # Without its last reservation, with half of a pair, an older copy without the pair, and only the first line.
         lines = whole.splitlines(keepends=True)
         for raw in (settled, b"".join(lines[:-2]), old, lines[0]):
             self.path.write_bytes(raw)
-            self.refuses("shorter than its head", "run1/M3/3", body(3_000))
+            self.refuses("shorter than its head", "run1/M3/3", body(3_000, unit="run1/M3/3"))
         self.path.write_bytes(whole)
         for raw, words in ((None, "has no head"), (b"", "damaged"), (b"{}", "damaged"), (early, "beyond its head"),
                            (mark.replace(b'"records":40', b'"records":39'), "differs from its head"),
@@ -1057,7 +1422,7 @@ class Spending(unittest.TestCase):
                 self.assertNotEqual(raw, mark)
                 self.head.write_bytes(raw)
             with self.subTest(raw=raw):
-                self.refuses(words, "run1/M3/3", body(3_000))
+                self.refuses(words, "run1/M3/3", body(3_000, unit="run1/M3/3"))
         self.head.write_bytes(mark)
         self.assertEqual(self.ledger.status()["left"], 0)
 
@@ -1071,7 +1436,7 @@ class Spending(unittest.TestCase):
         whole = self.path.read_bytes()
         self.assertEqual((self.ledger.status()["open"], self.ledger.status()["left"]), (["r20"], 0))
         self.path.write_bytes(b"".join(whole.splitlines(keepends=True)[:-1]))
-        self.refuses("shorter than its head", "run1/M3/2", body(3_000))
+        self.refuses("shorter than its head", "run1/M3/2", body(3_000, unit="run1/M3/2"))
 
     def test_every_checkout_shares_the_one_budget(self):
         self.assertEqual(HOME_LEDGER, Path.home() / ".magic600" / "k2-spend" / "ledger.jsonl")
@@ -1104,7 +1469,8 @@ class Spending(unittest.TestCase):
         # Twelve requests of USD 7.72 fit under the cap. Both checkouts ask for the last one of them at once.
         spend.LEDGER = home / ".magic600" / "k2-spend" / "ledger.jsonl"
         for n in range(11):
-            self.lose(f"fill/M3/{n + 1}", body(925_000, metadata={"user_id": f"{n}"}))
+            unit = f"fill/M3/{n + 1}"
+            self.lose(unit, body(925_000, unit=unit))
         both = [start("one"), start("two")]
         self.assertEqual(sorted(said(child).split(":")[0] for child in both), ["refused", "sent"])
         self.assertEqual(len(spend.Ledger().status()["open"]), 12)

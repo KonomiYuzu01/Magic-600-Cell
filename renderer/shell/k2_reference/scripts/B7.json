@@ -12,7 +12,7 @@
   "J1.cap": {"type": "CapId", "given_by": "script", "value": 57},
   "J1.letter": {"type": "PinnedMenuLetter", "given_by": "script", "value": 17}
  },
- "note": "If the generator cannot prove that one turn already blocks the exit, M7 uses the longer way of eight records (G.4).",
+ "note": "M7 tests one jumbling turn only; if the generator cannot prove that one turn already blocks the exit, stop with a clear reason instead of falling back to eight records.",
  "steps": [
   {
    "id": "0",
