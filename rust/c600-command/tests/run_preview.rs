@@ -301,6 +301,24 @@ fn a_shown_preview_is_never_replaced_by_a_run() {
     assert!(matches!(end.receipt.status, Status::Completed(_)) && research.layer.preview().is_none());
 }
 
+/// A run that ends while the worker still computes the solver's word leaves that word: the job completes with its value,
+/// and the end says that the lane is full.
+#[test]
+fn a_run_that_ends_beside_a_computation_leaves_the_solvers_word() {
+    let mut f = fixture();
+    let (job, word) = f.run(TOOL, &[1, 3]);
+    let sent = f.invoke("operation.preview", draft_args(&recipe(&[5, 7, 9])));
+    let mine = f.layer.take_preview_job(1).expect("the solver's word goes to the worker");
+    let end = f.finish(job, word);
+    assert_eq!(end.preview.expect_err("the lane is the solver's").code, code::LANE_FULL);
+    assert!(matches!(end.receipt.status, Status::Completed(_)), "{:?}", end.receipt.status);
+    assert!(f.layer.preview().is_none());
+    assert_eq!(f.layer.computing().map(|(id, _)| Some(id)), Some(sent.job));
+    let landed = f.layer.finish_preview_job(mine.run()).expect("the solver's preview");
+    assert!(matches!(landed.status, Status::Completed(_)), "{:?}", landed.status);
+    assert_eq!(f.layer.preview().map(|preview| Some(preview.id)), Some(sent.job));
+}
+
 /// A job that a cancel or a newer invocation of its row ended counts for nothing: its end is taken once, its word is no
 /// preview, and the lane is free again.
 #[test]

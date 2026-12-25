@@ -835,7 +835,7 @@ impl<S: Store> CommandLayer<S> {
             self.note_end(&job, PreviewState::Cancelled);
             self.last_seen = None;
         }
-        self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ByUser));
+        self.settle_job(&job, Status::Cancelled(CancelReason::ByUser));
         self.generation += 1;
         true
     }

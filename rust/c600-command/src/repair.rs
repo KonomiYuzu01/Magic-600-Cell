@@ -18,19 +18,24 @@ pub const REPAIR_LIST_ROW: &str = "jumble.repair.list";
 /// The caps of the 600-cell: a `CapId` is 0 to 599, as the jumbling engine numbers them (JI.45).
 const CAPS: i64 = 600;
 
-/// The cap `args` names, after the forms of the row's arguments: `cap` is a `CapId` (an integer from 0 to 599) and
-/// `max_chunk` a `PositiveNat` (an integer of at least 1); otherwise `KN5:input.argument_form`. `snapshot` is checked
-/// by the layer, which knows the current revision. The headless layer has no stream, so `max_chunk` bounds nothing yet:
-/// the list is delivered whole when the job completes (draft).
-pub(crate) fn named_cap(args: &BTreeMap<String, Value>) -> Result<i64, Error> {
+/// The cap `args` names and its `max_chunk`, after the forms of the row's arguments: `cap` is a `CapId` (an integer from
+/// 0 to 599) and `max_chunk` a `PositiveNat` (an integer of at least 1); otherwise `KN5:input.argument_form`. `snapshot`
+/// is checked by the layer, which knows the current revision. The kernel looks at `max_chunk` pairs in one piece; the
+/// layer has no stream, so the list is delivered whole when the job completes (draft).
+pub(crate) fn named_cap(args: &BTreeMap<String, Value>) -> Result<(i64, usize), Error> {
     let cap = match args.get("cap") {
         Some(Value::Int(cap)) if (0..CAPS).contains(cap) => *cap,
         _ => return Err(Error::new(code::ARGUMENT_FORM, "`cap` is a CapId, an integer from 0 to 599")),
     };
-    if !matches!(args.get("max_chunk"), Some(Value::Int(n)) if *n >= 1) {
-        return Err(Error::new(code::ARGUMENT_FORM, "`max_chunk` is a PositiveNat, an integer of at least 1"));
+    match args.get("max_chunk") {
+        Some(Value::Int(n)) if *n >= 1 => Ok((cap, usize::try_from(*n).unwrap_or(usize::MAX))),
+        _ => Err(Error::new(code::ARGUMENT_FORM, "`max_chunk` is a PositiveNat, an integer of at least 1")),
     }
-    Ok(cap)
+}
+
+/// Whether `list` is a complete list, which alone has rows and names what a repair is.
+pub(crate) fn complete(list: &Value) -> bool {
+    list.get("status").and_then(Value::as_str) == Some("completed")
 }
 
 /// `list`, the kernel's answer at `cap`, with the field `statement` added: what the list says in words.

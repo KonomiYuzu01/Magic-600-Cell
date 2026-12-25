@@ -491,6 +491,8 @@ pub struct JobRow {
     pub row: Option<String>,
     /// Whether it runs; otherwise it waits.
     pub running: bool,
+    /// How much of it is done and how much there is, in pairs for a repair list; `None` where nothing counts it.
+    pub progress: Option<(u64, u64)>,
 }
 
 impl JobRow {
@@ -511,6 +513,12 @@ impl JobRow {
             ("request", text(Some(&self.request))),
             ("row", text(self.row.as_deref())),
             ("state", text(Some(if self.running { "running" } else { "waiting" }))),
+            (
+                "progress",
+                self.progress.map_or(Value::Null, |(done, total)| {
+                    json::object([("done", number(done)), ("total", number(total))])
+                }),
+            ),
         ])
     }
 }
@@ -804,6 +812,7 @@ impl ShellHost {
                 request: run.digest.clone(),
                 row: None,
                 running: run.delivered || self.running_view_job() == run.ticket,
+                progress: None,
             });
         }
         if let Some(research) = Refusal::optional(crate::research::jobs(&self.research)).map_err(refused)? {
@@ -938,8 +947,9 @@ pub unsafe extern "C" fn m6h_receipts(handle: *mut ShellHost, after: u64, out_la
 }
 
 /// The live jobs of every owner and the finished jobs' results ([`crate::m6h_answer`]): `{"version", "jobs", "results"}`.
-/// A job is `{"owner", "job", "command", "request", "row", "state"}` (`waiting` or `running`; `row` is null for a job no
-/// row started), a result
+/// A job is `{"owner", "job", "command", "request", "row", "state", "progress"}` (`waiting` or `running`; `row` is null
+/// for a job no row started; `progress` is `{"done", "total"}` in pairs for a repair list that runs, once they are
+/// counted, and null otherwise), a result
 /// `{"owner", "job", "command", "request", "row", "type", "digest", "state_digest", "session", "epoch", "stale",
 /// "dropped"}`, where `session` and `epoch` say where it was made.
 ///

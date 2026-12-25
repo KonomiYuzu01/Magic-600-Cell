@@ -1337,6 +1337,7 @@ impl PoseTreeJobs {
             request: request.to_owned(),
             row: None,
             running,
+            progress: None,
         };
         let running = s.running.iter().map(|r| row(r.job, &r.request, true));
         running.chain(s.waiting.iter().map(|w| row(w.job, &w.request, false))).collect()

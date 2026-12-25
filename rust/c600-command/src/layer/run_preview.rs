@@ -116,7 +116,7 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::PREVIEW_SHOWN, format!("preview {} is open", open.id)));
         }
         self.run_may_preview(&run)?;
-        self.exclusive_free()?;
+        self.exclusive_free_for_runs()?;
         let id = self.next_job();
         // The draft digest covers the word with its block, so that equal words of two programs are two drafts.
         let draft = digest(&json::object([

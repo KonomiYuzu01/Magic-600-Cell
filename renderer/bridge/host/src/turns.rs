@@ -96,6 +96,7 @@ use crate::grip::Grip;
 use crate::preload::load_exact;
 use crate::preview::effect::{Session, Whole};
 use crate::programs::{self, Programs};
+use crate::reads::Reads;
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -309,6 +310,8 @@ pub struct Turns {
     counts: Counts,
     /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
     computing: Computing,
+    /// The repair lists and the shared tables of the jumbled puzzle, on a worker of their own. It stands after `layer` too.
+    reads: Reads,
 }
 
 fn menu(exact: &Exact, record: &Value) -> Result<Menu, String> {
@@ -985,6 +988,7 @@ impl Turns {
             programs,
             counts: Counts::default(),
             computing: Computing::default(),
+            reads: Reads::default(),
         })
     }
 
@@ -1229,6 +1233,7 @@ impl Turns {
                 request: job.request,
                 row: Some(job.row),
                 running: job.running,
+                progress: job.progress,
             })
             .collect()
     }
@@ -1760,8 +1765,8 @@ impl Turns {
     /// Reports the program jobs that the services finished ([`services::run_jobs`]), one by one, then runs the jobs that
     /// the layer runs itself, such as a word preview's build or a playback's next steps, the counts of typed filters and
     /// the runs of installed programs; another program job stays for [`Turns::take_job`]. Once a host follows the session,
-    /// the preview of a long word goes to a worker and lands in a later call ([`crate::computing`]); before that, as for a
-    /// headless caller, it is built here.
+    /// the preview of a long word and a repair list go to their workers and land in a later call ([`crate::computing`],
+    /// [`crate::reads`]); before that, as for a headless caller, they are built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
         let Some(layer) = self.layer.as_deref_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
@@ -1771,6 +1776,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_deref_mut() {
             if self.steps.is_some() {
                 self.computing.turn(layer, &self.exact);
+                self.reads.turn(layer, &self.exact);
             }
             layer.run_jobs();
         }
@@ -1822,6 +1828,10 @@ impl Turns {
 
     pub(crate) fn watch_previews(&mut self, watch: crate::computing::Watch) {
         self.computing.watch(watch);
+    }
+
+    pub(crate) fn watch_reads(&mut self, watch: crate::reads::Watch) {
+        self.reads.watch(watch);
     }
 
     /// `CommandLayer::preview_status`.
@@ -1898,7 +1908,8 @@ impl Turns {
     /// and each press that changed the head adds one. The answer is the run row's `correctness_detail` object.
     pub fn close(&mut self, shown: Option<Shown>) -> Value {
         let live = self.layer.take().map(|layer| head_digest(&layer));
-        self.computing = Computing::default(); // the layer's end has stopped its worker
+        // The layer's end has stopped their workers.
+        (self.computing, self.reads) = (Computing::default(), Reads::default());
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
