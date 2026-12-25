@@ -8,8 +8,9 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use c600_command::code;
 use c600_jumble::levels;
@@ -20,10 +21,12 @@ use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Effect, Kernel, Recipe};
 use c600_render::abi::{Sa2FrameInput, Sa2Pane, Sa2ViewStyle, SLICE_INSIDE, STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED};
 use c600_render::{CoreAbi, EngineImage, FakeCore};
+use c600_shell_host::computing::{PreviewStep, SHORT_WORD};
+use c600_shell_host::preload::load_exact;
 use c600_shell_host::preview::effect::Rotations;
 use c600_shell_host::preview::*;
-use c600_shell_host::results::{m6h_job_result, m6h_receipts};
-use c600_shell_host::turns::{Head, Puzzle, Turns};
+use c600_shell_host::results::{m6h_job_result, m6h_jobs, m6h_receipts};
+use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -404,10 +407,9 @@ impl Run {
         Ok((member(status, &["name"]).as_str().unwrap().to_owned(), code.map(str::to_owned)))
     }
 
-    /// Previews `draft`; the preview's number.
+    /// Previews `draft`, however long its word is; the preview's number.
     fn preview(&self, draft: Value) -> u64 {
-        let receipt = self.invoke("operation.preview", &json::object([("draft", draft)])).expect("a preview");
-        number(&receipt, &["job"]) as u64
+        number(&self.draft(draft), &["job"]) as u64
     }
 
     fn execute(&self, preview: u64) -> Told {
@@ -720,9 +722,33 @@ impl Run {
         std::thread::sleep(std::time::Duration::from_millis(left));
     }
 
-    /// The receipt of a preview job for `draft`.
+    /// The receipt of a preview job for `draft`, whose preview is there.
     fn draft(&self, draft: Value) -> Value {
+        let receipt = self.start(draft);
+        self.computed();
+        receipt
+    }
+
+    /// The receipt of a preview job for `draft`, which a worker may still compute.
+    fn start(&self, draft: Value) -> Value {
         self.invoke("operation.preview", &json::object([("draft", draft)])).expect("a preview job")
+    }
+
+    /// The preview that is computed now and its letters.
+    fn computing(&self) -> Option<(u64, usize)> {
+        let state = self.state();
+        let computing = member(&state, &["computing"]);
+        (computing != &Value::Null)
+            .then(|| (number(computing, &["preview"]) as u64, number(computing, &["letters"]) as usize))
+    }
+
+    /// Pumps until no preview is computed any more.
+    fn computed(&self) {
+        while self.computing().is_some() {
+            std::thread::yield_now();
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) });
+        }
     }
 
     /// The typed result of the command and the request that `receipt` names.
@@ -747,9 +773,12 @@ impl Run {
         self.ok(unsafe { m6h_preview_report(self.host) });
         number(&self.answer(), &["head_revision"])
     }
+
+    /// Protects `orbits` and no other, with the word that releasing one takes.
     fn protect(&self, orbits: &[i64]) {
         let orbits = Value::Array(orbits.iter().map(|&orbit| Value::Int(orbit)).collect());
-        self.invoke("protection.orbit.set", &json::object([("orbits", orbits)])).expect("the orbits are protected");
+        let args = json::object([("confirm", Value::Bool(true)), ("orbits", orbits)]);
+        self.invoke("protection.orbit.set", &args).expect("the orbits are protected");
     }
 }
 
@@ -1270,60 +1299,603 @@ fn a_failed_call_of_a_repairs_drawing_leaves_no_letter_shown() {
     }
 }
 
-/// Not a check: how long one preview takes from the call to its pose set, by letters, and which part takes it. Run it
-/// alone in a release build. The hand-over is a copy into the fake core.
+// ----- P4: the preview of a long word on its worker
+
+/// The letters of a word that the worker computes, and the letter at which a test holds it in the middle.
+const LONG: usize = 24;
+const MIDDLE: usize = 9;
+
+/// Tells its channel when its thread ends.
+struct Leaves(Sender<()>);
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+    }
+}
+
+thread_local! {
+    static LEAVES: RefCell<Option<Leaves>> = const { RefCell::new(None) };
+}
+
+/// The test's hold on the worker of a session's long previews. Once armed, the worker stops at the next step that
+/// `holds` names, and does nothing until the test lets it go on. So nothing here depends on how fast either side is:
+/// a call of the host's that waited for the worker would never return.
+struct Hand {
+    armed: Arc<AtomicBool>,
+    reached: Receiver<()>,
+    go: Sender<()>,
+    left: Receiver<()>,
+}
+
+impl Hand {
+    fn on(run: &Run, holds: fn(PreviewStep) -> bool) -> Hand {
+        Hand::with(run, holds, || ())
+    }
+
+    /// [`Hand::on`], where the worker does `then` once it goes on.
+    fn with(run: &Run, holds: fn(PreviewStep) -> bool, then: fn()) -> Hand {
+        let ((arrive, reached), (go, wait), (leave, left)) = (channel(), channel(), channel());
+        let (armed, wait) = (Arc::new(AtomicBool::new(false)), Mutex::new(wait));
+        let arms = Arc::clone(&armed);
+        let watch = move |step: PreviewStep| {
+            LEAVES.with_borrow_mut(|leaves| _ = leaves.get_or_insert_with(|| Leaves(leave.clone())));
+            if holds(step) && arms.swap(false, Ordering::SeqCst) {
+                let _ = arrive.send(());
+                // A test that failed let its end of the channel go.
+                let _ = wait.lock().map(|wait| wait.recv());
+                then();
+            }
+        };
+        // SAFETY: a live handle between two calls.
+        unsafe { &mut *run.host }.watch_previews(Arc::new(watch));
+        Hand { armed, reached, go, left }
+    }
+
+    /// Starts the preview of `draft`, whose word is long, and returns once the worker is held; the preview's number.
+    fn hold(&self, run: &Run, draft: Value) -> u64 {
+        self.armed.store(true, Ordering::SeqCst);
+        let receipt = run.start(draft);
+        let id = number(&receipt, &["job"]) as u64;
+        assert_eq!(run.computing().map(|(id, _)| id), Some(id), "the call left the word to the worker");
+        self.reached.recv().expect("the worker comes to the step");
+        id
+    }
+
+    fn go(&self) {
+        self.go.send(()).expect("the worker waits");
+    }
+
+    /// How many threads of the worker's have ended since the last call.
+    fn left(&self) -> usize {
+        self.left.try_iter().count()
+    }
+}
+
+/// `n` letters that turn from solved, and after any turn of cap 0.
+fn long(jumble: bool, n: usize) -> Value {
+    if !jumble {
+        return letters(&Numbers(0x600C_10D6).word(n));
+    }
+    let items = pinned().0.for_cap(&exact(), 0).unwrap();
+    menu_letters(&(0..n).map(|i| items[1 + i * 7 % (items.len() - 1)].clone()).collect::<Vec<_>>())
+}
+
+impl Run {
+    /// Presses and releases `chord`; what the press did.
+    fn press(&self, chord: &str) -> u32 {
+        let mut key = M6hKey::default();
+        // SAFETY: a live handle, readable chord bytes and a writable row.
+        unsafe {
+            self.ok(m6h_key_down(self.host, chord.as_ptr(), chord.len(), 0, &mut key));
+            self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
+        }
+        key.press
+    }
+
+    fn cross(&self, row: &str) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_state_digest(self.host) });
+        let revision = self.receipt();
+        committed(self.told(row, &json::object([("revision", member(&revision, &["after"]).clone())])));
+    }
+
+    /// The receipt of the preview command whose job is `job`.
+    fn receipt_of(&self, job: u64) -> Value {
+        // SAFETY: a live handle; the newest number is not asked for.
+        self.ok(unsafe { m6h_receipts(self.host, 0, ptr::null_mut()) });
+        let answer = self.answer();
+        let receipts = member(&answer, &["receipts"]).as_array().expect("receipts");
+        let of = |receipt: &&Value| {
+            member(receipt, &["row"]).as_str() == Some("operation.preview")
+                && member(receipt, &["job"]).as_i64() == Some(job as i64)
+        };
+        receipts.iter().rev().find(of).expect("the preview's receipt").clone()
+    }
+
+    fn clear(&self) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_preview_clear(self.host) });
+    }
+
+    /// Shows a first short preview in a pane of its own; its number.
+    fn first(&self, jumble: bool) -> u64 {
+        let id = self.preview(long(jumble, 1));
+        self.pane(AFTER);
+        self.shown();
+        id
+    }
+
+    /// Shows preview `id` and commits it, with the commit key or, for a menu word, with its own arguments; then takes
+    /// the word back.
+    fn commits(&self, id: u64, jumble: bool, what: &str) {
+        let head = self.head();
+        self.shown();
+        self.wait();
+        if jumble {
+            let args = member(&self.result(&self.receipt_of(id)), &["value", "commit_args"]).clone();
+            committed(self.told("jumble.word.commit", &args));
+        } else {
+            assert_eq!(self.press("Ctrl+Enter"), M6H_PRESS_OTHER, "{what}: {}", self.receipt().canonical());
+        }
+        self.install();
+        assert_ne!(self.head(), head, "{what}");
+        assert_eq!(self.press("Ctrl+KeyZ"), M6H_PRESS_OTHER, "{what}");
+        self.install();
+        assert_eq!(self.head(), head, "{what}");
+    }
+
+    /// Nothing is left of what was computed: a short word is previewed in the call, and commits.
+    fn goes_on(&self, jumble: bool, what: &str) {
+        self.clear();
+        assert_eq!(self.computing(), None, "{what}");
+        let id = number(&self.start(long(jumble, SHORT_WORD)), &["job"]) as u64;
+        assert_eq!(number(&self.state(), &["preview"]) as u64, id, "{what}: it is there in the call");
+        self.commits(id, jumble, what);
+    }
+}
+/// What happens in the window while a long word's preview is computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Nothing,
+    /// The view turns, and frames are drawn and confirmed.
+    Frames,
+    /// The commit key, over the older preview that is still on the screen.
+    CommitKey,
+    TurnKey,
+    PostedTurnKey,
+    Undo,
+    Cross,
+    Protect,
+    Shorter,
+    Longer,
+    CancelKey,
+    Clear,
+    Stop,
+}
+
+const ACTS: [Act; 13] = [
+    Act::Nothing,
+    Act::Frames,
+    Act::CommitKey,
+    Act::TurnKey,
+    Act::PostedTurnKey,
+    Act::Undo,
+    Act::Cross,
+    Act::Protect,
+    Act::Shorter,
+    Act::Longer,
+    Act::CancelKey,
+    Act::Clear,
+    Act::Stop,
+];
+
+fn at_start(step: PreviewStep) -> bool {
+    matches!(step, PreviewStep::Letter(_, 0))
+}
+
+fn at_middle(step: PreviewStep) -> bool {
+    matches!(step, PreviewStep::Letter(_, MIDDLE))
+}
+
+fn at_drawing(step: PreviewStep) -> bool {
+    matches!(step, PreviewStep::Drawing(_))
+}
+
+fn at_end(step: PreviewStep) -> bool {
+    matches!(step, PreviewStep::Done(_))
+}
+
+/// Everything goes on while the worker is held at its first letter, between two letters, before the picture and before
+/// it answers. A preview that nothing outdated arrives with its picture and commits once it was shown; one that was
+/// ended never appears, whatever its worker still sends.
+fn everything_goes_on_beside_a_computation(puzzle: u32, jumble: bool) {
+    for (moment, holds) in [at_start, at_middle, at_drawing, at_end].into_iter().enumerate() {
+        let run = Run::new(puzzle);
+        let hand = Hand::on(&run, holds);
+        run.first(jumble);
+        let solved = run.head();
+        for act in ACTS {
+            let what = format!("Jumble {jumble}, {act:?} at moment {moment}");
+            if act == Act::Undo {
+                assert_eq!(run.press("KeyJ"), M6H_PRESS_COMMITTED, "{what}");
+                run.install();
+            }
+            let old = run.preview(long(jumble, 1));
+            run.shown();
+            let (head, drawn) = (run.head(), held());
+            let id = hand.hold(&run, long(jumble, LONG));
+            assert_eq!(run.computing(), Some((id, LONG)), "{what}");
+            assert_eq!(number(&run.state(), &["preview"]) as u64, old, "{what}: the older one stays");
+
+            let newer = run.act(act, id, jumble, &what);
+            let survives = matches!(act, Act::Nothing | Act::Frames | Act::CommitKey);
+            assert_eq!(
+                run.computing(),
+                newer.or(survives.then_some((id, LONG))).filter(|&(_, n)| n > SHORT_WORD),
+                "{what}"
+            );
+            let moves = matches!(act, Act::TurnKey | Act::PostedTurnKey | Act::Undo | Act::Cross);
+            assert_eq!(run.head() != head, moves, "{what}");
+            hand.go();
+            run.computed();
+
+            let receipt = run.receipt_of(id);
+            let status = member(&receipt, &["status"]).as_str();
+            if survives {
+                assert_eq!(status, Some("completed"), "{what}");
+                assert_eq!(number(&run.state(), &["preview"]) as u64, id, "{what}");
+                assert!(held() != drawn, "{what}: the new word is drawn");
+                if !jumble {
+                    draws(&Numbers(0x600C_10D6).word(LONG));
+                }
+                let whole = held();
+                run.scrub(id, 0, 0.0);
+                run.scrub(id, LONG, 0.0);
+                assert!(held() == whole, "{what}: the worker's picture is the frame thread's");
+                if act == Act::Nothing {
+                    run.commits(id, jumble, &what);
+                }
+            } else {
+                assert_eq!(status, Some("cancelled"), "{what}: {}", receipt.canonical());
+                // Its result comes back before the one of this next word, and changes nothing.
+                let next = run.preview(long(jumble != (act == Act::Cross), LONG + 1));
+                assert_eq!(number(&run.state(), &["preview"]) as u64, next, "{what}");
+            }
+            match act {
+                Act::Protect => run.protect(&[]),
+                Act::Cross if jumble => run.cross("jumble.on"),
+                Act::Cross => run.cross("jumble.off"),
+                Act::TurnKey | Act::PostedTurnKey => assert_eq!(run.press("Ctrl+KeyZ"), M6H_PRESS_OTHER),
+                _ => {}
+            }
+            run.install();
+            assert_eq!(run.head(), solved, "{what}");
+            run.goes_on(jumble, &what);
+        }
+        assert_eq!(hand.left(), 0, "one thread computes them all");
+        let mut pass = 0;
+        // SAFETY: a live handle and a writable flag.
+        run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
+        assert_eq!(hand.left(), 1, "the close leaves no thread");
+    }
+}
+
+#[test]
+fn the_window_goes_on_while_a_long_word_is_computed() {
+    everything_goes_on_beside_a_computation(M6H_PUZZLE_JUMBLE_OFF, false);
+}
+
+#[test]
+fn the_window_goes_on_while_a_long_menu_word_is_computed() {
+    everything_goes_on_beside_a_computation(M6H_PUZZLE_JUMBLE_ON, true);
+}
+
+impl Run {
+    /// Does `act` while the worker is held with preview `id`; a newer preview and its letters.
+    fn act(&self, act: Act, id: u64, jumble: bool, what: &str) -> Option<(u64, usize)> {
+        match act {
+            Act::Nothing => {}
+            Act::Frames => {
+                for turn in [[0., 1., 0., 0., -1., 0., 0., 0.], [1., 0., 0., 0., 0., 1., 0., 0.]] {
+                    let mut camera = [0f32; 16];
+                    camera[..8].copy_from_slice(&turn);
+                    (camera[10], camera[15]) = (1., 1.);
+                    // SAFETY: a live handle and 16 readable floats.
+                    self.ok(unsafe { m6h_set_camera(self.host, camera.as_ptr()) });
+                    self.shown();
+                }
+                assert_eq!(member(&self.state(), &["presented"]), &Value::Bool(true), "{what}: the older one is shown");
+            }
+            Act::CommitKey => {
+                assert_eq!(self.press("Ctrl+Enter"), M6H_PRESS_NONE, "{what}");
+                let receipt = self.receipt();
+                let [code, message] = ["code", "message"].map(|key| member(&receipt, &[key]).as_str());
+                assert_eq!(code, Some(code::NO_FRESH_PREVIEW), "{what}: {}", receipt.canonical());
+                let why = format!("the preview of {LONG} letters is still being computed");
+                assert!(message.is_some_and(|message| message.contains(&why)), "{what}: {message:?}");
+            }
+            Act::TurnKey => assert_eq!(self.press("KeyJ"), M6H_PRESS_COMMITTED, "{what}"),
+            Act::PostedTurnKey => {
+                let ticket = self.post("KeyJ");
+                let answer = loop {
+                    match self.answered() {
+                        (0, ..) => std::thread::yield_now(),
+                        answer => break answer,
+                    }
+                };
+                assert_eq!(answer, (ticket, M6H_OK, M6H_PRESS_COMMITTED), "{what}");
+                // SAFETY: a live handle and readable chord bytes.
+                self.ok(unsafe { m6h_key_up(self.host, b"KeyJ".as_ptr(), 4) });
+            }
+            Act::Undo => assert_eq!(self.press("Ctrl+KeyZ"), M6H_PRESS_OTHER, "{what}"),
+            Act::Cross => self.cross(if jumble { "jumble.off" } else { "jumble.on" }),
+            Act::Protect => self.protect(&[3]),
+            Act::Shorter => {
+                let newer = number(&self.start(long(jumble, SHORT_WORD)), &["job"]) as u64;
+                assert_eq!(number(&self.state(), &["preview"]) as u64, newer, "{what}: it is there in the call");
+                return Some((newer, SHORT_WORD));
+            }
+            Act::Longer => {
+                let newer = number(&self.start(long(jumble, LONG - 1)), &["job"]) as u64;
+                return Some((newer, LONG - 1));
+            }
+            Act::CancelKey => assert_eq!(self.press("Ctrl+Shift+Backspace"), M6H_PRESS_NONE, "{what}"),
+            Act::Clear => {
+                self.clear();
+                assert_eq!(member(&self.state(), &["preview"]), &Value::Null, "{what}: both are gone");
+            }
+            Act::Stop => {
+                let args = json::object([("job", Value::Int(id as i64))]);
+                assert_eq!(self.told("job.stop", &args).map(|told| told.0).as_deref(), Ok("completed"), "{what}");
+            }
+        }
+        None
+    }
+
+    /// Opens a new session of `puzzle` in place of the one that has ended.
+    fn next_session(&self, puzzle: Puzzle) {
+        let folder = self.folder.join("next");
+        let (assets, menu) = (checkout().join("assets"), checkout().join("research/jumbling/fixtures/wj-I_a.json"));
+        // SAFETY: a live handle between two calls.
+        let host = unsafe { &mut *self.host };
+        let gate = host.gate().expect("the kernel check");
+        let opening = Opening {
+            kernel: kernel(),
+            exact: Box::new(|| load_exact(&assets)),
+            folder: &folder,
+            menu_file: &menu,
+            overlay: None,
+            gate: &gate,
+            disk: None,
+        };
+        let turns = Turns::create(opening, puzzle).expect("a new session");
+        host.start_session(turns, &folder).expect("the new session is the host's");
+        self.install();
+    }
+}
+
+/// A session that ends, or makes way for another, while its long preview is computed takes the worker with it. The next
+/// one starts with none, gives its previews the same numbers and gets nothing of the old one's.
+#[test]
+fn a_session_that_ends_takes_the_computation_with_it() {
+    for (puzzle, jumble) in [(Puzzle::JumbleOff, false), (Puzzle::JumbleOn, true)] {
+        for holds in [at_start, at_middle, at_drawing, at_end] {
+            for closes in [true, false] {
+                let run = Run::new(if jumble { M6H_PUZZLE_JUMBLE_ON } else { M6H_PUZZLE_JUMBLE_OFF });
+                run.first(jumble);
+                let hand = Hand::on(&run, holds);
+                let id = hand.hold(&run, long(jumble, LONG));
+                let head = run.head();
+                assert_eq!(hand.left(), 0);
+                // The end of a session waits for its thread, so the thread has to go on now.
+                hand.go();
+                if closes {
+                    let mut pass = 0;
+                    // SAFETY: a live handle and a writable flag.
+                    run.ok(unsafe { m6h_close_session(run.host, 0, &mut pass) });
+                    assert_eq!(hand.left(), 1, "the close leaves no thread");
+                    continue;
+                }
+                // SAFETY: a live handle between two calls.
+                unsafe { &mut *run.host }.retire_session().expect("the session ends");
+                assert_eq!(hand.left(), 1, "the switch leaves no thread");
+                assert_eq!(member(&run.receipt_of(id), &["status"]).as_str(), Some("cancelled"));
+                run.next_session(puzzle);
+                assert_eq!((run.head(), run.computing()), (head, None));
+                assert_eq!(member(&run.state(), &["preview"]), &Value::Null);
+                run.first(jumble);
+                assert_eq!(run.preview(long(jumble, LONG - 1)), id, "the numbers begin again");
+                run.goes_on(jumble, "another session");
+            }
+        }
+    }
+}
+
+/// A worker that panics fails that preview alone, with the reason; so does a thread that is lost, and the next long
+/// word gets another one. A picture that panics leaves a preview that is not drawn, is told once and never commits.
+#[test]
+fn a_worker_that_panics_fails_one_preview() {
+    for (holds, panicked) in [(at_middle as fn(PreviewStep) -> bool, true), (at_end, false)] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+        let old = run.first(false);
+        let hand = Hand::with(&run, holds, || panic!("the test's own panic on the worker"));
+        let id = hand.hold(&run, long(false, LONG));
+        hand.go();
+        run.computed();
+        let receipt = run.receipt_of(id);
+        let [status, code, message] = ["status", "code", "message"].map(|key| member(&receipt, &[key]).as_str());
+        assert_eq!((status, code), (Some("failed"), Some(code::ENGINE_LOST)), "{}", receipt.canonical());
+        let why = if panicked { "computation panicked" } else { "thread that computed the preview ended" };
+        assert!(message.is_some_and(|message| message.contains(why)), "{message:?}");
+        assert_eq!(hand.left(), usize::from(!panicked));
+        assert_eq!(number(&run.state(), &["preview"]) as u64, old, "the older one stays");
+        run.preview(long(false, LONG));
+        draws(&Numbers(0x600C_10D6).word(LONG));
+        run.goes_on(false, "after a panic");
+    }
+
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    run.first(false);
+    let hand = Hand::with(&run, at_drawing, || panic!("the test's own panic on the worker"));
+    let id = hand.hold(&run, long(false, LONG));
+    hand.go();
+    while run.computing().is_some() {
+        std::thread::yield_now();
+        // SAFETY: a live handle. The pump that takes the picture in tells of it.
+        if unsafe { m6h_pump(run.host) } != M6H_OK {
+            assert!(run.error().contains("the preview's drawing panicked"), "{}", run.error());
+        }
+    }
+    assert_eq!(member(&run.receipt_of(id), &["status"]).as_str(), Some("completed"));
+    assert_eq!(run.frame().held, 1, "there is nothing to show");
+    refused(run.execute(id), code::NO_FRESH_PREVIEW);
+    run.preview(long(false, LONG));
+    draws(&Numbers(0x600C_10D6).word(LONG));
+    run.goes_on(false, "after a panic");
+}
+
+/// Times in milliseconds of repeated calls of one kind.
+#[derive(Default)]
+struct Times(Vec<f64>);
+
+impl Times {
+    fn of<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        let start = std::time::Instant::now();
+        let done = work();
+        self.0.push(start.elapsed().as_secs_f64() * 1e3);
+        done
+    }
+
+    /// The smallest and the middle one, since other programs run on the computer too.
+    fn told(mut self) -> String {
+        self.0.sort_by(f64::total_cmp);
+        let Some(least) = self.0.first() else { return "-".to_owned() };
+        format!("{least:.2}/{:.2}", self.0[self.0.len() / 2])
+    }
+}
+
+/// A word whose letters turn many caps, as the pinned menu names them with Jumble on.
+fn many_caps(numbers: &mut Numbers, jumble: bool, n: usize) -> Value {
+    let word = numbers.word(n);
+    if !jumble {
+        return letters(&word);
+    }
+    menu_letters(&word.iter().map(|&letter| levels::primitive(&exact(), letter).unwrap()).collect::<Vec<_>>())
+}
+
+/// Not a check: how long the parts of one preview take, by letters. Run it alone in a release build. The hand-over is a
+/// copy into the fake core, and `call` is the whole press until the preview is there.
 #[test]
 #[ignore = "a measurement"]
 fn the_time_of_a_preview_by_letters() {
-    use std::time::Instant;
-    fn timed<T>(times: &mut Vec<f64>, work: impl FnOnce() -> T) -> T {
-        let start = Instant::now();
-        let done = work();
-        times.push(start.elapsed().as_secs_f64() * 1e3);
-        done
-    }
-    let median = |mut times: Vec<f64>| {
-        times.sort_by(f64::total_cmp);
-        times[times.len() / 2]
-    };
     let (kernel, exact) = (kernel(), exact());
     let (assets, menu) = (checkout().join("assets"), checkout().join("research/jumbling/fixtures/wj-I_a.json"));
-    let items = pinned().0.for_cap(&exact, 0).unwrap();
     let mut numbers = Numbers(0x600C_71BE);
-    let mut first = Vec::new();
+    let mut first = Times::default();
     let word = kernel.word(&numbers.word(500)).unwrap();
-    timed(&mut first, || rotations(&kernel.effect(&word).unwrap()).posed(&exact).unwrap());
-    println!("the first long word: {:.2} ms", first[0]);
-    for (mode, puzzle, at) in
-        [("off", M6H_PUZZLE_JUMBLE_OFF, Puzzle::JumbleOff), ("on", M6H_PUZZLE_JUMBLE_ON, Puzzle::JumbleOn)]
-    {
+    first.of(|| rotations(&kernel.effect(&word).unwrap()).posed(&exact).unwrap());
+    println!("the first long word: {:.2} ms; then the smallest and the middle of 15", first.0[0]);
+    let (off, on) = ((M6H_PUZZLE_JUMBLE_OFF, Puzzle::JumbleOff), (M6H_PUZZLE_JUMBLE_ON, Puzzle::JumbleOn));
+    for (mode, (puzzle, at)) in [("off", off), ("on, one cap", on), ("on, many caps", on)] {
         let run = Run::new(puzzle);
         let mut turns = Turns::open(kernel.clone(), &assets, &run.folder.join("layer"), &menu, at).unwrap();
-        for n in [1usize, 100, 500] {
-            let mut times = [const { Vec::new() }; 8];
-            for _ in 0..9 {
-                let word = numbers.word(n);
+        for n in [1usize, 2, 3, 4, 5, 6, 100, 500] {
+            if (n, mode) == (500, "on, many caps") {
+                break;
+            }
+            let mut times: [Times; 6] = Default::default();
+            for _ in 0..15 {
                 let draft = if mode == "off" {
-                    let effect = timed(&mut times[2], || kernel.effect(&kernel.word(&word).unwrap()).unwrap());
-                    let found = timed(&mut times[3], || rotations(&effect));
-                    timed(&mut times[4], || (found.mask(), found.posed(&exact).unwrap()));
+                    let word = numbers.word(n);
+                    let effect = times[2].of(|| kernel.effect(&kernel.word(&word).unwrap()).unwrap());
+                    let found = times[3].of(|| rotations(&effect));
+                    times[4].of(|| (found.mask(), found.posed(&exact).unwrap()));
                     letters(&word)
+                } else if mode == "on, one cap" {
+                    long(true, n)
                 } else {
-                    let turn = |i: usize| items[1 + (i + word[0].unsigned_abs() as usize) % (items.len() - 1)].clone();
-                    menu_letters(&(0..n).map(turn).collect::<Vec<_>>())
+                    many_caps(&mut numbers, true, n)
                 };
                 let args = json::object([("draft", draft.clone())]);
-                timed(&mut times[0], || turns.invoke("operation.preview", args).unwrap());
-                timed(&mut times[1], || turns.run_jobs().unwrap());
+                times[0].of(|| turns.invoke("operation.preview", args).unwrap());
+                times[1].of(|| turns.run_jobs().unwrap());
                 assert!(turns.pending().is_some());
-                let preview = timed(&mut times[5], || run.preview(draft));
-                timed(&mut times[6], || run.scrub(preview, n - 1, 0.0));
-                timed(&mut times[7], || run.scrub(preview, n - 1, 0.5));
+                times[5].of(|| run.preview(draft));
             }
-            let names = ["admission", "layer's job", "effect", "rotations", "poses", "call", "scrub", "phase"];
-            let parts = names.iter().zip(times).filter(|(_, times)| !times.is_empty());
-            let parts: Vec<_> = parts.map(|(name, times)| format!("{name} {:.2}", median(times))).collect();
+            let names = ["admission", "layer's job", "effect", "rotations", "poses", "call"];
+            let parts: Vec<_> =
+                names.iter().zip(times).map(|(name, times)| format!("{name} {}", times.told())).collect();
             println!("jumble {mode}, {n} letters, ms: {}", parts.join(", "));
         }
+    }
+}
+
+/// Not a check: the frame thread's calls while the preview of 500 letters is computed, over another one that long, which
+/// ends when the new one lands. Run it alone in a release build. A frame here is the host's part of it, over the fake
+/// core; `longest frame` is the longest of one computation, the landing among them.
+#[test]
+#[ignore = "a measurement"]
+fn the_frame_threads_longest_call_beside_a_long_preview() {
+    let mut numbers = Numbers(0x600C_F4A3);
+    for (mode, puzzle, jumble, caps) in [
+        ("off", M6H_PUZZLE_JUMBLE_OFF, false, true),
+        ("on, one cap", M6H_PUZZLE_JUMBLE_ON, true, false),
+        ("on, many caps", M6H_PUZZLE_JUMBLE_ON, true, true),
+    ] {
+        let run = Run::new(puzzle);
+        run.first(jumble);
+        let mut word = || if caps { many_caps(&mut numbers, jumble, 500) } else { long(jumble, 500) };
+        let names = [
+            "press",
+            "longest frame",
+            "landing",
+            "state",
+            "typed answer",
+            "arrives after",
+            "turn",
+            "turn beside",
+            "jobs",
+        ];
+        let mut times: [Times; 9] = Default::default();
+        for _ in 0..9 {
+            times[6].of(|| run.press("KeyJ"));
+            run.press("Ctrl+KeyZ");
+            run.install();
+            run.start(word());
+            times[7].of(|| run.press("KeyJ"));
+            assert_eq!(run.computing(), None, "the turn ended it");
+            run.press("Ctrl+KeyZ");
+            run.install();
+
+            run.preview(word());
+            run.shown();
+            let (row, args) = ("operation.preview", json::object([("draft", word())]).canonical());
+            let (start, mut job) = (std::time::Instant::now(), 0);
+            // SAFETY: a live handle, readable bytes and a writable job.
+            run.ok(times[0]
+                .of(|| unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) }));
+            let receipt = run.answer();
+            let (mut frames, mut states) = (Times::default(), Times::default());
+            while states.of(|| run.computing()).is_some() {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                frames.of(|| run.frame());
+                run.confirm();
+            }
+            times[5].0.push(start.elapsed().as_secs_f64() * 1e3);
+            times[2].0.push(*frames.0.last().expect("a frame took it in"));
+            for (at, calls) in [(1, frames), (3, states)] {
+                times[at].0.push(calls.0.into_iter().fold(0.0, f64::max));
+            }
+            let [command, request] = ["command", "request"].map(|key| member(&receipt, &[key]).as_str().unwrap());
+            let (at, len, digest) = (command.as_ptr(), command.len(), ptr::null());
+            // SAFETY: readable bytes, and a null digest has no length.
+            run.ok(times[4]
+                .of(|| unsafe { m6h_job_result(run.host, at, len, request.as_ptr(), request.len(), digest, 0) }));
+            // SAFETY: a live handle.
+            run.ok(times[8].of(|| unsafe { m6h_jobs(run.host) }));
+        }
+        let parts: Vec<_> = names.iter().zip(times).map(|(name, times)| format!("{name} {}", times.told())).collect();
+        println!("jumble {mode}, 500 letters, ms: {}", parts.join(", "));
     }
 }

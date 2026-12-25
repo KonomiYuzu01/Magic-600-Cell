@@ -30,6 +30,7 @@ const ROTATION_FIELDS: [&str; 3] = ["menu", "operation", "request"];
 const RECORD_FIELDS: [&str; 5] = ["binding", "cap", "choice", "matrix", "request_digest"];
 
 /// The twist menu the host pinned, with the exact model it is read in.
+#[derive(Clone)]
 pub(crate) struct Twists {
     pub(crate) context: Arc<Context>,
     pub(crate) menu: Arc<Menu>,

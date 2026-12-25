@@ -802,8 +802,12 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let notes = [("set_wall_clock", false)];
     // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
     let solving = [("set_picked_target", false)];
+    // K2 P4: the host takes the preview of a long word to its worker and reports what came of it. The report settles the
+    // preview's receipt as `run_jobs` does, and nothing commits by it.
+    let computing = ["take_preview_job", "finish_preview_job"].map(|name| (name, false));
     let expected = [
         ("layer.rs", entry_points.as_slice()),
+        ("computing.rs", &computing),
         ("documents.rs", &documents),
         ("earlier.rs", &earlier),
         ("filter_check.rs", &[]),
@@ -841,8 +845,19 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     calls.dedup();
     // `layout_hint` is the layout history's hint (ADR-D01.14), read as `undo_hint` is.
     // `step_arguments` and `step_draft` read the step a playback waits at (EV4.20, LP4-9).
-    let reads =
-        ["frame", "identity_binding", "layout_hint", "revision", "step_arguments", "step_draft", "table", "undo_hint"];
+    // `computing` and `none_computing` read the preview that a worker still computes (K2 P4).
+    let reads = [
+        "computing",
+        "frame",
+        "identity_binding",
+        "layout_hint",
+        "none_computing",
+        "revision",
+        "step_arguments",
+        "step_draft",
+        "table",
+        "undo_hint",
+    ];
     let mut expected = vec!["begin_step", "invoke", "present", "presentation_unavailable"];
     expected.extend(reads);
     expected.sort_unstable();
