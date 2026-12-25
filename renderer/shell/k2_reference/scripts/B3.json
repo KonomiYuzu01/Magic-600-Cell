@@ -4,8 +4,10 @@
  "task": "M3",
  "title": "A protected Home block with a guarded star",
  "start": {
-  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. Nothing is selected.",
-  "sessions": {"solve": {"state": "prepared", "moves": ["prepared"], "layout": []}}
+  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. The three saves and the lock are entries before that commit. Nothing is selected and no role is set: P5 brings the first command that stores a role, so step 1b sets one.",
+  "sessions": {
+   "solve": {"state": "prepared", "moves": ["save 1", "save 2", "save 3", "lock", "prepared"], "layout": []}
+  }
  },
  "twin": "Undoing the prepared commit. The state is solved and no work was done (caught by G3).",
  "operands": {
@@ -50,6 +52,21 @@
    }
   },
   {
+   "id": "1b",
+   "command": "target.current.set",
+   "mark": "R",
+   "needs": "P5",
+   "arguments": {"piece": {"operand": "X"}, "destination": {"operand": "X.home"}},
+   "expect": {
+    "outcome": "done",
+    "state": "prepared",
+    "moves": ["first role", null],
+    "layout": [null, null],
+    "check": ["The target is set, and orbit 33 is not yet the working orbit."]
+   },
+   "note": "The benchmark's text goes from step 1 to the switch. A switch asks only when it would unset a role (P0, R1), so this step sets the one that steps 2a and 2b ask about. It takes a target of another orbit than the working one, which P5 has to allow."
+  },
+  {
    "id": "2a",
    "command": "orbit.switch",
    "mark": "R",
@@ -59,7 +76,7 @@
    "expect": {
     "outcome": "cancelled",
     "state": "prepared",
-    "moves": ["prepared", null],
+    "moves": ["first role", null],
     "layout": [null, null],
     "check": ["A confirmation appears.", "The roles are kept.", "P is still locked."]
    },
@@ -199,6 +216,7 @@
     "moves": ["setup row", null],
     "layout": [null, null],
     "check": [
+     "The row used is the one row of step 4's live list with the operand's node, orbit and setup (check.live_row).",
      "Prepare is the inverse of the kernel's path, and Cleanup is the path.",
      "The whole word equals the certified star letter by letter (F1, N1)."
     ]

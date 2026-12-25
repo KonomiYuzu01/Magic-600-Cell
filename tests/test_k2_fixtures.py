@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.dont_write_bytecode = True
 
@@ -74,13 +75,33 @@ class Fixtures(unittest.TestCase):
                 start = BY_TASK[name]["start"]["sessions"]["solve"]
                 self.assertEqual(record["puzzle"], "jumble-on" if start.get("jumble") else "jumble-off")
                 self.assertEqual(record["history"], len(record["prepared"]))
-                self.assertEqual(bool(record["history"]), bool(start["moves"]))
+                self.assertEqual(record["history"], len(start["moves"]), "every prepared entry has its name in the script")
+                self.assertEqual([row["order"] for row in record["prepared"]], [*range(1, record["history"] + 1)])
                 if record["prepared"]:
                     self.assertEqual(record["prepared"][-1]["post"], record["state_digest"])
                 digests.setdefault(start["state"], set()).add(record["state_digest"])
         self.assertEqual({state for state, found in digests.items() if len(found) != 1}, set())
         self.assertEqual(self.records["M6"]["state_digest"], self.records["M11"]["state_digest"])
         self.assertEqual(digests["d0"], digests["s0"])
+
+    def test_the_practice_copy_starts_with_its_opening_and_the_same_turns(self):
+        self.assertEqual([name for name, record in self.records.items() if "practice_fixture" in record], ["M6"])
+        path = self.folder / "one" / self.records["M6"]["practice_fixture"]
+        self.assertTrue(path.is_relative_to(self.folder / "one" / "M6"))
+        copied = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(copied["digest"], self.records["M6"]["state_digest"])
+        moves = BY_TASK["M6"]["start"]["sessions"]
+        self.assertEqual(moves["practice"]["moves"], ["opening", *moves["solve"]["moves"]])
+        self.assertEqual(len(copied["committed"]), self.records["M6"]["history"])
+
+    def test_the_earlier_entry_is_a_name_of_the_journal(self):
+        record = self.records["M11"]
+        first, *_, last = record["prepared"]
+        self.assertEqual((record["operands"]["earlier"], first["event"]), ("e1", "e1"))
+        self.assertEqual(last["post"], record["state_digest"])
+        self.assertNotEqual(first["post"], record["state_digest"])
+        # A saved macro and a lock leave the state alone, so the journal's tree has no event of them.
+        self.assertEqual([row.get("event") for row in self.records["M3"]["prepared"]], [None] * 4 + ["e5"])
 
     def test_the_driver_gets_every_name_of_the_brief(self):
         for task in TASKS["tasks"]:
@@ -122,6 +143,41 @@ class Fixtures(unittest.TestCase):
             planted = copy.deepcopy(self.records["M3"])
             planted["library"][0]["name"] = f"word {words}"
             self.assertTrue(fixtures.leaks(BY_TASK["M3"], planted))
+
+    def test_the_shown_name_of_the_chosen_macro_is_a_hint(self):
+        # The library lists all three names; only a text that is addressed to the solver gives one of them away.
+        record = self.records["M3"]
+        self.assertEqual(record["operands"]["S"], "macro/second")
+        self.assertEqual([row["name"] for row in record["library"]], ["first", "second", "third"])
+        for said in ("use second", "the macro 'Second'", "setup 32", "setup letter 32", "the setup is [32]", "Prepare -32",
+                     "Cleanup: 32", "node 2"):
+            planted = copy.deepcopy(record)
+            planted["named"]["a hint"] = said
+            self.assertTrue(fixtures.leaks(BY_TASK["M3"], planted), said)
+        for said in ("the first of them", "a third place", "seconds", "setup 320", "32 places"):
+            planted = copy.deepcopy(record)
+            planted["named"]["a hint"] = said
+            self.assertEqual(fixtures.leaks(BY_TASK["M3"], planted), [], said)
+
+    def test_an_incomplete_answer_makes_no_record(self):
+        made = {"task": "M1", "session": "M1/session", "puzzle": "jumble-off", "state_digest": "0" * 64, "history": 0,
+                "prepared": [], "locks": [], "library": [], "documents": [], "operands": {}}
+        lacks = {"task": "M2", "missing": [{"needs": "view.open", "package": "P3", "code": "x"}]}
+
+        def answer(*rows):
+            text = "".join(json.dumps(row) + "\n" for row in rows)
+            return mock.patch.object(fixtures.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, text, ""))
+        out = self.folder / "mocked"
+        (out / "M1").mkdir(parents=True)
+        for wanted, rows in ((("M1", "M2"), ()), (("M1", "M2"), (made,)), (("M1",), (made, made)), (("M1",), (made, lacks)),
+                             (("M1",), (lacks,)), (("M2",), (lacks | {"missing": []},)), (("M2",), (made | lacks,)),
+                             (("M1",), ({"task": "M1"},)), (("M1",), ("M1",)), ((), (made, lacks)), (("M2", "M1"), (made, lacks))):
+            with self.subTest(wanted=wanted, rows=rows), answer(*rows), self.assertRaises(ValueError):
+                fixtures.make(self.binary, out, wanted)
+        self.assertEqual([path.name for path in out.iterdir()], ["M1"], "nothing is written before the whole answer is read")
+        with answer(made, lacks):
+            records, missing = fixtures.make(self.binary, out, ("M1", "M2"))
+        self.assertEqual((list(records), list(missing)), (["M1"], ["M2"]))
 
     def test_an_operand_that_is_missing_or_malformed_is_refused(self):
         operands = self.records["M3"]["operands"]

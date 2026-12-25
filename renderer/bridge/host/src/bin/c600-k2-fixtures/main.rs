@@ -90,10 +90,16 @@ fn check(host: &Host, session: &Path, scratch: &Path, menu: &Path, start: &Start
     let at = |path: &str| path.split('/').try_fold(&status, |value, key| value.get(key)).cloned();
     let history = |undo: usize| (Some(Value::Int(undo as i64)), Some(Value::Int(undo as i64)));
     let locks = start.locks.iter().map(|&orbit| Value::Int(orbit)).collect();
+    // As many entries as the last one's order, so the orders are 1, 2, 3 and on, as `prepared` gives them.
+    let newest = match start.prepared.len() as i64 {
+        0 => Value::Null,
+        order => object([("order", Value::Int(order)), ("target", Value::Int(order))]),
+    };
     if at("revision/digest") != Some(Value::String(start.state.clone())) {
         return Err(format!("the resumed state is not {}: {}", start.state, status.canonical()));
     }
     if (at("mechanical/cursor"), at("mechanical/length")) != history(start.prepared.len())
+        || at("mechanical/undo") != Some(newest)
         || (at("workspace/cursor"), at("workspace/length")) != history(0)
         || at("protection") != Some(Value::Array(locks))
     {

@@ -53,7 +53,7 @@ pub struct Start {
     pub puzzle: Puzzle,
     /// The digest of the head.
     pub state: String,
-    /// The committed rows in order, each with the state after it.
+    /// The committed rows in order, each with its action order and the state after it.
     pub prepared: Vec<Value>,
     pub locks: Vec<i64>,
     pub library: Vec<Value>,
@@ -102,10 +102,14 @@ impl<'a> Solve<'a> {
         Ok(solve)
     }
 
-    /// Keeps the entry that `row` made.
+    /// Keeps the entry that `row` made. Its order is its number here, which `check` in main.rs compares with the resumed
+    /// session's; the journal's event has that number where the entry is the head's, and a saved macro or a lock has none.
     fn note(&mut self, row: &str, what: Vec<(&str, Value)>) -> Result<(), String> {
-        let head = [("row", text(row)), ("post", text(self.turns.head()?.digest()))];
-        self.prepared.push(object(head.into_iter().chain(what)));
+        let order = self.prepared.len() as i64 + 1;
+        let event = text(format!("e{order}"));
+        let head = [("order", Value::Int(order)), ("row", text(row)), ("post", text(self.turns.head()?.digest()))];
+        let event = (self.turns.revision_ref()?.get("head") == Some(&event)).then_some(("event", event));
+        self.prepared.push(object(head.into_iter().chain(event).chain(what)));
         Ok(())
     }
 

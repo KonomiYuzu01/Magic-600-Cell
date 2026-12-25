@@ -6,9 +6,16 @@ mod host;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
+use c600_jumble::levels;
+use c600_jumble::observe::cuts::{repair_list, rim_summary};
+use c600_jumble::state::State;
+use c600_jumble::twist::{Menu, Twist};
 use c600_kernel::json::{self, Value};
-use c600_kernel::{Derivation, Kernel, Snapshot};
+use c600_kernel::{Derivation, Kernel, Snapshot, Step};
+use c600_shell_host::preload::load_exact;
+use c600_shell_host::turns::{Head, Opening, Turns};
 use host::Host;
 
 struct Temp(PathBuf);
@@ -73,7 +80,8 @@ fn one_star_of_the_library_brings_the_named_piece_home() {
         |state: &Snapshot| state.labels().iter().enumerate().filter(|(slot, &label)| *slot as i32 != label).count();
     assert_eq!(moved(&start), 3, "a three-cycle of an orbit whose pieces have one sticker");
 
-    let setup = word(at(&json::parse(at(line, "operands/K").as_str().unwrap().as_bytes()).unwrap(), "setup"));
+    let row = json::parse(at(line, "operands/K").as_str().unwrap().as_bytes()).unwrap();
+    let setup = word(at(&row, "setup"));
     let library = at(line, "library").as_array().unwrap();
     let seed = library.iter().find(|entry| {
         Some(format!("macro/{}", at(entry, "name").as_str().unwrap()).as_str()) == at(line, "operands/S").as_str()
@@ -85,28 +93,72 @@ fn one_star_of_the_library_brings_the_named_piece_home() {
     assert!(home([&prepare, &seed, &setup]));
     assert!(!home([&setup, &seed, &prepare]), "Prepare and Cleanup are not interchangeable");
     assert!(!home([&[], &seed, &[]]), "the macro needs its setup");
+
+    // The setup row is the certified table's: its node is the star that takes X, and its path is the setup.
+    let (node, orbit) = (at(&row, "node").as_i64().unwrap(), at(&row, "orbit").as_i64().unwrap());
+    let star = |node: i64| {
+        let step = [("node", Value::Int(node)), ("orbit", Value::Int(orbit)), ("sign", Value::Int(1))];
+        let step = step.into_iter().chain([("kind", Value::String("star".to_owned()))]);
+        let step = Value::Object(step.map(|(name, value)| (name.to_owned(), value)).collect());
+        let recipe = kernel.recipe(&Value::Array(vec![step])).unwrap();
+        let [Step::Star(star)] = recipe.steps() else { panic!("a star is one step") };
+        let path: Vec<i64> = star.path().iter().map(|&letter| letter.into()).collect();
+        (path, kernel.letters(&recipe).unwrap().into_iter().map(i64::from).collect::<Vec<_>>())
+    };
+    let (path, letters) = star(node);
+    assert_eq!(path, setup);
+    assert_eq!(letters, [&prepare[..], &seed, &setup].concat(), "the word is the certified star, letter by letter");
+    assert_ne!(star(node + 1).0, setup, "another node has another path");
+    assert_eq!(kernel.orbit_buffers(orbit as usize), Some([a as usize, b as usize]));
+    let taken = after(&kernel.solved(), &letters);
+    assert!([x, a, b].iter().all(|&piece| place(&taken, piece) != piece) && moved(&taken) == 3);
 }
 
-/// M6's practice copy opens beside the solve through `session.practice`, at the same state, and leaves the solve alone.
+/// M6's practice copy opens beside the solve through `session.practice`, which asks first, at the same state. Its history is
+/// the opening and the solve's three turns, so four entries are there before the solver's first; the solve stays as it is.
 #[test]
 fn practice_starts_from_the_copy_beside_the_solve() {
     let (out, lines) = made(&["M6"]);
     let solve = out.0.join("M6/session");
     let host = Host::new(&repo().join("assets")).unwrap();
-    let before = host.resume(&solve, &menu()).unwrap();
+    host.resume(&solve, &menu()).unwrap();
+    let before = host.status().unwrap();
     let journal = std::fs::read(solve.join("journal")).unwrap();
-    let args = json::object([
-        ("session", host::text(&out.0.join("practice")).unwrap()),
-        ("fixture", host::text(&out.0.join("M6/practice/fixture.json")).unwrap()),
-        ("confirm", Value::Bool(true)),
-    ]);
-    let copy = host.lifecycle("session.practice", args).unwrap();
+    let args = |confirm: bool| {
+        json::object([
+            ("session", host::text(&out.0.join("practice")).unwrap()),
+            ("fixture", host::text(&out.0.join("M6/practice/fixture.json")).unwrap()),
+            ("confirm", Value::Bool(confirm)),
+        ])
+    };
+    let unasked = host.lifecycle("session.practice", args(false)).unwrap_err();
+    assert!(unasked.contains("KN5:input.confirmation_required"), "{unasked}");
+    assert_eq!(host.status().unwrap(), before);
+    let copy = host.lifecycle("session.practice", args(true)).unwrap();
     assert_ne!(at(&copy, "session"), at(&before, "session"));
     for status in [&before, &copy] {
         assert_eq!(at(status, "revision/digest"), at(&lines[0], "state_digest"));
     }
-    assert_ne!(at(&copy, "practice"), &Value::Null);
+    let entries =
+        |status: &Value| ["cursor", "length"].map(|key| at(status, "mechanical").get(key).unwrap().as_i64().unwrap());
+    let turns = at(&lines[0], "history").as_i64().unwrap();
+    assert_eq!((turns, entries(&before)), (3, [turns; 2]));
+    assert_eq!(entries(&copy), [turns + 1; 2], "the opening is an entry of its own");
+    assert_eq!(at(&copy, "mechanical/undo/target"), &Value::Int(turns + 1), "and lies below the turns");
+
     assert_eq!(std::fs::read(solve.join("journal")).unwrap(), journal);
+
+    let Value::Object(mut back) = at(&copy, "practice").clone() else { panic!("a practice copy names its solve") };
+    back.insert("confirm".to_owned(), Value::Bool(true));
+    let returned = host.lifecycle("session.practice", Value::Object(back)).unwrap();
+    for key in ["session", "mechanical", "workspace", "protection", "revision/digest"] {
+        assert_eq!(at(&returned, key), at(&before, key), "{key}");
+    }
+    // The way back resumes the solve, which adds the record of a new command epoch and nothing else.
+    let resumed = std::fs::read(solve.join("journal")).unwrap();
+    let added = resumed.strip_prefix(&journal[..]).expect("the solve's records are kept");
+    let records = |bytes: &[u8]| String::from_utf8_lossy(bytes).matches("\"record\":").count();
+    assert_eq!((records(added), String::from_utf8_lossy(added).contains("\"record\":\"command_epoch\"")), (1, true));
     host.close().unwrap();
 }
 
@@ -137,5 +189,85 @@ fn one_jumbling_turn_blocks_the_exit_until_it_is_undone() {
     assert_eq!(answer(host.invoke("session.undo", &undo).unwrap()), "committed");
     assert_eq!(answer(host.invoke("jumble.off", &json::object([revision()])).unwrap()), "committed");
     assert_eq!(at(&host.status().unwrap(), "revision/digest"), at(&lines[0], "state_digest"));
+    host.close().unwrap();
+}
+
+/// M8: the made poses are those of the I_a journal's first two records. Of the caps that can turn, exactly 57 and 86 are off
+/// the lattice there, and the host's list at cap 57 is the kernel's, whole, with cap 86 as every second cap. After one record it is empty.
+#[test]
+fn the_made_jumble_state_has_repairs_at_the_named_cap() {
+    let (out, _) = made(&["M8"]);
+    let (session, assets) = (out.0.join("M8/session"), repo().join("assets"));
+    let exact = load_exact(&assets).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let pinned = Arc::new(Menu::from_record(&exact, at(&file, "menu")).unwrap());
+    let records = &at(&file, "journal/records").as_array().unwrap()[..2];
+    let twists: Vec<Twist> = records.iter().map(|record| Twist::from_record(&exact, record).unwrap()).collect();
+    let replayed = |n: usize| levels::replay(&exact, Some(pinned.clone()), &twists[..n], None).unwrap().unwrap();
+    let off = |mut state: State| {
+        let summary = rim_summary(&exact, &mut state, None, None).unwrap();
+        let caps = at(&summary, "rows").as_array().unwrap().iter().enumerate();
+        // A blocked cap has no count: it can neither turn nor be one of a repair's caps.
+        caps.filter(|(_, row)| at(row, "N_c").as_i64().is_some_and(|n| n > 0)).map(|(cap, _)| cap).collect::<Vec<_>>()
+    };
+
+    let mut turns = Turns::resume(Opening {
+        kernel: Arc::new(Kernel::load(&assets).unwrap()),
+        exact: Box::new(|| Ok(exact.clone())),
+        folder: &session,
+        menu_file: &menu(),
+        overlay: None,
+        disk: None,
+    })
+    .unwrap();
+    let Head::Jumbled(_, state) = turns.head().unwrap() else { panic!("M8 starts with Jumble on") };
+    drop(turns);
+    assert_eq!(state.digest(&exact), replayed(2).digest(&exact));
+    assert_eq!(off(state), [57, 86]);
+
+    let host = Host::new(&assets).unwrap();
+    let start = host.resume(&session, &menu()).unwrap();
+    let args = json::object([
+        ("cap", Value::Int(57)),
+        ("max_chunk", Value::Int(8)),
+        ("snapshot", at(&start, "revision").clone()),
+    ]);
+    let receipt = host.invoke("jumble.repair.list", &args).unwrap();
+    let Value::Object(mut list) = host.result(at(&receipt, "command").as_str().unwrap()).unwrap() else {
+        panic!("no list: {}", receipt.canonical())
+    };
+    assert_eq!(list.remove("statement"), Some(Value::Null), "a list with rows needs no words");
+    let kernels = |n: usize| repair_list(&exact, &replayed(n), 57, None, None, None).unwrap();
+    assert_eq!(Value::Object(list.clone()), kernels(2));
+    let rows: Vec<Vec<i64>> = list["rows"].as_array().unwrap().iter().map(word).collect();
+    assert!(!rows.is_empty());
+    assert!(rows.iter().all(|row| row.len() == 5 && row[1] == 86 && row[4] < 0), "x, d, y, z and N's change: {rows:?}");
+    assert_eq!(at(&kernels(1), "rows"), &Value::Array(vec![]), "one record is not enough");
+    let status = host.status().unwrap();
+    assert_eq!(
+        (at(&status, "revision"), at(&status, "mechanical")),
+        (at(&start, "revision"), at(&start, "mechanical"))
+    );
+    host.close().unwrap();
+}
+
+/// M11: the entry that the reference opens is the journal's `e1`. Going back to it gives the digest recorded beside it, which
+/// is not the present state's.
+#[test]
+fn the_first_entry_is_an_event_of_the_journal_with_its_recorded_state() {
+    let (out, lines) = made(&["M11"]);
+    let prepared = at(&lines[0], "prepared").as_array().unwrap();
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let mut status = host.resume(&out.0.join("M11/session"), &menu()).unwrap();
+    for entry in prepared.iter().rev() {
+        assert_eq!(at(&status, "revision/head"), at(entry, "event"));
+        assert_eq!(at(&status, "revision/digest"), at(entry, "post"));
+        assert_eq!(at(&status, "mechanical/undo/target"), at(entry, "order"));
+        let hint = json::object([("hint", at(&status, "mechanical/undo").clone())]);
+        host.invoke("session.undo", &hint).unwrap();
+        status = host.status().unwrap();
+    }
+    assert_eq!(at(&prepared[0], "event").as_str(), Some("e1"));
+    assert_ne!(at(&prepared[0], "post"), at(&lines[0], "state_digest"));
     host.close().unwrap();
 }

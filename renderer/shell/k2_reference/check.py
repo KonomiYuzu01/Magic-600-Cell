@@ -18,11 +18,12 @@ name, an `act` that no command row names, or a `type` of an operand's text. An a
 
 A UserActionToken is never written: the solver's act makes it (as the layer's own check of names leaves it out).
 `expect` holds the outcome, the state after the step, and for each history its undo and its redo target after the step.
-The checker plays the histories by the command's undo class and compares; a rollback names its entry with `to`. `answer` is
-the solver's to a confirmation. `mark` is the benchmark text's: ok, S (engine code without its route), R (a table row without
-code), D (a draft row), 0 (no row), - (the text gives none); `needs` is the package that brings what is missing, and
-`awaits` says that a result is one that P4 has yet to bring. `disagrees` says by field where the text and the source differ;
-the text is kept, and only that field's check is left out.
+The checker plays the histories by the command's undo class and compares; a rollback names its entry with `to`. The start's
+`moves` name every entry that is prepared. A session with `opened_by` begins at that step, and its `moves` are what it holds
+right after it. `answer` is the solver's to a confirmation. `mark` is the benchmark text's: ok, S (engine code without its
+route), R (a table row without code), D (a draft row), 0 (no row), - (the text gives none); `needs` is the package that
+brings what is missing, and `awaits` says that a result is one that P4 has yet to bring. `disagrees` says by field where the
+text and the source differ; the text is kept, and only that field's check is left out.
 
     python -B renderer/shell/k2_reference/check.py
 
@@ -49,6 +50,7 @@ DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
 DRAFTS = (DESIGN / "command-rows-d02.json", DESIGN / "command-rows-d03.json")
 KEYMAP = DESIGN / "keymap.json"
 MENU = ROOT / "research" / "jumbling" / "fixtures" / "wj-I_a.json"
+ATLAS = ROOT / "assets" / "seed_atlas.json"
 
 TASKS_FORMAT = "m600-k2-tasks/1"
 SCRIPT_FORMAT = "m600-k2-script/1"
@@ -107,9 +109,11 @@ LIVES = {
 # A refused use ends a preview, but for this code: a press before the preview has been seen long enough
 # (rust/c600-command/tests/settle.rs).
 SPARED = ("KN5:busy.preview_settling",)
-# The steps where the benchmark's text asks for a confirmation and the table does not, or the other way round. Each script
-# has them, with these commands. No `disagrees` can add one.
-CONFIRMED = {("B3", "2a", "orbit.switch"): True, ("B3", "2b", "orbit.switch"): True, ("B6", "1", "session.practice"): False}
+# The steps whose confirmation the benchmark is about: each script has them, with these commands.
+CONFIRMED = (("B3", "2a", "orbit.switch"), ("B3", "2b", "orbit.switch"), ("B6", "1", "session.practice"))
+# A switch of the working orbit asks only when it would unset a role (package P0, R1), whatever the table's gate says. These
+# commands set one. No script takes a role back by an undo, so none is followed there.
+ROLES = ("target.current.set", "buffer.assign")
 DISAGREEING = ("answer", "key", "undo")
 # The layout history's own two rows are commits that change no state; exploration does not pause them.
 LAYOUT_ROWS = ("layout.undo", "layout.redo")
@@ -194,6 +198,10 @@ def form(ty: str, value: object) -> bool:
     limit = {"CapId": 600, "CellId": 600, "OrbitId": 35, "PieceId": 177_120, "PositionId": 177_120}.get(ty)
     if limit or ty == "Nat":
         return type(value) is int and 0 <= value and (not limit or value < limit)
+    if ty == "JournalEntry":  # rust/c600-command/src/journal.rs, event_order
+        return isinstance(value, str) and re.fullmatch(r"e(0|[1-9][0-9]*)", value) is not None
+    if ty == "SetupRow":
+        return setup_row(value) is not None
     if ty == "WordRef":
         return isinstance(value, list) and bool(value) and all(type(n) is int and n for n in value)
     if ty == "List<Text>":
@@ -201,6 +209,44 @@ def form(ty: str, value: object) -> bool:
     if ty == "Map<Text,Text>":
         return isinstance(value, dict) and all(isinstance(item, str) for item in value.values())
     return isinstance(value, str) and bool(value)
+
+
+def canonical(value: object) -> str:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+@cache
+def trees() -> dict[int, tuple[int, int]]:
+    """For each orbit the number of nodes of its execution tree, and the length of the longest setup in it."""
+    return {row["orbit"]: (row["oriented_states"], row["setup_depth_max"]) for row in load(ATLAS)}
+
+
+def setup_row(value: object) -> dict | None:
+    """The setup row that a canonical JSON text holds: exactly the orbit, the node of its execution tree, and the setup, which
+    is the path of letters from the tree's root to that node. None for anything else."""
+    try:
+        row = json.loads(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or set(row) != {"node", "orbit", "setup"} or canonical(row) != value:
+        return None
+    node, setup = row["node"], row["setup"]
+    if not form("OrbitId", row["orbit"]) or type(node) is not int or not isinstance(setup, list):
+        return None
+    nodes, longest = trees()[row["orbit"]]
+    letters = all(type(letter) is int and 0 < abs(letter) <= 1200 for letter in setup)
+    return row if 0 <= node < nodes and len(setup) <= longest and letters else None
+
+
+def live_row(wanted: str, rows: list) -> dict:
+    """The one row of a live setup list with the node, the orbit and the setup of the operand `wanted`. Whoever plays or checks
+    the step that uses a row takes it from the list of the step before, never from the operand."""
+    if setup_row(wanted) is None:
+        raise ValueError(f"{wanted!r} is no setup row")
+    found = [row for row in rows if canonical(row) == wanted]
+    if len(found) != 1:
+        raise ValueError(f"{len(found)} rows of the live list are {wanted}")
+    return found[0]
 
 
 def fits(ty: str, given: str) -> bool:
@@ -336,6 +382,9 @@ class Script:
             name: {"state": start["state"], "moves": [(entry, None) for entry in start["moves"]], "moves redo": [],
                    "layout": [(entry, None) for entry in start["layout"]], "layout redo": [], "exploring": False}
             for name, start in doc["start"]["sessions"].items()}
+        # The step that opens a session, None once it is open or for one that the start state holds.
+        self.opener = {name: start.get("opened_by") for name, start in doc["start"]["sessions"].items()}
+        self.roles: set[str] = set()  # the sessions where a role is set
 
     def check(self) -> list[str]:
         name = self.doc.get("id")
@@ -508,6 +557,12 @@ class Script:
             self.end("its use was refused", lambda result, _, maker: maker in PREVIEWS and result.split(".")[0] in named)
         if outcome(step) != "done":
             return
+        if command == "session.practice":
+            self.opener[here] = None
+        if command in ROLES:
+            self.roles.add(here)
+        elif command == "orbit.switch":
+            self.roles.discard(here)
         if "type" in step:
             self.typed.append(str(self.operands.get(step["type"], {}).get("value")))
         if command == "operation.preview.cancel":
@@ -555,7 +610,7 @@ class Script:
         if "undo" in step and "undo" not in disagrees:
             errors.append("a step states an undo class for a draft row, or says how it disagrees with the table")
         gate = "confirm" in row["gates"]
-        due = CONFIRMED.get((self.doc.get("id"), step.get("id"), command), gate)
+        due = self.where(step) in self.roles if command == "orbit.switch" else gate
         if due != gate and "answer" not in disagrees:
             errors.append(f"{command}: the table's confirm gate and the text differ, and the step does not say so")
         if outcome(step) != "refused" and due != (step.get("answer") is not None):
@@ -641,6 +696,12 @@ class Script:
         session = self.sessions.get(self.where(step))
         if session is None:
             return [f"unknown session {step['in']!r}"]
+        opener = self.opener[self.where(step)]
+        if step.get("command") == "session.practice":
+            if opener != step.get("id"):
+                return ["session.practice opens a session whose start names this step"]
+        elif opener is not None:
+            return [f"the session {self.where(step)!r} is not open"]
         errors = self.play(session, step, row) if row and expect["outcome"] == "done" else []
         after = {"state": session["state"]} | {
             name: [session[name][-1][0] if session[name] else None, session[f"{name} redo"][-1][0] if session[f"{name} redo"] else None]
@@ -655,6 +716,8 @@ class Script:
         if command == "explore.set":
             session["exploring"] = self.known(step.get("arguments", {}).get("on")) is not False
             return []
+        if command == "session.practice":
+            return []  # its entry is the first one of the session that it opens, below the prepared turns
         if session["exploring"] and row["kind"] == "commit" and command not in LAYOUT_ROWS:
             return ["commits are paused while exploration is on"]
         history = "layout" if row["undo"] == "layout" else "moves"

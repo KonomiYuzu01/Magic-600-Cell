@@ -10,6 +10,7 @@ use std::ptr;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::m6h_lifecycle;
+use c600_shell_host::results::m6h_job_result;
 use c600_shell_host::{
     m6h_answer, m6h_close_session, m6h_create, m6h_destroy, m6h_invoke, m6h_last_error, m6h_set_camera,
     m6h_set_viewport, ShellHost, M6H_OK,
@@ -102,6 +103,16 @@ impl Host {
         // SAFETY: a live handle, readable bytes and a writable job.
         self.done(unsafe { m6h_invoke(self.handle, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) })?;
         self.answer()
+    }
+
+    /// The value of the newest result that the job of `command` gave.
+    #[allow(dead_code)] // for host/tests/k2_fixtures.rs
+    pub fn result(&self, command: &str) -> Result<Value, String> {
+        // SAFETY: a live handle and readable bytes; a null text of length 0 leaves the request and the digest open.
+        let code =
+            unsafe { m6h_job_result(self.handle, command.as_ptr(), command.len(), ptr::null(), 0, ptr::null(), 0) };
+        self.done(code)?;
+        self.answer()?.get("value").cloned().ok_or_else(|| format!("no result of {command}"))
     }
 
     /// Closes the solve; the product's own control, a second replay of the journal, must pass.

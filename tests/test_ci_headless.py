@@ -82,6 +82,7 @@ class SelectChecksTests(unittest.TestCase):
         self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
         self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2})
         self.assertEqual(heavy(["renderer/shell/k2_reference/fixtures.py"]), {k2})
+        self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2})
         self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
 
     def test_heavy_checks_are_listed_and_not_light(self):

@@ -4,10 +4,10 @@
  "task": "M6",
  "title": "A tool of my own, tried in practice",
  "start": {
-  "text": "Full after the word [1, 2, 5], the original session untouched, empty editor.",
+  "text": "Full after the word [1, 2, 5] as three single turns, the original session untouched, empty editor. Step 1 opens the practice copy: the opening is its first entry and the same turns follow. What it holds then is prepared; a player reads that boundary from the session.",
   "sessions": {
-   "solve": {"state": "o0", "moves": ["prepared"], "layout": []},
-   "practice": {"state": "o0", "moves": ["prepared"], "layout": []}
+   "solve": {"state": "o0", "moves": ["turn 1", "turn 2", "prepared"], "layout": []},
+   "practice": {"opened_by": "1", "state": "o0", "moves": ["opening", "turn 1", "turn 2", "prepared"], "layout": []}
   }
  },
  "twin": "The two turns entered by hand, or an imported program with the same word. Same state, other origin.",
@@ -42,17 +42,18 @@
    "mark": "R",
    "needs": "P2",
    "arguments": {"fixture": {"program": "present state"}, "session": {"program": "practice session"}},
-   "undo": "none",
+   "answer": "confirm",
    "expect": {
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
     "layout": [null, null],
-    "check": ["A second session with a folder of its own.", "The original's digest is unchanged."]
-   },
-   "disagrees": {
-    "answer": "The command table gives session.practice a confirm gate; the text names no confirmation.",
-    "undo": "The command table gives session.practice a journal entry; the text names none."
+    "check": [
+     "A confirmation appears.",
+     "A second session with a folder of its own.",
+     "Every entry of its move history at this moment is prepared, the opening among them (G3).",
+     "The original's digest and histories are unchanged."
+    ]
    }
   },
   {
@@ -167,7 +168,7 @@
     "check": [
      "A child process ran.",
      "The proposal names module digest, entry and class own.",
-     "It is shown as a preview.",
+     "It is shown as a preview with its origin.",
      "No commit."
     ]
    },
