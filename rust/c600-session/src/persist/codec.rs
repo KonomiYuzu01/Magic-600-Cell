@@ -62,7 +62,7 @@ pub fn charge(row: &'static str, amount: u128) -> Result<(), Refusal> {
 }
 
 /// The deepest container nesting of JSON text, counted outside strings.
-fn depth(raw: &[u8]) -> usize {
+pub(super) fn depth(raw: &[u8]) -> usize {
     let (mut level, mut deepest, mut in_string, mut escaped) = (0usize, 0usize, false, false);
     for &b in raw {
         if in_string {

@@ -215,8 +215,13 @@ fn phase_export(kernel: Arc<Kernel>, turns: usize, commits: usize, work_dir: &Pa
     let reader2 = store.history_reader();
     let mut layer =
         CommandLayer::open(kernel.clone(), Table::h08(), Secret::fixed(SECRET), store).expect("open CommandLayer");
-    let service =
-        DocumentStore::new(kernel.clone(), Table::h08(), reader, Box::new(FsFiles::new(&files_dir)), SESSION_FILE);
+    let service = DocumentStore::new(
+        kernel.clone(),
+        Table::h08(),
+        reader,
+        Box::new(FsFiles::new(&files_dir).expect("the files folder opens")),
+        SESSION_FILE,
+    );
     layer.set_documents(Box::new(service));
     let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
 
@@ -301,7 +306,13 @@ fn phase_import(kernel: Arc<Kernel>, turns: usize, commits: usize, work_dir: &Pa
         kernel.solved(),
         ProtectedSet::none(),
     );
-    let service = DocumentStore::new(kernel, Table::h08(), reader, Box::new(FsFiles::new(&files_dir)), SESSION_FILE);
+    let service = DocumentStore::new(
+        kernel,
+        Table::h08(),
+        reader,
+        Box::new(FsFiles::new(&files_dir).expect("the files folder opens")),
+        SESSION_FILE,
+    );
     layer.set_documents(Box::new(service));
     let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
 

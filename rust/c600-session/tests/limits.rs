@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use c600_command::{
     draft_args, Caller, CheckedFile, CommandLayer, Completion, DocumentKind, Documents, Error, Fate, HeadlessFrames,
-    ImportPlan, LogFormat, Receipt, Secret, Shell, Status, Store, Table, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
-    WHOLE_SESSION,
+    ImportPlan, LogFormat, Receipt, Reserved, Secret, Shell, Status, Store, Table, LOG_CHECK_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{IdentityBlock, ProtectedSet, Puzzle};
@@ -69,6 +69,12 @@ impl Documents for Shared {
     }
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
         self.with(|s| s.export(format, destination))
+    }
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        self.with(|s| s.reserve(format, destination))
+    }
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
+        self.with(|s| s.export_reserved(reserved))
     }
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
         self.with(|s| s.import_plan(checked))
