@@ -2,10 +2,12 @@
 
 mod common;
 
-use c600_command::customisation::Operation;
+use c600_command::customisation::{Change, Operation, OverlayStep, Run};
 use c600_command::keys::{default_specs, BindingSpec, RoutingClass};
 use c600_kernel::json::{self, Value};
-use c600_overlay::{content, lay, plan, with_parts, Overlay, Plan, Product, LAYOUT_IN_USE};
+use c600_overlay::{
+    content, lay, plan, step, stored_changes, with_parts, Binding, Overlay, Plan, Product, LAYOUT_IN_USE,
+};
 use common::{FULL, PRODUCT};
 
 /// The product with the router's own keys and the rows that the tests bind, as the host lays it.
@@ -19,8 +21,18 @@ fn product() -> Product {
     product
 }
 
+fn run() -> Run {
+    Run {
+        module: "customise".into(),
+        entry: "studio".into(),
+        closure: "c".repeat(64),
+        source: "5".repeat(64),
+        policy: None,
+    }
+}
+
 fn planned(current: &Overlay, operations: &[Operation]) -> Result<Plan, String> {
-    plan(&product(), current, "solve", operations, &"5".repeat(64))
+    plan(&product(), current, "solve", operations, &run())
 }
 
 fn from_empty(operations: &[Operation]) -> Result<Plan, String> {
@@ -115,8 +127,114 @@ fn one_operation_that_does_not_fit_refuses_them_all() {
     assert_eq!(from_empty(&[Operation::ThemeSystem]).unwrap_err(), "the script changes nothing");
     let as_shipped = Operation::Pair { stacked: false, share_permille: 500 };
     assert_eq!(from_empty(&[as_shipped]).unwrap_err(), "the script changes nothing");
-    let gone = plan(&product(), &Overlay::default(), "none", &[good], &"5".repeat(64));
+    let gone = plan(&product(), &Overlay::default(), "none", &[good], &run());
     assert_eq!(gone.unwrap_err(), "there is no layout none");
+}
+
+/// Each field that a script sets is checked by itself: another entry of the file that is left out for the same reason,
+/// or the field's own earlier value that did not fit, excuses nothing.
+#[test]
+fn an_entry_left_out_before_does_not_hide_another() {
+    let mut current = Overlay::default();
+    current.theme.knobs.entry("atlas".into()).or_default().insert("contrast".into(), 5.0);
+    current.keymap = vec![Binding {
+        key: "F7".into(),
+        context: "global".into(),
+        command: "no.such.row".into(),
+        argument: None,
+        label: None,
+    }];
+    let contrast = |family: &str, millionths: i64| Operation::ThemeTune {
+        family: family.into(),
+        knob: "contrast".into(),
+        millionths,
+    };
+    for (bad, reason) in [
+        (contrast("instrument", 5_000_000), "expected a number from 0 to 1"),
+        (contrast("atlas", 7_000_000), "expected a number from 0 to 1"),
+        (contrast("atlas", 5_000_000), "expected a number from 0 to 1"),
+        (bind("global", "F8", "no.such.row"), "there is no command no.such.row"),
+        (bind("global", "F7", "no.such.row"), "there is no command no.such.row"),
+    ] {
+        let refused = planned(&current, &[density("comfortable"), bad.clone()]);
+        assert_eq!(refused.map(|plan| plan.change), Err(reason.to_owned()), "{bad:?}");
+    }
+    // The script may mend such a field, and leave it alone.
+    let mended = planned(&current, &[contrast("atlas", 500_000), bind("global", "F7", "filter.open")]).unwrap();
+    assert!(lay(&product(), &mended.overlay).dropped.is_empty());
+    assert_eq!(planned(&current, &[density("comfortable")]).unwrap().overlay.keymap, current.keymap);
+}
+
+fn stepped(change: &Change, back: bool) -> OverlayStep {
+    OverlayStep { order: 1, action: 1, back, change: change.clone() }
+}
+
+/// A recorded change, its undo and its redo pass the check of a new one over the product as it is then: when an entry
+/// that the step sets does not fit any more, or the layout that it shows is gone, there is no result at all. What was not
+/// in force before the change does not have to be after its undo.
+#[test]
+fn a_step_is_checked_as_a_whole_each_time() {
+    let product = product();
+    let f8 = bind("global", "F8", "filter.open");
+    let new = from_empty(&[density("compact"), f8.clone(), Operation::UseLayout { id: "learn".into() }]).unwrap();
+    let (redo, undo) = (stepped(&new.change, false), stepped(&new.change, true));
+    let (empty, laid) = (Overlay::default(), lay(&product, &new.overlay));
+    assert_eq!(step(&product, &empty, &redo), Ok((new.overlay.clone(), laid)));
+    assert_eq!(step(&product, &new.overlay, &undo).map(|(next, _)| next), Ok(empty.clone()));
+    let elsewhere = from_empty(&[density("default")]).unwrap().overlay;
+    assert!(step(&product, &elsewhere, &redo).unwrap_err().contains("changed since this change was made"));
+
+    let mut taken = product.clone();
+    let tool = BindingSpec::new(&["F8"], RoutingClass::Global, "tool.mine.see", vec![]);
+    taken.tool_bindings = vec![vec![tool.clone()], vec![tool]];
+    assert!(step(&taken, &empty, &redo).is_err(), "a tool has the key");
+    assert!(step(&taken, &new.overlay, &undo).is_ok());
+    let mut other = product.clone();
+    other.layouts.retain(|layout| layout.id != "learn");
+    assert_eq!(step(&other, &empty, &redo).unwrap_err(), "there is no layout learn");
+    let mut back = undo;
+    back.change.before.insert(LAYOUT_IN_USE.to_owned(), Value::String("gone".into()));
+    assert_eq!(step(&product, &new.overlay, &back).unwrap_err(), "there is no layout gone");
+
+    // A file by hand binds F8 to a row that no script binds, and F7 to one that is not there.
+    let mut hand = Overlay::parse(FULL.as_bytes()).unwrap();
+    let held =
+        |key: &str, command: &str| Binding { key: key.into(), command: command.into(), ..hand.keymap[2].clone() };
+    hand.keymap = vec![hand.keymap[1].clone(), held("F7", "tool.gone.see"), held("F9", "filter.open")];
+    let cleared = planned(&hand, &[Operation::KeyDefaults]).unwrap();
+    assert_eq!(
+        cleared.change.left_out.iter().map(|entry| entry.field.as_str()).collect::<Vec<_>>(),
+        ["keymap.global.F7"]
+    );
+    let undo = stepped(&cleared.change, true);
+    assert_eq!(step(&product, &cleared.overlay, &undo).map(|(next, _)| next), Ok(hand.clone()));
+    let mut taken = product.clone();
+    let tool = BindingSpec::new(&["F9"], RoutingClass::Global, "tool.mine.see", vec![]);
+    taken.tool_bindings = vec![vec![tool.clone()], vec![tool]];
+    assert!(step(&taken, &cleared.overlay, &undo).is_err(), "F9 held before the change, so its undo must put it back");
+}
+
+/// What a write changes in the file is told whole: an entry that is not in force shows with the reason, and one that
+/// stays does not show.
+#[test]
+fn the_stored_changes_show_entries_that_are_not_in_force() {
+    let product = product();
+    let hand = Overlay::parse(FULL.as_bytes()).unwrap();
+    let mut with = hand.clone();
+    with.keymap.push(Binding { key: "F7".into(), command: "tool.gone.see".into(), ..hand.keymap[2].clone() });
+    let told = |from: &Overlay, to: &Overlay| -> Vec<(String, Value, Value, Option<String>)> {
+        let all = stored_changes((from, &lay(&product, from)), (to, &lay(&product, to)));
+        all.into_iter().map(|one| (one.place, one.before, one.after, one.reason)).collect()
+    };
+    let f7 = with.keymap[3].json();
+    let (place, reason) = ("keymap.global.F7".to_owned(), Some("there is no command tool.gone.see".to_owned()));
+    assert_eq!(told(&with, &hand), [(place.clone(), f7.clone(), Value::Null, reason.clone())]);
+    assert_eq!(told(&hand, &with), [(place, Value::Null, f7, reason)]);
+    assert_eq!(told(&with, &with), []);
+    let mut denser = with.clone();
+    denser.theme.density = Some("default".into());
+    let density = ("theme.density".to_owned(), Value::String("compact".into()), Value::String("default".into()), None);
+    assert_eq!(told(&with, &denser), [density]);
 }
 
 /// An entry of the file that does not fit the product already is not the script's: it stays as it is and refuses nothing.
@@ -171,8 +289,7 @@ fn a_tools_key_is_not_taken() {
     let mut product = product();
     let tool = BindingSpec::new(&["Ctrl+Alt+F9"], RoutingClass::Global, "tool.mine.see", vec![]);
     product.tool_bindings = vec![vec![tool.clone()], vec![tool]];
-    let taken =
-        plan(&product, &Overlay::default(), "solve", &[bind("global", "Ctrl+Alt+F9", "filter.open")], &"5".repeat(64));
+    let taken = plan(&product, &Overlay::default(), "solve", &[bind("global", "Ctrl+Alt+F9", "filter.open")], &run());
     assert!(taken.is_err());
 }
 

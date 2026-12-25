@@ -584,16 +584,6 @@ enum Change {
     },
 }
 
-impl Change {
-    /// The records a workspace completion wrote.
-    fn records(&self) -> Option<&[RecordWrite]> {
-        match self {
-            Change::Records { after, .. } => Some(after),
-            _ => None,
-        }
-    }
-}
-
 /// What an adoption does to the move tree and the stacks.
 #[derive(Clone, Debug)]
 enum Tree {
@@ -1450,8 +1440,10 @@ impl<S: Store> CommandLayer<S> {
                 if stored.records.iter().any(|write| reserved_by_row(&write.name)) {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
-                if !customisation::admitted(stored) {
-                    return Err(unadmitted("a change of the customisations that the solver did not confirm"));
+                if customisation::change_in(stored).is_err() {
+                    return Err(unadmitted(
+                        "a change of the customisations that the solver did not confirm as it stands",
+                    ));
                 }
                 self.jobs_issued = self.jobs_issued.max(job);
                 // The records' blocks were read when the job finished (PS1.16), so the replay needs no reader.
@@ -3043,6 +3035,9 @@ impl<S: Store> CommandLayer<S> {
     /// request digest covers each block's SHA-256 when there are any, so a retry with other blocks is other content
     /// (KN5.21), and an invocation without blocks keeps its digest.
     pub fn invoke_with_inputs(&mut self, caller: &Caller, invocation: Invocation, inputs: Vec<Vec<u8>>) -> Receipt {
+        // The solver's approval of a customisation is for this press alone, whatever its answer is.
+        let customises = self.table.row(&invocation.row).is_some_and(customisation::native);
+        let approved = customises.then(|| self.desk.approved.take()).flatten();
         let scope = caller.scope();
         let request = self.request(caller, &invocation, &inputs);
         let full = Self::envelope(&invocation, &request);
@@ -3057,7 +3052,7 @@ impl<S: Store> CommandLayer<S> {
         // A manual step's pending entry is dispatched now (EV4.20); capture reads the invocation before it runs.
         self.rec.awaiting.remove(&key);
         let captured = self.capture_begin(caller, &invocation, &request);
-        let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs) {
+        let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs, approved) {
             Ok(answer) => answer,
             Err(error) => (None, Status::Refused(error)),
         };
@@ -3080,6 +3075,7 @@ impl<S: Store> CommandLayer<S> {
         invocation: &Invocation,
         request: &str,
         inputs: &[Vec<u8>],
+        approved: Option<customisation::Reference>,
     ) -> Result<(Option<u64>, Status), Error> {
         if invocation.epoch != self.revision.epoch {
             return refused(code::EPOCH_CHANGED, "the envelope belongs to another engine epoch");
@@ -3170,7 +3166,7 @@ impl<S: Store> CommandLayer<S> {
             RECORDING_CONVERT_ROW => self.recording_convert(caller, invocation, request, &row, args),
             JOB_STOP_ROW => self.job_stop(&row, args),
             _ if crate::documents::document_row(&row.id) => self.document_row(caller, invocation, request, &row, args),
-            _ if customisation::native(&row) => self.customise(caller, invocation, request, &row, args),
+            _ if customisation::native(&row) => self.customise(caller, invocation, request, &row, args, approved),
             _ if row.overlay.is_some() => {
                 // A language-defined row whose module failed its static check runs nothing: the palette lists it as
                 // unavailable with this diagnostic, and a press by key or palette is refused with it (KN5.4, EV4.2).
@@ -3943,10 +3939,7 @@ impl<S: Store> CommandLayer<S> {
             self.policy = policy;
         }
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
-        let target = transaction.target.and_then(|order| self.changes.get(&order)).and_then(Change::records);
-        if let Some(step) = customisation::step_of(&transaction, target) {
-            self.desk.last = Some(step);
-        }
+        self.desk.follow(&transaction);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -4860,11 +4853,18 @@ impl<S: Store> CommandLayer<S> {
 
     // ----- the customisations ([`crate::customisation`]) -----
 
+    /// What tells this layer from every other one, for a host that keeps something that belongs to one opening of a
+    /// session, whatever the session's name is. Compare it with [`std::sync::Arc::ptr_eq`].
+    pub fn instance(&self) -> &std::sync::Arc<()> {
+        &self.desk.instance
+    }
+
     /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
-    /// safe mode. A change is staged, confirmed, undone and redone only over the overlay it was made for.
-    pub fn set_overlay(&mut self, digest: Option<String>) {
-        if self.desk.overlay != digest {
-            self.desk.overlay = digest;
+    /// safe mode. `behind` says that the last step ([`CommandLayer::overlay_step`]) is not in force. A change is staged,
+    /// confirmed, undone and redone only over the overlay it was made for, and only while no other one is behind.
+    pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
+        if (&self.desk.overlay, self.desk.behind) != (&digest, behind) {
+            (self.desk.overlay, self.desk.behind) = (digest, behind);
             self.generation += 1;
         }
     }
@@ -4908,6 +4908,11 @@ impl<S: Store> CommandLayer<S> {
         self.desk.last.as_ref()
     }
 
+    /// Whether a step of this run waits for the host to take it.
+    pub fn overlay_waits(&self) -> bool {
+        self.desk.live.is_some()
+    }
+
     /// Takes the last such step of this run, once it is durable, for the host to publish. A replayed step is none.
     pub fn take_overlay_step(&mut self) -> Option<OverlayStep> {
         self.desk.live.take()
@@ -4921,6 +4926,7 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
         row: &Row,
         args: &BTreeMap<String, Value>,
+        approved: Option<customisation::Reference>,
     ) -> Result<(Option<u64>, Status), Error> {
         forms::check(row, args, &self.revision)?;
         let place = customisation::Place {
@@ -4928,7 +4934,7 @@ impl<S: Store> CommandLayer<S> {
             epoch: self.revision.epoch,
             revision: self.records.get(OVERLAY_RECORD).map_or(0, |record| record.version),
         };
-        let change = self.desk.admit(row, args, &place)?;
+        let change = self.desk.admit(approved, row, args, &place)?;
         let record = customisation::record(&change);
         let result = digest(&change.to_payload());
         let job = self.next_job();
@@ -4943,11 +4949,9 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether the next step of the layout history may be taken: always when it does not change the customisations, and
-    /// otherwise only while one of its own two overlays is in force.
+    /// otherwise only while one of its own two overlays is in force and no earlier step waits to be.
     fn overlay_steps(&self, direction: Direction) -> Result<(), Error> {
-        let target = self.stack(History::Layout, direction).last().and_then(|order| self.changes.get(order));
-        let change = target.and_then(Change::records).and_then(customisation::change_of);
-        change.map_or(Ok(()), |change| self.desk.in_force(&[&change.base, &change.next]))
+        self.stack(History::Layout, direction).last().map_or(Ok(()), |action| self.desk.may_step(*action))
     }
 
     // ----- workspace.set -----
@@ -6460,10 +6464,6 @@ fn reserved_write(
     value: &RecordValue,
     records: &BTreeMap<String, WorkspaceRecord>,
 ) -> Result<(), String> {
-    // A confirmed customisation is a workspace completion, never a record write ([`crate::customisation`]).
-    if name.starts_with(OVERLAY_PREFIX) {
-        return Err(format!("a write of `{name}` that no confirmed customisation makes"));
-    }
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;
     if !grip && !saved {

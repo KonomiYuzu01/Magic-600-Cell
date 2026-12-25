@@ -1053,22 +1053,91 @@ impl Run {
         }
     }
 
-    /// Previews `request` and applies it, with `failing` as the write step that fails.
-    fn apply(&self, request: &str, failing: Option<WriteStep>) -> Result<Value, String> {
+    /// The preview of `request`, by its id.
+    fn prepared(&self, request: &str) -> u64 {
         let (code, id) = self.preview(request);
         self.ok(code);
+        id
+    }
+
+    /// Commits the preview `id`, with `failing` as the write step that fails.
+    fn commit_failing(&self, id: u64, failing: Option<WriteStep>) -> Result<(), String> {
         // SAFETY: a live handle, used on this thread only and between calls.
         let host = unsafe { &mut *self.host };
         let hook = &mut |step| match Some(step) == failing {
             true => Err(io::Error::other("the write failed")),
             false => Ok(()),
         };
-        commit_with_hook(host, id, hook).map(|()| self.answer()).map_err(|(_, message)| message)
+        commit_with_hook(host, id, hook).map_err(|(_, message)| message)
+    }
+
+    /// Previews `request` and applies it, with `failing` as the write step that fails.
+    fn apply(&self, request: &str, failing: Option<WriteStep>) -> Result<Value, String> {
+        self.commit_failing(self.prepared(request), failing).map(|()| self.answer())
+    }
+
+    /// What the answer to a commit that does not succeed says in fields, beside the refusal's own sentence: its code,
+    /// whether the settings are in use, and where the change stands.
+    fn told(&self, id: u64, failing: Option<WriteStep>) -> String {
+        let message = self.commit_failing(id, failing).unwrap_err();
+        let answer = self.answer();
+        let word = |name: &str| match field(&answer, name) {
+            Value::String(word) => word,
+            other => other.canonical(),
+        };
+        assert_eq!(message.strip_prefix("m6h:overlay.refused: "), Some(word("message").as_str()));
+        assert_eq!(word("version"), "1");
+        format!("{} {} {}", word("code"), word("published"), word("recorded"))
     }
 
     fn refused(&self, request: &str, reason: &str) {
         assert_eq!(self.preview(request).0, M6H_E_HOST, "{request}");
         assert!(self.error().contains(reason), "{}", self.error());
+    }
+
+    /// Posts `chords`, each down and up, has all of them routed, and takes their answers.
+    fn post(&self, chords: &[&str]) {
+        let mut ticket = 0;
+        for chord in chords {
+            // SAFETY: a live handle, readable bytes and a writable ticket.
+            self.ok(unsafe { m6h_key_post(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
+            // SAFETY: a live handle and readable bytes.
+            self.ok(unsafe { m6h_key_up(self.host, chord.as_ptr(), chord.len()) });
+        }
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_key_drain(self.host) });
+        let mut answer = M6hKeyAnswer { ticket, ..M6hKeyAnswer::default() };
+        while answer.ticket != 0 {
+            // SAFETY: a live handle and a writable answer.
+            self.ok(unsafe { m6h_key_poll(self.host, &mut answer) });
+            assert_eq!(answer.code, M6H_OK);
+        }
+    }
+
+    /// Registers the entry `entry` of module `mine`, with the key `chord`.
+    fn register(&self, entry: &str, chord: &str) {
+        let (m, c) = ("mine", chord);
+        // SAFETY: a live handle and readable bytes.
+        self.ok(unsafe {
+            m6h_register_row(
+                self.host,
+                m.as_ptr(),
+                m.len(),
+                entry.as_ptr(),
+                entry.len(),
+                entry.as_ptr(),
+                entry.len(),
+                c.as_ptr(),
+                c.len(),
+            )
+        });
+    }
+
+    /// The list `name` of the last preview as `(place, one)`.
+    fn listed(&self, name: &str) -> Vec<(String, Value)> {
+        let list = field(&self.answer(), name);
+        let place = |one: &Value| field(one, "place").as_str().unwrap().to_owned();
+        list.as_array().unwrap().iter().map(|one| (place(one), one.clone())).collect()
     }
 }
 
@@ -1343,4 +1412,489 @@ fn safe_mode_never_publishes() {
     let run = Run::again(&folder, 0);
     run.enter("one");
     assert_eq!((run.recorded(), run.file()), (string("pending"), file));
+}
+
+/// A preview belongs to the session that it was made in, to this opening of it and to the very change that it shows: with
+/// another change of another session at the same order nothing is written, and nothing either once the same session was
+/// opened again.
+#[test]
+fn a_preview_ends_with_its_session() {
+    let (run, _) = scripted("c2-instance");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    run.enter("two");
+    run.apply(&density("compact"), Some(WriteStep::CreateDir)).unwrap_err();
+    let (code, id) = run.preview(RETRY);
+    run.ok(code);
+    // Each opening writes its own epoch, so the journals are read behind it.
+    let untouched = |run: &Run, id: u64| {
+        let journals = [run.journal("one"), run.journal("two")];
+        assert_eq!(run.commit(id), M6H_E_HOST);
+        assert!(run.error().contains("prepare it again"), "{}", run.error());
+        assert_eq!((run.file(), run.f8()), (None, false));
+        assert_eq!([run.journal("one"), run.journal("two")], journals);
+        assert_eq!(run.recorded(), string("pending"));
+    };
+    run.enter("one");
+    untouched(&run, id);
+
+    let (code, id) = run.preview(RETRY);
+    run.ok(code);
+    run.enter("one");
+    untouched(&run, id);
+    run.apply(RETRY, None).unwrap();
+    assert!(run.f8());
+}
+
+/// While it is not known whether an undo or a redo was recorded, the change before it is neither applied again nor
+/// written over, and the state says so. The next opening of the session knows.
+#[test]
+fn an_unknown_undo_or_redo_holds_everything_back() {
+    let held = |run: &Run, file: Option<Vec<u8>>| {
+        let state = run.state();
+        assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("unknown"), Value::Null));
+        assert!(field(&state, "reason").as_str().unwrap().contains("not known"), "{}", state.canonical());
+        assert_eq!(field(&state, "pending"), Value::Null);
+        for request in [RETRY, &density("compact"), F8] {
+            run.refused(request, "not known");
+        }
+        assert_eq!((run.undo().0, run.file(), run.f8()), (M6H_E_HOST, file, false));
+    };
+    let (run, fault) = scripted("c2-unknown-undo");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    let id = run.prepared(RETRY);
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    run.press(UNDO);
+    assert_eq!(run.told(id, None), "unknown false unknown", "a preview from before is no way around");
+    held(&run, None);
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("published"), None, false));
+
+    let (run, fault) = scripted("c2-unknown-redo");
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("published"));
+    let file = run.file();
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    run.press(REDO);
+    held(&run, file.clone());
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("pending"), file, false));
+    run.apply(RETRY, None).unwrap();
+    assert_eq!((run.recorded(), run.f8()), (string("published"), true));
+}
+
+/// Nothing of the last change is in force: the state says so with the reason each time, and it cannot be applied again.
+fn waits(run: &Run, file: Option<Vec<u8>>, reason: &str) {
+    run.refused(RETRY, reason);
+    for _ in 0..2 {
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("pending"), "{}", state.canonical());
+        assert!(field(&state, "reason").as_str().unwrap().contains(reason), "{}", state.canonical());
+        assert_eq!(field(&state, "overlay").get("theme").and_then(|theme| theme.get("density")), None);
+    }
+    assert_eq!((run.file(), run.f8()), (file, false));
+}
+
+/// A redo and a retry pass the check that the change passed: when a tool took the key since, nothing of the change is put
+/// in force, it stays pending with the reason, and its own undo is the way out.
+#[test]
+fn a_change_that_no_longer_fits_stays_pending_whole() {
+    let (run, _) = scripted("c2-fit-redo");
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    run.state();
+    let file = run.file();
+    run.register("see", "F8");
+    run.press(REDO);
+    let state = run.state();
+    assert_eq!((field(&state, "applied"), field(&state, "recorded")), (Value::Null, string("pending")));
+    waits(&run, file.clone(), "F8");
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.file()), (string("published"), file));
+    run.apply(&density("compact"), None).unwrap();
+
+    let (run, _) = scripted("c2-fit-retry");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    run.register("see", "F8");
+    waits(&run, None, "F8");
+}
+
+/// The layout that a recorded change shows is one that the program has: a change of a program that had another one is
+/// refused whole.
+#[test]
+fn a_change_to_a_layout_that_is_gone_stays_pending_whole() {
+    let (run, _) = scripted("c2-fit-layout");
+    let learn = script(
+        r#"{"op": "use_layout", "id": "learn", "version": 1}, {"op": "density", "preset": "compact", "version": 1}"#,
+    );
+    run.apply(&learn, Some(WriteStep::CreateDir)).unwrap_err();
+    let product = json::parse(PRODUCT.as_bytes()).unwrap();
+    let mut fields = product.as_object().unwrap().clone();
+    let layouts = fields["layouts"].as_array().unwrap()[..1].to_vec();
+    fields.insert("layouts".to_owned(), Value::Array(layouts));
+    let product = Value::Object(fields).canonical();
+    // SAFETY: a live handle and readable bytes.
+    run.ok(unsafe { m6h_overlay_lay(run.host, product.as_ptr(), product.len()) });
+    waits(&run, None, "there is no layout learn");
+}
+
+/// The preview shows what a change takes out of the file, also where nothing of it is in force: here a key of a tool that
+/// is not registered.
+#[test]
+fn a_preview_shows_the_entries_that_are_not_in_force() {
+    let (run, _) = scripted("c2-stored");
+    let f7 = r#"{"format": "magic600-overlay", "version": 1,
+      "keymap": [{"key": "F7", "context": "global", "command": "tool.mine.see"}]}"#;
+    run.apply(f7, None).unwrap();
+    let unbind = r#"{"op": "unbind", "context": "global", "chord": "F7", "version": 1}"#;
+    let defaults = r#"{"op": "key_defaults", "version": 1}"#;
+    let dense = r#"{"op": "density", "preset": "compact", "version": 1}"#;
+    for (operations, with_density) in [
+        (unbind.to_owned(), false),
+        (defaults.to_owned(), false),
+        (format!("{dense}, {unbind}"), true),
+        (format!("{defaults}, {dense}"), true),
+    ] {
+        run.ok(run.preview(&script(&operations)).0);
+        let stored = run.listed("stored");
+        assert_eq!(stored.len(), 1 + usize::from(with_density), "{operations}");
+        let (place, key) = &stored[0];
+        assert_eq!((place.as_str(), field(key, "before/command")), ("keymap.global.F7", string("tool.mine.see")));
+        assert_eq!((field(key, "before/key"), field(key, "after")), (string("F7"), Value::Null));
+        assert_eq!(field(key, "reason"), string("there is no command tool.mine.see"));
+        let places: Vec<String> = run.listed("changes").into_iter().map(|(place, _)| place).collect();
+        assert_eq!(places, if with_density { vec!["theme.density".to_owned()] } else { vec![] });
+        if with_density {
+            let (place, density) = &stored[1];
+            assert_eq!((place.as_str(), field(density, "reason")), ("theme.density", Value::Null));
+        }
+    }
+}
+
+/// A run without its whole provenance, or of a program that is not the solver's own, stages nothing. The record keeps the
+/// provenance of the one that did.
+#[test]
+fn a_run_is_named_whole_and_the_record_keeps_its_name() {
+    let (run, _) = scripted("c2-run");
+    let journal = run.journal("one");
+    let good = json::parse(density("compact").as_bytes()).unwrap();
+    let with = |edit: &dyn Fn(&mut std::collections::BTreeMap<String, Value>)| {
+        let mut request = good.as_object().unwrap().clone();
+        let mut asked = request["customisation"].as_object().unwrap().clone();
+        edit(&mut asked);
+        request.insert("customisation".to_owned(), Value::Object(asked));
+        Value::Object(request).canonical()
+    };
+    for name in ["module", "entry", "author", "closure", "source", "policy"] {
+        assert_eq!(run.preview(&with(&|asked| drop(asked.remove(name)))).0, M6H_E_INVALID_ARGUMENT, "{name}");
+        let other = with(&|asked| drop(asked.insert(name.to_owned(), Value::Int(1))));
+        assert_eq!(run.preview(&other).0, M6H_E_INVALID_ARGUMENT, "{name}");
+    }
+    let imported = with(&|asked| drop(asked.insert("author".to_owned(), string("imported"))));
+    assert_eq!(run.preview(&imported).0, M6H_E_INVALID_ARGUMENT);
+    assert_eq!(run.journal("one"), journal);
+    run.apply(&with(&|asked| drop(asked.insert("module".to_owned(), string("arranger")))), None).unwrap();
+    let objects = std::fs::read_dir(run.folder.join("one").join("objects")).unwrap();
+    let mut held =
+        objects.map(|one| String::from_utf8_lossy(&std::fs::read(one.unwrap().path()).unwrap()).into_owned());
+    assert!(held.any(|object| object.contains(r#""module":"arranger""#)), "the record names the run");
+}
+
+/// A module that is replaced between the preview and Apply ends the preview, before anything is recorded, and the run of
+/// another version of a module than the one in use stages nothing.
+#[test]
+fn a_replaced_module_ends_the_preview() {
+    let (run, _) = scripted("c2-replaced");
+    let request = density("compact");
+    let asked = json::parse(request.as_bytes()).unwrap();
+    let named = |name: &str| field(&asked, name).as_str().unwrap().to_owned();
+    let (module, closure) = (named("customisation/module"), named("customisation/closure"));
+    // SAFETY: a live handle, used on this thread only and between calls.
+    let activated = |digest: &str| overlay::activated(unsafe { &mut *run.host }, &module, digest);
+    activated(&closure);
+    let journal = run.journal("one");
+    let (code, id) = run.preview(&request);
+    run.ok(code);
+    activated(&"0".repeat(64));
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("was replaced after this preview was made"), "{}", run.error());
+    run.refused(&request, "run it again");
+    assert_eq!((run.journal("one"), run.file()), (journal, None));
+    activated(&closure);
+    run.apply(&request, None).unwrap();
+
+    // What is told of one session says nothing of the next one.
+    activated(&"0".repeat(64));
+    run.enter("two");
+    run.ok(run.preview(&density("comfortable")).0);
+}
+
+/// A step of the layout history that another call than the state puts in force still reaches the window: the next state
+/// hands it over, once, and a commit answers with the layout that such a step shows.
+#[test]
+fn a_step_that_another_call_publishes_reaches_the_window() {
+    let (run, _) = scripted("c2-handed");
+    run.apply(&studio(), None).unwrap();
+    run.apply(&script(r#"{"op": "use_layout", "id": "learn", "version": 1}"#), None).unwrap();
+
+    run.press(UNDO);
+    run.ok(run.preview(&density("compact")).0);
+    let applied = field(&run.state(), "applied");
+    assert_eq!((field(&applied, "layout"), field(&applied, "look/density")), (string("solve"), string("comfortable")));
+    assert_eq!(field(&run.state(), "applied"), Value::Null, "once");
+
+    // The next step shows no layout of its own, so the one before it, which the window was not told of, stays.
+    run.press(REDO);
+    run.ok(run.preview(&density("compact")).0);
+    run.press(UNDO);
+    run.ok(run.preview(&density("compact")).0);
+    run.press(UNDO);
+    let applied = field(&run.state(), "applied");
+    assert_eq!((field(&applied, "layout"), field(&applied, "look").get("density")), (string("solve"), None));
+
+    run.press(REDO);
+    run.ok(run.preview(&density("compact")).0);
+    run.press(REDO);
+    let (code, id) = run.preview(F8);
+    run.ok(code);
+    run.ok(run.commit(id));
+    assert_eq!(field(&run.answer(), "layout"), string("learn"), "the file's own change shows no layout");
+    assert_eq!((field(&run.state(), "applied"), run.recorded()), (Value::Null, string("other")));
+}
+
+/// A commit of a file's own change that does not simply succeed says in fields what became of it, so that the window
+/// compares no sentence. No session's history has such a change.
+#[test]
+fn a_failed_commit_of_a_file_says_what_happened() {
+    let (run, _) = scripted("c2-told-file");
+    assert_eq!(run.told(99, None), "stale false no", "there is no such preview");
+    let id = run.prepared(F8);
+    assert_eq!(run.told(id, Some(WriteStep::WriteOverlayTemp)), "not-written false no");
+    assert_eq!((run.file(), run.f8()), (None, false));
+    assert_eq!(run.told(id, None), "stale false no", "the preview is spent");
+
+    // The settings are in use, so the answer has what the window takes over, too.
+    let id = run.prepared(F8);
+    let digest = field(&run.answer(), "digest");
+    assert_eq!(run.told(id, Some(WriteStep::SyncOverlayDir)), "not-synced true no");
+    let answer = run.answer();
+    assert_eq!((field(&answer, "digest"), run.f8()), (digest, true));
+    assert_eq!(field(&answer, "keymap/bindings").as_array().unwrap().len(), 1);
+    assert_eq!(field(&run.state(), "applied"), Value::Null, "the window was told");
+
+    let id = run.prepared(r#"{"format": "magic600-overlay", "version": 1}"#);
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    assert_eq!(run.told(id, None), "stale false no", "another program wrote the file");
+    assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
+}
+
+/// The same for a script's change and a retry, which the session's history has or has not: refused by the journal, not
+/// known to it, recorded without its file, in use, and held back by an earlier change that waits.
+#[test]
+fn a_failed_commit_of_a_scripts_change_says_what_happened() {
+    let (run, fault) = scripted("c2-told-script");
+    let id = run.prepared(&density("compact"));
+    fault.store(FULL_DISK, Ordering::SeqCst);
+    assert_eq!(run.told(id, None), "not-recorded false no");
+    fault.store(SOUND, Ordering::SeqCst);
+    run.ok(run.commit(id));
+
+    // A file that cannot be read is not said to have changed, and nothing is recorded over it.
+    let id = run.prepared(&studio());
+    let (at, file, journal) = (run.user().join(FILE), run.file().unwrap(), run.journal("one"));
+    std::fs::remove_file(&at).unwrap();
+    std::fs::create_dir(&at).unwrap();
+    assert_eq!(run.told(id, None), "not-written false no");
+    assert_eq!(run.journal("one"), journal);
+    std::fs::remove_dir(&at).unwrap();
+    std::fs::write(&at, file).unwrap();
+
+    let id = run.prepared(&studio());
+    assert_eq!(run.told(id, Some(WriteStep::CreateDir)), "not-written false pending");
+    assert_eq!(run.told(id, None), "stale false no", "only a change that was not recorded keeps its preview");
+    let id = run.prepared(RETRY);
+    assert_eq!(run.told(id, Some(WriteStep::CreateDir)), "not-written false pending");
+    let id = run.prepared(RETRY);
+    run.register("see", "F7");
+    assert_eq!(run.told(id, None), "stale false pending", "the change still waits");
+    let id = run.prepared(RETRY);
+    assert_eq!(run.told(id, Some(WriteStep::SyncOverlayDir)), "not-synced true yes");
+    assert_eq!((field(&run.answer(), "look/density"), run.f8()), (string("comfortable"), true));
+
+    // An undo whose file cannot be written waits, and holds back the preview that was made before it.
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    let id = run.prepared(&density("default"));
+    run.press(UNDO);
+    assert_eq!(run.recorded(), string("pending"));
+    assert_eq!(run.told(id, None), "behind false no");
+    run.press(REDO);
+    assert_eq!(run.recorded(), string("published"));
+    // The commit that has to publish such an undo first tells of the undo, and the preview is over too.
+    let id = run.prepared(&density("default"));
+    run.press(UNDO);
+    assert_eq!(run.told(id, None), "not-written false pending");
+    assert_eq!(run.told(id, None), "stale false no");
+
+    let (run, fault) = scripted("c2-told-unknown");
+    let id = run.prepared(&studio());
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    assert_eq!(run.told(id, None), "unknown false unknown");
+    let (run, fault) = scripted("c2-told-unknown-undo");
+    run.apply(&studio(), None).unwrap();
+    let id = run.prepared(&density("compact"));
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    run.press(UNDO);
+    assert_eq!(run.told(id, None), "unknown false no", "this change was not tried");
+}
+
+/// Every preview has the whole look that would be in use, not only what changes in it: the commit then answers the same.
+#[test]
+fn a_preview_has_the_whole_look_that_would_be_in_use() {
+    let (run, _) = scripted("c2-look");
+    let applied = |(code, id): (i32, u64)| {
+        run.ok(code);
+        let look = field(&run.answer(), "look");
+        run.ok(run.commit(id));
+        assert_eq!(field(&run.answer(), "look"), look);
+        (look.get("scale").cloned(), look.get("density").cloned())
+    };
+    let scale = r#"{"format": "magic600-overlay", "version": 1, "theme": {"scale": 1.5}}"#;
+    let larger = Some(string("1.5"));
+    assert_eq!(applied(run.preview(scale)), (larger.clone(), None));
+    assert_eq!(applied(run.preview(&density("compact"))), (larger.clone(), Some(string("compact"))));
+    assert_eq!(applied(run.undo()), (larger.clone(), None));
+    run.apply(&density("comfortable"), Some(WriteStep::CreateDir)).unwrap_err();
+    assert_eq!(applied(run.preview(RETRY)), (larger, Some(string("comfortable"))));
+}
+
+/// While a change waits, the state tells each time which one it is and what it changes, as the preview of a retry does,
+/// and makes no preview of its own. A change that cannot be applied again is told whole as well.
+#[test]
+fn the_state_tells_of_the_change_that_waits() {
+    let waiting = |run: &Run, step: &str| {
+        let waiting = field(&run.state(), "pending");
+        let words = ["name", "source", "step"].map(|name| field(&waiting, name));
+        assert_eq!(words, ["studio", "customise", step].map(string), "{}", waiting.canonical());
+        waiting
+    };
+    let (run, _) = scripted("c2-waiting");
+    assert_eq!(field(&run.state(), "pending"), Value::Null);
+    let learn =
+        studio().replace(r#"{"op": "pair""#, r#"{"op": "use_layout", "id": "learn", "version": 1}, {"op": "pair""#);
+    run.apply(&learn, Some(WriteStep::CreateDir)).unwrap_err();
+    let change = waiting(&run, "change");
+    let id = run.prepared(RETRY);
+    let preview = run.answer();
+    for name in ["changes", "stored", "layout"] {
+        assert_eq!(field(&change, name), field(&preview, name), "{name}");
+    }
+    assert!(field(&change, "changes").as_array().unwrap().len() >= 3, "{}", change.canonical());
+    let folder = run.folder.clone();
+    drop(run);
+
+    // After another start too, before anything was tried; and the preview that is open stays the last one.
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!(waiting(&run, "change"), change);
+    assert_eq!(run.told(id, None), "stale false no", "a preview of the last run");
+    let id = run.prepared(RETRY);
+    assert_eq!(waiting(&run, "change"), change);
+    run.ok(run.commit(id));
+    assert_eq!(field(&run.state(), "pending"), Value::Null);
+
+    // The undo of the same change leads the other way.
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    run.press(UNDO);
+    let undo = waiting(&run, "undo");
+    assert_eq!((field(&change, "layout"), field(&undo, "layout")), (string("learn"), string("solve")));
+    let sides = |waiting: &Value, sides: [&str; 2]| -> Vec<[Value; 3]> {
+        let changes = field(waiting, "changes");
+        let side = |one: &Value| ["place", sides[0], sides[1]].map(|name| field(one, name));
+        changes.as_array().unwrap().iter().map(side).collect()
+    };
+    assert_eq!(sides(&undo, ["after", "before"]), sides(&change, ["before", "after"]));
+
+    let (run, _) = scripted("c2-waiting-redo");
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    run.state();
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    run.press(REDO);
+    waiting(&run, "redo");
+
+    // A tool took the key since: the whole change waits, and the key is told with the reason.
+    let (run, _) = scripted("c2-waiting-unfit");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    run.register("see", "F8");
+    let unfit = waiting(&run, "change");
+    let of = |name: &str| -> Vec<Value> {
+        let list = field(&unfit, name);
+        let key = |one: &&Value| field(one, "place") == string("keymap.global.F8");
+        list.as_array().unwrap().iter().filter(key).cloned().collect()
+    };
+    let [key] = of("stored").try_into().unwrap();
+    assert_eq!(field(&key, "after/command"), string("display.frame.toggle"));
+    assert!(field(&key, "reason").as_str().unwrap().contains("F8"), "{}", key.canonical());
+    assert_eq!(of("changes"), []);
+}
+
+/// The state that is asked for while a posted undo is being routed waits for it, as every call that reads the session
+/// does: its step is in force and told of at once, and not when some later call happens to come.
+#[test]
+fn the_state_waits_for_a_posted_undo() {
+    let (run, _) = scripted("c2-in-flight");
+    run.apply(&studio(), None).unwrap();
+    let mut ticket = 0;
+    // SAFETY: a live handle, readable bytes and a writable ticket.
+    run.ok(unsafe { m6h_key_post(run.host, UNDO.as_ptr(), UNDO.len(), 0, 0, 0, 0, &mut ticket) });
+    let state = run.state();
+    assert_eq!(field(&state, "recorded"), string("published"), "{}", state.canonical());
+    assert_eq!((field(&state, "applied/look").get("density"), run.f8()), (None, false));
+    assert_eq!(Overlay::parse(&run.file().unwrap()), Ok(Overlay::default()));
+}
+
+/// Two presses of undo or redo before the window asks: the second one waits, so that the layout which the first one
+/// brings back is not lost. The layout, the keys, the file and the journal then agree.
+#[test]
+fn a_second_layout_step_waits_until_the_first_is_in_force() {
+    let (run, _) = scripted("c2-two");
+    run.apply(&studio(), None).unwrap();
+    let show = script(r#"{"op": "use_layout", "id": "learn", "version": 1}"#);
+    run.apply(&show, None).unwrap();
+    // The file names the one before it, so its settings are compared and not its bytes.
+    let held = |run: &Run| Overlay::parse(&run.file().unwrap()).unwrap();
+    let with = held(&run);
+    let shown = |run: &Run| {
+        let state = run.state();
+        assert_eq!(field(&state, "recorded"), string("published"));
+        field(&state, "applied/layout")
+    };
+    for posted in [false, true] {
+        let twice = |chord: &str| match posted {
+            true => run.post(&[chord, chord]),
+            false => [chord, chord].into_iter().for_each(|chord| run.press(chord)),
+        };
+        twice(UNDO);
+        assert_eq!((shown(&run), run.f8()), (string("solve"), true), "the first undo alone, {posted}");
+        assert_eq!(held(&run), with);
+        run.press(UNDO);
+        assert_eq!((run.recorded(), run.f8()), (string("published"), false));
+        assert_eq!(held(&run), Overlay::default());
+        twice(REDO);
+        assert_eq!((field(&run.state(), "applied/look/density"), run.f8()), (string("comfortable"), true));
+        run.press(REDO);
+        assert_eq!((shown(&run), run.f8()), (string("learn"), true), "the last redo shows its layout, {posted}");
+        assert_eq!(held(&run), with);
+    }
+    let (file, folder) = (run.file(), run.folder.clone());
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("published"), file, true));
 }

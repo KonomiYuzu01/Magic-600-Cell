@@ -9,23 +9,27 @@
 //!
 //! - The nine rows of [`CUSTOMISATION_ROWS`] are the layer's own while no entry serves them. No run invokes one, a
 //!   playback waits at one, and the `confirm` argument alone is no consent: the approval is held by the host, names one
-//!   staged change by its [`Reference`] and is spent by the first invocation of any of the nine rows, whatever its
-//!   answer is.
+//!   staged change by its [`Reference`] and is spent the moment any of the nine rows is invoked, whatever the answer is.
 //! - An invocation is refused, writing nothing, when nothing is staged (`KN5:input.row_not_built`), when no approval is
 //!   held (`KN5:input.confirmation_required`), and when it is not the staged row with the staged arguments, or the
 //!   epoch, the change record or the overlay in force changed since (`KN5:stale.revision_changed`).
 //! - An admitted change is one workspace transaction with `confirm: true` that writes the one record
-//!   [`OVERLAY_RECORD`]: the whole value of each part of the overlay that changes, before and after, and the content
-//!   digests of the overlay it leads from and to. Names under `overlay/` are this record's: no other row, job or stored
-//!   transaction writes one.
+//!   [`OVERLAY_RECORD`]: the whole value of each part of the overlay that changes, before and after, the content
+//!   digests of the overlay it leads from and to, and the run that asked for it. Its result is the payload's digest,
+//!   which a replay computes again. Names under `overlay/` are this record's: no other row or job writes one. A session
+//!   from before this rule may hold one that another row wrote, or an entry that served one of the nine; it is plain
+//!   data there, and never a step.
 //! - `layout.undo` and `layout.redo` step it like any other step of the layout history. They are refused unless the
 //!   overlay in force is one of the change's own two, so an older session never steps over a newer customisation.
 //! - The layer writes no overlay file. The host publishes a step after it is durable
-//!   ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step)). A reopen rebuilds the history and
-//!   gives the host nothing to publish; [`CommandLayer::overlay_step`](crate::CommandLayer::overlay_step) tells it the
-//!   last step, to compare with the file.
+//!   ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step)) and says whether the overlay in force
+//!   has it ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Until then no other change is staged or
+//!   stepped; a step that the host could not publish can only be taken back. A reopen rebuilds the history and gives
+//!   the host nothing to publish; [`CommandLayer::overlay_step`](crate::CommandLayer::overlay_step) tells it the last
+//!   step, to compare with the file.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
 
@@ -71,6 +75,11 @@ pub const OPERATIONS: usize = 64;
 pub const DENSITIES: [&str; 3] = ["compact", "default", "comfortable"];
 /// The places a key is bound in, as the design key map has them.
 pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor", "preview"];
+/// Why nothing changes the customisations while the last change is not in force, in the solver's words.
+pub const BEHIND: &str =
+    "a change in this session's history is not in your customisations yet; apply it again or undo it first";
+/// The author class of a run that may ask for a change: the solver's own program (BND.18).
+const OWN: &str = "own";
 /// The longest text of an operation, in characters.
 const MAX_TEXT: usize = 128;
 
@@ -302,6 +311,67 @@ impl Reference {
 /// The parts of the overlay that a change touches, each with its whole value.
 pub type Parts = BTreeMap<String, Value>;
 
+/// Where a change comes from: the run of the solver's own checked entry that asked for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub module: String,
+    pub entry: String,
+    /// The digest of the checked program, with everything it uses.
+    pub closure: String,
+    /// The digest of its text.
+    pub source: String,
+    /// The identity of the policy that it ran under, if any.
+    pub policy: Option<String>,
+}
+
+impl Run {
+    /// Reads `{"author", "closure", "entry", "module", "policy", "source"}`, where the author is the solver.
+    pub fn from_json(value: &Value) -> Option<Run> {
+        let fields = value.as_object().filter(|fields| fields.len() == 6)?;
+        (fields.get("author")?.as_str() == Some(OWN)).then_some(())?;
+        Some(Run {
+            module: line(fields.get("module")?)?,
+            entry: line(fields.get("entry")?)?,
+            closure: sha256(fields.get("closure"))?,
+            source: sha256(fields.get("source"))?,
+            policy: match fields.get("policy")? {
+                Value::Null => None,
+                policy => Some(line(policy)?),
+            },
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        let text = |text: &String| Value::String(text.clone());
+        json::object([
+            ("author", Value::String(OWN.to_owned())),
+            ("closure", text(&self.closure)),
+            ("entry", text(&self.entry)),
+            ("module", text(&self.module)),
+            ("policy", self.policy.as_ref().map_or(Value::Null, text)),
+            ("source", text(&self.source)),
+        ])
+    }
+}
+
+/// One entry of an overlay file: its field, such as `keymap.global.F7` or `theme.density`, and its value there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub field: String,
+    pub value: Value,
+}
+
+impl Entry {
+    fn from_json(value: &Value) -> Option<Entry> {
+        let fields = value.as_object().filter(|fields| fields.len() == 2)?;
+        Some(Entry { field: fields.get("field")?.as_str()?.to_owned(), value: fields.get("value")?.clone() })
+    }
+
+    fn to_json(&self) -> Value {
+        json::object([("field", Value::String(self.field.clone())), ("value", self.value.clone())])
+    }
+}
+
 /// A change of the overlay: the content digests of the overlay it leads from and to, and the whole value of every part
 /// that changes, before and after. A part is `keymap`, `layouts` or `theme` as the overlay file has it, or `layout`, the
 /// id of the layout in use, which the window keeps.
@@ -311,8 +381,10 @@ pub struct Change {
     pub next: String,
     pub before: Parts,
     pub after: Parts,
-    /// The digest of the checked program that asked for it.
-    pub source: String,
+    /// The entries of the file that the change takes away or replaces and that were not in force when it was made: an
+    /// undo puts them back as they were, and does not have to put them in force.
+    pub left_out: Vec<Entry>,
+    pub run: Run,
 }
 
 impl Change {
@@ -325,13 +397,14 @@ impl Change {
             ("next", text(&self.next)),
             ("before", Value::Object(self.before.clone())),
             ("after", Value::Object(self.after.clone())),
-            ("source", text(&self.source)),
+            ("left_out", Value::Array(self.left_out.iter().map(Entry::to_json).collect())),
+            ("run", self.run.to_json()),
         ])
     }
 
     /// Reads a record's payload ([`Change::to_payload`]); `None` for any other value and for a change of nothing.
     pub fn from_payload(payload: &Value) -> Option<Change> {
-        let fields = payload.as_object().filter(|fields| fields.len() == 6)?;
+        let fields = payload.as_object().filter(|fields| fields.len() == 7)?;
         (fields.get("format")?.as_str() == Some(CHANGE_FORMAT)).then_some(())?;
         let parts = |name: &str| fields.get(name)?.as_object().filter(|parts| parts.iter().all(part)).cloned();
         let change = Change {
@@ -339,7 +412,8 @@ impl Change {
             next: sha256(fields.get("next"))?,
             before: parts("before")?,
             after: parts("after")?,
-            source: sha256(fields.get("source"))?,
+            left_out: fields.get("left_out")?.as_array()?.iter().map(Entry::from_json).collect::<Option<_>>()?,
+            run: Run::from_json(fields.get("run")?)?,
         };
         change.sound().then_some(change)
     }
@@ -398,6 +472,8 @@ fn route(operations: &[Operation], reference: &Reference, keymap: Value) -> (&'s
 pub struct OverlayStep {
     /// The action's order in the journal.
     pub order: u64,
+    /// The order of the action that made the change, which its undo and redo step.
+    pub action: u64,
     /// Whether the step takes the change back.
     pub back: bool,
     pub change: Change,
@@ -432,42 +508,32 @@ impl OverlayStep {
     }
 }
 
-/// The change that `writes` record.
-pub(crate) fn change_of(writes: &[RecordWrite]) -> Option<Change> {
-    let write = writes.iter().find(|write| write.name == OVERLAY_RECORD)?;
-    Change::from_payload(&write.value.as_ref()?.payload)
-}
-
-/// The step that `transaction` made, if it changed the customisations. `target` holds the writes of the action that an
-/// undo or redo steps.
-pub(crate) fn step_of(transaction: &Transaction, target: Option<&[RecordWrite]>) -> Option<OverlayStep> {
-    let writes = match transaction.kind {
-        TransactionKind::Workspace => transaction.records.as_slice(),
-        _ => target?,
-    };
-    let change = change_of(writes)?;
-    Some(OverlayStep { order: transaction.order, back: transaction.kind == TransactionKind::Undo, change })
-}
-
 /// The one record of a confirmed change.
 pub(crate) fn record(change: &Change) -> RecordWrite {
     let value = RecordValue { payload: change.to_payload(), provenance: OVERLAY_PROVENANCE.to_owned() };
     RecordWrite { name: OVERLAY_RECORD.to_owned(), value: Some(value) }
 }
 
-/// Whether the writes of a stored workspace transaction under `row` are ones the live path makes: a transaction that
-/// writes under [`OVERLAY_PREFIX`] is one of the nine rows' with its stored confirmation, and writes the one record
-/// with its own provenance and a payload that reads.
-pub(crate) fn admitted(stored: &Transaction) -> bool {
-    if !stored.records.iter().any(|write| write.name.starts_with(OVERLAY_PREFIX)) {
-        return true;
+/// The change that `transaction` is: a completion of one of the nine rows that writes under [`OVERLAY_PREFIX`] with this
+/// module's own provenance. It must then be as the live path makes it, confirmed and with its result computed again from
+/// the payload, and is an error otherwise. None for every other transaction: a record under the prefix that another row
+/// wrote is that row's data, and so is one of an entry that served one of the nine before they were the layer's own,
+/// whose gate stored a confirmation too.
+pub(crate) fn change_in(transaction: &Transaction) -> Result<Option<Change>, ()> {
+    let own = |write: &RecordWrite| {
+        write.name.starts_with(OVERLAY_PREFIX)
+            && write.value.as_ref().is_some_and(|value| value.provenance == OVERLAY_PROVENANCE)
+    };
+    let customises = transaction.kind == TransactionKind::Workspace
+        && CUSTOMISATION_ROWS.contains(&transaction.row.as_str())
+        && transaction.records.iter().any(own);
+    if !customises {
+        return Ok(None);
     }
-    let [RecordWrite { name, value: Some(value) }] = stored.records.as_slice() else { return false };
-    CUSTOMISATION_ROWS.contains(&stored.row.as_str())
-        && stored.confirm
-        && name == OVERLAY_RECORD
-        && value.provenance == OVERLAY_PROVENANCE
-        && Change::from_payload(&value.payload).is_some()
+    let [RecordWrite { name, value: Some(value) }] = transaction.records.as_slice() else { return Err(()) };
+    let sound =
+        transaction.confirm && name == OVERLAY_RECORD && transaction.result.as_ref() == Some(&digest(&value.payload));
+    Change::from_payload(&value.payload).filter(|_| sound).map(Some).ok_or(())
 }
 
 /// Where a change is staged and invoked: what a [`Reference`] is bound to.
@@ -478,19 +544,26 @@ pub(crate) struct Place<'a> {
     pub revision: u64,
 }
 
-/// The layer's side of the customisations. Nothing here is durable but [`Desk::last`], which a replay rebuilds.
+/// The layer's side of the customisations. Nothing here is durable but the changes and [`Desk::last`], which a replay
+/// rebuilds.
 #[derive(Default)]
 pub(crate) struct Desk {
+    /// What tells this layer from every other one: two openings of one session have two.
+    pub instance: Arc<()>,
     issued: u64,
     /// The content digest of the overlay in force, as the host says it. None: the overlay is not in use.
     pub overlay: Option<String>,
     staged: Option<Staged>,
-    /// The change that the solver's press approved; the next invocation spends it.
-    approved: Option<Reference>,
+    /// The change that the solver's press approved; the next invocation of one of the nine rows takes it.
+    pub approved: Option<Reference>,
+    /// The changes of the journal, by the order of the action that made each.
+    changes: BTreeMap<u64, Change>,
     /// The last step in the journal.
     pub last: Option<OverlayStep>,
     /// The step of this run that the host has not taken yet.
     pub live: Option<OverlayStep>,
+    /// Whether the last step is not in force: true from the step on, until the host says otherwise.
+    pub behind: bool,
 }
 
 impl Desk {
@@ -498,6 +571,44 @@ impl Desk {
     pub fn restart(&mut self) {
         self.drop_staged();
         self.live = None;
+    }
+
+    /// Follows an action as the layer adopts it, live or replayed.
+    pub fn follow(&mut self, transaction: &Transaction) {
+        let (action, back) = match (transaction.kind, transaction.target) {
+            (TransactionKind::Workspace, _) => (transaction.order, false),
+            (TransactionKind::Undo, Some(action)) => (action, true),
+            (TransactionKind::Redo, Some(action)) => (action, false),
+            _ => return,
+        };
+        if let Ok(Some(change)) = change_in(transaction) {
+            self.changes.insert(action, change);
+        }
+        if let Some(change) = self.changes.get(&action).cloned() {
+            self.last = Some(OverlayStep { order: transaction.order, action, back, change });
+            self.behind = true;
+        }
+    }
+
+    /// Whether the change of `action` may be taken back or made again, or, without one, whether a new change may be
+    /// made: not before the last step is with the host, and while it is not in force only that step's own way back.
+    fn ready(&self, action: Option<u64>) -> Result<(), Error> {
+        if self.live.is_some() {
+            let detail = "the last change of your customisations is still being put in force; try again";
+            return Err(Error::new(code::COMMIT_IN_FLIGHT, detail));
+        }
+        match self.behind && self.last.as_ref().map(|step| step.action) != action {
+            true => Err(Error::new(code::REVISION_CHANGED, BEHIND)),
+            false => Ok(()),
+        }
+    }
+
+    /// Whether the change of `action` may be taken back or made again. An action that is no change of the
+    /// customisations always may.
+    pub fn may_step(&self, action: u64) -> Result<(), Error> {
+        let Some(change) = self.changes.get(&action) else { return Ok(()) };
+        self.ready(Some(action))?;
+        self.in_force(&[&change.base, &change.next])
     }
 
     pub fn drop_staged(&mut self) {
@@ -513,6 +624,7 @@ impl Desk {
         if Change::from_payload(&change.to_payload()).as_ref() != Some(&change) {
             return Err(Error::new(code::ARGUMENT_FORM, "the change of the customisations has another form"));
         }
+        self.ready(None)?;
         self.in_force(&[&change.base])?;
         let keymap = change.before.get(KEYMAP).cloned().unwrap_or(Value::Array(Vec::new()));
         let keymap =
@@ -540,10 +652,15 @@ impl Desk {
         Ok(())
     }
 
-    /// The staged change, when `row` with `args` carries it out and the solver approved it. The approval is spent
-    /// whatever the answer is.
-    pub fn admit(&mut self, row: &Row, args: &BTreeMap<String, Value>, at: &Place<'_>) -> Result<Change, Error> {
-        let approved = self.approved.take();
+    /// The staged change, when `row` with `args` carries it out and `approved`, which this invocation took, is the
+    /// solver's approval of it.
+    pub fn admit(
+        &self,
+        approved: Option<Reference>,
+        row: &Row,
+        args: &BTreeMap<String, Value>,
+        at: &Place<'_>,
+    ) -> Result<Change, Error> {
         let Some(staged) = &self.staged else {
             return Err(not_staged(&row.id));
         };
@@ -553,6 +670,7 @@ impl Desk {
         if staged.row != row.id || staged.args.as_object() != Some(args) || staged.reference.revision != at.revision {
             return Err(stale());
         }
+        self.ready(None)?;
         self.in_force(&[&staged.change.base])?;
         Ok(staged.change.clone())
     }

@@ -7,8 +7,10 @@
 //!   ([`Product`]). The JSON schema of the file is `schemas/customisation-overlay.schema.json`.
 //! - [`lay`](mod@lay): the pure function of product and overlay, with its digest ([`lay()`]), and what differs between
 //!   two of its results ([`changes`]).
-//! - [`plan`](mod@plan): what a script's list of changes makes of the overlay, checked as a whole ([`plan()`]; K2's
-//!   package C2).
+//! - [`plan`](mod@plan): what a script's list of changes makes of the overlay, and what a step of the journal does,
+//!   checked as a whole ([`plan()`], [`step()`]; K2's package C2).
+//! - [`entry`](mod@entry): the file's entries by field and value, and what a write changes in them, in force or not
+//!   ([`stored_changes()`]).
 //! - [`file`](mod@file): the file on the disk ([`Store`]): a damaged one is set aside and never stops the start, safe
 //!   mode reads and writes nothing, and a write is a preview first, atomic, with earlier versions kept.
 //! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
@@ -25,6 +27,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod entry;
 pub mod file;
 pub mod form;
 pub mod kernel;
@@ -32,8 +35,9 @@ pub mod lay;
 pub mod plan;
 pub mod read;
 
+pub use entry::{stored_changes, StoredChange};
 pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
-pub use plan::{content, plan, with_parts, Plan, LAYOUT_IN_USE};
+pub use plan::{content, plan, step, with_parts, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};

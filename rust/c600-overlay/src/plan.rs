@@ -3,8 +3,10 @@
 //!
 //! [`plan`] is pure. It carries out the operations in their order on a copy of the overlay, and then checks the whole
 //! combination: one operation that does not fit refuses them all. A hand-written file loses an entry that does not fit
-//! ([`lay()`]); a script's change must fit as a whole. The keys of the solver's mechanical acts are kept by
-//! [`Guard`], which is read from the command table, the product's keys, the keys in force and the held seats:
+//! ([`lay()`]); a script's change must fit as a whole. An entry that was left out before is no fault of the change, and
+//! is known by its field and its value. [`step`] passes a recorded change, its undo and its redo through the same check
+//! over the product as it is then. The keys of the solver's mechanical acts are kept by [`Guard`], which is read from
+//! the command table, the product's keys, the keys in force and the held seats:
 //!
 //! - no key goes to a commit row, to a row of its family, to a twist or a grip, or to a row of [`KEPT_ROWS`], and none
 //!   of their keys goes away, moves or is taken by another row, in any context and under every declared keyboard layout;
@@ -15,13 +17,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::customisation::{Change, Operation, Parts};
+use c600_command::customisation::{Change, Entry, Operation, OverlayStep, Parts, Run};
 use c600_command::keys::keymap::{bindable, Guard};
 use c600_command::keys::{BindingSpec, RoutingClass};
 use c600_command::table::Table;
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 
+use crate::entry::{has, key_field, left_out};
 use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme};
 use crate::lay::{chord, lay, Laid, GLOBAL, KEPT_ROWS, KEYBOARDS};
 use crate::read::number;
@@ -57,14 +60,14 @@ pub fn with_parts(overlay: &Overlay, parts: &Parts) -> Result<Overlay, String> {
     Overlay::parse(Value::Object(whole).canonical().as_bytes()).map_err(|fault| fault.to_string())
 }
 
-/// What `operations` make of `current`, laid over `product` with the layout `layout` in use. `source` is the digest of
-/// the checked program that asked for them.
+/// What `operations` make of `current`, laid over `product` with the layout `layout` in use. `run` is the run that
+/// asked for them.
 pub fn plan(
     product: &Product,
     current: &Overlay,
     layout: &str,
     operations: &[Operation],
-    source: &str,
+    run: &Run,
 ) -> Result<Plan, String> {
     let before = lay(product, current);
     let mut draft = Draft { product, overlay: current.clone(), layout: layout.to_owned() };
@@ -75,16 +78,8 @@ pub fn plan(
     let Draft { overlay, layout: next, .. } = draft;
 
     let after = lay(product, &overlay);
-    let left_out = |laid: &Laid| -> BTreeSet<(&'static str, String)> {
-        laid.dropped.iter().map(|dropped| (dropped.code, dropped.message.clone())).collect()
-    };
-    if let Some((_, reason)) = left_out(&after).difference(&left_out(&before)).next() {
-        return Err(reason.clone());
-    }
-    if overlay.keymap != current.keymap {
-        check_keys(product, &before, &after, &current.keymap, &overlay.keymap)?;
-    }
-
+    let asked: BTreeSet<String> = operations.iter().filter_map(field).collect();
+    fits(product, (current, &before), (&overlay, &after), &Terms { asked, restores: None })?;
     let (mut from, mut to) = (parts(current), parts(&overlay));
     from.insert(LAYOUT_IN_USE.to_owned(), Value::String(layout.to_owned()));
     to.insert(LAYOUT_IN_USE.to_owned(), Value::String(next.clone()));
@@ -97,9 +92,82 @@ pub fn plan(
     if from.is_empty() {
         return Err("the script changes nothing".to_owned());
     }
-    let change =
-        Change { base: content(current), next: content(&overlay), before: from, after: to, source: source.to_owned() };
+    let change = Change {
+        base: content(current),
+        next: content(&overlay),
+        before: from,
+        after: to,
+        left_out: left_out(current, &before)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .filter(|e| !has(&overlay, e))
+            .collect(),
+        run: run.clone(),
+    };
     Ok(Plan { overlay, layout: next, change })
+}
+
+/// What `step` makes of `current`, with the result over `product`, or why the whole of it cannot be put in force: the
+/// settings are not the ones that it was made for, an entry that it sets does not fit any more, or the layout that it
+/// shows is gone.
+pub fn step(product: &Product, current: &Overlay, step: &OverlayStep) -> Result<(Overlay, Laid), String> {
+    let now = content(current);
+    let next = if step.to() == now { current.clone() } else { with_parts(current, step.parts())? };
+    if step.to() != content(&next) || (step.to() != now && step.from() != now) {
+        return Err("your customisations changed since this change was made, so it is not applied over them".to_owned());
+    }
+    let (before, after) = (lay(product, current), lay(product, &next));
+    if let Some(id) = step.parts().get(LAYOUT_IN_USE).and_then(Value::as_str) {
+        if !after.layouts.iter().any(|layout| layout.id == id) {
+            return Err(format!("there is no layout {id}"));
+        }
+    }
+    let restores = step.back.then_some(step.change.left_out.as_slice());
+    fits(product, (current, &before), (&next, &after), &Terms { asked: BTreeSet::new(), restores })?;
+    Ok((next, after))
+}
+
+/// The field of the file that `operation` sets, for one that the product can refuse.
+fn field(operation: &Operation) -> Option<String> {
+    Some(match operation {
+        Operation::Density { .. } => "theme.density".to_owned(),
+        Operation::ThemeSelect { .. } => "theme.family".to_owned(),
+        Operation::ThemeTune { family, knob, .. } => format!("theme.knobs.{family}.{knob}"),
+        Operation::Bind { context, chord, .. } | Operation::Unbind { context, chord } => key_field(context, chord),
+        _ => return None,
+    })
+}
+
+/// What a change is checked for beside its result.
+struct Terms<'a> {
+    /// The fields that the script sets: each must hold, whatever was there before.
+    asked: BTreeSet<String>,
+    /// For the way back of a change: the entries that were not in force before it. An undo puts back what a hand-written
+    /// file may have had, so its keys may go to rows that a script binds no key to.
+    restores: Option<&'a [Entry]>,
+}
+
+/// Checks the whole of `after` against `before`, each an overlay with its result: no entry is left out but the ones that
+/// were already, and the keys of the solver's mechanical acts stay as they are.
+fn fits(
+    product: &Product,
+    before: (&Overlay, &Laid),
+    after: (&Overlay, &Laid),
+    Terms { asked, restores }: &Terms<'_>,
+) -> Result<(), String> {
+    let mut known: Vec<Entry> = left_out(before.0, before.1).into_iter().map(|(entry, _)| entry).collect();
+    known.extend(restores.unwrap_or_default().iter().cloned());
+    // A key that is bound twice in the file holds by its first binding.
+    let holds = |field: &String| after.1.keymap.iter().any(|held| key_field(&held.context, &held.key) == *field);
+    for (entry, reason) in left_out(after.0, after.1) {
+        if !known.contains(&entry) || (asked.contains(&entry.field) && !holds(&entry.field)) {
+            return Err(reason);
+        }
+    }
+    match before.0.keymap == after.0.keymap {
+        true => Ok(()),
+        false => check_keys(product, before, after, restores.is_none()),
+    }
 }
 
 fn parts(overlay: &Overlay) -> Parts {
@@ -224,13 +292,13 @@ fn at(held: &Binding, context: &str, key: &str) -> bool {
     held.context == context && held.key == key
 }
 
-/// Checks the keys that `next` changes in `current`, and then the whole of the keys in force before and after.
+/// Checks the keys that `after` changes in `before`, and then the whole of the keys in force before and after. With
+/// `scripted` a key goes only to the rows that a script may bind.
 fn check_keys(
     product: &Product,
-    before: &Laid,
-    after: &Laid,
-    current: &[Binding],
-    next: &[Binding],
+    (Overlay { keymap: current, .. }, before): (&Overlay, &Laid),
+    (Overlay { keymap: next, .. }, after): (&Overlay, &Laid),
+    scripted: bool,
 ) -> Result<(), String> {
     let table = Table::h08().with_drafts();
     let maps = product.router.iter().chain(&before.router).map(Vec::as_slice);
@@ -253,7 +321,7 @@ fn check_keys(
             return Err(format!("{} stays with {row}", held.key));
         }
     }
-    for held in changed.filter(|held| !held.command.is_empty()) {
+    for held in changed.filter(|held| scripted && !held.command.is_empty()) {
         let row = held.command.as_str();
         let shown = product.commands.get(row).is_some_and(|kind| kind == "view" || kind == "query");
         if guard.keeps_row(row) {
