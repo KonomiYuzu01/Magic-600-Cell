@@ -38,7 +38,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
     DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
 use c600_jumble::Context as Exact;
@@ -102,14 +102,10 @@ impl Services {
     /// Called only for an admitted job, still inside the host call that submitted it.
     pub(super) fn admit(&self, row: &str, args: &Value) {
         let Some((_, documents)) = &self.documents else { return };
-        match row {
-            DOCUMENT_COMPILE_ROW => {
-                if let Some(id) = args.get("document").and_then(Value::as_str) {
-                    documents.admit(id);
-                }
+        if row == DOCUMENT_COMPILE_ROW {
+            if let Some(id) = args.get("document").and_then(Value::as_str) {
+                documents.admit(id);
             }
-            LOG_EXPORT_ROW => documents.admit(SESSION_DOCUMENT),
-            _ => (),
         }
     }
 

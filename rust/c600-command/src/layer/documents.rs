@@ -49,6 +49,7 @@ pub(super) struct Docs {
     /// Why there is no service, when the host says so.
     absent: Option<Error>,
     worker: Option<Worker>,
+    late: BTreeMap<Key, Late>,
     /// The job the worker still runs, while [`CommandLayer::run_jobs`] goes through the queue.
     held: Option<Job>,
     /// Each answer by the digest its receipt's result names (draft): transient, as a comparison is.
@@ -59,17 +60,39 @@ pub(super) struct Docs {
 
 type Answer = (CompletionKind, Result<Value, Error>);
 
+struct Late {
+    id: u64,
+    kind: CompletionKind,
+    revision: crate::receipt::Revision,
+    publication: crate::documents::Publication,
+}
+
+impl Late {
+    fn status(&self) -> Option<Status> {
+        Some(match self.publication.get()? {
+            Err(error) => Status::Failed(error.clone()),
+            Ok(answer) => Status::Completed(Completion {
+                kind: self.kind.clone(),
+                revision: self.revision.clone(),
+                result: Some(ResultRef { job: Some(self.id), digest: digest(answer) }),
+            }),
+        })
+    }
+}
+
 /// The host's second handle of its service and the job that runs on it, one at a time.
 struct Worker {
     service: Arc<Mutex<Box<dyn Documents>>>,
     /// Who ends the run, and its answer once the handle told it ([`CommandLayer::set_document_worker`]).
     end: Arc<JobEnd>,
     run: Option<Run>,
+    waiting: Option<(u64, Instant)>,
 }
 
 struct Run {
     job: u64,
     thread: JoinHandle<Answer>,
+    publication: crate::documents::Publication,
     /// What the job's admission took: the thread's, unless the job is cancelled first.
     reserved: Reserved,
     /// Whether an end waited for it already ([`Worker::wait`]).
@@ -85,9 +108,9 @@ impl Worker {
     /// earlier run that is still under way, of a stopped job or of one that told its answer, has ended. Where no thread
     /// starts, the job runs here.
     fn answer(&mut self, id: u64, row: &str, args: &Value, reserved: &Reserved) -> Option<Answer> {
-        if self.run.as_ref().is_some_and(|run| run.job == id) {
-            if let Some(answer) = self.end.told().take() {
-                return Some((kind(row), Ok(answer)));
+        if let Some(run) = self.run.as_ref().filter(|run| run.job == id) {
+            if let Some(answer) = run.publication.get() {
+                return Some((kind(row), answer.clone()));
             }
         }
         if let Some(run) = self.run.take_if(|run| run.thread.is_finished()) {
@@ -98,21 +121,28 @@ impl Worker {
             }
         }
         if self.run.is_some() {
-            return None;
+            let (_, since) = self.waiting.get_or_insert_with(|| (id, Instant::now()));
+            if since.elapsed() < crate::documents::TURN_LIMIT {
+                return None;
+            }
+            drop(reserved.take());
+            return Some((kind(row), Err(Error::new(code::LANE_FULL, "the document worker is still busy"))));
         }
-        self.end.begin();
+        self.waiting = None;
+        let publication = self.end.begin();
+        let finished = publication.clone();
         let (service, name, given, owned) = (self.service.clone(), row.to_owned(), args.clone(), reserved.clone());
-        let work =
-            move || answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given, &owned);
+        let work = move || {
+            let result = answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given, &owned);
+            let _ = finished.set(result.1.clone());
+            result
+        };
         match std::thread::Builder::new().name("document-job".to_owned()).spawn(work) {
             Ok(thread) => {
-                self.run = Some(Run { job: id, thread, reserved: reserved.clone(), awaited: false });
+                self.run = Some(Run { job: id, thread, publication, reserved: reserved.clone(), awaited: false });
                 None
             }
-            Err(_) => {
-                let mut service = self.service.lock().unwrap_or_else(PoisonError::into_inner);
-                Some(answer(service.as_mut(), row, args, reserved))
-            }
+            Err(_) => Some((kind(row), Err(Error::new(code::ENGINE_LOST, "the document worker could not start")))),
         }
     }
 
@@ -144,7 +174,7 @@ impl Worker {
         let Some(run) = self.run.as_mut().filter(|run| !run.awaited) else { return };
         run.awaited = true;
         let end = Instant::now() + PATIENCE;
-        while !run.thread.is_finished() && self.end.told().is_none() && Instant::now() < end {
+        while !run.thread.is_finished() && run.publication.get().is_none() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -173,10 +203,7 @@ fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reser
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
-        _ => match LogFormat::named(field("format")) {
-            Some(format) => service.export_reserved(format, field("destination"), reserved),
-            None => Err(Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat")),
-        },
+        _ => service.export_reserved(reserved),
     };
     (kind(row), answer)
 }
@@ -209,7 +236,7 @@ impl<S: Store> CommandLayer<S> {
     /// tells its answer, which is when its file has its name, or else when its thread ends; the next job waits for the
     /// thread either way.
     pub fn set_document_worker(&mut self, worker: Box<dyn Documents>, end: Arc<JobEnd>) {
-        self.docs.worker = Some(Worker { service: Arc::new(Mutex::new(worker)), end, run: None });
+        self.docs.worker = Some(Worker { service: Arc::new(Mutex::new(worker)), end, run: None, waiting: None });
     }
 
     /// Ends the document jobs, because their session or epoch ends (K2 P3). The worker's own decision is the only one:
@@ -231,6 +258,14 @@ impl<S: Store> CommandLayer<S> {
             }
             self.run_document_job(id, &key, &row, &args, &reserved);
             if self.docs.held.take().is_some() {
+                let run = self.docs.worker.as_ref().and_then(|w| w.run.as_ref()).expect("a running job");
+                let late = Late {
+                    id,
+                    kind: self::kind(&row),
+                    revision: self.revision.clone(),
+                    publication: run.publication.clone(),
+                };
+                self.docs.late.insert(key.clone(), late);
                 self.settle(&key, Status::UnknownOutcome);
             }
         }
@@ -257,8 +292,33 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The service's answer that a document or log row's result digest names, while this layer runs (draft).
-    pub fn document_result(&self, digest: &str) -> Option<&Value> {
-        self.docs.results.get(digest)
+    pub fn document_result(&self, hash: &str) -> Option<&Value> {
+        self.docs.results.get(hash).or_else(|| {
+            self.docs
+                .late
+                .values()
+                .find_map(|late| late.publication.get()?.as_ref().ok().filter(|value| digest(value) == hash))
+        })
+    }
+
+    pub(super) fn late_document(&self, key: &Key) -> Option<Status> {
+        self.docs.late.get(key)?.status()
+    }
+
+    pub(super) fn reconcile_documents(&mut self) {
+        let mut settled = Vec::new();
+        self.docs.late.retain(|key, late| {
+            let Some(status) = late.status() else { return true };
+            if let Some(Ok(answer)) = late.publication.get() {
+                self.docs.results.insert(digest(answer), answer.clone());
+            }
+            settled.push((key.clone(), status));
+            false
+        });
+        for (key, status) in settled {
+            self.settle(&key, status);
+            self.generation += 1;
+        }
     }
 
     /// The recovery checkpoint the last `file.log.import` wrote before it committed (ADR-D01.82), while this layer runs.
@@ -303,11 +363,17 @@ impl<S: Store> CommandLayer<S> {
         if document_job(&row.id) {
             self.exclusive_free()?;
             let service = self.docs.service.as_mut().expect("checked above");
-            let reserved = match LogFormat::named(text(args, "format")).filter(|_| row.id == LOG_EXPORT_ROW) {
-                Some(format) => service.reserve(format, text(args, "destination"))?,
-                None => Reserved::default(),
+            let reserved = if row.id == LOG_EXPORT_ROW {
+                let format = LogFormat::named(text(args, "format"))
+                    .ok_or_else(|| Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))?;
+                service.reserve(format, text(args, "destination"))?
+            } else {
+                Reserved::default()
             };
             let id = self.next_job();
+            if let Some(worker) = &mut self.docs.worker {
+                worker.waiting = worker.run.as_ref().map(|_| (id, Instant::now()));
+            }
             let kind = JobKind::Document { row: row.id.clone(), args: invocation.args.clone(), reserved };
             let (command, scope) = (invocation.command.clone(), caller.scope());
             self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind });

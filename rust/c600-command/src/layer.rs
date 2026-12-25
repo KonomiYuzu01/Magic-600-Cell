@@ -2355,7 +2355,14 @@ impl<S: Store> CommandLayer<S> {
             answer(request, Status::Refused(error))
         };
         if let Some(record) = self.receipts.get(&key) {
-            return if record.request == request { record.receipt.clone() } else { reused() };
+            if record.request != request {
+                return reused();
+            }
+            let mut receipt = record.receipt.clone();
+            if let Some(status) = self.late_document(&key) {
+                receipt.status = status;
+            }
+            return receipt;
         }
         if let Some(stored) = self.lost.get(&key) {
             return if stored == request { answer(stored, Status::UnknownOutcome) } else { reused() };
@@ -3448,6 +3455,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Runs every queued preview job at the current revision, in order. Program jobs wait for their host.
     pub fn run_jobs(&mut self) -> usize {
+        self.reconcile_documents();
         let mut ran = 0;
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {

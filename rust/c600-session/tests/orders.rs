@@ -19,8 +19,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use c600_command::{CommandLayer, DocumentKind, Documents, LogFormat, Secret, Table, SESSION_DOCUMENT};
-use c600_kernel::json::Value;
+use c600_command::{
+    digest, CommandLayer, Direction, DocumentKind, Documents, Receipt, Secret, Shell, Status, Table,
+    DOCUMENT_CLOSE_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW,
+    SESSION_DOCUMENT, WHOLE_SESSION,
+};
+use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::disk::MemDisk;
 use c600_session::documents::{on_points, DocumentStore, MemFiles, Places, Point, SharedDocuments};
@@ -44,13 +48,15 @@ enum Op {
     /// The Save As of the live session to the same file.
     SaveSession,
     ExportSame,
+    Stop,
+    Undo,
     Close,
     Open,
     /// The exit, and the next opening of the session.
     ExitAndResume,
 }
 
-const OPS: [Op; 10] = [
+const OPS: [Op; 12] = [
     Op::Edit,
     Op::Revert,
     Op::Save,
@@ -58,6 +64,8 @@ const OPS: [Op; 10] = [
     Op::SaveAsOther,
     Op::SaveSession,
     Op::ExportSame,
+    Op::Stop,
+    Op::Undo,
     Op::Close,
     Op::Open,
     Op::ExitAndResume,
@@ -74,11 +82,104 @@ enum Start {
     Edited,
 }
 
-/// What an operation took to write: a text of the document, by its number, or the live session's log, by its step.
-#[derive(Clone, Copy)]
-enum Taken {
-    Text(u64),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Text(u64, i64),
     Session(u64),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Taken {
+    owner: Owner,
+    revision: (u64, u64),
+}
+
+fn later(waited: bool, old: Option<Taken>, new: Option<Taken>) -> bool {
+    let (Some(old), Some(new)) = (old, new) else { return false };
+    waited && old.owner == new.owner && new.revision > old.revision
+}
+
+/// The two callers must be able to enter the service concurrently. Each uses a real shell and
+/// command layer. Both install the same store, whose live history comes from the journal below.
+struct Driver {
+    layer: CommandLayer<JournalStore>,
+    shell: Shell,
+    idle: SharedDocuments,
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.to_owned())
+}
+
+impl Driver {
+    fn new() -> Self {
+        let journal = JournalStore::create(Box::new(MemDisk::new())).unwrap();
+        let k = common::kernel();
+        let layer = CommandLayer::new(
+            k.clone(),
+            Table::h08(),
+            Secret::fixed([7; 32]),
+            journal,
+            "s1",
+            k.solved(),
+            ProtectedSet::none(),
+        );
+        let idle = SharedDocuments::new(DocumentStore::new(
+            k,
+            layer.table().clone(),
+            layer.store().history_reader(),
+            Box::new(MemFiles::new()),
+            LOG,
+        ));
+        Self { layer, shell: Shell::new(Secret::fixed([7; 32]), "walk"), idle }
+    }
+
+    fn seed_move(&mut self) {
+        let word = json::parse(br#"[{"kind":"word","moves":[1]}]"#).unwrap();
+        let r = self.press("operation.preview", c600_command::draft_args(&word));
+        let Status::Running(job) = r.status else { panic!("{r:?}") };
+        self.layer.run_jobs();
+        c600_command::HeadlessFrames::new().present(&mut self.shell, &mut self.layer, job).unwrap();
+        let r = self.press("operation.execute", json::object([("preview", Value::Int(job as i64))]));
+        assert!(matches!(r.status, Status::Committed(_)));
+        assert!(self.layer.undo_hint(Direction::Undo).is_some());
+    }
+
+    fn press(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    fn detach(&mut self) {
+        self.layer.set_documents(Box::new(self.idle.clone()));
+    }
+
+    fn result(&self, r: &Receipt) -> Option<Value> {
+        let receipt = self.layer.outcome(&r.command, &r.request).unwrap();
+        assert_eq!(receipt.job, r.job);
+        let Status::Completed(done) = receipt.status else {
+            assert!(matches!(receipt.status, Status::Refused(_) | Status::Cancelled(_)), "{receipt:?}");
+            return None;
+        };
+        let result = done.result.unwrap();
+        assert_eq!(result.job, r.job);
+        let value = self.layer.document_result(&result.digest).unwrap();
+        assert_eq!(digest(value), result.digest);
+        Some(value.clone())
+    }
+}
+
+struct Rig {
+    history: Mutex<Driver>,
+    callers: [Mutex<Driver>; 2],
+}
+
+impl Rig {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            history: Mutex::new(Driver::new()),
+            callers: std::array::from_fn(|_| Mutex::new(Driver::new())),
+        })
+    }
 }
 
 /// What the solver was told is in a file, and when.
@@ -99,18 +200,21 @@ struct Left {
 }
 
 /// The operation that a side is at.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Running {
     admitted: u64,
-    /// Whether it saves the document, and not the live session.
-    saves: bool,
+    waited: bool,
+    owner: Option<Owner>,
     taken: Option<Taken>,
+    store: Option<SharedDocuments>,
+    export: Option<Receipt>,
+    published: Option<Vec<u8>>,
+    snapshot: Option<Vec<u8>>,
 }
 
 struct World {
-    /// The steps so far.
     now: u64,
-    layer: Arc<Mutex<CommandLayer<JournalStore>>>,
+    rig: Arc<Rig>,
     files: MemFiles,
     own: MemFiles,
     places: Places,
@@ -126,7 +230,23 @@ struct World {
     left: Vec<Left>,
     running: [Running; 2],
     seen: BTreeMap<&'static str, Option<Vec<u8>>>,
+    pending: Option<Vec<(String, Vec<u8>)>>,
     broken: Vec<&'static str>,
+}
+
+fn drafts(docs: &SharedDocuments) -> Vec<(String, Vec<u8>)> {
+    docs.with(|s| {
+        s.open_documents()
+            .into_iter()
+            .filter_map(|id| {
+                let d = s.document(id).unwrap();
+                (d.get("dirty") == Some(&Value::Bool(true))).then(|| {
+                    let file = d.get("file").and_then(Value::as_str).unwrap_or(id);
+                    (file.to_owned(), name(&d, "contents").into_bytes())
+                })
+            })
+            .collect()
+    })
 }
 
 fn number(answer: &Value) -> i64 {
@@ -138,10 +258,10 @@ fn name(answer: &Value, field: &str) -> String {
 }
 
 impl World {
-    fn new(layer: Arc<Mutex<CommandLayer<JournalStore>>>, start: Start) -> World {
+    fn new(rig: Arc<Rig>, start: Start) -> World {
         let mut world = World {
             now: 1,
-            layer,
+            rig,
             files: MemFiles::new(),
             own: MemFiles::new(),
             places: Places::default(),
@@ -152,8 +272,9 @@ impl World {
             count: 0,
             told: BTreeMap::new(),
             left: Vec::new(),
-            running: [Running::default(); 2],
+            running: std::array::from_fn(|_| Running::default()),
             seen: BTreeMap::new(),
+            pending: None,
             broken: Vec::new(),
         };
         world.files.put(FILE, FIRST);
@@ -176,7 +297,14 @@ impl World {
             }
         }
         if !matches!(start, Start::Untitled) {
-            world.told.insert(FILE, Told { bytes: FIRST.to_vec(), taken: Some(Taken::Text(1)), at: 0 });
+            world.told.insert(
+                FILE,
+                Told {
+                    bytes: FIRST.to_vec(),
+                    taken: Some(Taken { owner: Owner::Text(0, number), revision: (1, 0) }),
+                    at: 0,
+                },
+            );
         }
         world
     }
@@ -187,7 +315,8 @@ impl World {
 
     /// Opens the session, new or again, over the same files.
     fn open_session(&mut self) {
-        let layer = self.layer.lock().unwrap_or_else(PoisonError::into_inner);
+        let driver = self.rig.history.lock().unwrap();
+        let layer = &driver.layer;
         let (history, table) = (layer.store().history_reader(), layer.table().clone());
         let mut store = DocumentStore::new(common::kernel(), table, history, Box::new(self.files.clone()), LOG);
         store.set_session_files(Box::new(self.own.clone()));
@@ -197,9 +326,7 @@ impl World {
 
     /// The document that the operations are about, while it is open.
     fn document(&self) -> Option<(String, i64)> {
-        let (id, opening) = self.document.clone()?;
-        let open = self.docs().with(|store| store.document(&id)).ok()?;
-        (number(&open) == opening).then_some((id, opening))
+        self.document.clone()
     }
 
     fn text(&mut self, opening: i64, bytes: &[u8]) {
@@ -214,19 +341,17 @@ impl World {
 
     /// Statement 1, for what `side` did to the files since the last look.
     fn look(&mut self, side: usize) {
-        let by = self.running[side];
-        for file in [FILE, OTHER] {
-            let bytes = self.files.get(file);
+        let by = &self.running[side];
+        for file in [FILE, OTHER, LOG] {
+            let bytes = if file == LOG { self.own.get(file) } else { self.files.get(file) };
             if self.seen.get(file) == Some(&bytes) || (bytes.is_none() && !self.seen.contains_key(file)) {
                 continue;
             }
+            if file == LOG && (bytes.is_none() || by.snapshot != bytes) {
+                self.broken.push("the internal log differs from the captured inventory");
+            }
             if let Some(told) = self.told.get(file).filter(|told| by.admitted <= told.at) {
-                let later = match (by.taken, told.taken) {
-                    (Some(Taken::Text(new)), Some(Taken::Text(old))) => new >= old,
-                    (Some(Taken::Session(new)), Some(Taken::Session(old))) => new >= old,
-                    _ => false,
-                };
-                if !later {
+                if !later(by.waited, told.taken, by.taken) {
                     self.broken.push("an acknowledged text is replaced by an older one");
                 }
             }
@@ -237,15 +362,47 @@ impl World {
         }
     }
 
-    /// The solver was told that `file` holds what `side` took, with this digest.
-    fn tell(&mut self, side: usize, file: &str, sha256: Option<&str>) {
+    fn tell(&mut self, side: usize, file: &str, hash: &str) {
         self.look(side);
-        let file = if file == FILE { FILE } else { OTHER };
-        let bytes = self.files.get(file).unwrap_or_default();
-        if sha256.is_some_and(|sha256| c600_digest::sha256_hex(&bytes) != sha256) {
+        let file = match file {
+            FILE => FILE,
+            OTHER => OTHER,
+            LOG => LOG,
+            _ => panic!("unknown receipt file {file}"),
+        };
+        let bytes = if file == LOG { self.own.get(file) } else { self.files.get(file) };
+        let by = &self.running[side];
+        let Some(bytes) = bytes else {
+            self.broken.push("the receipt names an absent file");
+            return;
+        };
+        if by.published.as_ref().is_some_and(|p| p != &bytes) {
+            self.broken.push("the export changed between publication and its receipt");
+        }
+        if c600_digest::sha256_hex(&bytes) != hash || by.snapshot.as_ref().is_some_and(|s| s != &bytes) {
             self.broken.push("the solver was told of a text that the file does not hold");
         }
-        self.told.insert(file, Told { bytes, taken: self.running[side].taken, at: self.now });
+        self.told.insert(file, Told { bytes, taken: by.taken, at: self.now });
+    }
+
+    fn export_result(&mut self, side: usize, answer: Option<Value>) {
+        match answer {
+            Some(value) => {
+                assert_eq!(name(&value, "file"), FILE);
+                assert_eq!(name(&value, "format"), "c600log");
+                self.tell(side, FILE, &name(&value, "sha256"));
+            }
+            None if self.running[side].published.is_some() => self.broken.push("a cancelled export published"),
+            None => {}
+        }
+    }
+
+    fn restored(&mut self, expected: &[(String, Vec<u8>)], restored: bool) {
+        let got: Vec<_> = self.open().into_iter().map(|(_, id, bytes)| (id, bytes)).collect();
+        if !restored || got != expected {
+            self.broken.push("the first restore did not return exactly the drafts");
+        }
+        self.came_back();
     }
 
     /// The document of the opening `opening` is not open any more.
@@ -351,32 +508,97 @@ impl Steps {
         let world = self.world.borrow().clone();
         if let Some(world) = world {
             let mut world = held(&world);
-            world.look(self.me);
-            if point == Point::Taken {
-                let text = world.document().and_then(|(_, number)| world.texts.get(&number).map(|text| text.1));
-                let taken =
-                    if world.running[self.me].saves { text.map(Taken::Text) } else { Some(Taken::Session(world.now)) };
-                world.running[self.me].taken = taken;
+            if matches!(point, Point::Named | Point::Told) {
+                world.look(self.me);
             }
-            if point == Point::Told {
-                world.tell(self.me, FILE, None);
+            let bytes = (point == Point::Told).then(|| world.files.get(FILE)).flatten();
+            let rig = world.rig.clone();
+            let by = &mut world.running[self.me];
+            match point {
+                Point::Waits => by.waited = true,
+                Point::Taken => {
+                    let docs = by.store.as_ref().unwrap();
+                    if let Some(owner) = by.owner {
+                        let revision = match owner {
+                            Owner::Text(_, opening) => docs.with(|s| {
+                                let mark = s
+                                    .open_documents()
+                                    .into_iter()
+                                    .filter_map(|id| s.mark(id))
+                                    .find(|m| number(m) == opening)
+                                    .unwrap();
+                                (mark.get("edit").and_then(Value::as_i64).unwrap() as u64, 0)
+                            }),
+                            Owner::Session(_) => {
+                                let history = rig.history.lock().unwrap().layer.revision().state;
+                                (docs.with(|s| s.inventory()), history)
+                            }
+                        };
+                        by.taken = Some(Taken { owner, revision });
+                    }
+                    if !matches!(by.owner, Some(Owner::Text(_, _))) && by.snapshot.is_some() {
+                        by.snapshot = Some(c600_log::write(&docs.session().unwrap()).unwrap());
+                    }
+                }
+                Point::Told => by.published = bytes,
+                _ => {}
             }
+        }
+        // A synchronous command returns its receipt in this same turn once publication is complete.
+        if matches!(point, Point::Told | Point::Named) {
+            return true;
         }
         (self.whole.get() && point != Point::Waits) || self.stop(At::Point(point))
     }
 
     fn run(&self, op: Op, world: &Held) {
         let me = self.me;
-        let (mut docs, document, session) = {
-            let mut world = held(world);
-            let saves = matches!(op, Op::Save | Op::SaveAsSame | Op::SaveAsOther);
-            world.running[me] = Running { admitted: world.now, saves, taken: None };
-            (world.docs(), world.document(), world.session)
+        let (docs, document, session, rig) = {
+            let mut w = held(world);
+            let docs = w.docs();
+            let document = w.document();
+            let owner = match op {
+                Op::Save | Op::SaveAsSame | Op::SaveAsOther => {
+                    document.as_ref().map(|(_, n)| Owner::Text(w.session, *n))
+                }
+                Op::SaveSession | Op::ExitAndResume => Some(Owner::Session(w.session)),
+                _ => None,
+            };
+            let snapshot = matches!(op, Op::SaveSession | Op::ExitAndResume | Op::ExportSame).then(Vec::new);
+            w.running[me] =
+                Running { admitted: w.now, owner, store: Some(docs.clone()), snapshot, ..Running::default() };
+            (docs, document, w.session, w.rig.clone())
         };
-        let saved = |answer: Result<Value, c600_command::Error>| {
-            if let Ok(answer) = answer {
-                held(world).tell(me, &name(&answer, "file"), Some(&name(&answer, "sha256")));
+        let other = 1 - me;
+        let finish = |retire: bool| {
+            let Some(started) = held(world).running[other].export.clone() else { return };
+            let Ok(mut caller) = rig.callers[other].try_lock() else { return };
+            if retire {
+                caller.layer.end_document_jobs();
+            } else {
+                let job = started.job.unwrap();
+                let stop = caller.press("job.stop", json::object([("job", Value::Int(job as i64))]));
+                assert!(matches!(stop.status, Status::Completed(_) | Status::Refused(_)));
             }
+            let outcome = caller.layer.outcome(&started.command, &started.request).unwrap();
+            assert!(matches!(outcome.status, Status::Cancelled(_)));
+            caller.detach();
+        };
+        let command = |row, args| {
+            let mut caller = rig.callers[me].lock().unwrap();
+            caller.layer.set_documents(Box::new(docs.clone()));
+            let receipt = caller.press(row, args);
+            let result = caller.result(&receipt);
+            caller.detach();
+            result
+        };
+        let saved = |answer: Option<Value>| {
+            if let Some(answer) = answer {
+                held(world).tell(me, &name(&answer, "file"), &name(&answer, "sha256"));
+            }
+        };
+        let save_as = |id: &str, file: &str| {
+            saved(command(DOCUMENT_SAVE_AS_ROW, json::object([("document", text(id)), ("destination", text(file))])));
         };
         match (op, document) {
             (Op::Edit | Op::Revert, Some((id, opening))) => {
@@ -386,65 +608,124 @@ impl Steps {
                 docs.with(|store| store.edit(&id, &bytes)).unwrap();
                 world.text(opening, &bytes);
             }
-            (Op::Save, Some((id, _))) => saved(docs.save(&id)),
-            (Op::SaveAsSame, Some((id, _))) => saved(docs.save_as(&id, FILE)),
-            (Op::SaveAsOther, Some((id, _))) => saved(docs.save_as(&id, OTHER)),
-            (Op::SaveSession, _) => saved(docs.save_as(SESSION_DOCUMENT, FILE)),
+            (Op::Save, Some((id, _))) => saved(command(DOCUMENT_SAVE_ROW, json::object([("document", text(&id))]))),
+            (Op::SaveAsSame, Some((id, _))) => save_as(&id, FILE),
+            (Op::SaveAsOther, Some((id, _))) => save_as(&id, OTHER),
+            (Op::SaveSession, _) => save_as(SESSION_DOCUMENT, FILE),
             (Op::ExportSame, _) => {
-                let Ok(reserved) = docs.reserve(LogFormat::Log, FILE) else { return };
-                let mut worker = docs.worker(Arc::default());
-                drop(docs);
+                let started = {
+                    let mut caller = rig.callers[me].lock().unwrap();
+                    caller.layer.set_documents(Box::new(docs.clone()));
+                    let receipt = caller.press(
+                        LOG_EXPORT_ROW,
+                        json::object([
+                            ("destination", text(FILE)),
+                            ("history", text(WHOLE_SESSION)),
+                            ("format", text("c600log")),
+                        ]),
+                    );
+                    if !matches!(receipt.status, Status::Running(_)) {
+                        assert!(matches!(receipt.status, Status::Refused(_)));
+                        caller.detach();
+                        return;
+                    }
+                    receipt
+                };
+                held(world).running[me].export = Some(started.clone());
                 if !self.whole.get() {
                     self.stop(At::Begin);
                 }
-                let _ = worker.export_reserved(LogFormat::Log, FILE, &reserved);
+                let mut caller = rig.callers[me].lock().unwrap();
+                caller.layer.run_jobs();
+                let answer = caller.result(&started);
+                caller.layer.end_document_jobs();
+                assert!(caller.layer.live_jobs().is_empty());
+                caller.detach();
+                held(world).export_result(me, answer);
+            }
+            (Op::Stop, _) => finish(false),
+            (Op::Undo, _) => {
+                let mut driver = rig.history.lock().unwrap();
+                let hint = driver.layer.undo_hint(Direction::Undo);
+                let target = hint.unwrap_or(c600_command::ActionHint { order: 1, target: 1 });
+                let undo = driver.press("session.undo", json::object([("hint", target.to_json())]));
+                match hint {
+                    Some(_) => assert!(matches!(undo.status, Status::Committed(_))),
+                    None => assert!(matches!(undo.status, Status::Refused(_))),
+                }
             }
             (Op::Close, Some((id, opening))) => {
-                let mut world = held(world);
-                if docs.close(&id, false).is_ok() {
+                if command(DOCUMENT_CLOSE_ROW, json::object([("document", text(&id))])).is_some() {
+                    let mut world = held(world);
                     world.leave(opening);
                     world.document = None;
                 }
             }
             (Op::Open, _) => {
-                let Ok(answer) = docs.open(FILE) else { return };
+                let Some(answer) = command(DOCUMENT_OPEN_ROW, json::object([("file", text(FILE))])) else { return };
                 if name(&answer, "document") == SESSION_DOCUMENT || answer.get("made") != Some(&Value::Bool(true)) {
                     return;
                 }
                 let (id, opening) = (name(&answer, "document"), number(&answer));
-                let mut world = held(world);
-                let bytes = docs.with(|store| store.document(&id)).map(|open| name(&open, "contents").into_bytes());
-                world.count += 1;
-                world.running[me].taken = Some(Taken::Text(world.count));
-                world.tell(me, FILE, Some(&name(&answer, "sha256")));
-                if world.session == session {
-                    world.text(opening, &bytes.unwrap());
-                    if world.document().is_none() {
-                        world.document = Some((id, opening));
+                let mut w = held(world);
+                w.running[me].taken =
+                    Some(Taken { owner: Owner::Text(session, opening), revision: (opening as u64, 0) });
+                w.tell(me, FILE, &name(&answer, "sha256"));
+                if w.session == session {
+                    let open = docs.with(|s| s.document(&id)).unwrap();
+                    w.text(opening, name(&open, "contents").as_bytes());
+                    if w.document().is_none() {
+                        w.document = Some((id, opening));
                     }
                 }
             }
             (Op::ExitAndResume, _) => {
-                if docs.exit().is_err() {
+                let Some(answer) = command(EXIT_ROW, json::object([])) else { return };
+                let mut w = held(world);
+                let file = name(&answer, "file");
+                let hash = name(&answer, "sha256");
+                if let Some(records) = answer.get("written").and_then(Value::as_array) {
+                    // Retries report prior publications too. Compare the final digest of each file.
+                    for target in [LOG, file.as_str()] {
+                        let last = records.iter().rev().find(|r| name(r, "file") == target).unwrap();
+                        assert_eq!(name(last, "sha256"), hash);
+                    }
+                } else {
+                    assert_eq!(file, LOG);
+                }
+                w.tell(me, LOG, &hash);
+                if file != LOG {
+                    w.tell(me, &file, &hash);
+                }
+                if w.session != session {
                     return;
                 }
+                if docs.with(|s| s.inventory()) != w.running[me].taken.unwrap().revision.0 {
+                    w.broken.push("exit acknowledged a stale inventory");
+                }
+                let expected = drafts(&docs);
+                drop(w);
+                finish(true);
                 drop(docs);
-                let again = {
-                    let mut world = held(world);
-                    if world.session != session {
-                        return;
-                    }
-                    let openings: Vec<i64> = world.texts.keys().copied().collect();
-                    openings.into_iter().for_each(|opening| world.leave(opening));
-                    (world.document, world.docs) = (None, None);
-                    world.session += 1;
-                    world.open_session();
-                    world.docs()
-                };
+                let mut w = held(world);
+                w.running[me].store = None;
+                let openings: Vec<i64> = w.texts.keys().copied().collect();
+                openings.into_iter().for_each(|opening| w.leave(opening));
+                (w.document, w.docs) = (None, None);
+                w.session += 1;
+                w.open_session();
+                let again = w.docs();
+                let occupied = w.running[other].store.is_some();
                 self.quiet.set(true);
-                let _ = again.restore();
+                let result = again.restore();
                 self.quiet.set(false);
-                held(world).came_back();
+                if occupied {
+                    assert!(result.is_err() && w.open().is_empty());
+                    assert_ne!(again.with(|s| s.drafts()).get("unread"), Some(&Value::Null));
+                    w.pending = Some(expected);
+                } else {
+                    w.restored(&expected, result.is_ok());
+                }
             }
             (_, None) => {}
         }
@@ -465,6 +746,15 @@ impl Side {
                 for op in task.ops {
                     steps.stop(At::Begin);
                     steps.run(op, &world);
+                    let mut w = held(&world);
+                    w.running[me].store = None;
+                    w.running[me].export = None;
+                    if w.running[1 - me].store.is_none() {
+                        if let Some(expected) = w.pending.take() {
+                            let ok = w.docs().restore().is_ok();
+                            w.restored(&expected, ok);
+                        }
+                    }
                 }
                 steps.world.borrow_mut().take();
                 drop(world);
@@ -530,7 +820,9 @@ fn play(
             _ => Now::Goes,
         };
         let mut world = held(&world);
-        world.look(side);
+        if at == At::Over {
+            world.look(side);
+        }
         world.now += 1;
         let what = if again { "" } else { "gives up, " };
         order += &format!(" {}:{what}{at:?}", ["A", "B"][side]);
@@ -540,9 +832,7 @@ fn play(
         world.broken.push("both sides wait for each other");
         return (order, world.broken);
     }
-    // The next save or exit of the session reads its log again, if it was not to be had before.
-    let _ = world.docs().restore();
-    world.came_back();
+    assert!(world.pending.is_none());
     world.end();
     (order, world.broken)
 }
@@ -555,16 +845,30 @@ fn walk(cases: &[([Task; 2], Start)]) -> (usize, Found) {
     let (next, runs) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let found = Mutex::new(BTreeMap::new());
     let work = || {
-        let journal = JournalStore::create(Box::new(MemDisk::new())).expect("an empty disk takes a session");
-        let k = common::kernel();
-        let secret = Secret::fixed([7; 32]);
-        let layer = CommandLayer::new(k.clone(), Table::h08(), secret, journal, "s1", k.solved(), ProtectedSet::none());
-        let layer = Arc::new(Mutex::new(layer));
+        let mut rig = Rig::new();
+        let mut count = 0;
+        let mut seeded = false;
         let sides = [Side::new(0), Side::new(1)];
         while let Some((tasks, start)) = cases.get(next.fetch_add(1, Ordering::SeqCst)) {
             let mut path = Vec::new();
             loop {
-                let (order, broken) = play(&sides, tasks, World::new(layer.clone(), *start), &mut path);
+                if count == 8000 {
+                    rig = Rig::new();
+                    count = 0;
+                }
+                // The pair walk starts undo with a legal move. Triples also try stale undo on
+                // the original empty journal, including stop/undo races with an export.
+                let seed = tasks[1].ops.len() == 1 && tasks.iter().any(|t| t.ops.contains(&Op::Undo));
+                if seed || seeded {
+                    let mut driver = Driver::new();
+                    if seed {
+                        driver.seed_move();
+                    }
+                    *rig.history.lock().unwrap() = driver;
+                    seeded = seed;
+                }
+                count += 1;
+                let (order, broken) = play(&sides, tasks, World::new(rig.clone(), *start), &mut path);
                 runs.fetch_add(1, Ordering::SeqCst);
                 for kind in broken {
                     let sides = format!("A {:?}, B {:?}", tasks[0].ops, tasks[1].ops);
@@ -581,7 +885,7 @@ fn walk(cases: &[([Task; 2], Start)]) -> (usize, Found) {
         }
     };
     std::thread::scope(|scope| {
-        for _ in 0..4 {
+        for _ in 0..6 {
             scope.spawn(work);
         }
     });
@@ -625,7 +929,7 @@ fn every_two_operations_in_the_gaps_of_a_third_keep_every_text() {
 
 /// The same with the steps of all three, in every order.
 #[test]
-#[ignore = "slow: 750,000 orders, about seven minutes; every_two_operations_in_the_gaps_of_a_third is the fast one"]
+#[ignore = "slow: all interleavings; every_two_operations_in_the_gaps_of_a_third is the fast one"]
 fn every_order_of_three_operations_keeps_every_text() {
     holds(&threes(false), 100_000);
 }
@@ -634,7 +938,7 @@ fn every_order_of_three_operations_keeps_every_text() {
 fn threes(whole: bool) -> Vec<([Task; 2], Start)> {
     let mut cases = Vec::new();
     for start in STARTS {
-        for one in OPS.iter().filter(|op| !matches!(op, Op::Edit | Op::Revert | Op::Close)) {
+        for one in OPS.iter().filter(|op| !matches!(op, Op::Edit | Op::Revert | Op::Close | Op::Stop | Op::Undo)) {
             for second in OPS {
                 for third in OPS {
                     let long = Task { ops: vec![*one], whole: false };
@@ -644,4 +948,73 @@ fn threes(whole: bool) -> Vec<([Task; 2], Start)> {
         }
     }
     cases
+}
+
+#[test]
+fn r4_10_equal_revision_is_not_a_later_snapshot() {
+    let mut world = World::new(Rig::new(), Start::Opened);
+    world.running[0].taken = world.told[FILE].taken;
+    world.running[0].waited = true;
+    world.files.put(FILE, b"different");
+    world.look(0);
+    assert!(!world.broken.is_empty());
+    let item = |owner, n| Some(Taken { owner, revision: (n, 0) });
+    for owner in [Owner::Text(0, 1), Owner::Session(0)] {
+        let (old, new) = (item(owner, 1), item(owner, 2));
+        assert!(later(true, old, new));
+        assert!(!later(false, old, new));
+        assert!(!later(true, old, old));
+        assert!(!later(true, old, item(Owner::Text(0, 2), 3)));
+        assert!(!later(true, old, item(Owner::Text(1, 1), 3)));
+        assert!(!later(true, old, item(Owner::Session(1), 3)));
+        assert!(!later(true, old, None), "an export has no turn");
+    }
+}
+
+#[test]
+fn r4_11_stale_internal_log_is_detected() {
+    let rig = Rig::new();
+    let mut world = World::new(rig.clone(), Start::Opened);
+    world.own.put(LOG, b"stale");
+    world.look(0);
+    world.end();
+    assert!(!world.broken.is_empty());
+
+    let mut world = World::new(rig.clone(), Start::Opened);
+    world.running[0].published = world.files.get(FILE);
+    world.export_result(0, None);
+    assert_eq!(world.broken.len(), 1, "publication after cancellation");
+    world.export_result(
+        0,
+        Some(json::object([("file", text(FILE)), ("format", text("c600log")), ("sha256", text("wrong"))])),
+    );
+    assert_eq!(world.broken.len(), 2, "a false digest");
+    let mut world = World::new(rig, Start::Opened);
+    let expected = vec![(FILE.to_owned(), FIRST.to_vec())];
+    world.restored(&expected, false);
+    world.restored(&expected, true);
+    assert_eq!(world.broken.len(), 1, "a successful retry must not hide a failed first restore");
+}
+
+/// Inject the observable effects of R3-01 and R3-02 into the walk's own checks.
+#[test]
+fn late_export_and_clean_close_mutations_are_detected() {
+    let rig = Rig::new();
+    let mut world = World::new(rig.clone(), Start::Opened);
+    world.running[0].admitted = world.now;
+    world.now += 1;
+    world.running[1].admitted = world.now;
+    world.files.put(FILE, b"saved");
+    world.tell(1, FILE, &c600_digest::sha256_hex(b"saved"));
+    world.files.put(FILE, b"older export");
+    world.look(0);
+    assert_eq!(world.broken.len(), 1);
+
+    let mut world = World::new(rig, Start::Opened);
+    let mut docs = world.docs();
+    docs.close(FILE, false).unwrap();
+    world.leave(1);
+    world.files.put(FILE, b"late save after revert");
+    world.end();
+    assert!(world.broken.contains(&"a text is lost"));
 }

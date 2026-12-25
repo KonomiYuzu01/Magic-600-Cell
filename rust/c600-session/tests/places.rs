@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use c600_command::{
     code, Caller, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table,
@@ -18,7 +18,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::disk::MemDisk;
 use c600_session::documents::{
-    on_points, DocumentStore, FilePlace, Files, Folders, FsFiles, MemFiles, Places, Point, SharedDocuments,
+    on_points, DocumentStore, FilePlace, Files, Folders, FsFiles, MemFiles, Place, Places, Point, SharedDocuments,
 };
 use c600_session::JournalStore;
 
@@ -86,11 +86,18 @@ struct Gated<F> {
     reading: Gate,
     writing: Gate,
     written: Gate,
+    lookup: Gate,
 }
 
 impl<F: Files> Gated<F> {
     fn new(files: F) -> Gated<F> {
-        Gated { files, reading: Gate::default(), writing: Gate::default(), written: Gate::default() }
+        Gated {
+            files,
+            reading: Gate::default(),
+            writing: Gate::default(),
+            written: Gate::default(),
+            lookup: Gate::default(),
+        }
     }
 }
 
@@ -99,12 +106,8 @@ impl<F: Files> Files for Gated<F> {
         self.files.read(file)
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.files.write(file, bytes)
-    }
-
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
-        self.files.create(file, bytes)
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -112,6 +115,10 @@ impl<F: Files> Files for Gated<F> {
     }
 
     fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
+        if !make && file == SESSION_FILE && *self.lookup.at() == At::Armed {
+            self.lookup.pass();
+            return Err(Error::new(code::ARGUMENT_FORM, "log lookup failed"));
+        }
         self.files.place(file, make)
     }
 
@@ -120,9 +127,9 @@ impl<F: Files> Files for Gated<F> {
         self.files.read_at(file, place)
     }
 
-    fn write_at(&self, file: &str, place: &FilePlace, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         self.writing.pass();
-        self.files.write_at(file, place, bytes, &mut || {
+        self.files.write_at(place, bytes, &mut || {
             published();
             self.written.pass();
         })
@@ -392,15 +399,16 @@ impl Files for Full {
         self.files.read(file)
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        let file = place.name();
         match *self.full.at() {
-            At::Open => self.files.write(file, bytes),
+            At::Open => self.files.write_at(place, bytes, published),
             _ => Err(Error::new(c600_session::code::DISK_FULL, format!("`{file}` was not written: the disk is full"))),
         }
     }
 
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
-        self.files.create(file, bytes)
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -563,6 +571,7 @@ fn an_exit_waits_for_no_other_folder_and_never_without_a_limit() {
 /// The files of a disk whose jobs stop when a file has its name and its folder is about to be looked at once more.
 #[derive(Clone)]
 struct Checked {
+    point: Point,
     files: Folders,
     checks: Gate,
 }
@@ -572,12 +581,8 @@ impl Files for Checked {
         self.files.read(file)
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.files.write(file, bytes)
-    }
-
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
-        self.files.create(file, bytes)
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -588,9 +593,9 @@ impl Files for Checked {
         self.files.place(file, make)
     }
 
-    fn write_at(&self, file: &str, place: &FilePlace, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
-        stop_at(Point::Checks, &self.checks);
-        self.files.write_at(file, place, bytes, published)
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        stop_at(self.point, &self.checks);
+        self.files.write_at(place, bytes, published)
     }
 }
 
@@ -603,7 +608,7 @@ fn an_export_is_told_at_its_name_and_a_moved_folder_later() {
     drop(disk.folders);
     let folders = Folders::new(&disk.root.join("session")).unwrap();
     folders.grant(&disk.root.join("logs")).unwrap();
-    let files = Checked { files: folders.clone(), checks: Gate::default() };
+    let files = Checked { point: Point::Checks, files: folders.clone(), checks: Gate::default() };
     let mut f = Served::new(files.clone());
     files.checks.set(At::Armed);
     let export = f.export("logs/deep/x.c600log");
@@ -645,10 +650,10 @@ fn an_export_is_told_at_its_name_and_a_moved_folder_later() {
     assert!(moved.get("message").and_then(Value::as_str).unwrap().contains("a folder that has been moved"));
 }
 
-/// R3-07: whoever holds the store does not wait for a turn: the save that has it needs the store to end. It is refused as
+/// A second save waits outside the store for at most the turn bound. It is refused as
 /// busy, and the save that is under way ends.
 #[test]
-fn a_save_that_holds_the_store_waits_for_no_other() {
+fn a_second_save_waits_only_for_the_turn_bound() {
     let (files, own) = (Gated::new(MemFiles::new()), Gated::new(MemFiles::new()));
     files.files.put("a.6cs", b"one");
     let mut store = store(&layer(), files.clone());
@@ -663,13 +668,11 @@ fn a_save_that_holds_the_store_waits_for_no_other() {
             }
             let (mut saving, named) = (docs.clone(), document.to_owned());
             let first = gate.stop(move || saving.save(&named));
-            let (busy, named) = (docs.clone(), document.to_owned());
-            let answer = ends(move || {
-                busy.with(|store| match what {
-                    "save" => store.save(&named),
-                    "save_as" => store.save_as(&named, "b.6cs"),
-                    _ => store.exit(),
-                })
+            let (mut busy, named) = (docs.clone(), document.to_owned());
+            let answer = ends(move || match what {
+                "save" => busy.save(&named),
+                "save_as" => busy.save_as(&named, "b.6cs"),
+                _ => busy.exit(),
             });
             let answer = answer.unwrap_or_else(|| panic!("{what} of {document} waits for a turn and holds the store"));
             assert_eq!(refusal(answer), code::LANE_FULL, "{what} of {document}");
@@ -891,18 +894,15 @@ impl Files for Moving {
         self.0.read(file)
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.0.write(file, bytes)
-    }
-
-    fn write_at(&self, file: &str, place: &FilePlace, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
-        self.0.write_at(file, place, bytes, published)?;
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        let file = place.name().to_owned();
+        self.0.write_at(place, bytes, published)?;
         let detail = format!("`{file}` was written to a folder that has been moved");
         Err(Error::new(c600_session::code::DISK_FULL, detail))
     }
 
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
-        self.0.create(file, bytes)
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.0.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -1008,8 +1008,9 @@ fn a_log_that_does_not_read_is_kept_and_not_written_over() {
     // A file system error says nothing about the log: it stays, and so does the session's exit until it reads.
     let held = Held { files: own.clone(), held: Gate::default() };
     held.held.set(At::Armed);
-    let mut docs = session(MemFiles::new(), &MemFiles::new(), &Places::default());
-    docs.with(|store| store.set_session_files(Box::new(held.clone())));
+    let mut store = store(&layer(), MemFiles::new());
+    store.set_session_files(Box::new(held.clone()));
+    let mut docs = SharedDocuments::new(store);
     assert_eq!(refusal(docs.restore()), code::ARGUMENT_FORM);
     assert!(docs.with(|store| store.drafts()).get("unread").is_some_and(|unread| *unread != Value::Null));
     assert_eq!(refusal(docs.exit()), code::ARGUMENT_FORM);
@@ -1029,6 +1030,10 @@ struct Held {
 }
 
 impl Files for Held {
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        self.files.write_at(place, bytes, published)
+    }
+
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
         match *self.held.at() {
             At::Open => self.files.read(file),
@@ -1036,12 +1041,8 @@ impl Files for Held {
         }
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.files.write(file, bytes)
-    }
-
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
-        self.files.create(file, bytes)
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -1087,6 +1088,7 @@ fn an_exit_whose_chosen_log_is_refused_uses_the_sessions_own() {
 #[test]
 fn an_export_is_told_when_its_file_has_its_name() {
     let files = Gated::new(MemFiles::new());
+    const LONG: Duration = Duration::from_secs(30);
     let mut layer = layer();
     let docs = SharedDocuments::new(store(&layer, files.clone()));
     layer.set_documents(Box::new(docs.clone()));
@@ -1100,9 +1102,10 @@ fn an_export_is_told_when_its_file_has_its_name() {
         assert!(matches!(started.status, Status::Running(_)), "{:?}", started.status);
         started
     };
-    // The jobs of the layer until this one's answer is there, for a while at most.
-    let answer = |layer: &mut CommandLayer<JournalStore>, started: &c600_command::Receipt| {
-        for _ in 0..500 {
+    // The jobs of the layer until this one's answer is there, for `limit` at most.
+    let answer = |layer: &mut CommandLayer<JournalStore>, started: &c600_command::Receipt, limit: Duration| {
+        let until = Instant::now() + limit;
+        while Instant::now() < until {
             layer.run_jobs();
             let receipt = layer.kernel_outcome(&Caller::Shell, &started.command, &started.request);
             if let Status::Completed(done) = &receipt.status {
@@ -1114,15 +1117,264 @@ fn an_export_is_told_when_its_file_has_its_name() {
     };
     files.written.set(At::Armed);
     let first = export(&mut layer, "a.c600log");
-    let told = answer(&mut layer, &first).expect("the export is told while its thread is still at work");
+    let told = answer(&mut layer, &first, LONG).expect("the export is told while its thread is still at work");
     let stopped = files.written.wait(At::Stopped, true, Duration::from_secs(30));
     assert!(stopped, "the thread is past the publication and still at work");
     let bytes = files.files.get("a.c600log").unwrap();
     assert_eq!(told.get("file"), Some(&text("a.c600log")));
     assert_eq!(told.get("sha256"), Some(&text(&c600_digest::sha256_hex(&bytes))));
     let second = export(&mut layer, "b.c600log");
-    assert_eq!(answer(&mut layer, &second), None, "one thread runs the jobs");
+    // Well below the time after which a waiting export is refused as busy.
+    assert_eq!(answer(&mut layer, &second, Duration::from_millis(200)), None, "one thread runs the jobs");
     files.written.go();
-    let second = answer(&mut layer, &second).expect("the second export runs once the first thread has ended");
+    let second = answer(&mut layer, &second, LONG).expect("the second export runs once the first thread has ended");
     assert_eq!(second.get("file"), Some(&text("b.c600log")));
+}
+
+#[test]
+fn r4_01_preservation_skips_a_reserved_name() {
+    let files = MemFiles::new();
+    let mut docs = SharedDocuments::new(store(&layer(), files.clone()));
+    let mut log = docs.session().unwrap();
+    log.documents.push(c600_log::OpenDocument {
+        identity: c600_log::DocumentIdentity::Untitled("unknown".into()),
+        kind: "sketch".into(),
+        contents: b"only copy".to_vec(),
+        dirty: true,
+        saved: None,
+    });
+    let bytes = c600_log::write(&log).unwrap();
+    files.put(SESSION_FILE, &bytes);
+    let dest = "session.unread-1.c600log";
+    let reserved = docs.reserve(LogFormat::Log, dest).unwrap();
+    docs.restore().unwrap();
+    docs.export_reserved(&reserved).unwrap();
+    assert!(files.get("session.unread-2.c600log") == Some(bytes));
+}
+
+#[test]
+fn r4_01_checkpoint_skips_a_reserved_name() {
+    let files = MemFiles::new();
+    let mut docs = SharedDocuments::new(store(&layer(), files.clone()));
+    let dest = "session.checkpoint-1.c600log";
+    let reserved = docs.reserve(LogFormat::Log, dest).unwrap();
+    let kept = docs.checkpoint().unwrap();
+    let before = files.get(&kept).unwrap();
+    script(&mut docs, b"new");
+    docs.export_reserved(&reserved).unwrap();
+    assert!(files.get(&kept) == Some(before));
+    assert_eq!(kept, "session.checkpoint-2.c600log");
+}
+
+#[test]
+fn r4_02_failed_lookup_cannot_give_away_the_log() {
+    for export in [false, true] {
+        let files = Gated::new(MemFiles::new());
+        let places = Places::default();
+        let mut first = session(files.files.clone(), &files.files, &places);
+        script(&mut first, b"only copy");
+        first.exit().unwrap();
+        let before = files.files.get(SESSION_FILE).unwrap();
+        let mut second = store(&layer(), files.clone());
+        second.set_places(places);
+        let job = files.lookup.stop(move || {
+            if export {
+                second.export(LogFormat::Log, SESSION_FILE)
+            } else {
+                second.save_as(SESSION_DOCUMENT, SESSION_FILE)
+            }
+        });
+        drop(first);
+        files.lookup.go();
+        let result = job.join().unwrap();
+        assert!(files.files.get(SESSION_FILE) == Some(before));
+        assert_eq!(refusal(result), code::ARGUMENT_FORM);
+    }
+}
+
+#[test]
+fn r4_03_an_unowned_absence_is_never_cached() {
+    let files = MemFiles::new();
+    let places = Places::default();
+    let open = || session(files.clone(), &files, &places);
+    let mut first = open();
+    let mut second = open();
+    first.restore().unwrap();
+    let observed = second.restore();
+    let draft = script(&mut first, b"A");
+    first.exit().unwrap();
+    drop(first);
+    second.exit().unwrap();
+    drop(second);
+    let third = open();
+    third.restore().unwrap();
+    assert_eq!(field(&third, &draft, "contents"), text("A"));
+    assert!(observed.is_err());
+}
+
+#[test]
+fn r4_04_reserved_exports_cannot_be_redirected() {
+    let disk = Disk::new("binding");
+    for fs in [false, true] {
+        let mem = MemFiles::new();
+        let open = || if fs { alone(FsFiles::new(&disk.root.join("logs")).unwrap()) } else { alone(mem.clone()) };
+        let mut issuer = open();
+        let mut other = open();
+        let reserved = issuer.reserve(LogFormat::Log, "first.c600log").unwrap();
+        assert!(other.export_reserved(&reserved).is_err());
+        assert!(mem.get("first.c600log").is_none() && !disk.root.join("logs/first.c600log").exists());
+        // There is no argument left with which to substitute a different destination or format.
+        let answer = issuer.export_reserved(&reserved).unwrap();
+        assert_eq!(answer.get("file"), Some(&text("first.c600log")));
+        assert_eq!(answer.get("format"), Some(&text(LogFormat::Log.name())));
+        let bytes = if fs { disk.get("logs/first.c600log") } else { mem.get("first.c600log").unwrap() };
+        assert_eq!(answer.get("sha256"), Some(&text(&c600_digest::sha256_hex(&bytes))));
+        assert!(issuer.export_reserved(&reserved).is_err());
+    }
+    disk.end();
+}
+
+#[test]
+fn r4_05_exit_rechecks_the_entire_inventory() {
+    for close in [false, true] {
+        let (files, own) = (MemFiles::new(), MemFiles::new());
+        files.put("a.6cs", b"saved");
+        let mut docs = session(files.clone(), &own, &Places::default());
+        let a = id(&docs.open("a.6cs").unwrap());
+        docs.with(|s| s.edit(&a, b"obsolete")).unwrap();
+        let draft = script(&mut docs, b"survives");
+        let (gate, mut exiting) = (Gate::default(), docs.clone());
+        let point = gate.clone();
+        let job = gate.stop(move || {
+            stop_at(Point::Taken, &point);
+            exiting.exit()
+        });
+        docs.with(|s| s.edit(&a, b"saved")).unwrap();
+        if close {
+            docs.close(&a, false).unwrap();
+        }
+        gate.go();
+        let answer = job.join().unwrap().unwrap();
+        let log = c600_log::read(&own.get(SESSION_FILE).unwrap()).unwrap();
+        assert!(log.documents.iter().all(|d| d.contents != b"obsolete"));
+        assert_eq!(log.documents.len(), if close { 1 } else { 2 });
+        assert_eq!(answer.get("documents"), Some(&Value::Int(log.documents.len() as i64)));
+        drop(docs);
+        let next = session(files, &own, &Places::default());
+        next.restore().unwrap();
+        assert_eq!(next.with(|s| s.open_documents().len()), 1);
+        assert_eq!(field(&next, &draft, "contents"), text("survives"));
+    }
+}
+
+fn failed_exit(internal: bool) {
+    let full = || Full { files: MemFiles::new(), full: Gate::default() };
+    let (own, chosen) = (full(), full());
+    let mut layer = layer();
+    let mut store = store(&layer, chosen.clone());
+    store.set_session_files(Box::new(own.clone()));
+    let mut docs = SharedDocuments::new(store);
+    layer.set_documents(Box::new(docs.clone()));
+    docs.save_as(SESSION_DOCUMENT, "mine.c600log").unwrap();
+    let old = chosen.files.get("mine.c600log").unwrap();
+    script(&mut docs, b"only here");
+    if internal {
+        own.full.set(At::Armed);
+    } else {
+        chosen.full.set(At::Armed);
+    }
+    let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
+    let receipt = shell.invoke(&mut layer, "app.exit", json::object([])).unwrap();
+    assert_eq!(layer.outcome(&receipt.command, &receipt.request).unwrap(), receipt);
+    let Status::Refused(error) = receipt.status else { panic!("{:?}", receipt.status) };
+    assert_eq!(error.code, c600_session::code::DISK_FULL);
+    assert!(chosen.files.get("mine.c600log") == Some(old));
+    if internal {
+        assert!(own.files.get(SESSION_FILE).is_none());
+    } else {
+        let bytes = own.files.get(SESSION_FILE).unwrap();
+        assert_eq!(c600_log::read(&bytes).unwrap().documents[0].contents, b"only here");
+        assert!(
+            error.detail.contains(SESSION_FILE)
+                && error.detail.contains("mine.c600log")
+                && error.detail.contains(&c600_digest::sha256_hex(&bytes)),
+            "{}",
+            error.detail
+        );
+    }
+}
+
+#[test]
+fn r4_06_internal_failure_stops_exit() {
+    failed_exit(true);
+}
+#[test]
+fn r4_06_partial_exit_reports_both_files() {
+    failed_exit(false);
+}
+
+#[test]
+fn r4_07_retirement_reconciles_a_publication() {
+    for point in [Point::Named, Point::Names] {
+        let disk = Disk::new("retiring");
+        let files = Checked { point, files: disk.folders.clone(), checks: Gate::default() };
+        let mut f = Served::new(files.clone());
+        files.checks.set(At::Armed);
+        let export = f.export("logs/deep/x.c600log");
+        f.layer.run_jobs();
+        assert!(files.checks.wait(At::Stopped, true, Duration::from_secs(10)));
+        f.layer.end_document_jobs();
+        let at_end = f.outcome(&export);
+        files.checks.go();
+        for _ in 0..500 {
+            f.layer.run_jobs();
+            if matches!(f.outcome(&export), Status::Completed(_)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let answer = f.answer(&export);
+        assert_eq!(answer.get("sha256"), Some(&text(&c600_digest::sha256_hex(&disk.get("logs/deep/x.c600log")))));
+        if point == Point::Named {
+            assert!(matches!(at_end, Status::Completed(_)));
+        }
+        drop((files, f));
+        disk.end();
+    }
+}
+
+#[test]
+fn r4_08_a_busy_worker_releases_the_next_destination() {
+    let files = Gated::new(MemFiles::new());
+    let mut f = Served::new(files.clone());
+    files.written.set(At::Armed);
+    let first = f.export("a.c600log");
+    f.layer.run_jobs();
+    assert!(files.written.wait(At::Stopped, true, Duration::from_secs(10)));
+    assert!(matches!(f.finish(&first), Status::Completed(_)));
+    let second = f.export("b.c600log");
+    f.layer.run_jobs();
+    std::thread::sleep(Duration::from_millis(2100));
+    f.layer.run_jobs();
+    let outcome = f.outcome(&second);
+    let free = f.docs.reserve(LogFormat::Log, "b.c600log").is_ok();
+    files.written.go();
+    assert!(matches!(outcome,Status::Failed(ref error) if error.code == code::LANE_FULL), "{outcome:?}");
+    assert!(free && f.layer.live_jobs().is_empty());
+}
+
+#[test]
+fn r4_09_a_direct_save_does_not_hold_the_store() {
+    let files = Gated::new(MemFiles::new());
+    let mut docs = alone(files.clone());
+    let id = script(&mut docs, b"draft");
+    let mut saving = docs.clone();
+    let job = files.writing.stop(move || saving.save_as(&id, "a.6cs"));
+    let (tx, rx) = channel();
+    let exit = std::thread::spawn(move || tx.send(docs.exit()));
+    let result = rx.recv_timeout(Duration::from_secs(3));
+    files.writing.go();
+    job.join().unwrap().unwrap();
+    exit.join().unwrap().unwrap();
+    result.expect("exit blocked on an unrelated save").unwrap();
 }

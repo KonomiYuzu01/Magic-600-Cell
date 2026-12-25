@@ -9,20 +9,22 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Barrier, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Barrier};
 use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, ImportPlan, JobEnd, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind,
-    DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
-    SESSION_DOCUMENT, WHOLE_SESSION,
+    HeadlessFrames, JobEnd, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT,
+    WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::{CursorAction, DocumentIdentity, MoveAction};
 use c600_session::disk::MemDisk;
-use c600_session::documents::{session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, SharedDocuments};
+use c600_session::documents::{
+    session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, Place, Places, SharedDocuments,
+};
 use c600_session::JournalStore;
 
 const SECRET: [u8; 32] = [7; 32];
@@ -32,6 +34,21 @@ const LOG_SUFFIX: &str = ".c600log";
 /// PS1.2's code for bytes that are no longer the checked ones.
 const DIGEST_MISMATCH: &str = "PS1:input.digest_mismatch";
 
+// Low-level filesystem tests have no document store. Reserve in their own isolated table.
+trait FixtureFiles: Files + Sized {
+    fn replace_fixture(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+        let place = Places::default().acquire(self, name)?.unwrap();
+        self.write_at(place, bytes, &mut || ())
+    }
+
+    fn create_fixture(&self, name: &str, bytes: &[u8]) -> Result<bool, Error> {
+        let place = Places::default().acquire(self, name)?.unwrap();
+        self.create(&place, bytes)
+    }
+}
+
+impl<T: Files> FixtureFiles for T {}
+
 fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
@@ -40,62 +57,20 @@ fn word(letters: &[i64]) -> Value {
     json::parse(format!(r#"[{{"kind": "word", "moves": {letters:?}}}]"#).as_bytes()).unwrap()
 }
 
-/// The document service, shared with the test after the layer took it, so the test can play the host's editor.
-#[derive(Clone)]
-struct Shared(Arc<Mutex<DocumentStore>>);
-
-impl Shared {
-    fn with<T>(&self, f: impl FnOnce(&mut DocumentStore) -> T) -> T {
-        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-}
-
-impl Documents for Shared {
-    fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> {
-        self.with(|s| s.create(kind))
-    }
-    fn open(&mut self, file: &str) -> Result<Value, Error> {
-        self.with(|s| s.open(file))
-    }
-    fn save(&mut self, document: &str) -> Result<Value, Error> {
-        self.with(|s| s.save(document))
-    }
-    fn save_as(&mut self, document: &str, destination: &str) -> Result<Value, Error> {
-        self.with(|s| s.save_as(document, destination))
-    }
-    fn compile(&mut self, document: &str) -> Result<Value, Error> {
-        self.with(|s| s.compile(document))
-    }
-    fn close(&mut self, document: &str, discard: bool) -> Result<Value, Error> {
-        self.with(|s| s.close(document, discard))
-    }
-    fn check(&mut self, file: &str) -> Result<Value, Error> {
-        self.with(|s| s.check(file))
-    }
-    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
-        self.with(|s| s.export(format, destination))
-    }
-    fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
-        self.with(|s| s.import_plan(checked))
-    }
-    fn checkpoint(&mut self) -> Result<String, Error> {
-        self.with(|s| s.checkpoint())
-    }
-    fn exit(&mut self) -> Result<Value, Error> {
-        self.with(|s| s.exit())
-    }
-}
-
 struct Fixture {
     layer: CommandLayer<JournalStore>,
     shell: Shell,
     frames: HeadlessFrames,
-    docs: Shared,
+    docs: SharedDocuments,
 }
 
 /// A session at the solved state on a fresh memory disk, with the document service over `files` installed and
 /// `preferences` current.
 fn fixture(files: &MemFiles, preferences: &str) -> Fixture {
+    installed(files, preferences, None)
+}
+
+fn installed(files: &MemFiles, preferences: &str, own: Option<&MemFiles>) -> Fixture {
     let k = common::kernel();
     let store = JournalStore::create(Box::new(MemDisk::new())).expect("an empty disk takes a session");
     let reader = store.history_reader();
@@ -110,7 +85,10 @@ fn fixture(files: &MemFiles, preferences: &str) -> Fixture {
     );
     let mut service = DocumentStore::new(k, Table::h08(), reader, Box::new(files.clone()), SESSION_FILE);
     service.set_preferences(Some(preferences.to_owned()));
-    let docs = Shared(Arc::new(Mutex::new(service)));
+    if let Some(own) = own {
+        service.set_session_files(Box::new(own.clone()));
+    }
+    let docs = SharedDocuments::new(service);
     layer.set_documents(Box::new(docs.clone()));
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new(), docs }
 }
@@ -289,7 +267,7 @@ fn a_log_import_keeps_the_preferences_writes_its_checkpoint_and_undoes() {
     let mut a = fixture(&files, r#"{"theme":"theirs"}"#);
     a.commit(&[1, 2]);
     a.commit(&[3]);
-    let exported = a.docs.with(|s| s.export(LogFormat::Log, LOG_FILE)).unwrap();
+    let exported = a.docs.export(LogFormat::Log, LOG_FILE).unwrap();
     assert_eq!(exported.get("file"), Some(&text(LOG_FILE)));
 
     let mut b = fixture(&files, r#"{"theme":"mine"}"#);
@@ -329,7 +307,7 @@ fn a_log_import_keeps_the_preferences_writes_its_checkpoint_and_undoes() {
     let last = history.transactions.last().unwrap();
     assert_eq!((last.kind, last.row.as_str()), (TransactionKind::Commit, LOG_IMPORT_ROW));
     assert_eq!(b.docs.with(|s| s.preferences().map(str::to_owned)), Some(r#"{"theme":"mine"}"#.to_owned()));
-    let session = b.docs.with(|s| s.session()).unwrap();
+    let session = b.docs.session().unwrap();
     assert_eq!(session.preferences.as_deref(), Some(r#"{"theme":"mine"}"#), "the current preferences are kept");
     assert_eq!(compiled_state(&c600_log::write(&session).unwrap()), Some(b.digest()));
 
@@ -387,20 +365,27 @@ struct Unreadable {
 impl Files for Unreadable {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
         if file == self.held {
-            return Err(Error::new(c600_command::code::ARGUMENT_FORM, format!("`{file}` does not read: access denied")));
+            return Err(Error::new(
+                c600_command::code::ARGUMENT_FORM,
+                format!("`{file}` does not read: access denied"),
+            ));
         }
         self.files.read(file)
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.files.write(file, bytes)
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        self.files.write_at(place, bytes, published)
     }
 
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        let file = place.name();
         if file == self.held {
-            return Err(Error::new(c600_command::code::ARGUMENT_FORM, format!("`{file}` does not read: access denied")));
+            return Err(Error::new(
+                c600_command::code::ARGUMENT_FORM,
+                format!("`{file}` does not read: access denied"),
+            ));
         }
-        self.files.create(file, bytes)
+        self.files.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -443,11 +428,11 @@ fn refusal<T: std::fmt::Debug>(answer: Result<T, Error>) -> &'static str {
 fn a_file_is_created_only_under_a_name_that_nothing_has() {
     let root = empty("create");
     let files = FsFiles::new(&root).unwrap();
-    assert!(files.create("saves/a.c600log", b"one").unwrap());
-    assert!(!files.create("saves/a.c600log", b"two").unwrap());
+    assert!(files.create_fixture("saves/a.c600log", b"one").unwrap());
+    assert!(!files.create_fixture("saves/a.c600log", b"two").unwrap());
     assert_eq!(files.read("saves/a.c600log").unwrap(), b"one");
     std::fs::create_dir(root.join("saves/b.c600log")).unwrap();
-    assert!(files.create("saves/b.c600log", b"three").is_err());
+    assert!(files.create_fixture("saves/b.c600log", b"three").is_err());
     assert!(root.join("saves/b.c600log").is_dir());
     drop(files);
     std::fs::remove_dir_all(root).unwrap();
@@ -483,7 +468,7 @@ fn documents_are_reached_only_in_open_folders_and_never_in_a_session() {
     assert_eq!(folders.grant(&logs).unwrap(), "logs", "an open folder keeps its name");
     assert_eq!(folders.grant(&more).unwrap(), "logs-2");
     assert_eq!(folders.names(), ["logs", "logs-2"]);
-    files.write("logs/deep/a.6cs", b"one").unwrap();
+    files.replace_fixture("logs/deep/a.6cs", b"one").unwrap();
     assert_eq!(files.read("logs/deep/a.6cs").unwrap(), b"one");
     assert_eq!(std::fs::read(logs.join("deep/a.6cs")).unwrap(), b"one");
     assert!(!logs.join("deep/a.6cs.partial").exists());
@@ -500,8 +485,8 @@ fn documents_are_reached_only_in_open_folders_and_never_in_a_session() {
     ];
     for name in &names {
         assert!(files.read(name).is_err(), "{name}");
-        assert!(files.write(name, b"two").is_err(), "{name}");
-        assert!(files.create(name, b"two").is_err(), "{name}");
+        assert!(files.replace_fixture(name, b"two").is_err(), "{name}");
+        assert!(files.create_fixture(name, b"two").is_err(), "{name}");
     }
     assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
     // A file system that takes either case still gives a file one name.
@@ -511,7 +496,7 @@ fn documents_are_reached_only_in_open_folders_and_never_in_a_session() {
     std::fs::write(logs.join("s3/journal"), b"j").unwrap();
     std::fs::write(logs.join("s3/lock"), b"").unwrap();
     assert_eq!(refusal(files.read("logs/s3/journal")), c600_command::code::NOT_GRANTED);
-    assert_eq!(refusal(files.write("logs/s3/a.6cs", b"x")), c600_command::code::NOT_GRANTED);
+    assert_eq!(refusal(files.replace_fixture("logs/s3/a.6cs", b"x")), c600_command::code::NOT_GRANTED);
     drop((folders, files));
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -521,8 +506,7 @@ fn documents_are_reached_only_in_open_folders_and_never_in_a_session() {
 #[test]
 fn the_sessions_log_and_checkpoints_lie_apart_from_the_documents() {
     let (files, own) = (MemFiles::new(), MemFiles::new());
-    let mut f = fixture(&files, "{}");
-    f.docs.with(|s| s.set_session_files(Box::new(own.clone())));
+    let mut f = installed(&files, "{}", Some(&own));
     f.commit(&[1]);
     f.press(EXIT_ROW, json::object([]));
     assert!(own.get(SESSION_FILE).is_some() && files.get(SESSION_FILE).is_none());
@@ -530,7 +514,7 @@ fn the_sessions_log_and_checkpoints_lie_apart_from_the_documents() {
     let saved = f.press("file.document.save_as", args);
     assert_eq!(f.answer(&saved).get("file"), Some(&text("logs/mine.c600log")));
     assert_eq!(f.docs.with(|s| s.session_file().to_owned()), "logs/mine.c600log");
-    let checkpoint = f.docs.with(|s| s.checkpoint()).unwrap();
+    let checkpoint = f.docs.checkpoint().unwrap();
     assert_eq!(checkpoint, SESSION_FILE.replace(LOG_SUFFIX, ".checkpoint-1.c600log"));
     assert!(own.get(&checkpoint).is_some() && files.get(&checkpoint).is_none());
 }
@@ -631,7 +615,7 @@ fn a_folder_that_was_replaced_is_refused_and_never_followed() {
             let moved = std::fs::rename(root.join(from), root.join("moved"));
             assert_eq!(moved.is_ok(), cfg!(unix), "{case}: {moved:?}");
             if moved.is_err() {
-                files.write("logs/a.6cs", b"mine still").unwrap();
+                files.replace_fixture("logs/a.6cs", b"mine still").unwrap();
                 assert_eq!(files.read("logs/a.6cs").unwrap(), b"mine still", "{case}");
                 drop((folders, files));
                 std::fs::rename(root.join(from), root.join("moved")).expect("a closed folder moves");
@@ -646,8 +630,8 @@ fn a_folder_that_was_replaced_is_refused_and_never_followed() {
             let there = if linked { root.join("elsewhere") } else { root.join("home") };
             let before = entries(&there);
             assert!(files.read("logs/a.6cs").is_err(), "{case}: read");
-            assert!(files.write("logs/a.6cs", b"written").is_err(), "{case}: write");
-            assert!(files.create("logs/b.6cs", b"written").is_err(), "{case}: create");
+            assert!(files.replace_fixture("logs/a.6cs", b"written").is_err(), "{case}: write");
+            assert!(files.create_fixture("logs/b.6cs", b"written").is_err(), "{case}: create");
             assert_eq!(entries(&there), before, "{case}");
             std::fs::remove_dir_all(&root).unwrap();
         }
@@ -666,8 +650,8 @@ fn a_sessions_files_lie_in_a_plain_folder_in_it() {
     let saves = session.join("saves");
     let gone = || std::fs::remove_dir(&saves).or_else(|_| std::fs::remove_file(&saves)).unwrap();
     let refused = |files: &FsFiles, case: &str| {
-        assert!(files.write("a.c600log", b"two").is_err(), "{case}");
-        assert!(files.create("b.c600log", b"two").is_err(), "{case}");
+        assert!(files.replace_fixture("a.c600log", b"two").is_err(), "{case}");
+        assert!(files.create_fixture("b.c600log", b"two").is_err(), "{case}");
         assert_eq!(entries(&other), [(other.join("mark"), Some(Vec::new()))], "{case}");
     };
     let files = FsFiles::inside(&session, "saves").unwrap();
@@ -682,7 +666,7 @@ fn a_sessions_files_lie_in_a_plain_folder_in_it() {
     assert!(FsFiles::inside(&session, "saves").is_err());
     gone();
 
-    files.write("a.c600log", b"one").unwrap();
+    files.replace_fixture("a.c600log", b"one").unwrap();
     assert_eq!(files.read("a.c600log").unwrap(), b"one");
     let moved = std::fs::rename(&saves, root.join("moved"));
     assert_eq!(moved.is_ok(), cfg!(unix), "Windows keeps the open folder in its place: {moved:?}");
@@ -693,7 +677,7 @@ fn a_sessions_files_lie_in_a_plain_folder_in_it() {
         lead(&saves, &other);
         refused(&files, "a link");
     } else {
-        files.write("a.c600log", b"two").unwrap();
+        files.replace_fixture("a.c600log", b"two").unwrap();
     }
     drop(files);
     std::fs::remove_dir_all(root).unwrap();
@@ -710,8 +694,8 @@ fn a_save_touches_no_file_but_its_target() {
     // A folder stands where the second save goes, so its last step fails.
     std::fs::create_dir(root.join("b.6cs")).unwrap();
     let files = FsFiles::new(&root).unwrap();
-    files.write("a.6cs", b"one").unwrap();
-    assert!(files.write("b.6cs", b"two").is_err());
+    files.replace_fixture("a.6cs", b"one").unwrap();
+    assert!(files.replace_fixture("b.6cs", b"two").is_err());
     let expected = [
         ("a.6cs", Some(b"one".to_vec())),
         ("a.6cs.partial", Some(b"another file".to_vec())),
@@ -742,8 +726,8 @@ fn a_session_without_a_lock_holds_no_documents_either() {
     let before = entries(&root);
     for name in ["cases/fixture/journal", "cases/fixture/a.c600log", "cases/fixture/deep/a.c600log"] {
         assert_eq!(refusal(files.read(name)), c600_command::code::NOT_GRANTED, "{name}");
-        assert_eq!(refusal(files.write(name, b"x")), c600_command::code::NOT_GRANTED, "{name}");
-        assert_eq!(refusal(files.create(name, b"x")), c600_command::code::NOT_GRANTED, "{name}");
+        assert_eq!(refusal(files.replace_fixture(name, b"x")), c600_command::code::NOT_GRANTED, "{name}");
+        assert_eq!(refusal(files.create_fixture(name, b"x")), c600_command::code::NOT_GRANTED, "{name}");
     }
     assert_eq!(entries(&root), before);
     drop((folders, files));
@@ -772,8 +756,8 @@ fn a_checkpoint_appears_whole_or_not_at_all() {
             }
         });
         for n in 0..100 {
-            assert!(files.create(&name(n), &bytes).unwrap());
-            assert!(!files.create(&name(n), b"another").unwrap());
+            assert!(files.create_fixture(&name(n), &bytes).unwrap());
+            assert!(!files.create_fixture(&name(n), b"another").unwrap());
         }
     });
     assert_eq!(entries(&root).len(), 100, "no write leaves a file of its own");
@@ -871,13 +855,13 @@ impl Files for Slow {
         self.files.read(file)
     }
 
-    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.wait(file);
-        self.files.write(file, bytes)
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        self.wait(place.name());
+        self.files.write_at(place, bytes, published)
     }
 
-    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
-        self.files.create(file, bytes)
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(place, bytes)
     }
 
     fn exists(&self, file: &str) -> Result<bool, Error> {
@@ -940,4 +924,25 @@ fn the_documents_are_free_while_a_file_is_read_or_written() {
             assert_eq!(saved.get("dirty"), Some(&Value::Bool(true)), "what changed during the save is not saved");
         }
     }
+}
+#[test]
+fn r4_12_the_document_fixture_reserves_at_admission() {
+    let mut f = fixture(&MemFiles::new(), "{}");
+    let started = f.press(
+        LOG_EXPORT_ROW,
+        json::object([
+            ("destination", text(LOG_FILE)),
+            ("format", text(LogFormat::Log.name())),
+            ("history", text(WHOLE_SESSION)),
+        ]),
+    );
+    assert!(matches!(started.status, Status::Running(_)));
+    let saved = f.press(
+        "file.document.save_as",
+        json::object([("document", text(SESSION_DOCUMENT)), ("destination", text(LOG_FILE))]),
+    );
+    assert!(matches!(saved.status,Status::Refused(ref e) if e.code == c600_command::code::ARGUMENT_FORM));
+    f.layer.run_jobs();
+    let result = f.layer.outcome(&started.command, &started.request).unwrap();
+    assert_eq!(f.answer(&result).get("file"), Some(&text(LOG_FILE)));
 }

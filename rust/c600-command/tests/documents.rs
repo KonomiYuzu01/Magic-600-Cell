@@ -81,7 +81,11 @@ struct Calls {
 }
 
 /// The destination that an export of the fake service has.
-struct Owned(Fake);
+struct Owned(Fake, LogFormat, String);
+
+fn admission(reserved: &Reserved) -> Result<(LogFormat, String), Error> {
+    reserved.inspect(|o: &Owned| (o.1, o.2.clone())).ok_or_else(|| Error::new(code::BY_USER, "cancelled"))
+}
 
 impl Drop for Owned {
     fn drop(&mut self) {
@@ -146,12 +150,17 @@ impl Documents for Fake {
         self.answer("export", vec![("format", text(format.name())), ("file", text(destination))])
     }
 
-    fn reserve(&mut self, _format: LogFormat, _destination: &str) -> Result<Reserved, Error> {
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
         if self.calls().occupied {
             return Err(Error::new(code::ARGUMENT_FORM, "the destination is another's"));
         }
         self.calls().owned += 1;
-        Ok(Reserved::new(Owned(self.clone())))
+        Ok(Reserved::new(Owned(self.clone(), format, destination.to_owned())))
+    }
+
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
+        let (format, destination) = admission(reserved)?;
+        self.export(format, &destination)
     }
 
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
@@ -510,7 +519,11 @@ impl Documents for Slow {
         self.fake.check(file)
     }
 
-    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        self.fake.reserve(format, destination)
+    }
+
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
         self.go.recv().expect("the test's word");
         if !self.end.decide() {
             self.fake.calls().asked.push("cancelled".to_owned());
@@ -520,7 +533,8 @@ impl Documents for Slow {
             writes.send(()).expect("the test listens");
             self.go.recv().expect("the test's word");
         }
-        let answer = self.fake.export(format, destination)?;
+        let answer = self.fake.export_reserved(reserved)?;
+        drop(reserved.take());
         if self.tells {
             self.end.tell(answer.clone());
             self.go.recv().expect("the test's word");
@@ -738,6 +752,16 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
                     assert_eq!(ended.status, Status::UnknownOutcome);
                     word.send(()).unwrap();
                     until(&f, &["export"]);
+                    let end = Instant::now() + Duration::from_secs(5);
+                    loop {
+                        let late = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
+                        if matches!(late.status, Status::Completed(_)) {
+                            assert_eq!(f.answer(&late).0, CompletionKind::File);
+                            break;
+                        }
+                        assert!(Instant::now() < end);
+                        std::thread::yield_now();
+                    }
                 }
             }
         }
