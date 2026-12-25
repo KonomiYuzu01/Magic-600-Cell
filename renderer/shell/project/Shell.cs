@@ -180,7 +180,8 @@ public partial class Shell : Control
         {
             Open(core, host, assets);
             // D02-CU-01: a close of the window runs the session's correctness control off this thread (BeginClose).
-            if (ControlOnClose)
+            // K2 P3: every close goes there, since the session keeps the solver's texts before it ends.
+            if (ControlOnClose || ShellAdapters.Services.Missing is null)
             {
                 GetTree().AutoAcceptQuit = false;
             }
@@ -547,6 +548,17 @@ public partial class Shell : Control
             if (!key.Echo)
             {
                 _chrome?.Frame.Say(Magic600.Chrome.ExploreState.CommitRefusal, true);
+            }
+            return;
+        }
+        // K2 P3: the session has the solver's text before a key that goes back in the history, where another session may open,
+        // and before a macro's key.
+        if ((Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord) || Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)
+            || chord == Editor.EditorPanel.Key) && ShellAdapters.Services.HandOver() is { } held)
+        {
+            if (!key.Echo)
+            {
+                _chrome?.Frame.Say(held, true);
             }
             return;
         }
@@ -1709,13 +1721,21 @@ public partial class Shell : Control
     /// Drains posted keys before close. The measurement logs require the session's correctness control; otherwise
     /// CloseCore releases the session with the host. D02-CU-01: a close of the window has run the control on a worker
     /// already (<see cref="BeginClose"/>); a quit the shell itself asks for (a script's end, d02-quit, the first correct
-    /// frame of a cold start) still runs it here, on this thread.
+    /// frame of a cold start) still runs it here, on this thread. K2 P3: nobody can answer here any more, so what such a quit
+    /// does not keep goes to the log.
     /// </summary>
     private void CloseSession()
     {
         if (!_session || _hostLibrary is not { } library)
         {
             return;
+        }
+        if (!_closeBegun)
+        {
+            ShellAdapters.Each(adapter =>
+            {
+                if ((adapter as IServicesAdapter)?.Leave(Seconds()) is { } left) GD.PushError($"app.exit: {left}");
+            });
         }
         // Brief SF2: every posted key is committed and answered before the session closes.
         if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
@@ -1769,8 +1789,15 @@ public partial class Shell : Control
         {
             return;
         }
+        // K2 P3: the session keeps what the solver typed (app.exit), or they are told what it does not keep, and the window stays.
+        if (ShellAdapters.Services.Leave(Seconds()) is { } left)
+        {
+            _chrome?.Frame.Say(left, true);
+            return;
+        }
         _closeBegun = true;
-        if (!_session || _hostLibrary is not { } library)
+        // Without a control to run, the quit closes the session (CloseSession).
+        if (!ControlOnClose || _hostLibrary is not { } library)
         {
             GetTree().Quit();
             return;

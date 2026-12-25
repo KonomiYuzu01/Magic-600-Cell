@@ -21,6 +21,8 @@ public partial class Shell : ISessionHost
     /// <summary>What the solver is told once the frame stands, when the lifecycle's session did not open.</summary>
     private string? _startWords;
     private bool _attached;
+    // The command that the last m6h_invoke answered with.
+    private string? _command;
 
     private static double Seconds() => Time.GetTicksMsec() / 1000.0;
 
@@ -36,6 +38,8 @@ public partial class Shell : ISessionHost
     private void AttachResults(ShellChrome chrome)
     {
         Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
+        // K2 P3: the session has the solver's text before a macro runs or the history goes back.
+        Gate.Guard = ShellAdapters.Services.HandOver;
         chrome.Feed.Jobs.ViewEnd = ViewEnded;
         TakeReceipts();
         if (_startWords is { } words)
@@ -45,26 +49,29 @@ public partial class Shell : ISessionHost
         }
         var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
             chrome.RunAsked, Gate.Send, Switched);
+        seat = seat with { Prepare = ((ISessionHost)this).Prepare };
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
     }
 
     /// <summary>Reads the receipts the chrome has not seen. Where the newest one's picture is follows from the frames: one that
-    /// shows its revision and was presented (<see cref="Confirmed"/>), or none at all (<see cref="FollowRecovery"/>).</summary>
-    internal void TakeReceipts()
+    /// shows its revision and was presented (<see cref="Confirmed"/>), or none at all (<see cref="FollowRecovery"/>). The answer
+    /// is why the host did not give them, or null.</summary>
+    internal string? TakeReceipts()
     {
         if (!_session || _hostLibrary is not { } library || _chrome?.Feed is not { } feed)
         {
-            return;
+            return null;
         }
         if (library.Receipts(_host, feed.Latest, out var latest) != HostLibrary.Ok)
         {
-            GD.PushWarning($"m6h_receipts: {library.LastError(_host)}");
-            return;
+            var why = library.LastError(_host);
+            GD.PushWarning($"m6h_receipts: {why}");
+            return why;
         }
         if (latest == feed.Latest)
         {
-            return;
+            return null;
         }
         foreach (var receipt in feed.Take(library.Answer(_host)))
         {
@@ -74,6 +81,7 @@ public partial class Shell : ISessionHost
                 D02.ShellStyle.Committed(receipt.EngineRevision);
             }
         }
+        return null;
     }
 
     private void FollowJobs(HostLibrary library)
@@ -122,8 +130,12 @@ public partial class Shell : ISessionHost
     (bool Taken, ulong Job, string? Why) ISessionHost.Invoke(string row, string args)
     {
         var library = _hostLibrary!;
-        return library.Invoke(_host, row, args, out var job) == HostLibrary.Ok ? (true, job, null) : (false, 0, library.LastError(_host));
+        var taken = library.Invoke(_host, row, args, out var job) == HostLibrary.Ok;
+        _command = taken ? CommandReceipt.CommandOf(library.Answer(_host)) : null;
+        return taken ? (true, job, null) : (false, 0, library.LastError(_host));
     }
+
+    string? ISessionHost.Command => _command;
 
     void ISessionHost.Read()
     {
@@ -136,18 +148,31 @@ public partial class Shell : ISessionHost
 
     string? ISessionHost.Recover() => Reconnect();
 
-    void ISessionHost.SettleKeys()
+    void ISessionHost.SettleKeys() => ((ISessionHost)this).Prepare();
+
+    string? ISessionHost.Prepare()
     {
-        if (!KeysWaiting || _hostLibrary is not { } library)
+        if (_host == IntPtr.Zero || _hostLibrary is not { } library)
         {
-            return;
+            return SessionRows.NoSession;
         }
-        if (library.KeyDrain(_host) != HostLibrary.Ok)
+        if (KeysWaiting)
         {
-            GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
+            var drained = library.KeyDrain(_host) == HostLibrary.Ok;
+            var why = drained ? null : library.LastError(_host);
+            if (!drained)
+            {
+                GD.PushWarning($"m6h_key_drain: {why}");
+            }
+            PollKeys(library);
+            // A key without its answer may still open another session.
+            if (!drained || KeysWaiting)
+            {
+                TakeReceipts();
+                return why ?? library.LastError(_host);
+            }
         }
-        PollKeys(library);
-        TakeReceipts();
+        return TakeReceipts();
     }
 
     (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job)

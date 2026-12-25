@@ -54,8 +54,10 @@ public sealed class EditorPanel : IShellModule
     private readonly HashSet<string> _registered = new();
     private readonly List<(ulong Job, ulong Ticket)> _runs = new();
     private readonly List<(int Line, int Column)> _places = new();
-    // K2 P3: the code field is an open script of the session's store (ScriptField). Whether it changed since the last frame.
+    // K2 P3: the code field is an open script of the session's store (ScriptField). Whether it changed since the last frame, and
+    // why it has no text to edit, or null.
     private bool _edited;
+    private string? _unavailable;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string Entry, string Candidate, string Reference, string? Active);
@@ -99,6 +101,7 @@ public sealed class EditorPanel : IShellModule
         };
         _code.TextChanged += () => _dirty = true;
         _code.TextChanged += () => _edited = true;
+        _code.TextChanged += ShellAdapters.Services.Typed;
         ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
@@ -179,6 +182,10 @@ public sealed class EditorPanel : IShellModule
 
     private void Complete()
     {
+        if (_unavailable != null)
+        {
+            return;
+        }
         Sync();
         if (_library.Complete(_editor, Caret()) != EditorLibrary.Ok)
         {
@@ -196,7 +203,7 @@ public sealed class EditorPanel : IShellModule
     /// <summary>Hands the code field's text to the library and diagnoses it, when it changed.</summary>
     private void Sync()
     {
-        if (!_dirty)
+        if (!_dirty || _unavailable != null)
         {
             return;
         }
@@ -281,6 +288,11 @@ public sealed class EditorPanel : IShellModule
                 Activate();
                 return;
         }
+        if (Held() is { } held)
+        {
+            Say($"{row}: {held}");
+            return;
+        }
         var code = Context.Host.Invoke(Context.HostHandle, row, string.Empty, out var job);
         if (code != HostLibrary.Ok)
         {
@@ -290,8 +302,16 @@ public sealed class EditorPanel : IShellModule
         Say(job == 0 ? $"{row}: {Context.Host.Answer(Context.HostHandle)}" : $"{row}: job {job} is running");
     }
 
+    // K2 P3: why the panel's rows cannot run, or null: the field has no text to edit, or the open solve does not have it.
+    private string? Held() => _unavailable ?? ShellAdapters.Services.Solve.HandOver();
+
     private void Check()
     {
+        if (Held() is { } held)
+        {
+            Say($"not checked: {held}");
+            return;
+        }
         Sync();
         if (_entry is not { } entry)
         {
@@ -316,6 +336,11 @@ public sealed class EditorPanel : IShellModule
 
     private void Activate()
     {
+        if (Held() is { } held)
+        {
+            Say($"not activated: {held}");
+            return;
+        }
         if (_checked is not { } candidate)
         {
             Say("nothing to activate: Check the macro first");
@@ -432,10 +457,26 @@ public sealed class EditorPanel : IShellModule
         return why;
     }
 
-    private void Show(string text)
+    // The field shows a text of the session's scripts, or none and why. The way back in the field's own history ends there,
+    // and what was found in another script goes with that one.
+    private void Show(ScriptView view)
     {
-        _code.Text = text;
+        _code.Text = view.Text;
+        _code.ClearUndoHistory();
+        _code.Editable = view.Unavailable == null;
+        _unavailable = view.Unavailable;
         _dirty = true;
+        if (view.Other)
+        {
+            _checked = null;
+            _entry = null;
+            _diagnostics.Clear();
+            _places.Clear();
+        }
+        if (view.Unavailable is { } why)
+        {
+            Say(why);
+        }
     }
 
     public void OnPresented(HostLibrary.Presented row)

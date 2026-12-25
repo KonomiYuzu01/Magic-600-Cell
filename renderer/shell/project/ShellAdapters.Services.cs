@@ -13,19 +13,28 @@ internal interface IServicesAdapter : IShellAdapter
     /// session while none is open. Sample mode has a set of its own.</summary>
     DocumentSet Set { get; }
 
-    /// <summary>The open documents whose text is in no file, and then the texts of the editor that no open document has, which
-    /// are not in <see cref="Set"/>: what a close asks about.</summary>
-    IReadOnlyList<Document> Unsaved => Array.Empty<Document>();
+    /// <summary>The documents whose text is in no file and the texts that no document has: what a switch of the solve and a
+    /// close ask about, and how each is saved or dropped.</summary>
+    ISolveTexts Solve { get; }
 
-    /// <summary>Hands the editor's text to the session (<see cref="SessionServices.HandOver"/>). Called before another document
-    /// or session is shown and before a close, which stop where it says why the session does not have the text.</summary>
+    /// <summary>Gives the session what the solver typed (<see cref="SessionServices.HandOver"/>). Called before each step that
+    /// takes that text along or leaves it, which does not go on where this says why the session does not have it.</summary>
     string? HandOver() => null;
+
+    /// <summary>Shows another open document (<see cref="SessionServices.Select"/>).</summary>
+    string? Select(string id) => null;
+
+    /// <summary>The solver leaves the window (<see cref="SessionServices.Leave"/>): what they have to know first, or null.</summary>
+    string? Leave(double now) => null;
 
     /// <summary>The main views the window draws now. Called when it changes and once at the start.</summary>
     void Views(bool global, bool local) { }
 
     /// <summary>The editor's code field, or null when the editor is gone.</summary>
     void Edits(CodeText? field) { }
+
+    /// <summary>The solver changed the text of that field.</summary>
+    void Typed() { }
 
     /// <summary>One step of that field (<see cref="ScriptField.Follow"/>).</summary>
     string? Field(bool edited) => null;
@@ -42,17 +51,25 @@ internal static partial class ShellAdapters
 
 /// <summary>
 /// The session's services in the window (K2 wiring package P3): it carries the rows of <see cref="SessionServices"/> and is
-/// the one place that calls the services' exports.
+/// the one place that calls the services' exports. What the solver typed is this adapter's, so it outlives the host, the
+/// session and the editor.
 /// </summary>
 internal sealed class ServicesAdapter : IServicesAdapter
 {
+    private readonly PendingTexts _texts = new();
     private AdapterSeat? _seat;
     private SessionServices? _services;
     private CodeText? _code;
 
+    public ServicesAdapter()
+    {
+        Set = SessionServices.Documents(_texts);
+        Solve = new SolveTexts(_texts, Set, () => _services);
+    }
+
     public string? Missing => null;
-    public DocumentSet Set { get; } = SessionServices.Documents();
-    public IReadOnlyList<Document> Unsaved => _services?.Unsaved ?? Array.Empty<Document>();
+    public DocumentSet Set { get; }
+    public ISolveTexts Solve { get; }
 
     public bool Handles(string command, string? argument) => SessionServices.Handles(command);
 
@@ -66,14 +83,21 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             return;
         }
-        var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat.Host, seat.Send));
+        var services = _services = new SessionServices(Set, _texts, seat.Feed, new ServiceHost(library, seat));
         Edits(_code);
         services.Said += (refused, words) =>
             seat.Frame.Say(refused == null ? words : $"{seat.Registry.Commands[refused].Label}: {RowWords.Plain(words)}", refused != null);
+        // P2's part, at the join of the two branches:
+        // ShellAdapters.Lifecycle.Texts(Solve);
     }
 
     public void Detach()
     {
+        // What the field has is taken before it loses its session.
+        if (_services is { } services)
+        {
+            services.Field = null;
+        }
         _seat = null;
         _services = null;
     }
@@ -107,6 +131,10 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     public string? HandOver() => _services?.HandOver();
 
+    public string? Select(string id) => _services is { } services ? services.Select(id) : SessionRows.NoSession;
+
+    public string? Leave(double now) => _services?.Leave(UserEvent.Click("window close"), now);
+
     public void Edits(CodeText? field)
     {
         _code = field;
@@ -116,6 +144,8 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
     }
 
+    public void Typed() => _services?.Field?.Capture();
+
     public string? Field(bool edited) => _services?.Field?.Follow(edited);
 
     public void Activated(string module, string digest) => _services?.Activated(module, digest);
@@ -124,6 +154,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         if (services.TakeChange())
         {
+            services.Field?.Bind();
             D02.ShellDocuments.Refresh(forward);
             D02.ShellSession.Recorded();
         }
@@ -134,10 +165,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         private readonly HostLibrary _library;
         private readonly IntPtr _host;
-        private readonly Func<string, string, UserEvent?, SentCall> _send;
+        private readonly AdapterSeat _seat;
 
-        public ServiceHost(HostLibrary library, IntPtr host, Func<string, string, UserEvent?, SentCall> send) =>
-            (_library, _host, _send) = (library, host, send);
+        public ServiceHost(HostLibrary library, AdapterSeat seat) => (_library, _host, _seat) = (library, seat.Host, seat);
+
+        public string? Prepare() => _seat.Prepare();
 
         public (bool Taken, string Answer, string Why) Services() => Take("m6h_services", _library.Services(_host));
 
@@ -155,12 +187,10 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
         public (bool Taken, string Answer, string Why) Views() => Take("m6h_views", _library.Views(_host));
 
-        public (bool Taken, string Answer, string Why) Jobs() => Take("m6h_jobs", _library.Jobs(_host));
-
         public (bool Taken, string Answer, string Why) Result(string command, string request, string digest) =>
             Take("m6h_job_result", _library.JobResult(_host, command, request, digest));
 
-        public SentCall Send(string row, string args, UserEvent? asked) => _send(row, args, asked);
+        public SentCall Send(string row, string args, UserEvent? asked) => _seat.Send(row, args, asked);
 
         // The answer is read at once: the next call replaces it.
         private (bool Taken, string Answer, string Why) Take(string call, int code) =>

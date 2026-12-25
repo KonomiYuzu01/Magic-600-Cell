@@ -25,11 +25,26 @@ public sealed record HistoryPlace(int? CursorBefore, int? LengthBefore, int Curs
 // One command's receipt. Moved: the mechanical state changed; a protection step or a grip map is a step of the same
 // history and moves no piece. EngineRevision: the first frame at it or later shows the state after the command. Opens: it
 // is a session's opening and no command; what it gives as the place before is the place the retired session ended at.
+// Session and Epoch name the opening of the session that the command left: no other opening has both. Command and Request name
+// the call, whose answer has the same Command (CommandOf) and whose job's receipt has both again. Result is the type and the
+// digest of what a job gave, and Document what the host says of the document that the row was about, as JSON text.
 public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket, string? Row, string? Args, IReadOnlyList<Letter> Letters,
     CommandOutcome Outcome, string? Code, string? Message, string Session, bool Moved, HistoryChange Changed, HistoryWay? Way, int Steps,
     HistoryPlace Moves, HistoryPlace Layout, ulong? Preview, ulong? Job, PictureState Picture, ulong EngineRevision, bool Opens)
 {
     public const int Version = 1;
+    public string Epoch { get; init; } = "";
+    public string? Command { get; init; }
+    public string? Request { get; init; }
+    public (string Type, string Digest)? Result { get; init; }
+    public string? Document { get; init; }
+
+    // The command that the answer of a call names (m6h_invoke), or null where it names none.
+    public static string? CommandOf(string answer)
+    {
+        using JsonDocument document = J.Parse(answer);
+        return document.RootElement.ValueKind == JsonValueKind.Object ? Given(document.RootElement, "command") : null;
+    }
 
     // The receipts of one answer of m6h_receipts, oldest first. Another version is refused.
     public static IReadOnlyList<CommandReceipt> Read(string answer)
@@ -68,8 +83,16 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
             Of(history, "changed") switch { "mechanical" => HistoryChange.Mechanical, "workspace" => HistoryChange.Workspace, _ => HistoryChange.None },
             Words(history, "how") switch { "step" => HistoryWay.Step, "undo" => HistoryWay.Undo, "redo" => HistoryWay.Redo, _ => null },
             history.GetProperty("steps").GetInt32(), Place(history.GetProperty("mechanical")), Place(history.GetProperty("workspace")),
-            Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens);
+            Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens)
+        {
+            Epoch = after.GetProperty("epoch").GetRawText(), Command = Given(r, "command"), Request = Given(r, "request"),
+            Result = r.TryGetProperty("result", out JsonElement made) && made.ValueKind == JsonValueKind.Object ? (Of(made, "type"), Of(made, "digest")) : null,
+            Document = r.TryGetProperty("document", out JsonElement about) && about.ValueKind == JsonValueKind.Object ? about.GetRawText() : null,
+        };
     }
+
+    // A field that an older answer leaves out.
+    private static string? Given(JsonElement of, string field) => of.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static PictureState PictureOf(string state) =>
         state switch { "current" => PictureState.Current, "awaiting_recovery" => PictureState.AwaitingRecovery, _ => PictureState.Pending };
@@ -332,6 +355,9 @@ public sealed class SessionFeed
         if (receipt.Letters.Count > 0) return CallLine.Echo(row, string.Join(" ", receipt.Letters));
         if (receipt.Args == null || !registry.Commands.TryGetValue(row, out ChromeCommand? command)) return CallLine.Echo(row, null);
         using JsonDocument args = J.Parse(receipt.Args);
+        // A recording's name and its step stay two arguments.
+        if (row == RecordingCall.Row && args.RootElement.TryGetProperty("recording", out JsonElement played) && played.ValueKind == JsonValueKind.String)
+            return new RecordingCall(played.GetString()!, args.RootElement.TryGetProperty("from", out JsonElement from) && from.ValueKind == JsonValueKind.Number ? from.GetInt64() : null).Line;
         var given = new List<string>();
         foreach (CommandArgument argument in command.Arguments)
             if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null)

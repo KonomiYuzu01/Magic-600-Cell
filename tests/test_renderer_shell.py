@@ -2457,7 +2457,7 @@ class D02Documents(unittest.TestCase):
         # K2 P3: the services' adapter answers for the rows, keeps the documents and says which are unsaved.
         adapter = text(PROJECT / "ShellAdapters.Services.cs")
         self.assertIn("public string? Missing => null;", adapter)
-        self.assertIn("public IReadOnlyList<Document> Unsaved => _services?.Unsaved ?? Array.Empty<Document>();", adapter)
+        self.assertIn("Solve = new SolveTexts(_texts, Set, () => _services);", adapter)
         self.assertIn("if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)", adapter)
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", documents)
@@ -2467,7 +2467,8 @@ class D02Documents(unittest.TestCase):
         # A closed document's pane goes before the document shown is, and a switch of the tab hands the editor's text over.
         self.assertLess(refresh.index("forward |= DropClosed(frame, set);"), refresh.index("if (forward || "))
         switch = documents[documents.index("tabs.Activated += "):documents.index("tabs.TabMade = ")]
-        self.assertLess(switch.index("ShellAdapters.Services.HandOver() is { } why"), switch.index("set.Activate(id)"))
+        self.assertIn("if (sampleOn && !set.Activate(id)) return;", switch)
+        self.assertLess(switch.index("ShellAdapters.Services.Select(id) is { } why"), switch.index("ShowActive(frame, set);"))
         self.assertIn("public string? HandOver() => _services?.HandOver();", adapter)
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
         self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)

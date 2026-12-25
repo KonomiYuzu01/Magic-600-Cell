@@ -14,6 +14,10 @@ public interface ISessionHost
     bool Open { get; }
     // Answers the keys on their way, so that the newest receipt is of the state the next command meets.
     void SettleKeys();
+    // The same, for a caller that does nothing where it failed: why it did, or null.
+    string? Prepare() { SettleKeys(); return null; }
+    // The command that the answer of the last Invoke named, or null: its receipt has the same.
+    string? Command => null;
     // m6h_invoke. Job: the job of a command that runs on, else 0.
     (bool Taken, ulong Job, string? Why) Invoke(string row, string args);
     // m6h_job_cancel. Ended: the job is live no more. Why: the reason of a refusal.
@@ -27,8 +31,12 @@ public interface ISessionHost
 public enum SentState { NotSent, Running, Ended }
 
 // What a send learned: not sent, and why; running, with its job, whose receipt comes when it ends; or ended, and then its
-// receipt, which the feed has taken, says how.
-public sealed record SentCall(SentState State, ulong? Job = null, string? Why = null);
+// receipt, which the feed has taken, says how: Receipt, where the call's answer named its command, else the feed's last. An
+// ended call without its receipt is one whose outcome nobody knows.
+public sealed record SentCall(SentState State, ulong? Job = null, string? Why = null)
+{
+    public CommandReceipt? Receipt { get; init; }
+}
 
 public sealed class SessionGate
 {
@@ -42,6 +50,14 @@ public sealed class SessionGate
         this.registry = registry; this.feed = feed; this.host = host;
         feed.Jobs.Stopping += Stop;
     }
+
+    /// <summary>Gives the session what the solver typed before a row that takes it along (<see cref="Takes"/>): why that failed,
+    /// and then the row is not sent, or null.</summary>
+    public Func<string?>? Guard { get; set; }
+
+    /// <summary>Whether a row reads the text that the solver types, or leaves the state that it was typed in: a macro's, and the
+    /// ways back in the history, which may open another session.</summary>
+    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or "session.rollback" || row.StartsWith("tool.", StringComparison.Ordinal);
 
     /// <summary>The sends so far, taken or not. A call that came here is echoed from its receipt and by nothing else, so one
     /// that still runs has no echo yet.</summary>
@@ -61,13 +77,24 @@ public sealed class SessionGate
         Calls++;
         if ((!host.Open ? SessionRows.NoSession : asked == null && Changes(row) ? SolverOnly : Confirms(args) ? NotConfirmed : null) is { } refused)
             return new SentCall(SentState.NotSent, Why: refused);
+        if (Takes(row) && Guard?.Invoke() is { } held) return new SentCall(SentState.NotSent, Why: held);
         (bool taken, ulong job, string? why) = host.Invoke(row, args);
-        bool ended = false;
-        void Follow(CommandReceipt receipt) => ended |= receipt.Job == job;
+        string? command = taken ? host.Command : null;
+        CommandReceipt? own = null;
+        bool ended = false, over = false;
+        // The call's own receipt has its command. A session that opens meanwhile gives the names and the numbers again.
+        void Follow(CommandReceipt receipt)
+        {
+            over |= receipt.Opens;
+            if (over || command != null && receipt.Command != command) return;
+            if (command != null) own = receipt;
+            ended |= receipt.Job == job;
+        }
         feed.Received += Follow;
         try { host.Read(); }
         finally { feed.Received -= Follow; }
-        return !taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job) : new SentCall(SentState.Ended);
+        return !taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job)
+            : new SentCall(SentState.Ended, job != 0 ? job : null) { Receipt = own };
     }
 
     /// <summary>Whether a row writes to the session: the commits, the history's rows among them, and the rows of the workspace,
@@ -86,8 +113,12 @@ public sealed class SessionGate
     /// way first, so that the row meets the state it names. The answer is why it did not run, or null.</summary>
     public string? Run(string row, string? argument, UserEvent? asked, Func<string, string?, string?> unavailable)
     {
-        host.SettleKeys();
+        string? unread = host.Prepare();
         if (unavailable(row, argument) is { } reason) return reason;
+        // The stop of a job and the recovery need no newest receipt.
+        if (row is not (SessionRows.Stop or SessionRows.Reconnect) && unread != null) return unread;
+        // The text goes first, and the row is asked for again: the text may have made a document and moved the state.
+        if (Takes(row) && (Guard?.Invoke() ?? unavailable(row, argument)) is { } held) return held;
         switch (row)
         {
             case SessionRows.Stop: feed.Jobs.Stop(feed.Jobs.Named(argument)!); return null;

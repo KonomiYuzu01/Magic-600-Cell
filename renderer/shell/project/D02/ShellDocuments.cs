@@ -80,8 +80,8 @@ internal static class ShellDocuments
         tabs.Activated += id =>
         {
             // K2 P3: the session has the editor's text before another document is shown.
-            if (!sampleOn && ShellAdapters.Services.HandOver() is { } why) frame.Say(why, true);
-            else if (!set.Activate(id)) return;
+            if (sampleOn && !set.Activate(id)) return;
+            if (!sampleOn && ShellAdapters.Services.Select(id) is { } why) frame.Say(why, true);
             ShowActive(frame, set);
         };
         // ADR-D03 D12: in sample mode a log's tab drags into a split of the pane of the log shown (C18's zones).
