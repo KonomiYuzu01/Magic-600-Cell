@@ -140,6 +140,30 @@ impl Run {
         ticket
     }
 
+    /// The facts of a press made now.
+    fn facts(&self) -> M6hPressFacts {
+        let mut facts = M6hPressFacts::default();
+        // SAFETY: a live handle and a writable row.
+        self.ok(unsafe { m6h_press_facts(self.host, &mut facts) });
+        facts
+    }
+
+    /// Posts a key-down that was pressed with `facts`: the call's code and the ticket.
+    fn send(&self, chord: &str, facts: &M6hPressFacts) -> (i32, u64) {
+        let mut ticket = 0;
+        // SAFETY: a live handle, readable bytes, a readable row and a writable ticket.
+        let code = unsafe { m6h_key_post_as(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, facts, &mut ticket) };
+        (code, ticket)
+    }
+
+    /// Posts a key that the window held back since it was pressed with `facts`, and the key-up behind it: its press.
+    fn held_back(&self, chord: &str, facts: &M6hPressFacts) -> u32 {
+        let (code, ticket) = self.send(chord, facts);
+        self.ok(code);
+        self.up(chord);
+        self.answered(ticket)
+    }
+
     /// Polls until `ticket` is answered: its press.
     fn answered(&self, ticket: u64) -> u32 {
         let end = Instant::now() + Duration::from_secs(120);
@@ -273,5 +297,103 @@ fn a_posted_key_commits_the_preview_it_saw_or_nothing() {
         let late = run.post(commit);
         assert_eq!(run.answered(late), M6H_PRESS_OTHER);
         assert_eq!(run.commits(), 1);
+    }
+}
+
+/// The window holds a commit key back behind a running sweep, and meanwhile another preview comes up: the key keeps the
+/// preview of its press and is refused. While that preview is still there, the key commits it, once.
+#[test]
+fn a_key_held_back_by_the_window_keeps_the_facts_of_its_press() {
+    for (focus, commit) in [(M6H_FOCUS_EDITOR, IN_EDITOR), (M6H_FOCUS_PUZZLE, COMMIT)] {
+        let run = Run::open(if focus == M6H_FOCUS_EDITOR { "held-editor" } else { "held-view" });
+        run.focus(focus);
+        let nothing = run.facts();
+        assert_eq!(nothing, M6hPressFacts { place: focus, screen: M6H_SCREEN_NOTHING, preview: 0 });
+        run.click_preview(3);
+        run.show();
+        let first = run.facts();
+        assert_eq!((first.place, first.screen), (focus, M6H_SCREEN_PREVIEW));
+        run.click_preview(5);
+        run.show();
+        let second = run.facts();
+        assert_ne!(second.preview, first.preview);
+        // A preview that replaced a shown one can be committed after 250 ms (ADR-D01.9).
+        std::thread::sleep(Duration::from_millis(300));
+
+        for early in [nothing, first] {
+            let before = run.receipts(0).len();
+            assert_eq!(run.held_back(commit, &early), M6H_PRESS_NONE, "{commit} saw {early:?}");
+            let reason = "the key was pressed before this preview was shown";
+            let refused = ["operation.execute", "refused", code::NO_FRESH_PREVIEW, reason].map(str::to_owned);
+            assert_eq!(run.receipts(before), [refused]);
+        }
+        assert_eq!(run.commits(), 0);
+
+        assert_eq!(run.held_back(commit, &second), M6H_PRESS_OTHER);
+        assert_eq!(run.held_back(commit, &second), M6H_PRESS_NONE);
+        assert_eq!(run.commits(), 1, "the preview is committed once");
+    }
+}
+
+/// A key means what it meant where it was pressed, although the focus moved while the window held it back.
+#[test]
+fn a_key_held_back_by_the_window_acts_where_it_was_pressed() {
+    let run = Run::open("moved");
+    run.draft(&[1, 2]);
+    run.click_preview(3);
+    run.show();
+    let outside = run.facts();
+    run.focus(M6H_FOCUS_EDITOR);
+    let editor = run.facts();
+    assert_eq!((editor.place, editor.preview), (M6H_FOCUS_EDITOR, outside.preview));
+
+    // The editor's commit key, and its preview key, while the puzzle has the focus.
+    run.focus(M6H_FOCUS_PUZZLE);
+    assert_eq!(run.held_back(IN_EDITOR, &editor), M6H_PRESS_OTHER);
+    assert_eq!(run.commits(), 1);
+    run.settle();
+    run.show();
+    let before = run.receipts(0).len();
+    assert_eq!(run.held_back(PREVIEW, &M6hPressFacts { screen: M6H_SCREEN_NOTHING, ..editor }), M6H_PRESS_NONE);
+    let rows: Vec<_> = run.receipts(before).into_iter().map(|r| r[0].clone()).collect();
+    assert_eq!(rows, ["operation.preview"], "the editor's Ctrl+Enter previews");
+    run.show();
+
+    // The puzzle's commit key while the editor has the focus.
+    let outside = run.facts();
+    assert_eq!((outside.place, outside.screen), (M6H_FOCUS_PUZZLE, M6H_SCREEN_PREVIEW));
+    run.focus(M6H_FOCUS_EDITOR);
+    assert_eq!(run.held_back(COMMIT, &outside), M6H_PRESS_OTHER);
+    assert_eq!(run.commits(), 2);
+
+    // The editor still has the focus: the next key pressed there is its own.
+    run.settle();
+    run.show();
+    let before = run.receipts(0).len();
+    assert_eq!(run.press("KeyJ"), M6H_PRESS_NONE);
+    assert_eq!(run.receipts(before).len(), 0, "the editor keeps its typing");
+}
+
+/// Facts that no press has are refused, and no key is posted.
+#[test]
+fn facts_out_of_range_post_no_key() {
+    let run = Run::open("facts");
+    for facts in [
+        M6hPressFacts { place: M6H_FOCUS_PANEL + 1, ..Default::default() },
+        M6hPressFacts { screen: M6H_SCREEN_PREVIEW + 1, ..Default::default() },
+    ] {
+        assert_eq!(run.send(COMMIT, &facts), (M6H_E_INVALID_ARGUMENT, 0), "{facts:?}");
+    }
+    let mut ticket = 0;
+    // SAFETY: a live handle and readable bytes; a null row is refused, not read.
+    let code =
+        unsafe { m6h_key_post_as(run.host, COMMIT.as_ptr(), COMMIT.len(), 0, 0, 0, 0, ptr::null(), &mut ticket) };
+    assert_eq!((code, ticket), (M6H_E_INVALID_ARGUMENT, 0));
+    // SAFETY: a live handle; a null row is refused, not written.
+    assert_eq!(unsafe { m6h_press_facts(run.host, ptr::null_mut()) }, M6H_E_INVALID_ARGUMENT);
+    for place in [M6H_FOCUS_PUZZLE, M6H_FOCUS_TEXT, M6H_FOCUS_EDITOR, M6H_FOCUS_VIEW, M6H_FOCUS_PANEL] {
+        run.focus(place);
+        assert_eq!(run.facts(), M6hPressFacts { place, ..Default::default() });
+        assert_eq!(run.held_back("Escape", &run.facts()), M6H_PRESS_NONE);
     }
 }

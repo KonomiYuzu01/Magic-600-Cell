@@ -67,7 +67,7 @@ use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
     Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
-use c600_command::keys::{Pressed, Resolution};
+use c600_command::keys::{OnScreen, Place, Pressed, Resolution};
 use c600_command::receipt::{code, Revision};
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
@@ -401,6 +401,15 @@ fn router(specs: &[BindingSpec], pin: &MenuPin) -> Result<Router, String> {
     keys.menu = Some(pin.clone());
     keys.grip = Some(0);
     Ok(Router::new(checked(specs)?, keys))
+}
+
+/// The focus the router routes by: a text field's, or the puzzle's.
+fn router_focus(text: bool) -> Focus {
+    if text {
+        Focus::Text
+    } else {
+        Focus::Puzzle
+    }
 }
 
 /// `disk`, or the disk of `folder`.
@@ -835,13 +844,15 @@ impl Turns {
 
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
-        self.key_down_as(chord, repeat, None, Pressed::default())
+        let place = (*self.router.focus() == Focus::Text).then_some(Place::Field);
+        self.key_down_as(chord, repeat, None, Pressed { place, preview: OnScreen::Untold })
     }
 
     /// [`Turns::key_down`] of a key that the window handed over with `pressed`, posted as `ticket` or not. The classes
     /// that act in the key's place are the key map's (`KeyMap::resolve_at`): the router routes the global map, a key
     /// that the editor's own class binds goes to the shell, and a key that a panel's list binds stays with the window,
-    /// which holds the list. The press finds the presented preview only when it is the one that it saw.
+    /// which holds the list. The press finds the presented preview only when it is the one that it saw. A key that the
+    /// window held back is routed by the focus of its press, although the focus has moved since.
     pub(crate) fn key_down_as(
         &mut self,
         text: &str,
@@ -859,6 +870,11 @@ impl Turns {
             (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.command.clone()),
             _ => None,
         };
+        let (then, now) = (router_focus(place.is_some_and(Place::takes_text)), self.router.focus().clone());
+        let elsewhere = then != now;
+        if elsewhere {
+            self.router.set_focus(then);
+        }
         // The router holds a key of the editor's own class as the field's, so that no repeat reaches the global map.
         let held = repeat || self.router.held().contains(&chord.key);
         let event = KeyEvent::Down { chord, repeat, text: bound.as_ref().map(|_| ' ') };
@@ -884,6 +900,9 @@ impl Turns {
             }
             _ => None,
         });
+        if elsewhere {
+            self.router.set_focus(now);
+        }
         let Some((row, args, answer)) = sent else {
             let moved = self.reconcile(None);
             self.sync_mode()?;
@@ -1425,7 +1444,7 @@ impl Turns {
     /// and office chords and a key bound to a commit row (DT-M1 C4), and the global map gets the rest; the puzzle
     /// (`false`) keeps none. Held keys are released, as on a focus loss.
     pub fn set_focus(&mut self, text: bool) {
-        self.router.set_focus(if text { Focus::Text } else { Focus::Puzzle });
+        self.router.set_focus(router_focus(text));
     }
 
     /// The palette (EV4.2, KN5.6) as JSON: one entry per row of the table, in its order, with its label, kind, whether

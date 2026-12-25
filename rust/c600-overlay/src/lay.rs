@@ -188,9 +188,10 @@ fn bind(
 }
 
 /// `specs` with `chord` bound as `binding` says. The router runs a row by the arguments that its `built_in` binding
-/// gives; a row that it does not know, or whose argument the key names, is the window's, and the router then leaves the
-/// chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts drop that
-/// binding alone.
+/// gives, the global one or, for a row with none, such as the editor's preview, that of another class; a row that it
+/// does not know, whose built-in arguments disagree, or whose argument the key names, is the window's, and the router
+/// then leaves the chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts
+/// drop that binding alone.
 fn route(
     specs: &[BindingSpec],
     built_in: &[BindingSpec],
@@ -207,8 +208,10 @@ fn route(
     if binding.command.is_empty() {
         return Ok(next);
     }
-    let own = built_in.iter().filter(|spec| spec.context == RoutingClass::Global && spec.command == binding.command);
-    let own: Vec<&BindingSpec> = own.collect();
+    let mut own: Vec<&BindingSpec> = built_in.iter().filter(|spec| spec.command == binding.command).collect();
+    if own.iter().any(|spec| spec.context == RoutingClass::Global) {
+        own.retain(|spec| spec.context == RoutingClass::Global);
+    }
     let args = own.first().map(|spec| &spec.args);
     let one = binding.argument.is_none() && own.iter().all(|spec| Some(&spec.args) == args);
     next.push(BindingSpec {

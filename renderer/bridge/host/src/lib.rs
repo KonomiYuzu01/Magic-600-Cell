@@ -149,7 +149,8 @@ use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 /// core's ABI 10); version 14 picks in Jumble ([`m6h_pick_request`] and [`m6h_pick_poll`], ADR-D02 B17); version 15
 /// the key queue off the frame thread ([`m6h_key_post`], [`m6h_key_poll`], [`m6h_key_row`] and [`m6h_key_drain`],
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
-/// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1).
+/// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1), and the facts of a press
+/// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4).
 pub const M6H_ABI_VERSION: u32 = 17;
 
 pub const M6H_OK: i32 = 0;
@@ -200,6 +201,11 @@ pub const M6H_FOCUS_VIEW: u32 = 3;
 /// [`m6h_set_focus`]'s `focus`: a panel, whose list takes the navigation keys.
 pub const M6H_FOCUS_PANEL: u32 = 4;
 
+/// [`M6hPressFacts::screen`]: no preview was on the screen.
+pub const M6H_SCREEN_NOTHING: u32 = 0;
+/// [`M6hPressFacts::screen`]: the preview that [`M6hPressFacts::preview`] names was on the screen.
+pub const M6H_SCREEN_PREVIEW: u32 = 1;
+
 /// [`M6hViewResult::status`]: the run has not ended yet.
 pub const M6H_VIEW_STATUS_PENDING: u32 = 0;
 /// [`M6hViewResult::status`]: the run's publication was installed; a draft is recorded at once.
@@ -211,8 +217,25 @@ pub const M6H_VIEW_KIND_RUN: u32 = 0;
 /// [`M6hViewResult::kind`]: a draft of [`m6h_view_draft`].
 pub const M6H_VIEW_KIND_DRAFT: u32 = 1;
 
-/// A session's first [`ShellHost::pressed`]: no place told, and no preview on the screen.
+/// The first [`ShellHost::pressed`]: no place told, and no preview on the screen.
 const NO_PRESS: Pressed = Pressed { place: None, preview: OnScreen::Nothing };
+
+/// The place that `focus`, one of [`m6h_set_focus`]'s values, names.
+fn place_of(focus: u32) -> Result<Option<Place>, Failure> {
+    match focus {
+        M6H_FOCUS_PUZZLE => Ok(None),
+        M6H_FOCUS_TEXT => Ok(Some(Place::Field)),
+        M6H_FOCUS_EDITOR => Ok(Some(Place::Editor)),
+        M6H_FOCUS_VIEW => Ok(Some(Place::View)),
+        M6H_FOCUS_PANEL => Ok(Some(Place::Panel)),
+        other => Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a focus of this interface"))),
+    }
+}
+
+/// Whether a press was made in a text field, the editor's included.
+fn in_text(pressed: &Pressed) -> bool {
+    pressed.place.is_some_and(Place::takes_text)
+}
 
 /// The one view of the draft: Global.
 pub const VIEW: ViewId = ViewId(1);
@@ -434,10 +457,8 @@ pub struct ShellHost {
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
-    /// Whether a text field currently holds keyboard focus (`m6h_set_focus(M6H_FOCUS_TEXT)`, or the editor's value).
-    text_focus: bool,
-    /// What a key pressed now is handed over with (P4-02): the place that has the focus, and the preview that the
-    /// newest confirmed frame showed.
+    /// What a key pressed now is handed over with (P4-02): the place that has the focus, which outlasts a session, and
+    /// the preview that the newest confirmed frame showed.
     pressed: Pressed,
     /// The correctness control's record, once [`m6h_close_session`] made it.
     check: String,
@@ -646,7 +667,6 @@ impl ShellHost {
             research: research::Research::default(),
             overlay,
             keys: keys::Keys::default(),
-            text_focus: false,
             pressed: NO_PRESS,
             check: String::new(),
             runtime: None,
@@ -892,8 +912,9 @@ impl ShellHost {
         self.start = revision;
         self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
         self.again.clear();
-        self.text_focus = false;
-        self.pressed = NO_PRESS;
+        // The window's focus does not move with the session: the place stays, and the new router gets it.
+        turns.set_focus(in_text(&self.pressed));
+        self.pressed.preview = OnScreen::Nothing;
         self.turns = Some(turns);
         self.receive(opening, revision);
     }
@@ -931,8 +952,7 @@ impl ShellHost {
             self.revision = saved_revision;
         }
         self.error = saved_error;
-        self.text_focus = false;
-        self.pressed = NO_PRESS;
+        self.pressed.preview = OnScreen::Nothing;
         self.keys.row = None;
         if let Some(run) = &self.views.run {
             self.host.cancel(CommandId(run.ticket));
@@ -1030,20 +1050,22 @@ impl ShellHost {
         }
         while let Some(posted) = self.keys.waiting.pop_front() {
             let ready = match &posted.input {
-                keys::Input::Down { chord, repeat, .. } => match lifecycle::before_key(self, chord, *repeat) {
-                    Ok(ready) => ready,
-                    Err((code, error)) => {
-                        self.keys.ready.push_back(keys::Answer {
-                            ticket: posted.ticket,
-                            code,
-                            error,
-                            press: M6H_PRESS_NONE,
-                            engine_revision: self.assigned,
-                            row: None,
-                        });
-                        continue;
+                keys::Input::Down { chord, repeat, pressed, .. } => {
+                    match lifecycle::before_key(self, chord, *repeat, in_text(pressed)) {
+                        Ok(ready) => ready,
+                        Err((code, error)) => {
+                            self.keys.ready.push_back(keys::Answer {
+                                ticket: posted.ticket,
+                                code,
+                                error,
+                                press: M6H_PRESS_NONE,
+                                engine_revision: self.assigned,
+                                row: None,
+                            });
+                            continue;
+                        }
                     }
-                },
+                }
                 _ => None,
             };
             let turns = self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
@@ -1067,6 +1089,27 @@ impl ShellHost {
             }
         }
         self.sync_preview()
+    }
+
+    /// Brief SF2: posts one key-down and writes its ticket ([`m6h_key_post`], [`m6h_key_post_as`]).
+    ///
+    /// # Safety
+    ///
+    /// `out_ticket` is null, which is refused, or writable.
+    unsafe fn post_key(&mut self, key: keys::Input, out_ticket: *mut u64) -> Result<(), Failure> {
+        if out_ticket.is_null() {
+            return Err((M6H_E_INVALID_ARGUMENT, "the ticket output is null".to_owned()));
+        }
+        if self.turns.is_none() && !self.keys.flying() {
+            return Err((M6H_E_SESSION, "no session is open".to_owned()));
+        }
+        let ticket = self.keys.post(key);
+        if self.keys.ready.is_empty() {
+            self.launch_keys()?;
+        }
+        // SAFETY: the contract.
+        unsafe { out_ticket.write(ticket) };
+        Ok(())
     }
 
     /// Brief SF2: hands the waiting inputs and `Turns` to the key worker, unless a batch is in flight.
@@ -2786,8 +2829,8 @@ pub unsafe extern "C" fn m6h_key_down(
         with_host(handle, |shell| {
             let chord = utf8(chord, chord_len, "chord")?;
             shell.drain_keys()?;
-            let ready = lifecycle::before_key(shell, chord, repeat != 0)?;
             let pressed = shell.pressed;
+            let ready = lifecycle::before_key(shell, chord, repeat != 0, in_text(&pressed))?;
             let turns = shell.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".into()))?;
             let press = turns.key_down_as(chord, repeat != 0, None, pressed);
             shell.reconcile();
@@ -2851,7 +2894,8 @@ pub unsafe extern "C" fn m6h_focus_lost(handle: *mut ShellHost) -> i32 {
 /// it, which has keys of its own besides (ADR-D03.32: Ctrl+Enter previews, Ctrl+Shift+Enter commits);
 /// [`M6H_FOCUS_PANEL`] while a panel has it, whose list keeps the keys of the list class; [`M6H_FOCUS_VIEW`] or
 /// [`M6H_FOCUS_PUZZLE`] otherwise. The place goes with every key pressed after the call. Held keys are released.
-/// Another value answers [`M6H_E_INVALID_ARGUMENT`], and no open session [`M6H_E_SESSION`].
+/// Another value answers [`M6H_E_INVALID_ARGUMENT`], and no open session [`M6H_E_SESSION`]. The place stays when a
+/// session ends or another opens, and with no session open it is kept for the next one all the same.
 ///
 /// # Safety
 ///
@@ -2861,18 +2905,9 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let place = match focus {
-                M6H_FOCUS_PUZZLE => None,
-                M6H_FOCUS_TEXT => Some(Place::Field),
-                M6H_FOCUS_EDITOR => Some(Place::Editor),
-                M6H_FOCUS_VIEW => Some(Place::View),
-                M6H_FOCUS_PANEL => Some(Place::Panel),
-                other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a focus of this interface"))),
-            };
-            let text = place.is_some_and(Place::takes_text);
+            shell.pressed.place = place_of(focus)?;
+            let text = in_text(&shell.pressed);
             shell.turns()?.set_focus(text);
-            shell.text_focus = text;
-            shell.pressed.place = place;
             Ok(())
         })
     }
@@ -3606,20 +3641,104 @@ pub unsafe extern "C" fn m6h_key_post(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            if out_ticket.is_null() {
-                return Err((M6H_E_INVALID_ARGUMENT, "the ticket output is null".to_owned()));
-            }
             let chord = utf8(chord, chord_len, "chord")?.to_owned();
-            if shell.turns.is_none() && !shell.keys.flying() {
-                return Err((M6H_E_SESSION, "no session is open".to_owned()));
-            }
             let arm = (arm != 0).then_some((cap, item));
-            let ticket = shell.keys.post(keys::Input::Down { chord, repeat: repeat != 0, arm, pressed: shell.pressed });
-            if shell.keys.ready.is_empty() {
-                shell.launch_keys()?;
+            shell.post_key(keys::Input::Down { chord, repeat: repeat != 0, arm, pressed: shell.pressed }, out_ticket)
+        })
+    }
+}
+
+/// The facts of a press (P4-02), as [`m6h_press_facts`] writes them when the key goes down and [`m6h_key_post_as`]
+/// takes them when the window posts that key: all zero is a press at the puzzle with no preview on the screen.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct M6hPressFacts {
+    /// What had the keyboard focus: one of [`m6h_set_focus`]'s values.
+    pub place: u32,
+    /// [`M6H_SCREEN_NOTHING`] or [`M6H_SCREEN_PREVIEW`].
+    pub screen: u32,
+    /// The ID of the preview on the screen with [`M6H_SCREEN_PREVIEW`]; else 0, and not read.
+    pub preview: u64,
+}
+
+const _: () = assert!(std::mem::size_of::<M6hPressFacts>() == 16);
+
+impl M6hPressFacts {
+    fn of(pressed: Pressed) -> M6hPressFacts {
+        let place = match pressed.place {
+            None => M6H_FOCUS_PUZZLE,
+            Some(Place::Field) => M6H_FOCUS_TEXT,
+            Some(Place::Editor) => M6H_FOCUS_EDITOR,
+            Some(Place::View) => M6H_FOCUS_VIEW,
+            Some(Place::Panel) => M6H_FOCUS_PANEL,
+        };
+        let (screen, preview) = match pressed.preview {
+            OnScreen::Preview(id) => (M6H_SCREEN_PREVIEW, id),
+            OnScreen::Nothing | OnScreen::Untold => (M6H_SCREEN_NOTHING, 0),
+        };
+        M6hPressFacts { place, screen, preview }
+    }
+
+    fn pressed(&self) -> Result<Pressed, Failure> {
+        let preview = match self.screen {
+            M6H_SCREEN_NOTHING => OnScreen::Nothing,
+            M6H_SCREEN_PREVIEW => OnScreen::Preview(self.preview),
+            other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a screen state of this interface"))),
+        };
+        Ok(Pressed { place: place_of(self.place)?, preview })
+    }
+}
+
+/// Writes the facts of a press made now (P4-02): the place that has the keyboard focus and the preview that the newest
+/// confirmed frame showed. The window calls it when a key goes down and posts the key with them
+/// ([`m6h_key_post_as`]), at once or once a running sweep has ended. It waits for no key and needs no open session.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `out_facts` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_press_facts(handle: *mut ShellHost, out_facts: *mut M6hPressFacts) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            if out_facts.is_null() {
+                return Err((M6H_E_INVALID_ARGUMENT, "the facts output is null".to_owned()));
             }
-            out_ticket.write(ticket);
+            out_facts.write(M6hPressFacts::of(shell.pressed));
             Ok(())
+        })
+    }
+}
+
+/// [`m6h_key_post`] of a key that went down with `facts` ([`m6h_press_facts`]; P4-02), which can be older than the
+/// present ones: the key acts in the place where it was pressed, although the focus has moved since, and it commits or
+/// cancels the preview that was on the screen then, or nothing. A place or a screen state that is not one of this
+/// interface answers [`M6H_E_INVALID_ARGUMENT`], as null facts do, and no key is posted.
+///
+/// # Safety
+///
+/// As [`m6h_key_post`]; `facts` is null or points to a readable row.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn m6h_key_post_as(
+    handle: *mut ShellHost,
+    chord: *const u8,
+    chord_len: usize,
+    repeat: u32,
+    arm: u32,
+    cap: u32,
+    item: u64,
+    facts: *const M6hPressFacts,
+    out_ticket: *mut u64,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let chord = utf8(chord, chord_len, "chord")?.to_owned();
+            let facts = facts.as_ref().ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the facts are null".to_owned()))?;
+            let pressed = facts.pressed()?;
+            let arm = (arm != 0).then_some((cap, item));
+            shell.post_key(keys::Input::Down { chord, repeat: repeat != 0, arm, pressed }, out_ticket)
         })
     }
 }
