@@ -101,7 +101,7 @@
   "ShellJumble": "_pickInspector",
   "ShellLocal": "_sentGlobal _sentLocal",
   "ShellPick": "_asked _askedBeforeMove _askedTicket _completedTicket _hoverAt _viewMoved",
-  "ShellPreview": "beforeDigest comparison digests lastCommit listedAt moved requested sent shownId sweeps turn uncheckedPrefix wordCommit",
+  "ShellPreview": "beforeDigest comparison digests lastCommit moved requested sent shownId sweeps turn uncheckedPrefix wordCommit",
   "ShellSession": "build revision",
   "ShellSlice": "_code _early _ghost _inside _insideCount _previewAt _previewRow",
   "ShellStatus": "collect drawn drawnTokens host lastFrame library moving prepared repair sent sentTokens stamp table",

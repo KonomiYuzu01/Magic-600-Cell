@@ -28,9 +28,6 @@ namespace Magic600.Shell.D02
         private readonly Action<string, ulong> committed;
         // K2 P4-02: the one way to the session, or null before it stands.
         private readonly Func<string, string, UserEvent?, SentCall?> send;
-        // The opening, the state and the cap whose repair list the session has. Another opening has none, even of the same state.
-        private (ulong Opening, string Revision, int Cap)? listedAt;
-        private readonly Func<ulong> opening;
         private readonly List<Control> marks = new();
         private string[] digests = Array.Empty<string>();
         private bool[] sweeps = Array.Empty<bool>();
@@ -65,10 +62,10 @@ namespace Magic600.Shell.D02
 
         internal ShellPreview(ChromeFrame frame, JumbleHost jumble, CommitBar bar, HostLibrary library, IntPtr host,
             Func<ulong> revision, Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute,
-            Func<string, string, UserEvent?, SentCall?> send, Func<ulong> opening)
+            Func<string, string, UserEvent?, SentCall?> send)
         {
             this.frame = frame; this.bar = bar; this.library = library; this.host = host;
-            this.motion = motion; this.committed = committed; this.send = send; this.opening = opening;
+            this.motion = motion; this.committed = committed; this.send = send;
             bar.Model.Head = () => (int)revision();
             // ADR-D03 B3 (C1, minor 2; R6 N-1): previews, twist checks and tool jobs take one release sequence.
             bar.Model.Releases = jumble.Releases;
@@ -136,7 +133,8 @@ namespace Magic600.Shell.D02
             beforeDigest = "";
             digests = Array.Empty<string>(); sweeps = Array.Empty<bool>();
             wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));
-            if (wordCommit) Listed(library.Answer(host), letters[0].Cap);
+            // K2 P7: the repair list at this cap takes seconds to most of a minute, so nothing here asks for it: the word stands in the
+            // history as a typed one unless the solver had the session list the cap.
             int code = library.BuildPreview(host, letters);
             if (code != HostLibrary.Ok)
                 return new(0, "", Array.Empty<int>(), Array.Empty<OrbitEffect>(), "Protection follows the preview check.", 0, library.LastError(host));
@@ -170,18 +168,6 @@ namespace Magic600.Shell.D02
             byte[]? movedMask = library.PreviewMoved(host, previewId, mask) == HostLibrary.Ok ? mask : null;
             return new(previewId, after, stepMoved, effects, protection, total, MovedMask: movedMask, LayerRevision: layerRevision,
                 ProtectedOrbits: orbits, MenuLetters: menuLetters);
-        }
-
-        // K2 P4-02: the session calls a word a repair where its own list of this state has it, so the list is asked for first,
-        // once for each state and cap. The window reads nothing of it and chooses nothing by it. Without the list the word is
-        // staged all the same, and stands in the history as a typed one.
-        private void Listed(string palette, int cap)
-        {
-            if (RepairAsk.Revision(palette) is not { } revision) return;
-            if (listedAt == (opening(), revision, cap)) return;
-            SentCall? asked = send(RepairAsk.Row, RepairAsk.Args(revision, cap), null);
-            if (asked is { State: SentState.Ended, Receipt: { Outcome: CommandOutcome.NoEffect or CommandOutcome.Committed } }) listedAt = (opening(), revision, cap);
-            else GD.PushWarning($"{RepairAsk.Row}: {asked?.Why ?? asked?.Receipt?.Message ?? "no answer"}");
         }
 
         private void Open()
@@ -446,7 +432,7 @@ namespace Magic600.Shell
             Func<(double, double[])> motion, Action<string, ulong> committed, Action<string, string?> execute, Func<string, string, UserEvent?, SentCall?> send) =>
             // K2 P2: a window that starts without a solve can open one later, and the preview attaches only here.
             (_session || ShellAdapters.Lifecycle.Missing is null) && _hostLibrary is { } library
-                ? repairPreview = new D02.ShellPreview(frame, jumble, bar, library, _host, () => _adoptedRevision, motion, committed, execute, send, () => _openRevision)
+                ? repairPreview = new D02.ShellPreview(frame, jumble, bar, library, _host, () => _adoptedRevision, motion, committed, execute, send)
                 : null;
 
         private (Rect2I Area, PaneLayout? Layout) PreviewOpenings(Rect2I global, Rect2I area, PaneLayout? main)

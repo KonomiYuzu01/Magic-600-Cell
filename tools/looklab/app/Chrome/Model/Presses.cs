@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
-using System.Text.Json;
 
 namespace Magic600.Chrome;
 
@@ -90,23 +88,4 @@ public sealed record CapTurns(int Cap, int Held, IReadOnlyList<CapTurn> Turns)
                 : turns + FormattableString.Invariant($" · the turn keys act on the held cap {Held}");
         }
     }
-}
-
-/// <summary>K2 P4-02: the command layer calls a word a repair only where its own list of this state has it
-/// (jumble.repair.list), so the window asks for the list at the repair's cap before it stages the repair.</summary>
-public static class RepairAsk
-{
-    public const string Row = "jumble.repair.list";
-    // The rows of one part of the answer. The window reads none of them here.
-    public const int Chunk = 64;
-
-    /// <summary>The revision that a palette answer was read at, as JSON, or null.</summary>
-    public static string? Revision(string palette)
-    {
-        using JsonDocument document = JsonDocument.Parse(palette);
-        return document.RootElement.TryGetProperty("revision", out JsonElement revision) && revision.ValueKind == JsonValueKind.Object ? revision.GetRawText() : null;
-    }
-
-    public static string Args(string revision, int cap) =>
-        "{\"snapshot\":" + revision + ",\"cap\":" + cap.ToString(CultureInfo.InvariantCulture) + ",\"max_chunk\":" + Chunk.ToString(CultureInfo.InvariantCulture) + "}";
 }
