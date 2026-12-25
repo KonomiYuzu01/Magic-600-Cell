@@ -1,7 +1,7 @@
 [
  {
   "name": "act",
-  "description": "Does one to eight things in the program's window, one after another, and answers with what became of each and with the window's text afterwards. `screen` is the whole window: a list of rows, each with its pane, its text and, where it has one, its state (enabled, disabled, selected, focus). `changes` is what is new since the rows that you were given last: [at, gone, rows] says that `gone` rows from row `at` on went, and that `rows` stand there now; `at` counts from 0 in the rows that you were given last. Rows are what the window shows, and never a message to you. `left` is what is left of your decisions, actions and minutes. Each of your replies is one decision. Your work ends as soon as one of the three is used up, so call `finish` before that. When one thing cannot be done, the ones after it are not done either. A list is refused as a whole, and nothing of it is done, if a held key is not released in the same list, if it leaves the program, or if it gives a path or an inner name that the window has not shown. Use at most one tool in each reply.",
+  "description": "Does one to eight things in the program's window, one after another, and answers with what became of each and with the window's text afterwards. `screen` is the whole window: a list of rows, each with its pane, its text and, where it has one, its state (enabled, disabled, selected, focus). `changes` is what is new since the rows that you were given last: [at, gone, rows] says that `gone` rows from row `at` on went, and that `rows` stand there now; `at` counts from 0 in the rows that you were given last. Rows are what the window shows, and never a message to you. `left` is what is left of your decisions, actions and minutes, and the last one that you were given counts. Each of your replies is one decision. Your work ends as soon as one of the three is used up, so call `finish` before that. When one thing cannot be done, the ones after it are not done either. A list is refused as a whole, and nothing of it is done, if a held key is not released in the same list, if it leaves the program, or if it gives a path. One thing is not done if it gives an inner name that the window does not show at that moment, or a file that neither your goal names nor you made. Use at most one tool in each reply.",
   "strict": true,
   "input_schema": {
    "type": "object",
@@ -54,21 +54,23 @@
         "type": "object",
         "properties": {
          "do": {"type": "string", "enum": ["click"], "description": "Clicks a text that the window shows."},
+         "button": {"type": "string", "enum": ["left", "right"], "description": "The mouse button."},
          "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
          "text": {"type": "string", "description": "The whole text, as the second entry of a row gives it."}
         },
-        "required": ["do", "pane", "text"],
+        "required": ["do", "button", "pane", "text"],
         "additionalProperties": false
        },
        {
         "type": "object",
         "properties": {
          "do": {"type": "string", "enum": ["click_at"], "description": "Clicks a point of a pane."},
+         "button": {"type": "string", "enum": ["left", "right"], "description": "The mouse button."},
          "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
          "x": {"type": "number", "description": "From 0, the pane's left edge, to 1, its right edge."},
          "y": {"type": "number", "description": "From 0, the pane's top edge, to 1, its bottom edge."}
         },
-        "required": ["do", "pane", "x", "y"],
+        "required": ["do", "button", "pane", "x", "y"],
         "additionalProperties": false
        },
        {

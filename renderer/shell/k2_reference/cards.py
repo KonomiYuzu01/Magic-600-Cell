@@ -2,7 +2,8 @@
 
 The cards are those of the Learn ladder (tools/looklab/data/learn/levels.json) and the words are the glossary's definitions
 (docs/progress/1.0/glossary/terms.json). Which of them a level knows is ADR-D03's table (solve_test.PROFILES and GLOSSARY_LEVEL).
-A level for which that table gives no card is refused, and no card is written here: today that is `newcomer`.
+A `newcomer` has passed no lesson there, so the text is empty. A level that the tasks do not have is refused, and no card is
+written here.
 
 A card's command rows are left out, because their ids are not on the screen, and so are the glossary's rows that never reach the
 interface. Standard library only.
@@ -26,9 +27,11 @@ def plain(definition: str) -> str:
 
 
 def cards(level: str) -> str:
-    known = solve_test.PROFILES[level]["passed"] if level in check.LEVELS else []
-    if not known:
-        raise LookupError(f"the program has no public card for what a {level} knows")
+    if level not in check.LEVELS:
+        raise LookupError(f"no task has the level {level!r}")
+    known = solve_test.PROFILES[level]["passed"]
+    if level == "newcomer" and not known:
+        return ""
     levels, _ = solve_test.ladder()
     top = max(solve_test.GLOSSARY_LEVEL.get(name, "") for name in known)
     lines = [f"{levels[name]['name']}: {levels[name]['card']}" for name in known]

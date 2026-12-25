@@ -115,11 +115,21 @@ NO_LEDGER = "there is no ledger: `create` makes it once, and a lost one is looke
 
 
 class Refused(Exception):
-    """The request is not sent."""
+    """The request is not sent, or its reply cannot be booked (`sent`). It ends the run, if it is no `UnitCap`."""
+
+    sent = False
+
+
+class UnitCap(Refused):
+    """The request fits under the cap of all runs and into the credit, but not under its unit's: only the unit ends."""
 
 
 class Damaged(Refused):
     """The ledger cannot be trusted, so nothing is sent until a person has looked at it."""
+
+
+class NoReply(Exception):
+    """The connection lost the request or its reply, for certain. Only a transport or a `count` raises it, never the ledger."""
 
 
 def price(model: str) -> dict[str, int]:
@@ -560,7 +570,7 @@ class Ledger:
                 if cap_reserved > credit * USD:
                     raise Refused("the request does not fit into the credit that is left")
             if state["settled"] + books.reserved(unit) + unit_nano > UNIT_CAPS[task[1]]:
-                raise Refused(f"the request does not fit under the cap of a unit of {task[1]}")
+                raise UnitCap(f"the request does not fit under the cap of a unit of {task[1]}")
             name = f"r{books.requests + 1}"
             self._append({"kind": "reserve", "id": name, "unit": unit, "body": digest,
                           "model": asked["model"], "prompt_tokens": unit_prompt, "full_prompt_tokens": full_prompt,
@@ -610,7 +620,8 @@ class Ledger:
                       "unit_stopped": unit_stopped,
                       "run_stopped": f"{name} used more than its reservation" if over else None}
             self._append(record, books)
-        return {"usd": nano / USD, "stop": record["run_stopped"] or record["unit_stopped"]}
+        return {"usd": nano / USD, "stop": record["run_stopped"] or record["unit_stopped"],
+                "scope": "run" if record["run_stopped"] else "unit" if record["unit_stopped"] else None}
 
     def status(self, readonly: bool = False) -> dict:
         if readonly:
@@ -627,13 +638,15 @@ class Ledger:
 
 def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], count: Callable[[dict], int] | None = None,
          credit_left: str | int | None = None) -> tuple[dict, dict]:
-    """Sends one request of `unit`, or raises `Refused`, and answers the reply and {"usd", "stop"}: `stop` says why the unit,
-    or everything, ends here. `transport` gets the bytes to send and answers the SHA-256 of what it sent and the reply as a
-    dict. `send` cannot observe retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic
+    """Sends one request of `unit`, or raises `Refused`, and answers the reply and {"usd", "stop", "scope"}: `stop` says why the
+    "unit" or the whole "run" ends here, and `scope` which of the two. `transport` gets the bytes to send and answers the SHA-256
+    of what it sent and the reply as a dict. `send` cannot observe retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic
     retries off and no manual retry on time-out, 429, 5xx or connection error, or real spend can exceed the ledger and cap.
     `count` gets the same body and answers its counted tokens. `credit_left` is a fresh finite non-negative reading of what
     the account still holds, in dollars, when that is less than the cap leaves (already reflecting settled spend). Whatever
-    the transport raises comes through, and the request stays reserved."""
+    the transport raises comes through, and the request stays reserved: `NoReply` for a time-out, a rate limit, an overload or a
+    lost connection, after which a new request may follow, and anything else is a failure that ends the run. A failure of the
+    ledger's own files is `Damaged`: after it nobody knows what is booked, so no other request may follow."""
     payload, asked = authorized(body)
     counted = None
     if count is not None:
@@ -641,9 +654,20 @@ def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], 
         if not whole(counted, MAX_TOKENS) or not counted:
             raise Refused("a count is a positive whole number")
     ledger = Ledger()
-    name = ledger._reserve(unit, payload, asked, counted, credit_left)
+    try:
+        name = ledger._reserve(unit, payload, asked, counted, credit_left)
+    except OSError as error:
+        raise Damaged(f"the ledger failed before the request, and nothing was sent: {error!r}") from error
     answer = transport(payload)
-    booked = ledger._settle(name, answer)
+    try:
+        booked = ledger._settle(name, answer)
+    except Refused as error:
+        error.sent = True
+        raise
+    except OSError as error:
+        failed = Damaged(f"the ledger failed after the reply to {name}: {error!r}")
+        failed.sent = True
+        raise failed from error
     return answer[1], booked
 
 

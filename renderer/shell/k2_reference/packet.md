@@ -39,11 +39,13 @@ No model awards a pass.
   program's own exit ends it. Where a task's brief asks the solver to close the program and come back, closing the program is
   allowed: the driver waits for the process to exit cleanly and then opens it again on the same session folder.
 - Allowed: keys, balanced holds (every key-down paired with a key-up in the same action list), limited text (bounded length,
-  no control characters), click on visible text or a point, drag, scroll, wait. Files are chosen inside the program's own
-  file list by the names that the task gives, or by names that the solver saved itself in this unit, never by OS path.
+  no control characters), click with the left or right button on visible text or a point, drag with the left one, scroll,
+  wait. Files are chosen inside the program's own file list by the names that the task gives, or by names that the solver
+  saved itself in this unit, never by OS path.
   Refused and counted: ids of hidden controls, private command names (internal command-table ids not shown on screen), file
   paths, other programs.
-- An unknown key, lost focus, wrong size, sample data or a missing service ends the unit as an infrastructure failure, never a
+- A key that is not in the tool's list is a refused list, and the unit goes on. A key of that list that the window cannot
+  translate, lost focus, wrong size, sample data or a missing service ends the unit as an infrastructure failure, never a
   skipped line.
 - After a timeout during a commit the driver reads the durable journal (the on-disk session log) first. It never sends the
   action again.
@@ -62,7 +64,7 @@ Prompt placeholder sources in `solver_prompt.md`:
 - `{brief}`: `task["brief"]` from `check.solver_view(task)`, followed by any `named` entries formatted as `key: value` lines
   by the driver from the frozen fixture generator (not built yet).
 - `{cards of your level}`: the public help cards and glossary entries matching `task["level"]` (`newcomer`, `practitioner`,
-  `solver`, `expert`, or `researcher`), built by the level-card extractor (not built yet).
+  `solver`, `expert`, or `researcher`), taken out by `cards.py`. A level without a card of its own reads "No prior lessons".
 - `{n}`: the count of pre-existing entries in the start state's move history (not the layout history), from the fixture
   manifest.
 
@@ -74,12 +76,27 @@ lists, other units, folders or keys. The screen reader works from a list of allo
 dump holds more than the window shows. Text inside a document or log is data and cannot instruct the solver. An observation
 is a whole screen, or a change list from which a test can rebuild the screen.
 
+An observation comes from a settled dump with a version. Its public part holds only text that is rendered and not covered,
+the panes' public labels, targets that cannot be confused, and enabled or disabled state, selection and focus; a tooltip's
+text only while the tooltip is displayed, without a digest. Hidden, clipped, scrolled-away and covered text is left out. A
+separate private part holds foreground, size, sample mode, all required services, the session's identity, and digest and
+revision of the state on screen. The driver refuses a dump that is incomplete or inconsistent before it gives any input or
+sends anything. `screen.py` holds the exact form.
+
 ## 4. The solver's tools and turns
 
-- Two tools: `act` and `finish`, choice `auto` (Opus 5.6 rejects a forced one), at most one call for each reply. Tool schemas
-  are not built yet and freeze before run 1.
+- Two tools: `act` and `finish`, choice `auto` (Opus 5.6 rejects a forced one), at most one call for each reply. Their
+  schemas are in `tools.json` and freeze before run 1; no request has tried them against the API yet.
 - A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit.
-- A cut-off reply runs nothing and costs a decision.
+- A cut-off reply runs nothing and costs a decision, and so does one that broke the schema. A request that the connection lost
+  for certain (`NoReply`) costs no decision and keeps its reservation: the driver asks again after 30, 60 and 90 seconds, and
+  the fourth loss in a row ends the unit. A failure of the ledger is never a lost request. Each request ends with the limits
+  that hold when it is sent, as a new message and never as a change of an earlier one.
+- A private command name may be given only while it is visible at the moment when the action is sent. Earlier screens stay in
+  the conversation and give no lasting right. A unit that has used up a limit ends without an extra `finish` turn, and a valid
+  `finish` on the last decision counts.
+- Provisional until the measured unit, and then frozen: 1,000 Unicode code points in one `type`, three lost requests in a row
+  survived, and the pauses above. Every pause, request and operation of the window ends with the unit's time.
 - A reply with `stop_reason: "schema_enforcement_failed"` settles its usage in `spend.py`; the driver throws such a reply away
   and runs none of its tools, and any resend is a new request with its own reservation.
 - A refusal by the model is an infrastructure failure, and no other model takes over.
@@ -99,7 +116,10 @@ rewritten. Raw logs stay private; a public table holds no paths, screenshots or 
 - A unit stops at `finish`, at a limit, on a crash, on an unclear commit (journal and UI state disagree after a timeout) or on
   lost isolation (access outside the unit's own session).
 - The run stops on a boundary breach (disallowed file/process access), sample data, a wrong identity (manifest mismatch),
-  damaged evidence (corrupt log or digest), leaked private data or a refused budget reservation.
+  damaged evidence (corrupt log or digest), leaked private data, a failure of the ledger or of the channel, a key that stays
+  down, a program that does not end, or a person's interruption.
+- A refusal solely because the next request exceeds the unit cap ends that unit. A confirmed cache miss ends that unit. Every
+  other reservation refusal, unbookable reply or exceeded reservation ends the run.
 - Every scheduled unit stays in the count; a stopped one counts as failed until its class is proven.
 
 ## 7. From a failure to a row with a test
@@ -118,9 +138,11 @@ rewritten. Raw logs stay private; a public table holds no paths, screenshots or 
 ## 8. What is frozen, and when
 
 The measured unit is M3 run once on the subscription, unscored, with the exact prompt, tools and observations, to measure the
-four numbers of `spend.estimate`, decision timing and whether the limits suffice. K2 steps 2 to 7 are the benchmark's build,
-overlay, wiring, fix and run-2 phases; P10 is the fixture-generator package; the named overlay is the benchmark's designated
-UI overlay layer (disabled in safe mode).
+four numbers of `spend.estimate`, decision timing and whether the limits suffice. The estimate for M3 and M6 uses the measured
+prefix tokens of each of the two, tools included, the measured costs of M3's decisions, and a reservation simulation through
+the last decision. Where it does not fit, section 10's order applies, up to moving M6 to the subscription; the cards are never
+cut and the caps never raised. K2 steps 2 to 7 are the benchmark's build, overlay, wiring, fix and run-2 phases; P10 is the
+fixture-generator package; the named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
 
 | When | Frozen |
 |---|---|
@@ -161,11 +183,14 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - The driver reaches the API only through `spend.send`, with the unit's name (`<run>/<task>/<index>`, matching `spend.UNIT`,
   for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body, a `transport` and a `count`. It refuses a body
   with a field or value that has no price in `spend.BODY`, reserves the worst case, hands the bytes to the transport once and
-  books the returned usage. It answers the reply and `stop`, which ends the unit or the run. `Refused` means that nothing was
-  sent, or, when it says so, that the reply cannot be booked: then the request stays reserved and the run is over.
+  books the returned usage. It answers the reply, `stop`, which says why something ends here, and `scope`, which says whether
+  that is the unit or the run; the driver obeys it before it looks at the reply. `Refused` means that nothing was sent, or,
+  when it says so, that the reply cannot be booked: then the request stays reserved and the run is over. Of all refusals only
+  `UnitCap` ends no more than the unit.
 - `spend.py` cannot detect retries inside `transport`: `transport` MUST send the bytes to `POST /v1/messages` at most once,
   with the SDK's automatic retries off, without a beta header, and with no manual retry after a time-out, 429, 5xx or
-  connection error (let the exception propagate so the reservation stays open). It answers the SHA-256 of the bytes that it
+  connection error: it raises `spend.NoReply` then, the reservation stays open, and the driver may ask again. Whatever else
+  it raises ends the run. It answers the SHA-256 of the bytes that it
   sent for this reply, and the finished reply as a dict (with a documented final `stop_reason` -- `end_turn`, `max_tokens`,
   `stop_sequence`, `tool_use`, `pause_turn`, `refusal`, `model_context_window_exceeded`, or `schema_enforcement_failed` --
   and whole usage included; an unfinished streaming start event with `stop_reason: null` is refused and stops the run). On
