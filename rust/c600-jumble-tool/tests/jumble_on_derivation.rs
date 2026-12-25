@@ -143,8 +143,8 @@ impl<H: Host> Host for Counting<'_, H> {
         self.inner.perform(request)
     }
 
-    fn sink(&mut self, sink: &Sink, value: &RunValue, bytes: &[u8]) -> Result<(), &'static str> {
-        self.inner.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &RunValue, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.inner.sink(sink, value, bytes, site)
     }
 }
 

@@ -229,8 +229,8 @@ impl Host for Outer<'_> {
         answer
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.boundary.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.boundary.sink(sink, value, bytes, site)
     }
 }
 
@@ -258,8 +258,8 @@ impl Host for Split<'_> {
         self.engine.declared(request)
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.engine.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.engine.sink(sink, value, bytes, site)
     }
 }
 

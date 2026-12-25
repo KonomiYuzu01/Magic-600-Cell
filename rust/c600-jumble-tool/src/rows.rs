@@ -568,7 +568,7 @@ impl Host for Rows<'_> {
         convert(&self.answer(query, arg.as_ref())?, ty)
     }
 
-    fn sink(&mut self, _: &Sink, _: &RunValue, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &RunValue, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err(NOT_GRANTED)
     }
 }

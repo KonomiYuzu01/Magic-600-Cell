@@ -157,7 +157,7 @@ impl Host for Session {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.log.push(format!("sink {sink:?} {value:?} {bytes:?}"));
         match sink {
             Sink::View => self.views.push(bytes.to_vec()),

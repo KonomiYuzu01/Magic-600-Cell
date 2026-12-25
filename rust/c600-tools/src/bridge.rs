@@ -324,7 +324,7 @@ impl<S: Store> Host for Bridge<'_, S> {
         }
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err(NOT_GRANTED)
     }
 }

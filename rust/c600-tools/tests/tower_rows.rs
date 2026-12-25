@@ -368,8 +368,8 @@ impl Host for Evicting<'_, '_> {
         *self.evictions += self.bridge.values().evict(None);
         self.bridge.perform(request)
     }
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.bridge.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.bridge.sink(sink, value, bytes, site)
     }
 }
 
@@ -461,8 +461,8 @@ impl Host for Old<'_> {
             _ => self.bridge.perform(request),
         }
     }
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.bridge.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.bridge.sink(sink, value, bytes, site)
     }
 }
 
@@ -483,8 +483,8 @@ impl Host for Keeping<'_> {
         }
         Ok(answer)
     }
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.bridge.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.bridge.sink(sink, value, bytes, site)
     }
 }
 
