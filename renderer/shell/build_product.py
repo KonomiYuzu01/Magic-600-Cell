@@ -46,6 +46,11 @@ SHELL = ROOT / "renderer" / "shell"
 BUILD_ROOT = ROOT / "work" / "build" / "c9-product"
 FORMAT = "magic600-c9-product-build-v1"
 RECORD = "product.json"
+KERNEL_LIST = "kernel.json"
+KERNEL_FORMAT = "magic600-kernel-files"
+KERNEL_PART = "kernel:kernel.json"
+KERNEL_PARTS = ("engine", "host libraries", "language runtime", "model files", "twist menu")
+PRODUCT_BUILD_ENV = "M600_PRODUCT_BUILD"
 CORE_DLL = "native/sa2_interop.dll"
 HOST_DLL = "host/c600_shell_host.dll"
 LX4_DLL = "lx4/c600_shell_lx4.dll"
@@ -57,6 +62,15 @@ ASSETS = "assets"
 MENU_SOURCE = "research/jumbling/fixtures/wj-I_a.json"
 MENU = "menu/wj-I_a.json"
 RUNTIME = "runtime/c600-runtime.exe"
+REQUIRED_KERNEL_FILES = (
+    ("engine", CORE_DLL),
+    ("host libraries", HOST_DLL),
+    ("host libraries", LX4_DLL),
+    ("host libraries", EDITOR_DLL),
+    ("language runtime", RUNTIME),
+    ("model files", "assets/manifest.json"),
+    ("twist menu", MENU),
+)
 # Each puzzle's session fixture folder and the prefix of its part names (the shell's puzzle names, EventLog.Puzzles).
 FIXTURES = {"jumble-off": "session-fixture", "jumble-on": "session-fixture-jumble-on"}
 FIXTURE_PARTS = {"jumble-off": "fixture:", "jumble-on": "fixture-jumble-on:"}
@@ -75,6 +89,7 @@ def fixture_session(puzzle: str) -> str:
     return FIXTURES[puzzle] + "/session"
 
 BRIDGE = ROOT / "renderer" / "bridge"
+FIXTURE_TARGET = BRIDGE / "target" / "fixture-builder"
 RUST = ROOT / "rust"
 sys.path.insert(0, str(SHELL))
 sys.path.insert(0, str(ROOT / "renderer" / "acceptance"))
@@ -92,7 +107,24 @@ def core_command(native: Path) -> list[str]:
 
 def host_command() -> list[str]:
     return ["cargo", "build", "--locked", "--offline", "--release", "--manifest-path", str(BRIDGE / "Cargo.toml"),
-            "-p", "c600-shell-host"]
+            "--lib", "-p", "c600-shell-host"]
+
+
+def host_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for building the product host library with compile-time product mode enabled."""
+    return {**(env or {}), PRODUCT_BUILD_ENV: "1"}
+
+
+def fixture_build_command() -> list[str]:
+    """Build the session-fixture writer as a development build in its own target folder (not part of the product)."""
+    return ["cargo", "build", "--locked", "--offline", "--release", "--target-dir", str(FIXTURE_TARGET),
+            "--manifest-path", str(BRIDGE / "Cargo.toml"), "-p", "c600-shell-host",
+            "--bin", "c600-shell-session-fixture"]
+
+
+def fixture_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for building and running the fixture writer without product mode enabled."""
+    return {k: v for k, v in (env or {}).items() if k != PRODUCT_BUILD_ENV}
 
 
 def lx4_command() -> list[str]:
@@ -112,7 +144,7 @@ def runtime_command() -> list[str]:
 
 def fixture_command(build: Path, puzzle: str = "jumble-off") -> list[str]:
     """The host's fixture writer of `puzzle` over the build's own model, menu and runtime."""
-    return [str(BRIDGE / "target" / "release" / "c600-shell-session-fixture.exe"), "--assets", str(build / ASSETS),
+    return [str(FIXTURE_TARGET / "release" / "c600-shell-session-fixture.exe"), "--assets", str(build / ASSETS),
             "--menu", str(build / MENU), "--out", str(build / FIXTURES[puzzle]), "--puzzle", puzzle,
             "--runtime", str(build / RUNTIME)]
 
@@ -125,7 +157,7 @@ def part_paths(build: Path) -> dict[str, Path]:
     paths = {"core:sa2_interop.dll": build / CORE_DLL, "host:c600_shell_host.dll": build / HOST_DLL,
              "lx4:" + Path(LX4_DLL).name: build / LX4_DLL, "editor:" + Path(EDITOR_DLL).name: build / EDITOR_DLL,
              "runtime:" + Path(RUNTIME).name: build / RUNTIME, "shell:assembly": project / build_shell.ASSEMBLY,
-             "menu:" + Path(MENU).name: build / MENU}
+             "menu:" + Path(MENU).name: build / MENU, KERNEL_PART: build / KERNEL_LIST}
     for puzzle, prefix in FIXTURE_PARTS.items():
         paths[prefix + "fixture.json"] = build / fixture_record(puzzle)
     if native.is_dir():
@@ -163,6 +195,51 @@ def copy_menu(target: Path) -> None:
     shutil.copy2(ROOT / MENU_SOURCE, target)
 
 
+def kernel_part(name: str) -> str | None:
+    """The kernel-zone part that `part_paths` entry `name` belongs to, or None outside the kernel zone. The checkers
+    and the policy table are compiled into the host libraries and the language runtime."""
+    if name.startswith("core:"):
+        return "engine"
+    if name.startswith(("host:", "lx4:", "editor:")):
+        return "host libraries"
+    if name.startswith("runtime:"):
+        return "language runtime"
+    if name.startswith("assets:"):
+        return "model files"
+    if name.startswith("menu:"):
+        return "twist menu"
+    return None
+
+
+def kernel_list(build: Path) -> dict:
+    """One list of the kernel zone's files (`kernel.json`) with each file's SHA-256; `assets/manifest.json` is only
+    read. Covered by `product.json`'s build identity as `kernel:kernel.json`."""
+    files = []
+    seen = set()
+    present = set()
+    has_shader = False
+    for name, path in sorted(part_paths(build).items()):
+        part = kernel_part(name)
+        if part is None:
+            continue
+        if not path.is_file():
+            raise ProductError(f"kernel part {name} is missing")
+        rel = path.relative_to(build).as_posix()
+        files.append({"part": part, "path": rel, "sha256": prepare_host.sha256(path)})
+        seen.add(part)
+        present.add((part, rel))
+        if part == "engine" and rel.startswith("native/") and rel.lower().endswith(".dxil"):
+            has_shader = True
+    missing_parts = [part for part in KERNEL_PARTS if part not in seen]
+    missing_files = [item for item in REQUIRED_KERNEL_FILES if item not in present]
+    if missing_parts or missing_files or not has_shader:
+        raise ProductError(
+            f"the kernel digest list is not whole (missing parts: {missing_parts}, "
+            f"missing files: {missing_files}, shader: {has_shader})"
+        )
+    return {"format": KERNEL_FORMAT, "version": 1, "files": files}
+
+
 def identity(digests: dict[str, str]) -> str:
     """The build identity: a digest of every part's name and SHA-256, in name order."""
     canonical = json.dumps(dict(sorted(digests.items())), separators=(",", ":"), sort_keys=True)
@@ -197,8 +274,12 @@ def record(build: Path, executable: Path, head: str, dirty: bool) -> dict:
                   "version_expected": prepare_host.GODOT_VERSION},
         "parts": parts,
         "commands": {"core": "renderer/core/build.cmd <build>/native",
-                     "host": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
-                              "-p c600-shell-host"),
+                     "host": ("M600_PRODUCT_BUILD=1 cargo build --locked --offline --release --manifest-path "
+                              "renderer/bridge/Cargo.toml --lib -p c600-shell-host"),
+                     "fixture_builder": ("cargo build --locked --offline --release --target-dir "
+                                         "renderer/bridge/target/fixture-builder --manifest-path "
+                                         "renderer/bridge/Cargo.toml -p c600-shell-host "
+                                         "--bin c600-shell-session-fixture"),
                      "lx4": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
                              "-p c600-shell-lx4"),
                      "editor": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
@@ -230,6 +311,12 @@ def verify(build: Path) -> dict:
             raise ProductError(f"part {name} changed or is missing")
     if identity({name: part["sha256"] for name, part in product["parts"].items()}) != product.get("identity"):
         raise ProductError("the identity does not match the parts")
+    try:
+        listed = json.loads((build / KERNEL_LIST).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as error:
+        raise ProductError(f"{KERNEL_LIST} unreadable: {error}") from None
+    if listed != kernel_list(build):
+        raise ProductError(f"{KERNEL_LIST} does not match the kernel zone files")
     godot = product.get("godot") or {}
     executable = Path(str(godot.get("executable", "")))
     if executable.name != prepare_host.GODOT_EXE or not executable.is_file() \
@@ -260,13 +347,13 @@ def build(godot: str | None) -> Path:
     for folder in (native, host, lx4, editor, runtime, logs):
         folder.mkdir()
     env = os.environ.copy()
-    for name in ("M600_SA2_CPU_CHECK", prepare_host.INJECT):
+    for name in ("M600_SA2_CPU_CHECK", prepare_host.INJECT, PRODUCT_BUILD_ENV):
         env.pop(name, None)
     print(f"core: {native}", flush=True)
     prepare_host.run_logged(core_command(native), ROOT, env, 1200, logs / "core")
-    print("host: cargo build --release -p c600-shell-host", flush=True)
+    print("host: cargo build --release --lib -p c600-shell-host (M600_PRODUCT_BUILD=1)", flush=True)
     # From renderer/bridge, so that cargo reads its .cargo/config.toml: the vendored crates, with no network.
-    prepare_host.run_logged(host_command(), BRIDGE, env, 1800, logs / "host")
+    prepare_host.run_logged(host_command(), BRIDGE, host_env(env), 1800, logs / "host")
     shutil.copy2(BRIDGE / "target" / "release" / "c600_shell_host.dll", host / "c600_shell_host.dll")
     print("lx4: cargo build --release -p c600-shell-lx4", flush=True)
     prepare_host.run_logged(lx4_command(), BRIDGE, env, 1800, logs / "lx4")
@@ -281,10 +368,13 @@ def build(godot: str | None) -> Path:
     build_shell.build(str(executable), out / "shell")
     print(f"assets: {copy_assets(out / ASSETS)} files", flush=True)
     copy_menu(out / MENU)
+    print("fixture-builder: cargo build --release --bin c600-shell-session-fixture (development build)", flush=True)
+    prepare_host.run_logged(fixture_build_command(), BRIDGE, fixture_env(env), 1800, logs / "fixture-builder")
     for puzzle in FIXTURES:
         print(f"fixture: c600-shell-session-fixture --puzzle {puzzle} (starts the runtime once)", flush=True)
-        prepare_host.run_logged(fixture_command(out, puzzle), ROOT, env, 600,
+        prepare_host.run_logged(fixture_command(out, puzzle), ROOT, fixture_env(env), 600,
                                 logs / ("fixture" if puzzle == "jumble-off" else "fixture-" + puzzle))
+    prepare_host.write_new(out / KERNEL_LIST, kernel_list(out))
     prepare_host.write_new(out / RECORD, record(out, Path(executable).resolve(), head, dirty))
     verify(out)
     return out

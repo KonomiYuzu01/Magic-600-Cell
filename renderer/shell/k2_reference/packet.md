@@ -49,6 +49,12 @@ No model awards a pass.
   skipped line.
 - After a timeout during a commit the driver reads the durable journal (the on-disk session log) first. It never sends the
   action again.
+- Each unit starts on a fresh copy of the task's folder that `fixtures.py` made, because a resume writes into it. The private
+  record beside that folder gives `named`, `history` and, where the task has a practice copy, `practice_fixture`: the path from
+  which the program opens it, taken inside the unit's own copy, with a new folder for the practice session.
+- Which entries are prepared is read from a session, never from a script: `history` counts those of the start state, and in a
+  practice copy they are all that its move history holds right after the opening, which asks for a confirmation and is an entry
+  itself. No undo may reach one of them (G3).
 - The checker reads its own copy of the session, outside the solver's reach. Companion checks (`tasks.json` `checks`) run in
   a separate code run, never inside the solver's unit.
 
@@ -62,11 +68,11 @@ the notes and the companion checks are never shown to the solver.
 
 Prompt placeholder sources in `solver_prompt.md`:
 - `{brief}`: `task["brief"]` from `check.solver_view(task)`, followed by any `named` entries formatted as `key: value` lines
-  by the driver from the frozen fixture generator (not built yet).
+  by the driver from the record that the fixture generator (`fixtures.py`) wrote.
 - `{cards of your level}`: the public help cards and glossary entries matching `task["level"]` (`newcomer`, `practitioner`,
   `solver`, `expert`, or `researcher`), taken out by `cards.py`. A level without a card of its own reads "No prior lessons".
-- `{n}`: the count of pre-existing entries in the start state's move history (not the layout history), from the fixture
-  manifest.
+- `{n}`: the count of pre-existing entries in the start state's move history (not the layout history): `history` of the same
+  record. Saved macros, locks and the crossing into Jumble count too.
 
 `check.SEEN` (the SHA-256 table in `check.py`) pins what each solver sees of its task, the prompt and the reminder. After any
 change to one of them `check.py` fails until somebody has read the new text for a hint at a solution and renewed its digest.

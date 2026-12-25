@@ -59,6 +59,7 @@ dependencies = [
  "c600-digest",
  "c600-jumble",
  "c600-kernel",
+ "c600-names",
  "c600-run",
 ]
 
@@ -267,6 +268,16 @@ version = "0.0.0"
 dependencies = [
  "c600-jumble",
  "c600-kernel",
+]
+
+[[package]]
+name = "c600-overlay"
+version = "0.0.0"
+dependencies = [
+ "c600-command",
+ "c600-digest",
+ "c600-kernel",
+ "c600-platform",
 ]
 
 [[package]]

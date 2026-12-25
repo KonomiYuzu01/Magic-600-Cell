@@ -106,10 +106,26 @@ fn after(token: &str, letters: &[char]) -> Option<usize> {
     integer(token.strip_prefix(letters).unwrap_or(token)).map(|number| small(&number))
 }
 
+/// The cell that `token` names in the brackets of the old word `word`, for the old words that count cells from 0. The
+/// translation and the hint for an old word both ask here, so that no hint is given for a cell that 0.4 refuses.
+pub(crate) fn cell_from_zero(word: &str, token: &str) -> Option<usize> {
+    let letters: &[char] = match word {
+        "cap" | "shell" => &['c'],
+        "home" | "home_has" | "current" | "current_has" => &['c', 'p'],
+        _ => return None,
+    };
+    after(&token.to_ascii_lowercase(), letters).filter(|&cell| cell < POLES)
+}
+
 /// The number of `c13` or `l2`, where 0.4 asks for the letter and plain digits.
 fn strictly(token: &str, letter: char) -> Option<usize> {
     let digits = token.strip_prefix(letter)?;
     (!digits.contains('_')).then(|| integer(digits)).flatten().map(|number| small(&number))
+}
+
+/// The cell that `token` names where 0.4 counts from 1.
+fn cell_from_one(token: &str) -> Option<usize> {
+    strictly(token, 'c')?.checked_sub(1).filter(|&cell| cell < POLES)
 }
 
 struct OldReader<'t> {
@@ -183,8 +199,6 @@ impl OldReader<'_> {
         if let Some(orbit) = strictly(&word, 'o') {
             return Some(if orbit < ORBITS { Node::Orbit(orbit) } else { Node::State(State::Nothing) });
         }
-        // 0.4 counts these cells from 0.
-        let from_zero = |cell: usize| (cell < POLES).then_some(cell);
         Some(match word.as_str() {
             "rank" | "stickers" | "orbit" => {
                 let (sign, value) = (self.next()?, self.next()?);
@@ -201,10 +215,10 @@ impl OldReader<'_> {
                 self.expect(")")?;
                 Node::Set(name)
             }
-            "cap" => Node::Cell(CellWord::CapOf, from_zero(after(&self.argument()?, &['c'])?)?),
+            "cap" => Node::Cell(CellWord::CapOf, cell_from_zero(&word, &self.argument()?)?),
             "shell" => {
                 self.expect("(")?;
-                let cell = from_zero(after(&self.next()?, &['c'])?)?;
+                let cell = cell_from_zero(&word, &self.next()?)?;
                 self.expect(",")?;
                 let depth = after(&self.next()?, &[])?;
                 self.expect(")")?;
@@ -214,8 +228,8 @@ impl OldReader<'_> {
                     _ => return None,
                 }
             }
-            "home" | "home_has" => Node::Cell(CellWord::HomeCell, from_zero(after(&self.argument()?, &['c', 'p'])?)?),
-            "current" | "current_has" => Node::Cell(CellWord::Cell, from_zero(after(&self.argument()?, &['c', 'p'])?)?),
+            "home" | "home_has" => Node::Cell(CellWord::HomeCell, cell_from_zero(&word, &self.argument()?)?),
+            "current" | "current_has" => Node::Cell(CellWord::Cell, cell_from_zero(&word, &self.argument()?)?),
             "piece" | "position" => match after(&self.argument()?, &['c', 'p'])? {
                 NP.. => Node::State(State::Nothing),
                 id if word == "piece" => Node::Piece(id),
@@ -223,13 +237,13 @@ impl OldReader<'_> {
             },
             // 0.4 counts these cells from 1.
             "color" | "cell" | "adjacent" => {
-                let cell = strictly(&self.argument()?, 'c')?.checked_sub(1).and_then(from_zero)?;
+                let cell = cell_from_one(&self.argument()?)?;
                 let word = if word == "color" { CellWord::HomeCell } else { CellWord::read(&word)? };
                 Node::Cell(word, cell)
             }
             "layer" | "home_layer" => {
                 self.expect("(")?;
-                let cell = strictly(&self.next()?, 'c')?.checked_sub(1).and_then(from_zero)?;
+                let cell = cell_from_one(&self.next()?)?;
                 self.expect(",")?;
                 let layer = strictly(&self.next()?, 'l').filter(|&layer| layer <= LAST_LAYER)?;
                 self.expect(")")?;
