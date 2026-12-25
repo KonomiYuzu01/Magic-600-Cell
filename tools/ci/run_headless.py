@@ -236,7 +236,20 @@ TIME_LIMIT_SECONDS = 1200
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
 # runs as a check of its own with the same limit. The shard job's own limit is 120 minutes.
-LONG_CHECK_SECONDS = {"tests/test_language_rust.py": 3600, "tests/test_language_rust_checkers.py": 3600}
+LONG_CHECK_SECONDS = {
+    "tests/test_language_rust.py": 3600,
+    "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_k2_fixtures.py": 2400,
+}
+# Extra environment variables passed to a check only in the full tier.
+FULL_ONLY_ENV: dict[str, dict[str, str]] = {"tests/test_k2_fixtures.py": {"C600_K2_EJ": "1"}}
+
+
+def check_env(check: list[str], mode: str, base_env: dict[str, str]) -> dict[str, str]:
+    """Environment for `check` in `mode`: full-tier-only checks get their opt-in flags only in full mode."""
+    if mode == "full" and check[0] in FULL_ONLY_ENV:
+        return base_env | FULL_ONLY_ENV[check[0]]
+    return base_env
 
 
 def time_limit(check: list[str]) -> int:
@@ -421,7 +434,7 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
-    "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
+    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
@@ -615,7 +628,7 @@ def main() -> int:
         start = time.monotonic()
         limit = time_limit(check)
         try:
-            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=env, timeout=limit).returncode
+            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=check_env(check, mode, env), timeout=limit).returncode
             outcome = "pass" if code == 0 else f"fail (exit {code})"
         except subprocess.TimeoutExpired:
             outcome = f"fail (over {limit} s)"

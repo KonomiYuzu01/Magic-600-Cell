@@ -23,7 +23,6 @@ mod start;
 
 use std::path::{absolute, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use c600_jumble::model::NP;
@@ -36,84 +35,58 @@ use c600_shell_host::preload::load_exact;
 use c600_shell_host::turns::{Head, Opening, Turns};
 
 use ej::EJ_TASKS;
-use heights::{heights_json, LeftHeights};
+use heights::{heights_json, LeftHeights, TempDir};
 use host::Host;
-use start::{object, Maker, Start, TASKS};
+use start::{is_ej_task, object, Maker, Start, TASKS};
 
 const USAGE: &str = "\
 usage: c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--words FILE] [--task NAME]...
-       c600-k2-fixtures words --assets DIR --menu FILE --out FILE
+       c600-k2-fixtures words --assets DIR --menu FILE --out FILE [--log FILE]
+       c600-k2-fixtures replay --assets DIR --menu FILE [--words FILE]
        c600-k2-fixtures heights --assets DIR --menu FILE --session DIR";
 
 enum Command {
     Fixtures { assets: PathBuf, menu: PathBuf, out: PathBuf, words: Option<PathBuf>, tasks: Vec<&'static str> },
-    Words { assets: PathBuf, menu: PathBuf, out: PathBuf },
+    Words { assets: PathBuf, menu: PathBuf, out: PathBuf, log: Option<PathBuf> },
+    Replay { assets: PathBuf, menu: PathBuf, words: Option<PathBuf> },
     Heights { assets: PathBuf, menu: PathBuf, session: PathBuf },
 }
 
 fn parse() -> Option<Command> {
     let mut args = std::env::args_os().skip(1).peekable();
-    match args.peek().and_then(|arg| arg.to_str()) {
-        Some("words") => {
-            args.next();
-            let (mut assets, mut menu, mut out) = (None, None, None);
-            while let Some(flag) = args.next() {
-                let value = args.next()?;
-                let slot = match flag.to_str()? {
-                    "--assets" => &mut assets,
-                    "--menu" => &mut menu,
-                    "--out" => &mut out,
-                    _ => return None,
-                };
-                if slot.replace(absolute(value).ok()?).is_some() {
+    let sub = args.peek().and_then(|arg| arg.to_str()).filter(|s| matches!(*s, "words" | "replay" | "heights")).map(str::to_owned);
+    if sub.is_some() {
+        args.next();
+    }
+    let (mut assets, mut menu, mut out, mut words, mut session, mut log, mut tasks) = (None, None, None, None, None, None, Vec::new());
+    while let Some(flag) = args.next() {
+        let value = args.next()?;
+        let slot = match (sub.as_deref(), flag.to_str()?) {
+            (_, "--assets") => &mut assets,
+            (_, "--menu") => &mut menu,
+            (None | Some("words"), "--out") => &mut out,
+            (None | Some("replay"), "--words") => &mut words,
+            (Some("words"), "--log") => &mut log,
+            (Some("heights"), "--session") => &mut session,
+            (None, "--task") => {
+                let task = TASKS.into_iter().chain(EJ_TASKS).find(|task| value == *task)?;
+                if tasks.contains(&task) {
                     return None;
                 }
+                tasks.push(task);
+                continue;
             }
-            Some(Command::Words { assets: assets?, menu: menu?, out: out? })
+            _ => return None,
+        };
+        if slot.replace(absolute(value).ok()?).is_some() {
+            return None;
         }
-        Some("heights") => {
-            args.next();
-            let (mut assets, mut menu, mut session) = (None, None, None);
-            while let Some(flag) = args.next() {
-                let value = args.next()?;
-                let slot = match flag.to_str()? {
-                    "--assets" => &mut assets,
-                    "--menu" => &mut menu,
-                    "--session" => &mut session,
-                    _ => return None,
-                };
-                if slot.replace(absolute(value).ok()?).is_some() {
-                    return None;
-                }
-            }
-            Some(Command::Heights { assets: assets?, menu: menu?, session: session? })
-        }
+    }
+    match sub.as_deref() {
+        Some("words") => Some(Command::Words { assets: assets?, menu: menu?, out: out?, log }),
+        Some("replay") => Some(Command::Replay { assets: assets?, menu: menu?, words }),
+        Some("heights") => Some(Command::Heights { assets: assets?, menu: menu?, session: session? }),
         _ => {
-            let (mut assets, mut menu, mut out, mut words, mut tasks) = (None, None, None, None, Vec::new());
-            while let Some(flag) = args.next() {
-                let value = args.next()?;
-                let slot = match flag.to_str()? {
-                    "--assets" => &mut assets,
-                    "--menu" => &mut menu,
-                    "--out" => &mut out,
-                    "--words" => &mut words,
-                    "--task" => {
-                        let task = TASKS
-                            .into_iter()
-                            .chain(EJ_TASKS)
-                            .find(|task| value == *task)?;
-                        if tasks.contains(&task) {
-                            return None;
-                        }
-                        tasks.push(task);
-                        continue;
-                    }
-                    _ => return None,
-                };
-                if slot.replace(absolute(value).ok()?).is_some() {
-                    return None;
-                }
-            }
             if tasks.is_empty() {
                 tasks = TASKS.to_vec();
             }
@@ -137,29 +110,6 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Result<Self, String> {
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
-        for _ in 0..64 {
-            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = base.join(format!("{prefix}-{}-{n}", std::process::id()));
-            if !path.exists() {
-                return Ok(Self(path));
-            }
-        }
-        Err("could not pick a temporary folder".to_owned())
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn default_words_path(assets: &Path) -> PathBuf {
@@ -217,10 +167,7 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
         let mut lh = LeftHeights::new()?;
         let heights = lh.histogram(&state)?;
         if digest != start.state || off != want_off || &heights != want_heights {
-            return Err(format!(
-                "resumed EJ head disagrees: expected digest={} off={want_off} heights={want_heights:?}, got digest={digest} off={off} heights={heights:?}",
-                start.state
-            ));
+            return Err("resumed EJ head disagrees with start state".to_owned());
         }
     }
 
@@ -228,18 +175,24 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
 }
 
 fn run_fixtures(assets: &Path, menu: &Path, out: &Path, words: Option<PathBuf>, tasks: &[&'static str]) -> Result<(), String> {
+    let words = words.unwrap_or_else(|| default_words_path(assets));
+    let exact = load_exact(assets)?;
+    if tasks.iter().any(|&task| is_ej_task(task)) {
+        let (pinned_menu, _) = ej::load_menu_file(&exact, menu)?;
+        ej::load_ej_words(&words, &pinned_menu)?;
+    }
     std::fs::create_dir_all(out).map_err(|error| format!("the output folder: {error}"))?;
     let mut entries = std::fs::read_dir(out).map_err(|error| format!("the output folder: {error}"))?;
     if entries.next().is_some() {
         return Err("the output folder is not empty; a fixture is never replaced".to_owned());
     }
     let kernel = Arc::new(Kernel::load(assets).map_err(|error| format!("the model: {}", error.0))?);
-    let words = words.unwrap_or_else(|| default_words_path(assets));
-    let maker = Maker { kernel, exact: load_exact(assets)?, menu, words };
+    let maker = Maker { kernel, exact, menu, words };
     let host = Host::new(assets)?;
     let scratch = out.join("scratch");
     for &task in tasks {
-        let named = |error: String| format!("{task}: {error}");
+        let label = if task.contains("-h") { "hidden EJ task" } else { task };
+        let named = |error: String| format!("{label}: {error}");
         let missing = start::missing(&maker, task, &scratch).map_err(named)?;
         let mut line = vec![("task", Value::String(task.to_owned()))];
         if !missing.is_empty() {
@@ -270,17 +223,39 @@ fn run_fixtures(assets: &Path, menu: &Path, out: &Path, words: Option<PathBuf>, 
     Ok(())
 }
 
-fn run_words(assets: &Path, menu: &Path, out: &Path) -> Result<(), String> {
+fn run_words(assets: &Path, menu: &Path, out: &Path, log: Option<&Path>) -> Result<(), String> {
     let exact = load_exact(assets)?;
-    ej::generate_words(&exact, menu, out)
+    ej::generate_words(&exact, menu, out, log)
+}
+
+fn run_replay(assets: &Path, menu: &Path, words: Option<PathBuf>) -> Result<(), String> {
+    let exact = load_exact(assets)?;
+    let words = words.unwrap_or_else(|| default_words_path(assets));
+    let summary = ej::replay_words(&exact, menu, &words)?;
+    println!("{}", summary.canonical());
+    Ok(())
 }
 
 fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String> {
     if !session.is_dir() {
-        return Err(format!("the session folder does not exist: {}", session.display()));
+        return Err("the session folder does not exist".to_owned());
     }
     let scratch = TempDir::new("c600-k2-heights")?;
-    copy(session, &scratch.0).map_err(|error| format!("copying session: {error}"))?;
+    copy(session, scratch.path()).map_err(|error| format!("copying session: {error}"))?;
+    // Reuse the ordinary lifecycle resume checks (damage, menu pin, final transaction and digest).
+    let host = Host::new(assets)?;
+    let status = host.resume(scratch.path(), menu).map_err(|error| format!("the resume: {error}"))?;
+    if status.get("unfinished_step_dropped") == Some(&Value::Bool(true)) {
+        return Err("the session journal had an unfinished tail".to_owned());
+    }
+    let resumed_digest = status
+        .get("revision")
+        .and_then(|rev| rev.get("digest"))
+        .and_then(Value::as_str)
+        .ok_or("the resumed session has no digest")?
+        .to_owned();
+    drop(host);
+
     let kernel = Arc::new(Kernel::load(assets).map_err(|error| format!("the model: {}", error.0))?);
     let exact = load_exact(assets)?;
     let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
@@ -288,13 +263,17 @@ fn run_heights(assets: &Path, menu: &Path, session: &Path) -> Result<(), String>
     let mut turns = Turns::resume(Opening {
         kernel,
         exact: Box::new(move || Ok(exact_for_open)),
-        folder: &scratch.0,
+        folder: scratch.path(),
         menu_file: menu,
         overlay: None,
         gate: &gate,
         disk: None,
     })?;
-    let summary = match turns.head()? {
+    let head = turns.head()?;
+    if head.digest() != resumed_digest {
+        return Err("reopened session head disagrees with resumed digest".to_owned());
+    }
+    let summary = match head {
         Head::Jumbled(exact, state) => {
             let mut lh = LeftHeights::new()?;
             lh.summary(&exact, &state)?
@@ -320,7 +299,8 @@ fn main() -> ExitCode {
         Command::Fixtures { assets, menu, out, words, tasks } => {
             run_fixtures(&assets, &menu, &out, words, &tasks)
         }
-        Command::Words { assets, menu, out } => run_words(&assets, &menu, &out),
+        Command::Words { assets, menu, out, log } => run_words(&assets, &menu, &out, log.as_deref()),
+        Command::Replay { assets, menu, words } => run_replay(&assets, &menu, words),
         Command::Heights { assets, menu, session } => run_heights(&assets, &menu, &session),
     };
     match result {

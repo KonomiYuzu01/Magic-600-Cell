@@ -1,6 +1,7 @@
 //! The start states that `c600-k2-fixtures` makes for K2's solver-agent benchmark, judged from outside: by the kernel, and
 //! by the product's host on copies of the sessions. tests/test_k2_fixtures.py checks the records made from them.
 
+#[allow(dead_code)]
 #[path = "../src/bin/c600-k2-fixtures/heights.rs"]
 mod heights;
 #[path = "../src/bin/c600-k2-fixtures/host.rs"]
@@ -16,14 +17,15 @@ use std::sync::Arc;
 use c600_jumble::levels;
 use c600_jumble::observe;
 use c600_jumble::observe::cuts::{repair_list, rim_summary};
-use c600_jumble::q5::Mat4;
+use c600_jumble::q5::{matmul, Mat4};
 use c600_jumble::state::{Pose, State, Status as Admissibility};
 use c600_jumble::twist::{Menu, Twist};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, Snapshot, Step};
+use c600_session::journal::{frame, scan};
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
-use heights::{heights_json, parse_heights, LeftHeights};
+use heights::{parse_heights, LeftHeights, TempDir};
 use host::Host;
 use mt19937::Mt19937;
 
@@ -430,36 +432,26 @@ fn first_40_twists_of_7301_agree_between_engine_and_command_layer() {
     assert_eq!(lh.histogram(&cmd_state).unwrap(), engine_heights);
 }
 
-fn write_temp_words_file(
-    path: &Path,
-    pinned: &Menu,
-    word: &[[usize; 2]],
-    off: usize,
-    heights: &BTreeMap<i64, usize>,
-    digest: &str,
-) {
-    let word_json = Value::Array(
-        word.iter().map(|&[c, i]| Value::Array(vec![Value::Int(c as i64), Value::Int(i as i64)])).collect(),
-    );
-    let entry = json::object([
-        ("name", Value::String("EJ4".to_owned())),
-        ("height", Value::Int(4)),
-        ("hidden", Value::Bool(false)),
-        ("how", json::object([("seed", Value::Int(7301)), ("base", Value::Null), ("rule", Value::String("test".to_owned()))])),
-        ("word", word_json),
-        ("off", Value::Int(off as i64)),
-        ("heights", heights_json(heights)),
-        ("state_digest", Value::String(digest.to_owned())),
-    ]);
-    let doc = json::object([
-        ("format", Value::String("m600-k2-ej-words/1".to_owned())),
-        ("menu_identity", Value::String(pinned.identity.clone())),
-        ("menu_order", Value::String(pinned.order.clone())),
-        ("order", Value::Array(vec![Value::String("EJ4".to_owned())])),
-        ("states", Value::Array(vec![entry])),
-        ("seeds_tried", Value::Array(vec![])),
-    ]);
-    std::fs::write(path, doc.canonical() + "\n").unwrap();
+/// Test-only synthetic 10-turn JumbleOn session (unreachable from the production CLI).
+fn make_synthetic_ej_session(
+    assets: &Path,
+    folder: &Path,
+    letters: &[[usize; 2]],
+) -> (String, usize, BTreeMap<i64, usize>) {
+    let exact = load_exact(assets).unwrap();
+    let kernel = Arc::new(Kernel::load(assets).unwrap());
+    let exact_open = exact.clone();
+    let mut turns =
+        Turns::open_with(kernel, move || Ok(exact_open), folder, &menu(), Puzzle::JumbleOn).unwrap();
+    for &[cap, item] in letters {
+        turns.twist_letter(cap as u32, item as u64).unwrap();
+    }
+    let Head::Jumbled(_, state) = turns.head().unwrap() else { panic!("expected JumbleOn") };
+    let digest = state.digest(&exact);
+    let off = state.off_lattice_count();
+    let mut lh = LeftHeights::new().unwrap();
+    let hist = lh.histogram(&state).unwrap();
+    (digest, off, hist)
 }
 
 /// Snapshot of every file and its exact bytes under `dir` (sorted by relative path).
@@ -480,68 +472,299 @@ fn snapshot_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-/// A changed word in `ej_words.json` must fail generation, and a valid made session is read identically by `heights`
-/// without changing anything in the session folder.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn load_real_ej_words() -> Value {
+    json::parse(&std::fs::read(repo().join("renderer/shell/k2_reference/ej_words.json")).unwrap()).unwrap()
+}
+
+fn hidden_secrets(doc: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in at(doc, "states").as_array().unwrap() {
+        if at(row, "hidden") == &Value::Bool(true) {
+            out.push(at(row, "name").as_str().unwrap().to_owned());
+            out.push(at(row, "how/seed").as_i64().unwrap().to_string());
+            out.push(at(row, "state_digest").as_str().unwrap().to_owned());
+        }
+    }
+    out
+}
+
+fn assert_no_hidden_leak(text: &str, secrets: &[String]) {
+    for secret in secrets {
+        assert!(!text.contains(secret), "hidden value {secret:?} leaked into: {text}");
+    }
+}
+
+/// EJ-01: an equal-product substitution (two turns about the same cap with the same matrix product)
+/// preserves the final state but must fail before any session or output folder is written.
 #[test]
-fn changed_word_fails_and_heights_reads_made_session_without_touching_it() {
+fn equal_product_substitution_fails_before_writing_anything() {
+    let assets = repo().join("assets");
+    let exact = load_exact(&assets).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let pinned = Menu::from_record(&exact, at(&file, "menu")).unwrap();
+    // Exact check in Q(sqrt(5)): M[23] * M[12] == M[27] * M[58], both on cap 524 at EJ4 word[71..=72].
+    assert_eq!(
+        matmul(&pinned.items[23].1, &pinned.items[12].1),
+        matmul(&pinned.items[27].1, &pinned.items[58].1)
+    );
+
+    let real = load_real_ej_words();
+    let secrets = hidden_secrets(&real);
+    let mut tampered = real.clone();
+    let Value::Object(ref mut doc_map) = tampered else { panic!() };
+    let Value::Array(ref mut states) = doc_map.get_mut("states").unwrap() else { panic!() };
+    let Value::Object(ref mut ej4) = states[0] else { panic!() };
+    let Value::Array(ref mut w) = ej4.get_mut("word").unwrap() else { panic!() };
+    assert_eq!(w[71], Value::Array(vec![Value::Int(524), Value::Int(58)]));
+    assert_eq!(w[72], Value::Array(vec![Value::Int(524), Value::Int(27)]));
+    w[71] = Value::Array(vec![Value::Int(524), Value::Int(12)]);
+    w[72] = Value::Array(vec![Value::Int(524), Value::Int(23)]);
+
+    let work = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej01-{}", std::process::id())));
+    std::fs::create_dir_all(&work.0).unwrap();
+    let bad_words = work.0.join("equal_product.json");
+    std::fs::write(&bad_words, tampered.canonical() + "\n").unwrap();
+
+    let out = work.0.join("out");
+    let run = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--words", bad_words.to_str().unwrap(), "--out", out.to_str().unwrap(), "--task", "EJ4"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success(), "equal-product substitution must fail");
+    assert!(run.stdout.is_empty(), "must emit no stdout JSON on failure");
+    assert!(!out.exists(), "must fail before writing anything to --out");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("word digest"), "unexpected stderr: {stderr}");
+    assert_no_hidden_leak(&stderr, &secrets);
+
+    let replay = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["replay", "--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--words", bad_words.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!replay.status.success(), "replay must reject equal-product substitution");
+    assert!(replay.stdout.is_empty());
+    assert_no_hidden_leak(&String::from_utf8_lossy(&replay.stderr), &secrets);
+}
+
+/// EJ-02 & EJ-05: the strict loader rejects changed height, hidden mark, seed, duplicate name, short word,
+/// out-of-range cap (both >= 600 and > u32::MAX), and tampered seed-selection record before writing anything,
+/// without leaking hidden identifiers in error messages.
+#[test]
+fn strict_ej_loader_rejects_malformed_or_relabelled_entries() {
+    let assets = repo().join("assets");
+    let real = load_real_ej_words();
+    let secrets = hidden_secrets(&real);
+    let work = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej02-{}", std::process::id())));
+    std::fs::create_dir_all(&work.0).unwrap();
+
+    let mutate_ej4 = |f: &dyn Fn(&mut Value)| -> Value {
+        let mut doc = real.clone();
+        f(&mut doc);
+        doc
+    };
+
+    let cases: Vec<(&str, &str, Value)> = vec![
+        ("changed_height", "height", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let Value::Object(e) = &mut s[0] else { panic!() };
+            e.insert("height".into(), Value::Int(6));
+        })),
+        ("changed_hidden", "hidden", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let Value::Object(e) = &mut s[0] else { panic!() };
+            e.insert("hidden".into(), Value::Bool(true));
+        })),
+        ("changed_seed_to_hidden", "seed", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let Value::Object(e) = &mut s[0] else { panic!() };
+            let Value::Object(h) = e.get_mut("how").unwrap() else { panic!() };
+            h.insert("seed".into(), Value::Int(7401));
+        })),
+        ("duplicate_name", "duplicate", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let dup = s[0].clone();
+            s.push(dup);
+        })),
+        ("short_word", "word length", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let Value::Object(e) = &mut s[0] else { panic!() };
+            let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
+            w.truncate(10);
+        })),
+        ("cap_600", "cap out of range", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let Value::Object(e) = &mut s[0] else { panic!() };
+            let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
+            w[0] = Value::Array(vec![Value::Int(600), Value::Int(12)]);
+        })),
+        ("cap_u32_overflow", "cap out of range", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+            let Value::Object(e) = &mut s[0] else { panic!() };
+            let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
+            w[0] = Value::Array(vec![Value::Int(1i64 << 32), Value::Int(12)]);
+        })),
+        ("bad_seeds_tried", "seeds_tried", mutate_ej4(&|doc| {
+            let Value::Object(m) = doc else { panic!() };
+            let Value::Array(st) = m.get_mut("seeds_tried").unwrap() else { panic!() };
+            st.truncate(3);
+        })),
+    ];
+
+    for (label, want_err, doc) in cases {
+        let path = work.0.join(format!("{label}.json"));
+        let out = work.0.join(format!("out-{label}"));
+        std::fs::write(&path, doc.canonical() + "\n").unwrap();
+        let run = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+            .args(["--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+            .args(["--words", path.to_str().unwrap(), "--out", out.to_str().unwrap(), "--task", "EJ4"])
+            .output()
+            .unwrap();
+        assert!(!run.status.success(), "{label} must fail");
+        assert!(run.stdout.is_empty(), "{label} emitted stdout");
+        assert!(!out.exists(), "{label} wrote output before failing");
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(stderr.contains(want_err), "{label}: expected {want_err:?} in {stderr:?}");
+        assert_no_hidden_leak(&stderr, &secrets);
+    }
+}
+
+/// EJ-03: `heights` reads an intact synthetic session without modifying it, and rejects a damaged frame,
+/// a wrong final `post` digest, and a torn journal tail with nonzero exit, no stdout JSON, and untouched source bytes.
+#[test]
+fn heights_accepts_intact_and_rejects_damaged_or_wrong_digest_sessions() {
     let assets = repo().join("assets");
     let exact = load_exact(&assets).unwrap();
     let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
     let pinned = Arc::new(Menu::from_record(&exact, at(&file, "menu")).unwrap());
+    let (_, letters) = scramble_prefix(&exact, &pinned, 7301, 10);
 
-    let (state, letters) = scramble_prefix(&exact, &pinned, 7301, 10);
-    let digest = state.digest(&exact);
-    let off = state.off_lattice_count();
-    let mut lh = LeftHeights::new().unwrap();
-    let hist = lh.histogram(&state).unwrap();
+    let work = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej03-{}", std::process::id())));
+    let session_dir = work.0.join("intact");
+    let (digest, off, hist) = make_synthetic_ej_session(&assets, &session_dir, &letters);
 
-    let work = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej-check-{}", std::process::id())));
-    std::fs::create_dir_all(&work.0).unwrap();
-    let good_words = work.0.join("good_words.json");
-    write_temp_words_file(&good_words, &pinned, &letters, off, &hist, &digest);
-
-    // 1. Intact word succeeds and produces a resumable EJ4 session.
-    let out_good = work.0.join("good");
-    let ok = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
-        .args(["--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
-        .args(["--words", good_words.to_str().unwrap(), "--out", out_good.to_str().unwrap(), "--task", "EJ4"])
-        .output()
-        .unwrap();
-    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    let line = json::parse(ok.stdout.trim_ascii()).unwrap();
-    assert_eq!(at(&line, "state_digest").as_str(), Some(digest.as_str()));
-    assert_eq!(at(&line, "off").as_i64(), Some(off as i64));
-    assert_eq!(parse_heights(at(&line, "heights")).unwrap(), hist);
-    assert_eq!(at(&line, "history").as_i64(), Some(11));
-
-    // 2. `heights` subcommand replays a copy, matches digest/off/heights, and leaves the session folder untouched.
-    let session_dir = out_good.join("EJ4/session");
+    // 1. Intact session succeeds and source stays byte-identical.
     let before = snapshot_dir(&session_dir);
-    let h_out = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+    let ok = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
         .args(["heights", "--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
         .args(["--session", session_dir.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(h_out.status.success(), "{}", String::from_utf8_lossy(&h_out.stderr));
-    let stdout_lines: Vec<&[u8]> = h_out.stdout.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
-    assert_eq!(stdout_lines.len(), 1);
-    let h_line = json::parse(stdout_lines[0]).unwrap();
-    assert_eq!(at(&h_line, "state_digest").as_str(), Some(digest.as_str()));
-    assert_eq!(at(&h_line, "off").as_i64(), Some(off as i64));
-    assert_eq!(parse_heights(at(&h_line, "heights")).unwrap(), hist);
-    assert_eq!(snapshot_dir(&session_dir), before, "heights must not change anything in the session folder");
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let lines: Vec<&[u8]> = ok.stdout.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
+    assert_eq!(lines.len(), 1);
+    let parsed = json::parse(lines[0]).unwrap();
+    assert_eq!(at(&parsed, "state_digest").as_str(), Some(digest.as_str()));
+    assert_eq!(at(&parsed, "off").as_i64(), Some(off as i64));
+    assert_eq!(parse_heights(at(&parsed, "heights")).unwrap(), hist);
+    assert_eq!(snapshot_dir(&session_dir), before, "heights must not touch source folder");
 
-    // 3. A changed word (one letter altered while recorded digest/off/heights stay the same) must fail.
-    let mut altered = letters.clone();
-    let last = altered.last_mut().unwrap();
-    last[1] = if last[1] == 12 { 13 } else { 12 };
-    let bad_words = work.0.join("bad_words.json");
-    write_temp_words_file(&bad_words, &pinned, &altered, off, &hist, &digest);
-    let out_bad = work.0.join("bad");
-    let bad = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
-        .args(["--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
-        .args(["--words", bad_words.to_str().unwrap(), "--out", out_bad.to_str().unwrap(), "--task", "EJ4"])
+    let orig_journal = std::fs::read(session_dir.join("journal")).unwrap();
+
+    // 2. Damaged interior frame (same corruption as lifecycle.rs test).
+    let damaged_dir = work.0.join("damaged");
+    copy_dir(&session_dir, &damaged_dir);
+    let mut damaged = orig_journal.clone();
+    let interior = damaged.len() - 40;
+    damaged[interior] ^= 1;
+    std::fs::write(damaged_dir.join("journal"), &damaged).unwrap();
+    let damaged_before = snapshot_dir(&damaged_dir);
+    let bad_frame = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["heights", "--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--session", damaged_dir.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(!bad.status.success(), "a changed word must fail: {}", String::from_utf8_lossy(&bad.stdout));
+    assert!(!bad_frame.status.success(), "damaged frame must fail heights");
+    assert!(bad_frame.stdout.is_empty(), "damaged frame must emit no success JSON");
+    assert_eq!(snapshot_dir(&damaged_dir), damaged_before, "damaged source must remain unchanged");
+
+    // 3. Wrong `post` digest on final transaction (same mutation as lifecycle.rs test).
+    let wrong_post_dir = work.0.join("wrong_post");
+    copy_dir(&session_dir, &wrong_post_dir);
+    let mut payloads = scan(&orig_journal).payloads;
+    let last = payloads.len() - 1;
+    let Value::Object(mut record) = json::parse(&payloads[last]).unwrap() else { panic!() };
+    let Value::Object(tx) = record.get_mut("transaction").unwrap() else { panic!() };
+    tx.insert("post".into(), Value::String("0".repeat(64)));
+    payloads[last] = Value::Object(record).canonical().into_bytes();
+    let rewritten: Vec<u8> = payloads.iter().flat_map(|p| frame(p)).collect();
+    std::fs::write(wrong_post_dir.join("journal"), &rewritten).unwrap();
+    let wrong_before = snapshot_dir(&wrong_post_dir);
+    let bad_post = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["heights", "--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--session", wrong_post_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_post.status.success(), "wrong final post digest must fail heights");
+    assert!(bad_post.stdout.is_empty(), "wrong final post digest must emit no success JSON");
+    assert_eq!(snapshot_dir(&wrong_post_dir), wrong_before, "wrong-post source must remain unchanged");
+
+    // 4. Torn journal tail must also be rejected (not silently truncated).
+    let torn_dir = work.0.join("torn");
+    copy_dir(&session_dir, &torn_dir);
+    std::fs::write(torn_dir.join("journal"), &orig_journal[..orig_journal.len() - 10]).unwrap();
+    let torn_before = snapshot_dir(&torn_dir);
+    let bad_torn = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["heights", "--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--session", torn_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_torn.status.success(), "torn journal tail must fail heights");
+    assert!(bad_torn.stdout.is_empty(), "torn journal tail must emit no success JSON");
+    assert_eq!(snapshot_dir(&torn_dir), torn_before, "torn source must remain unchanged");
+}
+
+/// EJ-06: TempDir atomically creates its folder before arming Drop, skips colliding names,
+/// preserves pre-existing contents, and removes only the folder it created.
+#[test]
+fn temp_dir_reserves_atomically_and_preserves_existing_contents() {
+    let root = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej06-{}", std::process::id())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let pid = std::process::id();
+    let prefix = "c600-k2-ej06";
+
+    let existing_dir = root.0.join(format!("{prefix}-{pid}-0"));
+    std::fs::create_dir(&existing_dir).unwrap();
+    let sentinel = existing_dir.join("keep.txt");
+    std::fs::write(&sentinel, b"must survive").unwrap();
+
+    let existing_file = root.0.join(format!("{prefix}-{pid}-1"));
+    std::fs::write(&existing_file, b"file collision").unwrap();
+
+    let reserved_path;
+    {
+        let guard = TempDir::in_dir(&root.0, prefix).unwrap();
+        reserved_path = guard.path().to_path_buf();
+        assert_eq!(reserved_path, root.0.join(format!("{prefix}-{pid}-2")));
+        assert!(reserved_path.is_dir());
+        std::fs::write(reserved_path.join("scratch.txt"), b"owned").unwrap();
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"must survive");
+        assert_eq!(std::fs::read(&existing_file).unwrap(), b"file collision");
+    }
+    assert!(!reserved_path.exists(), "Drop must remove the directory reserved by TempDir");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"must survive", "pre-existing directory must survive");
+    assert_eq!(std::fs::read(&existing_file).unwrap(), b"file collision", "pre-existing file must survive");
+
+    assert!(TempDir::in_dir(&root.0.join("no-such-parent"), prefix).is_err());
 }

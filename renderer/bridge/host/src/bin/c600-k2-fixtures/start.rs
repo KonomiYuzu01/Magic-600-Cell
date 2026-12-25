@@ -18,8 +18,8 @@ use c600_shell_host::research::{self, Research};
 use c600_shell_host::results::Refusal;
 use c600_shell_host::turns::{Head, Puzzle, Turns};
 
-use crate::ej::{load_ej_entry, EJ_TASKS};
-use crate::heights::LeftHeights;
+use crate::ej::{load_ej_entry, load_menu_file, EJ_TASKS};
+use crate::heights::{max_height, LeftHeights};
 
 pub const TASKS: [&str; 11] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
 
@@ -178,13 +178,15 @@ impl<'a> Solve<'a> {
         let turn =
             Twist::from_record(&self.maker.exact, record).map_err(|error| format!("a journal's turn: {error:?}"))?;
         let item = self.item(turn.grip, |_, twist| twist.matrix == turn.matrix)?;
-        self.menu_item(turn.grip, item as usize)
+        let cap = u32::try_from(turn.grip).map_err(|_| "journal cap out of range".to_owned())?;
+        let item = u32::try_from(item).map_err(|_| "journal menu item out of range".to_owned())?;
+        self.menu_item(cap, item)
     }
 
     /// One turn `(cap, item)` of the pinned menu, with Jumble on.
-    fn menu_item(&mut self, cap: usize, item: usize) -> Result<(), String> {
-        self.turns.twist_letter(cap as u32, item as u64)?;
-        self.note("jumble.twist.menu", vec![("cap", Value::Int(cap as i64)), ("item", Value::Int(item as i64))])
+    fn menu_item(&mut self, cap: u32, item: u32) -> Result<(), String> {
+        self.turns.twist_letter(cap, u64::from(item))?;
+        self.note("jumble.twist.menu", vec![("cap", Value::Int(i64::from(cap))), ("item", Value::Int(i64::from(item)))])
     }
 
     /// One word as the solver commits it: its preview is built, a frame shows it, and the commit binds that frame.
@@ -275,11 +277,11 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
         }
         "M11" => three_turns(start(Puzzle::JumbleOff)?),
         task if is_ej_task(task) => {
-            let mut solve = start(Puzzle::JumbleOn)?;
-            let menu = solve.turns.pinned_menu()?;
+            let (menu, _) = load_menu_file(&maker.exact, maker.menu)?;
             let entry = load_ej_entry(&maker.words, &menu, task)?;
-            for [cap, item] in &entry.word {
-                solve.menu_item(*cap, *item)?;
+            let mut solve = start(Puzzle::JumbleOn)?;
+            for &[cap, item] in &entry.word {
+                solve.menu_item(cap, item)?;
             }
             let Head::Jumbled(exact, state) = solve.turns.head()? else {
                 return Err("an EJ session must have Jumble on".to_owned());
@@ -288,17 +290,8 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
             let off = state.off_lattice_count();
             let mut lh = LeftHeights::new()?;
             let heights = lh.histogram(&state)?;
-            if digest != entry.state_digest || off != entry.off || heights != entry.heights {
-                return Err(format!(
-                    "{task} head disagrees with {}: expected digest={} off={} heights={:?}, got digest={} off={} heights={:?}",
-                    maker.words.display(),
-                    entry.state_digest,
-                    entry.off,
-                    entry.heights,
-                    digest,
-                    off,
-                    heights
-                ));
+            if digest != entry.state_digest || off != entry.off || heights != entry.heights || max_height(&heights) != entry.height {
+                return Err("EJ head disagrees with the pinned manifest".to_owned());
             }
             Ok(Start {
                 puzzle: solve.turns.puzzle(),

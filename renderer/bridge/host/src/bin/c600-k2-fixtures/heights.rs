@@ -5,6 +5,7 @@
 //! `c600_jumble::q5` exact arithmetic (no floating point, no new dependencies) and caches by exact `Mat4`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use c600_jumble::model::NP;
 use c600_jumble::q5::{det4, dot, identity4, matmul, matvec, solve, Mat4, Vec4, Q5};
@@ -308,4 +309,37 @@ pub fn parse_heights(value: &Value) -> Result<BTreeMap<i64, usize>, String> {
         out.insert(h, n);
     }
     Ok(out)
+}
+
+/// Atomically reserved temporary directory; only a directory created by this guard is removed on drop.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    #[allow(dead_code)] // used by main.rs
+    pub fn new(prefix: &str) -> Result<Self, String> {
+        Self::in_dir(&std::env::temp_dir(), prefix)
+    }
+
+    pub fn in_dir(base: &Path, prefix: &str) -> Result<Self, String> {
+        let pid = std::process::id();
+        for n in 0..64u64 {
+            let path = base.join(format!("{prefix}-{pid}-{n}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("could not create temporary folder: {error}")),
+            }
+        }
+        Err("could not pick a temporary folder".to_owned())
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }

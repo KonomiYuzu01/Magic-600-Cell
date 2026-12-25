@@ -45,6 +45,8 @@ EJ_TASKS = (
     "EJ6", "EJ6-h1", "EJ6-h2", "EJ6-h3",
     "EJ8", "EJ8-h1", "EJ8-h2", "EJ8-h3",
 )
+EJ_VISIBLE = ("EJ4", "EJ6", "EJ8")
+EJ_HIDDEN = tuple(name for name in EJ_TASKS if "-h" in name)
 MADE_EJ = MADE | {"off", "heights"}
 BRIDGE = check.ROOT / "renderer" / "bridge"
 BINARY = BRIDGE / "target" / "release" / ("c600-k2-fixtures" + (".exe" if sys.platform == "win32" else ""))
@@ -187,22 +189,83 @@ def make(binary: Path, out: Path, wanted: tuple[str, ...] = ()) -> tuple[dict[st
     return records, missing
 
 
+def replay_ej(binary: Path, words: Path = EJ_WORDS, *, timeout: float | None = None) -> dict:
+    """Replays all twelve canonical EJ words in the exact engine without creating sessions."""
+    command = [str(binary), "replay", "--assets", str(check.ROOT / "assets"), "--menu", str(check.MENU), "--words", str(words)]
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=timeout)
+    if done.returncode:
+        raise ValueError(done.stderr.strip() or f"{binary.name} replay ended with {done.returncode}")
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise ValueError(f"{binary.name} replay returned {len(lines)} lines")
+    return json.loads(lines[0])
+
+
+def check_heights(binary: Path, session: Path, *, timeout: float | None = None) -> dict:
+    """Checks one session through `c600-k2-fixtures heights` (full lifecycle resume + left heights)."""
+    command = [str(binary), "heights", "--assets", str(check.ROOT / "assets"), "--menu", str(check.MENU), "--session", str(session)]
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=timeout)
+    if done.returncode:
+        raise ValueError(done.stderr.strip() or f"{binary.name} heights ended with {done.returncode}")
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if len(lines) != 1:
+        raise ValueError(f"{binary.name} heights returned {len(lines)} lines")
+    return json.loads(lines[0])
+
+
+def verify_ej(binary: Path, out: Path, records: dict[str, dict], *, timeout: float | None = None) -> None:
+    """Verifies every made EJ session in `out` with `heights` and confirms source files are unchanged."""
+    for name, record in records.items():
+        if name not in EJ_TASKS:
+            continue
+        folder = out / name
+        before = digest(folder)
+        if before != record["files_digest"]:
+            raise ValueError(f"{name}: files_digest mismatch before heights check")
+        replayed = check_heights(binary, out / record["session"], timeout=timeout)
+        if (replayed.get("state_digest"), replayed.get("off"), replayed.get("heights")) != (
+            record["state_digest"], record["off"], record["heights"]
+        ):
+            raise ValueError("EJ heights check disagreed with made record")
+        if digest(folder) != before:
+            raise ValueError("EJ heights check modified the session folder")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Makes the start states of K2's solver-agent benchmark.")
     parser.add_argument("out", type=Path, help="a new or an empty folder outside the checkout")
     parser.add_argument("--binary", type=Path, default=BINARY, help="the built c600-k2-fixtures")
     parser.add_argument("--task", action="append", default=[], help="one task; every one without it")
+    parser.add_argument("--ej", action="store_true", help="make and heights-check all twelve EJ start states")
+    parser.add_argument("--log", type=Path, default=None, help="private log file for per-task records (required to log hidden tasks)")
     args = parser.parse_args()
+    if args.ej and args.task:
+        parser.error("--ej cannot be combined with --task")
     out = args.out.resolve()
     if out.is_relative_to(check.ROOT):
         parser.error("the output folder is inside the checkout")
+    wanted = EJ_TASKS if args.ej else tuple(args.task)
     try:
-        records, missing = make(args.binary, out, tuple(args.task))
+        records, missing = make(args.binary, out, wanted)
+        if args.ej:
+            verify_ej(args.binary, out, records)
     except (OSError, ValueError) as error:
         print(f"fixtures: {error}", file=sys.stderr)
         return 1
+    private_lines: list[str] = []
+    hidden_count = 0
     for name, record in records.items():
-        print(f"{name}: made, {record['history']} prepared actions, state {record['state_digest']}")
+        line = f"{name}: made, {record['history']} prepared actions, state {record['state_digest']}"
+        private_lines.append(line)
+        if name in EJ_HIDDEN:
+            hidden_count += 1
+        else:
+            print(line)
+    if hidden_count:
+        print(f"hidden EJ tasks: {hidden_count} made")
+    if args.log is not None:
+        args.log.parent.mkdir(parents=True, exist_ok=True)
+        args.log.write_text("\n".join(private_lines) + ("\n" if private_lines else ""), encoding="utf-8", newline="\n")
     for name, needs in missing.items():
         print(f"{name}: refused, waits for " + ", ".join(f"{row['package']} ({row['needs']})" for row in needs))
     return 1 if missing else 0
