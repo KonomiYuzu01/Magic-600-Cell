@@ -47,11 +47,11 @@
 //!   ([`Turns::invoke`], the shell's `Shell::invoke`) or by its key (the router), and the host takes its program job
 //!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]); the run itself is the editor library's
 //!   (`renderer/bridge/editor`), which binds the job to the module's active version. The run serves no row, so it prepares no preview: the solver puts its word
-//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter), which the host
-//!   builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to the layer
-//!   ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Shift+Enter), whose token the
-//!   shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A text field's focus
-//!   ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
+//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter in the editor),
+//!   which the host builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to
+//!   the layer ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Enter, in the editor
+//!   Ctrl+Shift+Enter), whose token the shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A
+//!   text field's focus ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
 //!
 //! - ADR-D02 B5 (a draft): [`Turns::twist_letter`] commits any item of the pinned menu at any cap as
 //!   `jumble.twist.menu` through the shell's route, with the arguments a twist key gives, so that a session fixture's
@@ -63,11 +63,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
 
-use c600_command::receipt::Revision;
+use c600_command::keys::{OnScreen, Place, Pressed, Resolution};
+use c600_command::receipt::{code, Revision};
 use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
-    Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
+    Receipt, Registration, Reopen, ResolvedDraft, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
+    TWIST_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
@@ -89,6 +92,7 @@ use c600_session::{Fresh, JournalStore, NotOpen};
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
+use crate::preview::effect::Session;
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -244,8 +248,8 @@ struct Open {
     row: String,
     args: Value,
     job: Option<u64>,
-    /// The mechanical digest of the state it was sent on.
-    state: String,
+    /// The revision it was sent at.
+    made: Revision,
 }
 
 pub struct Turns {
@@ -328,14 +332,16 @@ pub(super) fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
     KeyMap::apply(specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))
 }
 
-/// The engine's pending preview as the host shows it: its ID, its literal word's digest, its certified effect's digest
-/// and the layer's state revision it was built on.
+/// The engine's pending preview as the host shows it: its ID, its literal word's digest, its certified effect's digest,
+/// the layer's state revision it was built on, and how long it is shown before it can be committed, if it has to wait
+/// (ADR-D01.9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: u64,
     pub literal: String,
     pub effect: String,
     pub state: u64,
+    pub settle: Option<Duration>,
 }
 
 /// The row ID of a user module's entry in the palette: `tool.<module>.<entry>` (a draft).
@@ -399,6 +405,15 @@ fn router(specs: &[BindingSpec], pin: &MenuPin) -> Result<Router, String> {
     keys.menu = Some(pin.clone());
     keys.grip = Some(0);
     Ok(Router::new(checked(specs)?, keys))
+}
+
+/// The focus the router routes by: a text field's, or the puzzle's.
+fn router_focus(text: bool) -> Focus {
+    if text {
+        Focus::Text
+    } else {
+        Focus::Puzzle
+    }
 }
 
 /// `disk`, or the disk of the session that `folder` holds, if a solve may be there. A refusal adds nothing to the folder.
@@ -496,18 +511,38 @@ fn closed(step: &mut Step) {
 }
 
 /// The typed result of `open`'s completed job, which its completion names by digest: a preview's summary, a comparison,
-/// a repair list, a document service's answer or the value a program returned (`reported`).
+/// a repair list, a document service's answer or the value a program returned (`reported`). A menu word that builds no
+/// preview has its typed reason instead (`preview_refused`), by the reason's own digest.
 fn typed(
     layer: &CommandLayer<JournalStore>,
     open: &Open,
     status: &Status,
     reported: Option<&(u64, Value)>,
 ) -> Option<Typed> {
-    let Status::Completed(completion) = status else { return None };
-    let (job, digest) = (open.job?, completion.result.as_ref()?.digest.clone());
-    let (kind, value) = if let Some(preview) = layer.preview().filter(|preview| preview.id == job) {
-        ("preview", preview.summary())
-    } else if let Some(value) = layer.comparison(job) {
+    let job = open.job?;
+    // A preview was built just now, at the revision and with the records it read.
+    let mut row = Typed::of("preview", String::new(), Value::Null, layer.revision().clone());
+    let completion = match status {
+        Status::Completed(completion) => completion,
+        Status::Failed(_) => {
+            let reason = layer.refused_preview(job)?.clone();
+            (row.kind, row.digest, row.value) = ("preview_refused", c600_command::digest(&reason), reason);
+            return Some(row);
+        }
+        _ => return None,
+    };
+    let digest = completion.result.as_ref()?.digest.clone();
+    row.digest = digest.clone();
+    if let Some(preview) = layer.preview().filter(|preview| preview.id == job) {
+        (row.value, row.effect) = (preview.summary(), Some(preview.effect_json()));
+        row.reads = preview.resolved.clone();
+        return Some(row);
+    }
+    if let Some(preview) = layer.word_preview().filter(|preview| preview.id == job) {
+        (row.value, row.effect) = (preview.summary(), Some(preview.effect_json()));
+        return Some(row);
+    }
+    let (kind, value) = if let Some(value) = layer.comparison(job) {
         ("comparison", value.clone())
     } else if let Some(value) = layer.repair_list(job) {
         ("repair_list", value.clone())
@@ -516,7 +551,7 @@ fn typed(
     } else {
         ("program_value", reported.filter(|(of, _)| *of == job)?.1.clone())
     };
-    Some(Typed { kind, digest, value, state: open.state.clone() })
+    Some(Typed::of(kind, digest, value, open.made.clone()))
 }
 
 /// The steps of the rollback that `command` started, if it did: how many it planned, how many landed, and the status of
@@ -717,7 +752,7 @@ impl Turns {
     pub fn create(mut opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
         let session = lifecycle::id().map_err(|(_, reason)| reason)?;
         if let Some(disk) = opening.disk.take() {
-            return Turns::create_on(opening, puzzle, disk, &session);
+            return Turns::create_on(opening, puzzle, disk, &session, None);
         }
         own_gate(opening.gate, opening.overlay)?;
         let place = |error: String| format!("the session folder: {error}");
@@ -757,19 +792,23 @@ impl Turns {
     }
 
     /// [`Turns::create`] on the caller's own disk, which holds nothing yet, as the session `session`. A session's name is
-    /// drawn at random, so that no two share one. Only the start state of a solver run is named by its maker: it has to
-    /// come out the same twice.
+    /// drawn at random, so that no two share one. Only the start state of a solver run is named by its maker, who also gives
+    /// the `clock` that its notes read: it has to come out the same twice.
     pub fn create_on(
         opening: Opening<'_>,
         puzzle: Puzzle,
         disk: Box<dyn Disk>,
         session: &str,
+        clock: Option<fn() -> SystemTime>,
     ) -> Result<Turns, String> {
         own_gate(opening.gate, opening.overlay)?;
         admitted(opening.folder)?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
-        let Begun { layer, exact, record, pin, secret } =
+        let Begun { mut layer, exact, record, pin, secret } =
             Begun::new(&kernel, exact, folder, menu_file, gate, session, || JournalStore::create(disk))?;
+        if let Some(clock) = clock {
+            layer.set_wall_clock(clock);
+        }
         let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
         let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
@@ -942,36 +981,78 @@ impl Turns {
 
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
-        self.key_down_as(chord, repeat, None)
+        let place = (*self.router.focus() == Focus::Text).then_some(Place::Field);
+        self.key_down_as(chord, repeat, None, Pressed { place, preview: OnScreen::Untold })
     }
 
-    /// [`Turns::key_down`] of the posted key `ticket`.
-    pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
+    /// [`Turns::key_down`] of a key that the window handed over with `pressed`, posted as `ticket` or not. The classes
+    /// that act in the key's place are the key map's (`KeyMap::resolve_at`): the router routes the global map, a key
+    /// that the editor's own class binds goes to the shell, and a key that a panel's list binds stays with the window,
+    /// which holds the list. The press finds the presented preview only when it is the one that it saw. A key that the
+    /// window held back is routed by the focus of its press, although the focus has moved since ([`Router::key_at`]).
+    pub(crate) fn key_down_as(
+        &mut self,
+        text: &str,
+        repeat: bool,
+        ticket: Option<u64>,
+        pressed: Pressed,
+    ) -> Result<Press, String> {
         self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
+        let place = pressed.place;
+        let bound = match self.shell.keymap().resolve_at(place, &[chord], self.shell.destination, layer.table()) {
+            (RoutingClass::List, Resolution::Bound(_)) => return Ok(Press::None),
+            (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.clone()),
+            _ => None,
+        };
         // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
         let (services, mut stale) = (&self.services, None);
         let mut admits = |binding: &c600_input::Binding| {
             services.key(&binding.command, &binding.args).map_err(|why| {
                 stale = Some(why.clone());
-                LayerError::new(c600_command::code::REVISION_CHANGED, why)
+                LayerError::new(code::REVISION_CHANGED, why)
             })
         };
-        let event = KeyEvent::Down { chord, repeat, text: None };
-        let routed = self.router.key_if(&mut self.shell, layer, event, &mut admits);
+        let then = router_focus(place.is_some_and(Place::takes_text));
+        // The router holds a key of the editor's own class as the field's, so that no repeat reaches the global map.
+        let held = repeat || self.router.held().contains(&chord.key);
+        let event = KeyEvent::Down { chord, repeat, text: bound.as_ref().map(|_| ' ') };
+        let router = &mut self.router;
+        let sent =
+            self.shell.seeing(pressed.preview, |shell| match router.key_at(then, shell, layer, event, &mut admits) {
+                Routed::Dispatched(dispatch) => {
+                    Some((dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)))
+                }
+                Routed::Refused { row, error } if error.code == code::NO_FRESH_PREVIEW => {
+                    Some((row, Value::Null, Err(shell.no_preview())))
+                }
+                Routed::Refused { row, error } => Some((row, Value::Null, Err(error))),
+                Routed::Text => {
+                    let binding = bound.as_ref()?;
+                    let press = match shell.resolve_press(layer, text, held, place) {
+                        Ok(press) => admits(binding).map(|()| press),
+                        Err(error) => Err(error),
+                    };
+                    match press {
+                        Ok(press) => {
+                            let (row, args) = press?;
+                            let answer = shell.invoke(layer, &row, args.clone());
+                            Some((row, args, answer))
+                        }
+                        Err(error) => Some((binding.command.clone(), Value::Null, Err(error))),
+                    }
+                }
+                _ => None,
+            });
         if let Some(why) = stale {
             return Err(why);
         }
-        let (row, args, answer) = match routed {
-            Routed::Dispatched(dispatch) => (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)),
-            Routed::Refused { row, error } => (row, Value::Null, Err(error)),
-            _ => {
-                let moved = self.reconcile(None);
-                self.sync_mode()?;
-                return Ok(if moved { Press::Other } else { Press::None });
-            }
+        let Some((row, args, answer)) = sent else {
+            let moved = self.reconcile(None);
+            self.sync_mode()?;
+            return Ok(if moved { Press::Other } else { Press::None });
         };
         let twist = row == self.puzzle.twist_row();
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
@@ -1008,9 +1089,9 @@ impl Turns {
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
                     let Receipt { command, request, job, .. } = receipt;
-                    let state = at.revision.digest.clone();
+                    let made = at.revision.clone();
                     self.services.admit(&row, &args);
-                    self.open.push(Open { source, input, command, request, row, args, job, state });
+                    self.open.push(Open { source, input, command, request, row, args, job, made });
                 }
                 answer => {
                     let document = self.services.concerned(layer, &row, &args, &answer);
@@ -1028,10 +1109,10 @@ impl Turns {
             let Some(receipt) = layer.outcome(&child.command, &child.request) else { continue };
             if goes_on(&receipt) {
                 let Receipt { command, request, job, .. } = receipt;
-                let (source, state) = (Source::Playback, child.before.revision.digest.clone());
+                let (source, made) = (Source::Playback, child.before.revision.clone());
                 let (row, args) = (child.row, child.args);
                 self.services.admit(&row, &args);
-                self.open.push(Open { source, input: None, command, request, row, args, job, state });
+                self.open.push(Open { source, input: None, command, request, row, args, job, made });
             } else {
                 at = child.after.clone();
                 let answer = Ok(receipt);
@@ -1536,7 +1617,7 @@ impl Turns {
     /// and office chords and a key bound to a commit row (DT-M1 C4), and the global map gets the rest; the puzzle
     /// (`false`) keeps none. Held keys are released, as on a focus loss.
     pub fn set_focus(&mut self, text: bool) {
-        self.router.set_focus(if text { Focus::Text } else { Focus::Puzzle });
+        self.router.set_focus(router_focus(text));
     }
 
     /// The palette (EV4.2, KN5.6) as JSON: one entry per row of the table, in its order, with its label, kind, whether
@@ -1618,8 +1699,8 @@ impl Turns {
         receipt
     }
 
-    /// Sets the editor's draft, the word reference `operation.preview`'s key (Ctrl+Enter) reads (`{"recipe": [...]}`),
-    /// or clears it.
+    /// Sets the editor's draft, the word reference `operation.preview`'s key in the editor (Ctrl+Enter) reads
+    /// (`{"recipe": [...]}`), or clears it.
     pub fn set_draft(&mut self, draft: Option<Value>) {
         self.shell.draft = draft;
     }
@@ -1651,14 +1732,64 @@ impl Turns {
         let layer = self.layer.as_ref()?;
         let state = layer.revision().state;
         layer
-            .preview()
+            .pending_preview()
             .filter(|p| matches!(p.state, PreviewState::Ready | PreviewState::Presented) && p.deps.state == state)
             .map(|p| Pending {
                 id: p.id,
                 literal: p.literal.clone(),
-                effect: p.effect.net_sha256.clone(),
+                effect: layer.preview().map_or_else(
+                    || layer.word_preview().map(|word| word.post.clone()).unwrap_or_default(),
+                    |preview| preview.effect.net_sha256.clone(),
+                ),
                 state: p.deps.state,
+                settle: layer.settle_remaining().map(|_| layer.settle_interval()),
             })
+    }
+
+    /// What the pending preview's drawing is read from; `None` once the session is closed.
+    pub(crate) fn session(&self) -> Option<Session<'_>> {
+        Some(Session { kernel: &self.kernel, exact: &self.exact, layer: self.layer.as_ref()? })
+    }
+
+    /// `CommandLayer::preview_status`.
+    pub(crate) fn preview_status(&self) -> Result<Value, String> {
+        Ok(self.layer.as_ref().ok_or("the session is closed")?.preview_status())
+    }
+
+    /// Whether the records that a result read still hold what it read.
+    pub(crate) fn reads_current(&self, resolved: &ResolvedDraft) -> bool {
+        self.layer.as_ref().is_some_and(|layer| layer.reads_current(resolved))
+    }
+
+    /// Previews the menu word `letters`, a typed word's (`letters`) or a repair's (`repair`); the preview's number, or
+    /// why there is none.
+    pub(crate) fn preview_word(&mut self, kind: &str, letters: Value) -> Result<u64, String> {
+        let receipt = self.invoke("operation.preview", json::object([("draft", json::object([(kind, letters)]))]))?;
+        self.run_jobs()?;
+        let layer = self.layer()?;
+        let ended = layer.outcome(&receipt.command, &receipt.request).unwrap_or(receipt);
+        match (ended.job, ended.status) {
+            (Some(job), Status::Completed(_)) if layer.pending_preview().is_some_and(|p| p.id == job) => Ok(job),
+            (_, Status::Refused(error) | Status::Failed(error)) => Err(format!("{}: {}", error.code, error.detail)),
+            (_, status) => Err(format!("the preview ended as `{}`", status.name())),
+        }
+    }
+
+    /// The solver drops the pending preview, if there is one.
+    pub(crate) fn drop_preview(&mut self) -> Result<(), String> {
+        let Some(id) = self.layer()?.pending_preview().map(|preview| preview.id) else { return Ok(()) };
+        let receipt = self.invoke("operation.preview.cancel", json::object([("preview", Value::Int(id as i64))]))?;
+        match receipt.status {
+            Status::Refused(error) | Status::Failed(error) => Err(format!("{}: {}", error.code, error.detail)),
+            _ => Ok(()),
+        }
+    }
+
+    /// RM.26's report that no presentation can be confirmed now, such as after a lost device.
+    pub(crate) fn presentation_unavailable(&mut self) {
+        if let Some(layer) = self.layer.as_mut() {
+            self.shell.presentation_unavailable(layer);
+        }
     }
 
     /// Reports one confirmed frame to the layer through the shell (RM.26, ONE.41), as `c600_tools::views` reports a
@@ -1668,7 +1799,7 @@ impl Turns {
     pub fn present(&mut self, frame: &PresentedFrame) -> Result<Option<u64>, LayerError> {
         let Some(layer) = self.layer.as_mut() else { return Ok(None) };
         let shown = frame.preview.as_ref().map(|shown| shown.id);
-        let pending = layer.preview().map(|preview| preview.id);
+        let pending = layer.pending_preview().map(|preview| preview.id);
         let bound = self.shell.presented().map(|binding| binding.id);
         match shown.or(pending).or(bound) {
             Some(id) => self.shell.present(layer, id, frame).map(|()| Some(id)),

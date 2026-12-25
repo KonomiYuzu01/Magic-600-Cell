@@ -775,7 +775,9 @@ impl Session {
                                 digest: result.digest.clone(),
                                 state,
                                 revision: Some(completion.revision.clone()),
-                                made: Some((completion.revision.session.clone(), completion.revision.epoch)),
+                                made: Some(completion.revision.clone()),
+                                reads: None,
+                                effect: None,
                                 value,
                             });
                             self.evict();

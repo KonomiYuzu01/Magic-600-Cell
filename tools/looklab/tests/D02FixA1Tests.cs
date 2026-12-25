@@ -57,10 +57,11 @@ internal static partial class Program
             Equal(root.GetProperty("revision").GetProperty("state").GetInt32(), 300, "the word commit's revision");
             Equal(root.GetProperty("post").GetString(), "after", "the word commit's final pose digest");
             Equal(root.GetProperty("orbits").GetRawText(), "[4,9]", "the word commit's protected orbits");
-            Equal(string.Join(",", root.EnumerateObject().Select(field => field.Name)), "letters,revision,post,orbits", "the word commit's fields");
+            Equal(root.GetProperty("preview").GetInt32(), 7, "the word commit's preview");
+            Equal(string.Join(",", root.EnumerateObject().Select(field => field.Name)), "letters,revision,post,orbits,preview", "the word commit's fields");
         }
         bool threw = false;
-        try { WordCommit.Args(new[] { new Letter(150, 1) }, Array.Empty<string>(), "null", "after", Array.Empty<int>()); }
+        try { WordCommit.Args(new[] { new Letter(150, 1) }, Array.Empty<string>(), "null", "after", Array.Empty<int>(), 7); }
         catch (ArgumentException) { threw = true; }
         Check(threw, "a word commit was assembled without one menu letter per letter");
         var unbound = new RepairStage(ledger, () => true);

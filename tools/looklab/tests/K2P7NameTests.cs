@@ -176,7 +176,7 @@ internal static partial class Program
         // WordCommit.Args sends raw cap ID 57 to the host.
         var row = new RepairRow(1, 1, 91, 50, 1, -434);
         var letters = row.Witness(57).Select(l => new Letter(l.Cap, l.Item)).ToArray();
-        string args = WordCommit.Args(letters, letters.Select(l => "{\"menu\":{\"order\":" + l.Item + "}}").ToArray(), "null", "after", Array.Empty<int>());
+        string args = WordCommit.Args(letters, letters.Select(l => "{\"menu\":{\"order\":" + l.Item + "}}").ToArray(), "null", "after", Array.Empty<int>(), 7);
         using (JsonDocument call = JsonDocument.Parse(args))
         {
             var sent = call.RootElement.GetProperty("letters").EnumerateArray().Select(e => e.GetProperty("cap").GetInt32()).ToArray();

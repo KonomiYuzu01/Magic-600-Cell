@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use c600_command::macros::macro_record;
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status};
@@ -156,7 +156,8 @@ struct Solve<'a> {
 impl<'a> Solve<'a> {
     /// The session of `part` (a task, or a copy beside it) in `folder`. Two makings of it have to be equal. So its name
     /// comes from `part`, where the program draws one at random; and it is made on a disk that is given to it, so it stays
-    /// in its first command epoch, where one that the program makes is opened again under a random epoch.
+    /// in its first command epoch, where one that the program makes is opened again under a random epoch. The notes of its
+    /// actions all name one time.
     fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle, part: &str) -> Result<Solve<'a>, String> {
         let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
         let disk = FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?;
@@ -170,7 +171,8 @@ impl<'a> Solve<'a> {
             disk: None,
         };
         let name = c600_digest::sha256_hex(format!("start state {part}").as_bytes());
-        let turns = Turns::create_on(opening, puzzle, Box::new(disk), &name)?;
+        let clock = || UNIX_EPOCH + Duration::from_secs(1_798_156_800); // 25 December 2026, 00:00 UTC
+        let turns = Turns::create_on(opening, puzzle, Box::new(disk), &name, Some(clock))?;
         let mut solve = Solve { maker, turns, prepared: Vec::new() };
         if puzzle == Puzzle::JumbleOn {
             solve.note("jumble.on", vec![])?; // the opening commits it

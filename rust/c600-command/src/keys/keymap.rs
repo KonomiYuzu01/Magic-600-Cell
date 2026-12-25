@@ -12,14 +12,16 @@ use c600_kernel::json::{self, Value};
 
 use crate::keys::binding::{Arg, Binding, Destination, RoutingClass};
 use crate::keys::chord::{Chord, Mods};
+use crate::keys::context::field_takes;
 use crate::keys::layout::Layout;
-use crate::table::{Kind, Table};
+use crate::table::{layer_row, Kind, Table};
 
 /// The codes the key-map checks raise: EV4.3's three, each an active row of chapter 13 ([`crate::code`]).
 pub mod code {
     /// Two bindings resolve to the same chord sequence in one routing class. As a draft reading, also a binding that
-    /// conflicts with the keys its routing class takes itself (EV4.4): a text-class or capture-class binding, or a
-    /// list-class binding to a row other than navigation, inspection and O9's row copy.
+    /// conflicts with the keys its routing class takes itself (EV4.4): a capture-class binding, a text-class binding of
+    /// a key that a text field keeps or of a prefix group, or a list-class binding to a row other than navigation,
+    /// inspection and O9's row copy.
     pub use crate::receipt::code::BINDING_CONFLICT;
     /// A binding recorded by character does not resolve under a declared layout, or two bindings collide only through
     /// that resolution, or the active layout is not declared.
@@ -144,8 +146,15 @@ pub fn check(specs: &[BindingSpec], declared: &[Layout], active: &str) -> Vec<Fi
         });
     }
     for (i, spec) in specs.iter().enumerate() {
+        // A field keeps every key without Ctrl, Alt or Meta, the ones it edits with under any declared layout, and no
+        // group open, so a text-class binding is one other chord.
+        let texts = |chord: Chord| !chord.mods.command() || declared.iter().any(|layout| field_takes(chord, layout));
         let refused = match spec.context {
-            RoutingClass::Text | RoutingClass::Capture => true,
+            RoutingClass::Capture => true,
+            RoutingClass::Text => {
+                spec.sequence.len() > 1
+                    || declared.iter().filter_map(|layout| spec.sequence.first()?.resolve(layout)).any(texts)
+            }
             RoutingClass::List => !LIST_ROWS.contains(&spec.command.as_str()),
             RoutingClass::Global => false,
         };
@@ -377,10 +386,10 @@ fn family(row: &str) -> &str {
 }
 
 /// Whether a script may bind a key to `row` of `table`, as far as the row tells: a stored view row that takes no
-/// required argument, or a row that a language module registered with no argument and no capability granted. [`Guard`]
-/// says which of them it keeps.
+/// required argument, or a row that a language module registered with no argument and no capability granted, and never a
+/// row that the command layer builds itself. [`Guard`] says which of them it keeps.
 pub fn bindable(table: &Table, row: &str) -> bool {
-    let Some(found) = table.row(row) else { return false };
+    let Some(found) = table.row(row).filter(|_| !layer_row(row)) else { return false };
     let bare = found.arguments.values().all(|ty| ty.ends_with('?'));
     let shown = match table.language_defined(row) {
         true => matches!(found.kind, Kind::Query | Kind::View) && found.grants.is_empty(),
@@ -403,10 +412,11 @@ fn camera(axis: &str, step: i64) -> Value {
     json::object([(axis, int(step))])
 }
 
-/// The draft default map. G6 has no keymap table yet; each choice here is a draft (see the crate's drafts).
+/// The draft default map. G6 has no keymap table yet; each choice here is a draft (see the crate's drafts), except the
+/// commit keys, which ADR-D03.32 sets.
 pub fn default_specs() -> Vec<BindingSpec> {
     use Arg::*;
-    use RoutingClass::{Global, List as ListClass};
+    use RoutingClass::{Global, List as ListClass, Text};
     let view = || Fixed(Value::String("global".into()));
     let mut specs = vec![
         // A focused list or view: the arrows, Enter to inspect and O9's number keys (EV4.4). Tab is focus movement
@@ -417,14 +427,16 @@ pub fn default_specs() -> Vec<BindingSpec> {
         BindingSpec::new(&["ArrowRight"], ListClass, "list.move", vec![("list", List), ("entry", ListEntry(1))]),
         BindingSpec::new(&["Enter"], ListClass, "object.inspect", vec![("object", Selected)]),
         // The global map.
-        BindingSpec::new(&["Ctrl+Enter"], Global, "operation.preview", vec![("draft", Draft)]),
-        BindingSpec::new(&["Ctrl+Shift+Enter"], Global, "operation.execute", vec![("preview", PresentedPreview)]),
+        BindingSpec::new(&["Ctrl+Enter"], Global, "operation.execute", vec![("preview", PresentedPreview)]),
         BindingSpec::new(
             &["Ctrl+Shift+Backspace"],
             Global,
             "operation.preview.cancel",
             vec![("preview", PresentedPreview)],
         ),
+        // The editor (ADR-D03.32): there the commit key is Ctrl+Shift+Enter, and Ctrl+Enter previews the draft.
+        BindingSpec::new(&["Ctrl+Shift+Enter"], Text, "operation.execute", vec![("preview", PresentedPreview)]),
+        BindingSpec::new(&["Ctrl+Enter"], Text, "operation.preview", vec![("draft", Draft)]),
         BindingSpec::new(&["Ctrl+'z'"], Global, "session.undo", vec![("hint", UndoHint)]),
         BindingSpec::new(&["Ctrl+'y'"], Global, "session.redo", vec![("hint", RedoHint)]),
         // ADR-D01.14's layout history (owner, 22 November 2026): its own undo and redo keys, by character as undo and

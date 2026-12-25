@@ -794,22 +794,31 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // the session.
     let names = ["set_exact_context", "set_working_orbit"].map(|name| (name, false));
     // LP4-9: the host's recorder and module versions, and EV4.20's step action.
-    let playback = ["set_recorder", "set_module_versions", "begin_step"].map(|name| (name, false));
+    // `step_draft` reads the step's draft and remembers its word as proposed, for the note of its commit (P4).
+    let playback = ["set_recorder", "set_module_versions", "step_draft", "begin_step"].map(|name| (name, false));
+    // K2 P4: the page of the history and the state of an earlier entry. A page's action answers a row with its arguments
+    // and remembers a word that it hands out as proposed; the state is replayed beside the head. The clock is a test's.
+    let (earlier, history) = ([("history_state", false)], [("history_action", false)]);
+    let notes = [("set_wall_clock", false)];
     // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
     let solving = [("set_picked_target", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("documents.rs", &documents),
+        ("earlier.rs", &earlier),
         ("filter_check.rs", &[]),
         ("filter_eval.rs", &[]),
         ("filter_preview.rs", &filter_preview),
         ("filter_writes.rs", &filter_writes),
         ("filters.rs", &filters),
-        ("history.rs", &[]),
+        ("history.rs", &history),
+        ("library.rs", &[]),
         ("lifecycle.rs", &lifecycle),
         ("names.rs", &names),
+        ("notes.rs", &notes),
         ("origins.rs", &[]),
         ("playback.rs", &playback),
+        ("preview.rs", &[]),
         ("solving.rs", &solving),
     ];
     let sources = layer_sources();

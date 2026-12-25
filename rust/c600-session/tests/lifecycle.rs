@@ -369,7 +369,8 @@ fn partial_append_without_rollback_leaves_fate_unknown_and_crash_recovers_cleanl
         let base_writes = probe.writes();
         let r = shell.invoke(&mut layer, row, args(row)).unwrap();
         assert!(matches!(r.status, Status::Completed(_) | Status::Committed(_)));
-        let action_writes = probe.writes() - base_writes;
+        // The last write is the action's note, which decides nothing (tests/notes.rs).
+        let action_writes = probe.writes() - base_writes - 1;
         drop(layer);
 
         for offset in 0..action_writes {

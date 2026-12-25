@@ -3,7 +3,7 @@
 
 mod common;
 
-use c600_command::keys::{default_specs, BindingSpec, KeyMap, Layout, RoutingClass, DRAFT_LAYOUT};
+use c600_command::keys::{default_specs, Arg, BindingSpec, KeyMap, Layout, RoutingClass, DRAFT_LAYOUT};
 use c600_kernel::json::Value;
 use c600_overlay::{changes, lay, Binding, Laid, Overlay, Product, Reason};
 use common::{FULL, PRODUCT};
@@ -298,6 +298,34 @@ fn a_key_that_gets_a_window_row_leaves_the_router() {
     assert!(after.dropped.is_empty() && routed(&after, "F8").is_empty());
     // A view's own key does not touch the router's.
     assert_eq!(routed(&laid(vec![bound("Q", "global-view", "help.open")]), "KeyQ"), ["grip.select"]);
+}
+
+/// A row that ships with a key in the editor alone still runs from a key that an overlay gives it for the whole window,
+/// with the arguments of its shipped binding.
+#[test]
+fn a_row_with_a_key_in_the_editor_alone_can_have_one_for_the_whole_window() {
+    let mut product = product();
+    for row in ["operation.preview", "list.move", "object.inspect"] {
+        product.commands.insert(row.into(), "view".into());
+    }
+    let laid = |binding: Binding| lay(&product, &Overlay { keymap: vec![binding], ..Overlay::default() });
+    let after = laid(bound("F8", "global", "operation.preview"));
+    assert!(after.dropped.is_empty());
+    assert_eq!(routed(&after, "F8"), ["operation.preview"]);
+    let runs = |spec: &&BindingSpec| spec.context == RoutingClass::Global && spec.command == "operation.preview";
+    let args: Vec<_> = after.router[0].iter().filter(runs).map(|spec| spec.args.clone()).collect();
+    assert_eq!(args, [vec![("draft".to_owned(), Arg::Draft)]]);
+    // The editor's own key stays, and in the editor's context the overlay's key is the window's.
+    let texts = |laid: &Laid| laid.router[0].iter().filter(|spec| spec.context == RoutingClass::Text).count();
+    assert_eq!(texts(&after), texts(&laid(bound("F8", "editor", "operation.preview"))));
+    assert!(routed(&laid(bound("F8", "editor", "operation.preview")), "F8").is_empty());
+    // The router cannot tell which arguments are meant where the key names one or the shipped bindings disagree, and
+    // outside a list it has none for a row that ships with the selected entry's.
+    let named = Binding { argument: Some("draft".into()), ..bound("F8", "global", "operation.preview") };
+    for binding in [named, bound("F8", "global", "list.move"), bound("F8", "global", "object.inspect")] {
+        let after = laid(binding);
+        assert!(after.dropped.is_empty() && routed(&after, "F8").is_empty());
+    }
 }
 
 #[test]

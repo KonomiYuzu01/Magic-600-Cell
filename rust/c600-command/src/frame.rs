@@ -15,7 +15,7 @@
 
 use c600_kernel::json::{self, Value};
 
-use crate::layer::{CommandLayer, Preview};
+use crate::layer::{CommandLayer, PreviewHead};
 use crate::receipt::Error;
 use crate::shell::Shell;
 use crate::store::Store;
@@ -75,7 +75,7 @@ pub struct ShownPreview {
 
 impl ShownPreview {
     /// What a frame that shows `preview` reports of it.
-    pub fn of(preview: &Preview) -> ShownPreview {
+    pub fn of(preview: &PreviewHead) -> ShownPreview {
         ShownPreview { id: preview.id, literal: preview.literal.clone(), base: preview.deps.state }
     }
 
@@ -95,7 +95,7 @@ pub struct PresentedFrame {
 
 impl PresentedFrame {
     /// A frame that shows `preview` through the built-in chain.
-    pub fn built_in(preview: &Preview, stamp: FrameStamp) -> PresentedFrame {
+    pub fn built_in(preview: &PreviewHead, stamp: FrameStamp) -> PresentedFrame {
         PresentedFrame { preview: Some(ShownPreview::of(preview)), stamp, chain: FrameChain::BuiltIn }
     }
 
@@ -139,12 +139,12 @@ impl HeadlessFrames {
     }
 
     /// The next frame, showing `preview` through the built-in chain.
-    pub fn built_in(&mut self, preview: &Preview) -> PresentedFrame {
+    pub fn built_in(&mut self, preview: &PreviewHead) -> PresentedFrame {
         PresentedFrame::built_in(preview, self.next())
     }
 
     /// The next frame, showing `preview` drawn through a user stage, or no preview at all (`None`).
-    pub fn other(&mut self, preview: Option<&Preview>, chain: FrameChain) -> PresentedFrame {
+    pub fn other(&mut self, preview: Option<&PreviewHead>, chain: FrameChain) -> PresentedFrame {
         PresentedFrame { preview: preview.map(ShownPreview::of), stamp: self.next(), chain }
     }
 
@@ -156,7 +156,7 @@ impl HeadlessFrames {
     /// A headless display's next frame: it shows the layer's pending preview through the built-in chain, or no preview
     /// when none is pending, and the shell reports it for preview `id` ([`Shell::present`]).
     pub fn present<S: Store>(&mut self, shell: &mut Shell, layer: &mut CommandLayer<S>, id: u64) -> Result<(), Error> {
-        let frame = self.other(layer.preview(), FrameChain::BuiltIn);
+        let frame = self.other(layer.pending_preview(), FrameChain::BuiltIn);
         shell.present(layer, id, &frame)
     }
 }

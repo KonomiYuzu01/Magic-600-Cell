@@ -149,7 +149,8 @@ class ShellProject(unittest.TestCase):
         preview = text(ROOT / "renderer" / "bridge" / "host" / "src" / "preview.rs")
         preview_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_preview_[a-z_]+)\(', preview)
         self.assertEqual(preview_exports, ["m6h_preview_bind", "m6h_preview_build", "m6h_preview_scrub", "m6h_preview_clear",
-                                           "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report"])
+                                           "m6h_preview_args", "m6h_preview_moved", "m6h_preview_prefix_moved", "m6h_preview_report",
+                                           "m6h_preview_state"])
         results = text(ROOT / "renderer" / "bridge" / "host" / "src" / "results.rs")
         results_exports = re.findall(r'#\[no_mangle\]\s*pub unsafe extern "C" fn (m6h_[a-z_]+)\(', results)
         self.assertEqual(results_exports, ["m6h_receipts", "m6h_jobs", "m6h_job_result", "m6h_job_cancel", "m6h_record",
@@ -159,6 +160,9 @@ class ShellProject(unittest.TestCase):
         self.assertIn("m6h_create", exports)
         self.assertIn("m6h_slice_check", exports)
         self.assertTrue({"m6h_grip_report", "m6h_grip_set"}.issubset(exports))
+        # The key queue's calls; P4-02 adds the facts of a press and the post that takes them.
+        queue = ["m6h_key_post", "m6h_press_facts", "m6h_key_post_as", "m6h_key_poll", "m6h_key_row", "m6h_key_drain"]
+        self.assertEqual(exports[exports.index("m6h_key_post"):][:len(queue)], queue)
         self.assertEqual(csharp_list("Exports", "HostLibrary.cs"), exports)
         # K2 P1: each package's exports live in its own Rust module and are declared in its own partial class file.
         self.assertIn("public sealed unsafe partial class HostLibrary : IDisposable", csharp)
@@ -251,11 +255,28 @@ class ShellProject(unittest.TestCase):
                                            "KIND_DRAFT"})
         self.assertEqual({f"{group.upper()}_{name.upper()}": value for group, name, value in csharp_views},
                          rust_views)
+        # P4-02: the facts of a press, the same 16 bytes on both sides; the chrome's model holds the C# row, so that a
+        # queued key carries it.
+        rust_row = re.search(r"#\[repr\(C\)\][^{]*?pub struct M6hPressFacts \{(.*?)\}", source, re.S)
+        motion = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "MotionQueue.cs")
+        csharp_row = re.search(r"\[StructLayout\(LayoutKind\.Sequential\)\]\s*public readonly record struct PressFacts\((.*?)\)",
+                               motion)
+        self.assertTrue(rust_row and csharp_row)
+        self.assertEqual(re.findall(r"pub (\w+): (u\d+),", rust_row.group(1)),
+                         [("place", "u32"), ("screen", "u32"), ("preview", "u64")])
+        self.assertEqual(csharp_row.group(1), "uint Place, uint Screen, ulong Preview")
+        self.assertIn("size_of::<M6hPressFacts>() == 16", source)
+        self.assertIn("sizeof(PressFacts) != 16", csharp)
+        rust_screens = dict(re.findall(r"pub const M6H_SCREEN_([A-Z]+): u32 = (\d+);", source))
+        csharp_screens = dict(re.findall(r"public const uint Screen(\w+) = (\d+);", csharp))
+        self.assertEqual(rust_screens, {"NOTHING": "0", "PREVIEW": "1", "SETTLING": "2"})
+        self.assertEqual({name.upper(): value for name, value in csharp_screens.items()}, rust_screens)
         # LP4-3: the focus codes of m6h_set_focus.
         rust_focus = dict(re.findall(r"pub const M6H_FOCUS_([A-Z]+): u32 = (\d+);", source))
         csharp_focus = dict(re.findall(r"public const uint Focus(\w+) = (\d+);", csharp))
-        self.assertEqual(rust_focus, {"PUZZLE": "0", "TEXT": "1"})
+        self.assertEqual(rust_focus, {"PUZZLE": "0", "TEXT": "1", "EDITOR": "2", "VIEW": "3", "PANEL": "4"})
         self.assertEqual({name.upper(): value for name, value in csharp_focus.items()}, rust_focus)
+        self.assertIn(f"public const uint Editor = {rust_focus['EDITOR']};", motion)
 
     def test_the_editor_library_calls_match_its_rust_source(self):
         """LP4-3: the editor library's exports, version and codes, the same on both sides."""
@@ -321,9 +342,9 @@ class ShellProject(unittest.TestCase):
         pump = panel[panel.index("private void Pump()"):panel.index("private void Shown(")]
         for needle in ("host.TakeJob(", "_library.Run(", "_library.RunPoll(", "host.FinishJob("):
             self.assertIn(needle, pump)
-        # The code field's focus is the router's text focus.
+        # The code field's focus is the editor's, whose own preview and commit keys act there (ADR-D03.32).
         self.assertIn("_code.FocusEntered += () => Focus(true);", panel)
-        self.assertIn("HostLibrary.FocusText : HostLibrary.FocusPuzzle", panel)
+        self.assertIn("HostLibrary.FocusEditor : HostLibrary.FocusPuzzle", panel)
         # The library counts positions in scalars, as Godot's columns do.
         self.assertIn("_library.Create(EditorLibrary.UnitsScalar, out _editor)", panel)
 
@@ -525,7 +546,12 @@ class ShellProject(unittest.TestCase):
                       '"Alt+" : "")', source)
         shell = text(PROJECT / "Shell.cs")
         self.assertIn("KeyChord.Code(key.PhysicalKeycode)", shell)
-        self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, out var ticket)", shell)
+        # P4-02: the facts of a press are taken when the key goes down, before the motion queue can hold it back, and the
+        # key is posted with them.
+        turn = shell[shell.index("private void Turn(InputEventKey key, long qpc)"):shell.index("private void SendTurn(")]
+        self.assertLess(turn.index("library.KeyFacts(_host, out facts)"), turn.index("D02.ShellMotion.TryQueue(input, SendTurn)"))
+        self.assertIn("library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket)", shell)
+        self.assertEqual(shell.count("library.KeyPost("), 1)
         self.assertIn("library.FocusLost(_host);", shell)
         close = shell[shell.index("private void Close()"):shell.index("private void CloseSession()")]
         self.assertLess(close.index("CloseSession();"), close.index("CloseCore();"),
