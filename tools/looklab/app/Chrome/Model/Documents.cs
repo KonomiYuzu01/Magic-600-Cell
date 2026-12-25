@@ -196,7 +196,11 @@ public sealed class Document
     public string Name { get; internal set; }
     public string? Path { get; internal set; }
     public string? PathMark => Kind != DocumentKind.Session && Path == null ? "never saved" : null;
-    public string Text { get; internal set; } = "";
+    private string text = "";
+    public string Text { get => Waiting ?? text; internal set => text = value; }
+    // K2 P3: what the solver typed that the session's store has not taken yet, or null. It is this document's text, in no
+    // file, and no compile is of it.
+    internal string? Waiting { get; set; }
     public string? SavedDigest { get; internal set; }
     public bool Pinned { get; internal set; }
     public CompileResult? Compile { get; internal set; }
@@ -220,8 +224,8 @@ public sealed class Document
     }
 
     public string Digest => Held?.Digest ?? Hash(Encoding.UTF8.GetBytes(Text));
-    public bool Dirty => Kind != DocumentKind.Session && (Held?.Dirty ?? (SavedDigest == null ? Text.Length > 0 : SavedDigest != Digest));
-    private CompileResult? CurrentCompile => Compile is { } result && result.Digest == Digest ? result : null;
+    public bool Dirty => Kind != DocumentKind.Session && (Waiting != null || (Held?.Dirty ?? (SavedDigest == null ? Text.Length > 0 : SavedDigest != Digest)));
+    private CompileResult? CurrentCompile => Waiting == null && Compile is { } result && result.Digest == Digest ? result : null;
     private LogFacts? VerifiedFacts => Kind == DocumentKind.Log && CurrentCompile is { Passed: true } result ? result.Facts : null;
     public CompileLamp Lamp => CurrentCompile switch
     {
@@ -508,7 +512,7 @@ public sealed class DocumentSet
     /// document is closed or has other bytes now: the answer is then of an earlier revision and is dropped.</summary>
     public bool Compiled(string id, string digest, IReadOnlyList<string> problems, IReadOnlyList<LogGate> gates, string? state)
     {
-        if (Find(id) is not { } doc || doc.Digest != digest) return false;
+        if (Find(id) is not { Waiting: null } doc || doc.Digest != digest) return false;
         doc.Compile = new CompileResult(++compileNumber, digest, problems, gates, null, state);
         return true;
     }

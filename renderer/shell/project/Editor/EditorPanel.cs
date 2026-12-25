@@ -54,8 +54,7 @@ public sealed class EditorPanel : IShellModule
     private readonly HashSet<string> _registered = new();
     private readonly List<(ulong Job, ulong Ticket)> _runs = new();
     private readonly List<(int Line, int Column)> _places = new();
-    // K2 P3: the code field is an open script of the session's store (ScriptField); what it shows with none open.
-    private readonly string _starter;
+    // K2 P3: the code field is an open script of the session's store (ScriptField). Whether it changed since the last frame.
     private bool _edited;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
@@ -100,7 +99,7 @@ public sealed class EditorPanel : IShellModule
         };
         _code.TextChanged += () => _dirty = true;
         _code.TextChanged += () => _edited = true;
-        _starter = _code.Text;
+        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () => Focus(false);
@@ -424,18 +423,19 @@ public sealed class EditorPanel : IShellModule
         Pump();
     }
 
-    /// <summary>K2 P3: a change of the field goes to the session's script, and the script's text to the field. Why a change
-    /// did not reach the session, or null.</summary>
+    /// <summary>K2 P3: a change of the field goes to the session's script, and the script's text to the field. What became of a
+    /// change that is not in its script, or null.</summary>
     private string? FollowScript()
     {
-        var (text, why) = ShellAdapters.Services.Field(_edited ? _code.Text : null, _starter);
+        var why = ShellAdapters.Services.Field(_edited);
         _edited = false;
-        if (text != null)
-        {
-            _code.Text = text;
-            _dirty = true;
-        }
         return why;
+    }
+
+    private void Show(string text)
+    {
+        _code.Text = text;
+        _dirty = true;
     }
 
     public void OnPresented(HostLibrary.Presented row)
@@ -444,6 +444,7 @@ public sealed class EditorPanel : IShellModule
 
     public void Dispose()
     {
+        ShellAdapters.Services.Edits(null);
         if (_editor != IntPtr.Zero)
         {
             _library.Destroy(_editor);

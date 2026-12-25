@@ -13,14 +13,22 @@ internal interface IServicesAdapter : IShellAdapter
     /// session while none is open. Sample mode has a set of its own.</summary>
     DocumentSet Set { get; }
 
-    /// <summary>The open documents whose text is in no file: what a close asks about.</summary>
+    /// <summary>The open documents whose text is in no file, and then the texts of the editor that no open document has, which
+    /// are not in <see cref="Set"/>: what a close asks about.</summary>
     IReadOnlyList<Document> Unsaved => Array.Empty<Document>();
+
+    /// <summary>Hands the editor's text to the session (<see cref="SessionServices.HandOver"/>). Called before another document
+    /// or session is shown and before a close, which stop where it says why the session does not have the text.</summary>
+    string? HandOver() => null;
 
     /// <summary>The main views the window draws now. Called when it changes and once at the start.</summary>
     void Views(bool global, bool local) { }
 
-    /// <summary>One step of the editor's code field (<see cref="ScriptField.Follow"/>).</summary>
-    (string? Text, string? Why) Field(string? edited, string empty) => (null, null);
+    /// <summary>The editor's code field, or null when the editor is gone.</summary>
+    void Edits(CodeText? field) { }
+
+    /// <summary>One step of that field (<see cref="ScriptField.Follow"/>).</summary>
+    string? Field(bool edited) => null;
 
     /// <summary>The solver activated a version of a module of their own: <paramref name="digest"/> is the closure that
     /// m6e_activate took. A recording names it with each step of the module.</summary>
@@ -40,7 +48,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
 {
     private AdapterSeat? _seat;
     private SessionServices? _services;
-    private ScriptField? _field;
+    private CodeText? _code;
 
     public string? Missing => null;
     public DocumentSet Set { get; } = SessionServices.Documents();
@@ -59,7 +67,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
             return;
         }
         var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat.Host, seat.Send));
-        _field = new ScriptField(services);
+        Edits(_code);
         services.Said += (refused, words) =>
             seat.Frame.Say(refused == null ? words : $"{seat.Registry.Commands[refused].Label}: {RowWords.Plain(words)}", refused != null);
     }
@@ -68,7 +76,6 @@ internal sealed class ServicesAdapter : IServicesAdapter
     {
         _seat = null;
         _services = null;
-        _field = null;
     }
 
     public void Execute(string command, string? argument, UserEvent? asked)
@@ -98,7 +105,18 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
     public void Views(bool global, bool local) => _services?.ViewsChanged();
 
-    public (string? Text, string? Why) Field(string? edited, string empty) => _field?.Follow(edited, empty) ?? (null, null);
+    public string? HandOver() => _services?.HandOver();
+
+    public void Edits(CodeText? field)
+    {
+        _code = field;
+        if (_services is { } services)
+        {
+            services.Field = field != null ? new ScriptField(services, field) : null;
+        }
+    }
+
+    public string? Field(bool edited) => _services?.Field?.Follow(edited);
 
     public void Activated(string module, string digest) => _services?.Activated(module, digest);
 
@@ -129,12 +147,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
 
         public (bool Taken, string Answer, string Why) Document(string document) => Take("m6h_document", _library.Document(_host, document));
 
-        // The call has no answer of its own.
         public (bool Taken, string Answer, string Why) Edit(string document, string contents) =>
-            Take("m6h_edit_document", _library.EditDocument(_host, document, contents));
+            Done("m6h_edit_document", _library.EditDocument(_host, document, contents));
 
         public (bool Taken, string Answer, string Why) ActiveModule(string module, string digest) =>
-            Take("m6h_active_module", _library.ActiveModule(_host, module, digest));
+            Done("m6h_active_module", _library.ActiveModule(_host, module, digest));
 
         public (bool Taken, string Answer, string Why) Views() => Take("m6h_views", _library.Views(_host));
 
@@ -146,11 +163,15 @@ internal sealed class ServicesAdapter : IServicesAdapter
         public SentCall Send(string row, string args, UserEvent? asked) => _send(row, args, asked);
 
         // The answer is read at once: the next call replaces it.
-        private (bool Taken, string Answer, string Why) Take(string call, int code)
+        private (bool Taken, string Answer, string Why) Take(string call, int code) =>
+            code == HostLibrary.Ok ? (true, _library.Answer(_host), "") : Done(call, code);
+
+        // A call that has no answer of its own: the last one is another call's and is not read.
+        private (bool Taken, string Answer, string Why) Done(string call, int code)
         {
             if (code == HostLibrary.Ok)
             {
-                return (true, _library.Answer(_host), "");
+                return (true, "", "");
             }
             var why = _library.LastError(_host);
             GD.PushWarning($"{call}: {code}: {why}");

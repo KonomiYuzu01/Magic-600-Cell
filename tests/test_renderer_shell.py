@@ -2299,7 +2299,14 @@ class D02Documents(unittest.TestCase):
         # A change of the documents that no row of the solver's made leaves the panes where they are.
         refresh = documents[documents.index("internal static void Refresh(bool forward)"):documents.index("internal static void Search(")]
         self.assertLess(refresh.index("if (forward || PaneOf(set.Active) != shownPane)"), refresh.index("ShowActive(frame, set);"))
-        self.assertIn("ShellAdapters.Services.Field(_edited ? _code.Text : null, _starter)", text(PROJECT / "Editor" / "EditorPanel.cs"))
+        # A closed document's pane goes before the document shown is, and a switch of the tab hands the editor's text over.
+        self.assertLess(refresh.index("forward |= DropClosed(frame, set);"), refresh.index("if (forward || "))
+        switch = documents[documents.index("tabs.Activated += "):documents.index("tabs.TabMade = ")]
+        self.assertLess(switch.index("ShellAdapters.Services.HandOver() is { } why"), switch.index("set.Activate(id)"))
+        self.assertIn("public string? HandOver() => _services?.HandOver();", adapter)
+        editor = text(PROJECT / "Editor" / "EditorPanel.cs")
+        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
+        self.assertIn("ShellAdapters.Services.Field(_edited)", editor)
 
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
