@@ -132,7 +132,7 @@ impl Fs {
         Self(places, single)
     }
 }
-#[cfg(any(not(windows), feature = "test-hooks"))]
+#[cfg(any(test, feature = "test-hooks"))]
 impl Default for Fs {
     fn default() -> Self {
         Self::new(Places::default(), crate::fresh::one_name)

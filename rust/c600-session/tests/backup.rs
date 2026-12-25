@@ -858,6 +858,28 @@ fn other_solve() {
     }
 }
 
+/// The place that a link leads to decides: beside a folder called "Journal" the backup is written, in a solve it is not.
+#[test]
+fn a_link_is_judged_by_where_it_leads() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let own = tmp.empty("own");
+    fs::create_dir(own.join("journal")).unwrap();
+    let (link, inside) = (own.join("link"), own.join("inside"));
+    let kept = tmp.empty("kept");
+    common::link_folder(&link, &kept);
+    common::link_folder(&inside, &s.path);
+    for dest in [own.join("beside"), link.join("behind")] {
+        s.save(&b, &dest);
+        assert!(dest.is_file());
+    }
+    let error = b.write(&s.layer.store().history_reader(), &s.path, &inside.join("out"), &mut |_| {}, &run()).err();
+    assert!(error.is_some() && !s.path.join("out").exists());
+}
+
 #[test]
 fn stage_in_solve() {
     let tmp = Temp::new();

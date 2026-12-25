@@ -116,6 +116,14 @@ pub fn session_storage(dir: &Path) -> io::Result<bool> {
     Ok(holds(JOURNAL)? || holds(MARKER)? || (holds(LOCK)? && holds("objects")?))
 }
 
+/// [`session_storage`] for a folder that a person chose or one above it. A person's own folder may be called "Journal",
+/// and Windows does not tell the cases apart, so only a file counts as the journal here.
+pub(crate) fn holds_session(dir: &Path) -> io::Result<bool> {
+    let holds = |name: &str| there(&dir.join(name));
+    let journal = holds(JOURNAL)? && fs::metadata(dir.join(JOURNAL))?.is_file();
+    Ok(journal || holds(MARKER)? || (holds(LOCK)? && holds("objects")?))
+}
+
 /// What the session in `dir` is, whatever else of it is missing: its marker or its journal's first frame makes it
 /// research. None when neither says.
 fn kind(dir: &Path) -> io::Result<Option<Profile>> {

@@ -28,7 +28,6 @@ pub mod recorder;
 
 // Shared below documents and persistence. The commit path depends only on file operations.
 mod jobs;
-#[path = "persist/place.rs"]
 mod place;
 mod session;
 mod store;
