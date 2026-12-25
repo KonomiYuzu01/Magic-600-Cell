@@ -1,6 +1,6 @@
 # C9 acceptance copy of work/experiments/renderer-l2/run_scene.ps1 (see PROVENANCE.md). One invocation makes one
 # cold run, or one untimed geometry or lattice check, of W3 or one W-J fixture (S4, I_a, I_b) on the S-A2 host
-# (Godot 4.7.2 .NET, net8.0) with the product core renderer/core (ABI 5; a build from prepare_host.py --route surface
+# (Godot 4.7.2 .NET, net10.0) with the product core renderer/core (ABI 12; a build from prepare_host.py --route surface
 # runs route B, C9 U4; a build from --stages attaches the user-stage pair, C9 U5c). -DryRun validates every input and prints
 # the planned commands; it starts no Godot, PresentMon, logman, file guard or D3D12 device and creates nothing.
 param(
@@ -15,11 +15,16 @@ param(
     [ValidateRange(0,60000)][int]$PrerollMs = 4000,
     [double]$TurnMs = 190,
     [string]$Adapter,
+    [ValidateRange(1,3)][int]$ReferencePanes,
     [switch]$Unattended,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
 $wj = $Scene -ne 'w3'
+$references = $PSBoundParameters.ContainsKey('ReferencePanes')
+if ($references -and ($wj -or $Mode -ne 'run' -or $Inject -or $TraceMs -lt 191000 -or -not $Adapter)) {
+    throw 'Reference panes need -Scene w3, -Mode run, a full trace, no injection and the full -Adapter name.'
+}
 $appScene = if ($wj) { 'wj' } else { 'w3' }
 if ([double]::IsNaN($TurnMs) -or [double]::IsInfinity($TurnMs) -or $TurnMs -le 0 -or $TurnMs -gt 10000) { throw '-TurnMs must be finite and in (0,10000].' }
 if ($Mode -eq 'lattice' -and -not $wj) { throw 'The lattice check needs a W-J fixture: -Scene S4, I_a or I_b.' }
@@ -61,6 +66,7 @@ if ($route -isnot [string] -or @('texture','surface') -cnotcontains $route) { th
 # C9 U5c: a build from prepare_host.py --stages holds the user-stage pair in its stages folder; its W3 runs attach it.
 $stages = if ($null -eq $buildIdentity.PSObject.Properties['stages']) { $null } else { $buildIdentity.stages }
 $stageDirectory = $null
+if ($references -and ($route -ne 'surface' -or $null -ne $stages)) { throw 'Reference panes need a surface build without stages.' }
 if ($null -ne $stages) {
     if ($wj -or $Mode -ne 'run' -or $Inject) { throw 'A stage build runs -Scene w3 -Mode run without -Inject only: user stages attach to W1..W4 and the W-J scenes refuse them.' }
     $stageDirectory = Join-Path $buildDirectory 'stages'
@@ -232,6 +238,7 @@ if ($wj) {
 
 $stamp = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')
 $label = if ($wj) { "wj-$Scene" } else { 'w3' }
+if ($references) { $label = "w3-references-$ReferencePanes" }
 $runId = if ($Mode -eq 'run') { "$stamp-$label" } else { "$stamp-$label-$Mode" }
 $directory = Join-Path $repository "work/loop-memory/c9-acceptance/$stamp"
 $arguments = @($launch.arguments)
@@ -239,6 +246,7 @@ foreach ($argument in $launch.run_arguments) { $arguments += $argument.Replace('
 $arguments += @($launch.separator)
 $arguments += @('--l2-mode',$Mode,'--l2-out',$directory,'--l2-run-id',$runId,'--l2-dll',$launch.dll,'--l2-scene',$appScene)
 if ($route -eq 'surface') { $arguments += @('--sa2-route','surface') }
+if ($references) { $arguments += @('--sa2-reference-panes',"$ReferencePanes") }
 if ($null -ne $stageDirectory) { $arguments += @('--sa2-stages',$stageDirectory) }
 if ($wj) { $arguments += @('--l2-menu',$Scene,'--l2-data',$dataDirectory) }
 # The untimed checks run outside any trace; a 1 s trace keeps the W-J load's preserved readback small.
@@ -281,8 +289,11 @@ if ($DryRun) {
     Write-Host "  $step. guard: $python $(Native-Arguments @('-B',$guardScript,'--launch',$launchPath,'--candidate','sa2','--out',$directory))"; $step++
     Write-Host "  $step. app: $(Native-Arguments @($launch.executable)) $(Native-Arguments $arguments)"; $step++
     if ($captureMode) { Write-Host "  $step. PresentMon: $(Native-Arguments @($presentMon)) $(Native-Arguments @('--v1_metrics','--qpc_time','--process_id','<app PID>','--output_file',$csv,'--session_name',$session))"; $step++ }
-    Write-Host "  $step. finalizer: $python $(Native-Arguments (@('-B',$finalizer,$directory,'--candidate','sa2','--mode',$Mode,'--launched-pid','<app PID>','--launched-created','<app start FILETIME>','--app-exit','<app exit>') + $operatorArguments))"; $step++
-    if ($captureMode) { Write-Host "  $step. gate: $python $(Native-Arguments @('-B',$gateScript,$directory,'--out',$summaryPath))" }
+    $plan = @('-B',$finalizer,$directory,'--candidate','sa2','--mode',$Mode,'--launched-pid','<app PID>','--launched-created','<app start FILETIME>','--app-exit','<app exit>') + $operatorArguments
+    if ($PSBoundParameters.ContainsKey('Adapter')) { $plan += @('--adapter',$Adapter) }
+    if ($references) { $plan += @('--reference-panes',"$ReferencePanes") }
+    Write-Host "  $step. finalizer: $python $(Native-Arguments $plan)"; $step++
+    if ($captureMode -and -not $references) { Write-Host "  $step. gate: $python $(Native-Arguments @('-B',$gateScript,$directory,'--out',$summaryPath))" }
     exit 0
 }
 
@@ -331,6 +342,7 @@ try {
         if ($appExit -eq 3) { throw 'The app exited 3: the framework window left the foreground or a condition sample failed, or the DLL ended the process after an unconfirmed drain (then no harness.json exists). No gate evidence.' }
         $finalArguments = @('-B',$finalizer,$directory,'--candidate','sa2','--mode',$Mode,'--launched-pid',"$launchedPid",'--launched-created',"$launchedCreated",'--app-exit',"$appExit")
         if ($PSBoundParameters.ContainsKey('Adapter')) { $finalArguments += @('--adapter',$Adapter) }
+        if ($references) { $finalArguments += @('--reference-panes',"$ReferencePanes") }
         if ($Mode -eq 'run' -and $appExit -in @(0,2)) {
             if ($gateRun -and -not $Unattended) {
                 # Discard keys typed or pasted while the run was on screen (a right-click pastes), so only an answer
@@ -345,7 +357,7 @@ try {
         $finalExit = $LASTEXITCODE
         try { Stop-Guard $guard } catch {
             # The guard saw a protected file change after the finalizer wrote its record: keep nothing that reads as accepted.
-            foreach ($name in @('run.json','fault-run.json',"$Mode-record.json")) {
+            foreach ($name in @('run.json','references.json','fault-run.json',"$Mode-record.json")) {
                 $written = Join-Path $directory $name
                 if (Test-Path -LiteralPath $written -PathType Leaf) { Move-Item -LiteralPath $written -Destination "$written.rejected" }
             }
@@ -396,6 +408,12 @@ if (-not $gateRun) {
     Write-Host "$runId`: fault-injection run ($Inject), never gate evidence: $checkText"
     if ($finalExit -eq 2) { exit 2 }
     exit 0
+}
+if ($references) {
+    $result = Get-Content -LiteralPath (Join-Path $directory 'references.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Write-Host "$runId on $Adapter, $ReferencePanes reference panes, $($result.timing.fps) fps, p99 $($result.timing.p99_ms) ms, peak VRAM $($result.vram_peak_mb) MB, choice to display $($result.choice_to_display_ms) ms."
+    Write-Host "Reference result in $directory"
+    exit $finalExit
 }
 $run = Get-Content -LiteralPath (Join-Path $directory 'run.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $checkText = "label check $($run.label_check.status)"

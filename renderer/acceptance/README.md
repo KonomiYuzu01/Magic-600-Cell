@@ -2,7 +2,7 @@
 
 The run harness for the renderer freeze's acceptance runs on the product core `renderer/core/` (W-J's pose path, ABI 3, kept unchanged in ABI 4): three cold runs each of W-J's S4, I_a and I_b, three cold W3 runs, and W-J's untimed geometry and lattice checks. The bars are unchanged: every run and the pooled frames at least 30 fps on average and a 99th-percentile frame time of at most 33.3 ms over [trace start + 10 s, + 190 s), peak VRAM at most about 7 GB (the gate flags peaks above 7168 MB), and a passing label check (W3) or label and pose check (W-J).
 
-The host is S-A2 as tested: the official Godot 4.7.2 .NET editor binary running `project/` (net8.0) with the core's `sa2_interop.dll`. Where every file comes from: [PROVENANCE.md](PROVENANCE.md). The harness writes nothing under `work/experiments/`.
+The host is S-A2 as tested: the official Godot 4.7.2 .NET editor binary running `project/` (net10.0) with the core's `sa2_interop.dll`. Where every file comes from: [PROVENANCE.md](PROVENANCE.md). The harness writes nothing under `work/experiments/`.
 
 | File | Role |
 | --- | --- |
@@ -22,7 +22,7 @@ The host is S-A2 as tested: the official Godot 4.7.2 .NET editor binary running 
 - **The foreground.** Start the runner from an interactive administrator PowerShell on the owner's desktop session, not from a background process: the Godot window must stay visible in the foreground for the whole trace, or the app exits 3 and the run is not evidence.
 - **PresentMon 2.6.0.0** at `%ProgramFiles%\Intel\PresentMon\PresentMonConsoleApplication\PresentMon-2.6.0-x64.exe`.
 - **Godot 4.7.2 .NET** (`Godot_v4.7.2-stable_mono_win64.exe`, the WinGet install `GodotEngine.GodotEngine.Mono`); `prepare_host.py` records its path in `launch.json`, and the app checks the version at start.
-- The display at its native resolution, frame generation and upscaling off, and the RTX 4070 Laptop GPU presenting.
+- The display at its native resolution, frame generation and upscaling off, and the RTX 4070 Laptop GPU or RTX 4080 Super presenting. Pass the full adapter name with `-Adapter`.
 
 ## Prepare (no GPU, once per source change)
 
@@ -46,6 +46,26 @@ $surface = 'work/build/c9-acceptance/<UTC>'
 ```
 
 The other commands below take `-Build $surface` unchanged. The app exits with `surface-transparency` when Godot does not give a transparent window. Whether the core's layer is what the screen shows in exclusive fullscreen is for the owner to see in the first route-B run.
+
+## ABI 12 reference panes
+
+Use the .NET 10 SDK and a fresh surface build without user stages. Set `$surface` to the build directory printed by `prepare_host.py --route surface`. Run once for each pane count with the presenting adapter's full name. Add `-DryRun` to inspect the plan.
+
+```powershell
+foreach ($count in 1, 2, 3) {
+    & renderer/acceptance/run_scene.ps1 -Scene w3 -Build $surface -ReferencePanes $count `
+        -Adapter 'NVIDIA GeForce RTX 4080 SUPER' -Overlays 'none running' `
+        -Declare @('frame_generation=false','upscaling=false') -Unattended
+}
+```
+
+The live view fills the left half. The right half stacks a synthetic off-lattice half turn, then the solved and turned W3 endpoints as requested. All panes draw every slot at native pixel scale. The live view follows W3's clock, label permutations, moving pieces and rotating camera, with moving-piece outlines enabled. The guarded assembly contains W3's turn and slot-to-piece inputs.
+
+The trace starts with the same rectangles all live. At nine seconds the harness selects and uploads the references. It times the choice through the first confirmed display of the selected digest and checks each pane's source and 18,288,000 vertex evaluations on every produced frame. At eleven seconds it queues an asynchronous capture of the half turn during motion.
+
+`reference-trace.json` contains the product frame and display records. The finalizer cross-checks them against the core's PresentMon chain and writes `references.json`. That result records the adapter, build, layout, peak process-local VRAM, aligned slot and readback bytes, mean GPU draw time in both layouts, and choice-to-display latency. The normal PresentMon interval is [10 s, 190 s). The frame bars remain at least 30 fps on average and at most 33.3 ms p99. A missed frame bar returns exit 2. The result flags peaks above 7,168 MB.
+
+This comparison uses the product calls outside the built-in scene trace. Its separate result cannot be pooled with ordinary W3 label-check runs. Omitting `-ReferencePanes` keeps the original scene and gate.
 
 ## User stages (C9 U5)
 

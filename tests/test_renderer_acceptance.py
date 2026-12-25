@@ -4,7 +4,7 @@ The harness runs only on Windows with Godot, PresentMon and a Direct3D 12 device
 the Python standard library, start no process, and run anywhere. They check that:
 - every source digest in renderer/acceptance/PROVENANCE.md still matches the selection evidence under
   work/experiments/, every "verbatim" file equals its source, and the table lists exactly the harness files;
-- the Godot project's interop layer (project/Native.cs) matches the core's ABI 8 header
+- the Godot project's interop layer (project/Native.cs) matches the core's ABI 12 header
   renderer/core/include/sa2_interop.h: the x64 layout of every struct it declares, its constants, and the
   signature of every entry point it imports; it declares every ABI 1 to 3 struct and imports every ABI 1 to 3
   call (the texture routes use no ABI 4 or ABI 5 call; route B, C9 U4, imports ABI 5's sa2_create and three
@@ -26,9 +26,11 @@ import hashlib
 import io
 import json
 import re
+import shutil
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -53,6 +55,18 @@ except (ImportError, ValueError, OSError) as error:  # file_guard needs ctypes.w
     fr, FINALIZER_ERROR = None, error
 else:
     FINALIZER_ERROR = None
+
+
+@contextlib.contextmanager
+def temporary_test_folder():
+    # Match the shell tests. On Windows Python's private mkdtemp ACL excludes the sandbox.
+    path = Path(tempfile.gettempdir()).resolve() / ("c9-acceptance-" + uuid.uuid4().hex)
+    path.mkdir()
+    try:
+        yield path
+    finally:
+        if path.resolve() == path:
+            shutil.rmtree(path)
 
 
 def sha256(path: Path) -> str:
@@ -110,7 +124,10 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_verbatim_files_equal_their_source(self):
         verbatim = [row for row in self.rows if row["change"] == "verbatim"]
-        self.assertGreaterEqual(len(verbatim), 10)
+        self.assertEqual({Path(row["product"]).name for row in verbatim}, {
+            ".gitignore", "Arguments.cs", "CodeLayout.cs", "Level2Windows.cs", "Main.tscn",
+            "RunResult.cs", "Smoke.cs", "nuget.config", "project.godot",
+        })
         for row in verbatim:
             with self.subTest(product=row["product"]):
                 self.assertEqual(sha256(ROOT / row["product"]), row["digest"])
@@ -164,7 +181,8 @@ class DataTests(unittest.TestCase):
 
 C_SCALARS = {"uint32_t": (4, 4), "int32_t": (4, 4), "uint64_t": (8, 8), "double": (8, 8), "float": (4, 4),
              "uint8_t": (1, 1)}
-CS_FIELD_TYPES = {"uint": "uint32_t", "int": "int32_t", "ulong": "uint64_t", "double": "double", "byte*": "pointer"}
+CS_FIELD_TYPES = {"uint": "uint32_t", "int": "int32_t", "ulong": "uint64_t", "double": "double", "byte*": "pointer",
+                  "float": "float", "byte": "uint8_t", "int*": "pointer", "uint*": "pointer", "float*": "pointer"}
 CS_SCALARS = {"uint32_t": "uint", "int32_t": "int", "uint64_t": "ulong", "double": "double", "uint8_t": "byte",
               "float": "float"}
 ABI4_SECTION = "\n/* ABI 4 product API"
@@ -247,9 +265,8 @@ def cs_structs(source: str) -> dict[str, list[tuple[str, str, int]]]:
 def header_functions(header: str) -> dict[str, list[str]]:
     """Each SA2_API function as the C# function-pointer type arguments it needs: parameters, then return."""
     result = {}
-    for line in header.splitlines():
-        if not line.startswith("SA2_API "):
-            continue
+    for line in re.findall(r"^SA2_API [^;]+;", header, re.M):
+        line = " ".join(line.split())
         match = re.fullmatch(r"SA2_API (\w+) (\w+)\((.*)\);", line.strip())
         if not match:
             raise AssertionError(f"unparsed declaration {line!r}")
@@ -335,9 +352,9 @@ class InteropTests(unittest.TestCase):
                   if re.fullmatch(r"SA2_(ABI_VERSION|OK|E_\w+|QUEUE_\w+|BARRIERS_\w+|STATE_\w+|SCENE_NO_VRAM)", name)}
         self.assertEqual(sorted(wanted - {name for _, name, _ in constants}), [])
 
-    def test_abi_version_11_is_required(self):
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["11u"])
-        self.assertIn("public const uint SA2_ABI_VERSION = 11;", self.native)
+    def test_abi_version_12_is_required(self):
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["12u"])
+        self.assertIn("public const uint SA2_ABI_VERSION = 12;", self.native)
         self.assertIn("if (sa2_abi_version() != SA2_ABI_VERSION)", self.native)
         loads = re.findall(r'Export\("(\w+)"\)', self.native)
         self.assertEqual(loads[0], "sa2_abi_version", "the version is checked before any other export")
@@ -350,6 +367,9 @@ class InteropTests(unittest.TestCase):
         declared = re.findall(r"public readonly delegate\* unmanaged\[Cdecl\]<([^>]*)> (\w+);", self.native)
         fields = {name: split_types(arguments) for arguments, name in declared}
         self.assertEqual(len(fields), len(declared), "one delegate field per entry point")
+        references = header_functions(self.header.split("/* ABI 12.")[1])
+        self.assertEqual(len(references), 9)
+        self.assertLessEqual(references.keys(), fields.keys())
         self.assertEqual(sorted(earlier.keys() - fields.keys()), [], "Native.cs imports every ABI 1 to 3 call")
         self.assertEqual(sorted(fields.keys() - functions.keys()), [], "every import is declared in the header")
         for name, types in fields.items():
@@ -401,6 +421,21 @@ class ListTests(unittest.TestCase):
                                               self.arguments).group(1)))
         if fr is not None:
             self.assertEqual(list(fr.MENUS), menus)
+
+    def test_reference_scene_is_opt_in_and_uses_the_surface(self):
+        self.assertIn("[ValidateRange(1,3)][int]$ReferencePanes", self.runner)
+        self.assertIn("if ($references) { $arguments += @('--sa2-reference-panes'", self.runner)
+        self.assertIn('case "--sa2-reference-panes": a.reference_panes = Number(value, 1, 3);', self.arguments)
+        self.assertIn('a.route != "surface"', self.arguments)
+        level = text(PROJECT / "Level2.cs")
+        self.assertIn("if (_args.reference_panes != 0)", level)
+        self.assertRegex(level, r'if \(_references == null\)\s+Require\("sa2_scene_produce"')
+        scene = text(PROJECT / "ReferenceScene.cs")
+        for call in ("sa2_frame_submit_references", "sa2_frame_reference", "sa2_frame_panes", "sa2_presented",
+                     "sa2_transform_set", "sa2_reference_render", "sa2_reference_read", "sa2_reference_retire"):
+            self.assertIn("_api." + call + "(", scene)
+        self.assertIn("rows[i].vertex_evals != 18288000", scene)
+        self.assertIn("!digest.SequenceEqual", scene)
 
     def test_guard_protects_every_core_shader(self):
         tree = ast.parse(text(ROOT / "renderer" / "core" / "check_core.py"))
@@ -524,14 +559,14 @@ def write_run(directory: Path, scene, menu=None, run_id="c9-test", pose_failure=
 
 
 def finalize(directory: Path, mode="run", overlays=OVERLAYS, adapter=None, fault_injection=False, unattended=False,
-             build=None):
+             build=None, reference_panes=None):
     """The finalizer with the Windows-only build guard replaced by a fixed identity and binding."""
     output = io.StringIO()
     with mock.patch.object(fr, "build_identity", lambda *arguments: (dict(build or BUILD), dict(BINDING))), \
             mock.patch.object(fr, "final_guard_check", lambda *arguments: None), \
             contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
         return fr.finalize(directory, "sa2", mode, PID, 0, 2**40, overlays=overlays, fault_injection=fault_injection,
-                           adapter=adapter or fr.DEFAULT_ADAPTER, unattended=unattended)
+                           adapter=adapter or fr.DEFAULT_ADAPTER, unattended=unattended, reference_panes=reference_panes)
 
 
 def inject(directory: Path, fault: str) -> Path:
@@ -557,11 +592,7 @@ def scene_result(summary, scene):
 @unittest.skipIf(fr is None, f"finalize_run does not import here: {FINALIZER_ERROR!r}")
 class FinalizerTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.base = Path(self.temporary.name)
-
-    def tearDown(self):
-        self.temporary.cleanup()
+        self.base = self.enterContext(temporary_test_folder())
 
     def test_is_the_harness_copy(self):
         self.assertEqual(Path(fr.__file__).resolve(), ACCEPTANCE / "finalize_run.py")
@@ -785,11 +816,89 @@ def surface_run(directory: Path, run_id: str, declared=CORE_CHAIN, sync=1, route
 @unittest.skipIf(fr is None, f"finalize_run does not import here: {FINALIZER_ERROR!r}")
 class RouteBFinalizerTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.base = Path(self.temporary.name)
+        self.base = self.enterContext(temporary_test_folder())
 
-    def tearDown(self):
-        self.temporary.cleanup()
+    def reference_run(self, count, name):
+        directory = self.base / name
+        directory.mkdir()
+        h = harness("w3")
+        h["configuration"].update(route="surface", reference_panes=count)
+        h["presentation"] = {"route": "surface", "swap_chain": CORE_CHAIN, "sync_interval": 1}
+        h["dll_status"]["abi_version"] = 12
+        write_json(directory / "harness.json", h)
+        (directory / "presentmon.csv").write_bytes(surface_csv().encode())
+        choice = T0 + 9 * FREQ
+        frames = trace_entries()
+        for i, entry in enumerate(frames):
+            chosen = entry["qpc"] >= choice
+            entry.update(id=5 + i, sequence=9 + i, references=chosen, selected_digest=HASH if chosen else None,
+                         display_qpc=None if entry["qpc"] == choice else entry["qpc"] + DISPLAY,
+                         gpu_ns=14000000 if chosen else 10000000)
+        panes = [dict(name="Live", x=0, y=0, width=1280, height=1600, slot=0, digest=None)]
+        for i, title in enumerate(("Half turn", "Solved", "Turned")[:count]):
+            y = 1600 * i // count
+            panes.append(dict(name=title, x=1280, y=y, width=1280, height=1600 * (i + 1) // count - y,
+                              slot=i + 1, digest=HASH))
+        trace = dict(format="magic600-reference-trace-v1", identity={}, panes=panes, qpc_frequency=FREQ,
+                     markers=dict(trace_start_qpc=T0, trace_stop_qpc=STOP), choice_qpc=choice,
+                     target=SIZE, viewport=SIZE, vram_peak_mb=2130.5, turn_ms=TURN_MS, frames=frames,
+                     capture_qpc=T0 + 11 * FREQ, capture_sha256=HASH, capture_rgba_bytes=1280 * panes[1]["height"] * 4)
+        write_json(directory / "reference-trace.json", trace)
+        return directory, trace
+
+    def test_reference_measurements_require_a_confirmed_choice_and_full_panes(self):
+        for count in (1, 2, 3):
+            directory, trace = self.reference_run(count, str(count))
+            self.assertEqual(finalize(directory, reference_panes=count), 0)
+            self.assertFalse((directory / "run.json").exists())
+            report = read(directory / "references.json")
+            self.assertEqual(report["panes"], trace["panes"])
+            self.assertEqual(report["vram_peak_mb"], 2130.5)
+            self.assertEqual(report["slot_bytes"], 1769472 + (count - 1) * 1048576)
+            self.assertEqual(report["staging_bytes"], trace["capture_rgba_bytes"])
+            self.assertEqual(report["gpu_ms"]["difference"], 4)
+            self.assertEqual(report["choice_to_display_ms"], STEP + DISPLAY, "first submission went unconfirmed")
+            self.assertEqual((report["timing"]["fps"], report["timing"]["p99_ms"]), (50, 20))
+            self.assertTrue(report["timing"]["met"])
+        self.assertEqual((fr.gate.FPS_MIN, fr.gate.P99_MAX_MS), (30, 33.3))
+
+    def test_reference_scene_keeps_both_frame_bars(self):
+        # Synthetic PresentMon intervals isolate the two limits independently from trace validation.
+        for case, intervals in (("tail", [20.0] * 98 + [34.0] * 2), ("mean", [20.0] * 99 + [1500.0])):
+            directory, _ = self.reference_run(1, case)
+            csv = directory / "presentmon.csv"
+            lines = csv.read_text(encoding="utf-8").splitlines()
+            for i, line in enumerate(lines):
+                if CORE_CHAIN_CSV in line:
+                    tick = int(line.split(",")[9])
+                    ms = intervals[((tick - T0) // STEP) % len(intervals)]
+                    lines[i] = line.replace("20.000,20.000", f"{ms},20.000")
+            csv.write_bytes(("\n".join(lines) + "\n").encode())
+            self.assertEqual(finalize(directory, reference_panes=1), 2)
+            timing = read(directory / "references.json")["timing"]
+            self.assertFalse(timing["met"])
+            self.assertEqual(timing["p99_ms"] > 33.3, case == "tail")
+            self.assertEqual(timing["fps"] < 30, case == "mean")
+
+    def test_reference_trace_refuses_wrong_source_incomplete_or_non_native_evidence(self):
+        directory, trace = self.reference_run(2, "invalid")
+        index = 9 * FREQ // STEP
+        for row, key, bad in (
+            (trace["frames"][index + 1], "selected_digest", "b" * 64),
+            (trace["frames"][index + 1], "display_qpc", trace["choice_qpc"]),
+            (trace["panes"][1], "slot", 0), (trace["panes"][2], "height", 0),
+            (trace, "vram_peak_mb", 0), (trace, "target", dict(width=1280, height=800)),
+            (trace, "viewport", dict(width=1280, height=800)),
+            (trace, "capture_sha256", None), (trace, "capture_qpc", T0),
+        ):
+            with self.subTest(key=key):
+                before = row[key]
+                row[key] = bad
+                with mock.patch.object(fr, "read_json", return_value=trace), self.assertRaises(ValueError):
+                    fr.reference_result(directory, read(directory / "harness.json"), 2, OVERLAYS, False)
+                row[key] = before
+        self.assertEqual(finalize(directory, reference_panes=3), 5)
+        self.assertFalse((directory / "references.json").exists())
 
     def test_route_b_runs_measure_the_declared_chain(self):
         self.assertEqual(fr.SURFACE_SYNC_INTERVAL, 1)
@@ -983,7 +1092,7 @@ class RouteBBuildTests(unittest.TestCase):
     @unittest.skipIf(fr is None, f"file_guard does not import here: {FINALIZER_ERROR!r}")
     def test_guard_protects_a_route_b_override(self):
         import file_guard
-        with tempfile.TemporaryDirectory() as temporary:
+        with temporary_test_folder() as temporary:
             base = Path(temporary)
             project = base / "project"
             debug = project / ".godot" / "mono" / "temp" / "bin" / "Debug"
@@ -1084,11 +1193,7 @@ def stage_run(directory: Path, run_id: str, failed_kind=None, rows=None) -> Path
 @unittest.skipIf(fr is None, f"finalize_run does not import here: {FINALIZER_ERROR!r}")
 class StageFinalizerTests(unittest.TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.base = Path(self.temporary.name)
-
-    def tearDown(self):
-        self.temporary.cleanup()
+        self.base = self.enterContext(temporary_test_folder())
 
     def refused(self, run, reason):
         self.assertEqual(finalize(run, build=STAGE_BUILD), 5)
@@ -1237,7 +1342,7 @@ class StageBuildTests(unittest.TestCase):
         self.assertEqual(source["directory"], "renderer/acceptance/stages")
         self.assertEqual(source["files"], {name: sha256(STAGES / name) for name in self.host.STAGE_INPUTS})
         self.assertEqual(sorted(p.name for p in STAGES.iterdir()), sorted(self.host.STAGE_INPUTS))
-        with tempfile.TemporaryDirectory() as outside:
+        with temporary_test_folder() as outside:
             with self.assertRaises(RuntimeError):
                 self.host.stage_source(outside)
         arrays = self.host.read_arrays(STAGES / "arrays.json")
@@ -1255,12 +1360,12 @@ class StageBuildTests(unittest.TestCase):
         lock = self.host.dxc_lock()
         self.assertEqual(lock["id"], "dxc")
         self.assertTrue(lock["dest"].startswith("tools/.dxc/"))
-        with tempfile.TemporaryDirectory() as empty:
+        with temporary_test_folder() as empty:
             with self.assertRaisesRegex(RuntimeError, "--dxc"):
                 self.host.dxc_directory(empty)
 
     def test_stage_inputs_are_checked_before_the_build(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with temporary_test_folder() as temporary:
             builds = Path(temporary) / "builds"
             with mock.patch.object(self.host, "BUILD_ROOT", builds), \
                     mock.patch.object(self.host, "source_identity", lambda: {}):
@@ -1286,7 +1391,7 @@ class StageBuildTests(unittest.TestCase):
         return {"parts": parts, "stages": stages}
 
     def test_verify_checks_the_stages_record(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with temporary_test_folder() as temporary:
             build = Path(temporary)
             identity = self.stage_identity(build)
             self.assertIs(self.host.verify_stages(build, identity), identity["stages"])
@@ -1329,7 +1434,7 @@ class StageBuildTests(unittest.TestCase):
     def test_guard_protects_a_stage_build(self):
         import file_guard
         self.assertEqual(file_guard.STAGE_FILES, STAGE_FILE_NAMES)
-        with tempfile.TemporaryDirectory() as temporary:
+        with temporary_test_folder() as temporary:
             base = Path(temporary)
             project = base / "project"
             debug = project / ".godot" / "mono" / "temp" / "bin" / "Debug"

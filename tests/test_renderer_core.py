@@ -1,4 +1,4 @@
-"""Headless checks of the renderer core's product copy (renderer/core/, S-A2 with ABI 8).
+"""Headless checks of the renderer core's product copy (renderer/core/, S-A2 with ABI 12).
 
 The core builds only on Windows with MSVC (renderer/core/check_core.py). These checks need only the
 Python standard library and run anywhere. They check that:
@@ -6,7 +6,7 @@ Python standard library and run anywhere. They check that:
   work/experiments/, and every "verbatim" product file equals its source;
 - the provenance table lists exactly the files under renderer/core/;
 - the CMake build names no source outside renderer/core/;
-- the ABI header pins version 8, keeps every ABI 2 declaration, layout and constant and the ABI 3
+- the ABI header pins version 12, keeps every ABI 2 declaration, layout and constant and the ABI 3
   additions, pins the ABI 4 product declarations, struct sizes and constants, and pins ABI 5's
   route B declarations and constants (route B is accepted for now by the owner on 18 Nov 2026,
   pending three owner-machine checks), and pins C9 U5's user-stage declarations, constants and
@@ -59,7 +59,7 @@ def structs(header: str) -> dict[str, str]:
 
 
 def declarations(header: str) -> set[str]:
-    return {line.strip() for line in header.splitlines() if line.startswith("SA2_API ") and line.rstrip().endswith(";")}
+    return {" ".join(decl.split()) for decl in re.findall(r"^SA2_API [^;]+;", header, re.M)}
 
 
 def defines(header: str) -> dict[str, str]:
@@ -158,7 +158,8 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(values["SHADERS"], built)
         self.assertEqual(len(built), 8)
         self.assertTrue({"id_ps.dxil", "lattice_cs.dxil", "product_ps.dxil", "product_vs.dxil"} <= set(built))
-        self.assertEqual(len(values["CPU_CHECKS"]), 43)
+        self.assertEqual(len(values["CPU_CHECKS"]), 44)
+        self.assertIn("reference reservation and fences", values["CPU_CHECKS"])
         # The self-test's own check names, so a check added to selftest.cpp without its name here fails on Linux too.
         selftest = (CORE / "src" / "selftest.cpp").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r'suite\.check\("([^"]+)"', selftest)), values["CPU_CHECKS"])
@@ -297,6 +298,17 @@ ABI10 = {
 ABI11 = {
     "SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);",
 }
+ABI12 = {
+    "SA2_API int32_t sa2_reference_create(sa2_context* ctx, uint32_t pose_count, uint64_t* out_slot);",
+    "SA2_API int32_t sa2_reference_prepare(sa2_context* ctx, uint64_t slot, const sa2_engine_image* image);",
+    "SA2_API int32_t sa2_reference_retire(sa2_context* ctx, uint64_t slot);",
+    "SA2_API int32_t sa2_frame_submit_references(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes, const uint64_t* slots, uint32_t count, uint64_t* out_frame_id);",
+    "SA2_API int32_t sa2_frame_reference(sa2_context* ctx, uint64_t frame_id, uint32_t pane, sa2_reference_row* out);",
+    "SA2_API int32_t sa2_pick_poll_reference(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out, sa2_reference_row* source);",
+    "SA2_API int32_t sa2_reference_render(sa2_context* ctx, uint64_t slot, const float* camera, uint32_t width, uint32_t height, uint64_t* out_ticket);",
+    "SA2_API int32_t sa2_reference_read(sa2_context* ctx, uint64_t ticket, uint8_t* rgba, uint32_t bytes);",
+    "SA2_API int32_t sa2_reference_stop(sa2_context* ctx, uint64_t ticket);",
+}
 ABI11_DEFINES = {"SA2_VIEW_PAN_MAX": "8191"}
 ABI10_DEFINES = {"SA2_LAYOUT_CHAIN": "0u", "SA2_LAYOUT_HOPF_RINGS": "1u", "SA2_LAYOUT_RING_SHEET": "2u", "SA2_HOPF_RINGS": "20u",
                  "SA2_STYLE_HIDE_MARKED": "3u", "SA2_STYLE_HIDE_UNMARKED": "4u", "SA2_STYLE_ERROR": "0x10u",
@@ -309,8 +321,8 @@ class AbiTests(unittest.TestCase):
         self.header = text(CORE / "include" / "sa2_interop.h")
         self.abi2 = text(SA2_HEADER)
 
-    def test_version_is_11(self):
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["11u"])
+    def test_version_is_12(self):
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["12u"])
         self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.abi2, re.M), ["2u"])
 
     def test_abi2_scene_config_layout_is_pinned(self):
@@ -337,7 +349,14 @@ class AbiTests(unittest.TestCase):
 
     def test_abi4_and_abi5_additions(self):
         added = declarations(self.header) - declarations(self.abi2)
-        self.assertEqual(added, ABI3 | ABI4 | ABI5 | ABI5_U5 | ABI6 | ABI7 | ABI8 | ABI9 | ABI10 | ABI11)
+        self.assertEqual(added, ABI3 | ABI4 | ABI5 | ABI5_U5 | ABI6 | ABI7 | ABI8 | ABI9 | ABI10 | ABI11 | ABI12)
+
+    def test_abi12_reference_limits_and_source_are_pinned(self):
+        constants = defines(self.header)
+        for name, value in {"SA2_REFERENCE_BYTES": "12800000u", "SA2_REFERENCE_MAX_PX": "4096u",
+                            "SA2_E_REFERENCE_BUDGET": "11", "SA2_E_REFERENCE_LOST": "12"}.items():
+            self.assertEqual(constants[name], value)
+        self.assertIn("static_assert(sizeof(sa2_reference_row) == 56,", self.header)
 
     def test_abi11_view_pan_is_pinned(self):
         values = defines(self.header)

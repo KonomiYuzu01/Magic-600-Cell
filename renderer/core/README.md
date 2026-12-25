@@ -272,7 +272,11 @@ and checks byte equality through the legacy and zero-binding paths. Compare dige
 The default driver requires the D3D12 debug layer. On a machine without Graphics Tools, explicitly adding
 `--no-debug-layer` marks the run and its JSON reports as incomplete and allows 60 seconds for a software fence
 wait on a shared machine. Repeat with the layer enabled for acceptance.
-The Rust fake provides synthetic pixels for ticket tests only. The external bridge must bind the new functions.
+The Rust fake provides synthetic pixels for ticket tests only. The shell resolves the nine ABI 12 exports in
+`REFERENCE_SYMBOLS` order. The bridge binds them through a separate `ReferenceFunctions` table so the base creation
+table keeps its size. The host submits live panes first and reports only those panes to the preview and view jobs.
+The product window has no reference controls. See [the acceptance scene](../acceptance/README.md#abi-12-reference-panes)
+for the surface build and `-ReferencePanes` option.
 
 For the owner-machine gate use the product W3 scene at native resolution, all stickers, the most demanding live
 animation and enabled cues. Compare equal pane layouts with zero, one, two and three reference panes, including

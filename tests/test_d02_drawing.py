@@ -65,12 +65,12 @@ def fixture_folder(test, prefix):
 class CoreFocus(unittest.TestCase):
     """The core's ABI 9 on its three sides: the C header, c600-render's Rust ABI and the bridge's function table."""
 
-    def test_the_version_is_11_everywhere(self):
+    def test_the_version_is_12_everywhere(self):
         header = text(CORE / "include" / "sa2_interop.h")
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", header, re.M), ["11u"])
-        self.assertIn("pub const ABI_VERSION: u32 = 11;", text(ROOT / "rust" / "c600-render" / "src" / "abi.rs"))
-        self.assertIn("public const uint AbiVersion = 11;", text(PROJECT / "CoreLibrary.cs"))
-        self.assertIn("public const uint SA2_ABI_VERSION = 11;", text(ROOT / "renderer" / "acceptance" / "project" / "Native.cs"))
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", header, re.M), ["12u"])
+        self.assertIn("pub const ABI_VERSION: u32 = 12;", text(ROOT / "rust" / "c600-render" / "src" / "abi.rs"))
+        self.assertIn("public const uint AbiVersion = 12;", text(PROJECT / "CoreLibrary.cs"))
+        self.assertIn("public const uint SA2_ABI_VERSION = 12;", text(ROOT / "renderer" / "acceptance" / "project" / "Native.cs"))
 
     def test_the_focus_struct_and_constants_agree(self):
         header = text(CORE / "include" / "sa2_interop.h")

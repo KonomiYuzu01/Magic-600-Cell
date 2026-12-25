@@ -39,7 +39,7 @@ sys.path.insert(0, str(REPOSITORY / 'tools' / 'perf'))
 import renderer_gate as gate
 
 DEFAULT_ADAPTER = 'NVIDIA GeForce RTX 4070 Laptop GPU'
-OUTPUTS = ('run.json', 'fault-run.json', 'geometry-record.json', 'lattice-record.json', 'refusal.json')
+OUTPUTS = ('run.json', 'references.json', 'fault-run.json', 'geometry-record.json', 'lattice-record.json', 'refusal.json')
 SCENES = ('w1', 'w2', 'w3', 'w4', 'wj')
 # W-J's menus and the fixture names its native record reports (renderer/core/src/scene_record.cpp).
 MENUS = {'S4': 'wj-s4', 'I_a': 'wj-i-a', 'I_b': 'wj-i-b'}
@@ -935,8 +935,101 @@ def presentmon_summary(rows):
             'allows_tearing': counts('tearing')}
 
 
+def reference_result(directory, h, count, overlays, unattended):
+    """Check a product trace separately so it can never enter the built-in W3 label gate."""
+    require(integer(count) and 1 <= count <= 3 and h['configuration']['reference_panes'] == count)
+    require(h['scene'] == 'w3' and h['mode'] == 'run' and h.get('presentation') and not h.get('stages'))
+    require(h['dll_status']['abi_version'] == 12 and h['exit_code'] == 0 and h['options']['inject'] is None)
+    require(not any(h['options'][key] for key in ('gpu_validation', 'no_vram', 'debug_half_target')))
+    require(h['debug']['debug_layer'] == 0 and h['options']['conditions'] == 'enforce')
+    require(not gate.condition_reasons(h['environment']) and isinstance(overlays, str) and overlays.strip())
+    n = read_json(directory / 'reference-trace.json')
+    require(n['format'] == 'magic600-reference-trace-v1' and n['identity'] == h['dll_identity'])
+    frequency, marks, selected = n['qpc_frequency'], n['markers'], n['choice_qpc']
+    require(integer(frequency) and frequency == h['qpc_frequency'] and frequency > 0)
+    require(n['turn_ms'] == h['options']['turn_ms'] and finite(n['turn_ms']) and 0 < n['turn_ms'] <= gate.TURN_MS_MAX)
+    start, stop = marks['trace_start_qpc'], marks['trace_stop_qpc']
+    require(integer(start) and integer(stop) and integer(selected) and start < selected < stop)
+    begin, end = gate.interval_ticks(n)
+    require(stop >= end and start < selected < begin)
+    require(integer(n['capture_qpc']) and begin <= n['capture_qpc'] < end)
+    require(finite(n['vram_peak_mb']) and n['vram_peak_mb'] > 0)
+    check_sizes(h, n)
+    check_scaling(h)
+    check_conditions(h, n)
+    width, height = size(n['target'])
+    panes = n['panes']
+    require(isinstance(panes, list) and len(panes) == count + 1)
+    names = ['Live', 'Half turn', 'Solved', 'Turned']
+    for i, pane in enumerate(panes):
+        x = width // 2 if i else 0
+        y = height * (i - 1) // count if i else 0
+        require(pane['name'] == names[i] and (pane['x'], pane['y']) == (x, y))
+        require(size(pane) == (width - x if i else width // 2, height * i // count - y if i else height))
+        require(integer(pane['slot']) and (pane['slot'] > 0 if i else pane['slot'] == 0))
+        require(sha256_hex(pane['digest']) if i else pane['digest'] is None)
+    require(len({p['slot'] for p in panes}) == len(panes))
+    capture_w, capture_h = min(4096, panes[1]['width']), min(4096, panes[1]['height'])
+    require(sha256_hex(n['capture_sha256']) and n['capture_rgba_bytes'] == capture_w * capture_h * 4)
+
+    entries = n['frames']
+    require(isinstance(entries, list) and len(entries) == h['window']['presents'])
+    live, mixed, presented = [], [], []
+    first = None
+    for index, row in enumerate(entries):
+        require(row['frame'] == index and integer(row['qpc']) and start <= row['qpc'] < stop)
+        require(all(integer(row[key]) and row[key] > 0 for key in ('id', 'sequence', 'gpu_ns')))
+        if index:
+            previous = entries[index - 1]
+            require(row['qpc'] > previous['qpc'] and row['id'] == previous['id'] + 1
+                    and row['sequence'] == previous['sequence'] + 1)
+        require(integer(row['turn']) and row['turn'] >= 0 and row['revision'] == row['turn'])
+        require(finite(row['phase']) and 0 <= row['phase'] <= 1)
+        chosen = row['qpc'] >= selected
+        require(row['references'] is chosen and row['selected_digest'] == (panes[1]['digest'] if chosen else None))
+        if chosen and (not index or not entries[index - 1]['references']):
+            require(row['qpc'] == selected)
+        if not chosen:
+            live.append(row['gpu_ns'])
+        elif begin <= row['qpc'] < end:
+            mixed.append(row['gpu_ns'])
+        display = row['display_qpc']
+        if display is not None:
+            require(integer(display) and display >= row['qpc'] and (not presented or display > presented[-1]['display_qpc']))
+            presented.append(row)
+            if chosen and first is None:
+                first = row
+    require(live and mixed and first is not None and first['display_qpc'] < begin)
+    pid = h['process_id']
+    rows, interval, _, window = measured_rows(read_presentmon(directory, n, pid), h['presentation'])
+    require(all(row['sync'] == interval for row in rows))
+    check_presented(presented, rows, entries)
+    check_blind_seconds(rows, n, 'run', (presented, window))
+    check_trace_steps(rows, n, entries)
+    pm = {'process_id': pid, 'swap_chain': rows[0]['chain']}
+    run = {'scene': 'w3', 'presentmon': pm, 'markers': marks, 'qpc_frequency': frequency, 'turn_ms': n['turn_ms']}
+    values, ticks, _, reasons = gate.read_frames(directory, run, gate.CAPTURE_COLUMNS)
+    require(not reasons and not gate.trace_reasons(entries, run, ticks))
+    timing = gate.judge(values)
+    baseline = sum(live) / len(live) / 1e6
+    frame_ms = sum(mixed) / len(mixed) / 1e6
+    return {
+        'format': 'magic600-reference-result-v1', 'run_id': h['run_id'], 'adapter': h['environment']['adapter'],
+        'target': n['target'], 'panes': panes, 'vram_peak_mb': n['vram_peak_mb'],
+        'within_7168_mb': n['vram_peak_mb'] <= 7168,
+        'slot_bytes': 1769472 + (count - 1) * 1048576,
+        'staging_bytes': ((capture_w * 4 + 255) // 256) * 256 * capture_h,
+        'capture_sha256': n['capture_sha256'], 'reference_trace_sha256': hashlib.sha256(canonical(n)).hexdigest(),
+        'choice_qpc': selected, 'first_display_qpc': first['display_qpc'], 'first_frame_id': first['id'],
+        'choice_to_display_ms': (first['display_qpc'] - selected) * 1000 / frequency,
+        'gpu_ms': {'live_only': baseline, 'with_references': frame_ms, 'difference': frame_ms - baseline},
+        'presentmon': pm, 'markers': marks, 'qpc_frequency': frequency, 'timing': timing,
+        'overlays': overlays, 'watched': not unattended,
+    }
+
+
 def finalize(directory, candidate, mode, pid, app_exit, launched_created, overlays=None, fault_injection=False,
-             adapter=DEFAULT_ADAPTER, unattended=False):
+             adapter=DEFAULT_ADAPTER, unattended=False, reference_panes=None):
     """Return an exit code; the only output is one exclusively created record."""
     if any(os.path.lexists(directory / name) for name in OUTPUTS):
         print('output-exists: ' + CHECKS['output-exists'], file=sys.stderr)
@@ -953,7 +1046,18 @@ def finalize(directory, candidate, mode, pid, app_exit, launched_created, overla
     h = check('harness', lambda: read_harness(directory, candidate, mode, pid))
     run_id = h['run_id'] if h is not None else None
     output = binding = None
-    if h is not None:
+    if h is not None and (reference_panes is not None or 'reference_panes' in h['configuration']):
+        check('app-exit', lambda: require(app_exit == 0 and not fault_injection))
+        check('adapter', lambda: require(h['environment']['adapter'] == adapter))
+        result = check('native', lambda: reference_result(directory, h, reference_panes, overlays, unattended))
+        identity = check('identity', lambda: build_identity(h, None, mode, directory, launched_created))
+        if identity is not None:
+            build, binding = identity
+        if not reasons:
+            output = {**result, 'build': build, 'binding': binding}
+            name = 'references.json'
+            failed = not result['timing']['met']
+    elif h is not None:
         check('app-exit', lambda: require(app_exit == h['exit_code'] and app_exit in (0, 2)))
         check('adapter', lambda: require(h['environment']['adapter'] == adapter))
         native_result = check('native', lambda: read_native(directory, h, mode))
@@ -1116,12 +1220,13 @@ def main(argv=None):
     operator.add_argument('--fault-injection', action='store_true')
     parser.add_argument('--unattended', action='store_true', help='with --overlays: nobody watched the run')
     parser.add_argument('--adapter', default=DEFAULT_ADAPTER)
+    parser.add_argument('--reference-panes', type=int, choices=(1, 2, 3))
     args = parser.parse_args(argv)
     if not args.directory.is_dir() or args.launched_pid <= 0 or not args.adapter.strip():
         parser.error('An existing run directory, positive PID and nonempty adapter are required.')
     return finalize(args.directory, args.candidate, args.mode, args.launched_pid,
                     args.app_exit, args.launched_created, args.overlays, args.fault_injection, args.adapter,
-                    args.unattended)
+                    args.unattended, args.reference_panes)
 
 
 if __name__ == '__main__':

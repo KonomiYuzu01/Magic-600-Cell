@@ -68,10 +68,10 @@ def godot_settings(source: str) -> dict[str, str]:
     return settings
 
 
-def rust_symbols() -> list[str]:
+def rust_symbols(table: str = "SYMBOLS") -> list[str]:
     source = text(ROOT / "renderer" / "bridge" / "src" / "lib.rs")
-    block = re.search(r"pub const SYMBOLS: \[&str; (\d+)\] = \[(.*?)\];", source, re.S)
-    assert block, "SYMBOLS in renderer/bridge/src/lib.rs"
+    block = re.search(rf"pub const {table}: \[&str; (\d+)\] = \[(.*?)\];", source, re.S)
+    assert block, f"{table} in renderer/bridge/src/lib.rs"
     names = re.findall(r'"(sa2_[a-z_]+)"', block.group(2))
     assert len(names) == int(block.group(1))
     return names
@@ -130,7 +130,19 @@ class ShellProject(unittest.TestCase):
         rust_abi = re.search(r"pub const ABI_VERSION: u32 = (\d+);", text(ROOT / "rust/c600-render/src/abi.rs"))
         header = re.search(r"#define SA2_ABI_VERSION (\d+)u", text(ROOT / "renderer/core/include/sa2_interop.h"))
         self.assertTrue(shell_abi and rust_abi and header)
-        self.assertEqual({shell_abi.group(1), rust_abi.group(1), header.group(1)}, {header.group(1)})
+        self.assertEqual({shell_abi.group(1), rust_abi.group(1), header.group(1)}, {"12"})
+
+    def test_reference_table_matches_the_bridge_and_the_header(self):
+        names = csharp_list("ReferenceSymbols")
+        self.assertEqual(names, rust_symbols("REFERENCE_SYMBOLS"))
+        self.assertEqual(len(set(names)), 9)
+        self.assertLessEqual(set(names), header_exports() - set(rust_symbols()))
+        self.assertIn("ReferenceFunctions = Resolve(handle, ReferenceSymbols);", text(PROJECT / "CoreLibrary.cs"))
+        bridge = text(ROOT / "renderer/bridge/src/lib.rs")
+        table = bridge.split("pub struct ReferenceFunctions {", 1)[1].split("}", 1)[0]
+        self.assertEqual(["sa2_" + name for name in re.findall(r"pub (\w+):", table)], names)
+        for name in names:
+            self.assertIn("self.references()?." + name[4:], bridge)
 
     def test_the_shell_calls_are_route_b_exports_outside_the_table(self):
         calls = csharp_list("ShellCalls")
