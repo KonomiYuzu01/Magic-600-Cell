@@ -1,4 +1,14 @@
 //! P9. Only fresh sessions in the test target directory. Reopen through the strict pending epoch path.
+//! Meter, in order
+//! - Opening a worker must never borrow a draft or repeat an indexed frame after stop.
+//! - A live edit, even of equal length, or a workspace replacement must never use stale sizes.
+//! - A failed read must never return old capacity. A retry or late note must never rescan history.
+//! - Equality must never refuse. One byte over must never show room or imply free disk space.
+//! Publication, in order
+//! - No decision outside the naming turn. A winning stop must never replace the old file.
+//! - A late stop or panic must never cancel a replacement or cause a second attempt.
+//! - A newly occupied temporary name must never be removed as a failed write.
+//! - A failed rename, lost acknowledgement and failed barrier must never share a retry result.
 mod common;
 use c600_command::{
     code, draft_args, CommandLayer, Direction, Error, Fate, HeadlessFrames, JobOutput, Overlay, PlaybackState,
@@ -15,7 +25,7 @@ use c600_session::{
     disk::FsDisk,
     journal,
     persist::{
-        backup::{Backup, BackupDisk, Folder, Fs, Phase, Stream},
+        backup::{Backup, BackupDisk, Capacity, Drafts, Folder, Fs, Meter, Phase, Stream},
         codec::{self, Json},
         codes, zip,
     },
@@ -596,6 +606,9 @@ enum Fault {
     Collision,
     Redirect,
     Replace,
+    LostReply,
+    ReusedName,
+    PanicAfter,
     Barrier,
 }
 struct Failing(Fs, Fault);
@@ -677,13 +690,112 @@ impl BackupDisk for Failing {
         if self.1 == Fault::Replace {
             return Err(fail());
         }
-        self.0.replace(p, d)
+        self.0.replace(p, d)?;
+        match self.1 {
+            Fault::LostReply => Err(fail()),
+            Fault::ReusedName => {
+                fs::write(p, b"another window")?;
+                Err(fail())
+            }
+            Fault::PanicAfter => panic!("lost acknowledgement"),
+            _ => Ok(()),
+        }
     }
     fn barrier(&self, p: &Path) -> io::Result<()> {
         if self.1 == Fault::Barrier {
             return Err(fail());
         }
         self.0.barrier(p)
+    }
+}
+
+#[test]
+fn stop_or_publish_exactly_once() {
+    use c600_command::JobEnd;
+    use c600_session::documents::{on_points, Point};
+    use c600_session::persist::backup::Publication;
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let reader = s.layer.store().history_reader();
+    let file = tmp.file("chosen.zip");
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    for cancel in [true, false] {
+        fs::write(&file, b"old").unwrap();
+        let stop = run();
+        let end = Arc::new(JobEnd::default());
+        let rival = end.clone();
+        let entered = Arc::new(AtomicBool::new(false));
+        let named = entered.clone();
+        on_points(Some(Box::new(move |point| {
+            if point == Point::Names {
+                named.store(true, Ordering::Release);
+                if cancel {
+                    assert!(rival.decide());
+                }
+            }
+            true
+        })));
+        let mut calls = 0;
+        let outcome = b.write_deciding(&reader, &s.path, &file, &mut |_| {}, &stop, || {
+            assert!(entered.load(Ordering::Acquire));
+            assert!(disk.reserve(&file).is_err());
+            calls += 1;
+            let publish = end.decide();
+            stop.store(true, Ordering::Release);
+            publish
+        });
+        on_points(None);
+        assert_eq!(calls, 1);
+        assert!(!end.decide());
+        assert!(disk.reserve(&file).is_ok());
+        if cancel {
+            assert!(matches!(outcome, Publication::NotPublished(e) if e.code == code::BY_USER));
+            assert_eq!(fs::read(&file).unwrap(), b"old");
+        } else {
+            assert!(matches!(outcome, Publication::Published(_)));
+            b.verify(&file, &mut |_| {}, &run()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn replacement_fates() {
+    use c600_session::persist::backup::Publication;
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let reader = s.layer.store().history_reader();
+    let file = tmp.file("chosen.zip");
+    for fault in [Fault::Replace, Fault::LostReply, Fault::PanicAfter, Fault::Barrier, Fault::ReusedName] {
+        fs::write(&file, b"old").unwrap();
+        let disk = Failing(Fs::default(), fault);
+        let b = Backup::new(&k, None, &disk);
+        let mut calls = 0;
+        let outcome = b.write_deciding(&reader, &s.path, &file, &mut |_| {}, &run(), || {
+            calls += 1;
+            true
+        });
+        assert_eq!(calls, 1);
+        match fault {
+            Fault::Replace => {
+                assert!(matches!(outcome, Publication::NotPublished(_)));
+                assert_eq!(fs::read(&file).unwrap(), b"old");
+                continue;
+            }
+            Fault::Barrier => assert!(matches!(outcome, Publication::DurabilityUncertain(..))),
+            _ => assert!(matches!(outcome, Publication::Unknown(e) if e.code == code::COMMIT_FATE)),
+        }
+        b.verify(&file, &mut |_| {}, &run()).unwrap();
+        let left: Vec<_> =
+            fs::read_dir(&tmp.0).unwrap().map(|e| e.unwrap().path()).filter(|p| p != &file && p != &s.path).collect();
+        if fault == Fault::ReusedName {
+            assert_eq!(left.len(), 1);
+            assert_eq!(fs::read(&left[0]).unwrap(), b"another window");
+        } else {
+            assert!(left.is_empty());
+        }
     }
 }
 
@@ -704,7 +816,7 @@ fn failure_before_or_after_verified_replacement_is_distinguishable() {
         let io = Backup::new(&k, None, &failing);
         let e = io.write(&reader, &s.path, &file, &mut |_| {}, &run()).unwrap_err();
         if fault == Fault::Barrier {
-            assert!(e.detail.contains("replaced"));
+            assert_eq!(e.code, c600_session::code::DISK_FULL);
             assert_eq!(b.verify(&file, &mut |_| {}, &run()).unwrap(), manifest);
         } else {
             assert_eq!(fs::read(&file).unwrap(), b"old", "{fault:?}");
@@ -919,6 +1031,119 @@ fn saved_tab() {
     let v = fs::read(s.path.join(name)).unwrap();
     fs::write(s.path.join(name), [b" \n".as_slice(), &v].concat()).unwrap();
     s.cycle(&tmp, "spaced", true);
+}
+
+#[test]
+fn stop_between_frames() {
+    fn worker<T: Send + 'static>(value: T) -> T {
+        value
+    }
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    s.step("session.undo");
+    let mut meter = worker(Meter::new(s.layer.store().history_reader(), &s.path));
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let stop = run();
+    let mut frames = Vec::new();
+    let stopped = meter.refresh(&b, 7, &stop, &mut |n| {
+        frames.push(n);
+        stop.store(true, Ordering::Release);
+    });
+    assert!(matches!(stopped.capacity, Capacity::Stopped));
+    assert_eq!(frames, [1]);
+    let answer = meter.refresh(&b, 8, &run(), &mut |n| frames.push(n));
+    assert_eq!(answer.generation, 8);
+    let Capacity::Known(rows) = answer.capacity else { panic!() };
+    assert_eq!(rows["archive_replay"].used, 2);
+    assert_eq!(frames, [1, 2, 3]);
+}
+
+#[test]
+fn room_tracks_live_documents() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[3]));
+    let mut docs = documents(&s);
+    let reply = docs.create(DocumentKind::Script).unwrap();
+    let id = reply.get("document").unwrap().as_str().unwrap();
+    let mut meter = Meter::new(s.layer.store().history_reader(), &s.path);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let m = ctx().identity(Some(&menu()));
+    let base = || Backup::new(&k, Some(&m), &disk);
+    workspace(&s, None);
+    let path = s.path.join("workspace.json");
+    let live = fs::read(&path).unwrap();
+    workspace(&s, Some("a longer reference"));
+    let mut frames = 0;
+    let mut sizes = vec![];
+    for (i, text) in ["one", "two", "longer", "longer"].into_iter().enumerate() {
+        docs.with(|d| d.edit(id, text.as_bytes())).unwrap();
+        let bytes = c600_log::write(&docs.session().unwrap()).unwrap();
+        let snapshot = || {
+            let b = base().drafts(Drafts::Given(&bytes), true);
+            if i == 3 {
+                b
+            } else {
+                b.workspace(&live)
+            }
+        };
+        let file = tmp.file("live.zip");
+        s.save(&snapshot(), &file);
+        let actual = file.metadata().unwrap().len();
+        sizes.push(actual);
+        for limit in [actual, actual - 1] {
+            let b = snapshot().limited("bundle_stored", limit);
+            let reading = meter.refresh(&b, i as u64, &run(), &mut |_| frames += 1);
+            assert_eq!(reading.generation, i as u64);
+            let Capacity::Known(rows) = reading.capacity else { panic!() };
+            let row = rows["bundle_stored"];
+            assert_eq!((row.used, row.allowed), (actual, limit));
+            assert_eq!(rows["inventory_bytes"].allowed, 16 << 20);
+            let result = b.write(&s.layer.store().history_reader(), &s.path, &file, &mut |_| {}, &run());
+            assert_eq!(result.err().map(|e| e.code), (limit < actual).then_some(codes::SIZE));
+        }
+        let mut bad = bytes;
+        bad[0] ^= 1;
+        let b = base().drafts(Drafts::Given(&bad), true);
+        let failed = meter.refresh(&b, 99, &run(), &mut |_| frames += 1);
+        assert!(matches!(failed.capacity, Capacity::Unknown(e) if e.code == codes::FORMAT));
+    }
+    assert_eq!(frames, 2);
+    assert_eq!(sizes[0], sizes[1]);
+    assert!(sizes[2] > sizes[1] && sizes[3] > sizes[2]);
+}
+
+#[test]
+fn late_notes_and_failed_reads_keep_the_prefix() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    let path = s.path.join("notes");
+    let line = fs::read(&path).unwrap();
+    let mut meter = Meter::new(s.layer.store().history_reader(), &s.path);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let mut frames = 0;
+    for lines in 0..=2 {
+        fs::write(&path, line.repeat(lines)).unwrap();
+        let result = meter.refresh(&b, 1, &run(), &mut |_| frames += 1);
+        let Capacity::Known(rows) = result.capacity else { panic!() };
+        let dest = tmp.file("check.zip");
+        s.save(&b, &dest);
+        assert_eq!(rows["bundle_stored"].used, dest.metadata().unwrap().len());
+        let journal = s.path.join("journal");
+        let held = s.path.join("held");
+        fs::rename(&journal, &held).unwrap();
+        let reading = meter.refresh(&b, 2, &run(), &mut |_| frames += 1);
+        assert!(matches!(reading.capacity, Capacity::Unknown(e) if e.code == codes::FORMAT));
+        fs::rename(held, journal).unwrap();
+    }
+    assert_eq!(frames, 2);
 }
 
 #[test]
