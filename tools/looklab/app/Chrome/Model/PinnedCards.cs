@@ -48,6 +48,14 @@ public sealed class PinnedCards
         return cards.Count >= Cap ? FormattableString.Invariant($"at most {Cap} pinned {(Cap == 1 ? "card" : "cards")}; unpin one first") : null;
     }
 
+    // Why card.pin pins nothing, or null: with an argument the cell typed there, else the cap picked or named.
+    public string? CapReason(string? argument, int? picked)
+    {
+        if (string.IsNullOrWhiteSpace(argument)) return PinReason(PinnedCardKind.Card, picked);
+        var (cap, error) = CapNaming.Parse(argument);
+        return error ?? PinReason(PinnedCardKind.Card, cap);
+    }
+
     public string? Pin(int? subject, string? title = null) => Add(PinnedCardKind.Card, subject, title);
     public string? Track(int? piece) => Add(PinnedCardKind.TrackedPiece, piece, null);
 

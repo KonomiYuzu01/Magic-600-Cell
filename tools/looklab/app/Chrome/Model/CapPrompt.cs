@@ -10,8 +10,8 @@ public sealed record CapPromptRow(int Cap, string Label, string? Refusal);
 
 // The argument prompt of jumble.cap.name without a number (owner's bug report, 26 November 2026: the row looked dead).
 // It lists every cap in cap-id order with its class and N_c, and nothing is highlighted until the solver moves: the
-// program never ranks or pre-selects a cap (the human-solve boundary). Typing narrows the list to the ids that start
-// with the digits typed ("15" or "cap 15"); Enter names the highlighted cap, or else the cap typed exactly.
+// program never ranks or pre-selects a cap (the human-solve boundary). Typing narrows the list to the cells whose
+// name starts with what is typed ("C15"); Enter names the highlighted cap, or else the cap typed exactly.
 public sealed class CapPrompt
 {
     // The rows the prompt shows at once, as the palette does.

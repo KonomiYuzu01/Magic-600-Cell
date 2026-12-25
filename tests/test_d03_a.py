@@ -594,7 +594,7 @@ class FixEscapeDoesOneThing(unittest.TestCase):
 
 class FixTypedHint(unittest.TestCase):
     """Reduced run, fix 5: the Local view's frozen hint (ADR-D02.12, jumble-words.json local.empty) reads
-    "... F1 › jumble.cap.name <id>"; typed as written, without ">", it was only a search filter that matched nothing.
+    "... F1 › jumble.cap.name <id>", where the screen asks for a cell (C###, CapNaming.Ask); typed as written, without ">", it was only a search filter that matched nothing.
     A filter whose first word is exactly a row id, with an argument after it and no search hit, reads as typed mode:
     the list shows typed mode's one row before Enter, and Enter runs it through the same path. Every other filter is a
     search (integrator's option a)."""
@@ -602,11 +602,11 @@ class FixTypedHint(unittest.TestCase):
     def hint_filter(self):
         words = json.loads(text(LAB / "data" / "design" / "jumble-words.json"))["sentences"]
         hint = next(w["text"] for w in words if w["id"] == "local.empty")
-        return hint.split("\u203a ", 1)[1].replace("<id>", "91")
+        return hint.split("\u203a ", 1)[1].replace("<id>", "C92")
 
     def test_the_hints_phrase_is_no_search_hit(self):
         """If the search ever matches the hint's whole phrase, the phrase would stay a search: this check fails then."""
-        self.assertEqual(self.hint_filter(), "jumble.cap.name 91")
+        self.assertEqual(self.hint_filter(), "jumble.cap.name C92")
         terms = self.hint_filter().lower().split()
         rows = []
         for name in (ROOT / "docs" / "progress" / "1.0" / "command-table.json",
@@ -1140,7 +1140,9 @@ class A15GripFrameRadial(unittest.TestCase):
         self.assertIn('GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,', rows)
         self.assertIn("GripFrame.PathRow => ShellGrip.Model.PathReason(argument),", rows)
         self.assertIn("case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;", rows)
-        self.assertIn("case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;", rows)
+        # A path hands its cap and frame over as numbers; the typed row reads a cell, so no text is made and parsed again.
+        self.assertIn("case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } to:\n                "
+                      "if (ShellGrip.Select(to.Cap, to.Frame) is { } refused && GodotObject.IsInstanceValid(Frame)) Frame!.Say(refused, true);", rows)
         self.assertRegex(rows, r"ApplyKeySet = null; Frame = null; OpenRadial = null;")
         # The grip is set only by the table's row: no D03 row reaches the core's grip itself.
         self.assertNotIn("GripSet", rows)

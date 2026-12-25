@@ -260,7 +260,7 @@ internal static partial class Program
                 assert track.style_expected(tables, state, mode, 150, "hidden") == (tint["outline_sha256"], tint["fill_sha256"])
             want = run.overlay_expected(tables, state, 150, None, "hidden", None, None)
             assert want["trace_candidates"] == 1909 and want["kept"] == 0
-            line = "Cut of cap 150 \u00b7 surface trace"
+            line = "Cut of cap C151 \u00b7 surface trace"
             tint = {key: want.pop(key) for key in ("outline_sha256", "fill_sha256", "modes")}
             tint["mode"] = "contact"
             dump = {"overlay": dict(want, line=line, global_line=line, local_line=line), "tint": tint}

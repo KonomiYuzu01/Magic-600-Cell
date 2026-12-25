@@ -82,13 +82,13 @@
       "wait_ms": 307
     },
     {"command": "structure.filter.compose", "argument": "replace"},
-    {"command": "filter.preview", "argument": "inside-a-cap 150"},
+    {"command": "filter.preview", "argument": "inside-a-cap C151"},
     {"wait_ms": 807},
     {"command": "filter.apply"},
     {"command": "filter.save", "argument": "cap set"},
-    {"command": "filter.preview", "argument": "set \"cap set\" and inside-a-cap 150"},
+    {"command": "filter.preview", "argument": "set \"cap set\" and inside-a-cap C151"},
     {"wait_ms": 808},
-    {"command": "filter.preview", "argument": "not rim 150 or lattice"},
+    {"command": "filter.preview", "argument": "not rim C151 or lattice"},
     {"wait_ms": 809}
   ]
 }

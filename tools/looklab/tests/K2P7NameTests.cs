@@ -19,6 +19,16 @@ internal static partial class Program
         (nameof(K2P7InternalIdsUnchangedForHost), K2P7InternalIdsUnchangedForHost),
         (nameof(K2P7RepairListColumnsAndIdentityLastTurn), K2P7RepairListColumnsAndIdentityLastTurn),
         (nameof(K2P7TurnsFromPinnedMenuNeverGuessed), K2P7TurnsFromPinnedMenuNeverGuessed),
+        (nameof(K2P7ALetterIsReadAsACell), K2P7ALetterIsReadAsACell),
+        (nameof(K2P7TheStagedWordIsReadInCells), K2P7TheStagedWordIsReadInCells),
+        (nameof(K2P7ARefusedPickNamesCells), K2P7ARefusedPickNamesCells),
+        (nameof(K2P7TheHistoryAndTheConsoleNameCells), K2P7TheHistoryAndTheConsoleNameCells),
+        (nameof(K2P7ATypedGripReadsACell), K2P7ATypedGripReadsACell),
+        (nameof(K2P7AGripPathHandsOverNumbers), K2P7AGripPathHandsOverNumbers),
+        (nameof(K2P7TheRowsAskForACell), K2P7TheRowsAskForACell),
+        (nameof(K2P7ACardTakesACellOnly), K2P7ACardTakesACellOnly),
+        (nameof(K2P7ADraftTwistKeepsItsIdAndNamesItsCell), K2P7ADraftTwistKeepsItsIdAndNamesItsCell),
+        (nameof(K2P7AHostsRefusalNamesTheCell), K2P7AHostsRefusalNamesTheCell),
     };
 
     // Point 1: all 600 caps write to C1..C600 and read back to 0..599; accepted forms from notation.md read back;
@@ -236,5 +246,158 @@ internal static partial class Program
         RepairListModel unpinned = RepairListModel.Read(JsonDocument.Parse(node.ToJsonString()).RootElement, 300);
         RepairRow two = unpinned.Rows.First(r => r.TwoTwist);
         Sequence(unpinned.Cells(two), new[] { two.Number.ToString(CultureInfo.InvariantCulture), "C92 item 14", "C228 item 25", "no third turn", "-904" }, "unpinned repair row keeps item numbers");
+    }
+
+    // The independent read of 25 December 2026, finding 1: the letter a person reads names the cell, as the kept checks
+    // do; the letter of a dump or a record keeps the cap's ID and has a function of its own.
+    private static void K2P7ALetterIsReadAsACell()
+    {
+        var letter = new Letter(57, 12);
+        Equal(letter.ToString(), "C58·12", "the letter on the screen");
+        Equal(letter.ToString(), KeptChecks.Glyph(57, 12), "the letter and the kept checks");
+        Equal(letter.Json(), "57·12", "the letter in a dump");
+        Equal(new Letter(0, 1).ToString() + " " + new Letter(599, 1), "C1·1 C600·1", "the first and the last cap");
+    }
+
+    // Finding 1: the staged line, the preview's statement and its moves read in cells; the dump's word and the host's
+    // call keep the IDs.
+    private static void K2P7TheStagedWordIsReadInCells()
+    {
+        var ledger = new BoundaryLedger();
+        var (list, steps) = RepairAt150(ledger);
+        var stage = new RepairStage(ledger, () => true);
+        var model = new PreviewModel { Head = () => 300 };
+        var preview = new RepairPreview(stage, ledger, model, () => 0, word => PreviewFacts(1, word.Count));
+        stage.Stage(list, list.Rows[0], steps, UserEvent.Key("1"), Origin.Solver);
+        Equal(stage.Word.Text(), "[C151·1 C92·50 C151·1]", "the staged line");
+        Equal(stage.Word.Json(), "[150·1 91·50 150·1]", "the dump's word");
+        Equal(model.Pending!.Statement, "[C151·1 C92·50 C151·1]", "the preview's statement");
+        Sequence(model.Pending.Moves, new[] { "C151·1", "C92·50", "C151·1" }, "the preview's moves");
+        Sequence(preview.Letters.Select(l => l.Cap), new[] { 150, 91, 150 }, "the letters the host gets");
+        stage.Type(new Letter(91, 4), Origin.Solver);
+        Equal(stage.Word.Text() + " | " + stage.Word.Json(), "[C151·1 C92·50 C151·1] C92·4 | [150·1 91·50 150·1] 91·4", "a typed letter after the row");
+        string dump = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/D02/ShellJumble.cs"));
+        Check(dump.Contains("json.WriteString(\"word\", shown.Stage.Word.Json());", StringComparison.Ordinal), "the shell's dump does not write the word's IDs");
+    }
+
+    // Finding 1: a step record that spells another word is refused in cells.
+    private static void K2P7ARefusedPickNamesCells()
+    {
+        string record = Read("data/samples/jumble/wj-ia-300/cap-150.json");
+        RepairListModel list = RepairListModel.From(record, 300)!;
+        var node = JsonNode.Parse(record)!;
+        node["repair_steps"]![0]!["letters"] = JsonNode.Parse("[[150, 1], [91, 49], [150, 1]]");
+        var stage = new RepairStage(new BoundaryLedger(), () => true);
+        Check(stage.Stage(list, list.Rows[0], RepairSteps.From(node.ToJsonString()), UserEvent.Key("1"), Origin.Solver) == null, "the row was staged");
+        Equal(stage.Refusal, "Refused: the step record of row 1 spells C151·1 C92·49 C151·1, not the picked C151·1 C92·50 C151·1.", "the refusal");
+    }
+
+    // Finding 1: History and the console are read, so they name cells; the receipt they come from keeps the IDs.
+    private static void K2P7TheHistoryAndTheConsoleNameCells()
+    {
+        SessionFeed feed = K2P1Feed(); var session = new K2P1Session(); feed.Take(session.Open());
+        CommandReceipt twist = feed.Take(session.Twist(57, 12)).Single();
+        feed.Take(session.Did("jumble.word.commit", "step", letters: new[] { (150, 1), (91, 50), (150, 1) }));
+        CommandReceipt grip = feed.Take(session.Did("grip.select", null, outcome: "no_effect", args: new { cap = 57, frame = 3 })).Single();
+        Sequence(feed.Moves.Entries.Select(e => e.Name), new[] { "Twist C58·12", "Repair C151·1 C92·50 C151·1" }, "the entries' names");
+        Equal(feed.Moves.Entries[0].Statement, "Twist C58·12 at revision 2", "the entry's statement");
+        Sequence(feed.Moves.Entries[1].Moves, new[] { "C151·1", "C92·50", "C151·1" }, "the entry's moves");
+        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C58·12\");", "jumble.word.commit(\"C151·1 C92·50 C151·1\");", "grip.select(\"C58:3\");" }, "the console");
+        Equal(twist.Letters.Single(), new Letter(57, 12), "the receipt's letter");
+        Check(twist.Args!.Contains("\"cap\":57", StringComparison.Ordinal) && grip.Args!.Contains("\"cap\":57", StringComparison.Ordinal), "a receipt's arguments: " + twist.Args + " " + grip.Args);
+    }
+
+    // Finding 2: a typed grip.select takes a cell and a frame; a bad cell gets the one refusal. The host's form is an
+    // object and keeps the ID.
+    private static void K2P7ATypedGripReadsACell()
+    {
+        Equal(GripFrame.Chosen("C151"), ((int?)150, 0, (string?)null), "a cell");
+        Equal(GripFrame.Chosen(" c151  3 "), ((int?)150, 3, (string?)null), "a cell and a frame");
+        Equal(GripFrame.Chosen(null), ((int?)null, 0, (string?)null), "the picked cell");
+        foreach (string bad in new[] { "150", "150 3", "0", "C0", "C601", "C015", "cap C151" })
+            Equal(GripFrame.Chosen(bad), ((int?)null, 0, (string?)CapNaming.BadCap), "typed " + bad);
+        foreach (string bad in new[] { "C151 12", "C151 x", "C151 3 4", "C151 -1" })
+            Equal(GripFrame.Chosen(bad), ((int?)null, 0, (string?)GripFrame.BadSelection), "typed " + bad);
+        Equal(GripFrame.Chosen("{\"cap\":150,\"frame\":3}"), ((int?)150, 3, (string?)null), "the host's form");
+        Equal(GripFrame.Chosen("{\"cap\":600}"), ((int?)null, 0, (string?)GripFrame.BadSelection), "the host's form out of range");
+        string shell = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/D02/ShellGrip.cs"));
+        Check(shell.Contains("GripFrame.Chosen(argument)", StringComparison.Ordinal) && !shell.Contains("int.TryParse(", StringComparison.Ordinal), "the shell reads a typed grip of its own");
+    }
+
+    // Finding 2: a path of the Grip frame radial knows its cap, so it hands two numbers over and writes no text.
+    private static void K2P7AGripPathHandsOverNumbers()
+    {
+        string rows = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/D03/RowsA.cs"));
+        int at = rows.IndexOf("case GripFrame.PathRow when", StringComparison.Ordinal);
+        string path = rows.Substring(at, rows.IndexOf("break;", at, StringComparison.Ordinal) - at);
+        Check(path.Contains("ShellGrip.Select(to.Cap, to.Frame)", StringComparison.Ordinal) && !path.Contains("Run?.Invoke", StringComparison.Ordinal), "the path row: " + path.Trim());
+    }
+
+    // Finding 4: what asks for a cap asks for its cell, in the words of the screen.
+    private static void K2P7TheRowsAskForACell()
+    {
+        using JsonDocument labels = JsonDocument.Parse(Read("data/design/command-labels.json"));
+        using JsonDocument rows = JsonDocument.Parse(Read("data/design/command-rows-d02.json"));
+        string Note(string id) => rows.RootElement.EnumerateObject().Where(s => s.Value.ValueKind == JsonValueKind.Array).SelectMany(s => s.Value.EnumerateArray())
+            .Single(r => r.ValueKind == JsonValueKind.Object && r.TryGetProperty("id", out JsonElement of) && of.GetString() == id).GetProperty("note").GetString()!;
+        string[] help = File.ReadAllLines(Path.Combine(Lab, "data/design/command-labels.json"));
+        foreach (string id in new[] { "jumble.cap.name", "card.pin" })
+        {
+            string tip = help.Single(line => line.TrimStart().StartsWith("\"" + id + "\": \"", StringComparison.Ordinal) && line.Contains("Argument", StringComparison.Ordinal));
+            foreach (string said in new[] { tip, Note(id) })
+                Check(said.Contains("cap " + CapNaming.Form, StringComparison.Ordinal) && !said.Contains("cap id", StringComparison.Ordinal) && !said.Contains("cap number", StringComparison.Ordinal), id + " asks: " + said.Trim());
+        }
+        // The record's sentence asks for an id; the screen writes it with the palette's own form of a cap.
+        using JsonDocument words = JsonDocument.Parse(Read("data/design/jumble-words.json"));
+        JsonElement hint = words.RootElement.GetProperty("sentences").EnumerateArray().Single(s => s.GetProperty("id").GetString() == "local.empty");
+        string ask = CapNaming.Ask(hint.TryGetProperty("template", out JsonElement template) ? template.GetString()! : hint.GetProperty("text").GetString()!);
+        Equal(ask, "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name C###", "Local's hint");
+        Equal(CapNaming.Form, SampleArguments.Form("jumble.cap.name")!.Example, "the hint and the palette's field");
+        string shell = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/D02/ShellJumble.cs"));
+        Check(shell.Contains("CapNaming.Ask(", StringComparison.Ordinal), "the shell shows the record's sentence as it stands");
+    }
+
+    // Finding 5: card.pin with a number or a cell that is not there says what a cap is; with nothing typed it asks for one.
+    private static void K2P7ACardTakesACellOnly()
+    {
+        var cards = new PinnedCards();
+        foreach (string bad in new[] { "57", "0", "C0", "C601", "C057", "cap C58" })
+            Equal(cards.CapReason(bad, 3), CapNaming.BadCap, "card.pin " + bad);
+        Equal(cards.CapReason("C58", null), null, "card.pin C58");
+        Equal(cards.CapReason(null, 57), null, "card.pin at the picked cell");
+        Equal(cards.CapReason(" ", null), "select a cap or name one first", "card.pin with nothing to pin");
+        cards.Pin(57);
+        Equal(cards.CapReason("c58", null), "that subject is already pinned", "card.pin twice");
+        string shell = File.ReadAllText(Path.Combine(Root, "renderer/shell/project/D02/ShellCards.cs"));
+        Check(shell.Contains("\"card.pin\" => _cards.CapReason(argument, ", StringComparison.Ordinal), "the shell's row has a refusal of its own");
+        Check(shell.Contains("new(\"Cell\", pick?.Cell is int cell ? CapNaming.Cell(cell) : Waiting)", StringComparison.Ordinal), "a tracked piece's card shows its cell's ID");
+    }
+
+    // Finding 7: the Draft line shows the statement a twist of the twist radial appends. The statement is language and
+    // keeps the cap's ID; the cell stands beside it on the screen, and the Draft itself keeps the statement alone.
+    private static void K2P7ADraftTwistKeepsItsIdAndNamesItsCell()
+    {
+        var grip = new GripFrame(); GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(57, orders[0].Frame, orders), "a grip");
+        string statement = grip.TwistText(grip.Twists()[0]);
+        Equal(statement, $"twist(cap 57, frame {orders[0].Frame}, (234))", "the statement");
+        Equal(CapNaming.Beside(statement), statement + " · C58", "the statement on the screen");
+        Equal(CapNaming.Beside("twist(cell 5, axis 0, +1)"), "twist(cell 5, axis 0, +1)", "a statement that names no cap");
+        Equal(CapNaming.Beside("twist(cap 600, frame 0, (234))"), "twist(cap 600, frame 0, (234))", "a statement whose cap is not there");
+        string line = File.ReadAllText(Path.Combine(Lab, "app/Chrome/Ui/DraftLine.cs")), solve = File.ReadAllText(Path.Combine(Lab, "app/Live/LabSolve.cs"));
+        Check(line.Contains("Draft.Twists(phase).Select(CapNaming.Beside)", StringComparison.Ordinal), "the Draft line shows a cap's ID alone");
+        Check(solve.Contains("{CapNaming.Beside(twist)}", StringComparison.Ordinal) && solve.Contains("Draft.Append(twist);", StringComparison.Ordinal), "the notice of an appended twist");
+    }
+
+    // The host's refusal of a job is a sentence with the cap's ID; the repair list and the covers' error read the cell.
+    private static void K2P7AHostsRefusalNamesTheCell()
+    {
+        string record = Read("data/samples/jumble/wj-ia-300/cap-0.json");
+        Check(record.Contains("\"message\":\"cap 0 is blocked or uncertain\"", StringComparison.Ordinal), "the host's sentence in the sample");
+        Equal(RepairListModel.From(record, 1)!.Error, "cap C1 is blocked or uncertain", "the repair list's error");
+        Equal(CapNaming.Said("cap 57: closed (not misaligned)"), "cap C58: closed (not misaligned)", "a host's sentence");
+        Equal(RowWords.Plain("cap 57 is blocked (CR-14)"), "cap C58 is blocked", "a refusal on the notice line");
+        Equal(CapNaming.Said("cap 600 has 57 pieces"), "cap 600 has 57 pieces", "a cap that is not there, and a count");
+        Check(File.ReadAllText(Path.Combine(Lab, "app/Chrome/Ui/ErrorOverlays.cs")).Contains("coversError = CapNaming.Said(J.Text(covers, \"message\"));", StringComparison.Ordinal), "the covers' error shows the host's ID");
     }
 }

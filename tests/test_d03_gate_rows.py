@@ -130,7 +130,7 @@ class RowsTest(unittest.TestCase):
             with self.subTest(row=row):
                 steps = script(row)["steps"]
                 said = [step_text(step) for step in steps[:-1]]
-                named = said.index("text > jumble.cap.name 2")
+                named = said.index("text > jumble.cap.name C3")
                 focus = said.index("command jumble.repair.focus")
                 digit = said.index("text 2")
                 self.assertTrue(named < focus < digit < said.index(command), said)

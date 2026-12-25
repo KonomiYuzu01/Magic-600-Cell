@@ -31,7 +31,7 @@ internal static partial class Program
         Check(written.Cap == 150 && written.Revision == 300 && written.Row == 2 && written.X == picked.X && written.D == picked.D && written.Y == picked.Y
             && written.Z == picked.Z && written.DeltaN == picked.DeltaN && written.Asked == "key 2", "the repair-pair record is " + written);
         Check(written.Pin.StartsWith("5a0429d2", StringComparison.Ordinal) && written.TieRule.Length > 0 && written.Menu.StartsWith("fddc8532", StringComparison.Ordinal), "the record does not carry what the list ran under");
-        Check(string.Join(" ", stage.Word.Letters) == "150·1 215·21 150·1", "the staged letters are " + string.Join(" ", stage.Word.Letters));
+        Check(string.Join(" ", stage.Word.Letters) == "C151·1 C216·21 C151·1", "the staged letters are " + string.Join(" ", stage.Word.Letters));
         Check(ledger.Count == 1, "the asked stage was counted as unasked");
     }
 
@@ -45,12 +45,12 @@ internal static partial class Program
         stage.Type(new Letter(91, 3), Origin.Solver);
         stage.Stage(list, list.Rows[0], steps, UserEvent.Key("1"), Origin.Solver);
         stage.Type(new Letter(91, 4), Origin.Solver);
-        Check(stage.Word.Text() == "[150·1 91·50 150·1] 91·4", "the word reads " + stage.Word.Text());
+        Check(stage.Word.Text() == "[C151·1 C92·50 C151·1] C92·4", "the word reads " + stage.Word.Text());
         Check(!stage.Word.Edit(1, new Letter(91, 7)), "a letter inside the sealed span was edited");
         Check(stage.Word.Edit(3, new Letter(91, 5)), "an ordinary letter could not be edited");
         Check(stage.PrefixRefusal(2) == "Whole repair only" && stage.PrefixRefusal(4) == null, "a prefix through the span was admitted");
         Check(stage.Remove(1) == 3, "removing inside the span did not remove three letters");
-        Check(stage.Word.Text() == "91·5" && stage.Word.Spans.Count == 0 && !stage.WholeOnly && stage.Bar == "", "the word after removal reads " + stage.Word.Text());
+        Check(stage.Word.Text() == "C92·5" && stage.Word.Spans.Count == 0 && !stage.WholeOnly && stage.Bar == "", "the word after removal reads " + stage.Word.Text());
         // Two spans in one word (an edited word, not a pick): removing the first moves the second, which stays whole.
         stage.Word.Seal(list.Rows[0], list.Rows[0].Witness(150).Select(l => new Letter(l.Cap, l.Item)).ToArray());
         stage.Word.Seal(list.Rows[2], list.Rows[2].Witness(150).Select(l => new Letter(l.Cap, l.Item)).ToArray());
@@ -65,7 +65,7 @@ internal static partial class Program
         var (list, steps) = RepairAt150(ledger);
         var stage = new RepairStage(ledger, () => true);
         foreach (var (cap, item) in steps.Letters(list.Rows[0], 150)) stage.Type(new Letter(cap, item), Origin.Solver);
-        Check(stage.Word.Text() == "150·1 91·50 150·1", "the typed word reads " + stage.Word.Text());
+        Check(stage.Word.Text() == "C151·1 C92·50 C151·1", "the typed word reads " + stage.Word.Text());
         Check(stage.Word.Spans.Count == 0 && !stage.WholeOnly && stage.Bar == "" && stage.PrefixRefusal(1) == null, "typed twists became a sealed span");
         Check(stage.Word.Edit(1, new Letter(91, 49)) && stage.Remove(0) == 1, "a typed letter could not be edited or removed alone");
         Check(stage.Records.Count == 0, "typing wrote a repair-pair record");

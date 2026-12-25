@@ -106,7 +106,7 @@ public sealed partial class JumbleHost
             using var document = JsonDocument.Parse(record);
             if (document.RootElement.TryGetProperty("covers", out JsonElement covers) && J.Text(covers, "status") == "error")
             {
-                coversError = J.Text(covers, "message");
+                coversError = CapNaming.Said(J.Text(covers, "message"));
                 if (covers.TryGetProperty("parameters", out JsonElement args) &&
                     args.TryGetProperty("cap", out JsonElement named) && named.TryGetInt32(out int namedCap)) refusedCoverCap = namedCap;
             }

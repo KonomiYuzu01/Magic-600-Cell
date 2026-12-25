@@ -100,8 +100,9 @@ public static class ShellJumble
         using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, "jumble-words.json")));
         var root = document.RootElement;
         var names = root.GetProperty("names").EnumerateArray().ToDictionary(n => n.GetProperty("id").GetString()!, n => n.GetProperty("text").GetString()!, StringComparer.Ordinal);
-        string Sentence(string id) => root.GetProperty("sentences").EnumerateArray().First(s => s.GetProperty("id").GetString() == id).GetProperty("text").GetString()!;
-        return (names, Sentence("local.empty"), Sentence("result.not_run"));
+        JsonElement Sentence(string id) => root.GetProperty("sentences").EnumerateArray().First(s => s.GetProperty("id").GetString() == id);
+        // The record's sentence asks for an id; the screen asks for the cap's cell (ADR-D02.12's amendment).
+        return (names, CapNaming.Ask(Sentence("local.empty").GetProperty("template").GetString()!), Sentence("result.not_run").GetProperty("text").GetString()!);
     }
 
     /// <summary>
@@ -1256,7 +1257,7 @@ internal sealed partial class D02Driver : Node
                 for (int i = 0; i < all.Count; i++)
                     if (all[i].Id == wanted || OrbitRailModel.Line(all[i]) == wanted) Add(cells, new Rect2(cells.GlobalPosition + new Vector2(i * width, 0), new Vector2(width, cells.Size.Y)));
                 break;
-            // The acceptance run of 8 December 2026 (A10): a cap map cell by its cap's number ("91" or "cap 91"), as
+            // The acceptance run of 8 December 2026 (A10): a cap map cell by its cell's name ("C92" or "cap C92"), as
             // a rail cell by its id; what the map draws is unchanged.
             case CapMapControl map when CapLayout.Clicked(wanted) is int cap && map.CellRect(cap) is Rect2 cell:
                 Add(map, new Rect2(map.GlobalPosition + cell.Position, cell.Size));
@@ -1523,7 +1524,7 @@ internal sealed partial class D02Driver : Node
                 json.WriteEndObject();
                 // B13: the staged word, its bar, the repair-pair records and the boundary ledger's unasked acts.
                 json.WriteStartObject("stage");
-                json.WriteString("word", shown.Stage.Word.Text());
+                json.WriteString("word", shown.Stage.Word.Json());
                 json.WriteString("bar", shown.Stage.Bar);
                 json.WriteNumber("spans", shown.Stage.Word.Spans.Count);
                 json.WriteNumber("records", shown.Stage.Records.Count);

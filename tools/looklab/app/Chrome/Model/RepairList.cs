@@ -225,7 +225,7 @@ public sealed class RepairListModel
     public string? Error => Mismatch != null ? Mismatch
         : End == JobEnd.Completed && Coverage == null ? "a completed result without coverage"
         : End == JobEnd.Completed && Coverage!.Tried != Coverage.Total ? "a completed result that tried " + Coverage.Tried + " of " + Coverage.Total
-        : End == JobEnd.Error ? Reason ?? "the job failed" : null;
+        : End == JobEnd.Error ? (Reason is { } said ? CapNaming.Said(said) : "the job failed") : null;
 
     private static string Short(string digest) => digest.Length > 12 ? digest[..12] : digest;
 

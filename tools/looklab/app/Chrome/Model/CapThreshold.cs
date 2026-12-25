@@ -156,6 +156,21 @@ public sealed class CapNaming
         return cell is >= 1 and <= CapLayout.Caps ? (cell - 1, null) : (null, BadCap);
     }
 
+    // How a cap is asked for: in the palette's field and in a sentence whose {cap} stands for what to type.
+    public const string Form = "C###";
+    public static string Ask(string sentence) => sentence.Replace("{cap}", Form, StringComparison.Ordinal);
+
+    // A script statement on the screen. The statement is language and keeps the cap's ID; the cell stands beside it
+    // (notation.md, conflict 9). A statement that names no cap stands alone.
+    public static string Beside(string statement) =>
+        Regex.Match(statement, @"\(cap ([0-9]{1,3})\b") is { Success: true } named
+        && int.Parse(named.Groups[1].Value, CultureInfo.InvariantCulture) is < CapLayout.Caps and int cap
+            ? statement + " · " + Cell(cap) : statement;
+
+    // A sentence of the host about a cap ("cap 57: blocked"), as the screen shows it: the host writes IDs.
+    public static string Said(string sentence) => Regex.Replace(sentence, @"\bcap ([0-9]{1,3})\b",
+        named => int.Parse(named.Groups[1].Value, CultureInfo.InvariantCulture) is < CapLayout.Caps and int cap ? "cap " + Cell(cap) : named.Value);
+
     // What hovering a cell says first (owner's bug report, 26 November 2026: nothing said that a click names a cap).
     public const string Hint = "click to name this cap";
 

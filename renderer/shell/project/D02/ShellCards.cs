@@ -42,9 +42,8 @@ internal sealed class ShellCards
         "card.pin" or "card.unpin" or "card.track" or "card.reference.set" or "card.reference.clear";
 
     // A typed cell name names a cap (C1 to C600); a piece is numbered 0 to 177,119. Without one, the selection names it.
-    private int? PickedCap(string? argument) => string.IsNullOrWhiteSpace(argument)
-        ? ShellPick.Selection?.Cell ?? _host.Naming.Named
-        : CapNaming.Typed(argument) ?? -1;
+    private int? PickedCap(string? argument) => string.IsNullOrWhiteSpace(argument) ? Picked : CapNaming.Typed(argument);
+    private int? Picked => ShellPick.Selection?.Cell ?? _host.Naming.Named;
     private int? PickedPiece(string? argument) => Typed(argument, ShellStyle.PieceCount)
         ?? (ShellPick.Selection is { } pick ? (int)pick.Piece : null);
 
@@ -56,7 +55,7 @@ internal sealed class ShellCards
 
     public string? Unavailable(string command, string? argument) => command switch
     {
-        "card.pin" => _cards.PinReason(PinnedCardKind.Card, PickedCap(argument)),
+        "card.pin" => _cards.CapReason(argument, Picked),
         "card.track" => _cards.PinReason(PinnedCardKind.TrackedPiece, PickedPiece(argument)),
         "card.unpin" when ToUnpin(argument) == null => string.IsNullOrWhiteSpace(argument) ? "no pinned cards" : "no pinned card with that id",
         "card.reference.set" when ShellJumble.Bound == null => "no state is bound",
@@ -156,7 +155,7 @@ internal sealed class ShellCards
             return new CardField[]
             {
                 new("Piece", Number(piece)),
-                new("Cell", pick?.Cell is int cell ? Number(cell) : Waiting),
+                new("Cell", pick?.Cell is int cell ? CapNaming.Cell(cell) : Waiting),
                 new("Slot", pick?.Slot is uint slot ? Number(slot) : Waiting),
                 new("Pick revision", pick?.Revision.ToString(CultureInfo.InvariantCulture) ?? Waiting),
                 new("Domain", row is int domain ? Number(style!.RowDomain(domain)) : Waiting),

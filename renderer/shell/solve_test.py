@@ -779,8 +779,9 @@ def shown(fixture: dict, dumps: list[dict]) -> bool:
         found = [((dump.get("d03") or {}).get("c_views") or {}).get("located") or {} for dump in dumps]
         return any(located.get("object") == piece and same(located.get("at"), place) for located in found)
     if slot == "cap":
-        cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
-        line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")
+        cell = re.search(r"\bcap (C\d+)\b", task).group(1)
+        cap = d02_run.cap_of(cell)
+        line = re.compile(rf"cap {cell} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")
         return any(dump.get("named") == cap and any(line.match(text) for text in screen_lines(dump)) for dump in dumps)
     def cell(word: str) -> bool:
         return word == slot or word.startswith(slot + " · ")
