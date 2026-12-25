@@ -44,15 +44,20 @@ pub fn sessions_root() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no absolute user data directory"))
 }
 
-/// OS random material for one trusted launch on non-Windows platforms. Fail closed on an unavailable
-/// source or a short read. On Windows the host crate calls `BCryptGenRandom` directly so the `rust`
-/// workspace makes no foreign call and starts no helper program.
-#[cfg(not(windows))]
+/// OS random material for one trusted launch. Fails closed on an unavailable source or a short read.
+///
+/// On Windows this always refuses: the source there is a foreign call, which this workspace does not make, so the
+/// host supplies its own (`BCryptGenRandom`).
 pub fn random_bytes() -> io::Result<[u8; 32]> {
-    use std::io::Read;
-    let mut bytes = [0; 32];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes)
+    #[cfg(windows)]
+    return Err(io::Error::new(io::ErrorKind::Unsupported, "on Windows the host supplies the random source"));
+    #[cfg(not(windows))]
+    {
+        use std::io::Read;
+        let mut bytes = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        Ok(bytes)
+    }
 }
 
 /// Opens the session lock file at `path` for reading and writing, creating it empty when `create` is set and it is
@@ -137,6 +142,8 @@ fn hide_console_window(_: &mut Command) {}
 mod tests {
     #[test]
     fn launch_material_is_fresh_and_sessions_have_a_user_root() {
+        #[cfg(windows)]
+        assert!(super::random_bytes().is_err(), "the host supplies the source on Windows");
         #[cfg(not(windows))]
         {
             let first = super::random_bytes().unwrap();
