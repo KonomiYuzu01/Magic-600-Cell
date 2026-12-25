@@ -6,16 +6,17 @@
 //!   from the replay itself, `TreeData` and `MenuProvenance` are sealed, and a wrong-model trace is refused.
 //! - Rule 6: the run record is derived from an admitted [`ViewPublication`] after publication; failure is a refusal,
 //!   never a `null`.
-//! - Rule 7: no persistent worker of its own; [`PoseTreeJobs`] follows the host's job model (owner, stop, epoch, at
-//!   most one running + one waiting replaceable request, one latest answer, stop checked in every loop, non-blocking
-//!   drop).
+//! - Rule 7: no persistent worker of its own; [`PoseTreeJobs`] follows the host's job model (the host's owner and job
+//!   number, stop, epoch, at most one running + one waiting replaceable request, one answer for each request, stop
+//!   checked in every loop, non-blocking close).
 
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_digest::sha256_hex;
 use c600_display::plan::{RevisionRef, ViewId};
@@ -29,7 +30,7 @@ use c600_jumble::Context;
 use c600_kernel::json::{self, Value as JsonValue};
 use c600_run::value::Value as RunValue;
 
-use crate::results::{JobRow, M6H_JOB_RESEARCH};
+use crate::results::JobRow;
 
 use super::layout::{fit, Viewport};
 use super::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication, COVERAGE_DEPENDENCY};
@@ -102,6 +103,7 @@ pub enum PoseInputRefusal {
     IncompleteCoverage { word_len: usize, admitted_steps: usize, stopped_at: StoppedStep },
     Cancelled { phase: CancelPhase, completed: usize },
     PublicationRefused(String),
+    JobNumberInUse { job: u64 },
     EngineError(String),
 }
 
@@ -116,6 +118,7 @@ impl PoseInputRefusal {
             Self::IncompleteCoverage { .. } => "pose_input:incomplete_coverage",
             Self::Cancelled { .. } => "pose_input:cancelled",
             Self::PublicationRefused(_) => "pose_input:publication_refused",
+            Self::JobNumberInUse { .. } => "pose_input:job_number_in_use",
             Self::EngineError(_) => "pose_input:engine_error",
         }
     }
@@ -141,6 +144,7 @@ impl fmt::Display for PoseInputRefusal {
             ),
             Self::Cancelled { phase, completed } => write!(f, "cancelled during {} after {completed}", phase.as_str()),
             Self::PublicationRefused(msg) => write!(f, "publication refused: {msg}"),
+            Self::JobNumberInUse { job } => write!(f, "the pose-tree slot still holds a job {job}"),
             Self::EngineError(msg) => write!(f, "engine error: {msg}"),
         }
     }
@@ -1126,7 +1130,7 @@ fn emit_rows(
     idx
 }
 
-// ----- Rule 7: host-job slot (owner, stop, epoch, <=1 running + <=1 waiting, <=1 answer, non-blocking close)
+// ----- Rule 7: host-job slot (owner, stop, epoch, <=1 running + <=1 waiting, one answer a request, non-blocking close)
 
 pub struct PoseTreeRequest {
     pub piece: usize,
@@ -1137,15 +1141,37 @@ pub struct PoseTreeRequest {
 }
 #[derive(Debug)]
 pub struct PoseTreeCompleted {
-    pub epoch: u64,
+    pub job: u64,
     pub trace: PoseTrace,
     pub tree: TreeData,
 }
+/// The one answer of a request, by its job number.
 #[derive(Debug)]
 pub enum PoseTreeAnswer {
     Ready(PoseTreeCompleted),
-    Refused { epoch: u64, refusal: PoseInputRefusal },
-    Cancelled { epoch: u64 },
+    Refused {
+        job: u64,
+        refusal: PoseInputRefusal,
+    },
+    Cancelled {
+        job: u64,
+    },
+    /// The later request `by` took its place before it was done.
+    Replaced {
+        job: u64,
+        by: u64,
+    },
+}
+
+impl PoseTreeAnswer {
+    pub fn job(&self) -> u64 {
+        match self {
+            Self::Ready(PoseTreeCompleted { job, .. })
+            | Self::Refused { job, .. }
+            | Self::Cancelled { job }
+            | Self::Replaced { job, .. } => *job,
+        }
+    }
 }
 
 pub fn compute_tree(
@@ -1161,176 +1187,216 @@ pub fn compute_tree(
 
 struct RunningJob {
     epoch: u64,
+    job: u64,
     request: String,
     stop: Arc<AtomicBool>,
 }
 struct WaitingJob {
-    epoch: u64,
+    job: u64,
     request: String,
     req: PoseTreeRequest,
 }
+/// Only the latest request can still be without an answer: it waits, or it runs with the slot's epoch.
+#[derive(Default)]
 struct JobSlotState {
-    owner: u32,
+    /// The number of requests taken, and so the latest one's place among them.
     epoch: u64,
-    cancelled_through: u64,
-    closed: bool,
+    /// Whether a thread works the slot off: from a start that succeeded until it finds no request waiting.
+    working: bool,
     running: Option<RunningJob>,
     waiting: Option<WaitingJob>,
     answer: Option<PoseTreeAnswer>,
 }
 
+impl JobSlotState {
+    fn holds(&self, job: u64) -> bool {
+        self.running.as_ref().is_some_and(|r| r.job == job)
+            || self.waiting.as_ref().is_some_and(|w| w.job == job)
+            || self.answer.as_ref().is_some_and(|a| a.job() == job)
+    }
+
+    /// Stops the latest request and gives its answer, unless that was taken: the one that lies ready, or else that it
+    /// was cancelled or replaced by the request `by`.
+    fn settle(&mut self, by: Option<u64>) -> Option<PoseTreeAnswer> {
+        let waiting = self.waiting.take().map(|w| (w.job, false));
+        let latest = self.running.as_ref().filter(|r| r.epoch == self.epoch);
+        let running = latest.map(|r| (r.job, r.stop.swap(true, AtomicOrdering::Relaxed)));
+        self.answer.take().or_else(|| {
+            let (job, cancelled) = waiting.or(running)?;
+            Some(match by.filter(|_| !cancelled) {
+                Some(by) => PoseTreeAnswer::Replaced { job, by },
+                None => PoseTreeAnswer::Cancelled { job },
+            })
+        })
+    }
+}
+
+fn lock(state: &Mutex<JobSlotState>) -> MutexGuard<'_, JobSlotState> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Works off the waiting requests, one after the other, until none is left.
+fn work_off(ctx: &Context, state: &Mutex<JobSlotState>) {
+    loop {
+        let mut s = lock(state);
+        let Some(WaitingJob { job, request, req }) = s.waiting.take() else {
+            s.working = false;
+            return;
+        };
+        let (epoch, stop) = (s.epoch, Arc::new(AtomicBool::new(false)));
+        s.running = Some(RunningJob { epoch, job, request, stop: Arc::clone(&stop) });
+        drop(s);
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| compute_tree(ctx, &req, &stop))).unwrap_or_else(|panic| {
+            let text = panic.downcast_ref::<String>().map(String::as_str);
+            let text = text.or_else(|| panic.downcast_ref::<&str>().copied()).unwrap_or("no message");
+            Err(PoseInputRefusal::EngineError(format!("the pose tree's computation panicked: {text}")))
+        });
+        let mut s = lock(state);
+        s.running = None;
+        if epoch == s.epoch {
+            s.answer = Some(match outcome {
+                _ if stop.load(AtomicOrdering::Relaxed) => PoseTreeAnswer::Cancelled { job },
+                Ok((trace, tree)) => PoseTreeAnswer::Ready(PoseTreeCompleted { job, trace, tree }),
+                Err(refusal) => PoseTreeAnswer::Refused { job, refusal },
+            });
+        }
+    }
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+fn start_thread(work: Work) -> std::io::Result<()> {
+    std::thread::Builder::new().name("c600-pose-tree-job".into()).spawn(work).map(drop)
+}
+
+/// The tree jobs of one `owner` of the host's job list. The caller numbers each request, and each gets exactly one
+/// answer: from [`PoseTreeJobs::take_answer`], or from the call that ends it, which is the next
+/// [`PoseTreeJobs::submit`] or [`PoseTreeJobs::close`]. Dropping the slot closes it and lets its answer go.
 pub struct PoseTreeJobs {
     ctx: Arc<Context>,
+    owner: u32,
     state: Arc<Mutex<JobSlotState>>,
+    start: fn(Work) -> std::io::Result<()>,
 }
 
 impl PoseTreeJobs {
-    pub fn new(ctx: Arc<Context>) -> Self {
-        Self::with_owner(ctx, M6H_JOB_RESEARCH)
-    }
-    pub fn with_owner(ctx: Arc<Context>, owner: u32) -> Self {
-        PoseTreeJobs {
-            ctx,
-            state: Arc::new(Mutex::new(JobSlotState {
-                owner,
-                epoch: 0,
-                cancelled_through: 0,
-                closed: false,
-                running: None,
-                waiting: None,
-                answer: None,
-            })),
-        }
+    pub fn new(ctx: Arc<Context>, owner: u32) -> Self {
+        PoseTreeJobs { ctx, owner, state: Arc::default(), start: start_thread }
     }
     pub fn owner(&self) -> u32 {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).owner
+        self.owner
     }
 
-    pub fn submit(&self, req: PoseTreeRequest) -> Result<u64, PoseInputRefusal> {
-        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if s.closed {
-            return Err(PoseInputRefusal::EngineError("pose-tree job slot closed".into()));
+    /// Takes the request `job` in place of the one before it, whose answer it gives back unless that was taken. A
+    /// refusal is this request's own answer, and the slot is as it was.
+    pub fn submit(&self, job: u64, req: PoseTreeRequest) -> Result<Option<PoseTreeAnswer>, PoseInputRefusal> {
+        let mut s = lock(&self.state);
+        if s.holds(job) {
+            return Err(PoseInputRefusal::JobNumberInUse { job });
         }
-        s.epoch += 1;
-        let epoch = s.epoch;
+        if !s.working {
+            // The thread waits for the lock, so it finds the request.
+            let (ctx, state) = (Arc::clone(&self.ctx), Arc::clone(&self.state));
+            (self.start)(Box::new(move || work_off(&ctx, &state)))
+                .map_err(|e| PoseInputRefusal::EngineError(format!("failed to start pose-tree job: {e}")))?;
+            s.working = true;
+        }
+        let previous = s.settle(Some(job));
         let request = format!("piece:{}:len:{}:{}", req.piece, req.word.len(), req.factor.as_str());
-        if let Some(r) = &s.running {
-            r.stop.store(true, AtomicOrdering::Relaxed);
-        }
-        s.waiting = Some(WaitingJob { epoch, request, req });
-        s.answer = None;
-        if s.running.is_none() {
-            Self::start_next(&self.ctx, &self.state, &mut s)?;
-        }
-        Ok(epoch)
+        s.epoch += 1;
+        s.waiting = Some(WaitingJob { job, request, req });
+        Ok(previous)
     }
 
-    fn start_next(
-        ctx: &Arc<Context>,
-        state: &Arc<Mutex<JobSlotState>>,
-        s: &mut JobSlotState,
-    ) -> Result<(), PoseInputRefusal> {
-        let Some(waiting) = s.waiting.take() else { return Ok(()) };
-        if s.closed || waiting.epoch <= s.cancelled_through {
-            return Ok(());
+    /// Cancels the request `job` and says whether that ended it: [`PoseTreeJobs::take_answer`] then gives
+    /// [`PoseTreeAnswer::Cancelled`], for a running one when its computation has stopped. A request that has its
+    /// answer, or was cancelled before, is not live.
+    pub fn cancel(&self, job: u64) -> bool {
+        let mut s = lock(&self.state);
+        if s.waiting.as_ref().is_some_and(|w| w.job == job) {
+            s.answer = s.settle(None);
+            return true;
         }
-        let stop = Arc::new(AtomicBool::new(false));
-        let (run_stop, run_epoch) = (Arc::clone(&stop), waiting.epoch);
-        s.running = Some(RunningJob { epoch: run_epoch, request: waiting.request, stop });
-        let (ctx, shared) = (Arc::clone(ctx), Arc::clone(state));
-        std::thread::Builder::new()
-            .name("c600-pose-tree-job".into())
-            .spawn(move || {
-                let mut current = (run_epoch, waiting.req, run_stop);
-                loop {
-                    let (epoch, req, stop) = current;
-                    let outcome = compute_tree(&ctx, &req, &stop);
-                    let mut g = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                    if !g.closed && epoch == g.epoch && epoch > g.cancelled_through {
-                        g.answer = Some(match outcome {
-                            Ok((trace, tree)) => PoseTreeAnswer::Ready(PoseTreeCompleted { epoch, trace, tree }),
-                            Err(PoseInputRefusal::Cancelled { .. }) => PoseTreeAnswer::Cancelled { epoch },
-                            Err(refusal) => PoseTreeAnswer::Refused { epoch, refusal },
-                        });
-                    }
-                    if g.closed {
-                        g.running = None;
-                        g.waiting = None;
-                        return;
-                    }
-                    if let Some(next) = g.waiting.take().filter(|n| n.epoch > g.cancelled_through) {
-                        let next_stop = Arc::new(AtomicBool::new(false));
-                        let run_stop = Arc::clone(&next_stop);
-                        g.running = Some(RunningJob { epoch: next.epoch, request: next.request, stop: next_stop });
-                        current = (next.epoch, next.req, run_stop);
-                    } else {
-                        g.running = None;
-                        return;
-                    }
-                }
-            })
-            .map_err(|e| PoseInputRefusal::EngineError(format!("failed to start pose-tree job: {e}")))?;
-        Ok(())
+        let latest = s.running.as_ref().filter(|r| r.epoch == s.epoch && r.job == job);
+        latest.is_some_and(|r| !r.stop.swap(true, AtomicOrdering::Relaxed))
     }
 
-    pub fn cancel(&self, epoch: u64) {
-        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if epoch > s.cancelled_through {
-            s.cancelled_through = epoch;
-        }
-        if s.waiting.as_ref().is_some_and(|w| w.epoch <= epoch) {
-            s.waiting = None;
-        }
-        if let Some(r) = &s.running {
-            if r.epoch <= epoch {
-                r.stop.store(true, AtomicOrdering::Relaxed);
-            }
-        }
-        if matches!(&s.answer, Some(PoseTreeAnswer::Ready(PoseTreeCompleted { epoch: e, .. }) | PoseTreeAnswer::Refused { epoch: e, .. } | PoseTreeAnswer::Cancelled { epoch: e }) if *e <= epoch)
-        {
-            s.answer = None;
-        }
-    }
-
+    /// The rows of the host's job list. A running job stays listed until its computation has stopped.
     pub fn jobs(&self) -> Vec<JobRow> {
-        let s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut out = Vec::new();
-        if let Some(r) = &s.running {
-            out.push(JobRow {
-                owner: s.owner,
-                job: r.epoch,
-                command: format!("pose_tree/{}", r.epoch),
-                request: r.request.clone(),
-                row: None,
-                running: true,
-            });
-        }
-        if let Some(w) = &s.waiting {
-            out.push(JobRow {
-                owner: s.owner,
-                job: w.epoch,
-                command: format!("pose_tree/{}", w.epoch),
-                request: w.request.clone(),
-                row: None,
-                running: false,
-            });
-        }
-        out
+        let s = lock(&self.state);
+        let row = |job: u64, request: &str, running| JobRow {
+            owner: self.owner,
+            job,
+            command: format!("pose_tree/{job}"),
+            request: request.to_owned(),
+            row: None,
+            running,
+        };
+        let running = s.running.iter().map(|r| row(r.job, &r.request, true));
+        running.chain(s.waiting.iter().map(|w| row(w.job, &w.request, false))).collect()
     }
 
     pub fn take_answer(&self) -> Option<PoseTreeAnswer> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).answer.take()
+        lock(&self.state).answer.take()
+    }
+
+    /// Ends the slot without waiting for the computation, and gives the latest request's answer unless it was taken.
+    pub fn close(self) -> Option<PoseTreeAnswer> {
+        self.shut()
+    }
+
+    fn shut(&self) -> Option<PoseTreeAnswer> {
+        let mut s = lock(&self.state);
+        let last = s.settle(None);
+        s.epoch += 1;
+        last
     }
 }
 
 impl Drop for PoseTreeJobs {
     fn drop(&mut self) {
-        let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        s.closed = true;
-        s.waiting = None;
-        s.answer = None;
-        if let Some(r) = &s.running {
-            r.stop.store(true, AtomicOrdering::Relaxed);
-        }
+        self.shut();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::results::M6H_JOB_VIEW;
+
+    use super::*;
+
+    /// A thread that does not start is the refusal of its request. The slot holds nothing of it, keeps the answer that
+    /// lay ready, and takes the next request.
+    #[test]
+    fn a_thread_that_does_not_start_leaves_the_slot_as_it_was() {
+        let ctx = Context::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../assets")).unwrap();
+        let request = || PoseTreeRequest {
+            piece: 0,
+            word: Arc::from([]),
+            start: State::new(None),
+            factor: TreeFactor::Left,
+            eval_budget: None,
+        };
+        let mut jobs = PoseTreeJobs::new(Arc::new(ctx), M6H_JOB_VIEW);
+        lock(&jobs.state).answer = Some(PoseTreeAnswer::Cancelled { job: 1 });
+        jobs.start = |_| Err(std::io::Error::other("no thread"));
+        let refusal = jobs.submit(2, request()).unwrap_err();
+        assert_eq!(refusal, PoseInputRefusal::EngineError("failed to start pose-tree job: no thread".into()));
+        assert!(jobs.jobs().is_empty());
+        jobs.start = start_thread;
+        let previous = jobs.submit(2, request()).unwrap();
+        assert!(matches!(previous, Some(PoseTreeAnswer::Cancelled { job: 1 })), "{previous:?}");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let answer = loop {
+            if let Some(answer) = jobs.take_answer() {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < until, "the slot does not work");
+            std::thread::yield_now();
+        };
+        assert!(matches!(answer, PoseTreeAnswer::Ready(PoseTreeCompleted { job: 2, .. })), "{answer:?}");
     }
 }
