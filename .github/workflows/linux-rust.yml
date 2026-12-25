@@ -1,12 +1,13 @@
-# The Rust tests of 600 Cell Script on a GitHub-hosted Linux runner: the headless Linux leg of
+# The Rust tests of 600 Cell Script on GitHub-hosted Linux runners: the headless Linux leg of
 # M8's acceptance (LP2 plan, M8: PHS.19's acceptance on Windows and headless Linux). Owner
 # decision, 16 November 2026 (docs/wiki/decisions/owner-decisions-2026-11-16-lp2-questions.md):
 # `cargo test --locked --offline` runs in rust/ on ubuntu-24.04, and nothing is installed on the
 # owner's machine. The approved crates are vendored (rust/.cargo/config.toml), so the tests need
 # no network after the checkout. The runner's preinstalled Rust is used, as on the Windows shards.
 # A pass is headless Linux evidence only, not Windows/DirectX, input, long-session or performance
-# evidence. The runner has no personal data and gets no secrets. `--no-fail-fast` runs every test
-# target after a failure, so one run reports every failing target.
+# evidence. The runner has no personal data and gets no secrets. `--no-fail-fast` and matrix
+# `fail-fast: false` run every test target and every shard after a failure, so one run reports
+# every failing target.
 #
 # The J1 job runs the Python comparisons of the Rust jumbling candidate with J1 on Linux as well
 # (PHS.19's cross-platform item). They are the six `tests/test_jumbling_rust_*.py` checks that
@@ -19,17 +20,25 @@
 # CI has two tiers (owner, 26 November 2026); the plan job selects the jobs with
 # tools/ci/run_headless.py --plan-github.
 # - The fast tier runs on every pull request and should finish in about 10 to 15 minutes.
-#   `cargo test` runs only for the workspace members that hold a changed file, one `-p` per
-#   member, or the whole workspace when a file of the workspace itself changes (rust/Cargo.toml,
-#   rust/Cargo.lock, rust/.cargo/, rust/vendor/ and the like); a change outside rust/ runs no
-#   cargo test. A J1 comparison runs when the pull request selects its check (owner, 19 November
-#   2026) and its recorded time on the Windows runner is at most 180 seconds
-#   (FAST_BUDGET_SECONDS); the slower ones wait for the full tier.
-# - The full tier runs `cargo test` on the whole workspace and every J1 comparison. It runs on
-#   every push to main, every night, for a pull request that changes the CI itself, and on a
-#   manual run with the tier input `full` (the default), so an author can run it on a branch.
-#   Nobody waits for it. A manual run with the tier `fast` selects the jobs from the branch's
-#   diff against main.
+#   `cargo test` runs only for the workspace members that hold a changed file, or the whole
+#   workspace when a file of the workspace itself changes (rust/Cargo.toml, rust/Cargo.lock,
+#   rust/.cargo/, rust/vendor/ and the like); a change outside rust/ runs no cargo test. The
+#   selected crates are cut into time-balanced parallel shards from tools/ci/linux_rust_timings.json
+#   (one runner for one or two small crates; five runners for the whole workspace, splitting long
+#   crates by their targets and cutting `kn6_s14` with a test-name filter and its exact `--skip`
+#   complement so unit tests, doc tests and every integration test run once). A J1 comparison runs
+#   when the pull request selects its check (owner, 19 November 2026) and its recorded time on the
+#   Windows runner is at most 180 seconds (FAST_BUDGET_SECONDS); the slower ones wait for the full
+#   tier.
+# - The full tier runs `cargo test` on the whole workspace (the same shards as the fast tier's
+#   whole-workspace run) and every J1 comparison. It runs on every push to main, every night, for a
+#   pull request that changes the CI itself, and on a manual run with the tier input `full` (the
+#   default), so an author can run it on a branch. Nobody waits for it. A manual run with the tier
+#   `fast` selects the jobs from the branch's diff against main.
+#
+# The `cargo test (ubuntu-24.04)` summary job is green only when the plan and every Rust shard
+# succeeded, red when any failed, was cancelled or never started, and skipped only when no Rust
+# test was selected.
 name: Linux Rust tests
 
 on:
@@ -59,7 +68,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.plan.outputs.rust }}
-      packages: ${{ steps.plan.outputs.packages }}
+      rust_shards: ${{ steps.plan.outputs.rust_shards }}
       j1: ${{ steps.plan.outputs.j1 }}
     steps:
       - name: Check out the exact committed bytes
@@ -79,12 +88,16 @@ jobs:
           cat "$RUNNER_TEMP/plan.txt"
           cat "$RUNNER_TEMP/plan.txt" >> "$GITHUB_OUTPUT"
 
-  cargo-test:
+  cargo-test-shard:
     needs: plan
     if: needs.plan.outputs.rust == 'true'
-    name: cargo test (ubuntu-24.04)
+    name: cargo test, ${{ matrix.shard.name }} (ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.rust_shards) }}
     defaults:
       run:
         working-directory: rust
@@ -100,11 +113,35 @@ jobs:
           rustc --version --verbose
           cargo --version
 
-      - name: Run the Rust tests with the locked, vendored crates
+      - name: Run this shard's Rust tests with the locked, vendored crates
         env:
-          # `--workspace`, or one `-p` per changed member in the fast tier; split into words on purpose.
-          PACKAGES: ${{ needs.plan.outputs.packages }}
-        run: cargo test --locked --offline --no-fail-fast $PACKAGES
+          SHARD_COMMANDS: ${{ toJSON(matrix.shard.commands) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, shlex, subprocess, sys
+          status = 0
+          for args in json.loads(os.environ["SHARD_COMMANDS"]):
+              cmd = ["cargo", "test", "--locked", "--offline", "--no-fail-fast", *args]
+              print("+", shlex.join(cmd), flush=True)
+              if subprocess.run(cmd).returncode != 0:
+                  status = 1
+          sys.exit(status)
+          PY
+
+  cargo-test:
+    needs: [plan, cargo-test-shard]
+    if: ${{ always() && !(needs.plan.result == 'success' && needs.plan.outputs.rust == 'false' && needs.cargo-test-shard.result == 'skipped') }}
+    name: cargo test (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the plan and every Rust shard to pass
+        env:
+          PLAN: ${{ needs.plan.result }}
+          SHARDS: ${{ needs.cargo-test-shard.result }}
+        run: |
+          echo "plan: $PLAN, shards: $SHARDS"
+          test "$PLAN" = success && test "$SHARDS" = success
 
   j1:
     needs: plan
