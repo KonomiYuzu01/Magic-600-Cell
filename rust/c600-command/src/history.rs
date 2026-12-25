@@ -1,0 +1,497 @@
+//! ADR-D01.14–16, P4-07. The frozen `session.history` query takes no arguments.
+//! Its host reads one list with [CommandLayer::history_page], then resolves a
+//! selection with [CommandLayer::history_action]. Neither read takes a token,
+//! issues a job, consults the receipt feed or opens the store.
+//!
+//! The index follows the same *admitted* adoptions on the live and reopen paths.
+//! Keep a header per push, never another recipe or a copy of a puzzle state.
+//! Inverse actions advance the order and the cursor, without becoming pushes.
+
+use super::*;
+use json::object;
+
+pub const ROW: &str = "session.history";
+pub const PAGE_LIMIT: u64 = 200;
+/// Canonical UTF-8, including the revision, cursor, action hints and punctuation.
+pub const PAGE_BYTES: usize = 128 * 1024;
+const NO_SAVE: &str = "Saving a history entry as a macro is not built.";
+const NO_BRANCH: &str = "session.branch.select is not built.";
+
+#[derive(Default)]
+pub(super) struct Ledger {
+    moves: BTreeMap<u64, Entry>,
+    layout: BTreeMap<u64, Entry>,
+    rollback: Option<Gesture>,
+    // Release edges on the current branch, indexed in durable action order.
+    undo_releases: BTreeSet<u64>,
+    redo_releases: BTreeSet<u64>,
+}
+
+struct Entry {
+    class: &'static str,
+    row: String,
+    caller: Caller,
+    witness: Option<Witness>,
+    ended: Option<(&'static str, u64)>,
+}
+
+struct Witness {
+    literal: String,
+    pre: String,
+    post: String,
+}
+
+struct Gesture {
+    order: u64,
+    name: String,
+    direction: Direction,
+    landed: u64,
+    of: u64,
+    target: Option<u64>,
+}
+
+fn class(t: &Transaction) -> &'static str {
+    match t.row.as_str() {
+        TWIST_ROW => "turn",
+        PARTIAL_UNDO_ROW => "partial_undo",
+        "session.new" | "session.practice" => "opening",
+        "session.reset" => "reset",
+        _ => match t.kind {
+            TransactionKind::Commit => "word",
+            TransactionKind::Crossing => "jumble_on",
+            TransactionKind::Exit => "jumble_off",
+            TransactionKind::JumbleMove => "jumble_turn",
+            other => other.name(),
+        },
+    }
+}
+
+impl Ledger {
+    fn entries(&self, history: History) -> &BTreeMap<u64, Entry> {
+        match history {
+            History::Moves => &self.moves,
+            History::Layout => &self.layout,
+        }
+    }
+
+    fn entries_mut(&mut self, history: History) -> &mut BTreeMap<u64, Entry> {
+        match history {
+            History::Moves => &mut self.moves,
+            History::Layout => &mut self.layout,
+        }
+    }
+
+    pub(super) fn end(&mut self, history: History, order: u64, reason: &'static str, by: u64) {
+        self.entries_mut(history).get_mut(&order).expect("a stacked push").ended = Some((reason, by));
+        self.undo_releases.remove(&order);
+        self.redo_releases.remove(&order);
+    }
+}
+
+impl<S: Store> CommandLayer<S> {
+    /// Called after record cuts and before changing the stacks, including during replay.
+    pub(super) fn follow_history(&mut self, t: &Transaction, tree: &Tree) {
+        let (history, change, redo) = match tree {
+            Tree::Push { change, .. } => (History::Moves, change, &self.redo),
+            Tree::LayoutPush(change) => (History::Layout, change, &self.layout_redo),
+            Tree::Undo | Tree::Redo => {
+                self.ledger.rollback = self.gesture(t);
+                return;
+            }
+            Tree::LayoutUndo | Tree::LayoutRedo | Tree::None => return,
+        };
+        if history == History::Moves {
+            self.ledger.rollback = None;
+        }
+        for &order in redo {
+            self.ledger.end(history, order, "replaced", t.order);
+        }
+        if let Change::Protection { before, after } = change {
+            if after.iter().any(|orbit| !before.contains(orbit)) {
+                self.ledger.undo_releases.insert(t.order);
+            }
+            if before.iter().any(|orbit| !after.contains(orbit)) {
+                self.ledger.redo_releases.insert(t.order);
+            }
+        }
+        let witness = matches!(tree, Tree::Push { node: Some(_), .. }).then(|| Witness {
+            literal: t.literal.clone(),
+            pre: t.pre.clone(),
+            post: t.post.clone(),
+        });
+        let entry = Entry { class: class(t), row: t.row.clone(), caller: t.caller.clone(), witness, ended: None };
+        self.ledger.entries_mut(history).insert(t.order, entry);
+    }
+
+    fn gesture(&self, t: &Transaction) -> Option<Gesture> {
+        if t.row != ROLLBACK_ROW {
+            return None;
+        }
+        let (gesture, landed, of) = rollback_step(&t.command)?;
+        let direction = if t.kind == TransactionKind::Undo { Direction::Undo } else { Direction::Redo };
+        // The stack still includes this step. Locate the original destination
+        // here, before an unrelated record write could cut a stack on replay.
+        let stack = self.stack(History::Moves, direction);
+        let target = usize::try_from(of - landed + 1).ok().and_then(|left| {
+            let at = stack.len().checked_sub(left)?;
+            Some(match direction {
+                Direction::Undo => at.checked_sub(1).map_or(0, |i| stack[i]),
+                Direction::Redo => stack[at],
+            })
+        });
+        Some(Gesture { order: t.order, name: gesture.into(), direction, landed, of, target })
+    }
+
+    fn reading(&self) -> Value {
+        object([
+            ("session", text(&self.revision.session)),
+            ("epoch", number(self.revision.epoch)),
+            ("order", number(self.order)),
+        ])
+    }
+
+    fn check_reading(&self, at: &Value) -> Result<(), Error> {
+        if at.as_object().is_none_or(|fields| fields.len() != 3)
+            || at.get("session").and_then(Value::as_str).is_none()
+            || natural(at, "epoch").is_none()
+            || natural(at, "order").is_none()
+        {
+            return Err(form());
+        }
+        if *at != self.reading() {
+            return Err(Error::new(code::REVISION_CHANGED, "the history reading changed"));
+        }
+        Ok(())
+    }
+
+    /// Read {history: "moves" | "layout", limit, before, at}. Begin with
+    /// null before and at. Continue with the previous page's next (exclusive
+    /// stable number) and reading. No cursor survives another action or epoch.
+    pub fn history_page(&self, request: &Value) -> Result<Value, Error> {
+        if request.as_object().is_none_or(|fields| fields.len() != 4) {
+            return Err(form());
+        }
+        let history = list(request)?;
+        let limit = natural(request, "limit").filter(|n| (1..=PAGE_LIMIT).contains(n)).ok_or_else(form)?;
+        let at = request.get("at").ok_or_else(form)?;
+        if *at != Value::Null {
+            self.check_reading(at)?;
+        }
+        let entries = self.ledger.entries(history);
+        let before = match request.get("before") {
+            Some(Value::Null) => u64::MAX,
+            _ if *at == Value::Null => return Err(form()),
+            _ => {
+                let cursor = natural(request, "before").ok_or_else(form)?;
+                if !entries.contains_key(&cursor) {
+                    return Err(gone());
+                }
+                cursor
+            }
+        };
+        let top = |direction| self.stack(history, direction).last().copied().unwrap_or(0);
+        let head = top(Direction::Undo);
+        let mut position = BTreeMap::from([
+            ("entry".into(), number(head)),
+            ("undo".into(), self.step_action(history, Direction::Undo, head)),
+            ("redo".into(), self.step_action(history, Direction::Redo, top(Direction::Redo))),
+        ]);
+        if history == History::Moves {
+            position.insert("start".into(), self.roll_action(0));
+            position.insert("inside".into(), place(self.head_entry()));
+        }
+        let mut page = object([
+            ("version", number(1)),
+            ("history", request.get("history").unwrap().clone()),
+            ("reading", self.reading()),
+            ("revision", self.revision.to_json()),
+            ("head", Value::Object(position)),
+            ("rollback", if history == History::Moves { self.gesture_json() } else { Value::Null }),
+            ("entries", Value::Array(Vec::new())),
+            ("next", number(i64::MAX as u64)),
+        ]);
+        // Reserve the longest cursor first. Account for escaping, UTF-8 and
+        // commas exactly; never truncate a field or advance past an omitted push.
+        let mut bytes = page.canonical().len();
+        let mut records = Vec::new();
+        let mut last = None;
+        let mut iter = entries.range(..before).rev().peekable();
+        while let Some(&(&order, entry)) = iter.peek() {
+            if records.len() == limit as usize {
+                break;
+            }
+            let value = self.entry_json(history, head, order, entry);
+            bytes += value.canonical().len() + usize::from(!records.is_empty());
+            if bytes > PAGE_BYTES {
+                break;
+            }
+            records.push(value);
+            last = Some(order);
+            iter.next();
+        }
+        let next = if iter.peek().is_some() {
+            number(last.ok_or_else(too_large)?)
+        } else {
+            if bytes > PAGE_BYTES {
+                return Err(too_large());
+            }
+            Value::Null
+        };
+        if let Value::Object(fields) = &mut page {
+            fields.insert("next".into(), next);
+            fields.insert("entries".into(), Value::Array(records));
+        }
+        Ok(page)
+    }
+
+    fn gesture_json(&self) -> Value {
+        let Some(g) = &self.ledger.rollback else { return Value::Null };
+        let direction = if g.direction == Direction::Undo { "undo" } else { "redo" };
+        object([
+            ("class", text("rollback")),
+            ("order", number(g.order)),
+            ("gesture", text(&g.name)),
+            ("direction", text(direction)),
+            ("landed", number(g.landed)),
+            ("of", number(g.of)),
+            ("target", g.target.map_or(Value::Null, number)),
+            (
+                "resume",
+                match g.target {
+                    Some(target) if g.landed < g.of => self.roll_action(target),
+                    _ => Value::Null,
+                },
+            ),
+        ])
+    }
+
+    fn entry_json(&self, history: History, head: u64, order: u64, entry: &Entry) -> Value {
+        // Within the surviving branch pushes are strictly increasing. Cuts
+        // can leave holes, so never count back from the head to make a hint.
+        let state = entry.ended.map_or(if order <= head { "applied" } else { "undone" }, |(state, _)| state);
+        let node = self.nodes.get(&order);
+        let letters = node.map_or(0, |n| n.recipe.as_ref().map_or(n.twists.len(), Recipe::primitive_count));
+        let event = text(&format!("e{order}"));
+        let witness = entry.witness.as_ref().map_or(Value::Null, |w| {
+            object([
+                ("event", event.clone()),
+                ("literal", if w.literal.is_empty() { Value::Null } else { text(&w.literal) }),
+                ("pre", text(&w.pre)),
+                ("post", text(&w.post)),
+            ])
+        });
+        let mut actions = BTreeMap::from([
+            ("undo".into(), self.step_action(history, Direction::Undo, order)),
+            ("redo".into(), self.step_action(history, Direction::Redo, order)),
+        ]);
+        if history == History::Moves {
+            actions.insert("rollback".into(), self.roll_action(order));
+            actions.insert("partial".into(), self.partial_action(order, None));
+            actions.insert("copy".into(), self.word_action(order, false, false));
+            actions.insert("preview".into(), self.word_action(order, true, false));
+            actions.insert("save".into(), unavailable(NO_SAVE));
+            actions.insert("branch".into(), unavailable(NO_BRANCH));
+        }
+        object([
+            ("entry", number(order)),
+            ("event", event),
+            ("class", text(entry.class)),
+            ("row", text(&entry.row)),
+            ("caller", entry.caller.to_json()),
+            ("time", text("not recorded")),
+            ("origin", text("not recorded")),
+            ("aids", text("not recorded")),
+            ("state", text(state)),
+            ("ended_by", entry.ended.map_or(Value::Null, |(_, by)| number(by))),
+            ("letters", number(letters as u64)),
+            ("witness", witness),
+            ("partial", place(node.and_then(|n| n.partial))),
+            ("actions", Value::Object(actions)),
+        ])
+    }
+
+    /// Resolve {history, at, entry, action, move?} against a fresh reading.
+    /// "undo" and "redo" are single steps. "rollback" undoes to an earlier
+    /// entry or rolls forward to a redo entry. Zero is only a rollback to
+    /// the start. The host still routes an opening undo through lifecycle
+    /// (only it knows whether a previous solve exists). For partial undo, move defaults
+    /// to one letter back. Copy returns the recorded recipe directly. Preview
+    /// returns only a draft, never a token or permission to execute it.
+    ///
+    /// The shell sends only row and args. If confirm is true, it must first
+    /// ask the solver, then add confirm:true to args before minting a token.
+    /// The row rechecks every hint (UNDO_SUPERSEDED), revision and protection.
+    pub fn history_action(&self, request: &Value) -> Result<Value, Error> {
+        let history = list(request)?;
+        let order = natural(request, "entry").ok_or_else(form)?;
+        let action = request.get("action").and_then(Value::as_str).ok_or_else(form)?;
+        let keep = match request.get("move") {
+            None => None,
+            Some(_) if action == "partial" => Some(natural(request, "move").ok_or_else(form)?),
+            _ => return Err(form()),
+        };
+        if request.as_object().unwrap().len() != 4 + usize::from(keep.is_some()) {
+            return Err(form());
+        }
+        self.check_reading(request.get("at").ok_or_else(form)?)?;
+        if order == 0 {
+            return match (history, action) {
+                (History::Moves, "rollback") => Ok(self.roll_action(0)),
+                _ => Err(gone()),
+            };
+        }
+        if !self.ledger.entries(history).contains_key(&order) {
+            return Err(gone());
+        }
+        Ok(match action {
+            "undo" => self.step_action(history, Direction::Undo, order),
+            "redo" => self.step_action(history, Direction::Redo, order),
+            _ if history == History::Layout => return Err(form()),
+            "rollback" => self.roll_action(order),
+            "partial" => self.partial_action(order, keep),
+            "copy" | "preview" => self.word_action(order, action == "preview", true),
+            "save" => unavailable(NO_SAVE),
+            "branch" => unavailable(NO_BRANCH),
+            _ => return Err(form()),
+        })
+    }
+
+    fn step_action(&self, history: History, direction: Direction, order: u64) -> Value {
+        let Some(hint) = self.hint(history, direction).filter(|h| h.target == order) else {
+            return unavailable(code::UNDO_SUPERSEDED);
+        };
+        let (row, confirm) = match (history, direction) {
+            (History::Moves, Direction::Undo) => ("session.undo", self.ledger.undo_releases.contains(&order)),
+            (History::Moves, Direction::Redo) => ("session.redo", self.ledger.redo_releases.contains(&order)),
+            (History::Layout, Direction::Undo) => (LAYOUT_UNDO_ROW, false),
+            (History::Layout, Direction::Redo) => (LAYOUT_REDO_ROW, false),
+        };
+        self.press_action(row, object([("hint", hint.to_json())]), confirm)
+    }
+
+    fn roll_action(&self, target: u64) -> Value {
+        let head = self.undo.last().copied().unwrap_or(0);
+        if target == head || (target != 0 && self.ledger.moves.get(&target).is_none_or(|e| e.ended.is_some())) {
+            return unavailable(code::UNDO_SUPERSEDED);
+        }
+        // Undo excludes its destination; redo includes it. A single press
+        // confirms all releases, even if a later step restores protection.
+        let confirm = if target < head {
+            self.ledger.undo_releases.range(target + 1..=head).next().is_some()
+        } else {
+            self.ledger.redo_releases.range(head + 1..=target).next().is_some()
+        };
+        let hint = ActionHint { order: self.order, target };
+        self.press_action(ROLLBACK_ROW, object([("hint", hint.to_json())]), confirm)
+    }
+
+    fn press_action(&self, row: &str, args: Value, confirm: bool) -> Value {
+        if let Err(error) = self.availability(row) {
+            return unavailable(error.code);
+        }
+        object([("row", text(row)), ("args", args), ("confirm", Value::Bool(confirm))])
+    }
+
+    fn partial_action(&self, order: u64, keep: Option<u64>) -> Value {
+        if self.jumbled.is_some() {
+            return unavailable(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+        }
+        let Some((_, applied)) = self.head_entry().filter(|&(entry, n)| entry == order && n > 0) else {
+            return unavailable(code::UNDO_SUPERSEDED);
+        };
+        let keep = keep.unwrap_or(applied as u64 - 1);
+        if keep >= applied as u64 {
+            return unavailable(code::UNDO_SUPERSEDED);
+        }
+        // A later workspace action may have protected an orbit of this
+        // word. Only the selected suffix matters, even under Net. The
+        // actual press still rechecks the token, revision, hash and policy.
+        if !self.protected.orbits().is_empty() {
+            if let Err(error) = self.partial_allowed(order, applied, keep as usize) {
+                return unavailable(error.code);
+            }
+        }
+        let args = object([("entry", number(order)), ("move", number(keep))]);
+        self.press_action(PARTIAL_UNDO_ROW, args, false)
+    }
+
+    fn partial_allowed(&self, entry: u64, applied: usize, keep: usize) -> Result<(), Error> {
+        self.availability(PARTIAL_UNDO_ROW)?;
+        let recipe = self.partial_recipe(entry, applied, keep)?;
+        let protection = match self.policy {
+            ProtectionMode::Strict => self.kernel.strict_protection(&recipe, &self.protected)?,
+            ProtectionMode::Net => {
+                let effect = self.kernel.effect(&recipe).map_err(kernel_error)?;
+                self.kernel.protection(&effect, &self.protected)
+            }
+        };
+        if protection.verdict == Verdict::Moves {
+            return Err(Error::new(code::ORBIT_WOULD_MOVE, c600_kernel::PROTECTED_MESSAGE));
+        }
+        Ok(())
+    }
+
+    fn word_action(&self, order: u64, preview: bool, expand: bool) -> Value {
+        let Some(recipe) = self.nodes.get(&order).and_then(|node| node.recipe.as_ref()) else {
+            return unavailable("No retained word for this entry.");
+        };
+        if preview {
+            if self.explore() {
+                return unavailable(code::COMMITS_PAUSED);
+            }
+            if let Err(error) = self.availability("operation.preview") {
+                return unavailable(error.code);
+            }
+        }
+        match (expand, preview) {
+            (false, false) => object([("entry", number(order))]),
+            (false, true) => object([("entry", number(order)), ("row", text("operation.preview"))]),
+            (true, false) => object([("recipe", Value::Array(steps_json(recipe, false)))]),
+            (true, true) => {
+                let args = crate::draft_args(&Value::Array(steps_json(recipe, false)));
+                object([("row", text("operation.preview")), ("args", args)])
+            }
+        }
+    }
+}
+
+fn list(request: &Value) -> Result<History, Error> {
+    match request.get("history").and_then(Value::as_str) {
+        Some("moves") => Ok(History::Moves),
+        Some("layout") => Ok(History::Layout),
+        _ => Err(form()),
+    }
+}
+
+fn place(inside: Option<(u64, usize)>) -> Value {
+    inside
+        .map_or(Value::Null, |(entry, applied)| object([("entry", number(entry)), ("applied", number(applied as u64))]))
+}
+
+fn natural(request: &Value, field: &str) -> Option<u64> {
+    u64::try_from(request.get(field)?.as_i64()?).ok()
+}
+
+fn number(n: u64) -> Value {
+    Value::Int(n as i64)
+}
+
+fn text(value: &str) -> Value {
+    Value::String(value.into())
+}
+
+fn unavailable(reason: &str) -> Value {
+    object([("unavailable", text(reason))])
+}
+
+fn form() -> Error {
+    Error::new(code::ARGUMENT_FORM, "invalid history request")
+}
+
+fn gone() -> Error {
+    Error::new(code::REVISION_GONE, "no such entry in this history")
+}
+
+fn too_large() -> Error {
+    Error::new(code::BUDGET_CEILING, "a history header exceeds the page byte limit")
+}

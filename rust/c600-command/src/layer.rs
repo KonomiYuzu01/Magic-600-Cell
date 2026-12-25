@@ -162,6 +162,8 @@ use crate::workspace::{
 };
 
 mod documents;
+#[path = "history.rs"]
+pub mod history;
 mod lifecycle;
 mod names;
 mod playback;
@@ -973,6 +975,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     nodes: BTreeMap<u64, Node>,
     head: u64,
     changes: BTreeMap<u64, Change>,
+    ledger: history::Ledger,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// ADR-D01.14's layout history: the undo and redo stacks of the completions whose row's undo class is `layout`
@@ -1116,6 +1119,7 @@ impl<S: Store> CommandLayer<S> {
             nodes: BTreeMap::from([(0, start)]),
             head: 0,
             changes: BTreeMap::new(),
+            ledger: history::Ledger::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -2806,7 +2810,7 @@ impl<S: Store> CommandLayer<S> {
                     None => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
-            EXPLORE_ROW | FIND_ROW => Ok(()),
+            EXPLORE_ROW | FIND_ROW | history::ROW => Ok(()),
             OBJECT_COPY_ROW => self.object_copy_gates(),
             ONE_KEY_ROW => {
                 if self.commit_held {
@@ -3187,6 +3191,7 @@ impl<S: Store> CommandLayer<S> {
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
+            history::ROW => Ok((None, Status::Accepted)),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
@@ -3971,6 +3976,7 @@ impl<S: Store> CommandLayer<S> {
         }
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
         self.desk.follow(&transaction);
+        self.follow_history(&transaction, &tree);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -4045,6 +4051,7 @@ impl<S: Store> CommandLayer<S> {
         undo.retain(|order| !dropped.contains(order));
         redo.retain(|order| !dropped.contains(order));
         for order in dropped {
+            self.ledger.end(history, order, "overwritten", self.order);
             self.changes.remove(&order);
         }
     }

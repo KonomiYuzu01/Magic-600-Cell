@@ -1,0 +1,749 @@
+//! P4-07. The public history read is rebuilt from admitted transactions, even with no receipt feed.
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+use c600_command::{
+    code, draft_args, CommandLayer, Direction, Error, HeadlessFrames, JobOutput, MemoryStore, Overlay, Provenance,
+    Receipt, RecordValue, Secret, Shell, Status, Table, RECORD_ROW,
+};
+use c600_kernel::json::{self, object, Value};
+use c600_kernel::Kernel;
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn kernel() -> Arc<Kernel> {
+    static KERNEL: OnceLock<Arc<Kernel>> = OnceLock::new();
+    KERNEL.get_or_init(|| Arc::new(Kernel::load(&repository().join("assets")).unwrap())).clone()
+}
+
+fn secret() -> Secret {
+    Secret::fixed([7; 32])
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn word(moves: &[i64]) -> Value {
+    Value::Array(vec![object([
+        ("kind", text("word")),
+        ("moves", Value::Array(moves.iter().copied().map(Value::Int).collect())),
+    ])])
+}
+
+struct Reader;
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn admit(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+struct Fixture {
+    layer: CommandLayer,
+    shell: Shell,
+    frames: HeadlessFrames,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let k = kernel();
+        let layer = CommandLayer::new(
+            k.clone(),
+            Table::h08().with_drafts(),
+            secret(),
+            MemoryStore::default(),
+            "s1",
+            k.solved(),
+            k.protected_set(&[]).unwrap(),
+        );
+        let mut f = Self { layer, shell: Shell::new(secret(), "shell"), frames: HeadlessFrames::new() };
+        f.serve();
+        f
+    }
+
+    fn serve(&mut self) {
+        self.layer.set_provenance(Box::new(Reader));
+        self.layer.serve_row("theme.select", Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap();
+    }
+
+    fn reopen(&mut self) {
+        self.layer =
+            CommandLayer::open(kernel(), Table::h08().with_drafts(), secret(), self.layer.store().clone()).unwrap();
+        assert_eq!(self.layer.recovery(), None);
+        self.serve();
+    }
+
+    fn invoke(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    fn ok(&mut self, row: &str, args: Value) -> Receipt {
+        let receipt = self.invoke(row, args);
+        assert_eq!(receipt.status.code(), None, "{row} {:?}", receipt.status);
+        receipt
+    }
+
+    fn commit(&mut self, moves: &[i64]) {
+        let Status::Running(id) = self.ok("operation.preview", draft_args(&word(moves))).status else { panic!() };
+        assert_eq!(self.layer.run_jobs(), 1);
+        self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+        assert!(matches!(
+            self.ok("operation.execute", object([("preview", Value::Int(id as i64))])).status,
+            Status::Committed(_)
+        ));
+    }
+
+    fn layout(&mut self, name: &str) {
+        let Status::Running(job) = self.ok("theme.select", object([("family", text("dawn"))])).status else { panic!() };
+        assert_eq!(self.layer.take_program_job().unwrap().job, job);
+        let record = RecordValue { payload: text("dawn"), provenance: "block".into() };
+        let records = [(name.into(), record)].into_iter().collect();
+        let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+        let done = self.layer.finish_program_job_with(job, Ok(output)).unwrap();
+        assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
+    }
+
+    fn write(&mut self, name: &str) {
+        self.ok(
+            RECORD_ROW,
+            object([("record", text(name)), ("payload", text("macro at 12:00")), ("provenance", text("block"))]),
+        );
+    }
+
+    fn step(&mut self, row: &str) {
+        let direction = if row.ends_with(".undo") { Direction::Undo } else { Direction::Redo };
+        let hint = if row.starts_with("layout.") {
+            self.layer.layout_hint(direction)
+        } else {
+            self.layer.undo_hint(direction)
+        };
+        self.ok(row, object([("hint", hint.unwrap().to_json())]));
+    }
+
+    #[track_caller]
+    fn query(&mut self) {
+        let status = self.invoke("session.history", object([])).status;
+        assert!(matches!(status, Status::Accepted), "{status:?}");
+    }
+}
+
+fn get<'a>(mut value: &'a Value, path: &str) -> &'a Value {
+    for field in path.split('.') {
+        value = value.get(field).unwrap_or_else(|| panic!("missing {field} in {}", value.canonical()));
+    }
+    value
+}
+
+fn request(history: &str, limit: i64, before: Value, at: Value) -> Value {
+    object([("history", text(history)), ("limit", Value::Int(limit)), ("before", before), ("at", at)])
+}
+
+fn page(layer: &CommandLayer, history: &str) -> Value {
+    layer.history_page(&request(history, 200, Value::Null, Value::Null)).unwrap()
+}
+
+fn entries(page: &Value) -> &[Value] {
+    get(page, "entries").as_array().unwrap()
+}
+
+fn entry(page: &Value, order: i64) -> &Value {
+    entries(page).iter().find(|e| get(e, "entry") == &Value::Int(order)).unwrap()
+}
+
+fn select(page: &Value, order: i64, action: &str) -> Value {
+    object([
+        ("history", get(page, "history").clone()),
+        ("at", get(page, "reading").clone()),
+        ("entry", Value::Int(order)),
+        ("action", text(action)),
+    ])
+}
+
+fn with(mut value: Value, key: &str, field: Value) -> Value {
+    let Value::Object(fields) = &mut value else { panic!() };
+    fields.insert(key.into(), field);
+    value
+}
+
+impl Fixture {
+    fn resolve(&self, page: &Value, order: i64, action: &str) -> Value {
+        self.layer.history_action(&select(page, order, action)).unwrap()
+    }
+
+    fn send(&mut self, action: &Value, confirm: bool) -> Receipt {
+        let row = get(action, "row").as_str().unwrap();
+        let mut args = get(action, "args").clone();
+        if confirm {
+            assert_eq!(get(action, "confirm"), &Value::Bool(true));
+            args = with(args, "confirm", Value::Bool(true));
+        }
+        println!("ACTION {row} {}", args.canonical());
+        self.invoke(row, args)
+    }
+
+    fn protect(&mut self, orbits: &[i64]) {
+        let set = Value::Array(orbits.iter().copied().map(Value::Int).collect());
+        self.ok("protection.orbit.set", object([("orbits", set), ("confirm", Value::Bool(true))]));
+    }
+}
+
+#[test]
+fn mixed_session_reopens_with_both_redo_stacks() {
+    let mut f = Fixture::new();
+    f.commit(&[1, 2, 3]); // 1
+    f.layout("theme"); // 2
+    f.write("note"); // 3
+    f.step("session.undo"); // 4
+    f.commit(&[2]); // 5 replaces 3
+    f.layout("density"); // 6
+    f.step("layout.undo"); // 7
+    f.step("session.undo"); // 8
+    let live = [page(&f.layer, "moves"), page(&f.layer, "layout")];
+    f.reopen();
+    f.query();
+    let moves = page(&f.layer, "moves");
+    let layout = page(&f.layer, "layout");
+    let expected = [
+        vec![(5, "word", "undone", 1), (3, "record", "replaced", 0), (1, "word", "applied", 3)],
+        vec![(6, "workspace", "undone", 0), (2, "workspace", "applied", 0)],
+    ];
+    for (i, p) in [&moves, &layout].into_iter().enumerate() {
+        assert_eq!(get(p, "version"), &Value::Int(1));
+        assert_eq!(get(p, "revision"), &f.layer.revision().to_json());
+        assert_eq!(get(p, "reading.order"), &Value::Int(8));
+        assert_ne!(get(p, "reading"), get(&live[i], "reading"));
+        assert_eq!(get(p, "head"), get(&live[i], "head"));
+        assert_eq!(entries(p), entries(&live[i]));
+        assert_eq!(entries(p).len(), expected[i].len());
+        for (e, &(order, class, state, letters)) in entries(p).iter().zip(&expected[i]) {
+            let t = &f.layer.store().log[order as usize - 1];
+            assert_eq!(get(e, "entry"), &Value::Int(order));
+            assert_eq!(get(e, "event"), &text(&t.event));
+            assert_eq!(get(e, "row"), &text(&t.row));
+            assert_eq!(get(e, "class"), &text(class));
+            assert_eq!(get(e, "caller"), &t.caller.to_json());
+            assert_eq!(get(e, "state"), &text(state));
+            assert_eq!(get(e, "letters"), &Value::Int(letters));
+            if letters > 0 {
+                assert_eq!(
+                    get(e, "witness"),
+                    &object([
+                        ("event", text(&t.event)),
+                        ("literal", text(&t.literal)),
+                        ("pre", text(&t.pre)),
+                        ("post", text(&t.post))
+                    ])
+                );
+            } else {
+                assert_eq!(get(e, "witness"), &Value::Null);
+            }
+        }
+    }
+    assert_eq!(get(entry(&moves, 3), "ended_by"), &Value::Int(5));
+    assert_eq!(get(entry(&moves, 3), "actions.rollback.unavailable"), &text(code::UNDO_SUPERSEDED));
+    assert_eq!(get(&moves, "head.entry"), &Value::Int(1));
+    assert_eq!(get(&layout, "head.entry"), &Value::Int(2));
+    assert_eq!(get(&moves, "head.redo.args.hint.target"), &Value::Int(5));
+    assert_eq!(get(&layout, "head.redo.args.hint.target"), &Value::Int(6));
+    assert!(get(entry(&layout, 6), "actions").get("rollback").is_none());
+    let stale = f.resolve(&moves, 5, "redo");
+    assert!(matches!(f.send(get(&layout, "head.redo"), false).status, Status::Committed(_)));
+    assert_eq!(f.send(&stale, false).status.code(), Some(code::UNDO_SUPERSEDED));
+    let layout = page(&f.layer, "layout");
+    assert!(matches!(f.send(get(&layout, "head.undo"), false).status, Status::Committed(_)));
+    let moves = page(&f.layer, "moves");
+    assert!(matches!(f.send(get(&moves, "head.redo"), false).status, Status::Committed(_)));
+    assert_eq!(f.layer.head_entry(), Some((5, 1)));
+}
+
+#[test]
+fn missing_provenance_and_record_cuts() {
+    let mut f = Fixture::new();
+    f.write("shared");
+    f.layout("shared");
+    f.step("layout.undo");
+    f.write("shared");
+    f.commit(&[1, 2]);
+    f.reopen();
+    f.query();
+    let moves = page(&f.layer, "moves");
+    let layout = page(&f.layer, "layout");
+    for (e, by) in [(entry(&moves, 1), 2), (entry(&layout, 2), 4)] {
+        assert_eq!(get(e, "state"), &text("overwritten"));
+        assert_eq!(get(e, "ended_by"), &Value::Int(by));
+        assert_eq!(get(e, "actions.redo.unavailable"), &text(code::UNDO_SUPERSEDED));
+    }
+    for e in entries(&moves).iter().chain(entries(&layout)) {
+        for key in ["origin", "time", "aids"] {
+            assert_eq!(get(e, key), &text("not recorded"));
+        }
+    }
+    assert!(!moves.canonical().contains("macro at 12:00"));
+    assert_eq!(get(entry(&moves, 5), "class"), &text("word"));
+    assert_eq!(get(entry(&moves, 4), "class"), &text("record"));
+}
+
+#[test]
+fn pages_are_bounded_and_revision_bound() {
+    use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
+    let mut f = Fixture::new();
+    f.query();
+    for _ in 0..205 {
+        f.write("note");
+    }
+    let first = page(&f.layer, "moves");
+    assert!(entries(&first).len() < PAGE_LIMIT as usize, "byte ceiling must bind here");
+    let at = get(&first, "reading").clone();
+    let next = get(&first, "next").clone();
+    let mut p = first;
+    let mut seen = Vec::new();
+    loop {
+        assert!(p.canonical().len() <= PAGE_BYTES);
+        seen.extend(entries(&p).iter().map(|e| get(e, "entry").as_i64().unwrap()));
+        let cursor = get(&p, "next");
+        if *cursor == Value::Null {
+            break;
+        }
+        assert_eq!(cursor.as_i64(), seen.last().copied());
+        p = f.layer.history_page(&request("moves", 13, cursor.clone(), at.clone())).unwrap();
+        assert!(entries(&p).len() <= 13);
+    }
+    assert_eq!(seen, (1..=205).rev().collect::<Vec<_>>());
+    let valid = request("moves", 2, next.clone(), at.clone());
+    for invalid in [
+        with(valid.clone(), "history", text("other")),
+        with(valid.clone(), "at", Value::Null),
+        with(valid.clone(), "limit", Value::Int(0)),
+        with(valid.clone(), "limit", Value::Int(PAGE_LIMIT as i64 + 1)),
+        with(valid.clone(), "more", Value::Null),
+        with(valid.clone(), "before", Value::Int(-1)),
+    ] {
+        assert_eq!(f.layer.history_page(&invalid).unwrap_err().code, code::ARGUMENT_FORM);
+    }
+    assert_eq!(f.layer.history_page(&request("layout", 1, next, at)).unwrap_err().code, code::REVISION_GONE);
+    f.layout("theme");
+    assert_eq!(f.layer.history_page(&valid).unwrap_err().code, code::REVISION_CHANGED);
+    assert_eq!(f.layer.history_action(&select(&p, 1, "rollback")).unwrap_err().code, code::REVISION_CHANGED);
+    let now = page(&f.layer, "moves");
+    f.layer.restart(secret());
+    assert_eq!(
+        f.layer.history_page(&with(valid, "at", get(&now, "reading").clone())).unwrap_err().code,
+        code::REVISION_CHANGED
+    );
+}
+
+// The oracle uses a chronological vector and a cursor per list. It never
+// looks at the layer's receipts, journal, stacks or hints to predict a step.
+#[derive(Default)]
+struct Line {
+    all: Vec<i64>,
+    branch: Vec<i64>,
+    replaced: std::collections::BTreeMap<i64, i64>,
+    cursor: usize,
+}
+
+impl Line {
+    fn push(&mut self, order: i64) {
+        for retired in self.branch.drain(self.cursor..) {
+            self.replaced.insert(retired, order);
+        }
+        self.branch.push(order);
+        self.all.push(order);
+        self.cursor += 1;
+    }
+
+    fn check(&self, layer: &CommandLayer, history: &str, order: i64) {
+        let p = page(layer, history);
+        assert_eq!(get(&p, "reading.order"), &Value::Int(order));
+        let applied = &self.branch[..self.cursor];
+        let undo = applied.last().copied();
+        let redo = self.branch.get(self.cursor).copied();
+        assert_eq!(get(&p, "head.entry"), &Value::Int(undo.unwrap_or(0)));
+        assert_eq!(entries(&p).len(), self.all.len());
+        for (&id, e) in self.all.iter().rev().zip(entries(&p)) {
+            let state = if self.replaced.contains_key(&id) {
+                "replaced"
+            } else if applied.contains(&id) {
+                "applied"
+            } else {
+                "undone"
+            };
+            assert_eq!(get(e, "entry"), &Value::Int(id));
+            assert_eq!(get(e, "state"), &text(state));
+            assert_eq!(get(e, "ended_by"), &self.replaced.get(&id).copied().map_or(Value::Null, Value::Int));
+            for (name, enabled) in [
+                ("undo", undo == Some(id)),
+                ("redo", redo == Some(id)),
+                ("rollback", history == "moves" && state != "replaced" && undo != Some(id)),
+            ] {
+                let a = get(e, "actions").get(name);
+                if enabled {
+                    assert_eq!(
+                        get(a.unwrap(), "args.hint"),
+                        &object([("order", Value::Int(order)), ("target", Value::Int(id))])
+                    );
+                } else {
+                    assert!(a.is_none_or(|value| value.get("unavailable").is_some()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sequences_match_an_independent_model() {
+    for mut seed in [13_u64, 741, 6174] {
+        let mut f = Fixture::new();
+        f.query();
+        let mut lines = [Line::default(), Line::default()];
+        let mut order = 0;
+        for n in 0..64 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let index = ((seed >> 32) & 1) as usize;
+            let line = &mut lines[index];
+            let press = |id| object([("hint", object([("order", Value::Int(order)), ("target", Value::Int(id))]))]);
+            match (seed >> 34) % 8 {
+                0..=2 if line.cursor > 0 => {
+                    line.cursor -= 1;
+                    f.ok(["session.undo", "layout.undo"][index], press(line.branch[line.cursor]));
+                    order += 1;
+                }
+                3 if line.cursor < line.branch.len() => {
+                    f.ok(["session.redo", "layout.redo"][index], press(line.branch[line.cursor]));
+                    line.cursor += 1;
+                    order += 1;
+                }
+                4 if index == 0 && !line.branch.is_empty() => {
+                    let dest = (seed >> 40) as usize % (line.branch.len() + 1);
+                    if dest != line.cursor {
+                        let target = line.branch[..dest].last().copied().unwrap_or(0);
+                        f.ok("session.rollback", press(target));
+                        order += line.cursor.abs_diff(dest) as i64;
+                        line.cursor = dest;
+                    }
+                }
+                op => {
+                    if index == 1 {
+                        f.layout("theme");
+                    } else if op == 5 {
+                        f.commit(&[1, 2]);
+                    } else {
+                        f.write("notes");
+                    }
+                    order += 1;
+                    line.push(order);
+                }
+            }
+            if n % 23 == 22 {
+                f.reopen();
+            }
+            lines[0].check(&f.layer, "moves", order);
+            lines[1].check(&f.layer, "layout", order);
+        }
+    }
+}
+
+#[test]
+fn actions_use_exact_arguments_and_require_confirmation() {
+    let mut f = Fixture::new();
+    f.commit(&[1, 2, 3]);
+    f.query();
+    let p = page(&f.layer, "moves");
+    println!("PAGE {}", p.canonical());
+    println!("REQUEST {}", request("moves", 200, Value::Null, Value::Null).canonical());
+    println!("COPY REQUEST {}", select(&p, 1, "copy").canonical());
+    println!("PREVIEW REQUEST {}", select(&p, 1, "preview").canonical());
+    let copy = f.resolve(&p, 1, "copy");
+    println!("COPY {}", copy.canonical());
+    assert_eq!(get(&copy, "recipe"), &word(&[1, 2, 3]));
+    for action in ["branch", "save"] {
+        assert!(get(&f.resolve(&p, 1, action), "unavailable").as_str().unwrap().contains("not built"));
+    }
+    let stale = f.resolve(&p, 0, "rollback");
+    f.protect(&[0]); // 2
+    f.protect(&[]); // 3
+    f.write("note"); // 4
+    assert_eq!(f.send(&stale, false).status.code(), Some(code::UNDO_SUPERSEDED));
+    let p = page(&f.layer, "moves");
+    let rollback = f.resolve(&p, 1, "rollback");
+    assert_eq!(&rollback, get(entry(&p, 1), "actions.rollback"));
+    assert_eq!(get(&rollback, "confirm"), &Value::Bool(true));
+    assert_eq!(get(&f.resolve(&p, 2, "rollback"), "confirm"), &Value::Bool(false));
+    assert_eq!(get(&p, "head.undo.confirm"), &Value::Bool(false));
+    // Undoing the record and restoring the protected set succeed. The
+    // unconfirmed release stops the gesture with exactly two of three durable.
+    f.send(&rollback, false);
+    assert_eq!(f.layer.rollback().unwrap().landed, 2);
+    f.reopen();
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(&p, "rollback.landed"), &Value::Int(2));
+    assert_eq!(get(&p, "rollback.of"), &Value::Int(3));
+    assert_eq!(get(&p, "rollback.target"), &Value::Int(1));
+    assert_eq!(get(&p, "rollback.resume"), &f.resolve(&p, 1, "rollback"));
+    assert_eq!(get(&p, "head.undo.confirm"), &Value::Bool(true));
+    assert_eq!(get(&p, "head.redo.confirm"), &Value::Bool(true));
+    assert_eq!(f.send(get(&p, "head.undo"), false).status.code(), Some(code::CONFIRMATION_REQUIRED));
+    assert!(matches!(f.send(get(&p, "rollback.resume"), true).status, Status::Committed(_)));
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(&p, "rollback.landed"), &Value::Int(1));
+    assert_eq!(get(&p, "rollback.resume"), &Value::Null);
+    let forward = f.resolve(&p, 4, "rollback");
+    assert_eq!(get(&forward, "confirm"), &Value::Bool(true));
+    assert!(matches!(f.send(&forward, true).status, Status::Committed(_)));
+    assert_eq!(f.layer.rollback().unwrap().landed, 3);
+    let p = page(&f.layer, "moves");
+    assert!(matches!(f.send(get(&p, "head.undo"), false).status, Status::Committed(_)));
+    let p = page(&f.layer, "moves");
+    assert!(matches!(f.send(get(&p, "head.undo"), false).status, Status::Committed(_)));
+    let p = page(&f.layer, "moves");
+    assert!(matches!(f.send(get(&p, "head.redo"), true).status, Status::Committed(_)));
+    let p = page(&f.layer, "moves");
+    assert!(matches!(f.send(get(&p, "head.start"), true).status, Status::Committed(_)));
+    assert_eq!(f.layer.head_entry(), None);
+    f.commit(&[4]);
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(entry(&p, 1), "state"), &text("replaced"));
+    assert_eq!(f.resolve(&p, 1, "copy"), copy);
+    let preview = f.resolve(&p, 1, "preview");
+    assert_eq!(get(&preview, "args"), &draft_args(&word(&[1, 2, 3])));
+    let pos = f.layer.position();
+    assert!(matches!(f.send(&preview, false).status, Status::Running(_)));
+    assert_eq!(get(&f.resolve(&p, 1, "preview"), "unavailable"), &text(code::LANE_FULL));
+    assert_eq!(f.layer.run_jobs(), 1);
+    assert_eq!(f.layer.position(), pos);
+    assert_eq!(f.layer.preview().unwrap().literal, f.layer.store().log[0].literal);
+}
+
+#[test]
+fn reads_leave_the_session_untouched() {
+    let mut f = Fixture::new();
+    f.query();
+    assert!(f.layer.availability("session.history").is_ok());
+    assert_eq!(
+        f.invoke("session.history", object([("limit", Value::Int(1))])).status.code(),
+        Some(code::ARGUMENT_FORM)
+    );
+    f.commit(&[1, 2]);
+    let pos = f.layer.position();
+    let generation = f.layer.generation();
+    let store = f.layer.store().clone();
+    let p = page(&f.layer, "moves");
+    for action in ["undo", "redo", "partial", "rollback", "copy", "preview", "branch", "save"] {
+        let _ = f.resolve(&p, 1, action);
+    }
+    assert_eq!(f.layer.history_action(&select(&p, 2, "copy")).unwrap_err().code, code::REVISION_GONE);
+    assert_eq!(p, page(&f.layer, "moves"));
+    assert!(entries(&page(&f.layer, "layout")).is_empty());
+    assert_eq!(f.layer.generation(), generation);
+    assert_eq!(f.layer.position(), pos);
+    assert_eq!(f.layer.store().log, store.log);
+    assert_eq!(f.layer.store().epochs, store.epochs);
+    assert!(f.layer.live_jobs().is_empty());
+}
+
+#[test]
+fn partial_undo_names_the_original_word_and_rechecks_protection() {
+    let mut f = Fixture::new();
+    f.commit(&[1, 2, 3, 4]);
+    f.write("notes");
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(&p, "head.entry"), &Value::Int(2));
+    assert_eq!(get(&p, "head.inside.entry"), &Value::Int(1));
+    let partial = |p, n| with(select(p, 1, "partial"), "move", Value::Int(n));
+    let keep = f.layer.history_action(&partial(&p, 2)).unwrap();
+    assert!(matches!(f.send(&keep, false).status, Status::Committed(_)));
+    f.reopen();
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(entry(&p, 3), "class"), &text("partial_undo"));
+    assert_eq!(get(entry(&p, 3), "partial"), get(&p, "head.inside"));
+    assert_eq!(get(&p, "head.inside.applied"), &Value::Int(2));
+    assert_eq!(get(&f.layer.history_action(&partial(&p, 2)).unwrap(), "unavailable"), &text(code::UNDO_SUPERSEDED));
+    assert_eq!(get(&f.resolve(&p, 3, "partial"), "unavailable"), &text(code::UNDO_SUPERSEDED));
+    assert_eq!(get(&f.resolve(&p, 3, "copy"), "recipe"), &word(&[-4, -3]));
+    let action = f.resolve(&p, 1, "partial");
+    assert_eq!(get(&action, "args"), &object([("entry", Value::Int(1)), ("move", Value::Int(1))]));
+    let raced = f.shell.prepare(&f.layer, "session.undo.partial", get(&action, "args").clone()).unwrap();
+    f.protect(&[0]);
+    assert_eq!(f.shell.send(&mut f.layer, raced).status.code(), Some(code::REVISION_CHANGED));
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(entry(&p, 1), "actions.partial.unavailable"), &text(code::ORBIT_WOULD_MOVE));
+    assert_eq!(f.send(&action, false).status.code(), Some(code::ORBIT_WOULD_MOVE));
+    assert_eq!(p, page(&f.layer, "moves"));
+    f.protect(&[]);
+    let p = page(&f.layer, "moves");
+    assert!(matches!(f.send(&f.resolve(&p, 1, "partial"), false).status, Status::Committed(_)));
+    assert_eq!(f.layer.head_entry(), Some((1, 1)));
+}
+
+#[test]
+fn net_and_strict_judge_the_selected_suffix() {
+    let mut f = Fixture::new();
+    f.commit(&[1, 2, -2]);
+    f.protect(&[0]);
+    let p = page(&f.layer, "moves");
+    let back_two = |p| with(select(p, 1, "partial"), "move", Value::Int(1));
+    let net = f.layer.history_action(&back_two(&p)).unwrap();
+    assert_eq!(get(&net, "row"), &text("session.undo.partial"));
+    assert_eq!(get(entry(&p, 1), "actions.partial.unavailable"), &text(code::ORBIT_WOULD_MOVE));
+    f.ok("protection.policy.set", object([("policy", text("strict")), ("confirm", Value::Bool(true))]));
+    let p = page(&f.layer, "moves");
+    let strict = f.layer.history_action(&back_two(&p)).unwrap();
+    assert_eq!(get(&strict, "unavailable"), &text(code::ORBIT_WOULD_MOVE));
+    assert_eq!(f.send(&net, false).status.code(), Some(code::ORBIT_WOULD_MOVE));
+    f.step("session.undo");
+    let p = page(&f.layer, "moves");
+    let net = f.layer.history_action(&back_two(&p)).unwrap();
+    assert!(matches!(f.send(&net, false).status, Status::Committed(_)));
+}
+
+#[test]
+fn identity_preserves_both_redo_stacks_and_a_turn_has_a_real_witness() {
+    use c600_jumble::{twist::Menu, Context};
+    use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+    let context = Arc::new(Context::load(&repository().join("assets")).unwrap());
+    let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+    let menu = Menu::from_record(&context, get(&json::parse(&fixture).unwrap(), "menu")).unwrap();
+    let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
+    let args = |index| {
+        let binding = Binding {
+            request: menu_request(&pin.set, &pin.order, index),
+            cap: 0,
+            operation: Operation::MenuDirect,
+            menu: Some(pin.clone()),
+        };
+        let Value::Object(mut fields) = binding.to_json() else { panic!() };
+        let cap = fields.remove("cap").unwrap();
+        object([("cap", cap), ("rotation", Value::Object(fields))])
+    };
+    let mut f = Fixture::new();
+    f.layer.pin_menu(context.clone(), menu).unwrap();
+    f.commit(&[1]);
+    f.layout("theme");
+    f.step("session.undo");
+    f.step("layout.undo");
+    let before = [page(&f.layer, "moves"), page(&f.layer, "layout")];
+    assert_eq!(f.invoke("twist.apply", args(0)).status.code(), Some(c600_kernel::codes::RECIPE_SHAPE));
+    assert_eq!(before, [page(&f.layer, "moves"), page(&f.layer, "layout")]);
+    assert_eq!(f.layer.store().log.len(), 4);
+    f.ok("twist.apply", args(1));
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(entry(&p, 5), "class"), &text("turn"));
+    assert_eq!(get(entry(&p, 5), "witness.event"), &text("e5"));
+    assert_eq!(get(entry(&p, 1), "ended_by"), &Value::Int(5));
+    assert_eq!(get(&page(&f.layer, "layout"), "head.redo.args.hint.target"), &Value::Int(2));
+    f.ok("jumble.on", object([("revision", f.layer.revision().to_json())]));
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(entry(&p, 6), "class"), &text("jumble_on"));
+    assert_eq!(get(&p, "head.inside"), &Value::Null);
+    assert_eq!(get(&f.resolve(&p, 5, "preview"), "unavailable"), &text(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF));
+    let menu = Menu::from_record(&context, get(&json::parse(&fixture).unwrap(), "menu")).unwrap();
+    let opened =
+        CommandLayer::open_with_menu(kernel(), Table::h08(), secret(), f.layer.store().clone(), context, menu).unwrap();
+    assert_eq!(opened.recovery(), None);
+    assert_eq!(entries(&p), entries(&page(&opened, "moves")));
+}
+
+#[test]
+fn explore_blocks_move_presses_but_leaves_layout_available() {
+    let mut f = Fixture::new();
+    f.commit(&[1, 2]);
+    f.layout("theme");
+    f.ok(c600_command::EXPLORE_ROW, object([("on", Value::Bool(true))]));
+    let p = page(&f.layer, "moves");
+    for action in ["undo", "partial", "preview"] {
+        assert_eq!(get(&f.resolve(&p, 1, action), "unavailable"), &text(code::COMMITS_PAUSED));
+    }
+    assert_eq!(get(&p, "head.start.unavailable"), &text(code::COMMITS_PAUSED));
+    let layout = page(&f.layer, "layout");
+    assert!(matches!(f.send(get(&layout, "head.undo"), false).status, Status::Committed(_)));
+}
+
+#[test]
+fn an_opening_and_reset_replay_and_recovery_exposes_only_the_valid_prefix() {
+    let mut f = Fixture::new();
+    let args = object([("session", text("s1")), ("confirm", Value::Bool(true))]);
+    f.ok("session.new", args.clone());
+    f.commit(&[1, 2]);
+    f.ok("session.reset", args);
+    f.reopen();
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(entry(&p, 1), "class"), &text("opening"));
+    assert_eq!(get(entry(&p, 3), "class"), &text("reset"));
+    assert_eq!(get(entry(&p, 3), "witness.event"), &text("e3"));
+    let mut store = f.layer.store().clone();
+    store.log[2].post.clear();
+    let opened = CommandLayer::open(kernel(), Table::h08(), secret(), store).unwrap();
+    assert!(opened.recovery().is_some());
+    let p = page(&opened, "moves");
+    assert_eq!(entries(&p).len(), 2);
+    assert_eq!(get(&p, "head.entry"), &Value::Int(2));
+    assert_eq!(get(&p, "head.undo.unavailable"), &text(code::READ_ONLY_RECOVERY));
+    assert_eq!(get(entry(&p, 2), "actions.preview.unavailable"), &text(code::READ_ONLY_RECOVERY));
+    assert_eq!(get(&opened.history_action(&select(&p, 2, "copy")).unwrap(), "recipe"), &word(&[1, 2]));
+}
+
+#[test]
+fn a_crash_during_forward_rollback_keeps_a_durable_prefix_across_layout_steps() {
+    use c600_command::Fate;
+    let mut f = Fixture::new();
+    f.commit(&[1]);
+    f.write("note");
+    f.commit(&[2]);
+    let p = page(&f.layer, "moves");
+    assert!(matches!(f.send(get(&p, "head.start"), false).status, Status::Committed(_)));
+    let mut store = f.layer.store().clone();
+    store.inject.extend([Fate::Durable, Fate::Unknown]);
+    f.layer = CommandLayer::open(kernel(), Table::h08(), secret(), store).unwrap();
+    let p = page(&f.layer, "moves");
+    let forward = f.resolve(&p, 3, "rollback");
+    assert_eq!(f.send(&forward, false).status, Status::UnknownOutcome);
+    f.reopen();
+    f.layout("theme");
+    f.reopen();
+    let p = page(&f.layer, "moves");
+    assert_eq!(get(&p, "rollback.direction"), &text("redo"));
+    assert_eq!(get(&p, "rollback.landed"), &Value::Int(1));
+    assert_eq!(get(&p, "rollback.of"), &Value::Int(3));
+    assert_eq!(get(&p, "rollback.target"), &Value::Int(3));
+    assert_eq!(get(&p, "rollback.resume.args.hint.order"), &Value::Int(8));
+    assert!(matches!(f.send(get(&p, "rollback.resume"), false).status, Status::Committed(_)));
+    assert_eq!(f.layer.head_entry(), Some((3, 1)));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "2,000 entries measured in a release build")]
+fn two_thousand_entries() {
+    use std::time::Instant;
+    let mut f = Fixture::new();
+    for i in 0..2000 {
+        f.commit(&[1 + i % 1200]);
+    }
+    let read = |request: &Value| {
+        let start = Instant::now();
+        let page = f.layer.history_page(request).unwrap();
+        let bytes = page.canonical().len();
+        let elapsed = start.elapsed();
+        (page, bytes, elapsed)
+    };
+    // Compare equal-sized pages. The byte cap is tested separately.
+    let first = request("moves", 100, Value::Null, Value::Null);
+    let (mut p, bytes, elapsed) = read(&first);
+    println!("FIRST entries={} bytes={bytes} elapsed={elapsed:?}", entries(&p).len());
+    let mut count = entries(&p).len();
+    while *get(&p, "next") != Value::Null {
+        let req = request("moves", 100, get(&p, "next").clone(), get(&p, "reading").clone());
+        let (next, bytes, elapsed) = read(&req);
+        count += entries(&next).len();
+        if *get(&next, "next") == Value::Null {
+            println!("LAST entries={} bytes={bytes} elapsed={elapsed:?}", entries(&next).len());
+            assert_eq!(get(entries(&next).last().unwrap(), "entry"), &Value::Int(1));
+        }
+        p = next;
+    }
+    assert_eq!(count, 2000);
+}
