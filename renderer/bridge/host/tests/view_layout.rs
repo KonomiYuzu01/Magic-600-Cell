@@ -2309,3 +2309,26 @@ fn a_selection_says_whether_its_origin_was_executed_or_declared() {
     }
     assert_ne!(digests[0], digests[2], "the digest covers what the origin is");
 }
+
+/// The size of a source comes first: a source above the display limit is refused by that limit even where it is no
+/// program at all, and one at the limit is read.
+#[test]
+fn a_source_above_the_display_limit_is_refused_by_that_limit_first() {
+    let allowed = MAX_PUBLICATION_BYTES;
+    let above = vec![b'?'; allowed as usize + 1];
+    let refusals = [
+        SourceOrigin::from_run_site(&above, "m", "draw", None),
+        SourceOrigin::from_source(&above, "m", "draw"),
+        SourceOrigin::from_source_at_path(&above, "m", "draw", "0"),
+        SourceOrigin::from_pinned_bytes(above.clone(), 0, 1),
+    ];
+    for refused in refusals {
+        let refusal = refused.unwrap_err();
+        assert_eq!((refusal.kind, refusal.field.as_deref()), (RefusalKind::LimitExceeded, Some("publication")));
+        let limit = refusal.limit.as_ref().unwrap();
+        assert_eq!((limit.name, limit.actual, limit.max), ("source_bytes", allowed + 1, allowed));
+    }
+    let at = vec![b'?'; allowed as usize];
+    assert_eq!(SourceOrigin::from_source(&at, "m", "draw").unwrap_err().kind, RefusalKind::InvalidSource);
+    SourceOrigin::from_pinned_bytes(at, 0, 1).unwrap();
+}

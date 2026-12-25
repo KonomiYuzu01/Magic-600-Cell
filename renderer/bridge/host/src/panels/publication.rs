@@ -94,6 +94,7 @@ impl SourceOrigin {
         entry: &str,
         site: Option<&Operation>,
     ) -> Result<SourceOrigin, ViewRefusal> {
+        check_source_size(source_bytes)?;
         let digest = sha256_hex(source_bytes);
         let parsed = parse(source_bytes);
         if !parsed.diagnostics.is_empty() || !parsed.holes.is_empty() {
@@ -155,6 +156,7 @@ impl SourceOrigin {
     }
 
     pub fn from_pinned_bytes(bytes: Vec<u8>, start: u64, end: u64) -> Result<SourceOrigin, ViewRefusal> {
+        check_source_size(&bytes)?;
         SourceOrigin::pinned(sha256_hex(&bytes), bytes, start, end, SourceAttribution::PinnedRange)
     }
 
@@ -359,6 +361,15 @@ fn display_limit_refusal(field: &'static str, asked: u64, allowed: u64) -> ViewR
         format!("This view exceeds the display limit on `{field}` ({asked} > {allowed}). Reduce the rows, text or edges. No part of the view was published.")
     };
     ViewRefusal::new(RefusalKind::LimitExceeded, msg).in_field("publication").over_limit(field, asked, allowed)
+}
+
+/// Rules 8 and 10: a source that no publication can hold is refused before it is hashed, parsed or copied.
+fn check_source_size(bytes: &[u8]) -> Result<(), ViewRefusal> {
+    let asked = bytes.len() as u64;
+    if asked > MAX_PUBLICATION_BYTES {
+        return Err(display_limit_refusal("source_bytes", asked, MAX_PUBLICATION_BYTES));
+    }
+    Ok(())
 }
 
 fn map_display_error(err: DisplayError) -> ViewRefusal {
