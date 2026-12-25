@@ -29,13 +29,11 @@ pub fn is_ej_task(task: &str) -> bool {
 
 /// The rows that a start state cannot do without, each with its package. A row leaves this list when the recipe of its
 /// task is written in [`make`].
-const NEEDS: [(&str, &str, &str); 6] = [
-    ("M2", "work.layout.set", "C2"),      // the saved layout
-    ("M2", "view.open", "P3"),            // the history view in it
-    ("M5", "workspace.set", "P3"),        // the draft as the solver keeps it
-    ("M5", "operation.phase.edit", "P5"), // the draft in the work area
-    ("M10", "file.log.export", "P3"),     // the good log
-    ("M10", "file.document.open", "P9"),  // the program's list with the two logs
+const NEEDS: [(&str, &str, &str); 4] = [
+    ("M2", "work.layout.set", "C2"),     // the saved layout
+    ("M2", "view.open", "P3"),           // the history view in it
+    ("M10", "file.log.export", "P3"),    // the good log
+    ("M10", "file.document.open", "P9"), // the program's list with the two logs
 ];
 
 /// What M9's research session is granted beside the pinned menu, each file under its name in the checkout: the archive's
@@ -71,6 +69,10 @@ const GRANTED_MENU: &str = "fixtures/wj-I_a.menu.json";
 const ORBIT: i64 = 33;
 const LOCKED: i64 = 6;
 const OTHER: i64 = 25;
+/// The layer that M5's solver looks at, by its cell and its number (`filter.cell` and `filter.layer` of the reference).
+const LAYER: (i64, i64) = (1, 2);
+/// The letters of M5's scramble.
+const SCRAMBLE: usize = 100;
 /// The library's names. They say nothing about what a macro does.
 const NAMES: [&str; 3] = ["first", "second", "third"];
 
@@ -194,12 +196,18 @@ impl<'a> Solve<'a> {
         found.map(|item| item as u64).ok_or_else(|| format!("no such turn at cap {cap} in the pinned menu"))
     }
 
-    /// One live turn whose word is the generator `letter`.
-    fn turn(&mut self, letter: i64) -> Result<(), String> {
+    /// The cap of the generator `letter`, and the item of the pinned menu there whose word it is.
+    fn letter_item(&mut self, letter: i64) -> Result<(usize, u64), String> {
         let cap = (letter.unsigned_abs() as usize - 1) / 2;
         let item = self.item(cap, |exact, twist| {
             twist.kidx.and_then(|k| exact.kplus.a4_word(cap, k)).is_some_and(|word| word == [letter])
         })?;
+        Ok((cap, item))
+    }
+
+    /// One live turn whose word is the generator `letter`.
+    fn turn(&mut self, letter: i64) -> Result<(), String> {
+        let (cap, item) = self.letter_item(letter)?;
         let menu = self.turns.pinned_menu()?;
         let binding = Binding {
             request: menu_request(&menu.identity, &menu.order, item),
@@ -299,6 +307,7 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
     match task {
         "M1" | "M4" | "M7" => start(Puzzle::JumbleOff)?.end(vec![], vec![], vec![]),
         "M3" => home_block(start(Puzzle::JumbleOff)?),
+        "M5" => scrambled(start(Puzzle::JumbleOff)?),
         "M6" => {
             practice(maker, &folder.join("practice"))?;
             three_turns(start(Puzzle::JumbleOff)?)
@@ -400,6 +409,45 @@ fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
     ]);
     std::fs::write(folder.join(fixture::RECORD), record.canonical() + "\n")
         .map_err(|error| format!("the practice copy's record: {error}"))
+}
+
+/// M5: a fixed legal scramble, committed as one word. The named piece lies in the layer that the task looks at, and the
+/// reference's turn takes it out of there, so what was true before the turn is wrong after it. The piece has one sticker, so
+/// one cell and one layer. No orbit is locked: every turn moves every orbit, so a lock refuses each single turn.
+fn scrambled(mut solve: Solve) -> Result<Start, String> {
+    let kernel = solve.maker.kernel.clone();
+    let refused = |refusal: c600_kernel::Refusal| format!("{}: {}", refusal.code, refusal);
+    let letter = |n: usize| {
+        let drawn = c600_digest::sha256_hex(format!("M5 scramble {n}").as_bytes());
+        let drawn = u32::from_str_radix(&drawn[..8], 16).map_err(|error| error.to_string())?;
+        let letter = 1 + (drawn >> 1) as i32 % c600_kernel::GENERATORS as i32;
+        Ok(if drawn & 1 == 0 { letter } else { -letter })
+    };
+    solve.word(&(0..SCRAMBLE).map(letter).collect::<Result<Vec<i32>, String>>()?)?;
+
+    let state = solve.turns.state()?;
+    let layer = kernel.layer_members(LAYER.0, LAYER.1).map_err(refused)?.pieces;
+    let inside = |place: Option<usize>| place.is_some_and(|place| layer.contains(&place));
+    let all: Vec<i64> = (0..PIECES as i64).collect();
+    let places = kernel.positions(&state, &all).map_err(refused)?;
+    let one_sticker = |orbit: i32, home: &[i32]| i64::from(orbit) == ORBIT && home.len() == 1;
+    let named =
+        places.iter().find(|place| one_sticker(place.orbit, &place.home) && !place.solved() && inside(place.position));
+    let named = named.ok_or("no scrambled piece of the orbit lies in the layer")?.piece as i64;
+    for letter in 1..=c600_kernel::GENERATORS as i64 {
+        let turn = kernel.word(&[letter]).map_err(refused)?;
+        let Derivation::Derived(after) =
+            kernel.derive(&state, &turn, &ProtectedSet::none()).map_err(|error| format!("the kernel: {error:?}"))?
+        else {
+            return Err("a turn is refused without a lock".to_owned());
+        };
+        if !inside(kernel.positions(&after.state, &[named]).map_err(refused)?[0].position) {
+            let (cap, item) = solve.letter_item(letter)?;
+            let [cap, item] = [cap as i64, item as i64].map(Value::Int);
+            return solve.end(vec![], vec![], vec![("Q", Value::Int(named)), ("T.cap", cap), ("T.rotation", item)]);
+        }
+    }
+    Err("no turn takes the piece out of the layer".to_owned())
 }
 
 /// M3: a library of three macros, a locked orbit, and the inverse of a certified star of [`ORBIT`], so that one star

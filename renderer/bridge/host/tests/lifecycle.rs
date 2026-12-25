@@ -2093,14 +2093,29 @@ fn a_caller_gets_what_it_got_before() {
         assert_eq!(now.remove(field), Some(value), "{field}");
         assert_ne!(before.get(field), Some(&value), "{field}");
     }
+    let mut other = Vec::new();
     for (field, value) in now {
         let ours = field.starts_with("direct ") || field.starts_with("research/");
         let epoch = ours && ["epoch", "command", "request"].iter().any(|end| field.ends_with(end));
         // A solve has a name of its own, where every one had the same.
         let name = ours && field.ends_with("/session") && before.get(field) == Some(&"\"c9-shell\"");
         let same = before.get(field) == Some(&value);
-        assert!(same || (epoch || name) && value == "<varies>", "{field}: {:?}, now {value}", before.get(field));
+        // K2 P3: every answer names its opening and the unsaved documents that came back, and a receipt its document.
+        let told = [
+            ("/drafts/back", "[]"),
+            ("/drafts/kept", "[]"),
+            ("/drafts/unread", "null"),
+            ("/opening", "<varies>"),
+            ("/document", "null"),
+        ];
+        let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
+        // The rows that the program serves grow with every package. Each package's own tests judge them.
+        let served = field.ends_with(" palette") && before.contains_key(field);
+        if !(same || added || served || (epoch || name) && value == "<varies>") {
+            other.push(format!("{field}: {:?}, now {value}", before.get(field)));
+        }
     }
+    assert!(other.is_empty(), "{}", other.join("\n"));
 }
 
 /// P8-25: a creation that fails removes what it made and nothing else.

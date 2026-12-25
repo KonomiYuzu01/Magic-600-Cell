@@ -795,6 +795,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let names = ["set_exact_context", "set_working_orbit"].map(|name| (name, false));
     // LP4-9: the host's recorder and module versions, and EV4.20's step action.
     let playback = ["set_recorder", "set_module_versions", "begin_step"].map(|name| (name, false));
+    // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
+    let solving = [("set_picked_target", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("documents.rs", &documents),
@@ -803,10 +805,12 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("filter_preview.rs", &filter_preview),
         ("filter_writes.rs", &filter_writes),
         ("filters.rs", &filters),
+        ("history.rs", &[]),
         ("lifecycle.rs", &lifecycle),
         ("names.rs", &names),
         ("origins.rs", &[]),
         ("playback.rs", &playback),
+        ("solving.rs", &solving),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));

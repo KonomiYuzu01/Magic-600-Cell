@@ -67,15 +67,17 @@ fn every_twist_key_sends_the_exact_request_of_its_item_and_commits_its_retained_
 
     // The draft destination: the same exact request, appended to the selected phase.
     f.router.context.destination = Destination::Draft;
-    f.router.context.phase = Some(text("phase-1"));
+    f.router.context.phase = Some(text("Core"));
     f.router.context.grip = Some(2);
-    let before = f.layer.revision().clone();
+    let mut expected = f.layer.revision().clone();
+    expected.workspace += 1;
     let routed = f.tap("KeyL");
     let Value::Object(mut args) = twist_args(CAPS[2], 3) else { panic!("an object") };
-    args.insert("phase".to_owned(), text("phase-1"));
+    args.insert("phase".to_owned(), text("Core"));
     assert_eq!(sent(&routed), ("operation.phase.append_twist".to_owned(), Value::Object(args)));
-    assert_eq!(code_of(routed.receipt().expect("dispatched")), code::ROW_NOT_BUILT);
-    assert_eq!(f.layer.revision(), &before);
+    assert!(matches!(routed.receipt().unwrap().status, Status::Completed(_)));
+    assert_eq!(f.layer.revision(), &expected);
+    assert_eq!(f.layer.current_draft().unwrap()[1], retained(CAPS[2], 3));
 }
 
 /// Jumble on (EV4.4; DT-M1 C6; the drafts in `src/lib.rs`): the router reads no Jumble mode, so a twist key still
@@ -223,7 +225,7 @@ fn twist_values(base: &Snapshot) -> BTreeMap<(u32, u64), [view::Digest; 2]> {
 
 /// What holds while no live twist is released: the host adopts the layer's bundle and the view model keeps the start
 /// frame's revision and inputs, schedules no run and holds no value of any twist; the layer holds no preview and no
-/// journal entry.
+/// move in the journal. Only the draft append changes the workspace.
 fn nothing_released(
     f: &Fixture,
     model: &mut view::ViewModel,
@@ -234,7 +236,9 @@ fn nothing_released(
     assert_eq!(model.adopt(&candidate(&f.layer)).expect("a complete bundle"), start.revision, "{what}");
     assert_eq!(&model.frame_input(), start, "{what}");
     assert!(model.take_jobs().is_empty(), "{what}: no run is scheduled");
-    assert!(f.layer.preview().is_none() && f.layer.store().log.is_empty(), "{what}");
+    assert!(f.layer.preview().is_none(), "{what}");
+    assert_eq!(f.layer.store().log.len() as u64, start.revision.workspace, "{what}");
+    assert!(f.layer.store().log.iter().all(|tx| tx.kind == TransactionKind::Record), "{what}");
     let held = held(model);
     for (twist, digests) in values {
         assert!(digests.iter().all(|digest| !held.contains(digest)), "{what}: the view model holds twist {twist:?}");
@@ -255,7 +259,7 @@ fn twist_repeats_are_dropped(f: &mut Fixture, what: &str) {
 /// grip key, a twist key typed in a text field, one in the draft destination, one with no pinned menu and one that met
 /// a held commit lane, with its repeats and its key-up, no field of the view model holds a value of any twist a key
 /// could release at the fixture's four grip slots. The view model's only input is the layer's bundle, which the host
-/// adopts after each event: the layer stays at the start revision, and the view model schedules no run and holds no
+/// adopts after each event: the layer keeps the starting state, and the view model schedules no run and holds no
 /// digest of a twisted state. After the key-down commits the twist, the view model adopts the committed state at once:
 /// Global and Local show it, and the tool's view runs once at it and shows it. The key's repeats and its key-up release
 /// nothing more.
@@ -292,10 +296,13 @@ fn ct_bnd_19_no_view_model_field_holds_a_live_twist_before_its_key_releases_it()
     nothing_released(&f, &mut model, &start, &values, "a twist key typed in a text field");
 
     f.router.context.destination = Destination::Draft;
-    f.router.context.phase = Some(text("phase-1"));
+    f.router.context.phase = Some(text("Core"));
     let routed = f.tap("KeyJ");
-    let shape = (row(&routed), code_of(routed.receipt().expect("dispatched")));
-    assert_eq!(shape, ("operation.phase.append_twist".to_owned(), code::ROW_NOT_BUILT));
+    assert_eq!(row(&routed), "operation.phase.append_twist");
+    assert!(matches!(routed.receipt().unwrap().status, Status::Completed(_)));
+    let draft = model.adopt(&candidate(&f.layer)).unwrap();
+    assert_eq!(draft, view::Revision { workspace: start.revision.workspace + 1, ..start.revision });
+    let start = model.frame_input();
     f.router.context.destination = Destination::Live;
     f.router.context.phase = None;
     nothing_released(&f, &mut model, &start, &values, "a twist key in the draft destination");
@@ -349,7 +356,7 @@ fn ct_bnd_19_no_view_model_field_holds_a_live_twist_before_its_key_releases_it()
     assert_eq!(model.adopt(&candidate(&f.layer)).expect("the same bundle"), adopted);
     assert_eq!(model.pump(|_| view::RunOutcome::Published(view::Content::default())), 0);
     assert_eq!(held(&model), held_after);
-    assert_eq!(f.layer.store().log.len(), 1);
+    assert_eq!(f.layer.store().log.len(), 2);
 }
 
 /// A small non-empty publication: one node, one plan of one instance and its source map.

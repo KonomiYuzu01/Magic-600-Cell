@@ -25,7 +25,7 @@ const SCOPE: &str = "view.effect.scope";
 const PLAY: &str = "stored.recording.play";
 
 /// The stored rows the command layer builds itself.
-const LAYER_ROWS: [&str; 17] = [
+const LAYER_ROWS: [&str; 18] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -44,6 +44,7 @@ const LAYER_ROWS: [&str; 17] = [
     "recording.stop",
     "recording.play",
     "recording.convert",
+    "operation.phase.edit",
 ];
 
 /// One row per shape condition, each alone on a row the layer could otherwise serve; the first six are served.
@@ -473,7 +474,7 @@ fn serving_refuses_a_row_the_layer_cannot_check_and_changes_nothing() {
 #[test]
 fn the_representations_rows_can_be_served() {
     let mut table = Table::h08();
-    for id in ["filter.preview", SCOPE, SAVE, COMPARE, "structure.layer", "filter.apply", "operation.phase.edit"] {
+    for id in ["filter.preview", SCOPE, SAVE, COMPARE, "structure.layer", "filter.apply", "operation.new"] {
         let kept = table.row(id).unwrap().clone();
         let served = table.serve_row(id, overlay(id)).unwrap();
         assert_eq!(Row { overlay: None, ..served.clone() }, kept, "{id}");

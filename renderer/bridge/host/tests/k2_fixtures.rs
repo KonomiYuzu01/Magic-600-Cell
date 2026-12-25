@@ -139,6 +139,49 @@ fn one_star_of_the_library_brings_the_named_piece_home() {
     assert!([x, a, b].iter().all(|&piece| place(&taken, piece) != piece) && moved(&taken) == 3);
 }
 
+/// M5: no orbit is locked; the named piece is away from home and in the layer that the reference looks at, and the
+/// reference's turn takes it out of there. With any orbit locked that turn would be refused, so the task has no lock.
+#[test]
+fn the_turn_of_the_reference_takes_the_named_piece_out_of_the_layer() {
+    let (_out, lines) = made(&["M5"]);
+    let (line, kernel) = (&lines[0], Kernel::load(&repo().join("assets")).unwrap());
+    let operand = |name: &str| at(line, "operands").get(name).and_then(Value::as_i64).unwrap();
+    let steps = at(line, "prepared").as_array().unwrap();
+    assert_eq!((steps.len(), at(&steps[0], "row").as_str()), (1, Some("operation.execute")));
+    assert_eq!(at(line, "locks"), &Value::Array(vec![]));
+    let after = |state: &Snapshot, letters: &[i64], locks: &[i64]| {
+        kernel.derive(state, &kernel.word(letters).unwrap(), &kernel.protected_set(locks).unwrap()).unwrap()
+    };
+    let derived = |derivation| match derivation {
+        Derivation::Derived(derived) => derived.state,
+        Derivation::Refused(refused) => panic!("{refused:?}"),
+    };
+    let start = derived(after(&kernel.solved(), &word(at(&steps[0], "letters")), &[]));
+    assert_eq!(start.digest(), at(line, "state_digest").as_str().unwrap());
+
+    let script = std::fs::read(repo().join("renderer/shell/k2_reference/scripts/B5.json")).unwrap();
+    let script = json::parse(&script).unwrap();
+    let looked = |name: &str| at(at(&script, "operands").get(name).unwrap(), "value").as_i64().unwrap();
+    let layer = kernel.layer_members(looked("filter.cell"), looked("filter.layer")).unwrap().pieces;
+    let place = |state: &Snapshot| kernel.positions(state, &[operand("Q")]).unwrap()[0].position.unwrap();
+    assert!(layer.contains(&place(&start)) && place(&start) as i64 != operand("Q"));
+
+    let exact = load_exact(&repo().join("assets")).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let menu = Menu::from_record(&exact, at(&file, "menu")).unwrap();
+    let twist = &menu.for_cap(&exact, operand("T.cap") as usize).unwrap()[operand("T.rotation") as usize];
+    let letters = exact.kplus.a4_word(twist.grip, twist.kidx.unwrap()).unwrap();
+    assert_eq!(letters.len(), 1, "one turn");
+    let end = derived(after(&start, &letters, &[]));
+    assert!(!layer.contains(&place(&end)));
+    for orbit in 0..35 {
+        assert!(
+            matches!(after(&start, &letters, &[orbit]), Derivation::Refused(_)),
+            "orbit {orbit} lets the turn pass"
+        );
+    }
+}
+
 /// M6's practice copy opens beside the solve through `session.practice`, which asks first, at the same state. Its history is
 /// the opening and the solve's three turns, so four entries are there before the solver's first; the solve stays as it is.
 #[test]
