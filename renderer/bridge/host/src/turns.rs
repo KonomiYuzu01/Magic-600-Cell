@@ -95,8 +95,6 @@ use crate::{lifecycle, overlay, ENGINE_REVISION};
 /// The layer's and the shell's token secret until the lifecycle package gives one ([`lifecycle::secret`]): a fixed draft
 /// value, as LX-2's sessions use.
 const SECRET: [u8; 32] = [7; 32];
-/// The session's name in its journal.
-const SESSION: &str = "c9-shell";
 /// The active keyboard layout of the router's draft default map.
 const LAYOUT: &str = "us-qwerty";
 /// The default cap of the router's grip slot.
@@ -325,7 +323,7 @@ pub fn keymap(puzzle: Puzzle) -> Result<KeyMap, String> {
 }
 
 /// The key map of `specs` under the active layout, or why it is refused.
-fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
+pub(super) fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
     KeyMap::apply(specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))
 }
 
@@ -657,6 +655,7 @@ impl Turns {
         }
         let pinned = Pinned::read(exact, menu_file, gate)?;
         let specs = session_specs(overlay, puzzle)?;
+        let session = lifecycle::id().map_err(|(_, reason)| reason)?;
         let secret = secret(folder)?;
         let store = JournalStore::create(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
         let mut layer = CommandLayer::new(
@@ -664,7 +663,7 @@ impl Turns {
             Table::h08(),
             secret.clone(),
             store,
-            SESSION,
+            &session,
             kernel.solved(),
             ProtectedSet::none(),
         );
@@ -821,6 +820,10 @@ impl Turns {
             }
             status => Err(format!("`{JUMBLE_ON_ROW}` did not commit: the layer answered {}", status.name())),
         }
+    }
+
+    pub(super) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {

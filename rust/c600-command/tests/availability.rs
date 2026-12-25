@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, digest, draft_args, Binding, Caller, CommandLayer, Dependency, Error, Fate, HeadlessFrames, Invocation, Kind,
-    MemoryStore, Metadata, Overlay, Receipt, Secret, Shell, Status, Table,
+    code, draft_args, Binding, Caller, CommandLayer, Dependency, Error, Fate, HeadlessFrames, Invocation, JobOutput,
+    Kind, MemoryStore, Metadata, Overlay, Provenance, Receipt, RecordValue, Secret, Shell, Status, Table,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -89,6 +89,22 @@ fn code_of(answer: Result<(), Error>) -> &'static str {
     answer.expect_err("an unavailable row").code
 }
 
+/// The reader of this file's one block.
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, block: &[u8]) -> Result<(), Error> {
+        match block {
+            b"block" => Ok(()),
+            _ => Err(Error::new(code::PROVENANCE_INCOMPATIBLE, "not a test block")),
+        }
+    }
+
+    fn admit(&self, _block: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
 struct Fixture {
     layer: CommandLayer,
     shell: Shell,
@@ -103,6 +119,7 @@ fn fixture() -> Fixture {
     let (start, protected) = (k.solved(), k.protected_set(&[]).unwrap());
     let mut layer =
         CommandLayer::new(k, Table::h08(), Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    layer.set_provenance(Box::new(Reader));
     let tool = |entry: &str| Overlay { module: "tools/full".into(), entry: entry.into() };
     layer.serve_row(COMPARE, tool("compare_cells")).unwrap();
     layer.serve_row(FILTER, tool("filter")).unwrap();
@@ -117,7 +134,7 @@ impl Fixture {
         self.layer.declare_overlay(row, metadata).unwrap();
     }
 
-    /// Serves `structure.layer` and returns the `FilterRef` of a predicate its job prepared, which wrote no record.
+    /// Serves `structure.layer` and returns the `FilterRef` of the canonical predicate that its job wrote.
     fn predicate(&mut self) -> Value {
         let tool = Overlay { module: "tools/full".into(), entry: "layer_predicate".into() };
         self.layer.serve_row(LAYER, tool).unwrap();
@@ -125,9 +142,14 @@ impl Fixture {
         let receipt = self.shell.invoke(&mut self.layer, LAYER, args).unwrap();
         let Status::Running(job) = receipt.status else { panic!("{:?}", receipt.status) };
         assert_eq!(self.layer.take_program_job().map(|taken| taken.job), Some(job));
-        let done = self.layer.finish_program_job(job, Ok(Value::Null)).unwrap();
+        let int = |n: &str| json::object([("int", text(n))]);
+        let payload = json::object([("cell", int("1")), ("layer", int("2"))]);
+        let mut out = JobOutput::of(Value::Null);
+        out.records.insert(LAYER.to_owned(), RecordValue { payload, provenance: "block".to_owned() });
+        let digest = out.digest();
+        let done = self.layer.finish_program_job_with(job, Ok(out)).unwrap();
         assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
-        json::object([("digest", text(&digest(&Value::Null))), ("job", Value::Int(job as i64))])
+        json::object([("digest", text(&digest)), ("job", Value::Int(job as i64))])
     }
 
     /// Starts a preview of letter 1 and leaves its job on the exclusive lane; returns the preview's ID.

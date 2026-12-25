@@ -19,14 +19,13 @@
 //!   which a replay computes again. Names under `overlay/` are this record's: no other row or job writes one. A session
 //!   from before this rule may hold one that another row wrote, or an entry that served one of the nine; it is plain
 //!   data there, and never a step.
-//! - `layout.undo` and `layout.redo` step it like any other step of the layout history. They are refused unless the
-//!   overlay in force is one of the change's own two, so an older session never steps over a newer customisation.
-//! - The layer writes no overlay file. The host publishes a step after it is durable
-//!   ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step)) and says whether the overlay in force
-//!   has it ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Until then no other change is staged or
-//!   stepped; a step that the host could not publish can only be taken back. A reopen rebuilds the history and gives
-//!   the host nothing to publish; [`CommandLayer::overlay_step`](crate::CommandLayer::overlay_step) tells it the last
-//!   step, to compare with the file.
+//! - One answer decides whether a step may be made, for a new change, an undo and a redo alike: none is while the
+//!   customisations are not in use. Otherwise a layout choice alone can be stepped independently. A settings step
+//!   requires one of its two settings, and a protected settings entry keeps its way back even across intervening
+//!   layout choices.
+//! - The host takes each live step once ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step))
+//!   and reports the current file ([`CommandLayer::set_overlay`](crate::CommandLayer::set_overlay)). Replay rebuilds
+//!   the latest settings and selection independently and never asks the host to publish.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -75,9 +74,8 @@ pub const OPERATIONS: usize = 64;
 pub const DENSITIES: [&str; 3] = ["compact", "default", "comfortable"];
 /// The places a key is bound in, as the design key map has them.
 pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor", "preview"];
-/// Why nothing changes the customisations while the last change is not in force, in the solver's words.
-pub const BEHIND: &str =
-    "a change in this session's history is not in your customisations yet; apply it again or undo it first";
+/// Why an unrelated action cannot discard a protected history entry.
+pub const BEHIND: &str = "this would remove the way back for a change that is not known to be in use";
 /// The author class of a run that may ask for a change: the solver's own program (BND.18).
 const OWN: &str = "own";
 /// The longest text of an operation, in characters.
@@ -388,6 +386,11 @@ pub struct Change {
 }
 
 impl Change {
+    /// A choice with no settings to write or restore.
+    pub fn layout_only(&self) -> bool {
+        self.base == self.next && self.after.len() == 1 && self.after.contains_key(LAYOUT)
+    }
+
     /// The record's payload.
     pub fn to_payload(&self) -> Value {
         let text = |text: &String| Value::String(text.clone());
@@ -498,6 +501,16 @@ impl OverlayStep {
         }
     }
 
+    /// What tells this step from every other one of its session, for what is kept of it elsewhere.
+    pub fn digest(&self) -> String {
+        digest(&json::object([
+            ("action", Value::Int(self.action as i64)),
+            ("back", Value::Bool(self.back)),
+            ("change", self.change.to_payload()),
+            ("order", Value::Int(self.order as i64)),
+        ]))
+    }
+
     /// The whole value of each part after the step.
     pub fn parts(&self) -> &Parts {
         if self.back {
@@ -544,26 +557,24 @@ pub(crate) struct Place<'a> {
     pub revision: u64,
 }
 
-/// The layer's side of the customisations. Nothing here is durable but the changes and [`Desk::last`], which a replay
-/// rebuilds.
 #[derive(Default)]
 pub(crate) struct Desk {
     /// What tells this layer from every other one: two openings of one session have two.
     pub instance: Arc<()>,
     issued: u64,
-    /// The content digest of the overlay in force, as the host says it. None: the overlay is not in use.
-    pub overlay: Option<String>,
+    /// The last observation, including whether the history entry needs protection.
+    /// No observation is conservative, including on replay and in safe mode.
+    pub overlay: Option<(String, bool)>,
     staged: Option<Staged>,
     /// The change that the solver's press approved; the next invocation of one of the nine rows takes it.
     pub approved: Option<Reference>,
     /// The changes of the journal, by the order of the action that made each.
     changes: BTreeMap<u64, Change>,
-    /// The last step in the journal.
-    pub last: Option<OverlayStep>,
+    /// Latest directional events, independent even when an undo leaves neither on the undo stack.
+    pub settings: Option<OverlayStep>,
+    pub selection: Option<OverlayStep>,
     /// The step of this run that the host has not taken yet.
     pub live: Option<OverlayStep>,
-    /// Whether the last step is not in force: true from the step on, until the host says otherwise.
-    pub behind: bool,
 }
 
 impl Desk {
@@ -574,41 +585,81 @@ impl Desk {
     }
 
     /// Follows an action as the layer adopts it, live or replayed.
-    pub fn follow(&mut self, transaction: &Transaction) {
+    pub fn follow(&mut self, transaction: &Transaction) -> Option<OverlayStep> {
+        let order = transaction.order;
         let (action, back) = match (transaction.kind, transaction.target) {
-            (TransactionKind::Workspace, _) => (transaction.order, false),
+            (TransactionKind::Workspace, _) => {
+                self.changes.insert(order, change_in(transaction).ok()??);
+                (order, false)
+            }
             (TransactionKind::Undo, Some(action)) => (action, true),
             (TransactionKind::Redo, Some(action)) => (action, false),
-            _ => return,
+            _ => return None,
         };
-        if let Ok(Some(change)) = change_in(transaction) {
-            self.changes.insert(action, change);
+        let step = OverlayStep { order, action, back, change: self.changes.get(&action)?.clone() };
+        if step.from() != step.to() {
+            self.settings = Some(step.clone());
         }
-        if let Some(change) = self.changes.get(&action).cloned() {
-            self.last = Some(OverlayStep { order: transaction.order, action, back, change });
-            self.behind = true;
+        if step.parts().contains_key(LAYOUT) {
+            self.selection = Some(step.clone());
         }
+        self.overlay = None;
+        Some(step)
     }
 
-    /// Whether the change of `action` may be taken back or made again, or, without one, whether a new change may be
-    /// made: not before the last step is with the host, and while it is not in force only that step's own way back.
-    fn ready(&self, action: Option<u64>) -> Result<(), Error> {
+    /// Whether the overlay that `step` leads to stood in the file after it, as the journal alone can say: a new change
+    /// was made from it later, which takes that very overlay in the file ([`Desk::may_make`]). An undo or a redo is
+    /// made from either end of its change, so none of them says it.
+    pub fn continued(&self, step: &OverlayStep) -> bool {
+        self.changes.range(step.order + 1..).any(|(_, later)| later.base == step.to())
+    }
+
+    /// A new preview may supersede an unresolved change. History moves still protect its way back.
+    pub fn ready(&self, action: Option<u64>) -> Result<(), Error> {
         if self.live.is_some() {
             let detail = "the last change of your customisations is still being put in force; try again";
             return Err(Error::new(code::COMMIT_IN_FLIGHT, detail));
         }
-        match self.behind && self.last.as_ref().map(|step| step.action) != action {
-            true => Err(Error::new(code::REVISION_CHANGED, BEHIND)),
-            false => Ok(()),
+        if self.overlay.as_ref().is_some_and(|(_, guard)| *guard)
+            && action.is_some()
+            && self.settings.as_ref().map(|s| s.action) != action
+        {
+            return Err(Error::new(code::REVISION_CHANGED, BEHIND));
         }
+        Ok(())
+    }
+
+    /// A served action must preserve the entry while the settings are
+    /// unavailable, or the latest observation does not establish use.
+    pub fn way_back(&self) -> Option<u64> {
+        if let Some(step) = &self.live {
+            return Some(step.action);
+        }
+        if matches!(self.overlay, Some((_, false))) {
+            return None;
+        }
+        self.settings.as_ref().map(|s| s.action)
     }
 
     /// Whether the change of `action` may be taken back or made again. An action that is no change of the
     /// customisations always may.
     pub fn may_step(&self, action: u64) -> Result<(), Error> {
-        let Some(change) = self.changes.get(&action) else { return Ok(()) };
-        self.ready(Some(action))?;
-        self.in_force(&[&change.base, &change.next])
+        self.changes.get(&action).map_or(Ok(()), |change| self.may_make(change, Some(action)))
+    }
+
+    /// Whether a step of `change` may be made now: the change itself, or the undo or redo of `action`. Nothing else
+    /// decides it. Without an overlay in use (safe mode, before the first lay, an unreadable file) there is no step at
+    /// all; with one, a layout alone goes with any settings, and a change of the settings with its own.
+    fn may_make(&self, change: &Change, action: Option<u64>) -> Result<(), Error> {
+        let settings = !change.layout_only();
+        self.ready(action.filter(|_| settings))?;
+        match &self.overlay {
+            None => Err(Error::new(code::ROW_NOT_BUILT, "the customisations are not in use, so nothing changes them")),
+            Some((now, _)) if settings && *now != change.base && (action.is_none() || *now != change.next) => {
+                Err(stale())
+            }
+            Some(_) => Ok(()),
+        }
     }
 
     pub fn drop_staged(&mut self) {
@@ -624,8 +675,7 @@ impl Desk {
         if Change::from_payload(&change.to_payload()).as_ref() != Some(&change) {
             return Err(Error::new(code::ARGUMENT_FORM, "the change of the customisations has another form"));
         }
-        self.ready(None)?;
-        self.in_force(&[&change.base])?;
+        self.may_make(&change, None)?;
         let keymap = change.before.get(KEYMAP).cloned().unwrap_or(Value::Array(Vec::new()));
         let keymap =
             json::object([("digest", Value::String(digest(&keymap))), ("revision", Value::Int(at.revision as i64))]);
@@ -670,18 +720,8 @@ impl Desk {
         if staged.row != row.id || staged.args.as_object() != Some(args) || staged.reference.revision != at.revision {
             return Err(stale());
         }
-        self.ready(None)?;
-        self.in_force(&[&staged.change.base])?;
+        self.may_make(&staged.change, None)?;
         Ok(staged.change.clone())
-    }
-
-    /// Whether the overlay in force is one of `digests`.
-    pub fn in_force(&self, digests: &[&str]) -> Result<(), Error> {
-        match &self.overlay {
-            None => Err(Error::new(code::ROW_NOT_BUILT, "the customisations are not in use, so nothing changes them")),
-            Some(digest) if digests.contains(&digest.as_str()) => Ok(()),
-            Some(_) => Err(stale()),
-        }
     }
 }
 

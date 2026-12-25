@@ -38,12 +38,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
 import sys
 import time
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,6 +61,7 @@ CHECKS: list[list[str]] = [
     ["tools/skills/sync.py", "--check"],
     ["tests/test_checkout_bytes.py"],
     ["tests/test_ci_headless.py"],
+    ["tests/test_ci_rust_cuts.py"],
     ["tests/test_core.py"],
     ["tests/test_reference_maps.py"],
     ["tests/test_crash.py"],
@@ -236,7 +237,20 @@ TIME_LIMIT_SECONDS = 1200
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
 # runs as a check of its own with the same limit. The shard job's own limit is 120 minutes.
-LONG_CHECK_SECONDS = {"tests/test_language_rust.py": 3600, "tests/test_language_rust_checkers.py": 3600}
+LONG_CHECK_SECONDS = {
+    "tests/test_language_rust.py": 3600,
+    "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
+}
+# Extra environment variables passed to a check only in the full tier.
+FULL_ONLY_ENV: dict[str, dict[str, str]] = {"tests/test_k2_fixtures.py": {"C600_K2_EJ": "1"}}
+
+
+def check_env(check: list[str], mode: str, base_env: dict[str, str]) -> dict[str, str]:
+    """Environment for `check` in `mode`: full-tier-only checks get their opt-in flags only in full mode."""
+    if mode == "full" and check[0] in FULL_ONLY_ENV:
+        return base_env | FULL_ONLY_ENV[check[0]]
+    return base_env
 
 
 def time_limit(check: list[str]) -> int:
@@ -286,6 +300,8 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tests/test_language_rust.py": _RUST,
     "tests/test_language_package_build.py": _RUST + ("tools/release/",),
     "tests/test_language_rust_checkers.py": _RUST,
+    # The long test program that the Linux shards cut by its tests' names (tools/ci/linux_rust_timings.json).
+    "tests/test_ci_rust_cuts.py": ("rust/c600-checkers/", "tools/ci/"),
     # LP6's path B driver: the importer in the Rust workspace, the 0.4 engine and model that write its sessions, and
     # the frozen reader that reads the packages back.
     "tests/test_path_b_import.py": _RUST + ("assets/", "core.py", "session.py", "session_lock.py", "log_io.py",
@@ -410,6 +426,7 @@ SECONDS = {
     # (1120 to 2052 s).
     "tests/test_language_rust.py": 1460,
     "tests/test_language_rust_checkers.py": 1557,
+    "tests/test_ci_rust_cuts.py": 240,  # an estimate: one cold debug build of the checker crate
     "tests/test_kernel_oracle.py": 90,  # an estimate until a CI run measures it
     "tests/test_oracle.py": 35,  # an estimate: 28 to 30 s locally since the invalid-recipe family
     "tests/test_lp3_loop.py": 120,  # an estimate until a CI run measures it
@@ -421,7 +438,7 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
-    "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
+    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
@@ -473,64 +490,380 @@ def plan(changed: list[str] | None, literals: set[str]) -> tuple[str, str, list[
     return mode, reason, checks, deferred
 
 
-# Package names that may go on a cargo command line.
-_PACKAGE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+# Package names and Cargo target names that may go on a cargo command line; none can be read as an option.
+_PACKAGE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
+# Test-name filter tokens for cutting a long test program into complementary halves. A test's name has no hyphen, and a
+# token that starts with one would be an option of the test program.
+_TEST_FILTER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_:]*")
 # The Linux workflow's J1 comparisons: one job per selected check of this form.
 _J1_COMPARISON = re.compile(r"tests/test_jumbling_rust_(.+)\.py")
 
+# Recorded Linux Rust test times used to cut the selected crates into time-balanced shards.
+LINUX_RUST_TIMINGS_PATH = Path(__file__).resolve().with_name("linux_rust_timings.json")
+# Target test-execution budget per Linux Rust shard (seconds), leaving 3 to 4 minutes for compiling within 15 minutes.
+RUST_SHARD_BUDGET_SECONDS = 480.0
+# Default weights when a crate or test program has no recorded time (it still runs, placed by rule).
+DEFAULT_RUST_CRATE_SECONDS = 15.0
+DEFAULT_RUST_PROGRAM_SECONDS = 5.0
 
-def rust_members(root: Path = ROOT) -> dict[str, str] | None:
-    """{member directory: package name} of the Rust workspace, read from rust/Cargo.toml and each member's
-    manifest, or None if a manifest is unreadable or names an unusual package."""
+
+def load_linux_rust_timings(path: Path = LINUX_RUST_TIMINGS_PATH) -> dict:
+    """Recorded Linux Rust test times next to this tool, or an empty mapping if the file is absent or not usable."""
     try:
-        workspace = tomllib.loads((root / "rust" / "Cargo.toml").read_text(encoding="utf-8"))
-        members: dict[str, str] = {}
-        for entry in workspace["workspace"]["members"]:
-            directory = f"rust/{entry.strip('/')}/"
-            manifest = tomllib.loads((root / directory / "Cargo.toml").read_text(encoding="utf-8"))
-            name = manifest["package"]["name"]
-            if not isinstance(name, str) or not _PACKAGE_NAME.fullmatch(name):
+        return checked_timings(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def checked_timings(data: object) -> dict:
+    """`data` if every recorded time in it is a number of seconds from 0 to a day, or an empty mapping. The times only
+    balance the shards, so without them every test still runs."""
+    def seconds(value: object) -> bool:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 86400
+
+    if not isinstance(data, dict):
+        return {}
+    crates, programs = data.get("crates", {}), data.get("programs", {})
+    if not isinstance(crates, dict) or not isinstance(programs, dict):
+        return {}
+    tables = [crates, *programs.values(), {"compile": data.get("compile_seconds", 0)}]
+    if not all(isinstance(table, dict) and all(map(seconds, table.values())) for table in tables):
+        return {}
+    return data
+
+
+def rust_workspace(root: Path = ROOT) -> dict[str, dict] | None:
+    """{member directory: its package} of the Rust workspace as Cargo itself lists it (`cargo metadata`; path
+    dependencies that Cargo adds to the members by itself are in it), or None if Cargo cannot say or names a package or
+    a place that this tool does not know how to select. It reads manifests only: no dependency, no network, no build."""
+    try:
+        done = subprocess.run(["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"],
+                              cwd=root / "rust", capture_output=True, timeout=120)
+        if done.returncode != 0:
+            return None
+        data = json.loads(done.stdout.decode("utf-8"))
+        members: dict[str, dict] = {}
+        for package in data["packages"]:
+            place = Path(package["manifest_path"]).parent.relative_to(data["workspace_root"]).as_posix()
+            if place == "." or not _PACKAGE_NAME.fullmatch(package["name"]):
                 return None
-            members[directory] = name
-    except (OSError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError):
+            members[f"rust/{place}/"] = package
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
-    return members
+    return members or None
 
 
-def rust_packages(changed: list[str], root: Path = ROOT) -> list[str] | None:
+_LIBRARY_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
+
+
+def rust_crate_targets(package: dict) -> dict | None:
+    """What `cargo test` runs of one crate, from Cargo's own list of its targets: `lib` (its unit tests), `bins` (its
+    programs' unit tests), `doc` (doc tests) and the sorted integration `tests`. None if the crate must stay whole, since
+    only Cargo's own selection is then sure to be complete: it has an example or a benchmark, a target that needs a
+    feature or is left out of a plain run, or an unusual name."""
+    targets: dict = {"lib": False, "bins": False, "doc": False, "tests": []}
+    try:
+        for target in package["targets"]:
+            kinds = set(target["kind"])
+            if kinds == {"custom-build"}:
+                continue
+            if target.get("required-features") or not target["test"]:
+                return None
+            if kinds <= _LIBRARY_KINDS:
+                targets["lib"], targets["doc"] = True, bool(target["doctest"])
+            elif kinds == {"bin"}:
+                targets["bins"] = True
+            elif kinds == {"test"} and _PACKAGE_NAME.fullmatch(target["name"]):
+                targets["tests"].append(target["name"])
+            else:
+                return None
+    except (KeyError, TypeError):
+        return None
+    targets["tests"].sort()
+    return targets
+
+
+def _feature_groups(by_name: dict[str, dict], selected: list[str]) -> list[list[str]] | None:
+    """The selected crates in groups that one `cargo test` call must hold together. Cargo gives a crate every feature
+    that is asked of it anywhere in the same call, and a feature can add tests. So a crate whose own test run does not
+    turn on a feature that some member asks of it stays with every selected crate that is or reaches that member. What a
+    manifest could ask under any condition counts as asked; what a crate asks of itself counts for its own run only
+    without a condition. None if a manifest cannot be read or a member uses a local crate outside the workspace, whose
+    manifest is not at hand. (A crate's tests see its own features only: one that is on in a crate it uses, or not, does
+    not change which tests it has.)"""
+    group = {name: {name} for name in selected}
+    try:
+        if any(dependency.get("path") and dependency["name"] not in by_name
+               for package in by_name.values() for dependency in package["dependencies"]):
+            return None
+        reached: dict[str, set[str]] = {}
+        for name in selected:
+            reached[name], pending = {name}, [name]
+            while pending:
+                for dependency in by_name[pending.pop()]["dependencies"]:
+                    if dependency["name"] in by_name and dependency["name"] not in reached[name]:
+                        reached[name].add(dependency["name"])
+                        pending.append(dependency["name"])
+        own: dict[str, set[str]] = {}
+        for name in selected:
+            pending = ["default"] + [feature for dependency in by_name[name]["dependencies"]
+                                     if dependency["name"] == name and dependency["target"] is None
+                                     for feature in dependency["features"]]
+            own[name] = set()
+            while pending:
+                feature = pending.pop()
+                if feature not in own[name]:
+                    own[name].add(feature)
+                    pending.extend(by_name[name]["features"].get(feature, []))
+        for asking, package in by_name.items():
+            called = {dependency["rename"] or dependency["name"]: dependency["name"]
+                      for dependency in package["dependencies"]}
+            asked = [(dependency["name"], feature) for dependency in package["dependencies"]
+                     for feature in dependency["features"]]
+            asked += [(called.get(entry.partition("/")[0].rstrip("?"), ""), entry.partition("/")[2])
+                      for entries in package["features"].values() for entry in entries if "/" in entry]
+            for crate, feature in asked:
+                if crate == asking or crate not in own or feature in own[crate]:
+                    continue
+                for name in selected:
+                    if asking in reached[name] and group[name] is not group[crate]:
+                        group[crate] |= group[name]
+                        for member in group[name]:
+                            group[member] = group[crate]
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return [sorted(members) for name, members in group.items() if name == min(members)]
+
+
+def _crate_seconds(pkg: str, timings: dict) -> float:
+    crates = timings.get("crates")
+    if isinstance(crates, dict) and pkg in crates:
+        return max(0.0, float(crates[pkg]))
+    programs = timings.get("programs")
+    if isinstance(programs, dict) and isinstance(programs.get(pkg), dict):
+        return max(0.0, sum(float(v) for v in programs[pkg].values()))
+    return DEFAULT_RUST_CRATE_SECONDS
+
+
+def _program_seconds(pkg: str, key: str, timings: dict) -> float:
+    programs = timings.get("programs")
+    if isinstance(programs, dict) and isinstance(programs.get(pkg), dict) and key in programs[pkg]:
+        return max(0.0, float(programs[pkg][key]))
+    crates = timings.get("crates")
+    if key in ("unit", "doc") and isinstance(crates, dict) and pkg in crates:
+        return 0.0
+    return DEFAULT_RUST_PROGRAM_SECONDS
+
+
+def _valid_split(pkg: str, test_name: str, seconds: float, timings: dict, budget: float) -> tuple[list[str], float] | None:
+    if seconds <= budget:
+        return None
+    splits = timings.get("splits")
+    if not isinstance(splits, dict):
+        return None
+    crate_splits = splits.get(pkg)
+    if not isinstance(crate_splits, dict):
+        return None
+    cfg = crate_splits.get(test_name)
+    if not isinstance(cfg, dict):
+        return None
+    filters = cfg.get("filters")
+    fraction = cfg.get("match_fraction")
+    if (
+        not isinstance(filters, list)
+        or not filters
+        or not all(isinstance(f, str) and _TEST_FILTER.fullmatch(f) for f in filters)
+        or not isinstance(fraction, (int, float))
+        or not 0 < fraction < 1
+    ):
+        return None
+    return list(filters), float(fraction)
+
+
+def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -> list[dict]:
+    """Pack one crate's unit tests, doc tests and integration tests (cutting any over-budget test that has a
+    configured complementary split) into time-balanced shards of that crate."""
+    items: list[tuple[str, str, float, list[str]]] = []
+    unit_flags = (["--lib"] if targets["lib"] else []) + (["--bins"] if targets["bins"] else [])
+    if unit_flags:
+        items.append(("unit", "unit", _program_seconds(pkg, "unit", timings), unit_flags))
+    if targets["doc"]:
+        items.append(("doc", "doc", _program_seconds(pkg, "doc", timings), ["--doc"]))
+    for test_name in targets["tests"]:
+        secs = _program_seconds(pkg, f"test:{test_name}", timings)
+        split = _valid_split(pkg, test_name, secs, timings, budget)
+        if split is not None:
+            filters, fraction = split
+            match_secs = round(secs * fraction, 2)
+            skip_secs = round(secs - match_secs, 2)
+            items.append(("cut", f"test:{test_name}:1", match_secs, ["--test", test_name, "--", *filters]))
+            skip_args = [arg for f in filters for arg in ("--skip", f)]
+            items.append(("cut", f"test:{test_name}:2", skip_secs, ["--test", test_name, "--", *skip_args]))
+        else:
+            items.append(("test", f"test:{test_name}", secs, ["--test", test_name]))
+
+    if not items:
+        return [{"name": pkg, "seconds": 0.0, "commands": [["-p", pkg]]}]
+
+    total = sum(item[2] for item in items)
+    count = max(1, min(len(items), math.ceil(total / budget)))
+    loads = [0.0] * count
+    bins: list[list[tuple[str, str, float, list[str]]]] = [[] for _ in range(count)]
+    for item in sorted(items, key=lambda x: (-x[2], x[1])):
+        index = min(range(count), key=lambda k: (loads[k], k))
+        bins[index].append(item)
+        loads[index] += item[2]
+
+    non_empty = [part for part in bins if part]
+    raw_shards: list[dict] = []
+    other_indices: list[int] = []
+    for part in non_empty:
+        part_sorted = sorted(part, key=lambda x: x[1])
+        combined: list[str] = []
+        commands: list[list[str]] = []
+        has_doc = False
+        for kind, _, _, flags in part_sorted:
+            if kind in ("unit", "test"):
+                combined.extend(flags)
+            elif kind == "cut":
+                commands.append(["-p", pkg, *flags])
+            elif kind == "doc":
+                has_doc = True
+        if combined:
+            commands.insert(0, ["-p", pkg, *combined])
+        if has_doc:
+            commands.append(["-p", pkg, "--doc"])
+        secs = round(sum(x[2] for x in part_sorted), 2)
+        if len(part_sorted) == 1 and part_sorted[0][0] == "cut":
+            _, key, _, _ = part_sorted[0]
+            _, test_name, half = key.split(":")
+            name = f"{pkg} ({test_name} {half}/2)"
+        elif len(part_sorted) == 1 and part_sorted[0][0] == "test":
+            name = f"{pkg} ({part_sorted[0][1].split(':', 1)[1]})"
+        else:
+            name = ""
+            other_indices.append(len(raw_shards))
+        raw_shards.append({"name": name, "seconds": secs, "commands": commands})
+
+    for pos, idx in enumerate(other_indices, start=1):
+        if len(other_indices) == 1:
+            raw_shards[idx]["name"] = f"{pkg} (rest)" if len(raw_shards) > 1 else pkg
+        else:
+            raw_shards[idx]["name"] = f"{pkg} (part {pos}/{len(other_indices)})"
+    return raw_shards
+
+
+def rust_shards(
+    packages: list[str] | None,
+    root: Path = ROOT,
+    timings: dict | None = None,
+    budget: float = RUST_SHARD_BUDGET_SECONDS,
+    members: dict[str, dict] | None = None,
+) -> list[dict]:
+    """Partition the selected Rust crates into time-balanced shards for Linux CI.
+
+    Each shard is `{"name": str, "seconds": float, "commands": list[list[str]]}`, where each entry of
+    `commands` is the arguments after `cargo test --locked --offline --no-fail-fast`. A small selection
+    fits on one runner; a crate over `budget` is split by its targets as Cargo lists them, never from the timings
+    file, so unrecorded crates or renamed programs still run. `members` is `rust_workspace(root)`, if it is at hand.
+    """
+    if packages == []:
+        return []
+    if members is None:
+        members = rust_workspace(root)
+    if members is None:
+        return [{"name": "workspace", "seconds": 0.0, "commands": [["--workspace"]]}]
+    by_name = {package["name"]: package for package in members.values()}
+    selected = sorted(by_name) if packages is None else sorted(set(packages))
+    data = load_linux_rust_timings() if timings is None else checked_timings(timings)
+    total = sum(_crate_seconds(pkg, data) for pkg in selected)
+    if total <= budget:
+        name = ", ".join(selected) if len(selected) <= 2 else ("workspace" if packages is None else f"{len(selected)} crates")
+        cmd = [arg for pkg in selected for arg in ("-p", pkg)]
+        return [{"name": name, "seconds": round(total, 2), "commands": [cmd]}]
+
+    together = [arg for pkg in selected for arg in ("-p", pkg)]
+    known = all(pkg in by_name for pkg in selected)
+    groups = _feature_groups(by_name, selected) if known else None
+    if groups is None:
+        return [{"name": f"{len(selected)} crates", "seconds": round(total, 2), "commands": [together]}]
+
+    result: list[dict] = []
+    whole: list[tuple[float, list[str]]] = []
+    for group in groups:
+        seconds = sum(_crate_seconds(pkg, data) for pkg in group)
+        targets = rust_crate_targets(by_name[group[0]]) if len(group) == 1 and seconds > budget else None
+        if targets is not None:
+            result.extend(_split_crate_shards(group[0], targets, data, budget))
+        else:
+            whole.append((seconds, group))
+
+    if whole:
+        count = max(1, min(len(whole), math.ceil(sum(seconds for seconds, _ in whole) / budget)))
+        loads = [0.0] * count
+        bins: list[list[str]] = [[] for _ in range(count)]
+        for seconds, group in sorted(whole, key=lambda item: (-item[0], item[1])):
+            index = min(range(count), key=lambda k: (loads[k], k))
+            bins[index].extend(group)
+            loads[index] += seconds
+        parts = [(sorted(part), load) for part, load in zip(bins, loads) if part]
+        for idx, (part, load) in enumerate(parts, start=1):
+            if len(part) <= 2:
+                name = ", ".join(part)
+            elif len(parts) == 1:
+                name = f"{len(part)} crates"
+            else:
+                name = f"crates {idx}/{len(parts)}"
+            cmd = [arg for pkg in part for arg in ("-p", pkg)]
+            result.append({"name": name, "seconds": round(load, 2), "commands": [cmd]})
+    return result
+
+
+def rust_packages(
+    changed: list[str], root: Path = ROOT, members: dict[str, dict] | None = None,
+) -> list[str] | None:
     """The workspace packages a fast-tier `cargo test` runs: those whose member directory holds a changed file,
     sorted. None means the whole workspace: a file of the workspace itself changed (rust/Cargo.toml,
-    rust/Cargo.lock, rust/.cargo/, rust/vendor/ or any other non-Markdown file outside the members), or a manifest
-    is unreadable. An empty list means no cargo test."""
+    rust/Cargo.lock, rust/.cargo/, rust/vendor/ or any other non-Markdown file outside the members), or Cargo cannot
+    list the members. An empty list means no cargo test. `members` is `rust_workspace(root)`, if it is at hand."""
     paths = [path for path in changed if path.startswith("rust/")]
     if not paths:
         return []
-    members = rust_members(root)
+    if members is None:
+        members = rust_workspace(root)
     if members is None:
         return None
     packages: set[str] = set()
     for path in paths:
-        owner = next((name for directory, name in members.items() if path.startswith(directory)), None)
-        if owner is not None:
-            packages.add(owner)
+        owners = [package["name"] for directory, package in members.items() if path.startswith(directory)]
+        if owners:
+            packages.update(owners)
         elif not path.endswith(".md"):
             return None
     return sorted(packages)
 
 
-def linux_jobs(mode: str, changed: list[str] | None, checks: list[list[str]], root: Path = ROOT) -> dict[str, str]:
-    """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, and the J1
-    comparisons among the selected checks (so a deferred comparison waits for the full tier too)."""
-    if mode == "full":
-        packages: list[str] | None = None
-    elif mode == "pr":
-        packages = rust_packages(changed or [], root)
-    else:
-        packages = []
+def linux_jobs(
+    mode: str,
+    changed: list[str] | None,
+    checks: list[list[str]],
+    root: Path = ROOT,
+    timings: dict | None = None,
+) -> dict[str, str]:
+    """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, its parallel
+    shards, and the J1 comparisons among the selected checks (so a deferred comparison waits for the full
+    tier too)."""
+    rust = mode == "full" or (mode == "pr" and any(path.startswith("rust/") for path in changed or []))
+    members = rust_workspace(root) if rust else None
+    packages: list[str] | None = []
+    if rust:
+        packages = None if mode == "full" or members is None else rust_packages(changed or [], root, members)
+    plan_shards = rust_shards(packages, root=root, timings=timings, members=members)
     j1 = [match.group(1) for check in checks if (match := _J1_COMPARISON.fullmatch(check[0]))]
     return {
-        "rust": "true" if packages is None or packages else "false",
+        "rust": "true" if plan_shards else "false",
         "packages": "--workspace" if packages is None else " ".join(f"-p {name}" for name in packages),
+        "rust_shards": json.dumps(plan_shards),
         "j1": json.dumps(j1),
     }
 
@@ -615,7 +948,7 @@ def main() -> int:
         start = time.monotonic()
         limit = time_limit(check)
         try:
-            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=env, timeout=limit).returncode
+            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=check_env(check, mode, env), timeout=limit).returncode
             outcome = "pass" if code == 0 else f"fail (exit {code})"
         except subprocess.TimeoutExpired:
             outcome = f"fail (over {limit} s)"

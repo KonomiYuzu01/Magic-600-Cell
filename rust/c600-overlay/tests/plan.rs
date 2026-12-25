@@ -6,7 +6,8 @@ use c600_command::customisation::{Change, Operation, OverlayStep, Run};
 use c600_command::keys::{default_specs, BindingSpec, RoutingClass};
 use c600_kernel::json::{self, Value};
 use c600_overlay::{
-    content, lay, plan, step, stored_changes, with_parts, Binding, Overlay, Plan, Product, LAYOUT_IN_USE,
+    content, lay, plan, step, stored_changes, with_parts, without_effect, Binding, Overlay, Plan, Product,
+    LAYOUT_IN_USE,
 };
 use common::{FULL, PRODUCT};
 
@@ -207,11 +208,114 @@ fn a_step_is_checked_as_a_whole_each_time() {
         ["keymap.global.F7"]
     );
     let undo = stepped(&cleared.change, true);
+    let laid = c600_overlay::lay(&product, &hand);
+    assert!(c600_overlay::without_effect(&laid, &hand, &undo).is_empty());
+    let mut different = undo.clone();
+    different.change.left_out[0].value = Value::Null;
+    assert_eq!(c600_overlay::without_effect(&laid, &hand, &different).len(), 1);
     assert_eq!(step(&product, &cleared.overlay, &undo).map(|(next, _)| next), Ok(hand.clone()));
     let mut taken = product.clone();
     let tool = BindingSpec::new(&["F9"], RoutingClass::Global, "tool.mine.see", vec![]);
     taken.tool_bindings = vec![vec![tool.clone()], vec![tool]];
     assert!(step(&taken, &cleared.overlay, &undo).is_err(), "F9 held before the change, so its undo must put it back");
+}
+
+/// A key that a file by hand binds twice is one place with one entry: the change is made over the binding that counts, so
+/// the binding left behind excuses no loss of the one in force. The way back puts every place back, or there is none.
+#[test]
+fn a_dormant_duplicate_excuses_no_loss_on_the_way_back() {
+    let product = product();
+    let held = |command: &str| Binding {
+        key: "F8".into(),
+        context: "global".into(),
+        command: command.into(),
+        argument: None,
+        label: None,
+    };
+    let mut taken = product.clone();
+    let tool = BindingSpec::new(&["F8"], RoutingClass::Global, "tool.mine.see", vec![]);
+    taken.tool_bindings = vec![vec![tool.clone()], vec![tool]];
+    for (keymap, counts) in [
+        ([held("filter.open"), held("filter.open")], "filter.open"),
+        ([held("filter.open"), held("keyboard.toggle")], "filter.open"),
+        ([held("tool.gone.see"), held("filter.open")], "filter.open"),
+    ] {
+        let hand = Overlay { keymap: keymap.to_vec(), ..Overlay::default() };
+        let one = Overlay { keymap: vec![held(counts)], ..Overlay::default() };
+        let change = planned(&hand, &[density("compact"), unbind("global", "F8")]).unwrap().change;
+        assert_eq!((change.base.as_str(), change.left_out.len()), (content(&one).as_str(), 0));
+        let next = with_parts(&one, &change.after).unwrap();
+        assert!(next.keymap.is_empty());
+        let undo = stepped(&change, true);
+        assert!(step(&taken, &next, &undo).is_err(), "F8 held before the change, so its undo must put it back");
+        assert_eq!(step(&product, &next, &undo).map(|(overlay, _)| overlay), Ok(one.clone()));
+        // The step itself is made over the file as it is, and what it writes has one entry for the place.
+        assert_eq!(step(&product, &hand, &stepped(&change, false)).map(|(overlay, _)| overlay), Ok(next));
+        // So does a change that leaves the keys alone.
+        let denser = planned(&hand, &[density("compact")]).unwrap();
+        assert_eq!((denser.overlay.keymap, denser.change.base), (one.keymap.clone(), content(&one)));
+    }
+}
+
+/// A step is in use only while every entry that it sets is, and the layout that it shows is there: the settings in the
+/// file say nothing of that. Each entry that is not is told with its reason, and the step is not put in force again as
+/// it is.
+#[test]
+fn a_step_in_the_file_may_be_without_effect() {
+    let product = product();
+    let operations =
+        [density("compact"), bind("global", "F8", "tool.mine.studio"), Operation::UseLayout { id: "learn".into() }];
+    let new = from_empty(&operations).unwrap();
+    let (redo, undo) = (stepped(&new.change, false), stepped(&new.change, true));
+    let told = |product: &Product, current: &Overlay, step: &OverlayStep| -> Vec<(String, String)> {
+        let left = without_effect(&lay(product, current), current, step);
+        left.into_iter().map(|(entry, reason)| (entry.field, reason)).collect()
+    };
+    assert_eq!(told(&product, &new.overlay, &redo), []);
+    assert_eq!(told(&product, &Overlay::default(), &undo), []);
+
+    let mut less = product.clone();
+    less.commands.remove("tool.mine.studio");
+    less.layouts.retain(|layout| layout.id != "learn");
+    let key = ("keymap.global.F8".to_owned(), "there is no command tool.mine.studio".to_owned());
+    let layout = (LAYOUT_IN_USE.to_owned(), "there is no layout learn".to_owned());
+    assert_eq!(told(&less, &new.overlay, &redo), [key.clone(), layout]);
+    less.layouts = product.layouts.clone();
+    assert_eq!(step(&less, &new.overlay, &redo).unwrap_err(), key.1, "the file has it, and it still does not fit");
+    // An entry that the step did not set is another matter.
+    let mut hand = new.overlay.clone();
+    hand.keymap.push(Binding { key: "F7".into(), command: "tool.gone.see".into(), ..hand.keymap[0].clone() });
+    assert_eq!(told(&product, &hand, &redo), []);
+}
+
+/// Every place whose key does something else after the change is checked for its new row, whatever stood in the file: a
+/// binding that was left behind there makes no row a script's to bind, and no operation of the script goes unchecked.
+#[test]
+fn a_dormant_binding_does_not_let_a_script_reach_its_row() {
+    let held = |key: &str, command: &str| Binding {
+        key: key.into(),
+        context: "global".into(),
+        command: command.into(),
+        argument: None,
+        label: None,
+    };
+    let refused = "a script binds no key to theme.select: it takes an argument or does more than show";
+    for keymap in [
+        vec![held("F8", "filter.open"), held("F8", "theme.select")],
+        vec![held("F8", "tool.gone.see"), held("F8", "filter.open"), held("F8", "theme.select")],
+        vec![held("F8", "theme.select")],
+    ] {
+        let hand = Overlay { keymap, ..Overlay::default() };
+        let whole = planned(&hand, &[density("compact"), bind("global", "F8", "theme.select")]);
+        assert_eq!(whole.map(|plan| plan.change), Err(refused.to_owned()), "{:?}", hand.keymap);
+    }
+    // A binding by hand that the script leaves alone stays in force and refuses nothing.
+    let hand = Overlay { keymap: vec![held("F8", "theme.select"), held("F9", "filter.open")], ..Overlay::default() };
+    let moved = planned(&hand, &[bind("global", "F9", "keyboard.toggle")]).unwrap();
+    assert_eq!(moved.overlay.keymap[0], hand.keymap[0]);
+    // The key of a row that only a hand may bind goes back to what the program came with.
+    let hand = Overlay { keymap: vec![held("T", "filter.open")], ..Overlay::default() };
+    assert!(planned(&hand, &[Operation::KeyDefaults]).unwrap().overlay.keymap.is_empty());
 }
 
 /// What a write changes in the file is told whole: an entry that is not in force shows with the reason, and one that
