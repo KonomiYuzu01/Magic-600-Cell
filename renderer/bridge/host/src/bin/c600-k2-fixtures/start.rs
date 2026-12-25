@@ -2,7 +2,8 @@
 //! legal rows of the command layer; no state is set. What a task needs and main does not have yet stands in
 //! [`missing`], by the package of docs/progress/1.0/k2-wiring-1-plan.md that brings it.
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use c600_command::macros::macro_record;
@@ -15,9 +16,16 @@ use c600_kernel::{Derivation, Kernel, ProtectedSet, Step, PIECES, SLOTS};
 use c600_shell_host::fixture;
 use c600_shell_host::research::{self, Research};
 use c600_shell_host::results::Refusal;
-use c600_shell_host::turns::{Puzzle, Turns};
+use c600_shell_host::turns::{Head, Puzzle, Turns};
+
+use crate::ej::{load_ej_entry, load_menu_file, EJ_TASKS};
+use crate::heights::{max_height, LeftHeights};
 
 pub const TASKS: [&str; 11] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
+
+pub fn is_ej_task(task: &str) -> bool {
+    EJ_TASKS.contains(&task)
+}
 
 /// The rows that a start state cannot do without, each with its package. A row leaves this list when the recipe of its
 /// task is written in [`make`].
@@ -46,6 +54,7 @@ pub struct Maker<'a> {
     pub kernel: Arc<Kernel>,
     pub exact: Arc<Exact>,
     pub menu: &'a Path,
+    pub words: PathBuf,
 }
 
 /// A finished start state.
@@ -59,6 +68,9 @@ pub struct Start {
     pub library: Vec<Value>,
     /// The operands of the reference script that only the start state fixes.
     pub operands: Vec<(&'static str, Value)>,
+    /// For EJ tasks: the exact off-lattice piece count and left-height histogram.
+    pub off: Option<usize>,
+    pub heights: Option<BTreeMap<i64, usize>>,
 }
 
 fn text(value: impl Into<String>) -> Value {
@@ -107,8 +119,15 @@ impl<'a> Solve<'a> {
     fn note(&mut self, row: &str, what: Vec<(&str, Value)>) -> Result<(), String> {
         let order = self.prepared.len() as i64 + 1;
         let event = text(format!("e{order}"));
-        let head = [("order", Value::Int(order)), ("row", text(row)), ("post", text(self.turns.head()?.digest()))];
-        let event = (self.turns.revision_ref()?.get("head") == Some(&event)).then_some(("event", event));
+        let rev = self.turns.revision_ref()?;
+        let post = match self.turns.puzzle() {
+            Puzzle::JumbleOn => {
+                rev.get("digest").and_then(Value::as_str).ok_or("the revision has no digest")?.to_owned()
+            }
+            Puzzle::JumbleOff => self.turns.head()?.digest(),
+        };
+        let head = [("order", Value::Int(order)), ("row", text(row)), ("post", text(post))];
+        let event = (rev.get("head") == Some(&event)).then_some(("event", event));
         self.prepared.push(object(head.into_iter().chain(event).chain(what)));
         Ok(())
     }
@@ -157,8 +176,15 @@ impl<'a> Solve<'a> {
         let turn =
             Twist::from_record(&self.maker.exact, record).map_err(|error| format!("a journal's turn: {error:?}"))?;
         let item = self.item(turn.grip, |_, twist| twist.matrix == turn.matrix)?;
-        self.turns.twist_letter(turn.grip as u32, item)?;
-        self.note("jumble.twist.menu", vec![("cap", Value::Int(turn.grip as i64)), ("item", Value::Int(item as i64))])
+        let cap = u32::try_from(turn.grip).map_err(|_| "journal cap out of range".to_owned())?;
+        let item = u32::try_from(item).map_err(|_| "journal menu item out of range".to_owned())?;
+        self.menu_item(cap, item)
+    }
+
+    /// One turn `(cap, item)` of the pinned menu, with Jumble on.
+    fn menu_item(&mut self, cap: u32, item: u32) -> Result<(), String> {
+        self.turns.twist_letter(cap, u64::from(item))?;
+        self.note("jumble.twist.menu", vec![("cap", Value::Int(i64::from(cap))), ("item", Value::Int(i64::from(item)))])
     }
 
     /// One word as the solver commits it: its preview is built, a frame shows it, and the commit binds that frame.
@@ -185,7 +211,16 @@ impl<'a> Solve<'a> {
         operands: Vec<(&'static str, Value)>,
     ) -> Result<Start, String> {
         let state = self.turns.head()?.digest();
-        Ok(Start { puzzle: self.turns.puzzle(), state, prepared: self.prepared, locks, library, operands })
+        Ok(Start {
+            puzzle: self.turns.puzzle(),
+            state,
+            prepared: self.prepared,
+            locks,
+            library,
+            operands,
+            off: None,
+            heights: None,
+        })
     }
 }
 
@@ -239,6 +274,38 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
             solve.end(vec![], vec![], vec![])
         }
         "M11" => three_turns(start(Puzzle::JumbleOff)?),
+        task if is_ej_task(task) => {
+            let (menu, _) = load_menu_file(&maker.exact, maker.menu)?;
+            let entry = load_ej_entry(&maker.words, &menu, task)?;
+            let mut solve = start(Puzzle::JumbleOn)?;
+            for &[cap, item] in &entry.word {
+                solve.menu_item(cap, item)?;
+            }
+            let Head::Jumbled(exact, state) = solve.turns.head()? else {
+                return Err("an EJ session must have Jumble on".to_owned());
+            };
+            let digest = state.digest(&exact);
+            let off = state.off_lattice_count();
+            let mut lh = LeftHeights::new()?;
+            let heights = lh.histogram(&state)?;
+            if digest != entry.state_digest
+                || off != entry.off
+                || heights != entry.heights
+                || max_height(&heights) != entry.height
+            {
+                return Err("EJ head disagrees with the pinned manifest".to_owned());
+            }
+            Ok(Start {
+                puzzle: solve.turns.puzzle(),
+                state: digest,
+                prepared: solve.prepared,
+                locks: vec![],
+                library: vec![],
+                operands: vec![],
+                off: Some(off),
+                heights: Some(heights),
+            })
+        }
         _ => Err(format!("{task} has no recipe")),
     }
 }
