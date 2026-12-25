@@ -167,6 +167,7 @@ impl BackupDisk for Fs {
         self.1
     }
     fn hold(&self, path: &Path, empty: bool) -> io::Result<Box<dyn Folder>> {
+        place::no_link(path)?;
         let path = place::folder(path)?;
         let files = FsFiles::new(&path)?;
         let mut stage = None;
@@ -932,7 +933,8 @@ impl<'a> Source<'a> {
         let files = reader.source()?;
         let mut held = vec![];
         let root = if let Some(root) = files.root() {
-            let root = b.disk.hold(root, false).map_err(storage)?;
+            // The solve's folder may lie behind a link; what is in it may not.
+            let root = b.disk.hold(&place::folder(root).map_err(storage)?, false).map_err(storage)?;
             check(root.path() == place::folder(folder).map_err(storage)?, "wrong session folder")?;
             held.push(b.disk.hold(&root.path().join("objects"), false).map_err(storage)?);
             Some(root)

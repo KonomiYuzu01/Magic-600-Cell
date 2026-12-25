@@ -40,6 +40,21 @@ fn plain(entry: &EntryMetadata) -> io::Result<()> {
     Ok(())
 }
 
+/// What stands at `path` itself. Windows marks the files of a synchronised place as reparse points too; only a link or a
+/// junction leads elsewhere.
+fn entry(path: &Path) -> io::Result<EntryMetadata> {
+    let own = fs::symlink_metadata(path)?;
+    Ok(EntryMetadata { link: own.is_symlink(), regular: own.is_file(), ..entry_metadata(path)? })
+}
+
+/// Refuses a folder that is itself a link or a junction.
+pub(crate) fn no_link(path: &Path) -> io::Result<()> {
+    match entry(path)?.link {
+        true => Err(io::Error::other("link or junction refused")),
+        false => Ok(()),
+    }
+}
+
 /// The folder where `path` leads. A person's own folders may lie behind a junction or in a synchronised place, so the
 /// way there refuses nothing: what stands at its end is what [`outside`] judges.
 pub(crate) fn folder(path: &Path) -> io::Result<PathBuf> {
@@ -75,7 +90,7 @@ pub(crate) fn temporary_name(name: &str) -> bool {
 }
 
 pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
-    match entry_metadata(path) {
+    match entry(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
         Ok(entry) => {
@@ -89,7 +104,7 @@ pub(crate) fn external_file(path: &Path, single: Single) -> io::Result<()> {
 }
 
 pub(crate) fn open(path: &Path, single: Single) -> io::Result<File> {
-    plain(&entry_metadata(path)?)?;
+    plain(&entry(path)?)?;
     checked_file(path, single)
 }
 fn checked_file(path: &Path, single: Single) -> io::Result<File> {

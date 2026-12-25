@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use c600_command::{
     code, draft_args, Caller, CheckedFile, CommandLayer, DocumentKind, Documents, Error, HeadlessFrames, ImportPlan,
-    LogFormat, MemoryStore, Receipt, Secret, Shell, Status, Table, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
-    WHOLE_SESSION,
+    LogFormat, MemoryStore, Receipt, Reserved, Secret, Shell, Status, Table, LOG_CHECK_ROW, LOG_EXPORT_ROW,
+    LOG_IMPORT_ROW, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel};
@@ -132,6 +132,14 @@ impl Documents for FakeDocs {
             return Err(err);
         }
         Ok(json::object([("file", text("out"))]))
+    }
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error> {
+        Ok(Reserved::new((format, destination.to_owned())))
+    }
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error> {
+        let kept = |held: &(LogFormat, String)| held.clone();
+        let (format, destination) = reserved.inspect(kept).expect("this stand-in made it");
+        self.export(format, &destination)
     }
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
         match self.lock().plan.clone() {

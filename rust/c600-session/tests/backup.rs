@@ -878,6 +878,18 @@ fn a_link_is_judged_by_where_it_leads() {
     }
     let error = b.write(&s.layer.store().history_reader(), &s.path, &inside.join("out"), &mut |_| {}, &run()).err();
     assert!(error.is_some() && !s.path.join("out").exists());
+
+    // Neither the backup's own name nor the staging folder may be a link.
+    let whole = own.join("beside");
+    assert!(b.write(&s.layer.store().history_reader(), &s.path, &link, &mut |_| {}, &run()).is_err());
+    let (stage, empty) = (own.join("stage"), tmp.empty("empty"));
+    common::link_folder(&stage, &empty);
+    assert!(b.unpack(&whole, &stage, &mut |_| {}, &run()).is_err());
+    assert_eq!(fs::read_dir(&empty).unwrap().count(), 0);
+    b.unpack(&whole, &empty, &mut |_| {}, &run()).unwrap();
+    // The solve itself is written from behind a link.
+    s.save(&b, &own.join("again"));
+    b.write(&s.layer.store().history_reader(), &inside, &own.join("through"), &mut |_| {}, &run()).unwrap();
 }
 
 #[test]
