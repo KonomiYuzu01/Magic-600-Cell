@@ -79,6 +79,11 @@ stricter one stands.
 2. A hand commit counts one unit per turn, regardless of its step boundaries. The model tables show that turn 2 is a three-cycle on O00,
    so the count must allow a factor of one turn. The share holds on an exactly solved run with at least one credited step and at least
    19 credited steps per hand unit. Otherwise the share is "not provable".
+   *Planned, once the program records where each entry came from:* a saved macro applied by hand, alone or between a setup and its inverse,
+   counts the factors of the macro's own effect, and the turns of a macro made by hand count once, when it is saved. The replay has to confirm
+   that the committed word is exactly that; everything else stays at one unit per turn. Without the record, 26 macros of 178 turns use up the
+   whole allowance of the reference schedule. Counting the pieces that a hand commit brings home cannot replace the record: a necessary hand
+   factor may bring none home, and the same turns allow two complete counts on opposite sides of 95%.
 3. A commit counts as scripted when the evidence ties its entire recipe to the solver's own script run and output, the preview and the commit.
    The report counts eligible forks of built-in tools separately. A typed, recorded or imported word and any commit of unknown origin count as handwork.
 4. A scripted step earns one credit if a piece of an orbit on which it is a factor comes home in position and frame in that step and stays home
