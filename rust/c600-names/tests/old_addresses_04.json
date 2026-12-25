@@ -1,0 +1,907 @@
+{
+  "source": "work/experiments/magic600-04/mathematical_names.py",
+  "model_id": "58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9",
+  "naming_version": "incidence-address-v1",
+  "entries": [
+    {
+      "kind": "Piece",
+      "id": 4670,
+      "orbit": -1,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,φ,0,φ−1⟩ / Center / e"
+    },
+    {
+      "kind": "Position",
+      "id": 4670,
+      "orbit": -1,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,φ,0,φ−1⟩ / Center / e"
+    },
+    {
+      "kind": "Slot",
+      "id": 5629,
+      "orbit": -1,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,φ,0,φ−1⟩ / Center / e"
+    },
+    {
+      "kind": "Piece",
+      "id": 794,
+      "orbit": 0,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,1,−1,−1⟩ / 2S·2C·C2 / T⁻¹"
+    },
+    {
+      "kind": "Position",
+      "id": 794,
+      "orbit": 0,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,1,−1,−1⟩ / 2S·2C·C2 / T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 867,
+      "orbit": 0,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,1,−1,−1⟩ / 2S·2C·C2 / T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 6519,
+      "orbit": 1,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 1S·3C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 6519,
+      "orbit": 1,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 1S·3C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 8230,
+      "orbit": 1,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 1S·3C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 39843,
+      "orbit": 1,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−(φ−1),φ²,φ²⟩ / 1S·3C·1 / H T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 11987,
+      "orbit": 2,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,φ,−φ²,−1⟩ / 1S·4C·1 / T"
+    },
+    {
+      "kind": "Position",
+      "id": 11987,
+      "orbit": 2,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,φ,−φ²,−1⟩ / 1S·4C·1 / T"
+    },
+    {
+      "kind": "Slot",
+      "id": 15599,
+      "orbit": 2,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,φ,−φ²,−1⟩ / 1S·4C·1 / T"
+    },
+    {
+      "kind": "Piece",
+      "id": 17308,
+      "orbit": 3,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,1,φ,−φ²⟩ / 2S·4C·C2 / H T"
+    },
+    {
+      "kind": "Position",
+      "id": 17308,
+      "orbit": 3,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,1,φ,−φ²⟩ / 2S·4C·C2 / H T"
+    },
+    {
+      "kind": "Slot",
+      "id": 22953,
+      "orbit": 3,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,1,φ,−φ²⟩ / 2S·4C·C2 / H T"
+    },
+    {
+      "kind": "Slot",
+      "id": 54566,
+      "orbit": 3,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,φ³,−1,1⟩ / 2S·4C·C2 / T H T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 22524,
+      "orbit": 4,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ+2,−φ,−φ,−φ⟩ / 1S·5C·1·β / T H T⁻¹"
+    },
+    {
+      "kind": "Position",
+      "id": 22524,
+      "orbit": 4,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ+2,−φ,−φ,−φ⟩ / 1S·5C·1·β / T H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 30322,
+      "orbit": 4,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ+2,−φ,−φ,−φ⟩ / 1S·5C·1·β / T H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 61955,
+      "orbit": 4,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−φ,1,−2φ⟩ / 1S·5C·1·β / T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 27790,
+      "orbit": 5,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ³,φ−1,0⟩ / 1S·5C·1·α / H"
+    },
+    {
+      "kind": "Position",
+      "id": 27790,
+      "orbit": 5,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ³,φ−1,0⟩ / 1S·5C·1·α / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 37684,
+      "orbit": 5,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ³,φ−1,0⟩ / 1S·5C·1·α / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 69299,
+      "orbit": 5,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−φ²,−(φ−1),φ²⟩ / 1S·5C·1·α / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 33058,
+      "orbit": 6,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,2φ,2φ,0⟩ / 5S·5C·D5 / e"
+    },
+    {
+      "kind": "Position",
+      "id": 33058,
+      "orbit": 6,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,2φ,2φ,0⟩ / 5S·5C·D5 / e"
+    },
+    {
+      "kind": "Slot",
+      "id": 45042,
+      "orbit": 6,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ²,2φ,1⟩ / 5S·5C·D5 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 76678,
+      "orbit": 6,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,φ²,−φ,−2φ⟩ / 5S·5C·D5 / T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 38270,
+      "orbit": 7,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ,φ+2,−φ⟩ / 1S·6C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 38270,
+      "orbit": 7,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ,φ+2,−φ⟩ / 1S·6C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 52407,
+      "orbit": 7,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,φ,φ+2,−φ⟩ / 1S·6C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 84040,
+      "orbit": 7,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,1,1,−φ³⟩ / 1S·6C·1 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 43486,
+      "orbit": 8,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,−2φ,0,0⟩ / 2S·6C·C2 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 43486,
+      "orbit": 8,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,−2φ,0,0⟩ / 2S·6C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 59770,
+      "orbit": 8,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,−2φ,0,0⟩ / 2S·6C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 91383,
+      "orbit": 8,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−(φ+2),−1,0⟩ / 2S·6C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 48617,
+      "orbit": 9,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ²,−2φ,−1⟩ / 2S·7C·1 / u1: T H"
+    },
+    {
+      "kind": "Position",
+      "id": 48617,
+      "orbit": 9,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ²,−2φ,−1⟩ / 2S·7C·1 / u1: T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 67132,
+      "orbit": 9,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−φ²,−φ²,−(φ−1)⟩ / 2S·7C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 98745,
+      "orbit": 9,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,0,−φ²,φ+2⟩ / 2S·7C·1 / u1: T H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 130372,
+      "orbit": 9,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−1,φ²,φ,2φ⟩ / 2S·7C·1 / u0: T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 53704,
+      "orbit": 10,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−φ²,−φ²,φ−1⟩ / 1S·8C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 53704,
+      "orbit": 10,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−φ²,−φ²,φ−1⟩ / 1S·8C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 74498,
+      "orbit": 10,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,−φ²,−φ²,φ−1⟩ / 1S·8C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 106139,
+      "orbit": 10,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,2φ,−2φ,0⟩ / 1S·8C·1 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 58667,
+      "orbit": 11,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,0,2φ,2φ⟩ / 2S·8C·C2 / T⁻¹ H T"
+    },
+    {
+      "kind": "Position",
+      "id": 58667,
+      "orbit": 11,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,0,2φ,2φ⟩ / 2S·8C·C2 / T⁻¹ H T"
+    },
+    {
+      "kind": "Slot",
+      "id": 81868,
+      "orbit": 11,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,0,φ²,φ+2⟩ / 2S·8C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 113486,
+      "orbit": 11,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−(φ+2),−φ,−φ⟩ / 2S·8C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 64062,
+      "orbit": 12,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ,−φ,φ+2⟩ / 1S·9C·1·α / T H"
+    },
+    {
+      "kind": "Position",
+      "id": 64062,
+      "orbit": 12,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ,−φ,φ+2⟩ / 1S·9C·1·α / T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 89230,
+      "orbit": 12,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ,−φ,φ+2⟩ / 1S·9C·1·α / T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 120870,
+      "orbit": 12,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,−2φ,−φ²,−φ⟩ / 1S·9C·1·α / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 68959,
+      "orbit": 13,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ²,2φ,−1⟩ / 1S·9C·1·β / H"
+    },
+    {
+      "kind": "Position",
+      "id": 68959,
+      "orbit": 13,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ²,2φ,−1⟩ / 1S·9C·1·β / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 96600,
+      "orbit": 13,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ²,2φ,−1⟩ / 1S·9C·1·β / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 128230,
+      "orbit": 13,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,φ−1,−φ³,−φ⟩ / 1S·9C·1·β / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 74027,
+      "orbit": 14,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−(φ−1),−φ³,−φ⟩ / 2S·9C·1 / u1: H T⁻¹ H"
+    },
+    {
+      "kind": "Position",
+      "id": 74027,
+      "orbit": 14,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−(φ−1),−φ³,−φ⟩ / 2S·9C·1 / u1: H T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 103943,
+      "orbit": 14,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,−1,−φ³,−1⟩ / 2S·9C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 135553,
+      "orbit": 14,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,−2φ,−φ²,φ⟩ / 2S·9C·1 / u1: T H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 167193,
+      "orbit": 14,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,φ+2,−φ⟩ / 2S·9C·1 / u0: T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 78985,
+      "orbit": 15,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),φ³,0,φ⟩ / 1S·10C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 78985,
+      "orbit": 15,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),φ³,0,φ⟩ / 1S·10C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 111345,
+      "orbit": 15,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),φ³,0,φ⟩ / 1S·10C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 143080,
+      "orbit": 15,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−1,φ,2φ,−φ²⟩ / 1S·10C·1 / H T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 84193,
+      "orbit": 16,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−φ²,−1,φ+2⟩ / 2S·10C·1 / u1: T H"
+    },
+    {
+      "kind": "Position",
+      "id": 84193,
+      "orbit": 16,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−φ²,−1,φ+2⟩ / 2S·10C·1 / u1: T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 118675,
+      "orbit": 16,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,−φ²,−φ,2φ⟩ / 2S·10C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 150293,
+      "orbit": 16,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),φ,−φ³,0⟩ / 2S·10C·1 / u1: T H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 181917,
+      "orbit": 16,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,φ²,φ²,φ−1⟩ / 2S·10C·1 / u0: T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 89131,
+      "orbit": 17,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−φ³,φ,φ−1⟩ / 5S·10C·C5 / T⁻¹"
+    },
+    {
+      "kind": "Position",
+      "id": 89131,
+      "orbit": 17,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−φ³,φ,φ−1⟩ / 5S·10C·C5 / T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 126028,
+      "orbit": 17,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ,−φ³,φ−1,0⟩ / 5S·10C·C5 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 157671,
+      "orbit": 17,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ²,2φ,−1⟩ / 5S·10C·C5 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 94241,
+      "orbit": 18,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−(φ−1),−φ³,φ⟩ / 1S·11C·1·β / T H"
+    },
+    {
+      "kind": "Position",
+      "id": 94241,
+      "orbit": 18,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−(φ−1),−φ³,φ⟩ / 1S·11C·1·β / T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 133429,
+      "orbit": 18,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−(φ−1),−φ³,φ⟩ / 1S·11C·1·β / T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 165059,
+      "orbit": 18,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−2φ,−2φ,0⟩ / 1S·11C·1·β / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 99369,
+      "orbit": 19,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−1,φ+2,−φ²⟩ / 1S·11C·1·α / T H"
+    },
+    {
+      "kind": "Position",
+      "id": 99369,
+      "orbit": 19,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−1,φ+2,−φ²⟩ / 1S·11C·1·α / T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 140791,
+      "orbit": 19,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−1,φ+2,−φ²⟩ / 1S·11C·1·α / T H"
+    },
+    {
+      "kind": "Slot",
+      "id": 172412,
+      "orbit": 19,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−(φ+2),−φ²,1⟩ / 1S·11C·1·α / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 104186,
+      "orbit": 20,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−φ³,−φ,φ−1⟩ / 2S·11C·1 / u1: H T⁻¹ H"
+    },
+    {
+      "kind": "Position",
+      "id": 104186,
+      "orbit": 20,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨0,−φ³,−φ,φ−1⟩ / 2S·11C·1 / u1: H T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 148120,
+      "orbit": 20,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨1,−φ³,−1,1⟩ / 2S·11C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 179738,
+      "orbit": 20,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ−1,0,φ³⟩ / 2S·11C·1 / u1: T H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 211364,
+      "orbit": 20,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−1,−φ³,−1,1⟩ / 2S·11C·1 / u0: T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 109233,
+      "orbit": 21,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−1,φ,−2φ,φ²⟩ / 1S·12C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 109233,
+      "orbit": 21,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−1,φ,−2φ,φ²⟩ / 1S·12C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 155516,
+      "orbit": 21,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−1,φ,−2φ,φ²⟩ / 1S·12C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 187135,
+      "orbit": 21,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,2φ,−φ,−1⟩ / 1S·12C·1 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 114100,
+      "orbit": 22,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),0,−φ,φ³⟩ / 2S·12C·C2 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 114100,
+      "orbit": 22,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),0,−φ,φ³⟩ / 2S·12C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 162875,
+      "orbit": 22,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ−1),0,−φ,φ³⟩ / 2S·12C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 194489,
+      "orbit": 22,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,φ²,−(φ−1),φ²⟩ / 2S·12C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 119074,
+      "orbit": 23,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,−φ,φ+2⟩ / 2S·13C·1 / u0: H"
+    },
+    {
+      "kind": "Position",
+      "id": 119074,
+      "orbit": 23,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,−φ,φ+2⟩ / 2S·13C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 170239,
+      "orbit": 23,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,−φ,φ+2⟩ / 2S·13C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 201851,
+      "orbit": 23,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−2φ,φ²,1,φ⟩ / 2S·13C·1 / u1: T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 233467,
+      "orbit": 23,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,−φ,1,−2φ⟩ / 2S·13C·1 / u0: T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 123957,
+      "orbit": 24,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,−(φ+2),φ⟩ / 1S·14C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 123957,
+      "orbit": 24,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,−(φ+2),φ⟩ / 1S·14C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 177604,
+      "orbit": 24,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,φ,−(φ+2),φ⟩ / 1S·14C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 209241,
+      "orbit": 24,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,0,φ+2,−1⟩ / 1S·14C·1 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 119178,
+      "orbit": 25,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,1,−φ²,2φ⟩ / 2S·14C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Position",
+      "id": 119178,
+      "orbit": 25,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,1,−φ²,2φ⟩ / 2S·14C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 184972,
+      "orbit": 25,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,1,−φ²,2φ⟩ / 2S·14C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 216705,
+      "orbit": 25,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−(φ+2),φ,−φ⟩ / 2S·14C·C2 / T H T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 133880,
+      "orbit": 26,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ,φ+2,−φ⟩ / 1S·15C·1·α / H"
+    },
+    {
+      "kind": "Position",
+      "id": 133880,
+      "orbit": 26,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ,φ+2,−φ⟩ / 1S·15C·1·α / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 192334,
+      "orbit": 26,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ,φ+2,−φ⟩ / 1S·15C·1·α / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 223965,
+      "orbit": 26,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,−1,−2φ,φ⟩ / 1S·15C·1·α / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 138821,
+      "orbit": 27,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ²,2φ,1⟩ / 1S·15C·1·β / H"
+    },
+    {
+      "kind": "Position",
+      "id": 138821,
+      "orbit": 27,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ²,2φ,1⟩ / 1S·15C·1·β / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 199703,
+      "orbit": 27,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ²,2φ,1⟩ / 1S·15C·1·β / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 231325,
+      "orbit": 27,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,−φ²,φ−1,φ²⟩ / 1S·15C·1·β / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 142105,
+      "orbit": 28,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),φ,φ,φ⟩ / 5S·15C·C5 / T"
+    },
+    {
+      "kind": "Position",
+      "id": 142105,
+      "orbit": 28,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),φ,φ,φ⟩ / 5S·15C·C5 / T"
+    },
+    {
+      "kind": "Slot",
+      "id": 207049,
+      "orbit": 28,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,1,2φ,φ⟩ / 5S·15C·C5 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 238692,
+      "orbit": 28,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ²,−φ²,−(φ−1),−φ²⟩ / 5S·15C·C5 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 148505,
+      "orbit": 29,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−2φ,1,−φ²⟩ / 1S·16C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 148505,
+      "orbit": 29,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−2φ,1,−φ²⟩ / 1S·16C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 214440,
+      "orbit": 29,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−2φ,1,−φ²⟩ / 1S·16C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 246171,
+      "orbit": 29,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−2φ,−φ,−φ²,1⟩ / 1S·16C·1 / H T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 153261,
+      "orbit": 30,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),φ,−φ,−φ⟩ / 2S·16C·1 / u0: H T⁻¹ H"
+    },
+    {
+      "kind": "Position",
+      "id": 153261,
+      "orbit": 30,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),φ,−φ,−φ⟩ / 2S·16C·1 / u0: H T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 221779,
+      "orbit": 30,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−2φ,φ,−φ²,−1⟩ / 2S·16C·1 / u1: T⁻¹ H"
+    },
+    {
+      "kind": "Slot",
+      "id": 253396,
+      "orbit": 30,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−2φ,−2φ,0,0⟩ / 2S·16C·1 / u0: H"
+    },
+    {
+      "kind": "Slot",
+      "id": 25224,
+      "orbit": 30,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ²,φ²,φ²,−(φ−1)⟩ / 2S·16C·1 / u0: T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 158019,
+      "orbit": 31,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ³,−(φ−1),0⟩ / 1S·17C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 158019,
+      "orbit": 31,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ³,−(φ−1),0⟩ / 1S·17C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 229163,
+      "orbit": 31,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−φ,−φ³,−(φ−1),0⟩ / 1S·17C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 978,
+      "orbit": 31,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,1,−1,−1⟩ / 1S·17C·1 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 162791,
+      "orbit": 32,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),1,−φ²,0⟩ / 2S·18C·C2 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 162791,
+      "orbit": 32,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),1,−φ²,0⟩ / 2S·18C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 236526,
+      "orbit": 32,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),1,−φ²,0⟩ / 2S·18C·C2 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 8340,
+      "orbit": 32,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 2S·18C·C2 / T⁻¹ H"
+    },
+    {
+      "kind": "Piece",
+      "id": 167497,
+      "orbit": 33,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),−1,φ²,0⟩ / 1S·19C·1 / H"
+    },
+    {
+      "kind": "Position",
+      "id": 167497,
+      "orbit": 33,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),−1,φ²,0⟩ / 1S·19C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 243894,
+      "orbit": 33,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),−1,φ²,0⟩ / 1S·19C·1 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 15825,
+      "orbit": 33,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,φ,−φ²,−1⟩ / 1S·19C·1 / H T⁻¹"
+    },
+    {
+      "kind": "Piece",
+      "id": 164990,
+      "orbit": 34,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),−1,−φ²,0⟩ / 20S·20C·A5 / H T⁻¹"
+    },
+    {
+      "kind": "Position",
+      "id": 164990,
+      "orbit": 34,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−(φ+2),−1,−φ²,0⟩ / 20S·20C·A5 / H T⁻¹"
+    },
+    {
+      "kind": "Slot",
+      "id": 251256,
+      "orbit": 34,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨−2φ,−φ²,−1,−φ⟩ / 20S·20C·A5 / H"
+    },
+    {
+      "kind": "Slot",
+      "id": 23187,
+      "orbit": 34,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨2φ,1,φ,−φ²⟩ / 20S·20C·A5 / H T⁻¹"
+    },
+    {
+      "kind": "Position",
+      "id": 1000,
+      "orbit": 30,
+      "address": "Magic600.Position|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 2S·16C·1 / u1: T⁻¹ H T"
+    },
+    {
+      "kind": "Piece",
+      "id": 1000,
+      "orbit": 30,
+      "address": "Magic600.Piece|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 2S·16C·1 / u1: T⁻¹ H T"
+    },
+    {
+      "kind": "Slot",
+      "id": 8577,
+      "orbit": 30,
+      "address": "Magic600.Slot|incidence-address-v1|58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9|⟨φ³,0,−(φ−1),−φ⟩ / 2S·16C·1 / u1: T⁻¹ H T"
+    }
+  ]
+}

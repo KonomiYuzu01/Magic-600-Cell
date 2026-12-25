@@ -1,0 +1,11 @@
+[package]
+name = "c600-names"
+description = "The mathematical names of cells, orbits, pieces, positions and slots, turns as they are shown, addresses, and the readers of typed names and filters (K2, N1)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The exact poles, the cap sets and the corners' turns; the names need no float.
+c600-jumble = { path = "../c600-jumble" }
+c600-kernel = { path = "../c600-kernel" }

@@ -956,6 +956,11 @@ impl Kernel {
         self.model.trees.get(orbit).map(|tree| tree.parent.len())
     }
 
+    /// The two fixed buffer positions of `orbit`, from its execution tree.
+    pub fn orbit_buffers(&self, orbit: usize) -> Option<[usize; 2]> {
+        self.model.trees.get(orbit).map(|tree| tree.buffers)
+    }
+
     /// Normalizes a recipe in 0.4's JSON form, a list of `{"kind": "word", "moves": [...]}` and
     /// `{"kind": "star", "orbit": o, "node": n, "sign": s}` steps, with 0.4's checks, order and texts.
     pub fn recipe(&self, value: &Value) -> Result<Recipe, Refusal> {
