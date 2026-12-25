@@ -31,6 +31,7 @@ mod turns;
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use c600_jumble::model::{CELL_SLOTS, NP, NS, POLES};
@@ -118,6 +119,8 @@ pub struct Names {
     region_of: HashMap<(usize, String), usize>,
     orbits: Vec<Orbit>,
     old_addresses: OnceLock<Result<old_address::OldAddresses, NamesError>>,
+    /// How often `old_addresses` was computed.
+    old_builds: AtomicUsize,
 }
 
 impl Names {
@@ -183,7 +186,15 @@ impl Names {
                 orbits[other].twin = Some((one, second));
             }
         }
-        Ok(Names { kernel, exact, regions, region_of, orbits, old_addresses: OnceLock::new() })
+        Ok(Names {
+            kernel,
+            exact,
+            regions,
+            region_of,
+            orbits,
+            old_addresses: OnceLock::new(),
+            old_builds: AtomicUsize::new(0),
+        })
     }
 
     /// The model that the names and addresses belong to.
@@ -191,9 +202,16 @@ impl Names {
         &self.exact.model.model_id
     }
 
-    /// Approximate bytes held directly by this `Names` instance (struct plus owned table and string capacities,
-    /// excluding the shared `Kernel` and `Context` behind `Arc`). Includes the 0.4 address tables once built.
-    pub fn memory_bytes(&self) -> usize {
+    /// How often this value has computed the tables of 0.4 addresses: 0 before the first 0.4 address that reaches them,
+    /// 1 after it.
+    pub fn old_table_builds(&self) -> usize {
+        self.old_builds.load(Ordering::Relaxed)
+    }
+
+    /// An estimate, not a measurement: the bytes of the capacity that this value owns, reckoned from the capacities of
+    /// its tables and strings. It leaves out the allocator's own overhead and the shared `Kernel` and `Context`, and
+    /// holds the tables of 0.4 addresses once they are computed.
+    pub fn estimated_capacity_bytes(&self) -> usize {
         let regions_vec = self.regions.capacity() * std::mem::size_of::<Region>();
         let regions_strings: usize = self.regions.iter().map(|r| r.letters.capacity()).sum();
         let map_buckets = self.region_of.capacity() * (std::mem::size_of::<((usize, String), usize)>() + 1);

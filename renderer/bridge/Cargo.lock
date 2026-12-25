@@ -23,6 +23,7 @@ dependencies = [
  "c600-digest",
  "c600-jumble",
  "c600-kernel",
+ "c600-names",
 ]
 
 [[package]]
@@ -133,6 +134,14 @@ dependencies = [
  "c600-library",
  "c600-run",
  "c600-syntax",
+]
+
+[[package]]
+name = "c600-names"
+version = "0.0.0"
+dependencies = [
+ "c600-jumble",
+ "c600-kernel",
 ]
 
 [[package]]
