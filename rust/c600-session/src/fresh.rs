@@ -6,14 +6,15 @@
 //!    ([`refuse_unfinished`]).
 //! 2. [`Fresh::publish`] compares the folder with the list of what was made, and gives it its own name in one rename. The
 //!    place is missing or an empty folder then: a folder with anything in it, a file or a link is refused. Before the
-//!    rename a failure or a cancel takes back what the attempt made; after it nothing is taken back by anyone.
+//!    rename a failure or a cancel takes back what the attempt made, if the folder holds exactly that; otherwise it
+//!    removes nothing and names the folder. After the rename nothing is taken back by anyone.
 //! 3. [`Built::open`] opens the session as every other one is opened, if it is still the one that was built.
 //!
-//! What stands above the place is looked at before the first folder is made, again when the folder beside the place is
-//! there, and again before the rename. So of two creations in one place, or in a place and one below it, at least one
-//! sees the other. A sync program or a person may put files into any of these folders at any time: nothing that the
-//! attempt did not make is ever removed, cut or replaced. No promise is made against a program that swaps folders inside
-//! the one that is being built.
+//! Whether the place may be a session ([`crate::admission`]) is asked before the first folder is made, again when the
+//! folder beside the place is there, again before the rename, and by the opening, before the lock and under it. So of two
+//! creations in one place, or in a place and one below it, at least one sees the other. A sync program or a person may
+//! put files into any of these folders at any time: nothing that the attempt did not make is ever removed, cut or
+//! replaced. What is not promised is in `rust/README.md`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -134,17 +135,22 @@ fn building(name: &OsStr) -> bool {
 pub fn refuse_unfinished(folder: &Path) -> io::Result<()> {
     let folder = resolved(folder)?;
     for dir in folder.ancestors() {
-        let mut unfinished = dir.file_name().is_some_and(building);
-        for mark in OLD_MARKS {
-            // A folder with that name is no mark. A link is one, wherever it leads.
-            unfinished |= entry(&dir.join(mark))?.is_some_and(|mark| mark.link || !mark.directory);
-        }
-        if unfinished {
+        if is_unfinished(dir)? {
             let why = format!("unfinished session creation: a creation in `{}` was not finished", dir.display());
             return Err(io::Error::other(why));
         }
     }
     Ok(())
+}
+
+/// Whether a creation in `dir` itself was not finished, by its name or by a mark of an earlier version in it.
+pub fn is_unfinished(dir: &Path) -> io::Result<bool> {
+    let mut unfinished = dir.file_name().is_some_and(building);
+    for mark in OLD_MARKS {
+        // A folder with that name is no mark. A link is one, wherever it leads.
+        unfinished |= entry(&dir.join(mark))?.is_some_and(|mark| mark.link || !mark.directory);
+    }
+    Ok(unfinished)
 }
 
 /// Refuses a file with more than one name, where the platform's std tells the number of names (not on Windows: a host
@@ -156,11 +162,11 @@ pub fn one_name(file: &File) -> io::Result<()> {
     }
 }
 
-/// What a host asks of the place of a new session, and of the files in it.
+/// What a host asks of the place of a session, new or not, and of the files in it.
 #[derive(Clone, Copy)]
 pub struct Rules {
-    /// Whether a session may be in a folder, by what stands above it.
-    pub admit: fn(&Path) -> io::Result<()>,
+    /// Whether a session may be in a folder ([`crate::admission`]).
+    pub admit: fn(&Path) -> Result<(), Error>,
     /// Whether an open file has one name only.
     pub single: fn(&File) -> io::Result<()>,
 }
@@ -239,7 +245,13 @@ impl Own {
 
     /// Takes everything back, and says what stays: a folder that holds something else, or what does not go.
     pub fn undo(&mut self) -> Option<String> {
-        self.back();
+        self.undo_if(&|_| Ok(()))
+    }
+
+    /// [`Own::undo`] as long as `same` says of each file, right before it goes, that it is the one that was made. The
+    /// first one that is not ends it.
+    fn undo_if(&mut self, same: &dyn Fn(&Path) -> io::Result<()>) -> Option<String> {
+        self.back(same);
         let stays = std::mem::take(&mut self.stays);
         (!stays.is_empty()).then(|| format!("not taken back: {}", stays.join(", ")))
     }
@@ -249,11 +261,17 @@ impl Own {
         self.undo().map_or_else(|| why.to_string(), |stays| format!("{why}; {stays}"))
     }
 
-    fn back(&mut self) {
+    fn back(&mut self, same: &dyn Fn(&Path) -> io::Result<()>) {
         while let Some((at, folder)) = self.made.pop() {
+            let undo = step(Step::Undo, &at);
+            if let Err(e) = if folder { Ok(()) } else { same(&at) } {
+                self.stays.push(format!("`{}` ({e})", at.display()));
+                self.made.clear();
+                return;
+            }
             // Windows would remove a link that somebody put there as if it were the folder.
             let link = |()| Ok(folder && entry(&at)?.is_some_and(|entry| entry.link));
-            let gone = step(Step::Undo, &at).and_then(link).and_then(|link| match folder {
+            let gone = undo.and_then(link).and_then(|link| match folder {
                 _ if link => Err(io::Error::other("it is a link now")),
                 true => fs::remove_dir(&at),
                 false => fs::remove_file(&at),
@@ -267,7 +285,7 @@ impl Own {
 }
 impl Drop for Own {
     fn drop(&mut self) {
-        self.back();
+        self.undo();
     }
 }
 
@@ -292,11 +310,11 @@ impl fmt::Display for NotOpen {
 /// A new session, from the first name of its folder to the rename that publishes it. Dropping it takes it back.
 pub struct Fresh {
     state: Arc<Mutex<State>>,
-    rules: Rules,
     beside: Vec<PathBuf>,
 }
 
 struct State {
+    rules: Rules,
     /// Where the session will be, and the folder beside it in which it is built.
     place: PathBuf,
     folder: PathBuf,
@@ -306,6 +324,8 @@ struct State {
     /// The bytes of each file that was made, by its name in the folder: the journal's, and the digest of the others'.
     log: Vec<u8>,
     files: BTreeMap<String, String>,
+    /// The file whose write failed and all the bytes that it was to have: it may hold any beginning of them.
+    part: Option<(String, Vec<u8>)>,
     /// The write that failed: the store reports only that a record was not written.
     cause: Option<String>,
 }
@@ -330,8 +350,11 @@ fn plain(place: &Path) -> io::Result<bool> {
 }
 
 fn admitted(place: &Path, rules: Rules) -> io::Result<()> {
-    refuse_unfinished(place)?;
-    (rules.admit)(place)
+    (rules.admit)(place).map_err(|e| io::Error::other(format!("{}: {}", e.code, e.detail)))
+}
+
+fn changed(at: &Path) -> io::Error {
+    io::Error::other(format!("another program changed `{}`", at.display()))
 }
 
 fn at(folder: &Path, name: &str) -> PathBuf {
@@ -345,18 +368,37 @@ impl State {
 
     fn file(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         let at = at(&self.folder, name);
-        self.own()?.file(&at, bytes)?;
+        self.own()?.file(&at, bytes).inspect_err(|_| self.part = Some((name.to_owned(), bytes.to_vec())))?;
         self.files.insert(name.to_owned(), sha256_hex(bytes));
         Ok(())
     }
 
+    /// Takes the attempt back: `why`, and what stays. The folder of the session goes only when it holds what was made,
+    /// all of it and nothing else; otherwise nothing is removed, and the text names it.
     fn fail(&mut self, why: impl fmt::Display) -> String {
         let mut why = why.to_string();
         if let Some(cause) = self.cause.take().filter(|cause| !why.contains(cause)) {
             why = format!("{why}: {cause}");
         }
-        self.journal = None;
-        self.own.take().map_or_else(|| why.clone(), |mut own| own.fail(&why))
+        drop(self.close());
+        if self.own.is_none() {
+            return why;
+        }
+        let stays = match step(Step::Undo, &self.folder).and_then(|()| self.compare()) {
+            Ok(()) => self.own.take().and_then(|mut own| own.undo_if(&|at| self.same(at))),
+            Err(e) => {
+                self.keep();
+                Some(format!("not taken back: `{}` ({e})", self.folder.display()))
+            }
+        };
+        stays.map_or(why.clone(), |stays| format!("{why}; {stays}"))
+    }
+
+    /// Ends the writing of the journal, which is one of the files from now on.
+    fn close(&mut self) -> Option<File> {
+        let journal = self.journal.take()?;
+        self.files.insert(JOURNAL.to_owned(), sha256_hex(&self.log));
+        Some(journal)
     }
 
     /// The last sync of everything, from the files outward.
@@ -364,10 +406,12 @@ impl State {
         if let Some(cause) = self.cause.take() {
             return Err(io::Error::other(cause));
         }
-        if let Some(journal) = self.journal.take() {
+        if let Some((name, _)) = &self.part {
+            return Err(io::Error::other(format!("`{name}` was not written")));
+        }
+        if let Some(journal) = self.close() {
             step(Step::Sync, &self.folder.join(JOURNAL))?;
             journal.sync_all()?;
-            self.files.insert(JOURNAL.to_owned(), sha256_hex(&self.log));
         }
         let mut folders = self.made()?;
         folders.retain(|_, folder| *folder);
@@ -381,41 +425,46 @@ impl State {
     }
 
     /// Refuses the folder unless it holds what was made, all of it and nothing else.
-    fn compare(&mut self, rules: Rules) -> io::Result<()> {
-        step(Step::Check, &self.folder)?;
+    fn compare(&mut self) -> io::Result<()> {
         let mut made = self.made()?;
         made.remove(&self.folder);
-        let other = |at: &Path| io::Error::other(format!("another program changed `{}`", at.display()));
         let mut open = vec![self.folder.clone()];
         while let Some(dir) = open.pop() {
             for found in fs::read_dir(&dir)? {
                 let at = found?.path();
+                if !made.remove(&at).ok_or_else(|| changed(&at))? {
+                    self.same(&at)?;
+                    continue;
+                }
                 let entry = entry_metadata(&at)?;
-                let same = match made.remove(&at) {
-                    Some(true) => entry.directory && !entry.link,
-                    Some(false) if entry.regular => {
-                        let mut file = File::open(&at)?;
-                        (rules.single)(&file)
-                            .map_err(|e| io::Error::new(e.kind(), format!("`{}`: {e}", at.display())))?;
-                        let mut bytes = Vec::new();
-                        file.read_to_end(&mut bytes)?;
-                        self.files.get(&name_in(&self.folder, &at)) == Some(&sha256_hex(&bytes))
-                    }
-                    _ => false,
-                };
-                if !same {
-                    return Err(other(&at));
+                if entry.link || !entry.directory {
+                    return Err(changed(&at));
                 }
-                if entry.directory {
-                    open.push(at);
-                }
+                open.push(at);
             }
         }
-        made.keys().next().map_or(Ok(()), |gone| Err(other(gone)))
+        made.keys().next().map_or(Ok(()), |gone| Err(changed(gone)))
+    }
+
+    /// Refuses the file `at` unless it is the one that was made.
+    fn same(&self, at: &Path) -> io::Result<()> {
+        if !entry(at)?.is_some_and(|entry| entry.regular) {
+            return Err(changed(at));
+        }
+        let mut file = File::open(at)?;
+        (self.rules.single)(&file).map_err(|e| io::Error::new(e.kind(), format!("`{}`: {e}", at.display())))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let name = name_in(&self.folder, at);
+        let part = self.part.as_ref().is_some_and(|(part, whole)| *part == name && whole.starts_with(&bytes));
+        if part || self.files.get(&name) == Some(&sha256_hex(&bytes)) {
+            return Ok(());
+        }
+        Err(changed(at))
     }
 
     /// The one rename that publishes the folder.
-    fn rename(&self, rules: Rules) -> io::Result<()> {
+    fn rename(&self) -> io::Result<()> {
         step(Step::Publish, &self.place)?;
         let until = Instant::now() + PATIENCE;
         loop {
@@ -430,23 +479,24 @@ impl State {
             }
             step(Step::Retry, &self.place)?;
             std::thread::sleep(Duration::from_millis(50));
-            admitted(&self.place, rules)?;
+            admitted(&self.place, self.rules)?;
         }
     }
 
-    fn publish(&mut self, rules: Rules, decide: impl FnOnce() -> io::Result<()>) -> Result<(), NotOpen> {
+    fn publish(&mut self, decide: impl FnOnce() -> io::Result<()>) -> Result<(), NotOpen> {
         let place = self.place.clone();
         let renamed = self
             .sync()
             .and_then(|()| step(Step::Check, &place))
-            .and_then(|()| admitted(&place, rules))
+            .and_then(|()| admitted(&place, self.rules))
             .and_then(|()| match self.own()?.folder(&place) {
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => plain(&place).map(drop),
                 made => made,
             })
-            .and_then(|()| self.compare(rules))
+            .and_then(|()| step(Step::Check, &self.folder))
+            .and_then(|()| self.compare())
             .and_then(|()| decide())
-            .and_then(|()| self.rename(rules));
+            .and_then(|()| self.rename());
         if let Err(e) = renamed {
             if there(&self.folder).unwrap_or(false) {
                 return Err(NotOpen::Refused(self.fail(e)));
@@ -531,15 +581,17 @@ impl Fresh {
             Err(e) => return Err(io::Error::new(e.kind(), own.fail(e))),
         };
         let state = State {
+            rules,
             place,
             folder,
             journal: None,
             own: Some(own),
             log: Vec::new(),
             files: BTreeMap::new(),
+            part: None,
             cause: None,
         };
-        let fresh = Fresh { state: Arc::new(Mutex::new(state)), rules, beside };
+        let fresh = Fresh { state: Arc::new(Mutex::new(state)), beside };
         match fresh.file(LOCK, &[]) {
             Ok(()) => Ok(fresh),
             Err(e) => Err(io::Error::new(e.kind(), fresh.fail(e))),
@@ -597,9 +649,9 @@ impl Fresh {
         if Arc::strong_count(&self.state) > 1 {
             return Err(NotOpen::Refused(state.fail("the new session is still in use")));
         }
-        state.publish(self.rules, decide)?;
+        state.publish(decide)?;
         let (place, files) = (state.place.clone(), std::mem::take(&mut state.files));
-        Ok(Built { place, files, single: self.rules.single })
+        Ok(Built { place, files, rules: state.rules })
     }
 
     /// Takes the attempt back: `why`, and what stays.
@@ -610,9 +662,7 @@ impl Fresh {
 
 impl Drop for Fresh {
     fn drop(&mut self) {
-        let mut state = lock(&self.state);
-        state.journal = None;
-        state.own = None;
+        lock(&self.state).fail("");
     }
 }
 
@@ -620,7 +670,7 @@ impl Drop for Fresh {
 pub struct Built {
     place: PathBuf,
     files: BTreeMap<String, String>,
-    single: fn(&File) -> io::Result<()>,
+    rules: Rules,
 }
 
 impl Built {
@@ -629,28 +679,29 @@ impl Built {
     /// change of it. Nothing in it is changed.
     pub fn open(&self) -> Result<SessionDisk, NotOpen> {
         let not = |e: Error| self.not_open(format!("{}: {}", e.code, e.detail));
-        let disk = SessionDisk::existing_with(&self.place, self.single).map_err(not)?;
-        for (name, digest) in &self.files {
+        let disk = SessionDisk::existing_with(&self.place, self.rules).map_err(not)?;
+        self.compare().map_err(|e| self.not_open(e))?;
+        Ok(disk)
+    }
+
+    fn compare(&self) -> io::Result<()> {
+        for (name, digest) in self.files.iter().filter(|(name, _)| *name != LOCK) {
             let at = at(&self.place, name);
-            let same = name == LOCK
-                || entry(&at)
-                    .and_then(|entry| Ok(entry.is_some_and(|e| e.regular) && sha256_hex(&fs::read(&at)?) == *digest))
-                    .unwrap_or(false);
-            if !same {
-                return Err(self.not_open(format!("another program changed `{name}`")));
+            if !entry(&at)?.is_some_and(|entry| entry.regular) || sha256_hex(&fs::read(&at)?) != *digest {
+                return Err(io::Error::other(format!("another program changed `{name}`")));
             }
         }
         // What came into the folders of the session between the comparison and the rename moved with them.
         for folder in self.files.keys().filter_map(|name| Some(name.rsplit_once('/')?.0)).collect::<BTreeSet<_>>() {
-            for found in fs::read_dir(at(&self.place, folder)).into_iter().flatten().flatten() {
-                let name = name_in(&self.place, &found.path());
+            for found in fs::read_dir(at(&self.place, folder))? {
+                let name = name_in(&self.place, &found?.path());
                 let inner = format!("{name}/");
                 if !self.files.contains_key(&name) && !self.files.keys().any(|made| made.starts_with(&inner)) {
-                    return Err(self.not_open(format!("another program made `{name}`")));
+                    return Err(io::Error::other(format!("another program made `{name}`")));
                 }
             }
         }
-        Ok(disk)
+        Ok(())
     }
 
     /// The session stands, and `why` it is not open.
@@ -693,10 +744,13 @@ impl Disk for FreshDisk {
         self.write(|state| {
             let at = at(&state.folder, name);
             let journal = state.journal.as_mut().filter(|_| name == JOURNAL).ok_or(ErrorKind::Unsupported)?;
-            step(Step::Write, &at)?;
-            journal.write_all(bytes)?;
-            state.log.extend_from_slice(bytes);
-            Ok(())
+            let written = step(Step::Write, &at).and_then(|()| journal.write_all(bytes));
+            if written.is_err() {
+                state.part = Some((name.to_owned(), [&state.log, bytes].concat()));
+            } else {
+                state.log.extend_from_slice(bytes);
+            }
+            written
         })
     }
 

@@ -557,6 +557,93 @@ fn a_reset_that_fails_keeps_and_names_its_copy() {
     run.close();
 }
 
+/// P8-57: a reset goes on only when its copy opens as the solve that is open, with the texts of that solve.
+#[test]
+fn a_reset_needs_a_copy_that_opens_as_the_open_solve() {
+    let tmp = Temp::new("reset-copy");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    let start = run.create(&folder);
+    run.key();
+    let file = folder.join("workspace.json");
+    let earlier = fs::read(&file).unwrap();
+    let texts = json::parse(br#"{"active":null,"tabs":[],"preferences":"dark","start_actions":[]}"#).unwrap();
+    let texts = json::object([("revision", at(&run.status(), "revision").clone()), ("inventory", texts)]).canonical();
+    run.ok(unsafe { m6h_session_inventory(run.0, texts.as_ptr(), texts.len()) });
+    let whole = fs::read(&file).unwrap();
+    let before = run.status();
+    let other = Run::new();
+    other.create(&tmp.0.join("other"));
+    other.close();
+    let foreign = fs::read(tmp.0.join("other/workspace.json")).unwrap();
+    for (what, bytes) in [
+        ("missing", None),
+        ("cut", Some(whole[..whole.len() / 2].to_vec())),
+        ("not an inventory", Some(b"{}".to_vec())),
+        ("another solve's", Some(foreign)),
+        ("an earlier one", Some(earlier)),
+    ] {
+        match bytes {
+            None => fs::remove_file(&file).unwrap(),
+            Some(bytes) => fs::write(&file, bytes).unwrap(),
+        }
+        let left = contents(&folder);
+        assert_eq!(run.send(request("session.reset", reset_args(&start))), M6H_E_SESSION, "{what}");
+        assert!(contents(&folder) == left, "{what}: {}", run.error());
+        same(&before, &run.status());
+    }
+    fs::write(&file, &whole).unwrap();
+    let copy = named_copy(&folder, &run.row("session.reset", reset_args(&start)).canonical());
+    run.close();
+    same_state(&before, &run.resume(&copy));
+    run.close();
+}
+
+/// Rule 3, P8-60: the solve that waits behind a practice copy is looked at again before anybody returns to it. The
+/// practice stays open until the folder may be a solve again.
+#[test]
+fn a_return_from_practice_looks_at_the_folder_again() {
+    let tmp = Temp::new("return");
+    let folder = tmp.0.join("above/solve");
+    fs::create_dir(tmp.0.join("above")).unwrap();
+    let fixture = tmp.0.join("fixture");
+    let assets = repo().join("assets");
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    fixture::write(kernel, &assets, Path::new(menu().as_str().unwrap()), &fixture, &["KeyK"]).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.key();
+    let before = run.status();
+    let args = json::object([
+        ("session", path(&tmp.0.join("practice"))),
+        ("fixture", path(&fixture.join("fixture.json"))),
+        ("confirm", Value::Bool(true)),
+    ]);
+    let copy = run.row("session.practice", args);
+    let Value::Object(mut leave) = at(&copy, "practice").clone() else { panic!() };
+    leave.insert("confirm".into(), Value::Bool(true));
+    let leave = Value::Object(leave);
+    for (put, why) in [
+        ("above/solve/unfinished", "was not finished"),
+        ("above/solve/creating", "was not finished"),
+        ("above/solve/research/session", "LG3:capability.grant_mismatch"),
+        ("above/solve/objects/theirs/research/session", "LG3:capability.grant_mismatch"),
+        ("above/research/session", "LG3:capability.grant_mismatch"),
+    ] {
+        let put = tmp.0.join(put);
+        fs::create_dir_all(put.parent().unwrap()).unwrap();
+        fs::write(&put, b"").unwrap();
+        let left = contents(&tmp.0.join("above"));
+        assert_eq!(run.send(request("session.practice", leave.clone())), M6H_E_SESSION, "{put:?}");
+        assert!(run.error().contains(why), "{put:?}: {}", run.error());
+        assert!(contents(&tmp.0.join("above")) == left, "{put:?}");
+        same(&copy, &run.status());
+        fs::remove_file(&put).unwrap();
+    }
+    same(&before, &run.row("session.practice", leave));
+    run.close();
+}
+
 #[test]
 fn origin_epoch_and_failed_opening_undo_leave_the_new_session_retryable() {
     use c600_session::command_store::{fail_journal_sync, SessionDisk};
@@ -898,10 +985,8 @@ fn jumble_reset_at_solved_and_refused_reset_both_name_their_copy() {
     run.invoke("jumble.on", json::object([("revision", at(&start, "revision").clone())]));
     let on = run.status();
     // Reset at solved poses must succeed.
-    let reset_solved = run.row(
-        "session.reset",
-        json::object([("session", at(&on, "session").clone()), ("confirm", Value::Bool(true))]),
-    );
+    let reset_solved = run
+        .row("session.reset", json::object([("session", at(&on, "session").clone()), ("confirm", Value::Bool(true))]));
     assert_eq!(at(&reset_solved, "revision/digest"), at(&on, "revision/digest"));
     let copy = named_copy(&folder, at(&reset_solved, "recovery_folder").as_str().unwrap());
     fs::remove_dir_all(copy).unwrap();
@@ -1068,18 +1153,12 @@ fn practice_and_inspect_work_without_lock_file_and_with_layout_redo_and_jumble()
             c600_command::CommandLayer::open(kernel.clone(), c600_command::Table::h08(), sec.clone(), store).unwrap();
         layer.set_provenance(Box::new(AcceptBlock));
         layer
-            .serve_row(
-                "theme.select",
-                c600_command::Overlay { module: "tools/design".into(), entry: "theme".into() },
-            )
+            .serve_row("theme.select", c600_command::Overlay { module: "tools/design".into(), entry: "theme".into() })
             .unwrap();
         let mut shell = c600_command::Shell::new(sec, "layout");
         for theme in ["dawn", "dusk"] {
-            let job = shell
-                .invoke(&mut layer, "theme.select", json::object([("family", text(theme))]))
-                .unwrap()
-                .job
-                .unwrap();
+            let job =
+                shell.invoke(&mut layer, "theme.select", json::object([("family", text(theme))])).unwrap().job.unwrap();
             layer.take_program_job().unwrap();
             let rec = c600_command::RecordValue { payload: text(theme), provenance: "b".into() };
             let out = c600_command::JobOutput {
@@ -1219,10 +1298,7 @@ fn c_interface_validation_close_out_pass_and_measured_run_guard() {
 
     // Malformed m6h_session_inventory JSON must return M6H_E_INVALID_ARGUMENT.
     let bad_json = b"{not-json";
-    assert_eq!(
-        unsafe { m6h_session_inventory(run.0, bad_json.as_ptr(), bad_json.len()) },
-        M6H_E_INVALID_ARGUMENT
-    );
+    assert_eq!(unsafe { m6h_session_inventory(run.0, bad_json.as_ptr(), bad_json.len()) }, M6H_E_INVALID_ARGUMENT);
 
     // session.resume must refuse to replace a measured run opened by m6h_open_session.
     let measured_run = Run::new();
@@ -1339,10 +1415,8 @@ fn new_session_puzzle_option_jumble_on_undo_and_failed_entry() {
     same(&c_moved, &run.status());
 
     run.close();
-    let c_reopened = run.row(
-        "session.resume",
-        json::object([("session", path(&c)), ("menu", menu()), ("puzzle", text("jumble-off"))]),
-    );
+    let c_reopened = run
+        .row("session.resume", json::object([("session", path(&c)), ("menu", menu()), ("puzzle", text("jumble-off"))]));
     same(&c_moved, &c_reopened);
     assert_eq!(at(&c_reopened, "revision/mode"), &text("jumble_on"));
     run.close();
@@ -1404,7 +1478,8 @@ fn session_in_recovery_can_close_and_releases_lock() {
     // Restore writable permission and verify the lock was released.
     perms.set_readonly(false);
     fs::set_permissions(&journal, perms).unwrap();
-    let locked = c600_session::command_store::SessionDisk::existing(&folder).expect("lock must be released after close");
+    let locked =
+        c600_session::command_store::SessionDisk::existing(&folder).expect("lock must be released after close");
     drop(locked);
 }
 
@@ -1522,7 +1597,10 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
     for step in 1..=total_ckpt {
         reset_write_fault(step);
         assert_eq!(
-            run.send(request("session.reset", json::object([("session", sid.clone()), ("confirm", Value::Bool(true))]))),
+            run.send(request(
+                "session.reset",
+                json::object([("session", sid.clone()), ("confirm", Value::Bool(true))])
+            )),
             M6H_E_SESSION,
             "checkpoint write {step}/{total_ckpt}"
         );
@@ -1567,9 +1645,7 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
         assert_eq!(at(&run.status(), "inventory/preferences"), &expected);
         // No temp file left behind, and `close()` must still succeed (even after post-rename sync_directory fails!).
         assert!(
-            !fs::read_dir(&live)
-                .unwrap()
-                .any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".workspace-")),
+            !fs::read_dir(&live).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".workspace-")),
             "leftover temp file at save write {step}"
         );
         run.close();
@@ -1606,49 +1682,47 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
     run.close();
 
     fs::write(&journal_path, &torn).unwrap();
-    for step in 1..=total_torn {
-        reset_write_fault(step);
-        assert_eq!(
-            run.send(request("session.resume", json::object([("session", path(&torn_dir)), ("menu", menu())]))),
-            M6H_E_SESSION,
-            "torn backup write {step}/{total_torn}"
-        );
-        assert_eq!(reset_write_fault(0), step);
-        assert!(run.error().contains(&format!("injected host write failure at step {step}")));
-        // Failed backup must NEVER cut the torn journal. Only one that was there already when a sync failed stays.
-        assert_eq!(fs::read(&journal_path).unwrap(), torn, "journal mutated on failed torn backup write {step}");
-        match copies(&torn_dir).as_slice() {
-            [] => assert!(step < total_torn, "{}", run.error()),
-            _ => {
-                assert_eq!(step, total_torn);
-                named_copy(&torn_dir, &run.error());
+    // P8-51: a copy that an earlier try left changes nothing of this. Each try makes its own, and only that one counts.
+    let mut earlier: Vec<PathBuf> = Vec::new();
+    for _ in 0..2 {
+        for step in 1..=total_torn {
+            reset_write_fault(step);
+            assert_eq!(
+                run.send(request("session.resume", json::object([("session", path(&torn_dir)), ("menu", menu())]))),
+                M6H_E_SESSION,
+                "torn backup write {step}/{total_torn}"
+            );
+            assert_eq!(reset_write_fault(0), step);
+            assert!(run.error().contains(&format!("injected host write failure at step {step}")));
+            // Failed backup must NEVER cut the torn journal. Only one that was there already when a sync failed stays.
+            assert_eq!(fs::read(&journal_path).unwrap(), torn, "journal mutated on failed torn backup write {step}");
+            let new: Vec<PathBuf> = copies(&torn_dir).into_iter().filter(|copy| !earlier.contains(copy)).collect();
+            assert_eq!(new.len(), usize::from(step == total_torn), "{}", run.error());
+            for copy in new {
+                assert!(run.error().contains(copy.to_str().unwrap()), "{}", run.error());
+                // What somebody makes of it later is no matter.
+                fs::remove_file(copy.join("lock")).unwrap();
+                earlier.push(copy);
             }
         }
     }
-    // That copy is relied on only after every sync of it worked.
-    let copy = copies(&torn_dir).remove(0);
-    let whole = contents(&copy);
-    for step in 1.. {
-        reset_write_fault(step);
-        let again = run.send(request("session.resume", json::object([("session", path(&torn_dir)), ("menu", menu())])));
-        if reset_write_fault(0) < step {
-            // Once healed, resume succeeds, cuts the tail, and reports the dropped step.
-            assert!(step > 4, "{step}");
-            assert_eq!(again, M6H_OK, "{}", run.error());
-            break;
-        }
-        assert_eq!(again, M6H_E_SESSION, "{step}");
-        // The first step is the opening, before anything of the solve is known.
-        let told = if step == 1 { copy.display().to_string() } else { run.error() };
-        assert_eq!(named_copy(&torn_dir, &told), copy);
-        assert_eq!(fs::read(&journal_path).unwrap(), torn, "journal cut before its copy was durable, {step}");
-    }
-    let resumed = run.answer();
+    // Once healed, resume succeeds, cuts the tail, and names the newest copy, which is whole.
+    let kept: Vec<_> = earlier.iter().map(|copy| contents(copy)).collect();
+    let resumed = run.resume(&torn_dir);
     same(&expected, &resumed);
     assert_eq!(at(&resumed, "unfinished_step_dropped"), &Value::Bool(true));
-    assert_eq!(at(&resumed, "recovery_folder"), &path(&copy));
+    let named = PathBuf::from(at(&resumed, "recovery_folder").as_str().unwrap());
+    assert!(!earlier.contains(&named) && copies(&torn_dir).contains(&named), "{named:?}");
+    assert_eq!(fs::read(named.join("journal")).unwrap(), torn);
+    assert!(named.join("lock").exists());
     assert_eq!(fs::read(&journal_path).unwrap()[..clean.len()], clean);
-    assert_eq!(fs::read(copy.join("journal")).unwrap(), whole[&copy.join("journal")]);
+    for (copy, mut before) in earlier.iter().zip(kept) {
+        before.remove(&copy.join("unfinished-step")).expect("nobody was told of it before");
+        assert!(contents(copy) == before, "an earlier copy changed");
+    }
+    // The caller was told, and is not told of an earlier copy later.
+    run.close();
+    assert!(run.resume(&torn_dir).get("unfinished_step_dropped").is_none());
     run.close();
 }
 
@@ -1730,9 +1804,8 @@ fn every_step_of_the_copy_of_a_torn_journal() {
             Err(run.error())
         },
         rival: std::rc::Rc::new(move |place| {
-            use c600_session::{Fresh, Rules};
-            let fresh =
-                Fresh::start(place, Rules { admit: |_| Ok(()), single: |_| Ok(()) }).map_err(|e| e.to_string())?;
+            use c600_session::{admission::SOLVE, Fresh};
+            let fresh = Fresh::start(place, SOLVE).map_err(|e| e.to_string())?;
             fresh
                 .file("journal", &bytes)
                 .and_then(|()| fresh.file("unfinished-step", &[]))
@@ -1957,9 +2030,11 @@ fn a_failed_creation_keeps_what_others_put_where_it_is_built() {
     let built = built().expect("the folder with the other program's files stays");
     assert_eq!(fs::read(built.join("note.txt")).ok().as_deref(), Some(b"note".as_slice()), "{}", run.error());
     assert_eq!(fs::read(built.join("objects/theirs/deep.txt")).ok().as_deref(), Some(b"deep".as_slice()));
-    assert_eq!(contents(&built).len(), 2, "{:?}", contents(&built).keys());
+    // P8-50: it is not only what was made, so nothing of it goes.
+    assert!(built.join("journal").exists() && built.join("lock").exists(), "{:?}", contents(&built).keys());
     assert!(!practice.exists());
-    assert!(run.error().contains("not taken back"), "{}", run.error());
+    let why = run.error();
+    assert!(why.contains("not taken back") && why.contains(built.to_str().unwrap()), "{why}");
     // The next creation there names the folder that stays.
     let next = run.create(&practice);
     assert_eq!(at(&next, "unfinished_folders"), &Value::Array(vec![path(&built)]));

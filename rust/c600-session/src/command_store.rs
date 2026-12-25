@@ -116,7 +116,7 @@ enum Record {
     },
 }
 
-fn io(e: std::io::Error) -> Error {
+pub(crate) fn io(e: std::io::Error) -> Error {
     Error::new(code::DISK_FULL, format!("the session storage failed: {e}"))
 }
 
@@ -700,14 +700,13 @@ impl Disk for ReadOnlyFsDisk {
     }
 }
 
-/// Refuses a folder in which a creation was not finished, and one whose entries are not a session's.
+/// Refuses a folder whose entries are not a session's.
 fn entries(folder: &Path) -> Result<(), Error> {
-    crate::fresh::refuse_unfinished(folder).map_err(|e| Error::new(code::PERSISTENCE_FORMAT, e.to_string()))?;
     for (name, dir) in [("objects", true), (journal::JOURNAL, false), (crate::disk::LOCK, false)] {
         let ty = match folder.join(name).symlink_metadata() {
             // `Disk::lock` decides.
             Err(e) if e.kind() == io::ErrorKind::NotFound && name == crate::disk::LOCK => continue,
-            found => found.map_err(open_io)?.file_type(),
+            found => found.map_err(|e| open_io(io::Error::new(e.kind(), format!("`{name}`: {e}"))))?.file_type(),
         };
         if !(if dir { ty.is_dir() } else { ty.is_file() }) {
             return Err(Error::new(code::PERSISTENCE_FORMAT, format!("invalid session entry: {name}")));
@@ -727,23 +726,24 @@ impl SessionDisk {
         Ok(Self(Arc::new(Mutex::new(disk))))
     }
 
-    /// The session that is in `folder`, under its lock: a resume never creates anything, nor opens an unfinished
+    /// The solve that is in `folder`, under its lock: a resume never creates anything, nor opens an unfinished
     /// creation. A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
     pub fn existing(folder: &Path) -> Result<Self, Error> {
-        Self::existing_with(folder, crate::fresh::one_name)
+        Self::existing_with(folder, crate::admission::SOLVE)
     }
 
-    /// [`SessionDisk::existing`] with the host's check that an open file has one name only: the journal is written in
-    /// place.
-    pub fn existing_with(folder: &Path, single: fn(&std::fs::File) -> io::Result<()>) -> Result<Self, Error> {
+    /// The session that is in `folder`, if `rules` admit it there: they are asked before the lock and under it. The
+    /// journal is written in place, so it has one name only.
+    pub fn existing_with(folder: &Path, rules: crate::Rules) -> Result<Self, Error> {
         if !folder.is_absolute() {
             return Err(Error::new(code::PERSISTENCE_FORMAT, "use an absolute session folder"));
         }
         let folder = crate::fresh::resolved(folder).map_err(open_io)?;
         let look = || {
+            (rules.admit)(&folder)?;
             entries(&folder)?;
             std::fs::File::open(folder.join(journal::JOURNAL))
-                .and_then(|file| single(&file))
+                .and_then(|file| (rules.single)(&file))
                 .map_err(|e| Error::new(code::PERSISTENCE_FORMAT, format!("the journal: {e}")))
         };
         look()?;
@@ -758,8 +758,9 @@ impl SessionDisk {
         Ok(Self(Arc::new(Mutex::new(Box::new(disk)))))
     }
 
-    /// Read-only view of a session folder (fixtures and inspection): opens no lock file and writes nothing.
+    /// Read-only view of a solve's folder (fixtures and inspection): opens no lock file and writes nothing.
     pub fn read_only(folder: &Path) -> Result<Self, Error> {
+        crate::admission::solve(folder)?;
         entries(folder)?;
         Ok(Self::view(folder.to_path_buf()))
     }

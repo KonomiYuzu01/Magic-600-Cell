@@ -15,6 +15,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod admission;
 pub mod command_store;
 pub mod disk;
 /// The host's document service: the live session as the first document and its history as a log (LP4-14 draft).

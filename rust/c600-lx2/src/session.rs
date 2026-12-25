@@ -45,8 +45,7 @@ use c600_run::interp::{Host, Request, RowTariff, Sink};
 use c600_run::value::Value;
 use c600_runtime::{Job, Killer};
 use c600_session::command_store::SessionDisk;
-use c600_session::fresh::one_name;
-use c600_session::{journal, Fresh, JournalStore, Rules};
+use c600_session::{admission, journal, Fresh, JournalStore};
 use c600_tools::bridge::{base, word_args, Bridge};
 use c600_tools::process::{self, invoke_tool, ToolCommand};
 use c600_tools::tool::{BoundaryClass, Manifest, Tool};
@@ -234,10 +233,9 @@ fn journal_rows(folder: &Path) -> Vec<String> {
 
 /// A new session in `folder`, which must be new or empty: built beside it, published, and opened as every other one.
 fn new_session(kernel: &Arc<Kernel>, folder: &Path) -> Result<CommandLayer<JournalStore>, String> {
-    let table = || (kernel.clone(), Table::h08(), Secret::fixed(SECRET));
-    let fresh = Fresh::start(folder, Rules { admit: |_| Ok(()), single: one_name }).map_err(|e| e.to_string())?;
+    let fresh = Fresh::start(folder, admission::SOLVE).map_err(|e| e.to_string())?;
     let begun = JournalStore::fresh(&fresh).and_then(|store| {
-        let (kernel, table, secret) = table();
+        let (table, secret) = (Table::h08(), Secret::fixed(SECRET));
         let layer =
             CommandLayer::new(kernel.clone(), table, secret, store, "lx2", kernel.solved(), ProtectedSet::none());
         layer.recovery().map_or(Ok(()), |error| Err(error.clone()))
@@ -247,10 +245,18 @@ fn new_session(kernel: &Arc<Kernel>, folder: &Path) -> Result<CommandLayer<Journ
     }
     let built = fresh.publish(|| Ok(())).map_err(|e| e.to_string())?;
     let disk = built.open().map_err(|e| e.to_string())?;
-    let (kernel, table, secret) = table();
-    JournalStore::open(Box::new(disk))
-        .and_then(|store| CommandLayer::open(kernel, table, secret, store))
-        .map_err(|error| built.not_open(format!("{error:?}")).to_string())
+    reopened(kernel, disk).map_err(|error| built.not_open(error).to_string())
+}
+
+/// The session on `disk`, unless it opens for reading only: then it is not the one that was written.
+fn reopened(kernel: &Arc<Kernel>, disk: SessionDisk) -> Result<CommandLayer<JournalStore>, String> {
+    let layer = JournalStore::open(Box::new(disk))
+        .and_then(|store| CommandLayer::open(kernel.clone(), Table::h08(), Secret::fixed(SECRET), store))
+        .map_err(|error| format!("{error:?}"))?;
+    match layer.recovery() {
+        Some(error) => Err(format!("{error:?}")),
+        None => Ok(layer),
+    }
 }
 
 /// Runs one trial's command sequence against the child binary `runtime`, with the session in `folder`, which must be
@@ -324,8 +330,7 @@ pub fn run_session_trial(runtime: &Path, kernel: &Arc<Kernel>, folder: &Path, tr
     let replayed = std::path::absolute(folder)
         .ok()
         .and_then(|folder| SessionDisk::existing(&folder).ok())
-        .and_then(|disk| JournalStore::open(Box::new(disk)).ok())
-        .and_then(|store| CommandLayer::open(kernel.clone(), Table::h08(), Secret::fixed(SECRET), store).ok())
+        .and_then(|disk| reopened(kernel, disk).ok())
         .map(|layer| layer.snapshot().digest().to_owned());
     SessionRecord { trial, observed, command, open, journal, state, replayed, spawns }
 }

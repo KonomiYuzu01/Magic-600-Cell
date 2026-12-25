@@ -56,11 +56,13 @@ pub enum Case {
     PlaceFile,
     /// Somebody puts files into the folder that is being built.
     Build,
+    /// Somebody replaces every file that the creation made in that folder by one of the same name.
+    Replace,
     /// The rename works, and says that it failed.
     Lie,
 }
 
-pub const CASES: [Case; 12] = [
+pub const CASES: [Case; 13] = [
     Case::Fail,
     Case::Stop,
     Case::Rival,
@@ -72,13 +74,14 @@ pub const CASES: [Case; 12] = [
     Case::Place,
     Case::PlaceFile,
     Case::Build,
+    Case::Replace,
     Case::Lie,
 ];
 
 /// What a run saw.
 #[derive(Default)]
 struct Seen {
-    /// Each step, without those that take back or try again.
+    /// Each step, without those that take back or try again: `tests/fresh.rs` disturbs these.
     steps: Vec<Step>,
     /// Where the session was to be.
     place: PathBuf,
@@ -187,6 +190,16 @@ impl Walk<'_> {
                         }
                     }
                 }
+                // Nobody looks between the comparison and the rename.
+                Case::Replace if step == Step::Publish => {}
+                Case::Replace => {
+                    for (file, _) in unfinished(parent).iter().flat_map(|new| tree(new)) {
+                        if file.is_file() {
+                            fs::remove_file(&file).unwrap();
+                            put(file, b"theirs");
+                        }
+                    }
+                }
                 Case::Lie => {
                     if step == Step::Publish {
                         fs::rename(&unfinished(parent)[0], &place).unwrap();
@@ -242,6 +255,7 @@ impl Walk<'_> {
             Case::Fail | Case::Stop => assert!(made.is_err() && stands == published, "{what}"),
             Case::Rival | Case::RivalStop => assert_eq!(theirs, !published, "{what}"),
             Case::Place => assert!(made.is_ok() == published, "{what}"),
+            Case::Replace => assert_eq!(made.is_ok(), seen.foreign.is_empty(), "{what}"),
             Case::Lie => assert!(made.is_ok() != uncertain, "{what}"),
             _ => {}
         }
@@ -270,7 +284,8 @@ impl Walk<'_> {
         let left = unfinished(parent);
         for new in &left {
             let before = tree(new);
-            assert!(stop || case == Case::Build, "{what}: left behind");
+            assert!(stop || matches!(case, Case::Build | Case::Replace), "{what}: left behind");
+            assert!(why.contains(new.to_str().unwrap()), "{what}: not named");
             for folder in [new.clone(), new.join("start"), new.join("deeper/inside")] {
                 let refused = (self.opens)(&folder).unwrap_err();
                 // One inside a session may be refused for that already.

@@ -1416,6 +1416,87 @@ fn audit_p8_30_a_folder_of_both_kinds_opens_as_neither() {
     assert!(refusals(&research)[3].contains("first frame"));
 }
 
+/// Rule 8 (P8-63): the opener's own answer is what a research reopen tells, and it makes nothing that is missing.
+#[test]
+fn audit_p8_63_a_research_reopen_tells_the_openers_own_answer() {
+    let mut run = Run::new();
+    let research = fresh("p863");
+    run.research_open(&research, false);
+    run.research_close();
+    let aside = fresh("p863-aside");
+    std::fs::create_dir_all(aside.parent().unwrap()).unwrap();
+    for (gone, why) in [
+        ("lock", "KN4:busy.session_locked"),
+        ("journal", "journal"),
+        ("objects", "objects"),
+        ("research/session", "identity missing or inconsistent"),
+    ] {
+        std::fs::rename(research.join(gone), &aside).unwrap();
+        let before = contents(&research);
+        run.ok(run.research_open_raw(&research, 1));
+        let end = run.await_open();
+        assert_eq!((field(&end, "state"), field(&end, "code")), (s("error"), s("m6h:research.open_failed")));
+        let told = field(&end, "message");
+        assert!(told.as_str().unwrap().contains(why), "without `{gone}`: {}", told.canonical());
+        assert!(contents(&research) == before, "without `{gone}`");
+        std::fs::rename(&aside, research.join(gone)).unwrap();
+    }
+    run.research_open(&research, true);
+    run.research_close();
+}
+
+/// Rule 3 (P8-52, P8-53): where a solve may not begin, none is opened later either, by any way.
+#[test]
+fn audit_p8_53_a_solve_with_research_around_it_or_in_it_is_reopened_by_nobody() {
+    let creators = Creators::new("p853");
+    let run = Run::new();
+    let place = creators.root.join("above/solve");
+    Turns::create(creators.opening(&place), Puzzle::JumbleOff).map(drop).unwrap();
+    creators.reopens(&place).unwrap();
+    for research in ["above", "above/solve/objects/theirs", "above/solve/notes"] {
+        let marked = creators.root.join(research).join("research");
+        std::fs::create_dir_all(&marked).unwrap();
+        std::fs::write(marked.join("session"), b"research-0").unwrap();
+        let before = contents(&creators.root.join("above"));
+        for (way, refusal) in [
+            ("a reopen", creators.reopens(&place).err()),
+            ("a resume", run.route("session.resume", &place, &creators.record).err()),
+            ("a look", run.lifecycle(json::object([("inspect", s(place.to_str().unwrap()))])).err()),
+        ] {
+            let refusal = refusal.unwrap_or_else(|| panic!("{research}: {way} opened"));
+            assert!(refusal.contains("LG3:capability.grant_mismatch"), "{research}: {way}: {refusal}");
+        }
+        assert!(contents(&creators.root.join("above")) == before, "{research}");
+        std::fs::remove_dir_all(marked).unwrap();
+    }
+    creators.reopens(&place).unwrap();
+}
+
+/// Rule 3 (P8-54): research whose own folder leads into a solve does not open, and the solve gets no byte of it.
+#[cfg(windows)]
+#[test]
+fn audit_p8_54_research_does_not_write_through_a_link_into_a_solve() {
+    let mut run = Run::new();
+    let (solve, research) = (run.open_solving("p854-solve"), fresh("p854-research"));
+    run.research_open(&research, false);
+    run.research_close();
+    let theirs = contents(&solve);
+    for own in ["research\\files", "research\\occurrences"] {
+        let link = research.join(own);
+        assert!(!link.exists(), "{own} is made with the first import");
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(&link).arg(&solve).output();
+        assert!(made.unwrap().status.success());
+        run.ok(run.research_open_raw(&research, 1));
+        let end = run.await_open();
+        assert_eq!(field(&end, "state"), s("error"), "{own}: {}", end.canonical());
+        assert!(field(&end, "message").as_str().unwrap().contains("is not a plain folder"), "{}", end.canonical());
+        std::fs::remove_dir(&link).unwrap();
+        assert!(contents(&solve) == theirs, "{own}");
+    }
+    run.research_open(&research, true);
+    run.research_close();
+}
+
 /// What the three creators of a solve start from.
 struct Creators {
     root: PathBuf,

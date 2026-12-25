@@ -1335,14 +1335,30 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   `.<name>.<process id>-<counter>.new` beside its place: every file and folder is made with "create new" and synced, the
   folders from the inside outward. Then the folder is compared with the list of what was made, what stands above the
   place is looked at for the third time, and one rename publishes it. The place must be missing or a plain empty folder.
-  Before the rename a failure or a cancel takes back what the attempt made, and only that; after it nothing takes the
-  session back, and a later error says that the session stands at its place and why it is not open. A rename that
-  another program holds up is tried again for two seconds. The session is then opened as every other one is
+  Before the rename a failure or a cancel takes back what the attempt made, and only while the folder holds exactly
+  that: a name more or less, or another byte, and all of it stays and the error names the folder. After the rename
+  nothing takes the session back, and a later error says that the session stands at its place and why it is not open. A
+  rename that another program holds up is tried again for two seconds. Looking at the place and renaming are two steps:
+  no call used here does both in one on Windows. The session is then opened as every other one is
   (`SessionDisk::existing`), which makes no file, and only if it is still what was built.
+- One function says whether a folder may be a solve and one whether it may be a research session,
+  `c600_session::admission::solve` and `research`: what stands above it, unfinished marks and names, the marker
+  `research/session`, the kind that its journal says, and its own folders, which are plain folders and, in a solve, hold
+  no research at any depth. Every creation asks it at its three looks, every opening before the lock and once more under
+  it, and the return from a practice copy, the importer and LX-2's sessions ask it too. What cannot be read there is an
+  error and never skipped.
+- What the session folder is protected against: one user; the program's own processes, two at once included; the end of
+  the program at any step; a full disk or a failing write; a sync or antivirus program that holds a file, or adds files;
+  a person who moves, copies or renames whole folders between two actions. Not protected against: a program that swaps a
+  folder or a link between a check and the step right after it, and hard links that somebody made by hand.
 - Nobody opens, looks into or makes a session in a folder with such a name, or below one, nor in one with a mark of an
   earlier version (a file `unfinished` or `creating`): `c600_session::refuse_unfinished`. A crash leaves such a folder
   behind. The next creation beside it names it, and nothing removes it. `c600-session/tests/walk` disturbs every step of
-  a creation; no promise is made against a program that swaps folders inside the one that is being built.
+  a creation for every caller; the steps that take a creation back and those that try the rename again are disturbed in
+  `c600-session/tests/fresh.rs` alone, since no caller has a part in them.
+- A torn journal is cut only after a new copy of it, as it is, was published beside it (`recovery-<id>`), at every try:
+  an earlier copy is never relied on, so several may stay, and the answer names the newest. A reset goes on only when
+  its copy opens as the solve that is open, `workspace.json` included.
 - The journal: one durable action is one frame (its length, the length's complement, the payload and its SHA-256),
   appended and synced before the reply (R-06). When the append or its sync fails, the store cuts the journal back and
   syncs the cut; only a cut that succeeds proves the rollback, answered `failed` with `KN4:resource_limit.disk_full`.

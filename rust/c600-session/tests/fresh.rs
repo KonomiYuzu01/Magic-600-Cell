@@ -10,9 +10,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use c600_command::Error;
 use c600_session::command_store::SessionDisk;
 use c600_session::fresh::{one_name, resolved, watch, Fresh, NotOpen, Rules, Step};
-use c600_session::{code, journal, refuse_unfinished, JournalStore};
+use c600_session::{admission, code, journal, refuse_unfinished, JournalStore};
 use walk::{tree, unfinished, Walk};
 
 const JOURNAL: &str = "journal";
@@ -34,16 +35,21 @@ impl Drop for Root {
 
 /// Keeps a session out of every other one's folder.
 const OUTSIDE: Rules = Rules {
-    admit: |folder| match resolved(folder)?.ancestors().skip(1).find(|dir| dir.join(JOURNAL).exists()) {
-        Some(dir) => Err(io::Error::other(format!("`{}` is a session", dir.display()))),
-        None => Ok(()),
+    admit: |folder| {
+        let refused = |why: String| Err(Error::new(code::PERSISTENCE_FORMAT, why));
+        if let Err(e) = refuse_unfinished(folder) {
+            return refused(e.to_string());
+        }
+        match resolved(folder).unwrap().ancestors().skip(1).find(|dir| dir.join(JOURNAL).exists()) {
+            Some(dir) => refused(format!("`{}` is a session", dir.display())),
+            None => Ok(()),
+        }
     },
     single: one_name,
 };
 
 const PIECES: usize = 5;
-const WHOLE: [&str; 8] =
-    ["journal", "lock", "objects", "objects/aa", "research", "research/session", "start", "start/journal"];
+const WHOLE: [&str; 8] = ["extra", "extra/part", "journal", "lock", "objects", "objects/aa", "start", "start/journal"];
 
 /// Makes a session in `place` as its creators do and opens it, or cancels after `pieces` of it.
 fn build(place: &Path, pieces: usize) -> Result<SessionDisk, NotOpen> {
@@ -51,7 +57,7 @@ fn build(place: &Path, pieces: usize) -> Result<SessionDisk, NotOpen> {
     let mut disk = fresh.disk();
     let mut store = None;
     let mut piece = |at: usize| match at {
-        0 => fresh.folder("research").and_then(|()| fresh.file("research/session", b"id")),
+        0 => fresh.folder("extra").and_then(|()| fresh.file("extra/part", b"id")),
         1 => {
             store = Some(JournalStore::fresh(&fresh).map_err(|e| io::Error::other(e.detail))?);
             Ok(())
@@ -155,6 +161,66 @@ fn a_cancel_after_every_piece_takes_everything_back() {
         let Err(NotOpen::Refused(why)) = build(&root.0.join("above/session"), pieces) else { panic!("{pieces}") };
         assert_eq!(why, "cancelled");
         assert_eq!(tree(&root.0), BTreeMap::new());
+    }
+}
+
+/// P8-50, P8-64: the same at every step in which a cancelled creation is taken back. What is not its own stays, and
+/// what stays is named, is opened by nobody and is not in the way of the next creation.
+#[test]
+fn every_step_of_taking_back_can_fail_stop_or_meet_somebody_else() {
+    for what in ["fail", "stop", "add", "replace"] {
+        for n in 0.. {
+            let root = Root::new(&format!("back-{what}-{n}"));
+            let above = root.0.join("above");
+            let undone = Rc::new(Cell::new(0));
+            let foreign = Rc::new(RefCell::new(Vec::new()));
+            let (seen, put, parent) = (undone.clone(), foreign.clone(), above.clone());
+            watch(Some(Box::new(move |step, _| {
+                if step != Step::Undo {
+                    return Ok(());
+                }
+                seen.set(seen.get() + 1);
+                let now = seen.get() == n + 1;
+                if what == "stop" && seen.get() > n || what == "fail" && now {
+                    return Err(io::Error::other("injected"));
+                }
+                for new in unfinished(&parent).iter().filter(|_| now) {
+                    let theirs = match what {
+                        "add" => vec![new.join("note.txt")],
+                        "replace" => tree(new).into_keys().filter(|at| at.is_file()).collect(),
+                        _ => Vec::new(),
+                    };
+                    for at in theirs {
+                        let _ = fs::remove_file(&at);
+                        fs::write(&at, b"theirs").unwrap();
+                        put.borrow_mut().push(at);
+                    }
+                }
+                Ok(())
+            })));
+            let made = build(&above.join("session"), PIECES - 1);
+            watch(None);
+            let Err(NotOpen::Refused(why)) = made else { panic!("{what} {n}") };
+            let left = unfinished(&above);
+            assert!(why.starts_with("cancelled"), "{why}");
+            assert_eq!(why == "cancelled", tree(&root.0).is_empty(), "{what} {n}: {why}");
+            for at in foreign.borrow().iter() {
+                assert_eq!(fs::read(at).unwrap(), b"theirs", "{what} {n}: {why}");
+            }
+            for new in &left {
+                assert!(why.contains(new.to_str().unwrap()), "{what} {n}: {why}");
+                assert!(SessionDisk::existing(new).err().unwrap().detail.contains("was not finished"));
+            }
+            // Whoever finds the folder changed before anything went leaves all of it.
+            if n == 0 && what != "stop" && what != "fail" {
+                assert!(["extra/part", JOURNAL, "lock", "objects/aa"].iter().all(|at| left[0].join(at).exists()));
+            }
+            make(&above.join("session")).unwrap();
+            if undone.get() <= n {
+                assert!(n > 5 && why == "cancelled", "{what}: {n}");
+                break;
+            }
+        }
     }
 }
 
@@ -313,7 +379,7 @@ fn a_session_that_somebody_else_took_first_stands_and_is_not_opened() {
     for (n, (change, why)) in [
         (0, "session_locked"),
         (1, "another program changed `journal`"),
-        (2, "another program changed `research/session`"),
+        (2, "another program changed `extra/part`"),
         (3, "another program changed `start/journal`"),
         (4, "another program made `objects/theirs`"),
     ]
@@ -330,7 +396,7 @@ fn a_session_that_somebody_else_took_first_stands_and_is_not_opened() {
                 match change {
                     0 => other.set(Some(disk)),
                     1 => c600_session::disk::Disk::append(&mut disk, JOURNAL, &journal::frame(b"more")).unwrap(),
-                    2 => fs::write(at.join("research/session"), b"another").unwrap(),
+                    2 => fs::write(at.join("extra/part"), b"another").unwrap(),
                     4 => fs::create_dir(at.join("objects/theirs")).unwrap(),
                     _ => fs::remove_file(at.join("start/journal")).unwrap(),
                 }
@@ -357,13 +423,24 @@ fn a_session_is_not_published_while_a_part_of_it_is_in_use() {
     drop(disk);
     assert_eq!(tree(&root.0), BTreeMap::new());
 
-    // Windows refuses to rename a folder with an open file, for as long as it is tried; it works once that is closed.
+    // Windows refuses to rename a folder with an open file, for as long as it is tried; it works once that is closed. Each
+    // try looks at the place again (P8-64).
     #[cfg(windows)]
-    for closes in [false, true] {
-        let fresh = Fresh::start(&root.0.join("file"), OUTSIDE).unwrap();
+    for (closes, meanwhile, why) in [
+        (false, "nothing", ""),
+        (true, "nothing", ""),
+        (false, "a failure", "injected"),
+        (true, "a session above", "is a session"),
+        (true, "a file in its stead", "is not a plain folder"),
+        (true, "files in it", "not empty"),
+    ] {
+        let above = root.0.join("above");
+        fs::create_dir(&above).unwrap();
+        let place = above.join("file");
+        let fresh = Fresh::start(&place, OUTSIDE).unwrap();
         fresh.file("part", b"part").unwrap();
         let open = Rc::new(Cell::new(None));
-        let (file, new, tries) = (open.clone(), root.0.clone(), Rc::new(Cell::new(0)));
+        let (file, new, at, tries) = (open.clone(), above.clone(), place.clone(), Rc::new(Cell::new(0)));
         let tried = tries.clone();
         watch(Some(Box::new(move |step, _| {
             if step == Step::Publish {
@@ -374,16 +451,142 @@ fn a_session_is_not_published_while_a_part_of_it_is_in_use() {
                 if closes {
                     drop(file.take());
                 }
+                match meanwhile {
+                    "a failure" => return Err(io::Error::other("injected")),
+                    "a session above" => fs::write(new.join(JOURNAL), b"theirs").unwrap(),
+                    "a file in its stead" => {
+                        fs::remove_dir(&at).unwrap();
+                        fs::write(&at, b"theirs").unwrap();
+                    }
+                    "files in it" => fs::write(at.join("note.txt"), b"theirs").unwrap(),
+                    _ => {}
+                }
             }
             Ok(())
         })));
         let published = fresh.publish(|| Ok(()));
         watch(None);
         drop(open.take());
-        assert_eq!(published.is_ok(), closes);
         assert!(tries.get() > 0);
-        assert_eq!(root.0.join("file").exists(), closes);
+        let made = closes && why.is_empty();
+        let told = published.err().map(|e| e.to_string());
+        assert_eq!(told.is_none(), made, "{meanwhile}: {told:?}");
+        assert!(told.unwrap_or_default().contains(why), "{meanwhile}");
+        assert_eq!(place.join("part").exists(), made, "{meanwhile}");
+        assert_eq!(unfinished(&above), [] as [PathBuf; 0], "{meanwhile}");
+        let theirs: Vec<Vec<u8>> = tree(&above).into_values().flatten().filter(|bytes| bytes == b"theirs").collect();
+        assert_eq!(theirs.len(), usize::from(closes && !why.is_empty()), "{meanwhile}");
+        fs::remove_dir_all(&above).unwrap();
     }
+}
+
+/// Rule 3, P8-53: research anywhere in a solve, and an own folder of it that is a link, keep every opener out, also one
+/// that comes after the creator.
+#[test]
+fn a_solve_with_research_or_a_link_in_it_is_opened_by_nobody() {
+    let root = Root::new("mixed");
+    let place = root.0.join("solve");
+    make(&place).unwrap();
+    let refused = |what: &str| {
+        let before = tree(&root.0);
+        let codes = [SessionDisk::existing(&place).err(), SessionDisk::read_only(&place).err()]
+            .map(|e| e.unwrap_or_else(|| panic!("{what}: opened")).code);
+        assert!(tree(&root.0) == before, "{what}");
+        assert_eq!(codes[0], codes[1]);
+        codes[0]
+    };
+    for inner in ["", "objects/theirs", "start", "recovery-1/objects", "notes/deeper"] {
+        let research = place.join(inner).join("research");
+        fs::create_dir_all(&research).unwrap();
+        fs::write(research.join("session"), b"theirs").unwrap();
+        assert_eq!(refused(inner), "LG3:capability.grant_mismatch");
+        fs::remove_dir_all(&research).unwrap();
+        SessionDisk::existing(&place).unwrap();
+    }
+    #[cfg(windows)]
+    for own in ["start", "previous", "recovery-2"] {
+        let (at, aside) = (place.join(own), root.0.join("aside"));
+        let there = at.exists();
+        if there {
+            fs::rename(&at, &aside).unwrap();
+        } else {
+            fs::create_dir(&aside).unwrap();
+        }
+        let link = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", at.to_str().unwrap(), aside.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{link:?}");
+        assert_eq!(refused(own), code::PERSISTENCE_FORMAT);
+        fs::remove_dir(&at).unwrap();
+        if there {
+            fs::rename(&aside, &at).unwrap();
+        } else {
+            fs::remove_dir(&aside).unwrap();
+        }
+        SessionDisk::existing(&place).unwrap();
+    }
+}
+
+/// Rule 3, P8-53: a folder that cannot be listed is an error, for the creator's opening and for every later one.
+#[cfg(windows)]
+#[test]
+fn a_folder_of_a_session_that_does_not_read_is_an_error() {
+    // Nobody may list the folder; its files still open by their names. "S-1-1-0" is everyone.
+    fn closed(folder: &Path, on: bool) {
+        let how: &[&str] = if on { &["/deny", "*S-1-1-0:(RD)"] } else { &["/remove:d", "*S-1-1-0"] };
+        let done = std::process::Command::new("icacls").arg(folder).args(how).output().unwrap();
+        assert!(done.status.success(), "{done:?}");
+        assert_eq!(fs::read_dir(folder).is_err(), on);
+    }
+    let root = Root::new("unread");
+    let place = root.0.join("solve");
+    let start = place.join("start");
+    let at = start.clone();
+    watch(Some(Box::new(move |step, _| {
+        if step == Step::Open {
+            closed(&at, true);
+        }
+        Ok(())
+    })));
+    let made = build(&place, PIECES);
+    watch(None);
+    let later = SessionDisk::existing(&place).map(drop);
+    closed(&start, false);
+    let Err(NotOpen::Published(why)) = made else { panic!("the creator opened it") };
+    assert!(why.contains("was made, but it is not open"), "{why}");
+    let why = later.unwrap_err().detail;
+    assert!(why.contains("start") && why.contains("does not read"), "{why}");
+    SessionDisk::existing(&place).unwrap();
+}
+
+/// Rule 3, P8-54: a research session writes into its own folders, so none of them is a link.
+#[test]
+fn a_research_session_has_no_link_among_its_folders() {
+    let root = Root::new("redirected");
+    let (session, elsewhere) = (root.0.join("research-session"), root.0.join("elsewhere"));
+    fs::create_dir(&elsewhere).unwrap();
+    for own in ["objects", "research", "research/files", "research/occurrences"] {
+        fs::create_dir_all(session.join(own)).unwrap();
+    }
+    admission::research(&session).unwrap();
+    for own in ["research/files", "research/occurrences", "research", "objects"] {
+        let at = session.join(own);
+        fs::remove_dir_all(&at).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+        #[cfg(windows)]
+        {
+            let (at, to) = (at.to_str().unwrap().replace('/', "\\"), elsewhere.to_str().unwrap());
+            let link = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &at, to]).output().unwrap();
+            assert!(link.status.success(), "{link:?}");
+        }
+        assert!(admission::research(&session).unwrap_err().detail.contains("is not a plain folder"), "{own}");
+        let _ = fs::remove_dir(&at).or_else(|_| fs::remove_file(&at));
+        fs::create_dir(&at).unwrap();
+        admission::research(&session).unwrap();
+    }
+    assert_eq!(names(&elsewhere), [] as [String; 0]);
 }
 
 /// Rule 1: only a missing folder or a plain empty one is a place.

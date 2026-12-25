@@ -16,7 +16,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
-use c600_session::{refuse_unfinished, sessions_root, sync_directory, Fresh, JournalStore, NotOpen};
+use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen};
 
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
@@ -30,12 +30,7 @@ const MAX_INVENTORY_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(windows)]
 #[link(name = "bcrypt")]
 extern "system" {
-    fn BCryptGenRandom(
-        h_algorithm: *mut std::ffi::c_void,
-        pb_buffer: *mut u8,
-        cb_buffer: u32,
-        dw_flags: u32,
-    ) -> i32;
+    fn BCryptGenRandom(h_algorithm: *mut std::ffi::c_void, pb_buffer: *mut u8, cb_buffer: u32, dw_flags: u32) -> i32;
 }
 
 thread_local! {
@@ -78,12 +73,7 @@ fn os_random_bytes() -> io::Result<[u8; 32]> {
     let mut bytes = [0u8; 32];
     // SAFETY: `bytes` is 32 writable bytes; null algorithm handle selects the system-preferred RNG.
     let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            bytes.as_mut_ptr(),
-            bytes.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
+        BCryptGenRandom(std::ptr::null_mut(), bytes.as_mut_ptr(), bytes.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
     };
     if status != 0 {
         return Err(io::Error::other(format!("BCryptGenRandom failed: status 0x{:08x}", status as u32)));
@@ -163,14 +153,16 @@ impl RouteOutcome {
 
 impl Lifecycle {
     /// A size probe or an overwritten answer is not delivery. Leave the
-    /// marker for the next open if the caller never read the notice.
+    /// markers for the next open if the caller never read the notice. It tells of every copy that failed tries left.
     pub(super) fn delivered(&mut self, answer: &str) {
         let Some((folder, digest)) = &self.notice else { return };
         if self.active.as_ref().is_some_and(|p| folder.parent() == Some(&p.folder))
             && sha256_hex(answer.as_bytes()) == *digest
         {
-            if fs::remove_file(folder.join(UNREPORTED)).is_ok() {
-                let _ = sync_directory(folder);
+            for copy in folder.parent().and_then(|solve| untold(solve).ok()).unwrap_or_default() {
+                if fs::remove_file(copy.join(UNREPORTED)).is_ok() {
+                    let _ = sync_directory(&copy);
+                }
             }
         }
         self.notice = None;
@@ -243,11 +235,11 @@ fn resolved(path: &Path) -> Result<PathBuf, Failure> {
 }
 
 fn writable_solve(folder: &Path) -> Result<(), Failure> {
-    if folder.ancestors().any(|p| {
-        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(PREVIOUS))
-            && p.parent().is_some_and(|parent| parent.join("journal").is_file())
-    }) {
-        return Err(fail("the previous recovery copy is for inspection only"));
+    for dir in folder.ancestors() {
+        let copy = dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(PREVIOUS));
+        if copy && fresh::there(&dir.with_file_name("journal")).map_err(fail)? {
+            return Err(fail("the previous recovery copy is for inspection only"));
+        }
     }
     Ok(())
 }
@@ -264,10 +256,10 @@ fn checked(receipt: Receipt) -> Result<Receipt, Failure> {
 fn keep_copy(
     shell: &mut ShellHost,
     recovery: &Path,
-    fill: impl FnOnce(&Fresh) -> Result<(), Failure>,
+    fill: impl FnOnce(&mut ShellHost, &Fresh) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let fresh = Fresh::start(recovery, research::SOLVE).map_err(fail)?;
-    if let Err((code, why)) = fill(&fresh) {
+    if let Err((code, why)) = fill(shell, &fresh) {
         return Err((code, fresh.fail(why)));
     }
     match fresh.publish(|| Ok(())) {
@@ -308,18 +300,6 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
         }
     }
     intact(&fresh.view(name)).map(drop)
-}
-
-/// Syncs the copy that an earlier try made of a torn journal again: that try may have ended before it was durable.
-fn sync_copy(recovery: &Path) -> io::Result<()> {
-    for name in ["journal", UNREPORTED] {
-        let at = recovery.join(name);
-        step(fresh::Step::Sync, &at)?;
-        // Windows syncs only a file that is open for writing.
-        fs::OpenOptions::new().append(true).open(&at)?.sync_all()?;
-    }
-    barrier(recovery)?;
-    barrier(recovery.parent().unwrap_or(recovery))
 }
 
 fn intact(disk: &SessionDisk) -> Result<History, Failure> {
@@ -452,7 +432,8 @@ fn load_exact(shell: &mut ShellHost) -> Result<Arc<Exact>, Failure> {
     shell.lifecycle.exact.clone().ok_or_else(|| fail("the exact model did not load"))
 }
 
-// Replay under the original lock (or read-only disk). No epoch or cut reaches disk unless Ready is accepted.
+// Replay under the original lock (or read-only disk). No epoch or cut reaches disk unless Ready is accepted. That the
+// folder may be a solve is the caller's to know: from the opening of `disk`, or from `admission` for one that it held.
 fn prepare(
     shell: &mut ShellHost,
     folder: &Path,
@@ -460,7 +441,6 @@ fn prepare(
     disk: SessionDisk,
     allow_torn: bool,
 ) -> Result<Ready, Failure> {
-    research::unmarked(&mut disk.clone()).map_err(fail)?;
     let (history, torn_journal) = if allow_torn {
         let (history, torn) = disk.inspect_for_resume().map_err(store_error)?;
         if let Some(e) = history.damaged {
@@ -526,7 +506,10 @@ fn prepare(
             || !folder.join("start").join("journal").is_file());
     let new_undo_target = match history.transactions.first() {
         Some(first) if first.row == "session.new" => {
-            if history.transactions.get(1).is_some_and(|second| second.row == "jumble.on" && second.command == "start/2")
+            if history
+                .transactions
+                .get(1)
+                .is_some_and(|second| second.row == "jumble.on" && second.command == "start/2")
             {
                 Some(2)
             } else {
@@ -556,6 +539,31 @@ fn install(shell: &mut ShellHost, row: &str, ready: Ready) -> Receipt {
     ready.receipt
 }
 
+/// The copies of the solve's torn journal of which nobody was told yet, the newest last.
+fn untold(folder: &Path) -> Result<Vec<PathBuf>, Failure> {
+    let live = fs::read(folder.join("journal")).map_err(fail)?;
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).map_err(fail)? {
+        let entry = entry.map_err(fail)?;
+        let copy = entry.path();
+        if !entry.file_name().to_str().and_then(|s| s.strip_prefix("recovery-")).is_some_and(hex)
+            || !entry.file_type().map_err(fail)?.is_dir()
+            || !fresh::there(&copy.join(UNREPORTED)).map_err(fail)?
+            || fresh::is_unfinished(&copy).map_err(fail)?
+        {
+            continue;
+        }
+        let bytes = read_optional(&copy.join("journal"))?.unwrap_or_default();
+        let scan = c600_session::journal::scan(&bytes);
+        if scan.tail == c600_session::journal::Tail::Torn && live.starts_with(&bytes[..scan.end as usize]) {
+            let made = fs::metadata(copy.join(UNREPORTED)).and_then(|marker| marker.modified()).map_err(fail)?;
+            found.push((made, copy));
+        }
+    }
+    found.sort();
+    Ok(found.into_iter().map(|(_, copy)| copy).collect())
+}
+
 fn open_existing(shell: &mut ShellHost, folder: &Path, menu: &Path) -> Result<RouteOutcome, Failure> {
     if shell.turns.is_some() && shell.lifecycle.active.is_none() {
         return Err(fail("a measured run cannot switch solves"));
@@ -565,46 +573,18 @@ fn open_existing(shell: &mut ShellHost, folder: &Path, menu: &Path) -> Result<Ro
     writable_solve(folder)?;
     let disk = research::existing(folder).map_err(store_error)?;
     let ready = prepare(shell, folder, menu, disk, true)?;
-    let mut torn_recovery = None;
-    // A process can die after the cut and before delivering the answer.
-    // Require a real recovery folder and a matching torn journal prefix.
-    for entry in fs::read_dir(folder).map_err(fail)? {
-        let entry = entry.map_err(fail)?;
-        let backup = entry.path();
-        if !entry.file_name().to_str().and_then(|s| s.strip_prefix("recovery-")).is_some_and(hex)
-            || !entry.file_type().map_err(fail)?.is_dir()
-            || !backup.join(UNREPORTED).try_exists().map_err(fail)?
-            || refuse_unfinished(&backup).is_err()
-        {
-            continue;
-        }
-        let bytes = fs::read(backup.join("journal")).map_err(fail)?;
-        let scan = c600_session::journal::scan(&bytes);
-        if scan.tail == c600_session::journal::Tail::Torn
-            && ready
-                .torn_journal
-                .as_ref()
-                .map_or_else(
-                    || fs::read(folder.join("journal")).map(|live| live.starts_with(&bytes[..scan.end as usize])),
-                    |raw| Ok(raw == &bytes),
-                )
-                .map_err(fail)?
-        {
-            torn_recovery = Some(backup);
-            break;
-        }
-    }
-    match (&torn_recovery, &ready.torn_journal) {
-        (None, Some(raw_bytes)) => {
+    let torn_recovery = match &ready.torn_journal {
+        // Before the cut a copy of the journal as it is now is whole and durable, whatever earlier tries left.
+        Some(raw_bytes) => {
             let recovery = folder.join(format!("recovery-{}", id()?));
-            keep_copy(shell, &recovery, |fresh| {
+            keep_copy(shell, &recovery, |_, fresh| {
                 fresh.file("journal", raw_bytes).and_then(|()| fresh.file(UNREPORTED, &[])).map_err(fail)
             })?;
-            torn_recovery = Some(recovery);
+            Some(recovery)
         }
-        (Some(recovery), Some(_)) => sync_copy(recovery).map_err(|e| kept(shell, recovery, fail(e)))?,
-        _ => {}
-    }
+        // A process can die after the cut and before delivering the answer.
+        None => untold(folder)?.pop(),
+    };
     let mut cut = false;
     if let Err(e) = ready.pending.clone().accept_with_cut(ready.turns.position().revision.epoch, &mut cut) {
         let error = store_error(e);
@@ -689,7 +669,6 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
     let parent = resolved(folder.parent().ok_or_else(|| fail("no parent folder"))?)?;
     let folder = parent.join(folder.file_name().ok_or_else(|| fail("no session folder name"))?);
     writable_solve(&folder)?;
-    research::outside_research(&folder).map_err(fail)?;
     let source = shell.lifecycle.active.clone();
     if shell.turns.is_some() && source.is_none() {
         return Err(fail("a measured run cannot switch solves"));
@@ -840,6 +819,7 @@ fn leave(shell: &mut ShellHost, args: &Value) -> Result<RouteOutcome, Failure> {
     if field(args, "session") != Some(path_text(&source.folder)?) || field(args, "fixture") != Some(&fixture) {
         return Err(fail("the practice return does not name its solve and fixture"));
     }
+    admission::solve(&source.folder).map_err(store_error)?;
     let mut ready = prepare(shell, &source.folder, &source.menu, source.disk, false)?;
     let press = action(&ready.turns.position().revision.session, Some(&fixture));
     ready.receipt = invoke(shell, "session.practice", press)?;
@@ -890,7 +870,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
 /// epoch writes nothing until the router actually admits an opening undo.
 fn previous(shell: &mut ShellHost, place: &Place) -> Result<Ready, Failure> {
     let backup = place.folder.join(PREVIOUS);
-    if !backup.is_dir() || refuse_unfinished(&backup).is_err() || !backup.join("journal").is_file() {
+    if !fresh::there(&backup.join("journal")).map_err(fail)? || fresh::is_unfinished(&backup).map_err(fail)? {
         return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
     }
     let origin = shell
@@ -1077,19 +1057,21 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
     }
     if row == "session.reset" {
         let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no durable solve is open"))?.clone();
-        let session = shell
-            .turns
-            .as_ref()
-            .ok_or_else(|| fail("no session is open"))?
-            .position()
-            .revision
-            .session
-            .clone();
+        let session =
+            shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position().revision.session.clone();
         if field(args, "session") != Some(&session) {
             return Err(fail("another session is open"));
         }
         let recovery = place.folder.join(format!("recovery-{}", id()?));
-        keep_copy(shell, &recovery, |fresh| checkpoint(&place.folder, fresh, ""))?;
+        keep_copy(shell, &recovery, |shell, fresh| {
+            checkpoint(&place.folder, fresh, "")?;
+            // A copy that the ordinary opener would refuse, or would open as another solve, is no copy.
+            let copy = prepare(shell, &fresh.path(), &place.menu, fresh.view(""), false)?;
+            if copy.place.workspace != place.workspace {
+                return Err(fail("the session inventory changed since the solve was opened"));
+            }
+            Ok(())
+        })?;
         let answer = match shell.turns.as_mut() {
             Some(turns) => turns.invoke(row, args.clone()).map_err(fail),
             None => Err(fail("no session is open")),
@@ -1148,21 +1130,14 @@ fn report(shell: &mut ShellHost, files: Option<&Value>) -> Result<Value, Failure
     let orbits = turns.preview_basis().map_err(fail)?.1;
     let position = turns.position();
     let inventory = place.workspace.get("inventory").ok_or_else(|| fail("missing session inventory"))?;
-    let tabs = inventory
-        .get("tabs")
-        .and_then(Value::as_array)
-        .ok_or_else(|| fail("invalid session inventory"))?;
+    let tabs = inventory.get("tabs").and_then(Value::as_array).ok_or_else(|| fail("invalid session inventory"))?;
     let mut conflicts = Vec::new();
     for tab in tabs {
         if let Some(id) = field(tab, "id") {
             if let (Some(saved), Some(disk)) = (field(tab, "saved"), files.and_then(|files| files.get(id))) {
                 if disk.as_str().is_none_or(|s| sha256_hex(s.as_bytes()) != saved) {
                     let session_text = tab.get("text").cloned().unwrap_or(Value::Null);
-                    conflicts.push(json::object([
-                        ("id", text(id)),
-                        ("disk", disk.clone()),
-                        ("session", session_text),
-                    ]));
+                    conflicts.push(json::object([("id", text(id)), ("disk", disk.clone()), ("session", session_text)]));
                 }
             }
         }
@@ -1238,6 +1213,7 @@ pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
         }
         return Err(fail(reason));
     }
+    admission::solve(&place.folder).map_err(store_error)?;
     let replay = prepare(shell, &place.folder, &place.menu, place.disk, false)?;
     let mut actual = replay.turns.position().clone();
     actual.revision.epoch = expected.revision.epoch;
@@ -1265,7 +1241,6 @@ fn inspect(folder: &Path) -> Result<Value, Failure> {
         return Err(fail("inspection requires an existing session folder"));
     }
     let disk = SessionDisk::read_only(folder).map_err(store_error)?;
-    research::unmarked(&mut disk.clone()).map_err(fail)?;
     let history = disk.inspect().map_err(store_error)?;
     if history.genesis.profile != Profile::Solving {
         return Err(fail("the session profile is not solving"));

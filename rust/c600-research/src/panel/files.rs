@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use c600_session::fresh::{barrier, refuse_unfinished, resolved, step, there, Own, Step};
+use c600_session::admission::session_storage;
+use c600_session::fresh::{barrier, refuse_unfinished, step, there, Own, Step};
 
 use crate::Cancel;
 
@@ -19,30 +20,6 @@ fn denied() -> io::Error {
 }
 
 pub use saved::first as first_indexes;
-
-/// The file that names a research session; no other session has one.
-pub const MARKER: &str = "research/session";
-
-/// Whether `dir` is a session's folder, whole or not: it holds a journal, the marker of research, or a lock beside its
-/// objects.
-fn session_storage(dir: &Path) -> io::Result<bool> {
-    let holds = |name: &str| there(&dir.join(name));
-    Ok(holds("journal")? || holds(MARKER)? || (holds(c600_session::disk::LOCK)? && holds("objects")?))
-}
-
-/// The session folders that `folder`, with its links resolved, lies in, itself left out. One in which a creation was
-/// not finished is refused.
-pub fn enclosing_sessions(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let folder = resolved(folder)?;
-    folder.parent().map_or(Ok(()), refuse_unfinished)?;
-    let mut found = Vec::new();
-    for dir in folder.ancestors().skip(1) {
-        if session_storage(dir)? {
-            found.push(dir.to_owned());
-        }
-    }
-    Ok(found)
-}
 
 fn token() -> u64 {
     c600_command::token::fresh_epoch(&Default::default())

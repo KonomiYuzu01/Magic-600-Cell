@@ -929,8 +929,9 @@ pub unsafe extern "C" fn m6h_job_result(
 /// ended by this call and 0 otherwise; [`crate::m6h_answer`] gives `{"version", "cancelled", "code", "message"}`, the
 /// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel. A
 /// research job that has published its result answers `m6h:job.too_late`, and one that is being published just now
-/// `m6h:job.publishing`: its status or receipt then tells the outcome. One that was cancelled before, or failed,
-/// answers `m6h:job.not_live`, as an unknown one does.
+/// `m6h:job.publishing`: its status or receipt then tells the outcome. The opening of a new research session of which
+/// nobody can say whether it was made answers `m6h:job.uncertain`. One that was cancelled before, or failed, answers
+/// `m6h:job.not_live`, as an unknown one does.
 ///
 /// # Safety
 ///
