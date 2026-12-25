@@ -3,6 +3,7 @@
 //! range is `EV3:input.display_plan_invalid`. Navigation opens the producing version, never a nearby declaration in
 //! newer source; applying a range to other source returns `EV3:stale.source_link` before any conversion.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -10,6 +11,15 @@ use c600_digest::sha256_hex;
 
 use crate::error::{codes, Error};
 use crate::plan::SourceLink;
+
+thread_local! {
+    static ADMISSIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How often this thread has admitted a pinned source, which hashes and decodes its bytes.
+pub fn admissions() -> u64 {
+    ADMISSIONS.with(Cell::get)
+}
 
 /// One range in the three host units of EV1.10: UTF-8 bytes, UTF-16 code units and Unicode scalars.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,34 +51,80 @@ pub fn boundary(source: &str, utf8: u64) -> Option<(u64, u64)> {
 /// Converts a range of `bytes` to host units, checking EV1.10's rules: valid UTF-8, `start <= end <= len` and both
 /// ends on scalar boundaries.
 pub fn convert(bytes: &[u8], start: u64, end: u64) -> Result<HostRange, Error> {
-    let source = std::str::from_utf8(bytes).map_err(|_| Error::invalid("the pinned source is not UTF-8"))?;
-    if start > end {
-        return Err(Error::invalid(format!("source range [{start},{end}) is reversed")));
-    }
-    let (Some(from), Some(to)) = (boundary(source, start), boundary(source, end)) else {
-        return Err(Error::invalid(format!("source range [{start},{end}) is out of bounds or splits a scalar")));
-    };
+    let source = decode(bytes)?;
+    in_source(source, start, end)?;
+    let at = |utf8| boundary(source, utf8).expect("a scalar boundary of the source");
+    let (from, to) = (at(start), at(end));
     Ok(HostRange { utf8: (start, end), utf16: (from.0, to.0), scalar: (from.1, to.1) })
 }
 
-/// Admission's check of one link against the pinned sources (RM.10): a present range names pinned bytes with its
-/// digest and lies on scalar boundaries; missing source names its producing digest and a reason.
-pub fn admit(link: &SourceLink, pinned: &BTreeMap<String, Arc<Vec<u8>>>) -> Result<(), Error> {
-    match link {
-        SourceLink::Range { digest, start, end } => {
-            let bytes = pinned
-                .get(digest)
-                .ok_or_else(|| Error::invalid(format!("source range names {digest}, which has no pinned bytes")))?;
-            if sha256_hex(bytes) != *digest {
-                return Err(Error::invalid("pinned source bytes do not match their digest"));
-            }
-            convert(bytes, *start, *end).map(|_| ())
+fn decode(bytes: &[u8]) -> Result<&str, Error> {
+    std::str::from_utf8(bytes).map_err(|_| Error::invalid("the pinned source is not UTF-8"))
+}
+
+/// EV1.10's rules for a range of a decoded source, without reading the source.
+fn in_source(source: &str, start: u64, end: u64) -> Result<(), Error> {
+    if start > end {
+        return Err(Error::invalid(format!("source range [{start},{end}) is reversed")));
+    }
+    if ![start, end].iter().all(|&at| usize::try_from(at).is_ok_and(|at| source.is_char_boundary(at))) {
+        return Err(Error::invalid(format!("source range [{start},{end}) is out of bounds or splits a scalar")));
+    }
+    Ok(())
+}
+
+/// The pinned sources of one publication. Each is admitted once, when it is first asked for: its bytes are hashed and
+/// decoded, and every link that names it is checked against that result.
+pub struct Pinned<'a> {
+    bytes: &'a BTreeMap<String, Arc<Vec<u8>>>,
+    admitted: BTreeMap<&'a str, Admitted<'a>>,
+}
+
+/// What a source's admission found: whether its bytes have the digest they are pinned under, and their text.
+struct Admitted<'a> {
+    matches: bool,
+    text: Result<&'a str, Error>,
+}
+
+impl<'a> Pinned<'a> {
+    pub fn new(bytes: &'a BTreeMap<String, Arc<Vec<u8>>>) -> Pinned<'a> {
+        Pinned { bytes, admitted: BTreeMap::new() }
+    }
+
+    /// The check of the bytes pinned under `digest`, whether or not a link names them.
+    pub fn admit_bytes(&mut self, digest: &str) -> Result<(), Error> {
+        self.matching(digest).map(|_| ())
+    }
+
+    fn matching(&mut self, digest: &str) -> Result<&Admitted<'a>, Error> {
+        let (digest, bytes) = self
+            .bytes
+            .get_key_value(digest)
+            .ok_or_else(|| Error::invalid(format!("source range names {digest}, which has no pinned bytes")))?;
+        let source = self.admitted.entry(digest).or_insert_with(|| {
+            ADMISSIONS.with(|c| c.set(c.get() + 1));
+            Admitted { matches: sha256_hex(bytes) == *digest, text: decode(bytes) }
+        });
+        if !source.matches {
+            return Err(Error::invalid("pinned source bytes do not match their digest"));
         }
-        SourceLink::Missing { digest, reason } => {
-            if digest.is_empty() || reason.is_empty() {
-                return Err(Error::invalid("missing source must name its producing digest and a reason"));
+        Ok(source)
+    }
+
+    /// Admission's check of one link (RM.10): a present range names pinned bytes with its digest and lies on scalar
+    /// boundaries; missing source names its producing digest and a reason.
+    pub fn admit(&mut self, link: &SourceLink) -> Result<(), Error> {
+        match link {
+            SourceLink::Range { digest, start, end } => {
+                let text = self.matching(digest)?.text.clone()?;
+                in_source(text, *start, *end)
             }
-            Ok(())
+            SourceLink::Missing { digest, reason } => {
+                if digest.is_empty() || reason.is_empty() {
+                    return Err(Error::invalid("missing source must name its producing digest and a reason"));
+                }
+                Ok(())
+            }
         }
     }
 }

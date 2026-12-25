@@ -328,7 +328,7 @@ impl Host for Engine {
         }
     }
 
-    fn sink(&mut self, s: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, s: &Sink, _: &Value, _: &[u8], _site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.log.push(format!("{:?}", sink(s).0));
         Ok(())
     }
@@ -364,10 +364,10 @@ impl Host for Tap<'_> {
         got
     }
 
-    fn sink(&mut self, s: &Sink, v: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, s: &Sink, v: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.rows.push(sink(s).0);
         self.sinks.push(v.clone());
-        self.inner.sink(s, v, bytes)
+        self.inner.sink(s, v, bytes, site)
     }
 }
 
