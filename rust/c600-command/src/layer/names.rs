@@ -8,19 +8,20 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use c600_jumble::Context;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ORBITS;
-pub use c600_names::{CopyForm, Object};
 use c600_names::{
     read_cell, read_orbit, Kind as NameKind, Names, NamesError, OldAddressRefusal, Refusal as NameRefusal, OLD_EDITION,
 };
+pub use c600_names::{CopyForm, Object};
 
 use super::{refused, CommandLayer};
 use crate::forms;
-use crate::receipt::{code, digest, Completion, CompletionKind, Error, ResultRef, Status};
+use crate::receipt::{code, digest, Completion, CompletionKind, Error, ResultRef, Revision, Status};
 use crate::store::Store;
 use crate::table::Row;
 
@@ -76,10 +77,7 @@ impl CanonicalObjectRef {
         };
         let allowed = fields.keys().all(|k| matches!(k.as_str(), "kind" | "id" | "model"));
         if !allowed || !fields.contains_key("kind") || !fields.contains_key("id") {
-            return Err(Error::new(
-                code::ARGUMENT_FORM,
-                "`object` takes `kind`, `id` and optional `model` only",
-            ));
+            return Err(Error::new(code::ARGUMENT_FORM, "`object` takes `kind`, `id` and optional `model` only"));
         }
         let Some(kind) = fields.get("kind").and_then(Value::as_str) else {
             return Err(Error::new(code::ARGUMENT_FORM, "`object.kind` must be a string"));
@@ -111,6 +109,20 @@ impl CanonicalObjectRef {
         };
         Ok(CanonicalObjectRef { object, model })
     }
+}
+
+/// What [`OBJECT_COPY_ROW`]'s arguments name: the object and the form of its text. The invocation and the availability
+/// for its arguments both read them here, with the same refusals; neither needs the tables of names for it.
+pub(super) fn copy_arguments(args: &BTreeMap<String, Value>) -> Result<(CanonicalObjectRef, CopyForm), Error> {
+    let form = match args.get("form").and_then(Value::as_str) {
+        Some("typed") => CopyForm::Typed,
+        Some("canonical") => CopyForm::Canonical,
+        _ => return Err(Error::new(code::ARGUMENT_FORM, "`form` is `typed` or `canonical`")),
+    };
+    let Some(object) = args.get("object") else {
+        return Err(Error::new(code::ARGUMENT_FORM, "`object` is required"));
+    };
+    Ok((CanonicalObjectRef::from_json(object)?, form))
 }
 
 /// Builds the arguments object for invoking [`OBJECT_COPY_ROW`].
@@ -273,14 +285,24 @@ impl From<NameReadError> for Error {
     }
 }
 
-/// Per-layer state for mathematical names: optional standalone exact context, lazily built `Names` tables, the
-/// layer's working orbit, and transient copied texts keyed by receipt result digest.
+/// Per-layer state for mathematical names: optional standalone exact context, lazily built `Names` tables with the
+/// count of their builds, the layer's working orbit, and the copied texts.
 #[derive(Default)]
 pub(super) struct NamesState {
     exact: Option<Arc<Context>>,
     table: OnceLock<Result<Names, NamesError>>,
+    builds: AtomicUsize,
     working_orbit: Option<usize>,
-    copied: BTreeMap<String, String>,
+    /// The answers of `object.copy` at one revision, each text by the digest its receipt's result names. They are
+    /// transient: an answer at another revision replaces them all.
+    copied: Option<(Revision, BTreeMap<String, String>)>,
+}
+
+impl NamesState {
+    /// Ends every copied answer. The tables of names, which only the model determines, stay.
+    pub(super) fn end_copies(&mut self) {
+        self.copied = None;
+    }
 }
 
 /// Whether `text` names the 0.4 edition (`incidence-address-v1`) in its second pipe-separated field.
@@ -338,14 +360,26 @@ impl<S: Store> CommandLayer<S> {
         self.names.table.get().is_some()
     }
 
-    /// Bytes currently held by the layer's `Names` tables (`0` before first use; includes 0.4 tables once built).
-    pub fn names_memory_bytes(&self) -> usize {
-        self.names.table.get().and_then(|res| res.as_ref().ok()).map_or(0, Names::memory_bytes)
+    /// How often this layer has computed its tables of names, and those of 0.4 addresses: each 0 before its first use
+    /// and 1 after it.
+    pub fn names_table_builds(&self) -> (usize, usize) {
+        let old = self.names.table.get().and_then(|res| res.as_ref().ok()).map_or(0, Names::old_table_builds);
+        (self.names.builds.load(Ordering::Relaxed), old)
     }
 
-    /// The clipboard text answered by an [`OBJECT_COPY_ROW`] invocation whose receipt carries `digest`.
+    /// An estimate of the capacity that the layer's tables of names own, in bytes, not a measurement of memory
+    /// ([`Names::estimated_capacity_bytes`]): 0 before their first use, with those of 0.4 addresses once computed.
+    pub fn names_estimated_capacity_bytes(&self) -> usize {
+        self.names.table.get().and_then(|res| res.as_ref().ok()).map_or(0, Names::estimated_capacity_bytes)
+    }
+
+    /// The clipboard text answered by an [`OBJECT_COPY_ROW`] invocation whose receipt carries `digest`, while the
+    /// revision it was read at stands (every field equal, EV4.14). Any action that makes a new revision ends it, a
+    /// workspace write too, and so does the end of the epoch. Then the answer is `None`, as an ended comparison's is
+    /// ([`CommandLayer::comparison`]), which a host reports as `KN5:stale.result_gone` (LI.29).
     pub fn copied_text(&self, digest: &str) -> Option<&str> {
-        self.names.copied.get(digest).map(String::as_str)
+        let (at, texts) = self.names.copied.as_ref()?;
+        texts.get(digest).filter(|_| *at == self.revision).map(String::as_str)
     }
 
     /// Reads a copied or typed name or address (1.0 or 0.4) back to its canonical object in the present 1.0 form.
@@ -411,7 +445,10 @@ impl<S: Store> CommandLayer<S> {
 
     fn names_table(&self) -> Result<&Names, NameReadError> {
         let context = self.exact_context().ok_or_else(NameReadError::not_ready)?;
-        let result = self.names.table.get_or_init(|| Names::new(self.kernel.clone(), context));
+        let result = self.names.table.get_or_init(|| {
+            self.names.builds.fetch_add(1, Ordering::Relaxed);
+            Names::new(self.kernel.clone(), context)
+        });
         result.as_ref().map_err(NameReadError::model)
     }
 
@@ -432,21 +469,10 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(Option<u64>, Status), Error> {
         self.object_copy_gates()?;
         forms::check_forms(row, args)?;
-        let form = match args.get("form").and_then(Value::as_str) {
-            Some("typed") => CopyForm::Typed,
-            Some("canonical") => CopyForm::Canonical,
-            _ => return refused(code::ARGUMENT_FORM, "`form` is `typed` or `canonical`"),
-        };
-        let Some(raw_object) = args.get("object") else {
-            return refused(code::ARGUMENT_FORM, "`object` is required");
-        };
-        let reference = CanonicalObjectRef::from_json(raw_object)?;
+        let (reference, form) = copy_arguments(args)?;
         if let Some(model) = &reference.model {
             if model != &self.revision.identity {
-                return refused(
-                    c600_kernel::codes::IDENTITY_MISMATCH,
-                    "the named object belongs to another model",
-                );
+                return refused(c600_kernel::codes::IDENTITY_MISMATCH, "the named object belongs to another model");
             }
         }
         let names = self.names_table().map_err(Error::from)?;
@@ -454,7 +480,12 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::NAMED_OBJECT_INVALID, "the named object does not exist in this model");
         };
         let result_digest = digest(&Value::String(text.clone()));
-        self.names.copied.insert(result_digest.clone(), text);
+        match &mut self.names.copied {
+            Some((at, texts)) if *at == self.revision => {
+                texts.insert(result_digest.clone(), text);
+            }
+            ended => *ended = Some((self.revision.clone(), BTreeMap::from([(result_digest.clone(), text)]))),
+        }
         let completion = Completion {
             kind: CompletionKind::App,
             revision: self.revision.clone(),

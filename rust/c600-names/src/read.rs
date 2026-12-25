@@ -130,7 +130,22 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// The text without the spaces and tabs around it.
+/// The header of an address in any edition, `Magic600.<kind>|<edition>|`: the kind, `None` when it is unknown, and the
+/// edition. `None` for a text without one. The rest is the payload, which each edition writes by its own rules.
+pub(crate) fn header(text: &str) -> Option<(Option<Kind>, &str)> {
+    let mut parts = text.split('|');
+    let kind = parts.next()?.strip_prefix("Magic600.")?;
+    let edition = parts.next()?;
+    let kinds = [Kind::Piece, Kind::Position, Kind::Slot];
+    Some((kinds.into_iter().find(|k| k.in_address() == kind), edition))
+}
+
+fn all_plain(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_graphic() || c == ' ' || c == '\t')
+}
+
+/// The text without the spaces and tabs around it. The header of an address is read first, so that an address of another
+/// edition is refused as one and not for what its payload holds.
 fn plain(text: &str) -> Result<&str, Refusal> {
     if text.len() > MAX_NAME_BYTES {
         return Err(Refusal::TooLong);
@@ -139,7 +154,15 @@ fn plain(text: &str) -> Result<&str, Refusal> {
     if text.is_empty() {
         return Err(Refusal::Empty);
     }
-    if !text.chars().all(|c| c.is_ascii_graphic() || c == ' ' || c == '\t') {
+    if let Some((kind, edition)) = header(text) {
+        if kind.is_none() {
+            return Err(Refusal::AddressKind);
+        }
+        if edition != EDITION && all_plain(edition) {
+            return Err(Refusal::OtherEdition(edition.to_owned()));
+        }
+    }
+    if !all_plain(text) {
         return Err(Refusal::NotPlain);
     }
     Ok(text)
@@ -274,15 +297,11 @@ impl Names {
         }
     }
 
+    /// An address, already without spaces around it. [`plain`] has refused every other edition.
     fn address(&self, text: &str) -> Result<Object, Refusal> {
         let fields: Vec<&str> = text.split('|').collect();
-        let &[kind, edition, model, name] = fields.as_slice() else { return Err(Refusal::AddressParts) };
-        let kinds = [Kind::Piece, Kind::Position, Kind::Slot];
-        let says = kind.strip_prefix("Magic600.").and_then(|kind| kinds.into_iter().find(|k| k.in_address() == kind));
-        let says = says.ok_or(Refusal::AddressKind)?;
-        if edition != EDITION {
-            return Err(Refusal::OtherEdition(edition.to_owned()));
-        }
+        let &[_, _, model, name] = fields.as_slice() else { return Err(Refusal::AddressParts) };
+        let Some((Some(says), _)) = header(text) else { return Err(Refusal::AddressKind) };
         if model != self.model_id() {
             return Err(Refusal::OtherModel);
         }

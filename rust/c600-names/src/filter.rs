@@ -7,6 +7,7 @@ use std::fmt;
 use c600_jumble::model::{CELL_SLOTS, NP, POLES};
 use c600_kernel::{Snapshot, ORBITS};
 
+use crate::old::cell_from_zero;
 use crate::read::{self, numbered};
 use crate::{cell_name, orbit_name, Names, Object, Refusal};
 
@@ -274,12 +275,8 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>, FilterRefusal> {
 
 /// What 0.4 called a thing that has another spelling now.
 fn old_word(word: &str, argument: Option<&str>, depth: Option<&str>) -> Option<FilterRefusal> {
-    let cell = argument.and_then(|typed| {
-        let number = typed.strip_prefix(['c', 'C']).unwrap_or(typed);
-        let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
-        number.parse().ok().filter(|&cell| digits && cell < POLES).map(|cell| (typed.to_owned(), cell))
-    });
     let small = word.to_ascii_lowercase();
+    let cell = argument.and_then(|typed| Some((typed.to_owned(), cell_from_zero(&small, typed)?)));
     let new = match small.as_str() {
         "cap" => "cap_of",
         "shell" => {
