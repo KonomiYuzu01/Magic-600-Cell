@@ -57,6 +57,5 @@ Which record the owner means is the integrator's reading, named in the working d
 
 ## Still open
 
-How the time of a person is modelled, how the rest of the solve is repeated from what the agent has shown, and the exact pass list of the
-jumbling puzzle are the integrator's draft in the working document. The upper bound of 3,000 hours of
-[26 November](owner-decisions-2026-11-26-adr-d02-a4.md) is not changed; the 100 hours are the test of this unit.
+How the time of a person is modelled and the exact pass list of the jumbling puzzle are the integrator's draft in the working document. The
+upper bound of 3,000 hours of [26 November](owner-decisions-2026-11-26-adr-d02-a4.md) is not changed; the 100 hours are the test of this unit.

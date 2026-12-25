@@ -49,13 +49,17 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
 
 **How the whole solve is measured (draft).**
 
-1. The agent itself plays one orbit of each frame group from scrambled to exactly solved, and the longest one: for instance O33 (no frame),
-   O25 (two), O17 (five), O06 (ten), O34 (sixty) and O10.
-2. For the other orbits the driver repeats the inputs that the agent has shown, with the agent's own scripts. Every start and every commit
-   stays an input of its own. When anything differs from what was shown, it stops and the agent takes over.
+1. The agent plays the whole solve itself. Every start of a script and every commit is an input of its own, made after the agent has seen the
+   preview that the commit applies. The driver never repeats an input for it: a repeated input could no longer mean what it meant when it was
+   shown, and the decision to commit would not be the solver's.
+2. What it learned on one orbit it carries to the next inside the program, with its own scripts, keys and layouts. The report gives the
+   number of inputs and the time for every orbit, so that it shows whether this grows easier.
 3. The run ends with the whole puzzle exactly solved, checked on all 259,800 stickers.
 4. The total time is a person's time for every input, for reading every preview once, for the plan and for writing and correcting the
    scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person".
+
+If the measured number of turns turns out to be more than a run can carry, the owner is asked together with the one estimate. Until then
+nothing is shortened. (An earlier draft let the driver repeat shown inputs on the other orbits. It was dropped on 24 December 2026.)
 
 **Pass (owner, 24 December 2026).** All three, on one played solve:
 
@@ -74,8 +78,14 @@ The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a mil
 
 **Needed first.** A test on the real host that one script can prepare a preview with 100 and with 500 factors inside the step, memory and
 recipe limits, with its time; and that a session with a whole solve can be saved, resumed and exported. The legacy log form ends at 2,000,000
-twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists. Until that test, the thresholds
-are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes a threshold.
+twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists.
+
+- The margin is small. At 100 factors a commit the reference needs 884 commits, before the ends of the orbits, corrections and direct turns.
+- One typed word holds at most 100,000 turns, so 500 factors in one word may average at most 200 turns each. The reference averages 178, and
+  a longer batch does not fit. The test therefore starts with the real lengths, orbit by orbit, and packs them before anything is played.
+
+Until that test, the thresholds are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes
+a threshold.
 
 ## 3. EJ: the jumbling puzzle
 
@@ -124,10 +134,10 @@ This is research inside the solver runs only. The owner stopped the research lin
 - **Views drawn by scripts become a requirement.** Package C4 as designed lets a script show one whole number in a panel. EJ needs points,
   lines, labels, colour by an exact quantity, and a link from a mark to its piece or cap. This is a new package, **V1**, designed next and
   built before run 1. It adds to C4 and does not replace it.
-- **The driver gets long units**: a planning phase, many hours, a pause and a continuation, and the repeating of shown inputs. Its present
-  limits of 15 to 60 minutes fit M1 to M11 only.
-- **Three small tests come before more is built on them**: how many factors one preview can hold, a script that draws points and lines on
-  the canvas, and the driver on the real window for one short task.
+- **The driver gets long units**: a planning phase, many hours, a pause and a continuation. Its present limits of 15 to 60 minutes fit M1 to
+  M11 only. The solver sees the window as pictures and acts with keyboard and pointer, as a person does.
+- **Four small tests come before more is built on them**: how many factors one preview can hold; a session with a whole solve that is closed,
+  resumed, exported and replayed; a script that draws points and lines on the canvas; and the driver on the real window for one short task.
 - **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
 - **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes.
 - The checker needs the hidden states, the height 8 start and the time model.
