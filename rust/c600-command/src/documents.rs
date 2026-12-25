@@ -18,6 +18,10 @@
 //! - `file.log.check`'s result names the file and the SHA-256 of the bytes it checked ([`CheckedFile`]), which
 //!   `file.log.import` names as its `checked` argument (the `file_check` gate: the same checked file digest).
 
+use std::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
 use c600_kernel::json::{self, Value};
 
 use crate::receipt::Error;
@@ -180,8 +184,15 @@ pub trait Documents: Send {
     /// `file.log.check`'s job: checks `file`'s current bytes, records the result for the import's gate, and answers
     /// it with the file and the SHA-256 it checked ([`CheckedFile`]) and whether it passed.
     fn check(&mut self, file: &str) -> Result<Value, Error>;
-    /// `file.log.export`'s job: writes the live session in `format` to `destination`.
-    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error>;
+    /// A direct export uses exactly the admission and execution of a queued one.
+    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
+        let reserved = self.reserve(format, destination)?;
+        self.export_reserved(&reserved)
+    }
+    /// Admission owns the destination until publication or cancellation.
+    fn reserve(&mut self, format: LogFormat, destination: &str) -> Result<Reserved, Error>;
+    /// Only the issuing service can redeem this admission.
+    fn export_reserved(&mut self, reserved: &Reserved) -> Result<Value, Error>;
     /// `file.log.import`'s file check: the plan of a passed check of `checked`, refused when there is none for that
     /// file and digest, when it did not pass (with its first problem's code), or when the file's bytes are no longer
     /// the checked ones (`PS1:input.digest_mismatch`). Reading it changes nothing.
@@ -191,4 +202,62 @@ pub trait Documents: Send {
     fn checkpoint(&mut self) -> Result<String, Error>;
     /// `app.exit`: saves the live session, with every open document's contents, without a prompt.
     fn exit(&mut self) -> Result<Value, Error>;
+}
+
+/// What an export owns from its admission on ([`Documents::reserve`]; K2 P3). Clones are one. Whoever decides how the job
+/// ends ([`JobEnd::decide`]) takes it: the service to write there, or the layer to give it back at once. Otherwise it is
+/// given back with the last clone.
+#[derive(Clone, Default)]
+pub struct Reserved(Arc<Mutex<Option<Box<dyn Any + Send>>>>);
+
+impl Reserved {
+    pub fn new(owned: impl Any + Send) -> Reserved {
+        Reserved(Arc::new(Mutex::new(Some(Box::new(owned)))))
+    }
+
+    /// Read admission metadata without taking ownership away from cancellation.
+    pub fn inspect<T: Any, R>(&self, read: impl FnOnce(&T) -> R) -> Option<R> {
+        let owned = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        owned.as_ref()?.downcast_ref().map(read)
+    }
+
+    /// What was reserved, for the first who asks.
+    pub fn take(&self) -> Option<Box<dyn Any + Send>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+/// How long an operation on a document waits for its turn, and a document job for the thread of an earlier one. The job that
+/// is at work has no limit.
+pub const TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(crate) type Publication = Arc<OnceLock<Result<Value, Error>>>;
+
+/// How the job on a document worker ends ([`crate::CommandLayer::set_document_worker`]; K2 P3). The layer and the worker's
+/// handle of the service share it.
+#[derive(Debug, Default)]
+pub struct JobEnd {
+    decided: AtomicBool,
+    told: Mutex<Publication>,
+}
+
+impl JobEnd {
+    /// Whether the caller decides how the job ends, as only the first who asks does: the layer, whose job was stopped, or
+    /// the handle, which asks before it writes a file or keeps a check. Who comes second does neither.
+    pub fn decide(&self) -> bool {
+        !self.decided.swap(true, Ordering::SeqCst)
+    }
+
+    /// The handle tells the job's answer once what it made has its name and is free, though its thread still works.
+    pub fn tell(&self, answer: Value) {
+        let _ = self.told.lock().unwrap_or_else(PoisonError::into_inner).set(Ok(answer));
+    }
+
+    /// Each job keeps its own result, even across retirement and reuse of the worker.
+    pub(crate) fn begin(&self) -> Publication {
+        let answer = Publication::default();
+        *self.told.lock().unwrap_or_else(PoisonError::into_inner) = answer.clone();
+        self.decided.store(false, Ordering::SeqCst);
+        answer
+    }
 }

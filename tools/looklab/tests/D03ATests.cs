@@ -579,8 +579,8 @@ internal static partial class Program
         Equal(registry.TipOf(plain), registry.Commands[plain.Command].Help, "an entry with no label keeps the command's help");
     }
 
-    // Fix 5: the Local view's frozen hint (ADR-D02.12) typed as written, "jumble.cap.name 91" without ">", lists the row
-    // that "> jumble.cap.name 91" lists, and that row names cap 91. Every other filter is a search (integrator's option a).
+    // Fix 5: the Local view's frozen hint (ADR-D02.12) typed as written, "jumble.cap.name C92" without ">", lists the row
+    // that "> jumble.cap.name C92" lists, and that row names cap 91 (C92). Every other filter is a search (integrator's option a).
     private static void D03AFixTypedHintNamesTheCap()
     {
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
@@ -589,14 +589,14 @@ internal static partial class Program
         var model = new PaletteModel(registry, Keymap.Parse(Read("data/design/keymap.json"), registry), (command, argument) => null);
         using var words = JsonDocument.Parse(Read("data/design/jumble-words.json"));
         string hint = words.RootElement.GetProperty("sentences").EnumerateArray().Single(w => w.GetProperty("id").GetString() == "local.empty").GetProperty("text").GetString()!;
-        string filter = hint.Substring(hint.IndexOf("\u203a ", StringComparison.Ordinal) + 2).Replace("<id>", "91", StringComparison.Ordinal);
-        Equal(filter, "jumble.cap.name 91", "the hint's phrase");
+        string filter = hint.Substring(hint.IndexOf("\u203a ", StringComparison.Ordinal) + 2).Replace("<id>", "C92", StringComparison.Ordinal);
+        Equal(filter, "jumble.cap.name C92", "the hint's phrase");
         // If the search ever matches the hint's phrase, the phrase stays a search and this test fails: that is the check.
         Equal(model.Rows(filter).Count, 0, "the search matches the hint's phrase");
-        Equal(model.AsTyped(filter), "> jumble.cap.name 91", "the phrase does not read as typed mode");
+        Equal(model.AsTyped(filter), "> jumble.cap.name C92", "the phrase does not read as typed mode");
         IReadOnlyList<PaletteRow> shown = model.Find(filter), typed = model.Find("> " + filter);
         Check(shown.Count == 1 && typed.Count == 1 && shown[0] == typed[0], "the list does not show typed mode's row");
-        Check(shown[0].Command == "jumble.cap.name" && shown[0].Argument == "91", "the row is not jumble.cap.name with 91");
+        Check(shown[0].Command == "jumble.cap.name" && shown[0].Argument == "C92", "the row is not jumble.cap.name with C92");
         Equal(CapNaming.Typed(shown[0].Argument), (int?)91, "the row does not name cap 91");
         // Searches stay searches: another first word, a filter the search matches, a bare or partial id, and ">" itself.
         foreach (string search in new[] { "cap 91", "name a cap 91", "workspace.set Learn", "jumble.cap.name", "jumble.cap 91", "jumble.cap.name  " })
@@ -605,7 +605,7 @@ internal static partial class Program
             Check(model.Find(search).SequenceEqual(model.Rows(search)), "a search's list changed: " + search);
         }
         Check(model.Rows("workspace.set Learn").Count > 0, "the search no longer matches workspace.set Learn");
-        Equal(model.AsTyped("> jumble.cap.name 91"), null, "typed mode is read twice");
+        Equal(model.AsTyped("> jumble.cap.name C92"), null, "typed mode is read twice");
     }
 
     // A9 (ADR-D03.52; T5-Q9): a line is a call only when it begins with a whole command id. A call's several arguments
@@ -631,7 +631,7 @@ internal static partial class Program
         // A call with no argument, as the program echoes it; one free-text argument keeps its spaces and its colon.
         Check(model.Find("orbit.switch();") is { Count: 1 } bare && bare[0].Command == "orbit.switch" && bare[0].Argument == null, "orbit.switch(); is not the row with no argument");
         Check(model.Find("> workspace.set layout:analyse") is { Count: 1 } layout && layout[0].Argument == "layout:analyse", "workspace.set layout:analyse changed");
-        Check(model.Find("> jumble.cap.name 91") is { Count: 1 } cap && cap[0].Argument == "91", "jumble.cap.name 91 changed");
+        Check(model.Find("> jumble.cap.name C92") is { Count: 1 } cap && cap[0].Argument == "C92", "jumble.cap.name C92 changed");
         // A label word with an argument is a search, never a call; so is a partial id. This model has no argument forms:
         // since the acceptance run of 8 December 2026 (A1 b) a host that gives them (PaletteModel.Forms) lists "orbit O14"
         // and "assign B p3599" as their rows with the argument (D03RunFixTests), and the list is still no call.
@@ -1156,7 +1156,7 @@ internal static partial class Program
                 Equal(to.Marks[1].Corner, present.Marks[path.MarkTwo - 1].Corner);
                 Equal(path.Present, to.Frame == present.Frame);
                 string keys = path.First + " " + path.Second;
-                Equal(grip.Selection(keys), path.Present ? null : "150 " + to.Frame);
+                Equal(grip.Selection(keys), path.Present ? null : ((int, int)?)(150, to.Frame));
                 Equal(grip.PathReason(keys), path.Present ? GripFrame.AlreadySet : null);
             }
             // The present frame is the path 1 1: mark 1 stays, and the lowest other mark, 2, stays.
@@ -1164,8 +1164,8 @@ internal static partial class Program
         }
         // The same keys name another frame once the frame changes: the digits follow the present frame.
         Check(grip.Set(orders[0].Frame) || grip.Frame == orders[0].Frame, "back to the first frame");
-        string before = grip.Selection("3 2")!;
-        Check(grip.Set(int.Parse(before.Split(' ')[1])), "the path 3 2 was set");
+        (int Cap, int Frame) before = grip.Selection("3 2")!.Value;
+        Check(grip.Set(before.Frame), "the path 3 2 was set");
         Check(grip.Selection("3 2") != before, "the path 3 2 names the same frame from another frame");
         // A frame the cap does not take: its path stays in its place and says why.
         var some = new GripFrame();

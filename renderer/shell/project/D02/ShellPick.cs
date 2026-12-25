@@ -47,7 +47,7 @@ public static class ShellPick
     /// <summary>Clicks asked, answered with a hit, answered with none, and dropped as stale (for the run's dump).</summary>
     public static (int Asked, int Hits, int Misses, int Stale) Counts => (_asked, _hits, _misses, _stale);
 
-    private static readonly List<(ulong Ticket, (uint X, uint Y)? HoverAt, Func<Picked?, bool>? Take, ulong? View)> Pending = new();
+    private static readonly List<(ulong Ticket, (uint X, uint Y)? HoverAt, Func<Picked?, bool>? Take, ulong? View, bool Retired)> Pending = new();
     private static (uint X, uint Y, Func<Picked?, bool>? Take, ulong? View)? _click;
     private static (uint X, uint Y)? _hover;
     private static DateTime _hoverAt = DateTime.MinValue;
@@ -80,6 +80,35 @@ public static class ShellPick
         }
     }
 
+    /// <summary>K2 P2: no click that was made so far picks any more, neither the one that waits for a frame nor those on their
+    /// way: their picks are polled to their end, for the host keeps each until then. The selection and the hover stay. A
+    /// switch of the solve asks for this, and a reset of the view may: its answers would be the earlier camera's.</summary>
+    public static void DropClicks()
+    {
+        _click = null;
+        for (var i = 0; i < Pending.Count; i++)
+        {
+            if (Pending[i].HoverAt is null)
+            {
+                Pending[i] = Pending[i] with { Take = null, Retired = true };
+            }
+        }
+    }
+
+    /// <summary>K2 P2: another solve is open. The selection and the hover were the earlier one's, and so are the clicks
+    /// (<see cref="DropClicks"/>) and every pick on its way: none gives a selection, a hover or a grip any more.</summary>
+    public static void Retire()
+    {
+        DropClicks();
+        for (var i = 0; i < Pending.Count; i++)
+        {
+            Pending[i] = Pending[i] with { Take = null, Retired = true };
+        }
+        Point(null);
+        _pickedHoverAt = null;
+        Clear();
+    }
+
     /// <summary>
     /// Once per frame, after the frame was submitted: asks the waiting click (and a hover, when due and none is in
     /// flight) on the newest frame, then polls every live pick. Answers whether the selection or hover changed.
@@ -92,7 +121,7 @@ public static class ShellPick
             var code = library.PickRequest(host, click.X, click.Y, out var ticket);
             if (code == HostLibrary.Ok)
             {
-                Pending.Add((ticket, null, click.Take, click.View));
+                Pending.Add((ticket, null, click.Take, click.View, false));
                 _askedTicket = ticket;
                 _asked++;
             }
@@ -103,15 +132,15 @@ public static class ShellPick
             }
         }
         var now = DateTime.UtcNow;
-        if (_hover is { } hover && now - _hoverAt >= HoverEvery && !Pending.Exists(p => p.HoverAt != null)
+        if (_hover is { } hover && now - _hoverAt >= HoverEvery && !Pending.Exists(p => p.HoverAt != null && !p.Retired)
             && library.PickRequest(host, hover.X, hover.Y, out var hoverTicket) == HostLibrary.Ok)
         {
-            Pending.Add((hoverTicket, hover, null, null));
+            Pending.Add((hoverTicket, hover, null, null, false));
             _hoverAt = now;
         }
         for (var i = Pending.Count - 1; i >= 0; i--)
         {
-            var (t, hoverAt, take, clicked) = Pending[i];
+            var (t, hoverAt, take, clicked, retired) = Pending[i];
             bool isClick = hoverAt == null;
             if (library.PickPoll(host, t, out var pick) != HostLibrary.Ok)
             {
@@ -123,6 +152,10 @@ public static class ShellPick
                 continue;
             }
             Pending.RemoveAt(i);
+            if (retired)
+            {
+                continue;
+            }
             if (pick.State == HostLibrary.PickStale)
             {
                 if (isClick)

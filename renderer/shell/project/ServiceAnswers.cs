@@ -1,0 +1,215 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Magic600.Chrome;
+
+namespace Magic600.Shell;
+
+/// <summary>A recording of the session: how many steps it has, and why it does not play now, or null.</summary>
+internal sealed record ToldRecording(string Name, long Steps, string? Why);
+
+/// <summary>The session's documents, all from one answer. Session is the live session's own log. Recordings is null while the
+/// session has no recorder. Back: the documents that came back from the last exit's log; Kept: the files beside it that keep
+/// what could not.</summary>
+internal sealed record ToldInventory(HeldDocument Session, string? Active, IReadOnlyList<HeldDocument> Documents, IReadOnlyList<ToldRecording>? Recordings,
+    IReadOnlyList<string> Back, IReadOnlyList<string> Kept);
+
+/// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
+/// dropped an unsaved text.</summary>
+internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded);
+
+/// <summary>What an exit kept: the log that has every unsaved document, or null where only the journal is certain, how many
+/// documents were open, and the log that it could not write, with the reason.</summary>
+internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
+
+/// <summary>What is unsaved now, as the host says it to an exit that was for another state: what the next exit has to say.</summary>
+internal sealed record ToldUnsaved(string Opening, IReadOnlyList<UnsavedMark> Documents);
+
+/// <summary>What an edit came to: the document as it is now, or the code of why nothing was done.</summary>
+internal sealed record ToldEdit(HeldDocument? Made, string? Code);
+
+/// <summary>A finished job's result as the host keeps it. Value is null where the host dropped it.</summary>
+internal sealed record ToldResult(string Owner, ulong Job, string Row, string Command, string Request, string Type, string Digest, string Opening, JsonElement? Value);
+
+/// <summary>What a compile or a check found: the document or the file, the digest and, of a document, the number of the text
+/// that it read, the problems and, for a log, the checks that failed.</summary>
+internal sealed record ToldFinding(string Of, string Digest, long? Edit, string? State, IReadOnlyList<string> Problems, IReadOnlyList<LogGate> Gates);
+
+/// <summary>
+/// The one reader of what the services' exports and rows answer (renderer/bridge/host/src/services.rs and results.rs, version
+/// 1): the names of the host's fields are here and nowhere else in the window. An answer that has not every field it needs, or
+/// whose text is not the one of its digest, reads as null, and nobody then acts on a part of it.
+/// </summary>
+internal static class ServiceAnswers
+{
+    public const string Unreadable = SessionFeed.Unreadable, NoText = "its bytes are no text";
+    public const string Stale = "KN5:stale.revision_changed", Busy = "KN7:busy.lane_full", Confirm = "KN5:input.confirmation_required";
+    private const int Version = 1;
+    // The code before a reason of the host, which is no word for the screen.
+    private static readonly Regex Code = new(@"\A(?:[A-Z]{2}\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
+
+    public static string Plain(string? why) => Code.Replace(why ?? "", "");
+
+    /// <summary>Whether the host did nothing, because the session shows something else by now than the call said.</summary>
+    public static bool IsStale(string answer) => Read(answer, NoneOf) == Stale;
+
+    /// <summary>What a row's own receipt says of its document, or null where it names none.</summary>
+    public static ToldRow? Row(CommandReceipt? receipt) => receipt?.Document is not { } json ? null
+        : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded")));
+
+    /// <summary>What an exit kept, by its own receipt, or null where that is not the answer of one.</summary>
+    public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
+    {
+        var file = of.GetProperty("file").GetString();
+        // A log that was written has a digest, and nothing in it is unsaved.
+        if (of.GetProperty("document").GetString() != SessionServices.SessionId || file != null && (Digest(of) == null || of.GetProperty("dirty").GetBoolean()))
+        {
+            return null;
+        }
+        return of.GetProperty("unwritten") is { ValueKind: JsonValueKind.Object } left
+            ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString())) : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null);
+    });
+
+    /// <summary>Whether a Save As or an export did nothing because the file that it names is there, and nobody said that it goes.</summary>
+    public static bool IsThere(string? answer) => answer != null && Read(answer, root => root.GetProperty("status") is var status && status.GetProperty("name").GetString() == "refused"
+        && status.GetProperty("error").GetProperty("code").GetString() == Confirm && IsTrue(root, "exists") ? Confirm : null) != null;
+
+    /// <summary>What is unsaved now, by the answer of an exit that was for another state, or null where the answer is none of that.</summary>
+    public static ToldUnsaved? Unsaved(string? answer) => answer == null ? null : Read(answer, root =>
+    {
+        if (NoneOf(root) != Stale || root.GetProperty("current") is not { ValueKind: JsonValueKind.Array } current)
+        {
+            return null;
+        }
+        return new ToldUnsaved(Opening(root), current.EnumerateArray().Select(one =>
+            new UnsavedMark(one.GetProperty("document").GetString() ?? throw new FormatException("no document"), one.GetProperty("number").GetInt64(), one.GetProperty("edit").GetInt64())).ToArray());
+    });
+
+    /// <summary>What became of an edit.</summary>
+    public static ToldEdit? Edited(string answer) => Read(answer, root => NoneOf(root) is { } code ? new ToldEdit(null, code) : new ToldEdit(Document(Checked(root), Opening(root)), null));
+
+    /// <summary>An argument that a receipt's row was given as a text, or null.</summary>
+    public static string? Given(CommandReceipt receipt, string name) =>
+        receipt.Args is { } args ? Read(args, given => given.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null) : null;
+
+    /// <summary>The reason of each service that is absent, by its name.</summary>
+    public static IReadOnlyDictionary<string, string>? Services(string answer) => Read(answer, root => Checked(root).GetProperty("services").EnumerateObject()
+        .Where(service => service.Value.ValueKind == JsonValueKind.Object).ToDictionary(service => service.Name, service => Plain(service.Value.GetProperty("message").GetString())));
+
+    /// <summary>The session's name of a folder that was opened to it.</summary>
+    public static string? Folder(string answer) => Read(answer, root => Checked(root).GetProperty("folder").GetString());
+
+    /// <summary>The session's documents and recordings. Two documents of one name or one number are no answer.</summary>
+    public static ToldInventory? Inventory(string answer) => Read(answer, root =>
+    {
+        var opening = Opening(Checked(root));
+        var documents = root.GetProperty("documents").EnumerateArray().Select(one => Document(one, opening)).ToArray();
+        if (documents.Any(one => one.Kind == DocumentKind.Session) || documents.DistinctBy(one => one.Id).Count() < documents.Length || documents.DistinctBy(one => one.Number).Count() < documents.Length)
+        {
+            return null;
+        }
+        var recordings = root.GetProperty("recordings") is { ValueKind: JsonValueKind.Array } rows ? rows.EnumerateArray().Select(row => new ToldRecording(row.GetProperty("name").GetString()!,
+            row.GetProperty("steps").GetInt64(), row.GetProperty("playable").GetBoolean() ? null : Plain(row.GetProperty("why").GetProperty("message").GetString()))).ToArray() : null;
+        string[] Names(string of) => root.GetProperty("drafts").GetProperty(of).EnumerateArray().Select(name => name.GetString()!).ToArray();
+        return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"));
+    });
+
+    /// <summary>The live session's own log, as a call about it names it.</summary>
+    public static HeldDocument Session(string opening, string? file) => new(SessionServices.SessionId, DocumentKind.Session, file, null, "", false) { Opening = opening };
+
+    /// <summary>A listed document with its text, or null where the answer is of another state of it, or its text is not the one of
+    /// its digest.</summary>
+    public static HeldDocument? Contents(string answer, HeldDocument listed) => Read(answer, root =>
+    {
+        var text = Checked(root).GetProperty("contents").GetString();
+        return Document(root, Opening(root)) == listed && (text != null) == (listed.Unreadable == null) && (text == null || Hash(text) == listed.Digest) ? listed with { Text = text } : null;
+    });
+
+    /// <summary>The digest of a text's bytes.</summary>
+    public static string Hash(string text) => Magic600.Chrome.Document.Hash(Encoding.UTF8.GetBytes(text));
+
+    /// <summary>The names of the views that have a source. Global and Local have none and always stay.</summary>
+    public static IReadOnlyList<string>? Views(string answer) => Read(answer, root => Checked(root).GetProperty("views").EnumerateArray()
+        .Where(view => view.GetProperty("source").ValueKind != JsonValueKind.Null).Select(view => view.GetProperty("view").GetString()!).ToArray());
+
+    /// <summary>The result that a job's receipt names, or null where the host has none.</summary>
+    public static ToldResult? Result(string answer) => Read(answer, root => root.ValueKind != JsonValueKind.Object ? null : new ToldResult(Checked(root).GetProperty("owner").GetString()!,
+        root.GetProperty("job").GetUInt64(), root.GetProperty("row").GetString()!, root.GetProperty("command").GetString()!, root.GetProperty("request").GetString()!, root.GetProperty("type").GetString()!,
+        root.GetProperty("digest").GetString()!, Opening(root), !root.GetProperty("dropped").GetBoolean() && root.GetProperty("value") is { ValueKind: JsonValueKind.Object } value ? value.Clone() : null));
+
+    /// <summary>What a compile or a check found. One that did not pass says so even when it names no problem.</summary>
+    public static ToldFinding? Found(JsonElement value, string of) => Read(value.GetRawText(), root =>
+    {
+        var problems = new List<string>();
+        var gates = new List<LogGate>();
+        foreach (var problem in root.GetProperty("problems").EnumerateArray())
+        {
+            var message = Plain(problem.GetProperty("message").GetString());
+            if (problem.TryGetProperty("gate", out var gate))
+            {
+                gates.Add(new LogGate(gate.GetString()!, false, message));
+            }
+            else
+            {
+                problems.Add(message);
+            }
+        }
+        if (problems.Count + gates.Count == 0 && !root.GetProperty("passed").GetBoolean())
+        {
+            problems.Add(CompileLamp.Problems.Word());
+        }
+        return Digest(root) is { } digest ? new ToldFinding(root.GetProperty(of).GetString()!, digest, root.TryGetProperty("edit", out var edit) ? edit.GetInt64() : null, root.GetProperty("state").GetString(), problems, gates) : null;
+    });
+
+    /// <summary>The file that an export wrote, with its format.</summary>
+    public static (string Format, string File)? Exported(JsonElement value) =>
+        Read(value.GetRawText(), root => new[] { root.GetProperty("format").GetString()!, root.GetProperty("file").GetString()! }) is [var format, var file] ? (format, file) : null;
+
+    // The live session has a name and a file, and a digest only where its log was written.
+    private static HeldDocument Document(JsonElement of, string opening)
+    {
+        var id = of.GetProperty("document").GetString() ?? throw new FormatException("no document");
+        var file = of.GetProperty("file").GetString();
+        if (id == SessionServices.SessionId)
+        {
+            return Session(opening, file) with { Digest = Digest(of) ?? "", Dirty = IsTrue(of, "dirty") };
+        }
+        var kind = of.GetProperty("kind").GetString() switch
+        {
+            "log" => DocumentKind.Log,
+            "script" => DocumentKind.Script,
+            _ => throw new FormatException("no kind of document"),
+        };
+        return new HeldDocument(id, kind, file, null, Digest(of) ?? throw new FormatException("no digest"), of.GetProperty("dirty").GetBoolean())
+        {
+            Opening = opening, Number = of.GetProperty("number").GetInt64(), Edit = of.GetProperty("edit").GetInt64(), Unreadable = of.GetProperty("readable").GetBoolean() ? null : NoText,
+        };
+    }
+
+    private static string Opening(JsonElement of) => of.GetProperty("opening").GetString() is { Length: > 0 } opening ? opening : throw new FormatException("no opening");
+
+    // The code of an answer that says that nothing was done, or null.
+    private static string? NoneOf(JsonElement root) => root.TryGetProperty("code", out var code) ? code.GetString() : null;
+
+    private static bool IsTrue(JsonElement of, string field) => of.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static string? Digest(JsonElement of) => of.GetProperty("sha256").GetString() is { Length: 64 } text && text.All(char.IsAsciiHexDigitLower) ? text : null;
+
+    private static JsonElement Checked(JsonElement root) => root.GetProperty("version").GetInt32() == Version ? root : throw new FormatException("another version");
+
+    private static T? Read<T>(string answer, Func<JsonElement, T?> read) where T : class
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(answer);
+            return read(document.RootElement);
+        }
+        catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
+}

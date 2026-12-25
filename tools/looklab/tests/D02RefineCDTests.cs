@@ -94,7 +94,7 @@ internal static partial class Program
             _ => null,
         });
         FilterPreview? Run(string expr) { model.SetText(expr); return model.Run(); }
-        Equal(Run("inside-a-cap 150 and height >= 4")?.Count, 1L, "inside and height must intersect by piece");
+        Equal(Run("inside-a-cap C151 and height >= 4")?.Count, 1L, "inside and height must intersect by piece");
         Check(model.Apply(UserEvent.Key("apply")) == null && model.Member() is { } member && member(2) && !member(3),
             "focus and preview must use the same subset of a pose row");
         Check(model.Save("Cap set") == null, "save the shown members");
@@ -104,7 +104,7 @@ internal static partial class Program
         moved = null;
         model.RefreshFields();
         Check(model.Member() == null && model.PreviewLine().Contains("unavailable"), "dropped movement data must not hide every piece");
-        foreach (string expr in new[] { "moved", "not rim", "lattice or seam", "inside-a-cap 12", "set unknown" })
+        foreach (string expr in new[] { "moved", "not rim", "lattice or seam", "inside-a-cap C13", "set unknown" })
             Check(Run(expr) == null && model.Error!.Contains("unavailable"), expr + " must report unavailable data");
 
         string[] fields = FilterParser.Fields.Split(", ");

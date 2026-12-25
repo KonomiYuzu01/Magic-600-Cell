@@ -420,7 +420,7 @@ impl Table {
         let Some(row) = self.rows.get_mut(id) else {
             return Err(Error::new(code::UNKNOWN_ROW, format!("no row `{id}`")));
         };
-        if LAYER_ROWS.contains(&id) {
+        if layer_row(id) {
             return Err(Error::new(code::OVERLAY_ROW_CONFLICT, format!("the command layer builds `{id}` itself")));
         }
         if row.overlay.is_some() {
@@ -443,8 +443,14 @@ impl Table {
     }
 }
 
+/// Whether the command layer builds the stored row `id` itself, so that no entry serves it and no script binds a key to
+/// it.
+pub fn layer_row(id: &str) -> bool {
+    LAYER_ROWS.contains(&id)
+}
+
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 34] = [
+const LAYER_ROWS: [&str; 42] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -452,6 +458,12 @@ const LAYER_ROWS: [&str; 34] = [
     "session.redo",
     crate::layer::LAYOUT_UNDO_ROW,
     crate::layer::LAYOUT_REDO_ROW,
+    crate::layer::history::ROW,
+    crate::layer::solving::TARGET_ROW,
+    crate::layer::solving::APPEND_ROW,
+    crate::layer::solving::EDIT_ROW,
+    crate::view::VIEW_OPEN_ROW,
+    crate::view::VIEW_CLOSE_ROW,
     crate::layer::EXPLORE_ROW,
     crate::layer::PARTIAL_UNDO_ROW,
     crate::layer::ONE_KEY_ROW,
@@ -461,6 +473,8 @@ const LAYER_ROWS: [&str; 34] = [
     crate::workspace::RECORD_ROW,
     crate::grip::GRIP_REBIND_ROW,
     crate::macros::MACRO_SAVE_ROW,
+    crate::layer::library::MACRO_SELECT_ROW,
+    crate::layer::library::MACRO_ADD_ROW,
     crate::worksheet::WORKSHEET_SAVE_ROW,
     crate::worksheet::WORKSHEET_LOAD_ROW,
     crate::worksheet::WORKSHEET_COMPARE_ROW,

@@ -489,3 +489,29 @@ fn ct_rpi_08_j12_nu_and_the_catalogue_agree_with_the_engine() {
     assert_eq!(predicted, Partial::Undefined(nu::OFF_LATTICE.to_owned()));
     assert_eq!(engine_check(Base::Snapshot(&snapshot), &set), predicted);
 }
+
+/// P7-02: the live observation payload agrees with `rim_map` and `domain_masks` on the pinned walk state and leaves
+/// `named_cap` unset when none is passed.
+#[test]
+fn p7_02_live_observation_agrees_with_rim_map_and_masks() {
+    let w = world();
+    let walk = walk();
+    let mut state = walk.state.clone();
+    let live = obs::live_observation(&w.engine, &mut state, None, &WHOLE, None).expect("live observation");
+    let masks = obs::domain_masks(&w.engine, &state).expect("domain masks");
+    assert_eq!(live.state_digest, walk.rims.input);
+    assert!(live.complete && live.named_cap.is_none() && live.named_cap_summary.is_none());
+    assert_eq!(live.caps, walk.rims.caps);
+    assert_eq!(live.grip_n, walk.rims.grip_n);
+    assert_eq!(live.heights, walk.rims.heights);
+    assert_eq!(
+        live.seams.totals.map(|t| t.total_n),
+        match walk.rims.total_n {
+            Partial::Total(n) => Some(n),
+            _ => None,
+        }
+    );
+    for (p, &pid) in live.pose_ids.iter().enumerate() {
+        assert_eq!(live.poses[pid as usize].on_lattice(), masks.lattice.contains(p as u32), "piece {p}");
+    }
+}

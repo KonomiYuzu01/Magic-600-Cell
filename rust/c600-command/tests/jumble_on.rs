@@ -533,10 +533,11 @@ fn a_retried_entry_answers_its_receipt_and_enters_once() {
 
 /// CT-LG2-08 (part: a call made for the other mode is refused at invocation after a real mode change, with the mode
 /// refusal checked before a stale press; not run: the static check, and a program's call, which LP3's host makes).
-/// LG2.8 and the draft rulings in `src/lib.rs`: with Jumble on, `operation.preview`, `operation.execute` and
-/// `twist.apply` are `KN5:input.retained_tool_needs_jumble_off` and change nothing: a preview before its draft is read,
-/// a commit after its token's binding, a twist after its token, so a jumble item answers the mode too. So are LB7.2's
-/// `worksheet.save` and `worksheet.load`, before their arguments are read. Availability says the same, and so does
+/// LG2.8 and the draft rulings in `src/lib.rs`: with Jumble on, a retained draft of `operation.preview`,
+/// `operation.execute` and `twist.apply` are `KN5:input.retained_tool_needs_jumble_off` and change nothing: a preview
+/// before its draft is read, a commit after its token's binding, a twist after its token, so a jumble item answers the
+/// mode too. So are LB7.2's `worksheet.save` and `worksheet.load`, before their arguments are read. Availability says
+/// the same, for the preview row only with a retained draft, since a menu word's works (K2 P4), and so does
 /// KN2.4's `positions` read at the head (draft; CT-LB2-04), whose retained state is the one the crossing entered from,
 /// and the structure reads of `structure.compare` and `filter.preview` (draft), which name the retained model's cells
 /// and positions. The protection, policy and record rows and a program row stay, their actions' `pre` and `post` are
@@ -554,12 +555,12 @@ fn the_retained_workflow_needs_jumble_off() {
     let on = f.layer.revision().clone();
 
     let needs_off = code::RETAINED_TOOL_NEEDS_JUMBLE_OFF;
-    for row in
-        ["operation.preview", "operation.execute", TWIST_ROW, JUMBLE_ON_ROW, WORKSHEET_SAVE_ROW, WORKSHEET_LOAD_ROW]
-    {
+    for row in ["operation.execute", TWIST_ROW, JUMBLE_ON_ROW, WORKSHEET_SAVE_ROW, WORKSHEET_LOAD_ROW] {
         assert_eq!(f.layer.availability(row).unwrap_err().code, needs_off, "{row}");
     }
-    for row in ["protection.orbit.set", POLICY_ROW, RECORD_ROW, "tool.full.note", "session.undo"] {
+    let retained = f.layer.availability_for("operation.preview", &draft_args(&word(&[2])));
+    assert_eq!(retained.unwrap_err().code, needs_off);
+    for row in ["operation.preview", "protection.orbit.set", POLICY_ROW, RECORD_ROW, "tool.full.note", "session.undo"] {
         assert_eq!(f.layer.availability(row), Ok(()), "{row}");
     }
     let kept = f.fixed();

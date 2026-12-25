@@ -76,7 +76,8 @@ public sealed partial class CapMapControl : Control, IOwnKeys
                 break;
             case InputEventKey { Pressed: true } key:
                 int digit = key.Keycode is >= Key.Key0 and <= Key.Key9 ? (int)(key.Keycode - Key.Key0) : key.Keycode is >= Key.Kp0 and <= Key.Kp9 ? (int)(key.Keycode - Key.Kp0) : -1;
-                if (digit >= 0 && Typed.Length < 3) Type(Typed + digit.ToString(CultureInfo.InvariantCulture));
+                if (key.Keycode == Key.C && Typed.Length == 0) Type("C");
+                else if (digit >= 0 && Typed.Length is >= 1 and < 4) Type(Typed + digit.ToString(CultureInfo.InvariantCulture));
                 else if (key.Keycode == Key.Backspace && Typed.Length > 0) Type(Typed[..^1]);
                 else if (key.Keycode == Key.Escape && Typed.Length > 0) Type("");
                 else if (key.Keycode is Key.Enter or Key.KpEnter && CapNaming.Typed(Typed) is int typed) { Type(""); Picked?.Invoke(typed); }
@@ -251,7 +252,7 @@ public sealed partial class CapMapControl : Control, IOwnKeys
         };
         string marks = (Threshold.Member(Map, cap) == true ? " · threshold member" : "") + (meeting.Contains(cap) ? " · meets the named cap" : "")
             + (Named == cap ? " · named" : "");
-        return $"cap {cap} · ring {row + 1}, place {column + 1} · {CapMapModel.Word(k)} · {nc}{marks}";
+        return $"cap {CapNaming.Cell(cap)} · ring {row + 1}, place {column + 1} · {CapMapModel.Word(k)} · {nc}{marks}";
     }
 }
 

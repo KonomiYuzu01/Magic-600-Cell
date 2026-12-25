@@ -523,6 +523,57 @@ mod with_watch {
     }
 
     #[test]
+    fn i6_a_destination_in_which_a_session_is_being_made_is_refused_and_unchanged() {
+        for mark in ["unfinished", "creating"] {
+            let fixture = Fixture::new("fresh");
+            fs::create_dir(fixture.destination()).unwrap();
+            fs::write(fixture.destination().join(mark), b"").unwrap();
+            fixture.refuse("report.json", "lock", FORMAT, &[]);
+            let names = fs::read_dir(fixture.destination()).unwrap().map(|entry| entry.unwrap().file_name());
+            assert_eq!(names.collect::<Vec<_>>(), [mark]);
+        }
+    }
+
+    /// P8-58: what is imported is a solve's, so the store is admitted where a solve is.
+    #[test]
+    fn i6_a_destination_with_research_above_it_or_in_it_is_refused_and_unchanged() {
+        for marked in ["", "destination", "destination/objects/theirs"] {
+            let fixture = Fixture::new("fresh");
+            let research = fixture.root.join(marked).join("research");
+            fs::create_dir_all(&research).unwrap();
+            fs::write(research.join("session"), b"research-0").unwrap();
+            fixture.refuse("report.json", "lock", "LG3:capability.grant_mismatch", &[]);
+            assert!(!fixture.destination().join("lock").exists() && !fixture.destination().join("active").exists());
+            assert_eq!(fixture.destination().exists(), !marked.is_empty());
+        }
+    }
+
+    /// P8-55, once and no more: the list of imports is the store's own.
+    #[test]
+    fn i6_a_destination_whose_list_of_imports_is_a_link_is_refused() {
+        let fixture = Fixture::new("fresh");
+        let (active, elsewhere) = (fixture.destination().join("active"), fixture.root.join("elsewhere"));
+        fs::create_dir(fixture.destination()).unwrap();
+        fs::create_dir(&elsewhere).unwrap();
+        // A link to a folder needs no right on Windows that a link to a file needs.
+        #[cfg(windows)]
+        assert!(Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&active, &elsewhere])
+            .output()
+            .unwrap()
+            .status
+            .success());
+        #[cfg(not(windows))]
+        std::os::unix::fs::symlink(&elsewhere, &active).unwrap();
+        let output = fixture.command().output().unwrap();
+        assert_exit(&output, 2);
+        assert!(std::str::from_utf8(&output.stderr).unwrap().contains("must not traverse a link"));
+        assert_eq!(fs::read_dir(fixture.destination()).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+
+    #[test]
     fn x7_a_held_legacy_lock_refuses_before_publication() {
         let fixture = Fixture::new("fresh");
         let before = fixture.source_state();

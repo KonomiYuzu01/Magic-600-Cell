@@ -25,6 +25,8 @@ c600-kernel = { path = "../../../rust/c600-kernel" }
 c600-overlay = { path = "../../../rust/c600-overlay" }
 c600-render = { path = "../../../rust/c600-render" }
 c600-render-ffi = { path = ".." }
+# K2 P8: the research panel's host and rows, for the research session (src/research.rs).
+c600-research = { path = "../../../rust/c600-research" }
 c600-run = { path = "../../../rust/c600-run" }
 # Charter E3 (C9 U6): the language runtime's parent side, which starts its process (route RT1).
 c600-runtime = { path = "../../../rust/c600-runtime" }

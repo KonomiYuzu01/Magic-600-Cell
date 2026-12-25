@@ -4,7 +4,7 @@
  "task": "M5",
  "title": "Follow a piece, keep a filter",
  "start": {
-  "text": "A fixed legal scramble; a named piece Q; a turn T that moves Q; a draft in the work area that conflicts with a lock.",
+  "text": "A fixed legal scramble, no lock; a named piece Q in the layer; a turn T that takes Q out of the layer.",
   "sessions": {"solve": {"state": "q0", "moves": ["prepared"], "layout": []}}
  },
  "twin": "The old count kept on screen. The number is still right, because a layer counts places and not pieces, but nothing was evaluated again.",
@@ -173,7 +173,7 @@
     "state": "q1",
     "moves": ["applied filter", null],
     "layout": [null, null],
-    "check": ["The pieces shown are the present ones.", "One entry for each durable write.", "The conflict is still visible."]
+    "check": ["The pieces shown are the present ones.", "One entry for each durable write."]
    }
   },
   {

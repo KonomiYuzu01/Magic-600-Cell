@@ -14,14 +14,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::customisation::CUSTOMISATION_ROWS;
 use c600_command::recording::{
     self, child, eligibility, historical, mapped, play_from, Advance, Historical, Start, Unattended, UserReason,
 };
 use c600_command::{
     code, identity_json, ActionHint, CancelReason, ChildOutcome, CommandLayer, Direction, Eligibility, Error, Fate,
     HeadlessFrames, JobOutput, Kind, MemoryRecorder, MemoryStore, ModuleVersions, Overlay, PlayStatus, PlaybackState,
-    Provenance, Receipt, RecordValue, RecordedStep, Recording, Secret, Shell, Status, Stop, Table, Target, POLICY_ROW,
-    RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW, TWIST_ROW,
+    Provenance, Receipt, RecordValue, RecordedStep, Recording, Secret, Shell, Status, Stop, StoredFilter, Table,
+    Target, POLICY_ROW, RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
+    TWIST_ROW,
 };
 use c600_jumble::twist::Menu;
 use c600_jumble::Context;
@@ -281,20 +283,35 @@ impl F {
         self.press(RECORDING_PLAY_ROW, Value::Object(args.into_iter().collect()))
     }
 
-    /// Runs the layer's jobs and reports every program job until none is left: a workspace row's job writes the record
-    /// `out/<row>`, so its completion is an action an undo reaches; another job returns `null`.
+    /// Runs the layer's jobs and reports every program job until none is left: a filter preview's entry publishes its
+    /// counts and an apply's entry writes `filter.apply`, another workspace row's job writes the record `out/<row>`, so
+    /// its completion is an action an undo reaches, and another job returns `null`.
     fn drive(&mut self) {
         loop {
             self.layer.run_jobs();
             let Some(job) = self.layer.take_program_job() else { break };
             let mut output = JobOutput::of(Value::Null);
-            if job.kind == Kind::Workspace {
+            if job.row == FILTER_PREVIEW {
+                output = self.counted();
+            } else if job.row == APPLY {
+                let payload = job.args.get("preview").expect("the submitted reference").clone();
+                output.records.insert(APPLY.to_owned(), RecordValue { payload, provenance: manual() });
+            } else if job.kind == Kind::Workspace {
                 let value = RecordValue { payload: letters(&[job.job as i64]), provenance: manual() };
                 output.records.insert(format!("out/{}", job.row), value);
             }
             self.layer.finish_program_job_with(job.job, Ok(output)).expect("reported");
         }
         self.layer.run_jobs();
+    }
+
+    /// What the entry of `filter.preview` gives for the predicate of cell 1 and layer 2: its one view.
+    fn counted(&self) -> JobOutput {
+        let counts = self.layer.layer_counts(1, 2).expect("a layer of cell 1");
+        let int = |n: usize| json::object([("int", text(&n.to_string()))]);
+        let fields =
+            [("cell", int(1)), ("layer", int(2)), ("pieces", int(counts.pieces)), ("slots", int(counts.slots))];
+        JobOutput { views: vec![json::object(fields)], ..JobOutput::of(Value::Null) }
     }
 
     fn state(&self, name: &str) -> PlaybackState {
@@ -322,6 +339,12 @@ impl F {
         self.recorder.put(held);
         self.layer.set_recorder(Box::new(self.recorder.clone())).unwrap();
     }
+}
+
+/// `work.layout.set`'s arguments: a reference to a prepared layout.
+fn layout_args() -> Value {
+    let digest = text(&"0".repeat(64));
+    json::object([("layout", json::object([("digest", digest), ("id", Value::Int(1)), ("revision", Value::Int(0))]))])
 }
 
 fn rotate_args() -> Value {
@@ -685,7 +708,8 @@ fn expected(kind: &str, lane: &str, job: bool, gates: &[&str]) -> bool {
 /// of the table; then every row of H-08 with the drafts. Kind `view` or `workspace` on lane `view` or `none` and kind
 /// `query` on lane `none`, with no job and no `confirm` or `file_check` gate, are unattended; every commit-lane,
 /// `confirm`, `file_check`, `file`, `app`, exclusive and job row waits. Of H-08's rows, the integrator's additions also
-/// wait: the rows whose change the layer confirms itself and the `recording.*` rows. Camera rotation, an eligible
+/// wait: the rows whose change the layer confirms itself, those that change the customisations among them while no
+/// entry serves them, and the `recording.*` rows. Camera rotation, an eligible
 /// workspace edit and a no-job query in lane none play (`tests/recording.rs`'s other tests play them); the gate
 /// `fresh_filter_preview` keeps a row eligible, and its freshness is checked when it plays.
 #[test]
@@ -736,8 +760,10 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
         let lane = format!("{:?}", row.lane).to_lowercase();
         let added = row.id == POLICY_ROW
             || row.id == "protection.orbit.set"
+            || row.id == c600_command::solving::TARGET_ROW
             || row.action_guard.is_some()
-            || recording::recording_row(&row.id);
+            || recording::recording_row(&row.id)
+            || CUSTOMISATION_ROWS.contains(&row.id.as_str());
         let want = expected(&kind, &lane, row.job, &gates) && !added;
         assert_eq!(eligibility(row).unattended(), want, "{}: {:?}", row.id, eligibility(row));
     }
@@ -751,6 +777,7 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
     assert_eq!(of("macro.save"), Eligibility::User(UserReason::Confirm));
     assert_eq!(of("protection.orbit.set"), Eligibility::User(UserReason::Confirm));
     assert_eq!(of(POLICY_ROW), Eligibility::User(UserReason::Confirmation));
+    assert_eq!(of(c600_command::solving::TARGET_ROW), Eligibility::User(UserReason::Confirmation));
     assert_eq!(of("operation.preview"), Eligibility::User(UserReason::ExclusiveLane));
     assert_eq!(of("job.stop"), Eligibility::User(UserReason::FileOrApp));
     assert_eq!(of(RECORDING_PLAY_ROW), Eligibility::User(UserReason::Job));
@@ -773,7 +800,7 @@ fn ct_ev4_12_playback_plays_only_the_unattended_rows() {
         vec![
             completed_write("w", &[1], 1),
             completed_rotate(),
-            step(LAYOUT, json::object([("layout", text("wide"))]), Some(completed())),
+            step(LAYOUT, layout_args(), Some(completed())),
             step(
                 "macro.save",
                 json::object([("name", text("m")), ("word", json::object([("recipe", word(&[1]))]))]),
@@ -820,14 +847,17 @@ fn ct_ev4_12_playback_plays_only_the_unattended_rows() {
     assert_eq!(f.state("mixed").status, PlayStatus::Finished);
 }
 
-/// A predicate the filter reads: a `structure.layer` job writes record `layer`; its `FilterRef` names the job and its
-/// output. The job's completion is a workspace action on the move history.
+/// A predicate the filter reads: a `structure.layer` job writes the canonical record `structure.layer` of cell 1 and
+/// layer 2; its `FilterRef` names the job and its output. The job's completion is a workspace action on the move
+/// history.
 fn predicate(f: &mut F) -> Value {
     let receipt = f.press(PREDICATE_ROW, json::object([("cell", Value::Int(1)), ("layer", Value::Int(2))]));
     let Status::Running(job) = receipt.status else { panic!("the predicate: {:?}", receipt.status) };
     assert_eq!(f.layer.take_program_job().map(|taken| taken.job), Some(job));
     let mut output = JobOutput::of(Value::Null);
-    output.records.insert("layer".into(), RecordValue { payload: letters(&[1, 2, 3]), provenance: manual() });
+    let int = |n: &str| json::object([("int", text(n))]);
+    let payload = json::object([("cell", int("1")), ("layer", int("2"))]);
+    output.records.insert(PREDICATE_ROW.to_owned(), RecordValue { payload, provenance: manual() });
     let digest = output.digest();
     let done = f.layer.finish_program_job_with(job, Ok(output)).expect("reported");
     assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
@@ -844,8 +874,8 @@ fn kept_filter(f: &mut F, predicate: &Value) -> (u64, Value) {
     let receipt = f.press(FILTER_PREVIEW, filter_args(f, predicate));
     let Status::Running(job) = receipt.status else { panic!("the filter preview: {:?}", receipt.status) };
     assert_eq!(f.layer.take_program_job().map(|taken| taken.job), Some(job));
-    let counts = json::object([("kept", Value::Int(12)), ("total", Value::Int(600))]);
-    let done = f.layer.finish_program_job_with(job, Ok(JobOutput::of(counts))).expect("reported");
+    let output = f.counted();
+    let done = f.layer.finish_program_job_with(job, Ok(output)).expect("reported");
     assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
     (job, f.layer.filter_preview(job).expect("kept").reference())
 }
@@ -1040,7 +1070,7 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
                 json::object([("mode", text("exact")), ("positions", letters(&[3])), ("revision", revision)]),
                 Some(completed()),
             ),
-            step(LAYOUT, json::object([("layout", text("wide"))]), Some(completed())),
+            step(LAYOUT, layout_args(), Some(completed())),
             step("session.timer.start", json::object([]), Some(completed())),
         ],
     );
@@ -1102,6 +1132,7 @@ fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
         let Some(job) = f.layer.take_program_job() else { break };
         let at = f.state("u").step;
         let result = match at {
+            0 => Ok(f.counted()),
             4 => Err(Error::new(code::ROW_NOT_BUILT, "the entry failed")),
             _ => Ok(JobOutput::of(Value::Null)),
         };
@@ -1242,28 +1273,36 @@ fn completed_tool() -> RecordedStep {
 
 /// CT-EV4-16 (part: by union with `ct_ev4_16_stale_steps_stop_and_identities_refuse`: here, a kept filter preview that
 /// went stale; EV4.14, EV4.22). A `filter.apply` step names a filter preview the layer keeps: while it is fresh the
-/// step plays and applies. Once a commit moves the state, the layer still keeps that filter preview but it is no
-/// longer fresh, and the step stops with `EV4:stale.recording_step` at it, applying nothing, its arguments as
-/// recorded. A fresh filter preview of the same predicate does not change that: the step still names the stale one,
-/// and nothing retargets it.
+/// step plays and applies the definition it counted. The filter it applied is what the next count compares with, so a
+/// second filter preview of the same predicate is recorded. It is fresh until a commit moves the state: the layer still
+/// keeps it, but the step stops with `EV4:stale.recording_step` at it, applying nothing, its arguments as recorded. A
+/// fresh filter preview of the same predicate does not change that: the step still names the stale one, and nothing
+/// retargets it.
 #[test]
 fn ct_ev4_16_a_kept_filter_preview_gone_stale_stops_unretargeted() {
     let mut f = fixture();
     let predicate = predicate(&mut f);
+    let (_, kept) = kept_filter(&mut f, &predicate);
+    let first = step(APPLY, json::object([("preview", kept)]), Some(completed()));
+    f.put(vec![recording("first", vec![first])]);
+    f.play("first", None);
+    f.drive();
+    assert_eq!(f.state("first").status, PlayStatus::Finished, "a fresh filter preview plays");
+    let applied = StoredFilter::from_legacy_layer(&f.layer.revision().identity, 1, 2);
+    assert_eq!(f.layer.applied_filter(), Ok(Some(applied.clone())), "and applies");
+    assert_eq!(f.layer.record(APPLY).map(|record| record.payload.clone()), Some(applied.to_payload()));
+
     let (job, kept) = kept_filter(&mut f, &predicate);
     let apply = json::object([("preview", kept)]);
     f.put(vec![recording("apply", vec![step(APPLY, apply.clone(), Some(completed()))])]);
-    f.play("apply", None);
-    f.drive();
-    assert_eq!(f.state("apply").status, PlayStatus::Finished, "a fresh filter preview plays");
-    assert!(f.layer.record("out/filter.apply").is_some(), "and applies");
-
+    let preview = f.layer.filter_preview(job).expect("kept").clone();
+    assert!(f.layer.filter_fresh(&preview), "fresh until the state moves");
     assert!(matches!(f.commit(&[1]).status, Status::Committed(_)), "the state moves");
     let preview = f.layer.filter_preview(job).expect("still kept").clone();
     assert!(!f.layer.filter_fresh(&preview), "and no longer fresh");
     let log = f.log();
     let stale = PlayStatus::Stopped(Stop::Code(code::STALE_RECORDING_STEP.to_owned()));
-    let played = f.play("apply", Some(0));
+    let played = f.play("apply", None);
     assert!(matches!(played.status, Status::Running(_)), "{:?}", played.status);
     f.drive();
     assert_eq!((f.state("apply").step, f.state("apply").status), (0, stale.clone()));
@@ -1378,6 +1417,39 @@ fn ct_ev4_14_crash_points_recover_by_lookup_first() {
     assert_eq!(g.recorder.held().playbacks["m"], rewound, "the explicit `from` is saved");
 }
 
+/// The word that a playback proposes, as the draft of its word step or by its own preview step, is not one that the
+/// solver entered now, so the note of its commit does not say so (P4, `src/layer/notes.rs`).
+#[test]
+fn a_word_that_a_playback_proposed_is_not_typed() {
+    let mut f = fixture();
+    let origins = |f: &F| -> Vec<Value> {
+        let start =
+            [("history", text("moves")), ("limit", Value::Int(9)), ("before", Value::Null), ("at", Value::Null)];
+        let page = f.layer.history_page(&json::object(start)).unwrap();
+        let entries = page.get("entries").and_then(Value::as_array).unwrap();
+        entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect()
+    };
+    f.put(vec![recording("word", vec![word_step(&[1, 2], 1, None)])]);
+    f.start("both");
+    f.commit(&[4, 5]);
+    assert_eq!(f.stop("both").steps.len(), 2, "the preview and the commit");
+    f.commit(&[1, 2]);
+    for name in ["word", "both"] {
+        f.play(name, None);
+        f.drive();
+        let fresh = match name {
+            "word" => f.shell.step_preview(&mut f.layer, name),
+            _ => f.shell.step(&mut f.layer, name, false),
+        };
+        let Status::Running(id) = fresh.unwrap().status else { panic!("{name}") };
+        f.layer.run_jobs();
+        f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+        assert!(matches!(f.shell.step(&mut f.layer, name, false).unwrap().status, Status::Committed(_)), "{name}");
+    }
+    let typed = c600_command::Origin::Typed.to_json();
+    assert_eq!(origins(&f), [typed.clone(), typed, Value::Null, Value::Null]);
+}
+
 // ----- CT-EV4-17 and CT-EV4-18: conversion
 
 /// The letters of the draft record a conversion of `name` wrote.
@@ -1389,16 +1461,17 @@ fn draft_letters(f: &F, name: &str) -> Option<Vec<i64>> {
 /// and the revision stay as they were. CT-ERR-18 (part: a conversion refusal keeps `recording_not_convertible`; not
 /// run: the stale, identity, outcome and forwarding clauses, which other tests run). (1) A camera rotation alone
 /// refuses the empty draft and becomes one permitted source
-/// call. (2) `macro.add(W)` then `operation.execute(W)` gives W once. (3) W1, W2, undo W2, W3 gives W1 W3. (4) An undo
+/// call. (2) `macro.add(W)` then `operation.execute(W)` gives W once in a draft. A source refuses `macro.add`, which only
+/// the solver calls since K2's P4-04, so there `macro.replace(W)` stands for the staging row. (3) W1, W2, undo W2, W3 gives W1 W3. (4) An undo
 /// of an action outside the recording refuses. (5) `jumble.on` between word steps refuses. Undo here is the move
 /// history's `session.undo` (X1), which EV4.23's table names, so EV4.15's single order reads the same.
 #[test]
 fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let mut f = fixture();
-    let staged = RecordedStep {
+    let staged = |row: &str| RecordedStep {
         action: Some(1),
         ..step(
-            "macro.add",
+            row,
             json::object([("macro", json::object([("recipe", word(&[7]))])), ("phase", text("macro"))]),
             Some(completed()),
         )
@@ -1406,7 +1479,8 @@ fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let jumble_on = RecordedStep { action: Some(3), ..step("jumble.on", json::object([]), Some(committed())) };
     f.put(vec![
         recording("camera", vec![completed_rotate()]),
-        recording("staged", vec![staged, word_step(&[7], 2, None)]),
+        recording("staged", vec![staged("macro.replace"), word_step(&[7], 2, None)]),
+        recording("added", vec![staged("macro.add"), word_step(&[7], 2, None)]),
         recording(
             "undone",
             vec![
@@ -1429,6 +1503,10 @@ fn ct_ev4_17_the_five_conversion_vectors_on_both_targets() {
     let (_, conversion) = f.layer.conversion().unwrap();
     assert_eq!((conversion.letters.len(), conversion.calls.len()), (0, 1), "one permitted call");
     assert_eq!(conversion.calls[0].get("row"), Some(&text(ROTATE)));
+
+    assert!(matches!(f.convert("added", "draft").status, Status::Completed(_)));
+    assert_eq!(f.layer.conversion().unwrap().1.letters, [7], "W once");
+    assert_eq!(code_of(&f.convert("added", "source")), Some(code::RECORDING_NOT_CONVERTIBLE), "no program adds");
 
     for target in ["draft", "source"] {
         assert!(matches!(f.convert("staged", target).status, Status::Completed(_)), "{target}");
@@ -1536,12 +1614,12 @@ fn ct_ev4_18_conversion_details() {
     assert!(matches!(f.convert("file", "draft").status, Status::Completed(_)), "a file row is in the draft's report");
     assert!(matches!(f.convert("gated", "draft").status, Status::Completed(_)), "so is a `confirm` row");
 
-    // Each source refusal at its own step. The non-word action here is `macro.add`, a workspace row an overlay row may
+    // Each source refusal at its own step. The non-word action here is `macro.replace`, a workspace row an overlay row may
     // invoke with no gate, so it is a source call itself and the refusal is the undo's, the redo's or the save's.
     let staged = RecordedStep {
         action: Some(1),
         ..step(
-            "macro.add",
+            "macro.replace",
             json::object([("macro", json::object([("recipe", word(&[5]))])), ("phase", text("macro"))]),
             Some(completed()),
         )
@@ -1567,7 +1645,7 @@ fn ct_ev4_18_conversion_details() {
     ]);
     assert!(matches!(f.convert("staged", "source").status, Status::Completed(_)));
     let calls = &f.layer.conversion().unwrap().1.calls;
-    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("macro.add"))]);
+    assert_eq!(calls.iter().map(|c| c.get("row").cloned()).collect::<Vec<_>>(), [Some(text("macro.replace"))]);
     let staged_report = ["nothing", "letters", "nothing", "nothing"];
     for (name, at, row, want, reported) in [
         ("redone", 2, "session.undo", vec![2], &staged_report[..]),
@@ -1681,7 +1759,7 @@ fn ct_ev4_19_the_play_table_rewinds_and_job_stop() {
 /// CT-EV4-20 (whole; EV4.18, PS1.44; X1: `session.undo` and `session.redo` on the move history, which EV4.15's
 /// single order
 /// would read the same, since no layout step is involved). W recorded as action 1 plays as a new action; a
-/// `workspace.set` of X outside the playback (the vector's `macro.add(X)`, which this layer does not build) takes the
+/// `workspace.set` of X outside the playback (in place of the vector's `macro.add(X)`, another record write) takes the
 /// next action and leaves the cursor; the undo user step's hint then targets X, not the action W played as, so the
 /// playback stops with `EV4:stale.recording_step`, X is not undone and W stays applied. Once the solver undoes X
 /// themselves, the hint targets W and the step undoes it; a redo step's target is the original action number, so the
@@ -2194,6 +2272,50 @@ fn job_stop_answers_the_fate_of_its_write() {
     assert!(matches!(f.play("r", None).status, Status::Running(_)), "the cursor continues after the recovery");
     f.drive();
     assert_eq!(f.state("r").status, PlayStatus::Finished);
+}
+
+/// K2 P3: the host's list says of a recording what `recording.play` would answer now, by the row's own checks, and neither
+/// reads the recorder again nor writes to it: a play that needs its first step named, and one whose state an earlier play
+/// left at `running`, count as playable, since the solver's press can play both.
+#[test]
+fn a_recording_is_playable_when_the_row_would_play_it_and_the_check_writes_nothing() {
+    let mut f = fixture();
+    let mut other = recording("other", vec![completed_rotate()]);
+    other.identity = json::object([("model_id", text("another"))]);
+    f.put(vec![recording("r", vec![completed_rotate(), completed_rotate()]), other]);
+    let told = |f: &F, name: &str| {
+        let writes = f.recorder.writes();
+        let told = f.layer.playable(name).map_err(|e| e.code);
+        assert_eq!(f.recorder.writes(), writes, "nothing is written");
+        told
+    };
+    for (name, code) in [("other", code::RECORDING_IDENTITY_MISMATCH), ("nope", code::NAMED_OBJECT_INVALID)] {
+        assert_eq!((told(&f, name), code_of(&f.play(name, None))), (Err(code), Some(code)), "{name}");
+    }
+    assert_eq!(told(&f, "r"), Ok(()));
+    assert!(matches!(f.play("r", None).status, Status::Running(_)));
+    let running = Some(code::RECORDING_STATE);
+    assert_eq!((told(&f, "r").err(), code_of(&f.play("r", None))), (running, running), "it runs");
+    f.drive();
+    assert_eq!(f.state("r").status, PlayStatus::Finished);
+    assert_eq!((told(&f, "r"), code_of(&f.play("r", None))), (Ok(()), running), "it plays again from a named step");
+    assert!(matches!(f.play("r", Some(0)).status, Status::Running(_)));
+
+    // The job ends at a write that rolls back: the state stays `running`, and the next play recovers it.
+    f.recorder.inject(rolled_back());
+    f.layer.run_jobs();
+    assert_eq!((f.state("r").status, told(&f, "r")), (PlayStatus::Running, Ok(())));
+    assert_eq!(f.state("r").status, PlayStatus::Running, "the check recovers nothing itself");
+    assert!(matches!(f.play("r", None).status, Status::Running(_)));
+    f.drive();
+
+    // A write whose fate is unknown: the recorder is read again at the next row, and nothing is told before.
+    f.start("s");
+    f.recorder.inject(Fate::Unknown);
+    let stop = f.press(RECORDING_STOP_ROW, json::object([("recording", text("s"))]));
+    assert_eq!((stop.status, told(&f, "r")), (Status::UnknownOutcome, Err(code::COMMIT_FATE)));
+    assert_eq!(f.stop("s").steps, []);
+    assert_eq!(told(&f, "r"), Ok(()));
 }
 
 /// EV4.19's unknown outcome on the recorder (EV4.11, PS1.30): a `recording.stop` whose write's fate is unknown answers

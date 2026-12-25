@@ -1,0 +1,68 @@
+edition "6cs-1";
+module customise requires [];
+
+# Each helper stages one change. A run changes nothing: it gives one preview of
+# all its changes, and you apply or drop the whole preview.
+
+# direction: "side" or "stacked". share_permille: the first view's part, 200 to 800.
+fn arrange(direction: Text, share_permille: Nat) -> Unit effects [view] {
+    return publish_view(record { direction = direction, op = "pair", share_permille = share_permille, version = 1 });
+}
+
+fn use_layout(id: Text) -> Unit effects [view] {
+    return publish_view(record { id = id, op = "use_layout", version = 1 });
+}
+
+fn reset_layout(id: Text) -> Unit effects [view] {
+    return publish_view(record { id = id, op = "reset_layout", version = 1 });
+}
+
+# preset: "compact", "default" or "comfortable".
+fn density(preset: Text) -> Unit effects [view] {
+    return publish_view(record { op = "density", preset = preset, version = 1 });
+}
+
+# row: a command's row name, such as "filter.open", or an activated entry, such as "tool.customise.studio".
+# An entry is there once it is checked and activated itself: a key to another one is refused with the whole preview.
+fn bind(context: Text, chord: Text, row: Text) -> Unit effects [view] {
+    return publish_view(record { chord = chord, context = context, op = "bind", target = row, version = 1 });
+}
+
+fn unbind(context: Text, chord: Text) -> Unit effects [view] {
+    return publish_view(record { chord = chord, context = context, op = "unbind", version = 1 });
+}
+
+fn key_defaults() -> Unit effects [view] {
+    return publish_view(record { op = "key_defaults", version = 1 });
+}
+
+fn key_name(name: Text) -> Unit effects [view] {
+    return publish_view(record { name = name, op = "key_name", version = 1 });
+}
+
+fn theme_select(family: Text) -> Unit effects [view] {
+    return publish_view(record { family = family, op = "theme_select", version = 1 });
+}
+
+fn theme_system() -> Unit effects [view] {
+    return publish_view(record { op = "theme_system", version = 1 });
+}
+
+# millionths: the knob's value times 1000000, so 0.5 is 500000.
+fn theme_tune(family: Text, knob: Text, millionths: Int) -> Unit effects [view] {
+    return publish_view(record { family = family, knob = knob, millionths = millionths, op = "theme_tune", version = 1 });
+}
+
+export command side_by_side() -> Unit effects [view] {
+    return arrange("side", 500);
+}
+
+export command stacked() -> Unit effects [view] {
+    return arrange("stacked", 500);
+}
+
+export command studio() -> Unit effects [view] {
+    let arranged = arrange("stacked", 600);
+    let spaced = density("comfortable");
+    return bind("global", "Ctrl+F10", "tool.customise.studio");
+}

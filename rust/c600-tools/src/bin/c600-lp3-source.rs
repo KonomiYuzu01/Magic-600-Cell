@@ -23,7 +23,7 @@
 //! itself, unchanged, whatever its steps; every other proposal goes in one word step (LB2.3, LB2.4). The layer runs
 //! the preview job, and the runner then reports the solver's command with the program's acknowledgement: the layer
 //! builds a run's preview only while the host holds the run's job. The shell presents the built preview and commits
-//! it by the key route's commit chord, `Ctrl+Shift+Enter`, with a token bound to the presented preview. Undo and redo
+//! it by the key route's commit chord, `Ctrl+Enter`, with a token bound to the presented preview. Undo and redo
 //! follow `c600-lp3-oracle`'s schedule, by `Ctrl+KeyZ` and `Ctrl+KeyY`. A recipe with no literal word stops at the
 //! expansion with the kernel's refusal, before any command: it and a literal word the layer refuses at admission are
 //! `invalid-input` steps. On either host a word the kernel refused that has no transfer encoding (a letter outside 1
@@ -556,7 +556,7 @@ impl Session<'_> {
         record.rebased = Some(digest(&rebased.summary()));
         let seen = Seen { effect: preview.effect.clone(), conflicts: preview.protection.conflicts.clone() };
         let (base, end) = (preview.base.digest().to_owned(), preview.end.as_ref().map(|s| s.digest().to_owned()));
-        let receipt = self.press("Ctrl+Shift+Enter")?;
+        let receipt = self.press("Ctrl+Enter")?;
         match &receipt.status {
             Status::Committed(commit) => {
                 let end = end.ok_or_else(|| disagree("a preview without an end state was committed"))?;

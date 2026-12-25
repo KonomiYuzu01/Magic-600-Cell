@@ -182,8 +182,10 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_rust.py"],
     ["tests/test_language_rust_checkers.py"],
     # C9's foreign bridge half and the shell's native host library outside that workspace (CT-RPI-01): cargo test
-    # --locked --offline --workspace in renderer/bridge.
-    ["tests/test_render_ffi.py"],
+    # --locked --offline --workspace in renderer/bridge, in three parts that land on different shards.
+    ["tests/test_render_ffi.py", "--part", "lifecycle"],
+    ["tests/test_render_ffi.py", "--part", "independent_audit"],
+    ["tests/test_render_ffi.py", "--part", "rest"],
     # The renderer core's CPU self-test (S-A2, C9): Visual Studio's C++ tools and the Windows SDK's dxc build the core
     # in an ignored folder under work/build, and its self-test runs the device-free checks. It creates no D3D12 device,
     # so a pass is source and build evidence, not Windows/DirectX evidence; --gpu, --stages and --poses are the owner's.
@@ -241,7 +243,20 @@ TIME_LIMIT_SECONDS = 1200
 # Windows runner on 17 November 2026 (main e5cbf494) and about 2250 s on 20 November 2026, and it grows with every
 # crate and test file. LP5's checker crate took about 1,800 s of it in a debug build on 24 November 2026, so it
 # runs as a check of its own with the same limit. The shard job's own limit is 120 minutes.
-LONG_CHECK_SECONDS = {"tests/test_language_rust.py": 3600, "tests/test_language_rust_checkers.py": 3600}
+LONG_CHECK_SECONDS = {
+    "tests/test_language_rust.py": 3600,
+    "tests/test_language_rust_checkers.py": 3600,
+    "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
+}
+# Extra environment variables passed to a check only in the full tier.
+FULL_ONLY_ENV: dict[str, dict[str, str]] = {"tests/test_k2_fixtures.py": {"C600_K2_EJ": "1"}}
+
+
+def check_env(check: list[str], mode: str, base_env: dict[str, str]) -> dict[str, str]:
+    """Environment for `check` in `mode`: full-tier-only checks get their opt-in flags only in full mode."""
+    if mode == "full" and check[0] in FULL_ONLY_ENV:
+        return base_env | FULL_ONLY_ENV[check[0]]
+    return base_env
 
 
 def time_limit(check: list[str]) -> int:
@@ -395,7 +410,8 @@ def plan_base(tier: str, base: str) -> str:
 
 
 # Seconds per check on the Windows runner, used to balance the parallel shards, where a check not listed counts as
-# DEFAULT_SECONDS, and to choose the checks that the fast tier defers (FAST_BUDGET_SECONDS). Unmarked times come from
+# DEFAULT_SECONDS, and to choose the checks that the fast tier defers (FAST_BUDGET_SECONDS). A check that runs in parts
+# may have a time for a part, under the part's whole command. Unmarked times come from
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
@@ -429,13 +445,16 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
-    "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
+    "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,
-    "tests/test_render_ffi.py": 172,  # median
+    # A part's time holds a debug build of 245 s (25 December 2026). The audit was measured there, and the others are
+    # estimates: the whole ran over its 1100 s, after 305 s of the lifecycle tests.
+    "tests/test_render_ffi.py --part lifecycle": 750, "tests/test_render_ffi.py --part independent_audit": 590,
+    "tests/test_render_ffi.py --part rest": 600,
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
-    # ratio test_render_ffi.py showed that day (58 s there, a median of 172 s on the runner). The core's self-test took
+    # ratio test_render_ffi.py showed that day (58 s there, 172 s on the runner). The core's self-test took
     # 53 s there, and LookLab's core check 111 s.
     "renderer/core/check_core.py": 160,
     "tools/looklab/check.py": 330,
@@ -447,16 +466,22 @@ FULL_SHARDS = 5
 # The fast tier's budget per check (owner, 26 November 2026): in pr mode a selected check whose recorded time above
 # exceeds it waits for the full tier, so no fast check holds a shard for more than three minutes. A check with no
 # recorded time stays in the fast tier. The budget no longer lies in a gap of the measured times: on the full runs on
-# main of 27 to 30 November 2026, render_ffi (a median of 172 s) sat just under it and rust_corrections (182 s) and
+# main of 27 to 30 November 2026, render_ffi (172 s then) sat just under it and rust_corrections (182 s) and
 # m8_levels (187 s) just over it, so a slower runner or a few more tests can move such a check across it.
 FAST_BUDGET_SECONDS = 180
 # Checks that run on every change that selects them, however long they take: the mechanics and persistence checks,
-# the process-ownership check and the agent-rules checks (AGENTS.md "Verification").
+# the process-ownership check and the agent-rules checks, and the bridge's tests, which are the tests of the changed Rust
+# crates there (AGENTS.md "Verification").
 PER_CHANGE_CHECKS = frozenset({
     "tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py", "tests/test_engine_lifecycle.py",
     "tests/test_agent_rules_sync.py", "tests/test_codex_review.py", "tests/test_stop_gate.py",
-    "tests/test_bootstrap.py", "tests/test_wiki_lint.py", "tests/test_workbench.py",
+    "tests/test_bootstrap.py", "tests/test_wiki_lint.py", "tests/test_workbench.py", "tests/test_render_ffi.py",
 })
+
+
+def seconds_of(check: list[str], unknown: float = DEFAULT_SECONDS) -> float:
+    """The recorded time of `check`: of its whole command, else of its script."""
+    return SECONDS.get(" ".join(check), SECONDS.get(check[0], unknown))
 
 
 def defer_slow(checks: list[list[str]]) -> tuple[list[list[str]], list[list[str]]]:
@@ -465,7 +490,7 @@ def defer_slow(checks: list[list[str]]) -> tuple[list[list[str]], list[list[str]
     fast: list[list[str]] = []
     deferred: list[list[str]] = []
     for check in checks:
-        slow = SECONDS.get(check[0], 0) > FAST_BUDGET_SECONDS and check[0] not in PER_CHANGE_CHECKS
+        slow = seconds_of(check, 0) > FAST_BUDGET_SECONDS and check[0] not in PER_CHANGE_CHECKS
         (deferred if slow else fast).append(check)
     return fast, deferred
 
@@ -868,10 +893,10 @@ def shards(checks: list[list[str]], count: int) -> list[list[list[str]]]:
     each shard keeps the list's order."""
     loads = [0.0] * count
     bins: list[list[list[str]]] = [[] for _ in range(count)]
-    for check in sorted(checks, key=lambda c: (-SECONDS.get(c[0], DEFAULT_SECONDS), " ".join(c))):
+    for check in sorted(checks, key=lambda c: (-seconds_of(c), " ".join(c))):
         index = min(range(count), key=lambda k: (loads[k], k))
         bins[index].append(check)
-        loads[index] += SECONDS.get(check[0], DEFAULT_SECONDS)
+        loads[index] += seconds_of(check)
     order = {" ".join(check): n for n, check in enumerate(checks)}
     return [sorted(shard, key=lambda c: order[" ".join(c)]) for shard in bins]
 
@@ -910,7 +935,7 @@ def main() -> int:
     log = sys.stderr if args.plan_github else sys.stdout
     print(f"Mode: {mode} ({reason}); {len(checks)} of {len(CHECKS)} checks", file=log, flush=True)
     if deferred:
-        print("Deferred to the full tier: " + ", ".join(f"{' '.join(c)} ({SECONDS[c[0]]} s)" for c in deferred),
+        print("Deferred to the full tier: " + ", ".join(f"{' '.join(c)} ({seconds_of(c):g} s)" for c in deferred),
               file=log, flush=True)
     if args.expect_mode and args.expect_mode != mode:
         print(f"error: the plan chose {args.expect_mode} mode, this run chose {mode}", file=sys.stderr)
@@ -939,7 +964,7 @@ def main() -> int:
         start = time.monotonic()
         limit = time_limit(check)
         try:
-            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=env, timeout=limit).returncode
+            code = subprocess.run([sys.executable, *check], cwd=ROOT, env=check_env(check, mode, env), timeout=limit).returncode
             outcome = "pass" if code == 0 else f"fail (exit {code})"
         except subprocess.TimeoutExpired:
             outcome = f"fail (over {limit} s)"

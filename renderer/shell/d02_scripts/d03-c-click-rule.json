@@ -3,10 +3,10 @@
   "name": "d03-c-click-rule",
   "resolution": "1280x720",
   "state": "wj-ia-300",
-  "note": "ADR-D03 C10 (ADR-D03.13; T3-K1; D03-P-25): the click rule on the Jumble puzzle, on the fixture and the cap of grip-frame (cap 150, whose retained twists are admissible). A plain click in Local picks. With the picked cap gripped and the raw view on, a plain click at the grip's centre, where a Ctrl+click twists, only picks. Ctrl+click there commits exactly one twist, the grip's J twist. Then three drags start at the centre of Local's opening, on the gripped cap: a left drag turns the 3D spin, a right drag turns the 4D rotation and a Ctrl+left drag pans; none commits, none is refused a twist and none picks.",
+  "note": "ADR-D03 C10 (ADR-D03.13; T3-K1; D03-P-25): the click rule on the Jumble puzzle, on the fixture and the cap of grip-frame (cap C151, whose retained twists are admissible). A plain click in Local picks. With the picked cap gripped and the raw view on, a plain click at the grip's centre, where a Ctrl+click twists, only picks. Ctrl+click there commits exactly one twist, the grip's J twist. Then three drags start at the centre of Local's opening, on the gripped cap: a left drag turns the 3D spin, a right drag turns the 4D rotation and a Ctrl+left drag pans; none commits, none is refused a twist and none picks.",
   "steps": [
     {"wait_ms": 2500},
-    {"command": "jumble.cap.name", "argument": "150"},
+    {"command": "jumble.cap.name", "argument": "C151"},
     {"wait_ms": 1500},
     {"click_local": [0.5, 0.48]},
     {"wait_ms": 600},

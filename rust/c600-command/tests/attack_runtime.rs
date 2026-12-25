@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::keys::{Place, Pressed};
 use c600_command::{
     code, draft_args, word_draft, Caller, Clock, CommandLayer, Direction, Error, HeadlessFrames, Invocation, JobOutput,
     Kind, MemoryStore, Overlay, PreviewState, Provenance, Receipt, RecordValue, Reopen, Secret, Shell, Status, Table,
@@ -110,7 +111,8 @@ impl Fixture {
     /// The solver previews `recipe` from the editor's draft with the preview key and sees it presented.
     fn solver_preview(&mut self, recipe: &Value) -> u64 {
         self.shell.draft = Some(word_draft(recipe));
-        let receipt = self.shell.press(&mut self.layer, "Ctrl+Enter", false).unwrap().unwrap();
+        let receipt =
+            self.shell.press_at(&mut self.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap();
         let Status::Running(job) = receipt.status else { panic!("not admitted: {:?}", receipt.status) };
         assert_eq!(self.layer.run_jobs(), 1);
         self.frames.present(&mut self.shell, &mut self.layer, job).unwrap();
@@ -203,7 +205,7 @@ fn b1_the_commit_chord_does_not_commit_a_word_a_run_swapped_in_one_frame_before(
 
     // The solver's chord, pressed for the preview they previewed and read.
     let journal = f.transactions();
-    let press = f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", false);
+    let press = f.shell.press(&mut f.layer, "Ctrl+Enter", false);
     let committed = matches!(&press, Ok(Some(receipt)) if matches!(receipt.status, Status::Committed(_)));
     assert!(!committed, "the chord committed on the first frame after the swap: {press:?}");
     assert!(matches!(&press, Ok(Some(r)) if r.status.code() == Some(code::PREVIEW_SETTLING)), "{press:?}");
@@ -222,7 +224,7 @@ fn b1_a_runs_preview_admitted_before_the_frame_replaces_the_shown_preview_with_t
     f.layer.set_clock(Box::new(Frozen));
     let (_, run) = f.solver_run();
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let receipt = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap().unwrap();
+    let receipt = f.shell.press_at(&mut f.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap();
     let Status::Running(mine) = receipt.status else { panic!("not admitted: {:?}", receipt.status) };
     assert_eq!(f.layer.run_jobs(), 1);
     assert_eq!(f.layer.preview_state(mine), Some(PreviewState::Ready));
@@ -238,10 +240,10 @@ fn b1_a_runs_preview_admitted_before_the_frame_replaces_the_shown_preview_with_t
     let pending = f.layer.preview().expect("the run's preview is pending");
     assert_eq!((pending.id, pending.state, pending.replaced), (theirs, PreviewState::Ready, Some(mine)));
     let (journal, digest) = (f.transactions(), f.layer.revision().digest.clone());
-    let press = f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", false);
+    let press = f.shell.press(&mut f.layer, "Ctrl+Enter", false);
     assert!(matches!(&press, Ok(Some(r)) if refused(r)), "the chord for the solver's ended preview: {press:?}");
     f.frames.present(&mut f.shell, &mut f.layer, theirs).unwrap();
-    let press = f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", false);
+    let press = f.shell.press(&mut f.layer, "Ctrl+Enter", false);
     assert!(matches!(&press, Ok(Some(r)) if r.status.code() == Some(code::PREVIEW_SETTLING)), "{press:?}");
     assert_eq!((f.transactions(), &f.layer.revision().digest), (journal, &digest));
 }

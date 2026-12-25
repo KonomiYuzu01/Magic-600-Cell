@@ -91,6 +91,7 @@ DELTA_REQUIRED_ARGUMENTS = {
     "session.rollback": {"hint", "token"},
     "workspace.set": {"record", "payload", "provenance"},
     "set.save": {"members", "kind", "name"},
+    "session.new": {"session", "token"},
     "theme.select": set(),
     "theme.tune": {"family", "knobs"},
     "token.override.set": {"name", "value"},

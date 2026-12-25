@@ -73,7 +73,7 @@ public sealed partial class FocusLayerEditor : VBoxContainer
         this.tokens = tokens;
         Name = "FocusLayerEditor";
         AddChild(ChromeWidgets.Text(FilterParser.Fields + " · and, or, not", "MicroLabel", true));
-        Expression.TooltipText = "Examples\ninside-a-cap 150 and height >= 2\nclass = 2 or set \"my pieces\"\n"
+        Expression.TooltipText = "Examples\ninside-a-cap C151 and height >= 2\nclass = 2 or set \"my pieces\"\n"
             + "Cap fields use the named cap when you omit its number. Moved uses the focused repair step or preview.";
         AddChild(Expression);
         Expression.TextChanged += text => Model?.SetText(text);

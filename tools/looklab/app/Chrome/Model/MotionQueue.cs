@@ -1,10 +1,22 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Magic600.Chrome;
 
-public readonly record struct MotionKey(string Code, string Chord, bool Pressed, bool Echo, long Qpc);
+/// <summary>What the solver had when a key went down (P4-02): the place with the keyboard focus, and the preview on the
+/// screen. The host's row M6hPressFacts, which it writes at the press and takes with the key.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct PressFacts(uint Place, uint Screen, ulong Preview)
+{
+    /// <summary><see cref="Place"/>: the code editor (the host's M6H_FOCUS_EDITOR).</summary>
+    public const uint Editor = 2;
+    public bool InEditor => Place == Editor;
+}
+
+/// <summary>One key event for the session. <c>Row</c> is the row that the window's key map gives a press, if any.</summary>
+public readonly record struct MotionKey(string Code, string Chord, bool Pressed, bool Echo, long Qpc, PressFacts Facts = default, string? Row = null);
 
 public readonly record struct SweepTiming(string RowId, double Seconds, double FromTime = 0, float FromPhase = 0)
 {
@@ -33,14 +45,25 @@ public sealed class MotionQueue
     /// running sweep, and the queue sends nothing until the answer arrives.</summary>
     public bool Waiting { get; set; }
 
-    public static bool ChangesHead(string chord) => chord is
+    /// <summary>Whether a press can change the head, which depends on where it is made (ADR-D03.32): outside the editor
+    /// Ctrl+Enter commits, and in it Ctrl+Shift+Enter does. The editor keeps every other key here for its text, and
+    /// its Ctrl+Enter only previews.</summary>
+    public static bool ChangesHead(string chord, bool inEditor) => inEditor ? chord is "Ctrl+Shift+Enter" : chord is
         "KeyJ" or "KeyK" or "KeyL" or "Shift+KeyJ" or "Shift+KeyK" or "Shift+KeyL" or
-        "Ctrl+Shift+Enter" or "Ctrl+KeyZ" or "Ctrl+KeyY";
+        "Ctrl+Enter" or "Ctrl+KeyZ" or "Ctrl+KeyY";
+
+    /// <summary>Whether a press replaces or ends the preview and leaves the head as it is: the editor's Ctrl+Enter, the
+    /// cancel key, which a text field keeps for its text, and a key of the solver's own for one of the two rows.</summary>
+    public static bool ChangesPreview(MotionKey key) => key.Row is "operation.preview" or "operation.preview.cancel" ||
+        key.Chord == (key.Facts.InEditor ? "Ctrl+Enter" : "Ctrl+Shift+Backspace");
 
     public bool TryQueue(MotionKey key, double queuedSeconds, double elapsed = 0, float drawnPhase = 0)
     {
-        // A release can arrive after its modifiers were released, and repeats follow the held physical key.
-        bool headKey = ChangesHead(key.Chord) || held.Contains(key.Code);
+        // A release can arrive after its modifiers were released, and repeats follow the held physical key. A release
+        // goes where its press went: its own chord can be a commit key of another place.
+        bool headKey = held.Contains(key.Code) || (key.Pressed && ChangesHead(key.Chord, key.Facts.InEditor));
+        // A key that changes the preview would take away what a commit key waiting here saw, so it keeps its place too.
+        headKey |= key.Pressed && PendingPresses > 0 && ChangesPreview(key);
         if (!key.Pressed) held.Remove(key.Code);
         else if (headKey) held.Add(key.Code);
         if (!headKey || (Active is null && !Waiting && Count == 0)) return false;
@@ -89,6 +112,14 @@ public sealed class MotionQueue
         Active = null;
         while (pending.TryDequeue(out var key)) sendStatic(key);
         lastQueuedSeconds = null;
+    }
+
+    // K2 P2: another solve is open. The keys that wait were pressed in the earlier one, so none is sent.
+    public void Forget()
+    {
+        pending.Clear();
+        lastQueuedSeconds = null;
+        Waiting = false;
     }
 
     public void ReleaseHeldKeys() => held.Clear();

@@ -28,7 +28,7 @@ pub const BINDING_FIELDS: [&str; 5] = ["command", "context", "key", "argument", 
 pub const THEME_FIELDS: [&str; 7] = ["character", "colours", "density", "family", "knobs", "scale", "scene"];
 pub const TOOL_FIELDS: [&str; 3] = ["digest", "module", "replaces"];
 /// The places a key is bound in, as the design key map has them.
-pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor", "preview"];
+pub use c600_command::customisation::CONTEXTS;
 
 /// The pane that holds the Global and Local views.
 const PAIR: &str = "pair";

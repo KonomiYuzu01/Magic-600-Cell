@@ -12,7 +12,7 @@ internal static partial class Program
         Equal(JumbleOverlay.Of(null, record, OverlayPieces), OverlayView.Empty, "the default cap has no trace");
         var view = JumbleOverlay.Of(150, record, OverlayPieces);
         Equal(view.Layer, OverlayLayer.CutTrace);
-        Equal(JumbleOverlay.Words(view, 0), "Cut of cap 150 · surface trace");
+        Equal(JumbleOverlay.Words(view, 0), "Cut of cap C151 · surface trace");
         Equal(view.CutCandidates!.Count(x => x), 1909);
         Check(view.Lines == null && JumbleOverlay.BreaksThrough(view) == null, "inside pieces are neither reference lines nor kept");
 

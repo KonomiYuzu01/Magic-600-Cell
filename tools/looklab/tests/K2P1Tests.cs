@@ -135,14 +135,14 @@ internal static partial class Program
     {
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session();
         feed.Take(session.Open()); Equal(K2P1Place(feed), "0/0: ", "an opened session");
-        feed.Take(session.Twist(3, 5)); Equal(K2P1Place(feed), "1/1: Twist 3·5", "a twist");
-        Equal(feed.Moves.Entries[0].Statement, "Twist 3·5 at revision 2", "the entry's statement");
-        feed.Take(session.Twist(4, 6)); feed.Take(session.Undo()); Equal(K2P1Place(feed), "1/2: Twist 3·5, Twist 4·6", "an undo");
+        feed.Take(session.Twist(3, 5)); Equal(K2P1Place(feed), "1/1: Twist C4·5", "a twist");
+        Equal(feed.Moves.Entries[0].Statement, "Twist C4·5 at revision 2", "the entry's statement");
+        feed.Take(session.Twist(4, 6)); feed.Take(session.Undo()); Equal(K2P1Place(feed), "1/2: Twist C4·5, Twist C5·6", "an undo");
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "refused", source: "key", message: "a protected piece would move"));
         feed.Take(session.Did("jumble.twist.menu", null, outcome: "no_effect", source: "key"));
-        Equal(K2P1Place(feed), "1/2: Twist 3·5, Twist 4·6", "a refusal and a command without effect leave the redo that is there");
-        feed.Take(session.Redo("invoke")); Equal(K2P1Place(feed), "2/2: Twist 3·5, Twist 4·6", "a redo from a control");
-        feed.Take(session.Did("session.rollback", "undo", 2)); Equal(K2P1Place(feed), "0/2: Twist 3·5, Twist 4·6", "two steps back at once");
+        Equal(K2P1Place(feed), "1/2: Twist C4·5, Twist C5·6", "a refusal and a command without effect leave the redo that is there");
+        feed.Take(session.Redo("invoke")); Equal(K2P1Place(feed), "2/2: Twist C4·5, Twist C5·6", "a redo from a control");
+        feed.Take(session.Did("session.rollback", "undo", 2)); Equal(K2P1Place(feed), "0/2: Twist C4·5, Twist C5·6", "two steps back at once");
         Check(feed.Moves.Actions[^1].StartsWith("roll to start", StringComparison.Ordinal), "a roll is one action: " + feed.Moves.Actions[^1]);
         // The same answer read twice changes nothing.
         int actions = feed.Moves.Actions.Count; string again = session.Answer(session.Newest!);
@@ -156,9 +156,9 @@ internal static partial class Program
     {
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session(1, 1);
         feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); feed.Take(session.Undo());
-        Equal(K2P1Place(feed), "0/1: Twist 3·5", "the undo");
+        Equal(K2P1Place(feed), "0/1: Twist C4·5", "the undo");
         feed.Take(session.Did("jumble.word.commit", "step", letters: new[] { (3, 5), (7, 2) }));
-        Equal(K2P1Place(feed), "1/1: Repair 3·5 7·2", "the invoked commit");
+        Equal(K2P1Place(feed), "1/1: Repair C4·5 C8·2", "the invoked commit");
         Equal(feed.Moves.Entries[0].Moves.Count, 2, "the word's letters");
         Check(feed.Moves.Actions[^1].StartsWith("commit ", StringComparison.Ordinal), "the invoked commit shows as " + feed.Moves.Actions[^1]);
         Equal(feed.Moves.Branches.Count, 1, "the undone step is kept as a branch");
@@ -173,7 +173,7 @@ internal static partial class Program
         ulong revision = session.Revision;
         CommandReceipt step = feed.Take(session.Did("protection.orbit.set", "step", moves: false, args: new { orbits = new[] { 0, 4 } })).Single();
         Check(!step.Moved && step.Changed == HistoryChange.Mechanical && step.EngineRevision == revision, "the step reads as a move");
-        Equal(K2P1Place(feed), "2/2: Twist 3·5, " + K2P1Label("protection.orbit.set"), "the entry");
+        Equal(K2P1Place(feed), "2/2: Twist C4·5, " + K2P1Label("protection.orbit.set"), "the entry");
         Equal(feed.Moves.Entries[1].Moves.Count, 0, "moves of a protection step");
         feed.Take(session.Did("session.undo", "undo", moves: false)); Equal(feed.Moves.Cursor, 1, "its undo");
     }
@@ -184,10 +184,10 @@ internal static partial class Program
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session(5, 7);
         feed.Take(session.Open()); Equal(K2P1Place(feed), "0/0: ", "a reopened session"); Equal(feed.Why("session.undo", null), null, "its undo");
         feed.Take(session.Redo()); feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/0: ", "steps from before the window");
-        feed.Take(session.Twist(3, 5)); Equal(K2P1Place(feed), "1/1: Twist 3·5", "the first step of this window");
-        feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/1: Twist 3·5", "an undo past it");
-        feed.Take(session.Redo()); Equal(K2P1Place(feed), "0/1: Twist 3·5", "a redo that does not reach it");
-        feed.Take(session.Redo()); Equal(K2P1Place(feed), "1/1: Twist 3·5", "the redo that does");
+        feed.Take(session.Twist(3, 5)); Equal(K2P1Place(feed), "1/1: Twist C4·5", "the first step of this window");
+        feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/1: Twist C4·5", "an undo past it");
+        feed.Take(session.Redo()); Equal(K2P1Place(feed), "0/1: Twist C4·5", "a redo that does not reach it");
+        feed.Take(session.Redo()); Equal(K2P1Place(feed), "1/1: Twist C4·5", "the redo that does");
         // Another session starts its own history, and no entry's id is used twice.
         string id = feed.Moves.Entries[0].Id; var other = new K2P1Session { Name = "s2" };
         for (int i = 0; i < 9; i++) other.Open();
@@ -200,8 +200,8 @@ internal static partial class Program
     {
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session();
         feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); session.Twist(4, 6); session.Twist(5, 7);
-        feed.Take(session.Twist(6, 8)); Equal(K2P1Place(feed), "1/1: Twist 6·8", "after a gap");
-        feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/1: Twist 6·8", "the undo of a step that is not shown");
+        feed.Take(session.Twist(6, 8)); Equal(K2P1Place(feed), "1/1: Twist C7·8", "after a gap");
+        feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/1: Twist C7·8", "the undo of a step that is not shown");
     }
 
     // Items 1 and 2: whether an undo or a redo can run, and the step it names, come from the newest receipt.
@@ -229,7 +229,7 @@ internal static partial class Program
         feed.Take(session.Did("protection.orbit.set", "step", moves: false, args: new { orbits = new[] { 0, 4 } }));
         foreach (string outcome in new[] { "refused", "cancelled", "unknown" }) feed.Take(session.Did("jumble.twist.menu", null, outcome: outcome));
         feed.Take(session.Did("protection.policy.set", null, outcome: "no_effect", args: new { policy = "net" }));
-        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"3·5\");", "session.undo();", "jumble.word.commit(\"3·5 7·2\");", "protection.orbit.set(\"0,4\");", "protection.policy.set(\"net\");" },
+        Sequence(feed.Console.Console, new[] { "jumble.twist.menu(\"C4·5\");", "session.undo();", "jumble.word.commit(\"C4·5 C8·2\");", "protection.orbit.set(\"0,4\");", "protection.policy.set(\"net\");" },
             "the echo: " + string.Join(" | ", feed.Console.Console));
         CommandRegistry registry = LabRegistry();
         foreach (string line in feed.Console.Console) Check(CallLine.Read(line, registry) != null, "the echo does not read back: " + line);
@@ -302,8 +302,8 @@ internal static partial class Program
         feed.Take("{\"version\":1,\"oldest\":1,\"latest\":4,\"receipts\":[" + text + "]}"); Equal(feed.Picture, PictureState.AwaitingRecovery); Equal(received, 4, "the receipt was followed twice");
         // The window draws the committed mark for a current picture alone, and feeds the frames where the core answers.
         string describe = Repo("renderer/shell/project/ShellChrome.cs").Split("private void Describe()")[1].Split("\n    }\n")[0], shell = Repo("renderer/shell/project/Shell.cs");
-        int pending = describe.IndexOf("else if (_live && Feed.Picture == PictureState.Pending)", StringComparison.Ordinal);
-        Check(pending > 0 && pending < describe.IndexOf("\"mark.committed\"", StringComparison.Ordinal), "a pending picture has the committed mark");
+        int pending = describe.IndexOf("else if (Feed.Marked == PictureState.Pending)", StringComparison.Ordinal), current = describe.IndexOf("else if (Feed.Marked == PictureState.Current)", StringComparison.Ordinal);
+        Check(pending > 0 && pending < current && current < describe.IndexOf("\"mark.committed\"", StringComparison.Ordinal), "a pending picture has the committed mark");
         Check(shell.Contains("Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);", StringComparison.Ordinal) && shell.Contains("Confirmed(_presented[i].Sequence);", StringComparison.Ordinal), "the feed does not see the frames");
     }
 
@@ -477,7 +477,7 @@ internal static partial class Program
         Sequence(feed.Jobs.Feedback.Tasks.Select(t => t.State), new[] { TaskState.Cancelled, TaskState.Running }, "its job, and the research's"); Sequence(feed.Jobs.Live.Select(j => j.Owner), new[] { "research" });
         // The next one: no entry, whatever its opening's numbers look like beside the retired one's.
         K2P1Session next = session.Next("s2", 5, 5); feed.Take(next.Open()); Equal(K2P1Place(feed), "0/0: ", "the opening after a close"); Equal(feed.Why("session.undo", null), null, "the undo of its own steps");
-        feed.Take(next.Twist(1, 1)); Equal(K2P1Place(feed), "1/1: Twist 1·1"); feed.Jobs.Take(K2P1Jobs(new[] { K2P1Job("session", 1, "protection.orbit.set") }));
+        feed.Take(next.Twist(1, 1)); Equal(K2P1Place(feed), "1/1: Twist C2·1"); feed.Jobs.Take(K2P1Jobs(new[] { K2P1Job("session", 1, "protection.orbit.set") }));
         // Straight from one to another, and the same one opened again (another epoch): the old job is not the new one's.
         K2P1Session again = next.Next("s2", 6, 6); feed.Take(again.Open()); Equal(K2P1Place(feed), "0/0: ", "the same session opened again"); int before = feed.Jobs.Feedback.Tasks.Count;
         Equal(feed.Jobs.Feedback.Tasks[^1].State, TaskState.Unknown, "the job whose end nothing said");
@@ -542,7 +542,7 @@ internal static partial class Program
         SessionFeed feed = K2P1Feed(); var session = new K2P1Session();
         feed.Take(session.Open()); feed.Take(session.Twist(3, 5)); feed.Take(session.Twist(4, 6)); session.Undo(); session.Twist(5, 7);
         feed.Take(session.Did("protection.policy.set", null, outcome: "no_effect")); Equal(K2P1Place(feed), "0/0: ", "a step that was abandoned is still shown"); Equal(feed.Why("session.undo", null), null, "the undo of a step that is not shown");
-        feed.Take(session.Twist(6, 8)); Equal(K2P1Place(feed), "1/1: Twist 6·8", "the first step after the gap"); feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/1: Twist 6·8", "an undo past it");
+        feed.Take(session.Twist(6, 8)); Equal(K2P1Place(feed), "1/1: Twist C7·8", "the first step after the gap"); feed.Take(session.Undo()); feed.Take(session.Undo()); Equal(K2P1Place(feed), "0/1: Twist C7·8", "an undo past it");
     }
 
     // Item 1: the code that made history steps from the pressed chord is gone.
