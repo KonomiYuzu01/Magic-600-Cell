@@ -162,7 +162,13 @@ use crate::workspace::{
 
 mod documents;
 mod lifecycle;
+mod names;
 mod playback;
+
+pub use names::{
+    object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
+    ResolvedObject, FIND_LIMIT, OBJECT_COPY_ROW,
+};
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
 pub const MODE: &str = "jumble_off";
@@ -1056,6 +1062,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     rec: playback::Rec,
     /// The document and log rows (LP4-14; [`crate::documents`]): the host's document service and its answers.
     docs: documents::Docs,
+    /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
+    names: names::NamesState,
     /// The value store of the epoch (T2 draft; [`crate::values`]): the derived and imported values of the runs' kernel
     /// rows and the handles that name them. It is not durable: a restart replaces it (ONE.70).
     values: ValueStore,
@@ -1146,6 +1154,7 @@ impl<S: Store> CommandLayer<S> {
             generation: 0,
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
+            names: names::NamesState::default(),
             values,
         }
     }
@@ -1538,6 +1547,7 @@ impl<S: Store> CommandLayer<S> {
         self.epochs.insert(epoch);
         self.revision.epoch = epoch;
         self.values = ValueStore::new(epoch);
+        self.names.end_copies();
         // A recovery reader still needs a fresh command-ID space. Never append
         // to a session whose replay has already failed.
         if self.recovery.is_none() {
@@ -2550,7 +2560,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Ends the epoch and starts a fresh random one with a new per-launch secret (CT-ONE-21, L10). Previews, jobs,
-    /// handles, the value store's values ([`CommandLayer::values`]) and the frame reports end; durable receipts stay;
+    /// handles, the value store's values ([`CommandLayer::values`]), the copied texts ([`CommandLayer::copied_text`])
+    /// and the frame reports end; durable receipts stay;
     /// other receipts become `unknown_outcome`, and the refusals retained for the epoch are dropped; no token of the old epoch is valid. A transaction whose fate was unknown is adopted if the
     /// store answers that it holds it durably and dropped if the store answers that it does not; either answer ends its
     /// recovery. While the store cannot tell, the transaction stays unknown and the layer stays in read-only recovery,
@@ -2609,7 +2620,8 @@ impl<S: Store> CommandLayer<S> {
     /// binding that LI.19 keys by the arguments' digest): [`CommandLayer::availability`]'s answer, then the argument
     /// checks an invocation makes before admission. The arguments are an object, a confirmable row's `confirm` is a
     /// boolean, the names fit the row's arguments, and each argument of a type whose form the layer knows has that
-    /// form and, for a `RevisionRef`, names the current revision; a `FilterRef` resolves, and a row that takes the gate
+    /// form and, for a `RevisionRef`, names the current revision; `object.copy`'s reference has its form
+    /// ([`CanonicalObjectRef::from_json`]); a `FilterRef` resolves, and a row that takes the gate
     /// `fresh_filter_preview` names a fresh filter preview. Like every hint it grants nothing: an invocation checks its
     /// actual arguments and the current inputs again.
     pub fn availability_for(&self, row: &str, args: &Value) -> Result<(), Error> {
@@ -2653,6 +2665,9 @@ impl<S: Store> CommandLayer<S> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
+        if row.id == OBJECT_COPY_ROW {
+            names::copy_arguments(named)?;
+        }
         self.check_filter_refs(row, named)?;
         self.fresh_filter_gate(row, args)
     }
@@ -2774,6 +2789,7 @@ impl<S: Store> CommandLayer<S> {
                 }
             }
             EXPLORE_ROW | FIND_ROW => Ok(()),
+            OBJECT_COPY_ROW => self.object_copy_gates(),
             ONE_KEY_ROW => {
                 if self.commit_held {
                     return Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"));
@@ -3140,6 +3156,7 @@ impl<S: Store> CommandLayer<S> {
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
+            OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
             RECORDING_PLAY_ROW => self.recording_play(caller, invocation, &row, args),

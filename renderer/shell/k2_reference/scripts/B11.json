@@ -70,7 +70,8 @@
     "moves": ["entry 3", null],
     "layout": ["density", null],
     "check": ["Two bindings and two pictures: the earlier state beside the present one."]
-   }
+   },
+   "note": "The operand is the journal's name of the entry, e and its order. P3 makes the ViewSourceRef of that entry's state from it; today that type names only a built-in view or an overlay's row (rust/c600-command/src/view.rs)."
   }
  ],
  "companions": [

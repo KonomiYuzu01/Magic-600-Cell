@@ -25,6 +25,9 @@ use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
 
+/// When a wait for a job counts as a hang. No statement on speed: a busy machine takes minutes for one exact check.
+const HANG: Duration = Duration::from_secs(300);
+
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 const MANIFEST: &str = "work/experiments/language-lx/envelope-facts/MANIFEST.json";
@@ -385,7 +388,7 @@ impl Run {
     /// Invokes a research row and pumps until its D2 state leaves `"loading"`.
     fn research_run(&self, row: &str, args: Value) -> (Value, Value) {
         let (receipt, _job) = self.research_invoke(row, args);
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + HANG;
         loop {
             self.ok(self.pump());
             let read = self.research_read(&receipt);
@@ -581,7 +584,7 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
 
     both_live();
     // Wait for research check to finish.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + HANG;
     loop {
         run.ok(run.pump());
         let read = run.research_read(&check_receipt);

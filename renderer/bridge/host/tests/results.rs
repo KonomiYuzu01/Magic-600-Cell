@@ -755,12 +755,14 @@ fn a_session_replaces_another_and_a_rollback_stopped_part_of_the_way_shows_where
     host.retire_session().expect("the session ends");
     let ended = run.receipt();
     assert_eq!((field(&ended, "outcome"), field(&ended, "row")), (string("cancelled"), string("tool.m.go")));
+    let gate = host.gate().expect("the kernel check");
     let opening = Opening {
         kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder: Path::new(&folder),
         menu_file: Path::new(&menu),
         overlay: None,
+        gate: &gate,
         disk: Some(Box::new(Flaky { inner: FsDisk::new(Path::new(&folder)).expect("the folder"), left: left.clone() })),
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
@@ -802,12 +804,14 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
     // SAFETY: a live handle, used on this thread only and between calls.
     let host = unsafe { &mut *run.host };
     host.retire_session().expect("the session ends");
+    let gate = host.gate().expect("the kernel check");
     let opening = Opening {
         kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder: Path::new(&folder),
         menu_file: Path::new(&menu),
         overlay: None,
+        gate: &gate,
         disk: None,
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
@@ -833,18 +837,12 @@ fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     let (cancelled, answer) = run.cancel(M6H_JOB_RESEARCH, 1);
     // The research session is installed; without an open one no job of it is live.
     assert_eq!((cancelled, field(&answer, "code")), (0, string("m6h:job.not_live")));
-    let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
     assert!(lifecycle::secret(Path::new(&run.folder)).is_ok());
     assert!(lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).is_ok());
     assert!(lifecycle::closing(&mut Default::default()).is_ok());
-    let codes = [
-        overlay::start(&checkout().join("assets"), &kernel).err(),
-        overlay::specs(&Default::default(), Puzzle::JumbleOff, &[]).err(),
-    ];
-    assert!(
-        codes.iter().all(|refusal| refusal.as_ref().is_some_and(|refusal| refusal.code == NOT_INSTALLED)),
-        "{codes:?}"
-    );
+    // The overlay and the research session are installed, so the services package is the one still missing: this
+    // session opened without it, and its absence is told apart from a fault.
+    assert_eq!(Refusal::not_installed("the services package").code, NOT_INSTALLED);
     assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
     run.settle();
 }

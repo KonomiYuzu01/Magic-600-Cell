@@ -498,6 +498,7 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
     let kernel = Arc::new(Kernel::load(&checkout().join("assets")).unwrap());
     let assets = checkout().join("assets");
     let menu_path = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+    let gate = kernel_check();
     let resume = |folder: &Path| {
         let assets = assets.clone();
         Turns::resume(Opening {
@@ -506,6 +507,7 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
             folder,
             menu_file: &menu_path,
             overlay: None,
+            gate: &gate,
             disk: None,
         })
         .err()
@@ -543,6 +545,7 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
             folder: &inside,
             menu_file: &menu_path,
             overlay: None,
+            gate: &gate,
             disk: None,
         },
         Puzzle::JumbleOff,
@@ -566,6 +569,14 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
     let _ = std::fs::remove_dir_all(&res_folder);
 }
 
+/// The kernel check of this checkout, which every opening of a session needs.
+fn kernel_check() -> overlay::Gate {
+    match overlay::checkout_gate() {
+        Ok(gate) => gate,
+        Err(refusal) => panic!("the kernel check: {refusal}"),
+    }
+}
+
 /// Why a new solving session does not start in `folder`, where `meanwhile` happens while its model loads.
 fn solve_refused(folder: &Path, meanwhile: &dyn Fn()) -> Option<String> {
     let assets = checkout().join("assets");
@@ -575,7 +586,8 @@ fn solve_refused(folder: &Path, meanwhile: &dyn Fn()) -> Option<String> {
     };
     let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
     let (kernel, exact) = (Arc::new(Kernel::load(&assets).unwrap()), Box::new(exact));
-    let opening = Opening { kernel, exact, folder, menu_file: &menu, overlay: None, disk: None };
+    let gate = kernel_check();
+    let opening = Opening { kernel, exact, folder, menu_file: &menu, overlay: None, gate: &gate, disk: None };
     Turns::create(opening, Puzzle::JumbleOff).err()
 }
 
@@ -1206,12 +1218,14 @@ fn audit_p8_30_a_folder_of_both_kinds_opens_as_neither() {
     let assets = checkout().join("assets");
     let kernel = Arc::new(Kernel::load(&assets).unwrap());
     let exact = c600_shell_host::preload::load_exact(&assets).unwrap();
+    let gate = kernel_check();
     let refusals = |folder: &Path| {
         let before = contents(folder);
         let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
         let loaded = exact.clone();
         let exact = Box::new(move || Ok(loaded));
-        let reopen = Opening { kernel: kernel.clone(), exact, folder, menu_file: &menu, overlay: None, disk: None };
+        let reopen =
+            Opening { kernel: kernel.clone(), exact, folder, menu_file: &menu, overlay: None, gate: &gate, disk: None };
         run.ok(run.research_open_raw(folder, 1));
         let end = run.await_open();
         run.research_close();
@@ -1265,6 +1279,7 @@ struct Creators {
     root: PathBuf,
     kernel: Arc<Kernel>,
     exact: Exact,
+    gate: overlay::Gate,
     menu: PathBuf,
     record: PathBuf,
 }
@@ -1279,13 +1294,21 @@ impl Creators {
         std::fs::create_dir_all(&root).unwrap();
         c600_shell_host::fixture::write(kernel.clone(), &assets, &menu, &root.join("fixture"), &["KeyJ"]).unwrap();
         let record = root.join("fixture/fixture.json");
-        Creators { root, kernel, exact, menu, record }
+        Creators { root, kernel, exact, gate: kernel_check(), menu, record }
     }
 
     fn opening<'a>(&'a self, folder: &'a Path) -> Opening<'a> {
         let exact = self.exact.clone();
         let exact = Box::new(move || Ok(exact));
-        Opening { kernel: self.kernel.clone(), exact, folder, menu_file: &self.menu, overlay: None, disk: None }
+        Opening {
+            kernel: self.kernel.clone(),
+            exact,
+            folder,
+            menu_file: &self.menu,
+            overlay: None,
+            gate: &self.gate,
+            disk: None,
+        }
     }
 
     /// Tests each creator, by its name, with a host that has a solve open, a folder that is not there and has a
