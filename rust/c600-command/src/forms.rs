@@ -76,6 +76,11 @@ fn form(ty: &str, value: &Value) -> Option<bool> {
         "RevisionRef" => revision(value),
         "FilterRef" => crate::filter::filter_ref(value).is_some(),
         "FilterPreviewRef" => crate::filter::filter_preview_ref(value).is_some(),
+        "PresetId" => crate::filter::preset_id(value).is_some(),
+        "SavedFilterRef" => crate::filter::saved_filter_ref(value).is_some(),
+        "CanonicalObjectRef" => {
+            crate::layer::CanonicalObjectRef::from_json(value).map_or_else(|e| e.code != code::ARGUMENT_FORM, |_| true)
+        }
         "ViewId" => crate::view::view_id(value),
         "ViewSourceRef" => crate::view::ViewSourceRef::from_json(value).is_some(),
         "CanonicalObjectRefs" => value.as_array().is_some_and(|members| members.iter().all(piece)),

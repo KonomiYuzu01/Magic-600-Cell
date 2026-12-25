@@ -1469,6 +1469,136 @@ fn n1_06_malformed_old_shell_does_not_say_write_none() {
     }
 }
 
+#[test]
+fn bound_name_and_dynamic_atoms_diverge() {
+    let f = fixture();
+    let n = &f.names;
+    let solved = f.kernel.solved();
+    let empty_sets = BTreeMap::new();
+
+    // Short name `C3.bad` entered in O30 binds immediately to piece 1000 and does NOT depend on working orbit.
+    let bound = n.read_filter("C3.bad", Some(30)).expect("binds in O30");
+    assert_eq!(bound.text(), "O30.C3.bad");
+    assert!(!bound.uses_working_orbit());
+    assert!(!bound.uses_selected());
+    assert!(!bound.uses_protected());
+    assert!(!bound.uses_preview());
+    assert!(bound.uses_state());
+    assert_eq!(bound.bound_objects(), vec![Object::Piece(1000)]);
+
+    let active = n.read_filter("active", Some(30)).expect("active");
+    let buffer = n.read_filter("buffer", Some(30)).expect("buffer");
+    let selected = n.read_filter("selected", None).expect("selected");
+    let protected = n.read_filter("protected", None).expect("protected");
+    let preview = n.read_filter("preview", None).expect("preview");
+
+    assert!(active.uses_working_orbit() && !active.uses_selected() && !active.uses_protected() && !active.uses_preview());
+    assert!(buffer.uses_working_orbit() && !buffer.uses_selected());
+    assert!(selected.uses_selected() && !selected.uses_working_orbit() && selected.uses_state());
+    assert!(protected.uses_protected() && !protected.uses_working_orbit());
+    assert!(preview.uses_preview() && !preview.uses_working_orbit());
+
+    let sit_30 = Situation {
+        state: &solved,
+        working: Some(30),
+        selected: None,
+        protected_orbits: &[30],
+        preview: &[],
+        sets: &empty_sets,
+    };
+    let sit_5 = Situation {
+        state: &solved,
+        working: Some(5),
+        selected: Some(1000),
+        protected_orbits: &[],
+        preview: &[],
+        sets: &empty_sets,
+    };
+    let sit_none = Situation {
+        state: &solved,
+        working: None,
+        selected: None,
+        protected_orbits: &[],
+        preview: &[],
+        sets: &empty_sets,
+    };
+
+    // Bound `C3.bad` remains piece 1000 after the working orbit changes, while `active` and `buffer` diverge.
+    let bound_30 = n.choose(&bound, &sit_30).unwrap();
+    let bound_5 = n.choose(&bound, &sit_5).unwrap();
+    assert_eq!(bound_30, bound_5);
+    assert_eq!(bound_30.iter().filter(|&&b| b).count(), 1);
+    assert!(bound_30[1000]);
+
+    assert_ne!(n.choose(&active, &sit_30).unwrap(), n.choose(&active, &sit_5).unwrap());
+    assert_ne!(n.choose(&buffer, &sit_30).unwrap(), n.choose(&buffer, &sit_5).unwrap());
+
+    // Missing working orbit is an error for `active` and `buffer`, while no selection/preview yields empty sets.
+    assert_eq!(n.choose(&active, &sit_none), Err(ChoiceRefusal::NoWorkingOrbit));
+    assert_eq!(n.choose(&buffer, &sit_none), Err(ChoiceRefusal::NoWorkingOrbit));
+    assert!(n.choose(&selected, &sit_none).unwrap().iter().all(|&b| !b));
+    assert!(n.choose(&preview, &sit_none).unwrap().iter().all(|&b| !b));
+    let sel_1000 = n.choose(&selected, &sit_5).unwrap();
+    assert!(sel_1000[1000] && sel_1000.iter().filter(|&&b| b).count() == 1);
+    assert!(n.choose(&protected, &sit_30).unwrap()[1000]);
+    assert!(n.choose(&protected, &sit_5).unwrap().iter().all(|&b| !b));
+}
+
+#[test]
+fn preview_net_support_cancels_inverse() {
+    let f = fixture();
+    let n = &f.names;
+    let solved = f.kernel.solved();
+    let empty_sets = BTreeMap::new();
+    let preview_filter = n.read_filter("preview", None).expect("preview");
+
+    let positions_of = |moves: &[i64]| -> Vec<usize> {
+        let recipe = f.kernel.word(moves).expect("word");
+        let derived = f.kernel.derive(&solved, &recipe, &f.kernel.protected_set(&[]).unwrap()).unwrap();
+        let effect = match derived {
+            c600_kernel::Derivation::Derived(d) => d.effect,
+            c600_kernel::Derivation::Refused(_) => panic!("unprotected word refused"),
+        };
+        let mut pos: Vec<usize> = effect
+            .source()
+            .iter()
+            .map(|&slot| f.exact.model.slot_piece[slot as usize] as usize)
+            .collect();
+        pos.sort_unstable();
+        pos.dedup();
+        pos
+    };
+
+    let moved_single = positions_of(&[1]);
+    assert!(!moved_single.is_empty());
+    let sit_single = Situation {
+        state: &solved,
+        working: None,
+        selected: None,
+        protected_orbits: &[],
+        preview: &moved_single,
+        sets: &empty_sets,
+    };
+    let mask_single = n.choose(&preview_filter, &sit_single).unwrap();
+    assert_eq!(mask_single.iter().filter(|&&b| b).count(), moved_single.len());
+    for &p in &moved_single {
+        assert!(mask_single[p]);
+    }
+
+    // Word followed by its exact inverse has empty net moved slots, so `preview` chooses nothing.
+    let moved_cancelled = positions_of(&[1, -1]);
+    assert!(moved_cancelled.is_empty());
+    let sit_cancelled = Situation {
+        state: &solved,
+        working: None,
+        selected: None,
+        protected_orbits: &[],
+        preview: &moved_cancelled,
+        sets: &empty_sets,
+    };
+    assert!(n.choose(&preview_filter, &sit_cancelled).unwrap().iter().all(|&b| !b));
+}
+
 /// N1B-02: the header of an address, its kind and its edition, is read before the rules for its payload, by both
 /// readers. An address of another edition is refused as one, whatever stands in its payload.
 #[test]
@@ -1561,4 +1691,23 @@ fn n1b_03_the_hint_and_the_translation_take_the_same_old_cells() {
     }
     assert_eq!(n.translate_filter("cap(P13)"), Err(OldFilterRefusal::NotOld));
     assert_eq!(n.read_filter("cap(P13)", None), Err(general("cap", "cap_of")));
+}
+
+#[test]
+fn p5_14_filter_check_limits_enforces_chars_and_depth_without_tables() {
+    use c600_names::{Filter, MAX_FILTER_CHARS, MAX_FILTER_LEVELS};
+    // At limit: 39 `!` around `all` = 40 levels.
+    let at_depth = format!("{}all", "!".repeat(MAX_FILTER_LEVELS - 1));
+    assert_eq!(Filter::check_limits(&at_depth), Ok(()));
+    // Over limit: 40 `!` around `all` = 41 levels.
+    let over_depth = format!("{}all", "!".repeat(MAX_FILTER_LEVELS));
+    assert_eq!(Filter::check_limits(&over_depth), Err(FilterRefusal::TooDeep));
+    // Parentheses depth at and over limit.
+    let at_parens = format!("{}all{}", "(".repeat(MAX_FILTER_LEVELS - 1), ")".repeat(MAX_FILTER_LEVELS - 1));
+    assert_eq!(Filter::check_limits(&at_parens), Ok(()));
+    let over_parens = format!("{}all{}", "(".repeat(MAX_FILTER_LEVELS), ")".repeat(MAX_FILTER_LEVELS));
+    assert_eq!(Filter::check_limits(&over_parens), Err(FilterRefusal::TooDeep));
+    // Over character limit.
+    let over_chars = "a".repeat(MAX_FILTER_CHARS + 1);
+    assert_eq!(Filter::check_limits(&over_chars), Err(FilterRefusal::TooLong));
 }
