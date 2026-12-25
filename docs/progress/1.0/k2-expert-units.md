@@ -1,8 +1,8 @@
 # K2: the two expert units of the solver runs
 
 Status: the requirements are the owner's ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md), 24 December
-2026). Everything marked **draft** is the integrator's proposal; the owner sets the thresholds. The short tasks M1 to M11 of the benchmark
-stay as they are. The expert units are two more, long ones: **ES** on the standard puzzle and **EJ** on the jumbling puzzle.
+2026), and so are ES's three thresholds. Everything marked **draft** is the integrator's proposal. The short tasks M1 to M11 of the
+benchmark stay as they are. The expert units are two more, long ones: **ES** on the standard puzzle and **EJ** on the jumbling puzzle.
 
 ## 1. What both units share
 
@@ -57,13 +57,15 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
 4. The total time is a person's time for every input, for reading every preview once, for the plan and for writing and correcting the
    scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person".
 
-**Pass (draft).** All three, on one played solve:
+**Pass (owner, 24 December 2026).** All three, on one played solve:
 
-| Measure | Recommended | Stricter | Milder |
-| --- | --- | --- | --- |
-| Factors that the solver's own scripts prepared, of all | at least 95% | at least 99% | at least 90% |
-| Commits for the whole solve | at most 900 (about 100 factors each) | at most 200 | at most 4,500 (about 20 each) |
-| Total time of a person, thinking and scripting included | at most 100 hours | at most 40 hours | at most 300 hours |
+| Measure | Threshold |
+| --- | --- |
+| Factors that the solver's own scripts prepared, of all | at least 95% |
+| Commits for the whole solve | at most 900 (about 100 factors each) |
+| Total time of a person, thinking and scripting included | at most 100 hours |
+
+The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a milder one (90%, 4,500 commits, 300 hours).
 
 - For comparison: factor by factor, the owner's upper bound of 3,000 hours leaves 122 seconds for each of 88,352 factors.
 - How the 100 hours are made up, as a calculation and not a measurement: 900 commits at 90 seconds are 22.5 hours; plan, scripts and the ends
@@ -73,7 +75,7 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
 **Needed first.** A test on the real host that one script can prepare a preview with 100 and with 500 factors inside the step, memory and
 recipe limits, with its time; and that a session with a whole solve can be saved, resumed and exported. The legacy log form ends at 2,000,000
 twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists. Until that test, the thresholds
-are not shown to be reachable.
+are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes a threshold.
 
 ## 3. EJ: the jumbling puzzle
 

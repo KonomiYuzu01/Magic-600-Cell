@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | Thresholds of the standard expert unit
+The owner took the recommended thresholds: at least 95% prepared by the solver's own scripts, at most 900 commits and at most 100 hours. Recorded in [owner-decisions-2026-12-24-solver-run-expert](decisions/owner-decisions-2026-12-24-solver-run-expert.md).
+
 ## [2026-12-24] decision | The expert level of the solver runs
 Recorded what the owner asks of the expert level on both puzzles in [owner-decisions-2026-12-24-solver-run-expert](decisions/owner-decisions-2026-12-24-solver-run-expert.md): automation and total time on the standard puzzle, a generalising research result on the jumbling puzzle. The step count of 0.4's planner is no longer the base. The thresholds are a draft for the owner in `docs/progress/1.0/k2-expert-units.md`.
 

@@ -62,8 +62,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The USD 100 of Claude credit pays only part of the solver agent and is spent sparingly: a fixed, cached prompt prefix, the batch price for
   judgements that need one answer, a higher effort only for units that failed, and one measured unit before the estimate.
 - The expert level of both runs is two long units of its own, one per puzzle ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md)):
-  requirements and draft thresholds are in [k2-expert-units.md](k2-expert-units.md). They need views that a script draws, long
-  units in the driver, and the owner's thresholds before run 1.
+  requirements and thresholds are in [k2-expert-units.md](k2-expert-units.md). A standard solve passes with at least 95% of its factors
+  prepared by the solver's own scripts, at most 900 commits and at most 100 hours of a person's time (owner). Before run 1 they need views
+  that a script draws, long units in the driver, and a test of how many factors one preview can hold.
 
 ## The steps, in order
 
