@@ -63,7 +63,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use c600_command::keys::{OnScreen, Place, Pressed, Resolution};
 use c600_command::receipt::{code, Revision};
@@ -752,7 +752,7 @@ impl Turns {
     pub fn create(mut opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
         let session = lifecycle::id().map_err(|(_, reason)| reason)?;
         if let Some(disk) = opening.disk.take() {
-            return Turns::create_on(opening, puzzle, disk, &session);
+            return Turns::create_on(opening, puzzle, disk, &session, None);
         }
         own_gate(opening.gate, opening.overlay)?;
         let place = |error: String| format!("the session folder: {error}");
@@ -792,19 +792,23 @@ impl Turns {
     }
 
     /// [`Turns::create`] on the caller's own disk, which holds nothing yet, as the session `session`. A session's name is
-    /// drawn at random, so that no two share one. Only the start state of a solver run is named by its maker: it has to
-    /// come out the same twice.
+    /// drawn at random, so that no two share one. Only the start state of a solver run is named by its maker, who also gives
+    /// the `clock` that its notes read: it has to come out the same twice.
     pub fn create_on(
         opening: Opening<'_>,
         puzzle: Puzzle,
         disk: Box<dyn Disk>,
         session: &str,
+        clock: Option<fn() -> SystemTime>,
     ) -> Result<Turns, String> {
         own_gate(opening.gate, opening.overlay)?;
         admitted(opening.folder)?;
         let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
-        let Begun { layer, exact, record, pin, secret } =
+        let Begun { mut layer, exact, record, pin, secret } =
             Begun::new(&kernel, exact, folder, menu_file, gate, session, || JournalStore::create(disk))?;
+        if let Some(clock) = clock {
+            layer.set_wall_clock(clock);
+        }
         let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
         let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
