@@ -271,6 +271,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-overlay"
+version = "0.0.0"
+dependencies = [
+ "c600-command",
+ "c600-digest",
+ "c600-kernel",
+ "c600-platform",
+]
+
+[[package]]
 name = "c600-platform"
 version = "0.0.0"
 

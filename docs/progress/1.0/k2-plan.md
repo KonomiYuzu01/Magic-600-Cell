@@ -50,6 +50,10 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
   that later steps use, and it lets the solver agent run properly. The integrator reads the first as the command rows, data and slots that the
   picked controls need, without their look, and the second as the driver, its tools, the fixture generator, the level cards and the
   checker's private route.
+- The same part also prepares the large round of changes that follows run 1 (owner, 24 December 2026, later that evening): it leaves the
+  interfaces and hooks that the round needs. The integrator reads this as: the layout, the look and the controls can then change without
+  another change to the host, the command layer or the formats below them. The list of hooks is written when the picks are in and show
+  what will change.
 - The round holds two to three times the content of ADR-D01's A1 to A4: [scope](k2-planning-scope.md).
 - The page gives very detailed options for the icons, the cut in words, colour and material feel, and light fog and shaders. The render
   core draws the light fog and the shaders that the owner picks, each held to the frame-rate gate.
@@ -57,6 +61,9 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The film's script (step 11) waits until K2 is nearly over.
 - The USD 100 of Claude credit pays only part of the solver agent and is spent sparingly: a fixed, cached prompt prefix, the batch price for
   judgements that need one answer, a higher effort only for units that failed, and one measured unit before the estimate.
+- The expert level of both runs is two long units of its own, one per puzzle ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md)):
+  requirements and draft thresholds are in [k2-expert-units.md](k2-expert-units.md). They need views that a script draws, long
+  units in the driver, and the owner's thresholds before run 1.
 
 ## The steps, in order
 

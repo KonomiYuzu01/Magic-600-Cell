@@ -125,6 +125,8 @@ class HarnessOnlyFiles(unittest.TestCase):
         godot = self.temp / "godot" / prepare_host.GODOT_EXE
         godot.parent.mkdir()
         godot.write_bytes(b"godot")
+        (build / build_product.KERNEL_LIST).write_text(json.dumps(build_product.kernel_list(build)),
+                                                       encoding="utf-8", newline="\n")
         (build / "product.json").write_text(json.dumps(build_product.record(build, godot, "0" * 40, False)),
                                             encoding="utf-8", newline="\n")
         build_product.verify(build)
