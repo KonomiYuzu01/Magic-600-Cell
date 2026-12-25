@@ -26,8 +26,8 @@ use c600_shell_host::panels::pick::{
     hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::publication::{
-    build_publication, reconstruct_from_publication, PublicationInputs, SourceOrigin, ViewPublication,
-    MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
+    build_publication, reconstruct_from_publication, PublicationInputs, SourceAttribution, SourceOrigin, ViewPublication,
+    DISPLAY_LIMIT_MESSAGE, MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
 };
 use c600_shell_host::panels::record::{
     chart_token_table, decode, record_value, resolve_columns, validate, ExactNumber, RefusalKind, ResolvedColumns,
@@ -988,7 +988,7 @@ export view draw(flag: Bool) -> Unit effects [view] {
         fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
             Err(c600_run::meter::code::NOT_GRANTED)
         }
-        fn sink(&mut self, sink: &Sink, value: &Value, _: &[u8]) -> Result<(), &'static str> {
+        fn sink(&mut self, sink: &Sink, value: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
             if matches!(sink, Sink::View) {
                 self.published.push(value.clone());
                 Ok(())
@@ -1031,8 +1031,9 @@ export view draw(flag: Bool) -> Unit effects [view] {
     pub_paths.sort_by_key(|(_, start, _)| *start);
     assert_eq!(pub_paths.len(), 2, "must have exactly two lowered publish_view sites: {pub_paths:?}");
 
-    // 3. Static `from_source` MUST NOT guess branch 1; it must return the honest declaration-level span!
+    // 3. `from_source` (no run site) returns honest declaration fallback and marks DeclarationFallback (Rule 9).
     let static_origin = SourceOrigin::from_source(source, "branch_view", "draw").expect("static fallback");
+    assert_eq!(static_origin.attribution(), SourceAttribution::DeclarationFallback);
     assert_eq!(
         *static_origin.link(),
         SourceLink::Range {
@@ -1047,12 +1048,65 @@ export view draw(flag: Bool) -> Unit effects [view] {
     let (ref arm2_path, arm2_start, arm2_end) = pub_paths[1];
     let exact_origin = SourceOrigin::from_source_at_path(source, "branch_view", "draw", arm2_path)
         .expect("runtime path attribution");
+    assert_eq!(exact_origin.attribution(), SourceAttribution::ExecutedSite);
     assert_eq!(
         *exact_origin.link(),
         SourceLink::Range { digest: sha256_hex(source), start: arm2_start as u64, end: arm2_end as u64 }
     );
     let slice = std::str::from_utf8(&source[arm2_start..arm2_end]).unwrap();
     assert!(slice.contains("v = 2"), "selected byte range must point to branch 2: {slice}");
+
+    // 5. V1C-10 (Rule 9): entry has ONE direct publish_view in an untaken branch, while a helper actually publishes!
+    //    `Host::sink` hands over the executed `Operation` site pointing to `helper`'s publish_view.
+    let callee_source = br#"edition "6cs-1";
+module callee_view requires [];
+
+fn emit_helper() -> Unit effects [view] {
+    return publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = "none", label = "", layout = "table", link = "", radii = list<Nat>(), rows = list<record { v: Nat }>(record { v = 99 }), size = "", status = "", v = 1, value = "", x = "", y = "" });
+}
+
+export view draw(direct: Bool) -> Unit effects [view] {
+    return match direct {
+        true => publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = "none", label = "", layout = "table", link = "", radii = list<Nat>(), rows = list<record { v: Nat }>(record { v = 1 }), size = "", status = "", v = 1, value = "", x = "", y = "" });
+        _ => emit_helper();
+    };
+}
+"#;
+    struct SiteCaptureHost {
+        sites: Vec<Option<c600_run::step::Operation>>,
+    }
+    impl Host for SiteCaptureHost {
+        fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> { Err(c600_run::meter::code::NOT_GRANTED) }
+        fn perform(&mut self, _: &Request) -> Result<Value, &'static str> { Err(c600_run::meter::code::NOT_GRANTED) }
+        fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+            if matches!(sink, Sink::View) { self.sites.push(site.cloned()); Ok(()) } else { Err(c600_run::meter::code::NOT_GRANTED) }
+        }
+    }
+    let callee_job = Job {
+        sources: vec![callee_source.to_vec()],
+        module: "callee_view".into(),
+        entry: "draw".into(),
+        args: vec![Value::Bool(false)],
+        options: JobOptions { record: false, ..JobOptions::new(VIEW_LIMITS) },
+    };
+    let mut site_host = SiteCaptureHost { sites: Vec::new() };
+    let Ended::Ran(ran_callee) = run_in_process(&callee_job, &mut site_host, None) else {
+        panic!("callee_view failed");
+    };
+    assert_eq!(ran_callee.summary.outcome, Outcome::Completed);
+    let exec_site = site_host.sites[0].as_ref().expect("in-process run supplies executed site");
+    assert_eq!((exec_site.module.as_str(), exec_site.function.as_str()), ("callee_view", "emit_helper"));
+    let exec_origin = SourceOrigin::from_run_site(callee_source, "callee_view", "draw", Some(exec_site)).unwrap();
+    assert_eq!(exec_origin.attribution(), SourceAttribution::ExecutedSite);
+    let SourceLink::Range { start, end, .. } = *exec_origin.link() else { panic!("expected range") };
+    let exec_slice = std::str::from_utf8(&callee_source[start as usize..end as usize]).unwrap();
+    assert!(exec_slice.contains("v = 99"), "executed site must point to helper's publish_view, got: {exec_slice}");
+    // Without a site, falls back honestly to `draw`'s declaration (never guesses the untaken direct branch!).
+    let fallback_origin = SourceOrigin::from_run_site(callee_source, "callee_view", "draw", None).unwrap();
+    assert_eq!(fallback_origin.attribution(), SourceAttribution::DeclarationFallback);
+    let SourceLink::Range { start: fs, end: fe, .. } = *fallback_origin.link() else { panic!("expected range") };
+    let fb_slice = std::str::from_utf8(&callee_source[fs as usize..fe as usize]).unwrap();
+    assert!(fb_slice.contains("export view draw"), "fallback must point to draw declaration: {fb_slice}");
 }
 
 #[test]
@@ -1333,7 +1387,7 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
     )
     .unwrap();
     assert!(hm_pub.publication().plans[0].instances.is_empty());
-    assert_eq!(hm_pub.publication().nodes.len(), 1 + 2);
+    assert_eq!(hm_pub.publication().nodes.len(), 1, "Rule 8: single root ViewNode, no per-row RevisionRef clones");
 
     // Geometry change on an unlinked view (moving row 1's y or changing viewport) MUST change validated.digest!
     let hm_pub_vp2 = build_publication(
@@ -1394,12 +1448,13 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
         "unlinked coordinate change must change admitted publication digest"
     );
 
-    // Example 3: Two-input comparison declaring both digests and subtraction direction, keeping missing rows missing.
+    // Example 3: Two-input comparison declaring both digests and subtraction direction, keeping missing rows missing
+    // (Rule 3: `x` uses optional `pos` rather than aliasing `link = "cap"` on a blocked row).
     let cmp_rec = record_value(
         Value::int(1),
         "xy",
         "cap",
-        "cap",
+        "pos",
         "delta",
         "delta",
         "",
@@ -1413,11 +1468,13 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
             Value::record(vec![
                 ("cap", Value::int(10)),
                 ("delta", Value::list(vec![Value::int(-3)])),
+                ("pos", Value::list(vec![Value::int(10)])),
                 ("status", Value::text("admissible")),
             ]),
             Value::record(vec![
                 ("cap", Value::int(11)),
                 ("delta", Value::list(vec![])),
+                ("pos", Value::list(vec![])),
                 ("status", Value::text("blocked")),
             ]),
         ],
@@ -1562,10 +1619,13 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
     }
 }
 
-/// Checks the 4 MiB canonical expanded publication ceiling (`MAX_PUBLICATION_BYTES`) exactly at and one byte above.
+/// Checks the 4 MiB display ceiling from BOTH a 1 GiB fixture context AND a real 4 MiB display context (Rule 11 /
+/// V1C-12), plus the 4,096-row escape-heavy counterexample and Rule 8 preflight/reconstruction origin invariants.
 #[test]
 fn canonical_publication_bytes_ceiling_is_enforced() {
-    let (ctx, base) = display_env();
+    let (ctx_large, base) = display_env();
+    let mut ctx_4m = ctx_large.clone();
+    ctx_4m.limits.canonical_output_bytes = MAX_PUBLICATION_BYTES;
     let vp = Viewport::new(800, 600, 40).unwrap();
     let rec = record_value(
         Value::int(1),
@@ -1585,31 +1645,75 @@ fn canonical_publication_bytes_ceiling_is_enforced() {
         vec![],
     );
     let resolved = resolve_ok(&rec);
-    let build_with_src_len = |len: usize| {
-        let src = vec![b'a'; len];
-        let origin = SourceOrigin::from_pinned_bytes(src, 0, 1).unwrap();
-        build_publication(
-            ViewId(1),
-            &base,
-            &ctx,
-            &resolved,
-            fit(&resolved, vp).unwrap(),
-            &origin,
-            &PublicationInputs::default(),
-        )
-    };
-    let probe = build_with_src_len(1_000_000).unwrap();
-    let overhead = probe.validated().output_bytes - 1_000_000;
-    let exact_src_len = (MAX_PUBLICATION_BYTES - overhead) as usize;
-    let at_limit = build_with_src_len(exact_src_len).expect("exactly at 4 MiB passes");
-    assert_eq!(at_limit.validated().output_bytes, MAX_PUBLICATION_BYTES);
 
-    let err = build_with_src_len(exact_src_len + 1).unwrap_err();
-    assert_eq!(err.kind, RefusalKind::LimitExceeded);
-    assert_eq!(
-        err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
-        Some(("canonical_publication_bytes", MAX_PUBLICATION_BYTES + 1, MAX_PUBLICATION_BYTES))
-    );
+    for (label, ctx) in [("large_ctx", &ctx_large), ("4mib_ctx", &ctx_4m)] {
+        let build_with_src_len = |len: usize| {
+            let src = vec![b'a'; len];
+            let origin = SourceOrigin::from_pinned_bytes(src, 0, 1).unwrap();
+            build_publication(
+                ViewId(1),
+                &base,
+                ctx,
+                &resolved,
+                fit(&resolved, vp).unwrap(),
+                &origin,
+                &PublicationInputs::default(),
+            )
+        };
+        let probe = build_with_src_len(1_000_000).unwrap();
+        let overhead = probe.validated().output_bytes - 1_000_000;
+        let exact_src_len = (MAX_PUBLICATION_BYTES - overhead) as usize;
+        let at_limit = build_with_src_len(exact_src_len).expect(label);
+        assert_eq!(at_limit.validated().output_bytes, MAX_PUBLICATION_BYTES, "{label}");
+
+        let err = build_with_src_len(exact_src_len + 1).unwrap_err();
+        assert_eq!(err.kind, RefusalKind::LimitExceeded, "{label}");
+        assert_eq!(err.field.as_deref(), Some("publication"), "{label}");
+        assert_eq!(err.message, DISPLAY_LIMIT_MESSAGE, "{label}");
+        assert_eq!(
+            err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
+            Some(("canonical_publication_bytes", MAX_PUBLICATION_BYTES + 1, MAX_PUBLICATION_BYTES)),
+            "{label}"
+        );
+    }
+
+    // V1C-08: preflight catches oversized RevisionRef before cloning, and reconstruct_from_publication re-checks
+    // missing-source reason bounds.
+    let mut big_base = base.clone();
+    big_base.session = "s".repeat(2_000_000);
+    let small_origin = SourceOrigin::missing(sha256_hex(b"v1c08"), "ok").unwrap();
+    let mut tight_ctx = ctx_4m.clone();
+    tight_ctx.limits.canonical_output_bytes = 64 * 1024;
+    let preflight_err = build_publication(
+        ViewId(1),
+        &big_base,
+        &tight_ctx,
+        &resolved,
+        fit(&resolved, vp).unwrap(),
+        &small_origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap_err();
+    assert_eq!(preflight_err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(preflight_err.message, DISPLAY_LIMIT_MESSAGE);
+
+    let ok_pub = build_publication(
+        ViewId(1),
+        &base,
+        &ctx_4m,
+        &resolved,
+        fit(&resolved, vp).unwrap(),
+        &small_origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    let mut forged = ok_pub.publication().clone();
+    forged.nodes[0].source = Some(SourceLink::Missing {
+        digest: sha256_hex(b"v1c08"),
+        reason: "x".repeat(MAX_SOURCE_MISSING_REASON_BYTES + 1),
+    });
+    let recon_err = reconstruct_from_publication(&forged, &ctx_4m).unwrap_err();
+    assert_eq!(recon_err.kind, RefusalKind::LimitExceeded);
 }
 
 /// V1A-14: measures (1) 600 caps, (2) maximum-count workload (4,096 linked rows, 8,192 edges, 128 KiB labels), and
@@ -1759,8 +1863,41 @@ fn timing_600_caps_max_count_and_near_byte_limit_workloads() {
     let near_2m_ms = t2.elapsed().as_secs_f64() * 1000.0;
 
     assert!(res_b.canonical_bytes().len() > 1_800_000, "near-2MiB workload must exceed 1.8 MiB");
+
+    // 4. V1C-14 (Rule 13): combined 4,096-row near-byte-limit workload (ordinary + escape-heavy text).
+    let ascii_text = "A".repeat(180);
+    let esc_text = "é".repeat(90); // 180 UTF-8 bytes, expands under kernel JSON \u00e9 escaping
+    let comb_rows: Vec<Value> = (0..4096i64)
+        .map(|i| {
+            Value::record(vec![
+                ("a", Value::text(&ascii_text)),
+                ("b", Value::text(if i % 2 == 0 { &esc_text } else { &ascii_text })),
+                ("p", Value::int(i)),
+            ])
+        })
+        .collect();
+    let comb_val = record_value(Value::int(1), "table", "piece", "", "", "", "", "", "p", "", vec![], vec![], vec![], comb_rows, vec![]);
+    let t3 = Instant::now();
+    let res_c = resolve_columns(&validate(decode(&comb_val).unwrap(), &SubjectBounds::default(), &ctx.tokens).unwrap()).unwrap();
+    let fit_c = fit(&res_c, vp).unwrap();
+    let pub_c = build_publication(ViewId(1), &base, &ctx, &res_c, fit_c, &cap_origin, &PublicationInputs::default()).unwrap();
+    let comb_ms = t3.elapsed().as_secs_f64() * 1000.0;
+
+    // Also verify the 4,096-row all-escape counterexample exceeds 4 MiB and returns the unified display-limit refusal.
+    let esc119 = "é".repeat(119);
+    let overflow_rows: Vec<Value> = (0..4096i64)
+        .map(|_| Value::record(vec![("a", Value::text(&esc119)), ("b", Value::text(&esc119)), ("p", Value::int(0))]))
+        .collect();
+    let overflow_val = record_value(Value::int(1), "table", "piece", "", "", "", "", "", "p", "", vec![], vec![], vec![], overflow_rows, vec![]);
+    let res_ov = resolve_columns(&validate(decode(&overflow_val).unwrap(), &SubjectBounds::default(), &ctx.tokens).unwrap()).unwrap();
+    let mut ctx_4m = ctx.clone();
+    ctx_4m.limits.canonical_output_bytes = MAX_PUBLICATION_BYTES;
+    let ov_err = build_publication(ViewId(1), &base, &ctx_4m, &res_ov, fit(&res_ov, vp).unwrap(), &cap_origin, &PublicationInputs::default()).unwrap_err();
+    assert_eq!(ov_err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(ov_err.message, DISPLAY_LIMIT_MESSAGE);
+
     println!(
-        "TIMING 600_caps: {:.2} ms (canon={} B, pub={} B) | max_count(4096r,8192e,128KiB lbl): {:.2} ms (canon={} B, pub={} B) | near_2MiB_rat_q5: {:.2} ms (canon={} B, pub={} B)",
+        "TIMING 600_caps(600r,cap): {:.2} ms (canon={} B, pub={} B) | max_count(4096r,8192e,128KiB lbl,piece): {:.2} ms (canon={} B, pub={} B) | near_2MiB_rat_q5(1200r,none): {:.2} ms (canon={} B, pub={} B) | combined_4096_text(4096r,piece,mixed_esc): {:.2} ms (canon={} B, pub={} B)",
         cap_ms,
         res.canonical_bytes().len(),
         pub_v.validated().output_bytes,
@@ -1770,7 +1907,45 @@ fn timing_600_caps_max_count_and_near_byte_limit_workloads() {
         near_2m_ms,
         res_b.canonical_bytes().len(),
         pub_b.validated().output_bytes,
+        comb_ms,
+        res_c.canonical_bytes().len(),
+        pub_c.validated().output_bytes,
     );
     assert_eq!(pub_v.publication().plans[0].instances.len(), 600);
     assert_eq!(pub_m.publication().plans[0].instances.len(), 4096);
+    assert_eq!(pub_c.publication().plans[0].instances.len(), 4096);
+}
+
+#[test]
+fn v1c_02_reversed_first_row_field_order_keeps_canonical_table_and_inspection_order() {
+    let (ctx, base) = display_env();
+    let vp = Viewport::new(800, 600, 40).unwrap();
+    let origin = SourceOrigin::missing(sha256_hex(b"v1c02"), "test").unwrap();
+
+    let reversed = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![Value::record(vec![("zeta", Value::int(1)), ("alpha", Value::int(2))])],
+        vec![],
+    );
+    let raw = decode(&reversed).unwrap();
+    assert_eq!(raw.column_order(), &["alpha", "zeta"], "V1C-02: column order must be canonical from admission");
+    let res = resolve_columns(&validate(raw, &SubjectBounds::default(), &ctx.tokens).unwrap()).unwrap();
+    let pub_v =
+        build_publication(ViewId(1), &base, &ctx, &res, fit(&res, vp).unwrap(), &origin, &PublicationInputs::default())
+            .unwrap();
+    let rebuilt = reconstruct_from_publication(pub_v.publication(), &ctx).unwrap();
+    assert_eq!(rebuilt.layout().table_rows(), pub_v.layout().table_rows());
+    assert_eq!(rebuilt.inspections(), pub_v.inspections());
 }

@@ -176,8 +176,8 @@ impl Host for KillAtBarrier<'_> {
         answer
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.inner.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.inner.sink(sink, value, bytes, site)
     }
 }
 

@@ -63,7 +63,7 @@ impl Host for LabelsHost<'_> {
         Ok(Value::list(named(arg).into_iter().map(|slot| Value::int(i64::from(labels[slot]))).collect()))
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err(NOT_GRANTED)
     }
 }

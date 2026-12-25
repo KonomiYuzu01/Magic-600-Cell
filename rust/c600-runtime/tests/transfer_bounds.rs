@@ -98,8 +98,8 @@ impl Host for Receipting {
         })
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.session.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.session.sink(sink, value, bytes, site)
     }
 }
 
@@ -271,7 +271,7 @@ impl Host for RefusingResolver<'_> {
         Err(c600_run::interp::refuse_with_fact(self.code, self.fact.clone()))
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         panic!("resolve was refused")
     }
 }

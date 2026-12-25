@@ -123,7 +123,7 @@ impl Host for ViewScriptHost {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         match sink {
             Sink::View => {
                 self.published.push((value.clone(), bytes.to_vec()));
@@ -1756,4 +1756,84 @@ fn canonical_cell_roundtrip_preserves_exact_components() {
     assert_eq!(CellValue::Exact(n.clone()).canonical_text(), r#"{"q5":["1","2","3"]}"#);
     assert_eq!(CellValue::OptionalExact(Some(n)).canonical_text(), r#"[{"q5":["1","2","3"]}]"#);
     assert_eq!(CellValue::OptionalExact(None).canonical_text(), "[]");
+
+    // V1C-13 (Rule 2): Text inspection bytes match c600-run's encoder for accented, supplementary Unicode, quotes, backslashes.
+    for sample in ["café", "😀", "a\"b\\c", "é😀\"\\"] {
+        let mut run_bytes = Vec::new();
+        encode(&Value::text(sample), &mut run_bytes).unwrap();
+        let expected = std::str::from_utf8(&run_bytes).unwrap().strip_suffix('\n').unwrap();
+        assert_eq!(CellValue::Text(sample.into()).canonical_text(), expected, "V1C-13: {sample}");
+    }
+}
+
+#[test]
+fn v1c_01_unavailable_row_aliasing_link_as_measurement_is_refused() {
+    let tokens = chart_token_table();
+    for bad_status in ["blocked", "uncertain", "incomplete"] {
+        let row = Value::record(vec![
+            ("cap", Value::int(7)),
+            ("status", Value::text(bad_status)),
+        ]);
+        let cases = [
+            ("value_only", "caps", "", "", "cap", "", vec![Value::int(1)], vec!["text.dim", "accent.strong"], vec![]),
+            ("size_only", "caps", "", "", "", "cap", vec![], vec![], vec![Value::int(1)]),
+            ("x_and_y", "xy", "cap", "cap", "", "", vec![], vec![], vec![]),
+            ("all_jointly", "xy", "cap", "cap", "cap", "cap", vec![Value::int(1)], vec!["text.dim", "accent.strong"], vec![Value::int(1)]),
+        ];
+        for (name, layout, x, y, val, sz, cuts, ink, radii) in cases {
+            let rec = record_value(
+                Value::int(1),
+                layout,
+                "cap",
+                x,
+                y,
+                val,
+                sz,
+                "cap",
+                "cap",
+                "status",
+                cuts,
+                ink,
+                radii,
+                vec![row.clone()],
+                vec![],
+            );
+            let raw = decode(&rec).expect("decode");
+            let err = validate(raw, &SubjectBounds::default(), &tokens)
+                .expect_err(&format!("V1C-01: {bad_status}/{name} aliasing link must be refused"));
+            assert_eq!(err.kind, RefusalKind::StatusValueConflict, "{bad_status}/{name}");
+        }
+    }
+}
+
+#[test]
+fn v1c_11_oversized_bigint_rejected_before_gcd_or_decimal() {
+    let mut big = Value::int(2);
+    for _ in 0..17 {
+        big = c600_run::value::mul(&big, &big).expect("square");
+    }
+    let Value::Int(huge) = big else { unreachable!() };
+    let t0 = std::time::Instant::now();
+    let err_int = ExactNumber::from_value(&Value::Int(huge.clone()), "x", None).unwrap_err();
+    assert_eq!(err_int.kind, RefusalKind::LimitExceeded);
+    // Unreduced Rat (huge / huge): cheap bit-length check MUST fire LimitExceeded BEFORE canonical_ratio's GCD!
+    let unreduced_rat = Value::Rat(Arc::new(Ratio { num: (*huge).clone(), den: (*huge).clone() }));
+    let err_rat = ExactNumber::from_value(&unreduced_rat, "x", None).unwrap_err();
+    assert_eq!(err_rat.kind, RefusalKind::LimitExceeded, "Rat must fail bit-length limit before GCD");
+    // Unreduced Q5 (huge, huge, huge): cheap bit-length check MUST fire LimitExceeded BEFORE canonical_quad's GCD!
+    let unreduced_q5 = Value::Q5(Arc::new(c600_run::value::Quad { a: (*huge).clone(), b: (*huge).clone(), d: (*huge).clone() }));
+    let err_q5 = ExactNumber::from_value(&unreduced_q5, "x", None).unwrap_err();
+    assert_eq!(err_q5.kind, RefusalKind::LimitExceeded, "Q5 must fail bit-length limit before GCD");
+    assert!(
+        t0.elapsed() < Duration::from_millis(25),
+        "V1C-11: bit-length refusal took {:?} instead of <25ms",
+        t0.elapsed()
+    );
+    // Exact boundary around 10^256 (bits == 851): 10^256 - 1 (256 digits) passes; 10^256 (257 digits) fails.
+    let at_256 = Value::int(parse_integer(&"9".repeat(MAX_EXACT_DIGITS)).unwrap());
+    assert!(ExactNumber::from_value(&at_256, "x", None).is_ok());
+    let over_256 = Value::int(parse_integer(&format!("1{}", "0".repeat(MAX_EXACT_DIGITS))).unwrap());
+    let err_257 = ExactNumber::from_value(&over_256, "x", None).unwrap_err();
+    assert_eq!(err_257.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err_257.limit.as_ref().map(|l| (l.actual, l.max)), Some((257, 256)));
 }

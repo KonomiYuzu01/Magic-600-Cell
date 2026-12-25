@@ -383,7 +383,7 @@ fn the_bridge_grants_only_proposals_and_the_five_row_reads() {
         Sink::Exact { role: ExactRole::Evidence },
     ];
     for sink in sinks {
-        assert_eq!(bridge.sink(&sink, &Value::word(&[1, -2]), b"[1,-2]").err(), Some(NOT_GRANTED), "{sink:?}");
+        assert_eq!(bridge.sink(&sink, &Value::word(&[1, -2]), b"[1,-2]", None).err(), Some(NOT_GRANTED), "{sink:?}");
     }
     assert!(bridge.sent.is_empty());
     assert_eq!(fingerprint(&layer), before);
