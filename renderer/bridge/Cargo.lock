@@ -9,11 +9,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "c600-archive"
+version = "0.0.0"
+dependencies = [
+ "c600-digest",
+ "c600-evidence",
+ "c600-kernel",
+]
+
+[[package]]
 name = "c600-check"
 version = "0.0.0"
 dependencies = [
  "c600-digest",
  "c600-ir",
+]
+
+[[package]]
+name = "c600-checkers"
+version = "0.0.0"
+dependencies = [
+ "c600-digest",
+ "c600-jumble",
+ "c600-kernel",
 ]
 
 [[package]]
@@ -162,6 +180,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-research"
+version = "0.0.0"
+dependencies = [
+ "c600-archive",
+ "c600-checkers",
+ "c600-command",
+ "c600-digest",
+ "c600-evidence",
+ "c600-library",
+ "c600-session",
+ "c600-tools",
+]
+
+[[package]]
 name = "c600-run"
 version = "0.0.0"
 dependencies = [
@@ -233,6 +265,7 @@ dependencies = [
  "c600-kernel",
  "c600-render",
  "c600-render-ffi",
+ "c600-research",
  "c600-run",
  "c600-runtime",
  "c600-session",

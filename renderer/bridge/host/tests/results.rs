@@ -831,16 +831,13 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
 fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     let run = Run::open("packages", M6H_PUZZLE_JUMBLE_OFF);
     let (cancelled, answer) = run.cancel(M6H_JOB_RESEARCH, 1);
-    assert_eq!((cancelled, field(&answer, "code")), (0, string(NOT_INSTALLED)));
-    assert_eq!(field(&answer, "message"), string("the research session is not installed"));
+    // The research session is installed; without an open one no job of it is live.
+    assert_eq!((cancelled, field(&answer, "code")), (0, string("m6h:job.not_live")));
     let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
     let codes = [
         lifecycle::secret(Path::new(&run.folder)).err(),
         lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).err(),
         lifecycle::closing(&mut Default::default()).err(),
-        research::pump(&mut Default::default()).err(),
-        research::jobs(&Default::default()).err(),
-        research::results(&Default::default()).err(),
         overlay::start(&checkout().join("assets"), &kernel).err(),
         overlay::specs(&Default::default(), Puzzle::JumbleOff, &[]).err(),
     ];

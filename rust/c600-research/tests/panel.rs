@@ -9,8 +9,9 @@
 //! LP5 tests through the rows R10 serves, R9's obligation export and R8's preflight and archived runs, and their docs
 //! carry those tests' PHS.62 markers; the other two tests name none. What is not run: the panel's look, layout, text
 //! and motion (ADR-D02, K2); a commit's cancellation of a queued row (a research session has no commit route, since
-//! `operation.preview` is the solving profile's); `job.stop` and `session.branch.select`, which the command layer does
-//! not build here; Lean, which no test runs (LP5-2).
+//! `operation.preview` is the solving profile's); `session.branch.select`, which the command layer does not build; Lean,
+//! which no test runs (LP5-2). `job.stop` ends a queued row and a running check here (K2 P1 built it, K2 P8 uses it).
+//! The reopened sessions are on the product's disk, in the scratch folder.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,10 +20,12 @@ use std::sync::OnceLock;
 use c600_archive::bindings::Bindings;
 use c600_checkers::engines::Loaded;
 use c600_command::{
-    code, CommandLayer, Kind, Lane, MemoryStore, PreviewRule, Profile, Receipt, Secret, Shell, Status, UndoClass,
+    code, CommandLayer, Kind, Lane, MemoryStore, PreviewRule, Profile, Receipt, Secret, Shell, Status, Store, UndoClass,
 };
 use c600_research::panel::{self, invoke, Grant, Host, Read, D2, H08_ROWS, MODULE, ROWS};
+use c600_session::disk::FsDisk;
 use c600_session::persist::codec::Json;
+use c600_session::JournalStore;
 
 const MANIFEST: &str = "work/experiments/language-lx/envelope-facts/MANIFEST.json";
 const R01: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json";
@@ -95,6 +98,12 @@ fn text_at<'a>(value: &'a Json, path: &[&str]) -> &'a str {
     at(value, path).as_text().unwrap_or_else(|| panic!("{path:?} is not text"))
 }
 
+/// A value's canonical text, as the command layer writes it.
+fn text_of(value: &Json) -> String {
+    let bytes = c600_session::persist::codec::canonical(value);
+    String::from_utf8(bytes).expect("UTF-8").trim_end().to_owned()
+}
+
 fn items(value: &Json) -> &[Json] {
     match value {
         Json::List(items) => items,
@@ -105,8 +114,8 @@ fn items(value: &Json) -> &[Json] {
 // ---------------------------------------------------------------------------------------------------- the panel
 
 /// A research session on the panel's table, with the tools' provenance reader, the shell and the research host.
-struct Panel {
-    layer: CommandLayer<MemoryStore>,
+struct Panel<S: Store = MemoryStore> {
+    layer: CommandLayer<S>,
     shell: Shell,
     host: Host<'static>,
     folder: PathBuf,
@@ -177,7 +186,34 @@ impl Panel {
         host.serve(&mut layer).expect("a research session serves the panel's rows");
         Panel { layer, shell: Shell::new(Secret::fixed([7; 32]), "panel"), host, folder }
     }
+}
 
+impl Panel<JournalStore> {
+    /// The research session of `folder/session`, on the product's disk: a new one with [`grant`]'s files, or the one the
+    /// folder holds, reopened in a new launch with no file granted.
+    fn on_disk(folder: &Path, reopened: bool) -> Panel<JournalStore> {
+        let disk = Box::new(FsDisk::new(&folder.join("session")).expect("the session folder"));
+        let secret = Secret::launch();
+        let kernel = loaded().kernel().clone();
+        let mut layer = if reopened {
+            let store = JournalStore::open(disk).expect("the journal opens");
+            CommandLayer::open(kernel, panel::table(), secret.clone(), store).expect("the session reopens")
+        } else {
+            let store = JournalStore::create(disk).expect("a new journal");
+            let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
+            let profile = Profile::Research;
+            CommandLayer::new_with_profile(kernel, panel::table(), secret.clone(), store, "r", solved, none, profile)
+        };
+        assert_eq!(layer.recovery(), None);
+        c600_tools::workspace::install(&mut layer);
+        let mut host = Host::new(loaded(), if reopened { Grant::new() } else { grant(folder) });
+        host.serve(&mut layer).expect("a research session serves the panel's rows");
+        host.restore(&layer, &folder.join("session/research"));
+        Panel { layer, shell: Shell::new(secret, "panel"), host, folder: folder.to_owned() }
+    }
+}
+
+impl<S: Store> Panel<S> {
     /// A control's press: the row through the shell and the command layer, the host's run of every queued job, and
     /// the answer as the panel reads it.
     fn press(&mut self, row: &str, args: Json) -> (Receipt, Read) {
@@ -190,14 +226,21 @@ impl Panel {
     /// A press whose answer must be current (or empty), returning the answer. The answer names the revision its job
     /// read: the head when the row was pressed.
     fn answer(&mut self, row: &str, args: Json) -> (Receipt, Json) {
-        let pressed = c600_session::persist::codec::parse(self.layer.revision().to_json().canonical().as_bytes());
+        let pressed = self.layer.revision().to_json().canonical();
         let (receipt, read) = self.press(row, args);
         assert!(matches!(read.state, D2::Current | D2::Empty), "{row}: {read:?}");
         let answer = read.answer.expect("an answer");
         assert_eq!(text_at(&answer, &["row"]), row);
-        assert_eq!(Some(at(&answer, &["revision"]).clone()), pressed, "{row}: computed at the revision it read");
+        assert_eq!(text_of(at(&answer, &["revision"])), pressed, "{row}: computed at the revision it read");
         assert_eq!(text_at(&answer, &["research"]), self.host.research());
         (receipt, at(&answer, &["answer"]).clone())
+    }
+
+    /// Ends `job` in the layer, as the solver's stop does.
+    fn stop(&mut self, job: u64) {
+        let args = obj(&[("job", Json::Int(job as i64))]);
+        let receipt = invoke(&mut self.shell, &mut self.layer, "job.stop", &args).expect("sent");
+        assert!(matches!(receipt.status, Status::Completed(_)), "{receipt:?}");
     }
 
     fn failed(&mut self, row: &str, args: Json) -> &'static str {
@@ -207,6 +250,24 @@ impl Panel {
             other => panic!("{row}: {other:?}"),
         }
     }
+}
+
+/// The import of the four granted members of the corpus.
+fn four_members() -> Json {
+    obj(&[("manifest", t(MANIFEST)), ("members", texts(&[R01, R01_CHECK, STOP, JAMS]))])
+}
+
+/// The check of R01's claim group.
+fn r01_check() -> Json {
+    obj(&[
+        ("group", t(R01_GROUP)),
+        ("checker", t("s15.macro")),
+        ("certificate", t(R01)),
+        ("inputs", obj(&[("table", t(TABLE)), ("menu", t(MENU)), ("jams", t(JAMS))])),
+        ("level", t("poses")),
+        ("digest", t(R01_TABLE_DIGEST)),
+        ("puzzle", t("jumbling")),
+    ])
 }
 
 fn completion_kind(receipt: &Receipt, layer: &CommandLayer<MemoryStore>) -> &'static str {
@@ -310,6 +371,13 @@ fn a_queued_row_reads_loading_and_a_full_lane_reads_busy() {
     // The read ran after the import was published, from the same research data.
     assert_eq!(p.host.read(&p.layer, &read).state, D2::Current);
     assert!(!p.folder.join("bundle.zip").exists(), "the refused export wrote nothing");
+    // A queued row that `job.stop` ends never reaches the host, and what the host holds stays.
+    let research = p.host.research();
+    let queued = invoke(&mut p.shell, &mut p.layer, panel::rows::IMPORT, &import).expect("sent");
+    p.stop(queued.job.expect("a job"));
+    assert!(p.layer.take_program_job().is_none(), "no job is left");
+    assert_eq!(p.host.read(&p.layer, &queued).state, D2::Error { code: code::BY_USER });
+    assert_eq!(p.host.research(), research);
 }
 
 /// The panel's flow end to end, with fresh data: the palette; the inventory before and after an import of four granted
@@ -347,8 +415,9 @@ fn panel_driver_end_to_end() {
         assert_eq!(palette.answer(row.id, &c600_command::Binding::Computed), Some(Ok(())), "{}", row.id);
     }
     for id in H08_ROWS {
+        // The command layer builds no `session.branch.select`, and `job.stop` has no job to end yet.
         let answer = palette.answer(id, &c600_command::Binding::Computed);
-        assert_eq!(answer, Some(Err(code::ROW_NOT_BUILT)), "{id}: the command layer does not build it here");
+        assert_eq!(answer, Some(Err(code::ROW_NOT_BUILT)), "{id}");
     }
 
     // Before an import the inventory is empty.
@@ -428,16 +497,7 @@ fn panel_driver_end_to_end() {
     assert_eq!(refused, code::NOT_GRANTED, "q11's missing input is a dependency the host does not hold");
 
     // The check job of R01's group: a workspace row whose run record is its workspace record.
-    let check_args = obj(&[
-        ("group", t(R01_GROUP)),
-        ("checker", t("s15.macro")),
-        ("certificate", t(R01)),
-        ("inputs", obj(&[("table", t(TABLE)), ("menu", t(MENU)), ("jams", t(JAMS))])),
-        ("level", t("poses")),
-        ("digest", t(R01_TABLE_DIGEST)),
-        ("puzzle", t("jumbling")),
-    ]);
-    let (receipt, run) = p.answer(panel::rows::CHECK, check_args);
+    let (receipt, run) = p.answer(panel::rows::CHECK, r01_check());
     assert_eq!(completion_kind(&receipt, &p.layer), "workspace");
     assert_eq!(p.layer.revision().workspace, head.workspace + 1, "the run record is one workspace action");
     assert_eq!(text_at(&run, &["outcome"]), "completed");
@@ -542,4 +602,301 @@ fn panel_driver_end_to_end() {
     let exports = items(at(&obligations, &["exports"]));
     let results: Vec<&str> = exports.iter().map(|e| text_at(e, &["result", "kind"])).collect();
     assert_eq!(results, ["written", "refused", "refused"]);
+}
+
+/// A check that is stopped publishes nothing: the group's earlier check stays its latest one, the stopped check is no run
+/// of the group, and it leaves no record (`docs/progress/1.0/k2-wiring-1-plan.md`, decision 5).
+#[test]
+fn a_stopped_check_leaves_the_earlier_result() {
+    let mut p = Panel::new();
+    p.answer(panel::rows::IMPORT, four_members());
+    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let sha = text_at(&run, &["run"]).to_owned();
+    let (research, revision) = (p.host.research(), p.layer.revision().clone());
+    let receipt = invoke(&mut p.shell, &mut p.layer, panel::rows::CHECK, &r01_check()).expect("sent");
+    let job = p.layer.take_program_job().expect("the check is queued");
+    p.host.stopper().cancel();
+    let Ok(computed) = p.host.compute(job) else { panic!("the panel's job") };
+    p.stop(receipt.job.expect("a job"));
+    assert!(p.host.finish(&mut p.layer, computed).is_none(), "the layer holds the job no more");
+    let read = p.host.read(&p.layer, &receipt);
+    assert_eq!((read.status, read.state, read.answer), ("cancelled", D2::Error { code: code::BY_USER }, None));
+    assert_eq!((p.host.research(), p.layer.revision()), (research, &revision), "nothing moved");
+    let (_, claims) = p.answer(panel::rows::CLAIMS, obj(&[("group", t(R01_GROUP))]));
+    let latest = at(&items(at(&claims, &["rows"]))[0], &["latest_check"]);
+    assert_eq!((text_at(latest, &["run"]), text_at(latest, &["outcome"])), (sha.as_str(), "completed"));
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[("group", t(R01_GROUP))]));
+    assert_eq!(items(at(&runs, &["rows"])).len(), 1, "the stopped check is no run");
+    // A stopped reproduction leaves the earlier answer too, and the next job is not stopped by the spent handle.
+    p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
+}
+
+/// The one run that `research.runs` lists for R01's group.
+fn r01_run<S: Store>(p: &mut Panel<S>) -> Json {
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[("group", t(R01_GROUP))]));
+    let rows = items(at(&runs, &["rows"]));
+    assert_eq!(rows.len(), 1);
+    rows[0].clone()
+}
+
+/// The number of evidence words R01's group has: its binding's own, and one per run that counts.
+fn r01_words<S: Store>(p: &mut Panel<S>) -> usize {
+    let (_, word) = p.answer(panel::rows::WORD, obj(&[("group", t(R01_GROUP))]));
+    items(at(&word, &["rows"])).len()
+}
+
+/// A reopened session has its imports, validated again, and lists its runs as recorded: a recorded run is no evidence
+/// until it is run again from the bytes the session kept, with no file granted in this launch. The run that repeats it
+/// has the first one's record, byte for byte.
+#[test]
+fn a_reopened_session_has_its_imports_and_its_recorded_runs() {
+    let folder = scratch("reopen");
+    let mut p = Panel::on_disk(&folder, false);
+    p.answer(panel::rows::IMPORT, four_members());
+    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let sha = text_at(&run, &["run"]).to_owned();
+    drop(p);
+
+    let mut p = Panel::on_disk(&folder, true);
+    assert_eq!(text_at(&items(at(p.host.restored(), &["imports"]))[0], &["state"]), "restored");
+    let (_, inventory) = p.answer(panel::rows::INVENTORY, obj(&[("stage", Json::Int(15))]));
+    let rows = items(at(&inventory, &["rows"]));
+    let r01 = rows.iter().find(|row| text_at(row, &["name"]) == R01).expect("R01 is listed");
+    assert_eq!((at(r01, &["present"]), text_at(r01, &["integrity"])), (&Json::Bool(true), "pass"));
+
+    // The recorded run: what its record states, and no verdict, no report and no evidence word.
+    let recorded = r01_run(&mut p);
+    for field in ["run", "record", "group", "branch", "key", "outcome", "code", "outputs"] {
+        assert_eq!(at(&recorded, &[field]), at(&run, &[field]), "{field}");
+    }
+    assert_eq!(text_at(&recorded, &["reading", "kind"]), "open");
+    assert_eq!(text_at(&recorded, &["reading", "code"]), code::RESULT_GONE);
+    let check = &items(at(&recorded, &["checks"]))[0];
+    assert_eq!((text_at(check, &["checker", "id"]), at(check, &["verdict"])), ("s15.macro", &Json::Null));
+    let (_, claims) = p.answer(panel::rows::CLAIMS, obj(&[("group", t(R01_GROUP))]));
+    let latest = at(&items(at(&claims, &["rows"]))[0], &["latest_check"]);
+    assert_eq!((text_at(latest, &["run"]), text_at(latest, &["reading", "kind"])), (sha.as_str(), "open"));
+    assert!(items(at(latest, &["verdicts"])).is_empty());
+    let report = obj(&[("run", t(&sha)), ("check", Json::Int(0))]);
+    assert_eq!(p.failed(panel::rows::REPORT, report.clone()), code::RESULT_GONE);
+    assert_eq!(r01_words(&mut p), 1);
+
+    // No file is granted in this launch, and the run is reproduced from the bytes the session kept.
+    assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::NOT_GRANTED);
+    let (_, again) = p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
+    assert_eq!(text_at(&again, &["answer", "kind"]), "same");
+    let live = r01_run(&mut p);
+    for field in ["run", "record", "group", "branch", "key", "outcome", "code", "outputs", "reading", "checks"] {
+        assert_eq!(at(&live, &[field]), at(&run, &[field]), "{field}");
+    }
+    let (_, report) = p.answer(panel::rows::REPORT, report);
+    assert_eq!(text_at(&report, &["report", "verdict", "kind"]), "pass");
+    assert_eq!(r01_words(&mut p), 2);
+}
+
+/// Kept bytes that are gone or changed are never used: the import is not restored and names the file, the run says which
+/// evidence is not there, and its reproduction does not run.
+#[test]
+fn a_reopened_session_marks_changed_evidence_as_not_available() {
+    let folder = scratch("changed");
+    let mut p = Panel::on_disk(&folder, false);
+    p.answer(panel::rows::IMPORT, four_members());
+    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let sha = text_at(&run, &["run"]).to_owned();
+    drop(p);
+    let kept = folder.join("session/research/files").join(c600_digest::sha256_hex(&read(R01)));
+    let mut bytes = std::fs::read(&kept).expect("R01's bytes are kept");
+    bytes[0] ^= 1;
+    std::fs::write(&kept, bytes).expect("changed");
+
+    let mut p = Panel::on_disk(&folder, true);
+    let import = items(at(p.host.restored(), &["imports"]))[0].clone();
+    assert_eq!((text_at(&import, &["state"]), at(&import, &["missing"])), ("not_available", &texts(&[R01])));
+    let (_, read) = p.press(panel::rows::INVENTORY, obj(&[]));
+    assert_eq!(read.state, D2::Empty, "no import is published");
+    assert_eq!(text_at(&r01_run(&mut p), &["reading", "code"]), "LG4:input.repro_input_missing");
+    let (_, again) = p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
+    assert_eq!(text_at(&again, &["answer", "kind"]), "not_run");
+    assert_eq!(text_at(&r01_run(&mut p), &["reading", "kind"]), "open");
+    assert_eq!(r01_words(&mut p), 1);
+}
+
+/// A workspace record that names a run but was not written by the research host, or does not hold what its name states, is
+/// no run of the reopened session.
+#[test]
+fn a_record_of_another_provenance_is_no_run() {
+    let folder = scratch("provenance");
+    let mut p = Panel::on_disk(&folder, false);
+    p.answer(panel::rows::IMPORT, four_members());
+    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let sha = text_at(&run, &["run"]).to_owned();
+    let record = p.layer.record(&format!("research.run/{sha}")).expect("the run's record").clone();
+    let write = |p: &mut Panel<JournalStore>, sha: &str, provenance: &str| {
+        let payload = c600_session::persist::codec::parse(record.payload.canonical().as_bytes()).expect("FP.5 JSON");
+        let name = format!("research.run/{sha}");
+        let args = obj(&[("record", t(&name)), ("payload", payload), ("provenance", t(provenance))]);
+        let receipt = invoke(&mut p.shell, &mut p.layer, "workspace.set", &args).expect("sent");
+        assert!(matches!(receipt.status, Status::Completed(_) | Status::Committed(_)), "{receipt:?}");
+    };
+    // The same payload under the block of a program the solver wrote, and under a name that is not its digest.
+    let other = record.provenance.replace("\"author\":\"built_in\"", "\"author\":\"own\"");
+    assert_ne!(other, record.provenance);
+    let another = "0".repeat(64);
+    write(&mut p, &another, &record.provenance);
+    write(&mut p, &sha, &other);
+    drop(p);
+
+    let mut p = Panel::on_disk(&folder, true);
+    let runs = items(at(p.host.restored(), &["runs"])).to_vec();
+    let mut codes: Vec<(&str, &str)> =
+        runs.iter().map(|run| (text_at(run, &["run"]), text_at(run, &["code"]))).collect();
+    let mut expected =
+        [(another.as_str(), c600_archive::DIGEST_MISMATCH), (sha.as_str(), code::PROVENANCE_INCOMPATIBLE)];
+    codes.sort();
+    expected.sort();
+    assert_eq!(codes, expected);
+    assert!(runs.iter().all(|run| text_at(run, &["state"]) == "not_available"));
+    let (_, listed) = p.answer(panel::rows::RUNS, obj(&[]));
+    assert!(items(at(&listed, &["rows"])).is_empty());
+    assert_eq!(p.failed(panel::rows::REPRODUCE, obj(&[("run", t(&sha))])), code::NAMED_OBJECT_INVALID);
+}
+
+/// A grant using only the public files shipped in this export (without the Python convention sources outside it).
+fn exported_grant(folder: &Path) -> Grant {
+    let menu = {
+        let fixture = read("research/jumbling/fixtures/wj-I_a.json");
+        let doc = c600_checkers::claims::document(&fixture).ok().expect("the fixture is JSON");
+        doc.get("menu").expect("a menu").canonical().into_bytes()
+    };
+    std::fs::write(folder.join("menu.json"), menu).expect("the menu is written");
+    std::fs::write(folder.join("supported.json"), supported().0).expect("the body is written");
+    let mut grant = Grant::new();
+    for name in [MANIFEST, R01, R01_CHECK, STOP, JAMS, TABLE] {
+        grant = grant.read(name, &repository().join(name)).expect("an exported file");
+    }
+    grant
+        .read(MENU, &folder.join("menu.json"))
+        .and_then(|grant| grant.read(SUPPORTED, &folder.join("supported.json")))
+        .expect("the scratch files")
+        .write(BUNDLE_OUT, &folder.join("bundle.zip"))
+        .write(LEAN_OUT, &folder.join("obligation.lean"))
+}
+
+/// Standalone check of R01 (no claim group) using the exported files: exercises `s15.macro`, `00021.json`, `jams.json`
+/// and `wj-I_a.json`.
+fn r01_standalone_check() -> Json {
+    obj(&[
+        ("checker", t("s15.macro")),
+        ("certificate", t(R01)),
+        ("inputs", obj(&[("table", t(TABLE)), ("menu", t(MENU)), ("jams", t(JAMS))])),
+        ("level", t("poses")),
+        ("digest", t(R01_TABLE_DIGEST)),
+        ("puzzle", t("jumbling")),
+    ])
+}
+
+fn exported_disk_panel(folder: &Path, reopened: bool) -> Panel<JournalStore> {
+    let disk = Box::new(FsDisk::new(&folder.join("session")).expect("the session folder"));
+    let secret = Secret::launch();
+    let kernel = loaded().kernel().clone();
+    let mut layer = if reopened {
+        let store = JournalStore::open(disk).expect("the journal opens");
+        CommandLayer::open(kernel, panel::table(), secret.clone(), store).expect("the session reopens")
+    } else {
+        let store = JournalStore::create(disk).expect("a new journal");
+        let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
+        CommandLayer::new_with_profile(kernel, panel::table(), secret.clone(), store, "r", solved, none, Profile::Research)
+    };
+    assert_eq!(layer.recovery(), None);
+    c600_tools::workspace::install(&mut layer);
+    let mut host = Host::owned(loaded().clone(), if reopened { Grant::new() } else { exported_grant(folder) });
+    host.serve(&mut layer).expect("a research session serves the panel's rows");
+    host.restore(&layer, &folder.join("session/research"));
+    Panel { layer, shell: Shell::new(secret, "panel"), host, folder: folder.to_owned() }
+}
+
+/// Reopening a research session rejects malformed `reports` or `group` fields in a stored run record instead of
+/// silently dropping them, and a stopped check whose cancel handle fired before `job.stop` still publishes nothing.
+#[test]
+fn exported_end_to_end_reopen_reproduce_cancel_and_malformed_record_rejection() {
+    let folder = scratch("exported-e2e");
+    let mut p = exported_disk_panel(&folder, false);
+
+    // Import, check, reproduce, stale check, and cooperative cancel.
+    let (early, _) = p.press(panel::rows::INVENTORY, obj(&[]));
+    p.answer(panel::rows::IMPORT, four_members());
+    assert!(matches!(p.host.read(&p.layer, &early).state, D2::Stale { research_moved: true, .. }));
+    let (_, run) = p.answer(panel::rows::CHECK, r01_standalone_check());
+    let sha = text_at(&run, &["run"]).to_owned();
+    assert_eq!(text_at(&items(at(&run, &["checks"]))[0], &["verdict", "kind"]), "pass");
+    let (_, report) = p.answer(panel::rows::REPORT, obj(&[("run", t(&sha)), ("check", Json::Int(0))]));
+    assert_eq!(text_at(&report, &["report", "verdict", "kind"]), "pass");
+    let (_, again) = p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
+    assert_eq!(text_at(&again, &["answer", "kind"]), "same");
+
+    // Cooperative cancel before `finish`, even without `job.stop`, refuses and keeps the earlier run untouched.
+    let before_research = p.host.research();
+    let receipt = invoke(&mut p.shell, &mut p.layer, panel::rows::CHECK, &r01_standalone_check()).expect("sent");
+    let job = p.layer.take_program_job().expect("queued");
+    p.host.stopper().cancel();
+    let Ok(computed) = p.host.compute(job) else { panic!("panel job") };
+    let _ = p.host.finish(&mut p.layer, computed);
+    assert_eq!(p.host.read(&p.layer, &receipt).state, D2::Error { code: code::BY_USER });
+    assert_eq!(p.host.research(), before_research, "a cooperatively stopped check publishes nothing");
+
+    // Write a run record with a non-text entry in `reports` under a matching digest (using a second folder for `group`).
+    let good = p.layer.record(&format!("research.run/{sha}")).expect("record").clone();
+    let base_payload = c600_session::persist::codec::parse(good.payload.canonical().as_bytes()).expect("JSON");
+    drop(p);
+
+    // Reopen with zero grants: valid import + run restore, and reproduce produces equal results.
+    let mut p = exported_disk_panel(&folder, true);
+    assert_eq!(text_at(&items(at(p.host.restored(), &["imports"]))[0], &["state"]), "restored");
+    let (_, again) = p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
+    assert_eq!(text_at(&again, &["answer", "kind"]), "same");
+    let (_, report) = p.answer(panel::rows::REPORT, obj(&[("run", t(&sha)), ("check", Json::Int(0))]));
+    assert_eq!(text_at(&report, &["report", "verdict", "kind"]), "pass");
+
+    // Now overwrite `research.run/{sha}` with malformed `reports` (contains null): must be rejected as PERSISTENCE_FORMAT.
+    let mut bad_reports = base_payload.clone();
+    if let Json::Object(ref mut map) = bad_reports {
+        if let Some(Json::List(ref mut list)) = map.get_mut("reports") {
+            list.push(Json::Null);
+        }
+    }
+    let write_record = |p: &mut Panel<JournalStore>, payload: Json| {
+        let args = obj(&[
+            ("record", t(&format!("research.run/{sha}"))),
+            ("payload", payload),
+            ("provenance", t(&good.provenance)),
+        ]);
+        let r = invoke(&mut p.shell, &mut p.layer, "workspace.set", &args).expect("sent");
+        assert!(matches!(r.status, Status::Completed(_) | Status::Committed(_)), "{r:?}");
+    };
+    write_record(&mut p, bad_reports);
+    drop(p);
+
+    let mut p = exported_disk_panel(&folder, true);
+    let entry = items(at(p.host.restored(), &["runs"]))
+        .iter()
+        .find(|r| text_at(r, &["run"]) == sha)
+        .expect("listed");
+    assert_eq!(text_at(entry, &["state"]), "not_available");
+    assert_eq!(text_at(entry, &["code"]), code::PERSISTENCE_FORMAT);
+
+    // Now overwrite `research.run/{sha}` with a non-text `group` (int): must also be rejected as PERSISTENCE_FORMAT.
+    let mut bad_group = base_payload;
+    if let Json::Object(ref mut map) = bad_group {
+        map.insert("group".to_owned(), Json::Int(42));
+    }
+    write_record(&mut p, bad_group);
+    drop(p);
+
+    let p = exported_disk_panel(&folder, true);
+    let entry = items(at(p.host.restored(), &["runs"]))
+        .iter()
+        .find(|r| text_at(r, &["run"]) == sha)
+        .expect("listed");
+    assert_eq!(text_at(entry, &["state"]), "not_available");
+    assert_eq!(text_at(entry, &["code"]), code::PERSISTENCE_FORMAT);
 }

@@ -739,8 +739,12 @@ impl ShellHost {
         Ok(rows)
     }
 
-    /// The mechanical digest results are judged against.
-    fn state_digest(&self) -> Option<String> {
+    /// The digest that the results of `owner` are judged against: the research session's data for a research job's, the
+    /// solve's mechanical state for every other.
+    fn state_digest(&self, owner: u32) -> Option<String> {
+        if owner == M6H_JOB_RESEARCH {
+            return crate::research::current(&self.research);
+        }
         self.turns.as_ref().map(|turns| turns.position().revision.digest.clone())
     }
 
@@ -837,9 +841,8 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             let jobs = shell.jobs()?;
-            let state = shell.state_digest();
             let results = shell.finished()?;
-            let results = results.iter().map(|row| row.json(state.as_deref(), false)).collect();
+            let results = results.iter().map(|row| row.json(shell.state_digest(row.owner).as_deref(), false)).collect();
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
                 ("jobs", Value::Array(jobs.iter().map(JobRow::json).collect())),
@@ -881,12 +884,11 @@ pub unsafe extern "C" fn m6h_job_result(
             let request = text(request, request_len, "request digest")?;
             let digest = text(digest, digest_len, "result digest")?;
             shell.settle_keys(true)?;
-            let state = shell.state_digest();
             let found = shell.finished()?.into_iter().rev().find(|row| row.named(command, request, digest));
             shell.answer = found.map_or_else(
                 || "null".to_owned(),
                 |row| {
-                    let mut answer = row.json(state.as_deref(), true);
+                    let mut answer = row.json(shell.state_digest(row.owner).as_deref(), true);
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }

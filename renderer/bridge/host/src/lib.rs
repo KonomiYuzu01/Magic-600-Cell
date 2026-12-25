@@ -74,7 +74,8 @@
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
 //!   recovery ([`turns`]); only a changed mechanical state reaches the adoption worker. The [`results`] module holds what
 //!   it finds: a receipt for each command, the jobs with their typed results, and the checker's record. The modules
-//!   [`services`], [`lifecycle`], [`research`] and [`overlay`] are the later packages' and answer "not installed".
+//!   [`services`], [`lifecycle`] and [`overlay`] are the later packages' and answer "not installed"; [`research`] is the
+//!   research session's (K2 P8).
 //!
 //! Calls: a handle is used by one thread at a time, as the core's context is (a `sa2_create` context takes no lock,
 //! and the caller serialises). Every function checks its pointers, catches a panic and answers a status code. A panic
