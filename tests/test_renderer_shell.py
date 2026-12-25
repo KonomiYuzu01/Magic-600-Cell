@@ -28,6 +28,7 @@ from test_d02_drawing import fixture_folder, workspace_fixture
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "renderer" / "shell"
 PROJECT = SHELL / "project"
+FRAME = ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui"
 
 
 def text(path: Path) -> str:
@@ -4100,7 +4101,7 @@ class OverlayShellTests(unittest.TestCase):
         module = text(ROOT / "renderer" / "bridge" / "host" / "src" / "overlay.rs")
         rust_exports = re.findall(r'#\[no_mangle\]\s*pub (?:unsafe )?extern "C" fn (m6h_overlay_[a-z_]+)\(', module)
         self.assertEqual(rust_exports, [
-            "m6h_overlay_open", "m6h_overlay_state", "m6h_overlay_lay",
+            "m6h_overlay_open", "m6h_overlay_state", "m6h_overlay_shown", "m6h_overlay_lay",
             "m6h_overlay_preview", "m6h_overlay_undo", "m6h_overlay_commit",
         ])
         self.assertEqual(csharp_list("OverlayExports", "HostLibrary.Overlay.cs"), rust_exports)
@@ -4108,6 +4109,7 @@ class OverlayShellTests(unittest.TestCase):
         for method, export in (
             ("public int OverlayOpen(IntPtr host, string folder, bool safeMode)", "m6h_overlay_open"),
             ("public int OverlayState(IntPtr host)", "m6h_overlay_state"),
+            ("public int OverlayShown(IntPtr host, string confirmation)", "m6h_overlay_shown"),
             ("public int OverlayLay(IntPtr host, string product)", "m6h_overlay_lay"),
             ("public int OverlayPreview(IntPtr host, string request, out ulong id)", "m6h_overlay_preview"),
             ("public int OverlayUndo(IntPtr host, out ulong id)", "m6h_overlay_undo"),
@@ -4139,9 +4141,37 @@ class OverlayShellTests(unittest.TestCase):
         self.assertFalse(json.loads((out / "launch.json").read_text(encoding="utf-8"))["safe_mode"])
         # It is the variable that the shell reads.
         self.assertIn('SafeModeVariable = "M600_SAFE_MODE"', text(PROJECT / "OverlaySession.cs"))
-        asked = self.between("Shell.cs", "private static bool SafeModeAsked()", ";")
-        self.assertIn('GetEnvironmentVariable(OverlaySession.SafeModeVariable) == "1"', asked)
-        self.assertIn("|| (OperatingSystem.IsWindows() && (GetAsyncKeyState(ShiftKey) & 0x8000) != 0)", asked)
+        asked = self.between("Shell.cs", "private bool SafeModeAsked()", ";")
+        self.assertIn("GetEnvironmentVariable(OverlaySession.SafeModeVariable), _shiftAtStart, PlatformKeys.ShiftHeld()", asked)
+
+    def test_shift_is_read_from_the_platform_at_the_start_and_before_the_file(self):
+        shell, keys = text(PROJECT / "Shell.cs"), text(PROJECT / "PlatformKeys.cs")
+        self.assertIn("private readonly bool? _shiftAtStart = PlatformKeys.ShiftHeld();", shell)
+        self.assertNotIn("GetAsyncKeyState", shell)
+        # Without Windows or its library the key is unknown, and the program starts normally.
+        held = self.between("PlatformKeys.cs", "public static bool? ShiftHeld()", "\n    }\n")
+        self.assertLess(held.index("if (!OperatingSystem.IsWindows())"), held.index("GetAsyncKeyState(VkShift)"))
+        self.assertIn("catch (Exception failure) when (failure is DllNotFoundException or EntryPointNotFoundException)", held)
+        self.assertEqual(held.count("return null;"), 2)
+        self.assertIn("VkShift = 0x10", keys)
+
+    def test_the_own_changes_have_one_number_and_one_list_and_a_drag_has_its_line(self):
+        adapter, frame, drag = text(PROJECT / "ShellAdapters.Overlay.cs"), text(FRAME / "ChromeFrame.cs"), text(FRAME / "PaneDrag.cs")
+        self.assertIn("(own.Count > 0, OwnChanges.Chip(own), OwnChanges.Tip(own, Standing))", adapter)
+        for joint in ("seat.Frame.Rebuilt {} Count;", "seat.Frame.Recoloured {} Count;", "Session.Changed {} Count;", "seat.Frame.Dragged {} Session.Dragged;"):
+            for way in ("+=", "-="):
+                self.assertEqual(adapter.count(joint.format(way)), 1, joint.format(way))
+        # Keep and put back are the solver's press, by the row that the palette runs too.
+        self.assertIn("_sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));", adapter)
+        # Safe mode stays on the screen after its notice is gone.
+        self.assertIn('SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine)', adapter)
+        # A drop and both kinds of divider tell of the drag.
+        self.assertEqual((frame.count("split.DragEnded += () =>"), frame.count("TellDrag(split);")), (2, 2))
+        self.assertIn("frame.DragBegins();\n        bool dropped = Release(drop);\n        frame.DragEnds();\n        return dropped;", drag)
+        # The key sets are laid over the keys that the program ships, not over the solver's.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertLess(chrome.index("Keymap shippedKeys = keymap;"), chrome.index("keymap = laid.Keys;"))
+        self.assertIn('KeySets.Load(Path.Combine(folder, "keymaps"), registry, shippedKeys).Presets', chrome)
 
     def between(self, name: str, start: str, end: str) -> str:
         """The part of a source of the shell from `start`, which it has once, to the `end` after it."""
@@ -4191,6 +4221,16 @@ class OverlayShellTests(unittest.TestCase):
         # A run that asks for a customisation is prepared, and is never taken for a word of twists.
         shown = self.between("Editor/EditorPanel.cs", "private void Shown(JsonElement run)", 'run.GetProperty("word")')
         self.in_order(shown, 'run.TryGetProperty("customisation", out var changes)', "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
+
+    def test_a_layout_is_confirmed_by_a_picture_of_the_built_frame(self):
+        # When it is confirmed is K2C2LayoutIsConfirmedOnceItIsShown's; here is what tells the window of a picture.
+        adapter = text(PROJECT / "ShellAdapters.Overlay.cs")
+        self.in_order(adapter, "RenderingServer.FramePostDraw += Session.Drawn;", "RenderingServer.FramePostDraw -= Session.Drawn;")
+        self.assertIn("bool IOverlayWindow.Built => Frame.Built;", adapter)
+        self.assertIn("public bool Built => !dirty;", text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        calls = {path.name: text(path).count("OverlayShown(") for path in PROJECT.rglob("*.cs")}
+        self.assertEqual({name: count for name, count in calls.items() if count},
+                         {"HostLibrary.Overlay.cs": 1, "ShellAdapters.Overlay.cs": 1})
 
     def test_a_preview_ends_with_its_session(self):
         switched = self.between("Shell.Results.cs", "private void Switched(ulong revision)", "\n    }\n")

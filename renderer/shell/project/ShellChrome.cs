@@ -267,9 +267,11 @@ public sealed class ShellChrome
         // every row is known. The row that prepares a waiting change again is a draft row beside them. A frame without the
         // core has no host to ask: it opened the file and went again.
         var overlay = ShellAdapters.Overlay.Session;
+        Keymap shippedKeys = keymap;
         if (live && overlay.Lay(workspaces, keymap, registry, look) is { } laid)
         {
             registry.Add(new ChromeCommand(OverlaySession.RetryRow, OverlaySession.RetryLabel, "view", ["any"], OverlaySession.RetryHelp));
+            foreach (ChromeCommand row in OwnChanges.Rows) registry.Add(row);
             keymap = laid.Keys;
             frame.TakeWorkspaces(laid.Layouts, laid.Show);
             appearance.Edit(a => a.Restore(overlay.Look), true, true);
@@ -360,6 +362,7 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         palette.DraftRows.Add(OverlaySession.RetryRow);
+        palette.DraftRows.UnionWith(OwnChanges.Rows.Select(row => row.Id));
         frame.Overlays.AddChild(palette);
         // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
         // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
@@ -808,7 +811,8 @@ public sealed class ShellChrome
             Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)).With(overlay),
                 FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); },
                     v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }).With(overlay))).CallDeferred();
-            if (turns != null) ShellAdapters.Overlay.Bind(new OverlayChrome(appearance, TakeLaidKeys, tracker, ((ISessionHost)turns).SettleKeys, turns.TakeReceipts));
+            if (turns != null) ShellAdapters.Overlay.Bind(new OverlayChrome(appearance, TakeLaidKeys, tracker, ((ISessionHost)turns).SettleKeys, turns.TakeReceipts,
+                () => keymap, () => keySets?.Name, UseKeySet, KeySets.Load(Path.Combine(folder, "keymaps"), registry, shippedKeys).Presets));
         }
         gallery.Asked += what =>
         {

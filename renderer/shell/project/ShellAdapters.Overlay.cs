@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using Magic600.Chrome;
 
@@ -23,9 +24,11 @@ internal interface IOverlayAdapter : IShellAdapter
     void Bind(OverlayChrome chrome);
 }
 
-/// <summary>The appearance's panel, the change of every reader of the keys, the layout history, and the session's keys and
-/// receipts, which a commit settles and reads.</summary>
-internal sealed record OverlayChrome(AppearancePanel Appearance, Action<Keymap> TakeKeys, LayoutTracker Tracker, Action SettleKeys, Action TakeReceipts);
+/// <summary>The appearance's panel, the change of every reader of the keys, the layout history, the session's keys and
+/// receipts, which a commit settles and reads, the keys in force, the key set in use with its change, and every key set over the
+/// keys that the program ships.</summary>
+internal sealed record OverlayChrome(AppearancePanel Appearance, Action<Keymap> TakeKeys, LayoutTracker Tracker, Action SettleKeys, Action TakeReceipts,
+    Func<Keymap> Keys, Func<string?> KeySet, Action<string> UseKeySet, IReadOnlyDictionary<string, Keymap> KeySets);
 
 internal static partial class ShellAdapters
 {
@@ -36,6 +39,9 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
 {
     private AdapterSeat? _seat;
     private OverlayChrome? _chrome;
+    // The number of the solver's own changes in the top bar, and the list that it opens.
+    private Button? _number;
+    private OwnChangesSheet? _sheet;
 
     public OverlaySession Session { get; private set; } = new(null);
     public string? Missing => Session.Missing;
@@ -56,7 +62,54 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         }
         _seat = seat;
         seat.Feed.Received += Session.Received;
+        // After the present: a layout is confirmed once a picture of it is on the screen.
+        RenderingServer.FramePostDraw += Session.Drawn;
+        seat.Frame.Dragged += Session.Dragged;
         Session.Attach(this);
+        if (Session.SafeMode)
+        {
+            PanelContainer safe = SessionWidgets.Chip(seat.Frame, OwnChanges.SafeChip, "severity.warning", OverlaySession.SafeModeLine);
+            safe.Name = "SafeModeChip";
+            First(safe);
+        }
+        if (Session.Off is not null)
+        {
+            return;
+        }
+        _number = ChromeWidgets.Tool("", OwnChanges.Title);
+        _number.Name = "OwnChangesNumber";
+        _number.Pressed += () => _seat?.Run(OwnChanges.OpenRow, null, UserEvent.Click(OwnChanges.OpenRow));
+        First(_number);
+        _sheet = new OwnChangesSheet(() => seat.Frame.Tokens);
+        _sheet.Asked += (row, place) => _seat?.Run(row, place, UserEvent.Click(row));
+        seat.Frame.Overlays.AddChild(_sheet);
+        // A change by hand has the frame built or painted again; keep, put back and the host's word are the session's.
+        seat.Frame.Rebuilt += Count;
+        seat.Frame.Recoloured += Count;
+        Session.Changed += Count;
+        Count();
+    }
+
+    private void First(Control tool)
+    {
+        _seat!.Frame.BarTools.AddChild(tool);
+        _seat.Frame.BarTools.MoveChild(tool, 0);
+    }
+
+    private string? Standing => Session.State == OverlaySession.InUse ? null : Session.State;
+
+    private void Count()
+    {
+        if (_seat is null || _number is null || !GodotObject.IsInstanceValid(_number))
+        {
+            return;
+        }
+        var own = Session.Own();
+        (_number.Visible, _number.Text, _number.TooltipText) = (own.Count > 0, OwnChanges.Chip(own), OwnChanges.Tip(own, Standing));
+        if (GodotObject.IsInstanceValid(_sheet))
+        {
+            _sheet!.Refresh(own, Standing);
+        }
     }
 
     public void Detach()
@@ -64,8 +117,14 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         if (_seat is { } seat)
         {
             seat.Feed.Received -= Session.Received;
+            RenderingServer.FramePostDraw -= Session.Drawn;
+            seat.Frame.Dragged -= Session.Dragged;
+            seat.Frame.Rebuilt -= Count;
+            seat.Frame.Recoloured -= Count;
+            Session.Changed -= Count;
         }
         Session.Detach();
+        (_number, _sheet) = (null, null);
         _seat = null;
         _chrome = null;
     }
@@ -77,17 +136,24 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
     // The window, while it is attached.
     private ChromeFrame Frame => _seat!.Frame;
     string IOverlayWindow.Layout => Frame.Workspace;
+    bool IOverlayWindow.Built => Frame.Built;
     WorkspaceSet IOverlayWindow.Layouts => Frame.Workspaces;
     FrameModel IOverlayWindow.Model => Frame.Model;
     LayoutKeeps? IOverlayWindow.Keeps => Frame.Keeps;
     LayoutPreviews? IOverlayWindow.Previews => Frame.Previews;
     Appearance IOverlayWindow.Look => _chrome!.Appearance.Look;
     LayoutTracker IOverlayWindow.Tracker => _chrome!.Tracker;
+    Keymap IOverlayWindow.Keys => _chrome!.Keys();
+    string? IOverlayWindow.KeySet => _chrome!.KeySet();
+    IReadOnlyDictionary<string, Keymap> IOverlayWindow.KeySets => _chrome!.KeySets;
     SessionFeed IOverlayWindow.Feed => _seat!.Feed;
     bool IOverlayWindow.Warned => Frame is { Message: not null, MessageWarns: true };
     void IOverlayWindow.TakeLayouts(WorkspaceSet layouts, string? show) => Frame.TakeWorkspaces(layouts, show);
     void IOverlayWindow.TakeKeys(Keymap keys) => _chrome!.TakeKeys(keys);
     void IOverlayWindow.TakeLook(string stored) => _chrome!.Appearance.Edit(a => a.Restore(stored), true, true);
+    void IOverlayWindow.UseKeySet(string name) => _chrome!.UseKeySet(name);
+    void IOverlayWindow.ResetLayout(string id) => Frame.ResetWorkspace(id);
+    void IOverlayWindow.ShowOwn() => _sheet?.Show(Session.Own(), Standing);
     void IOverlayWindow.SettleKeys() => _chrome!.SettleKeys();
     void IOverlayWindow.TakeReceipts() => _chrome!.TakeReceipts();
     SentCall IOverlayWindow.Send(string row, string args, UserEvent? asked) => _seat!.Send(row, args, asked);
@@ -102,6 +168,7 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
         public int Lay(string product) => library.OverlayLay(host, product);
         public int Preview(string request, out ulong id) => library.OverlayPreview(host, request, out id);
         public int Commit(ulong id) => library.OverlayCommit(host, id);
+        public int Shown(string confirmation) => library.OverlayShown(host, confirmation);
         public string Answer() => library.Answer(host);
         public string LastError() => library.LastError(host);
     }

@@ -256,11 +256,11 @@ public partial class Shell : Control
     private static string? FrameFolder() =>
         System.Environment.GetEnvironmentVariable("M600_CHROME") == "1" ? ShellChrome.DesignFolder() : null;
 
-    /// <summary>K2 C1: safe mode, asked for by launch.py --safe-mode or by Shift held while the window starts. The key is read
-    /// from Windows, because Godot knows only the keys that were pressed since its window came up.</summary>
-    private static bool SafeModeAsked() =>
-        System.Environment.GetEnvironmentVariable(OverlaySession.SafeModeVariable) == "1"
-        || (OperatingSystem.IsWindows() && (GetAsyncKeyState(ShiftKey) & 0x8000) != 0);
+    /// <summary>K2 C1, C2: safe mode, asked for by launch.py --safe-mode or by Shift held from the start on: down when the shell
+    /// is made, and still down when the solver's file would be read, before the first picture.</summary>
+    private readonly bool? _shiftAtStart = PlatformKeys.ShiftHeld();
+    private bool SafeModeAsked() =>
+        OverlaySession.AsksSafeMode(System.Environment.GetEnvironmentVariable(OverlaySession.SafeModeVariable), _shiftAtStart, PlatformKeys.ShiftHeld());
 
     /// <summary>ADR-D01.41: the rotation link the frames mark: none without Local, else whether Local is linked.</summary>
     internal bool? RotationLinked => _localOpen ? D02.ShellLocal.Linked : null;
@@ -1866,11 +1866,6 @@ public partial class Shell : Control
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr window, int command);
-
-    private const int ShiftKey = 0x10; // VK_SHIFT
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int key);
 
     /// <summary>D02-CU-01: polls the close's worker from outside the shell's subtree, which no longer processes.</summary>
     private sealed partial class CloseWatch : Node

@@ -19,6 +19,6 @@
     <Compile Include="../app/LL5/PaletteDisplay.cs" Link="LL5PaletteDisplay.cs" />
     <Compile Include="../app/LL5/CostDisplay.cs" Link="LL5CostDisplay.cs" />
     <Compile Include="../app/LL8/ShotManifest.cs" Link="LL8ShotManifest.cs" />
-    <Compile Include="../../../renderer/shell/project/OverlaySession.cs" Link="OverlaySession.cs" />
+    <Compile Include="../../../renderer/shell/project/OverlaySession*.cs" LinkBase="Shell" />
   </ItemGroup>
 </Project>

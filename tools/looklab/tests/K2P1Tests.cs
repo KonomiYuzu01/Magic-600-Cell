@@ -572,7 +572,7 @@ internal static partial class Program
     {
         string calls = Repo("renderer/shell/project/ShellChrome.cs") + Repo("renderer/shell/project/Shell.cs") + Repo("renderer/shell/project/Shell.Results.cs"), shared = Repo("renderer/shell/project/ShellAdapters.cs");
         Check(shared.Contains("string? Missing => ShellAdapters.NotBuilt;", StringComparison.Ordinal), "the default does not say that a package is not in this build");
-        foreach (string call in new[] { "ShellAdapters.Owner(", "ShellAdapters.Lifecycle.Start(", ".Closing(library, _host)", ".Attach(seat)", ".Step(adopted)", ".Detach()", ".Views(views.Global", "ShellAdapters.Laid?.Look(", "ShellAdapters.Laid?.Layouts(", "ShellAdapters.Laid?.Keys(" })
+        foreach (string call in new[] { "ShellAdapters.Owner(", "ShellAdapters.Lifecycle.Start(", ".Closing(library, _host)", ".Attach(seat)", ".Step(adopted)", ".Detach()", ".Views(views.Global", "overlay.Lay(workspaces, keymap, registry, look)", "keymap = laid.Keys;", "frame.TakeWorkspaces(laid.Layouts, laid.Show);" })
             Check(calls.Contains(call, StringComparison.Ordinal), "nothing calls " + call);
         string head = Repo("renderer/shell/project/Shell.cs").Split("public partial class Shell")[0];
         foreach (string package in new[] { "Lifecycle", "Services", "Research", "Overlay" })

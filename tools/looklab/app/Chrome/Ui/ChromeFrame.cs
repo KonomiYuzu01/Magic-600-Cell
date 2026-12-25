@@ -605,6 +605,13 @@ public sealed partial class ChromeFrame : Control
     // The pointer makes the step that follows (a drop that ends a drag): it is not named.
     public void PointerActs() { if (changes != null) changes.Pointer = true; }
 
+    // K2 C2: a pane that was dropped, or a divider that was let go, changed the arrangement; it is told once for each drag.
+    public event Action? Dragged;
+    private string? dragFrom;
+    internal void DragBegins() => dragFrom = Model.Store();
+    internal void DragEnds() { string? from = dragFrom; dragFrom = null; if (from != null && Model.Store() != from) Safe.Raise(Dragged); }
+    private void TellDrag(SplitContainer split) { split.DragStarted += DragBegins; split.DragEnded += DragEnds; }
+
     public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);
 
     private void ShowLayoutMarks()
@@ -935,6 +942,8 @@ public sealed partial class ChromeFrame : Control
     }
 
     public void Invalidate() => dirty = true;
+    // Whether the frame stands as it was last told to: its next picture shows the layout in use.
+    public bool Built => !dirty;
     public void Flush() { if (dirty) Build(); }
 
     // The most of the window's width one side dock's panel takes (owner, 26 November 2026: the pair always fits).
@@ -1343,6 +1352,7 @@ public sealed partial class ChromeFrame : Control
         }
         else split.AddChild(Local);
         split.DragEnded += () => { if (!Model.SetPairArrangement(Model.PairArrangement, Math.Clamp(Ratio(split), .2, .8))) dirty = true; };
+        TellDrag(split);
         int icon = Tokens.Px("icon.small");
         Button arrange = ChromeWidgets.Tool("", side ? "Stack Global over Local" : "Put Global and Local side by side"); ChromeIcons.Apply(arrange, side ? "pair.stacked" : "pair.side", icon);
         arrange.Pressed += () => Model.SetPairArrangement(side ? "stacked" : "side", Model.PairRatio);
@@ -1369,6 +1379,7 @@ public sealed partial class ChromeFrame : Control
             a.SizeFlagsStretchRatio = (float)node.Ratio; b.SizeFlagsStretchRatio = (float)(1 - node.Ratio);
             split.AddChild(a); split.AddChild(b);
             split.DragEnded += () => Model.Resize(node, Ratio(split));
+            TellDrag(split);
             return split;
         }
         if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }

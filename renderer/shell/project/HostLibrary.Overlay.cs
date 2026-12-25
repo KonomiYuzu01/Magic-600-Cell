@@ -21,7 +21,7 @@ public sealed unsafe partial class HostLibrary
         "m6h_overlay_commit",
     };
 
-    /// <summary>The name of the first missing overlay export, or null when all six exports are resolved.</summary>
+    /// <summary>The name of the first missing overlay export, or null when every one is resolved.</summary>
     public string? MissingOverlayExport()
     {
         foreach (var name in OverlayExports)
@@ -84,8 +84,8 @@ public sealed unsafe partial class HostLibrary
     }
 
     /// <summary>
-    /// Prepares a preview of an overlay file, a script's customisation request, or <c>{"retry": true}</c>, without
-    /// writing anything. Writes the preview id to <paramref name="id"/> and the diff JSON to <see cref="Answer"/>.
+    /// Prepares a preview of an overlay file, of what a run asked for (<c>{"run", "layout"}</c>), or
+    /// <c>{"retry": true}</c>, without writing anything. Writes the preview id to <paramref name="id"/> and the diff JSON to <see cref="Answer"/>.
     /// </summary>
     public int OverlayPreview(IntPtr host, string request, out ulong id)
     {
@@ -107,6 +107,25 @@ public sealed unsafe partial class HostLibrary
     }
 
     /// <summary>
+    /// Confirms that the frame has shown the layout of an answer: <paramref name="confirmation"/> is
+    /// <c>{"layout", "token"}</c>, both as they were delivered. Writes the state JSON to <see cref="Answer"/>, as
+    /// <see cref="OverlayState"/> does.
+    /// </summary>
+    public int OverlayShown(IntPtr host, string confirmation)
+    {
+        if (!_exports.TryGetValue("m6h_overlay_shown", out var fn))
+        {
+            return Unavailable;
+        }
+        var bytes = Encoding.UTF8.GetBytes(confirmation);
+        fixed (byte* ptr = bytes)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)fn)(
+                host, bytes.Length == 0 ? null : ptr, (nuint)bytes.Length);
+        }
+    }
+
+    /// <summary>
     /// Prepares a preview returning to the overlay before the last write. Writes the preview id to
     /// <paramref name="id"/> and the diff JSON to <see cref="Answer"/>.
     /// </summary>
@@ -125,7 +144,7 @@ public sealed unsafe partial class HostLibrary
 
     /// <summary>
     /// Commits the confirmed preview <paramref name="id"/>, puts it in force, and writes the laid answer (with
-    /// <c>layout</c> when named) to <see cref="Answer"/>.
+    /// <c>layout</c> and <c>token</c> when it shows one) to <see cref="Answer"/>.
     /// </summary>
     public int OverlayCommit(IntPtr host, ulong id)
     {
