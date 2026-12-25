@@ -1,0 +1,2343 @@
+"""The driver of K2's solver-agent runs (renderer/shell/k2_reference: driver.py, record.py, window.py, surroundings.py, paid.py, serve.py,
+play.py, cards.py, tools.json), played by scripted models on the stand-ins of fakes.py: no window, no input, no network, no model.
+The spending ledger is a temporary one, and time passes only where a test lets it, except with the processes of the subscription's
+channel. R3-01 to R3-14 are the findings of the driver's third read, R4-01 to R4-19 those of the fourth, R5-1 to R5-5 those of the
+fifth. Standard library only.
+"""
+import ast
+import contextlib
+import copy
+import http.client
+import io
+import itertools
+import json
+import os
+import queue
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import zlib
+from pathlib import Path
+from unittest import mock
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+FOLDER = ROOT / "renderer" / "shell" / "k2_reference"
+sys.path[:0] = [str(FOLDER), str(ROOT / "tests")]
+
+import cards  # noqa: E402
+import check  # noqa: E402
+import driver  # noqa: E402
+import fakes  # noqa: E402
+import fixtures  # noqa: E402
+import paid  # noqa: E402
+import play  # noqa: E402
+import record  # noqa: E402
+import serve  # noqa: E402
+import solve_test  # noqa: E402
+import spend  # noqa: E402
+import surroundings  # noqa: E402
+import window  # noqa: E402
+from driver import DONE, NOTHING, PART, Exited, Stop  # noqa: E402
+
+TASKS, SCRIPTS = check.load_all()
+TASK = {task["id"]: task for task in TASKS["tasks"]}
+NAMES = {"M3": {"X": "piece 12", "Z": "piece 40", "the two buffer places": "place 3 and place 9"}, "M5": {"Q": "piece 7"},
+         "M9": {"the archive manifest": "small.c600.json", "the claim files": "one.json and two.json and three.json"},
+         "M10": {"the two logs": "first.c600log and second.c600log"}, "M11": {"this control": "Rank"}}
+# The reasons after which the whole run stops (packet.md, section 6), written out and not taken from the driver.
+RUN_STOPS = {"sample data", "wrong identity", "damaged evidence", "private text in reach", "budget refused", "run stopped by the ledger",
+             "channel failure", "keys still down", "program still runs", "interrupted", "driver died"}
+NUMBERS = itertools.count(1)  # no two replies have the same id
+SECRET = "Ada Lovelace"  # what the private list of these tests holds
+FAKE = "sk-fake-5e1f0d"  # stands for an API key
+
+
+def start(task="M1", **more):
+    """The start state of a task, as fixtures.py and the unit's file give it."""
+    return {"named": NAMES.get(task, {}), "history": 3, "practice_fixture": "M6/practice/fixture.json" if task == "M6" else None,
+            "ready": {"build": fakes.READY["build"], "session": fakes.READY["session"], "services": ["engine"]}} | more
+
+
+def press(key, *held):
+    return {"do": "press", "key": key, "with": list(held)}
+
+
+def click(x=10, y=20, button="left"):
+    return {"do": "click", "x": x, "y": y, "button": button}
+
+
+def act(*actions):
+    return ["act", {"actions": list(actions)}]
+
+
+def finish(words="I see one turn."):
+    return ["finish", {"statement": words}]
+
+
+CLOSE = press("F4", "Alt")
+HOLD = {"do": "hold", "key": "Shift"}, press("U"), {"do": "release", "key": "Shift"}
+
+
+def used(number, name="act", given=None):
+    """A call with an id of its own, as a block of a reply."""
+    return {"type": "tool_use", "id": f"toolu_{number}", "name": name, "input": act(press("U"))[1] if given is None else given}
+
+
+class Died(BaseException):
+    """The driver's process ends here, and nothing of it runs any more."""
+
+
+class Case(unittest.TestCase):
+    """Every test has a folder with one unit's world and evidence."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # a client's server may live a moment longer
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name).resolve()
+        self.world, self.clock = self.folder / "world", fakes.Clock()
+        for patch in (mock.patch.object(spend, "LEDGER", self.folder / "spend" / "ledger.jsonl"), mock.patch.object(record.os, "fsync"),
+                      mock.patch.object(time, "time", self.clock.time)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def unit(self, task="M1", faults=None, limits=None, state=None, ready=None, clock=None, **more):
+        """A unit on this test's folder, as a driver begins it that finds there what the ones before left."""
+        clock = clock or self.clock
+        self.program = fakes.Program(self.world, clock, faults, **(ready or {}))
+        view = check.solver_view(TASK[task])
+        view["limits"] = view["limits"] | (limits or {})
+        evidence, self.gone = record.Evidence(self.folder / "evidence", self.world, self.folder / "units" / "unit.json"), False
+        real = evidence.put
+
+        def put(kind, **fields):
+            if self.gone:
+                raise Died
+            return real(kind, **fields)
+        evidence.put = put
+        return driver.Unit(f"run1/{task}/1", view, "You know the keys", state or start(task), self.program, evidence, clock=clock, **more)
+
+    def die(self):
+        """The driver's process ends here, and writes nothing any more."""
+        self.gone = True
+        raise Died
+
+    def answer(self, unit, turn):
+        """What the unit says to a reply: the next message, or the answer to its first call."""
+        whole = fakes.reply([turn] if isinstance(turn, list) and turn and isinstance(turn[0], str) else turn, next(NUMBERS))
+        said = unit.decide(whole)
+        if said is not None:
+            return unit.tell(said)
+        return [unit.serve(block["id"])[0] for block in whole["content"] if block["type"] == "tool_use"][0]
+
+    def play(self, unit, *turns, ask=None):
+        """Plays the turns on the port itself; `told` is then every message to the solver, the prompt first."""
+        self.told = [unit.prompt]
+
+        def talk():
+            self.told.append(unit.begin())
+            for turn in turns:
+                self.told.append(self.answer(unit, turn))
+        return unit.played(talk, ask)
+
+    def hidden(self, *said):
+        """The fake key stands in no file of this test and in nothing of what was said."""
+        for path in self.folder.rglob("*"):
+            if path.is_file() and path.name != "lock":
+                self.assertNotIn(FAKE.encode(), path.read_bytes(), path.name)
+        for text in said:
+            self.assertNotIn(FAKE, text)
+
+    def rows(self, *kinds):
+        return [row for row in record.read(self.folder / "evidence")[0] if not kinds or row["kind"] in kinds]
+
+    def ends(self, result, reason, kind=None):
+        """The unit has this one end, and its evidence says so and is whole."""
+        self.assertEqual(result["reason"], reason, result)
+        self.assertEqual(result["stops_run"], reason in RUN_STOPS and result["class"] != "paused", result)
+        self.assertEqual(result["class"], kind or driver.REASONS[reason][0])
+        if result["head"]:
+            rows, _, _ = record.read(self.folder / "evidence", result["head"])
+            self.assertEqual((rows[-1]["kind"], rows[-1]["reason"], rows[-1]["class"]), ("result", reason, result["class"]))
+        self.assertFalse(self.program.running)
+        self.assertEqual(self.program.down, [])
+
+
+class Tools(Case):
+    def test_the_schemas_are_strict_and_closed(self):
+        self.assertEqual([(tool["name"], tool["strict"]) for tool in driver.TOOLS.values()], [("act", True), ("finish", True), ("note", True)])
+
+        def look(schema):
+            if schema.get("type") == "object":
+                self.assertIs(schema["additionalProperties"], False)
+                self.assertEqual(schema["required"], list(schema["properties"]))
+            # What strict schemas may not hold (bounds are the driver's to check).
+            self.assertLessEqual(set(schema), {"type", "properties", "required", "additionalProperties", "description", "enum", "items",
+                                               "minItems", "anyOf", "$ref", "$defs"})
+            for one in [*schema.get("properties", {}).values(), *schema.get("anyOf", []), *schema.get("$defs", {}).values(),
+                        *([schema["items"]] if "items" in schema else [])]:
+                look(one)
+        for tool in driver.TOOLS.values():
+            look(tool["input_schema"])
+            self.assertLess(len(tool["description"]), 2_048)  # the subscription's client cuts a longer one
+
+    def test_the_words_say_the_drivers_numbers(self):
+        said = json.dumps(list(driver.TOOLS.values()))
+        self.assertEqual((driver.ACTIONS, window.SIZE), (8, (1280, 720)))
+        for words in ("one to eight", "from 0 to 1279", "from 0 to 719", f"at most {driver.TEXT} characters", f"at most {driver.NOTE} characters"):
+            self.assertIn(words, said)
+
+    def test_every_key_can_be_pressed(self):
+        keys = set(driver.TOOLS["act"]["input_schema"]["$defs"]["key"]["enum"])
+        for binding in solve_test.load_json(check.KEYMAP)["bindings"]:
+            self.assertLessEqual(set(binding["key"].split("+")), keys)
+        self.assertEqual(set(window.SCAN), keys)
+
+
+class Packet(unittest.TestCase):
+    def test_the_contract_has_every_end_of_a_unit_in_its_place(self):
+        section = (FOLDER / "packet.md").read_text(encoding="utf-8").split("## 6. Stop rules", 1)[1].split("## 7.", 1)[0]
+        found = {}
+        for line in section.splitlines():
+            if line.startswith("| ") and '"' in line:
+                kinds, unit, run = line.split("|")[1:4]
+                for stops_run, reasons in ((False, unit), (True, run)):
+                    found |= {reason: (kinds.split(", "), stops_run) for reason in re.findall('"([^"]+)"', reasons)}
+        self.assertEqual(set(found), set(driver.REASONS))
+        for reason, (kind, stops_run) in driver.REASONS.items():
+            self.assertIn(kind, " ".join(found[reason][0]).split(), reason)
+            self.assertEqual(found[reason][1], stops_run, reason)
+
+    def test_r5_4_the_contract_wants_a_look_at_what_the_client_says_itself(self):
+        section = (FOLDER / "packet.md").read_text(encoding="utf-8").split("No unit of a formal run starts before", 1)[1].split("## 3.", 1)[0]
+        self.assertTrue(any(line.startswith("| ") and "adds to a conversation" in line and "address of its account" in line
+                            for line in section.splitlines()))
+
+    def test_the_contract_says_the_drivers_numbers(self):
+        packet = " ".join((FOLDER / "packet.md").read_text(encoding="utf-8").split())
+        for words in (f"{driver.SIZE[0]} x {driver.SIZE[1]} pixels", f"x from 0 to {driver.SIZE[0] - 1} and y from 0 to {driver.SIZE[1] - 1}",
+                      f"more than {driver.TEXT:,} characters", f"at most {driver.NOTE:,} characters",
+                      "30, 60 and 90 seconds, and the fourth loss in a row"):
+            self.assertIn(words, packet)
+        self.assertEqual(([paid.PACE * lost for lost in range(1, paid.LOST + 1)], driver.ACTIONS, window.REST, window.CLOSE),
+                         ([30, 60, 90], 8, 3, 60))
+
+
+class Openings(Case):
+    def test_every_opening_is_clean_and_comes_from_the_real_cards(self):
+        commands = re.compile(r"(?<![\w.])(?:%s)(?!\w|\.\w)" % "|".join(map(re.escape, check.Table().rows)))
+        public = check.public_forms(SCRIPTS)
+        for name, task in TASK.items():
+            text = driver.opening(check.solver_view(task), cards.cards(task["level"]), start(name))
+            self.assertNotRegex(text, r"\{(brief|cards of your level|n)\}|[0-9a-f]{64}|\bM\d+\b")
+            self.assertIsNone(commands.search(text), name)
+            self.assertFalse([other for other, one in TASK.items() if other != name and one["brief"] in text], name)
+            for key, value in start(name)["named"].items():
+                self.assertIn(f"\n{key}: {value}\n", text)
+                text = text.replace(value, "")  # one of M9's files is also an input that its script names
+            self.assertFalse([script["id"] for script in SCRIPTS if check.leaks(script, text, public)], name)
+            self.assertEqual("What you know: No prior lessons. Use only" in text, name in ("M1", "M11"), name)
+
+    def test_r3_14_the_names_are_bare_and_as_many_as_the_task_says(self):
+        def names(task, **more):
+            return driver.opening(check.solver_view(TASK[task]), "", start(task, named=NAMES[task] | more))
+        for task, field, bad in (
+                ("M10", "the two logs", ("one.c600log", "one.c600log and one.c600log", "one and two and three", " and two", "one and  two",
+                                         "logs/one and two", "C:one and two", "", None, "one\nand two")),
+                ("M9", "the archive manifest", ("a.json and b.json", "folder\\a.json", " a.json", "")),
+                ("M9", "the claim files", ("one.json", "one.json and one.json"))):
+            names(task)
+            for text in bad:
+                with self.subTest(field, text=text), self.assertRaisesRegex(Stop, "fixture"):
+                    names(task, **{field: text})
+        for state in ({"named": {}}, {"named": {"Q": "piece 7", "R": "x"}}, {"history": True}, {"history": None}, {"practice_fixture": "p"}):
+            with self.assertRaisesRegex(Stop, "fixture"):
+                driver.opening(check.solver_view(TASK["M5"]), "", start("M5", **state))
+
+    def test_each_level_that_has_public_cards_gets_them(self):
+        levels, _ = solve_test.ladder()
+        for level in set(check.LEVELS) - {"newcomer"}:
+            text = cards.cards(level)
+            for name in solve_test.PROFILES[level]["passed"]:
+                self.assertIn(levels[name]["card"], text)
+            self.assertNotRegex(text, r"\[\[|\]\]")
+        self.assertIn("\nSticker slot: A fixed place for one sticker;", cards.cards("practitioner"))
+        self.assertNotIn("\nFree mode: ", cards.cards("expert"))  # it never reaches the interface
+
+    def test_only_a_newcomer_has_no_card(self):
+        self.assertEqual(cards.cards("newcomer"), "")
+        for level in ("novice", "master", ""):
+            self.assertRaises(LookupError, cards.cards, level)
+
+
+class Turns(Case):
+    def test_a_whole_unit(self):
+        result = self.play(self.unit(), act(press("U"), press("R", "Ctrl")), finish())
+        self.ends(result, "finish", "finished")
+        prompt, first, second = self.told
+        self.assertTrue(prompt.startswith("You are using a desktop program for a twisty puzzle. Your goal: I want to see what one turn"))
+        self.assertIn("What you know: You know the keys. Use only", prompt)
+        self.assertIn("The first 3 move history entries", prompt)
+        self.assertEqual((fakes.shown(first[0]), first[1]), ("", "Left: 15 decisions, 80 actions, 14 minutes."))
+        self.assertEqual((fakes.shown(second[0]), second[1]), ("U Ctrl+R", "1 done; 2 done.\nLeft: 14 decisions, 78 actions, 14 minutes."))
+        self.assertEqual((result["used"], result["refused"], result["note"]), ({"decisions": 2, "actions": 2}, 0, "I see one turn."))
+        self.assertEqual([row["kind"] for row in self.rows()], [
+            "began", "opened", "seen", "told", "decision", "input", "became", "input", "became", "seen", "moment", "told", "decision", "seen",
+            "end", "closed", "sealed", "result"])
+
+    def test_a_list_that_is_not_allowed_does_nothing(self):
+        many, hold, let = [press("U")] * 9, {"do": "hold", "key": "Shift"}, {"do": "release", "key": "Shift"}
+        lists = [
+            ([], "one to 8"), (many, "one to 8"), ([press("U")] * 7, "more actions than are left"),
+            ([press("Tab", "Alt")], "leaves the program"), ([press("Escape", "Alt")], "leaves the program"),
+            ([press("Space", "Alt")], "leaves the program"), ([press("Escape", "Ctrl", "Shift")], "leaves the program"),
+            ([{"do": "hold", "key": "Alt"}, press("Tab"), {"do": "release", "key": "Alt"}], "action 2 leaves the program"),
+            ([hold, press("U")], "Shift is held and never released"), ([let], "not held"), ([hold, hold, let], "twice"),
+            ([hold, press("U", "Shift"), let], "twice"), ([press("U", "Ctrl", "Ctrl")], "twice"),
+            ([{"do": "type", "text": ""}], "types no text"), ([{"do": "type", "text": "x" * 1_001}], "more than 1000"),
+            ([hold, {"do": "type", "text": "x"}, let], "while a key is held"), ([{"do": "type", "text": "a\nb"}], "control character"),
+            ([{"do": "type", "text": "a\u202eb"}], "control character"), ([click(1280, 0)], "outside the picture"),
+            ([click(0, 720)], "outside the picture"), ([click(-1, 0)], "outside the picture"),
+            ([{"do": "drag", "x": 0, "y": 0, "to_x": 0, "to_y": 720}], "outside the picture"),
+            ([{"do": "scroll", "x": 0, "y": 0, "by": 0}], "bounds"), ([{"do": "scroll", "x": 0, "y": 0, "by": -11}], "bounds"),
+            ([{"do": "wait", "ms": 0}], "bounds"), ([press("U"), {"do": "wait", "ms": 60_001}], "action 2 has a number")]
+        unit = self.unit(limits={"decisions": 50, "actions": 6})
+        self.play(unit, *(act(*actions) for actions, _ in lists))
+        for (actions, words), told in zip(lists, self.told[2:], strict=True):
+            self.assertEqual(len(told), 1)  # no picture: nothing has changed
+            self.assertRegex(told[0], f"^Nothing was done: .*{words}.*\\.\nLeft: ", actions)
+        self.assertEqual((self.program.done, unit.used, unit.refused), ([], {"decisions": len(lists), "actions": 0}, len(lists)))
+
+    def test_an_input_that_leaves_its_schema_does_nothing(self):
+        calls = [["undo", {}], ["note", {"text": "x"}], ["act", {}], ["act", {"actions": press("U")}],
+                 ["act", {"actions": [press("U") | {"why": "x"}]}], ["act", {"actions": [{"do": "press", "key": "U"}]}],
+                 ["act", {"actions": [{"do": "jump"}]}], ["act", {"actions": ["press"]}], act(press("u")), act(click(True)), act(click(1.0)),
+                 act(click(button="middle")), ["finish", {}], ["finish", {"statement": 1}]]
+        unit = self.unit(limits={"decisions": 50})
+        self.play(unit, *calls)
+        self.assertEqual((len(self.told), self.program.done, unit.refused), (2 + len(calls), [], len(calls)))
+
+    def test_an_input_that_is_not_done_for_certain_ends_its_list(self):
+        for fault, shown in ((NOTHING, "U"), (PART, "U R"), ("lost", "U")):
+            with self.subTest(fault):
+                self.setUp()
+                self.play(self.unit(faults={"do 2": fault}), act(press("U"), press("R"), press("F")))
+                became = NOTHING if fault == NOTHING else PART
+                self.assertEqual(self.told[2][1].split("\n")[0], f"1 done; 2 {became}; 3 not done.")
+                self.assertEqual(fakes.shown(self.told[2][0]), shown)
+                self.assertEqual((self.program.calls.count("do"), len(self.rows("input"))), (2, 2))  # and nothing a second time
+
+    def test_no_key_stays_down(self):
+        self.ends(self.play(self.unit(), act(*HOLD), finish()), "finish", "finished")
+        for fault, reason in (({"do 2": RuntimeError("x")}, "driver error"), ({"do 2": Stop("lost focus")}, "lost focus"),
+                              ({"do 2": KeyboardInterrupt()}, "interrupted"), ({"neutral 2": ["Shift"]}, "keys still down"),
+                              ({"do 3": Stop("lost focus"), "neutral 2": ["Shift"]}, "keys still down"),
+                              ({"neutral 3": OSError("x")}, "keys still down")):
+            with self.subTest(reason):
+                self.setUp()
+                self.ends(self.play(self.unit(faults=fault), act(*HOLD), finish()), reason)
+                self.assertIn("close", self.program.calls)
+
+    def test_each_limit_ends_the_unit_as_soon_as_it_is_used_up(self):
+        cases = (("decisions", 2, [act(press("U")), act(press("R")), finish()], "U R"),
+                 ("actions", 3, [act(press("U"), press("R")), act(press("F")), finish()], "U R F"),
+                 ("minutes", 1, [act(press("U"), {"do": "wait", "ms": 60_000}, press("R")), finish()], "U"))
+        for name, limit, turns, history in cases:
+            with self.subTest(name):
+                self.setUp()
+                self.ends(self.play(self.unit(limits={name: limit}), *turns), f"{name} used up")
+                self.assertEqual(" ".join(self.program.turns()), history)
+        self.assertEqual(self.rows("end")[0]["minutes"], 1)  # a wait ends with the time
+
+    def test_a_reply_after_the_time_does_nothing(self):
+        for turn in (act(press("U")), finish(), []):
+            self.setUp()
+            unit = self.unit()
+            result = unit.played(lambda: (unit.begin(), self.clock.sleep(900), self.answer(unit, turn)))
+            self.ends(result, "minutes used up")
+            self.assertEqual((result["used"], self.program.done), ({"decisions": 0, "actions": 0}, []))
+
+    def test_without_a_call_there_is_one_reminder(self):
+        result = self.play(self.unit(), [], act(press("U")), [], [], finish())
+        self.ends(result, "two replies without a call")
+        self.assertEqual(self.told[2], ["Use `act` or `finish`.\nLeft: 14 decisions, 80 actions, 14 minutes."])
+        self.assertEqual(result["used"]["decisions"], 4)
+
+    def test_a_cut_off_reply_does_nothing(self):
+        unit = self.unit()
+        unit.played(lambda: (unit.begin(), self.assertEqual(self.answer(unit, "cut"), [
+            "Your reply was cut off; nothing was done.\nLeft: 14 decisions, 80 actions, 14 minutes."])))
+        self.assertEqual(self.program.done, [])
+
+    def test_the_program_comes_back_where_the_brief_asks_to_close_it(self):
+        for name in TASK:
+            with self.subTest(name):
+                self.setUp()
+                result = self.play(self.unit(name), act(press("U"), CLOSE, press("R")), finish())
+                self.ends(result, *(("finish", "finished") if name in ("M2", "M4", "M10") else ("the solver closed the program", None)))
+                if result["class"] == "finished":
+                    self.assertEqual(fakes.shown(self.told[2][0]), "U")
+                    self.assertRegex(self.told[2][1], "^1 done; 2 done; 3 not done. The program closed and is open again.\n")
+                    self.assertEqual((self.program.calls.count("open"), len(self.rows("exit"))), (2, 1))
+
+    def test_r4_15_an_exit_is_the_solvers_only_right_after_its_input(self):
+        """Crosses who closed the program with what of the input went in, where the brief asks for it (M2) and where not (M1)."""
+        def gone(code):
+            self.program.running, self.program.code = False, code
+        for task, reopened in (("M2", True), ("M1", False)):
+            for before, action, fault, code, solver in (
+                    (False, press("U"), None, 0, True),  # its own input went in, and the program was gone in the next picture
+                    (False, press("U"), PART, 0, True), (False, press("U"), "lost", 0, True),  # perhaps in part
+                    (False, press("U"), NOTHING, 0, False),  # nothing went in
+                    (True, press("U"), None, 0, False),  # it was gone before, and an earlier input had its picture
+                    (False, press("U"), None, 3, False)):
+                with self.subTest(task=task, before=before, fault=fault, code=code):
+                    self.setUp()
+                    unit = self.unit(task, {"do 2": fault, "see 3": lambda: gone(code)})
+
+                    def talk():
+                        unit.begin()
+                        self.answer(unit, act(press("R")))
+                        if before:
+                            gone(code)
+                        self.answer(unit, act(action))
+                        self.answer(unit, finish())
+                    result = unit.played(talk)
+                    if solver:
+                        self.ends(result, *(("finish", "finished") if reopened else ("the solver closed the program", None)))
+                    else:
+                        self.ends(result, "crash")
+        for turn in (finish(), act({"do": "wait", "ms": 5})):  # without any input
+            self.setUp()
+            unit = self.unit("M2")
+            self.ends(unit.played(lambda: (unit.begin(), gone(0), self.answer(unit, turn))), "crash")
+
+    def test_finish_needs_the_window(self):
+        for fault, reason in ((Stop("no answer from the program"), "no answer from the program"), (Exited(1), "crash"), (b"x" * 40, "wrong size")):
+            self.setUp()
+            self.ends(self.play(self.unit(faults={"see 2": fault}), finish()), reason)
+
+    def test_the_program_has_to_be_the_units(self):
+        cases = (({"sample": True}, "sample data"), ({"build": "c" * 64}, "wrong identity"), ({"session": "another"}, "wrong identity"),
+                 ({"services": ["journal"]}, "missing service"), ({"epoch": None}, "incomplete evidence"), ({"more": 1}, "incomplete evidence"))
+        for ready, reason in cases:
+            with self.subTest(reason):
+                self.setUp()
+                self.ends(self.play(self.unit(ready=ready), finish()), reason)
+                self.assertEqual((self.told[1:], self.rows("seen", "told")), ([], []))
+        self.setUp()  # after a restart too
+        self.ends(self.play(self.unit("M2", {"open 2": fakes.READY | {"session": "another"}}), act(CLOSE), finish()), "wrong identity")
+
+    def test_nobody_gets_a_picture_while_a_private_text_is_in_reach(self):
+        self.ends(self.play(self.unit(search=lambda: ["a file name holds private text 1"]), finish()), "private text in reach")
+        self.assertEqual((self.told[1:], self.rows("seen", "told"), self.program.calls), ([], [], ["neutral", "close"]))
+
+    def test_r4_06_a_private_text_that_comes_during_an_action_is_in_no_picture(self):
+        for task, action, before in (("M1", press("U"), 1), ("M2", CLOSE, 1)):
+            with self.subTest(task):
+                self.setUp()
+                unit = self.unit(task, search=lambda: ["layout holds private text 2"] if self.program.done else [])
+                self.ends(self.play(unit, act(action), finish()), "private text in reach")
+                self.assertEqual((len(self.rows("seen")), len(self.rows("told")), len(self.told)), (before, before, before + 1))
+
+    def test_r4_11_a_stop_of_the_run_is_never_hidden_behind_another_fault(self):
+        for strong, ready, search in (("sample data", {"sample": True}, list), ("wrong identity", {"build": "c" * 64}, list),
+                                      ("wrong identity", {"session": "another"}, list), ("private text in reach", {}, lambda: ["x"])):
+            for weak, more in (("incomplete evidence", {"epoch": None}), ("incomplete evidence", {"more": 1}), ("missing service", {"services": []}),
+                               ("incomplete evidence", {"services": None})):
+                with self.subTest(strong, more=more):
+                    self.setUp()
+                    result = self.play(self.unit(ready=ready | more, search=lambda: search() if self.program.running else []), finish())
+                    self.ends(result, strong)
+                    self.assertIn(weak, [reason for reason, _ in result["also"]])
+                    self.assertEqual(self.told[1:], [])
+
+    def test_a_unit_has_one_end_the_strongest(self):
+        reasons = {"finish": 0, "two replies without a call": 1, "crash": 2, "lost focus": 2, "damaged evidence": 3, "interrupted": 3}
+        for first, second in itertools.permutations(reasons, 2):
+            self.setUp()
+            unit = self.unit()
+            unit.ends.append(Stop(first))
+            strongest = first if reasons[first] >= reasons[second] else second
+            result = unit.end(Stop(second))
+            self.assertEqual((result["reason"], len(result["also"])), (strongest, 1), (first, second))
+        self.assertEqual({reason for reason, (_, stops) in driver.REASONS.items() if stops}, RUN_STOPS)
+        self.setUp()  # what fails after a good finish is not lost
+        self.ends(self.play(self.unit(faults={"close 1": {"code": 3, "ended": False}}), finish()), "crash")
+        self.setUp()
+        self.ends(self.play(self.unit(faults={"close 1": {"code": 1, "ended": True}}), finish()), "crash")
+        self.setUp()
+        result = self.play(self.unit(faults={"close 1": OSError("denied")}), finish())
+        self.assertEqual((result["reason"], result["also"]), ("program still runs", [["finish", "I see one turn."]]))
+
+    def test_r4_17_evidence_that_cannot_be_written_stops_the_run(self):
+        self.play(self.unit(), act(press("U")), finish())
+        for number in range(1, len(self.rows()) + 1):
+            for error in (OSError("disk full"), record.Damaged("somebody else"), Stop("no reply"), TypeError("no JSON")):
+                with self.subTest(number=number, error=error):
+                    self.setUp()
+                    unit = self.unit()
+                    real, count = unit.evidence.put, itertools.count(1)
+
+                    def put(*given, **fields):
+                        if next(count) == number:
+                            raise error
+                        return real(*given, **fields)
+                    unit.evidence.put = put
+                    result = self.play(unit, act(press("U")), finish())
+                    self.assertEqual((result["class"], result["reason"], result["stops_run"]), ("infrastructure", "damaged evidence", True))
+                    self.assertFalse(self.program.running)
+
+    def test_r4_09_a_reply_with_anything_malformed_serves_nothing(self):
+        good, text = used(1), {"type": "text", "text": "x"}
+        thought, hidden = {"type": "thinking", "thinking": "", "signature": "s"}, {"type": "redacted_thinking", "data": "d"}
+        for content in ([{"type": "text"}, good], [text | {"text": None}, good], [good, {"type": "thinking", "thinking": "x"}],
+                        [{"type": "thinking", "signature": "s"}, good], [thought | {"signature": ""}, good], [{"type": "redacted_thinking"}, good],
+                        [hidden | {"data": 5}, good], [good | {"id": ""}], [good | {"id": None}], [good, good], [good, used(2) | {"id": good["id"]}],
+                        [good, {"type": "tool_use", "id": "toolu_3", "name": "act"}], [good | {"name": ""}], [good, {"type": "image"}],
+                        [good, None], [good, "x"], None, "x", [{"text": "x"}, good], [{}]):
+            for whole in ({"stop_reason": "tool_use", "content": content}, {"stop_reason": "end_turn", "content": content}):
+                with self.subTest(whole):
+                    self.setUp()
+                    self.ends(self.play(self.unit(), whole, finish()), "unusable reply")
+                    self.assertEqual((self.program.done, self.rows("decision")), ([], []))
+        for why, content in (("tool_use", [text]), ("end_turn", [text, good]), ("pause_turn", [text]), (None, [text]), ("stop_sequence", [good])):
+            self.setUp()
+            self.ends(self.play(self.unit(), {"stop_reason": why, "content": content}, finish()), "unusable reply")
+        self.setUp()
+        self.ends(self.play(self.unit(), {"stop_reason": "tool_use", "content": [thought, hidden, text, good]}, finish()), "finish", "finished")
+        self.assertEqual(self.program.turns(), ["U"])
+
+    def test_r4_03_a_reply_that_did_not_end_well_serves_nothing(self):
+        for why, reason in (("max_tokens", "finish"), ("model_context_window_exceeded", "finish"), ("schema_enforcement_failed", "finish"),
+                            ("refusal", "refusal by the model")):
+            self.setUp()
+            result = self.play(self.unit(), {"stop_reason": why, "content": [used(1), used(1)]}, finish())
+            self.ends(result, reason)
+            self.assertEqual((self.program.done, result["used"]["decisions"]), ([], 2 if reason == "finish" else 0))
+
+    def test_r4_02_a_call_is_known_by_its_id_and_served_once_and_in_order(self):
+        def replies(*order):
+            """Two calls in one reply and one in the next, and the ids in which they are asked for."""
+            self.setUp()
+            unit = self.unit()
+
+            def talk():
+                unit.begin()
+                self.assertIsNone(unit.decide({"stop_reason": "tool_use", "content": [used(1), used(2, given=act(press("R"))[1])]}))
+                for number in order:
+                    if number == "next":
+                        unit.decide({"stop_reason": "tool_use", "content": [used(3, given=act(press("F"))[1])]})
+                    else:
+                        unit.serve(f"toolu_{number}")
+                raise Stop("finish")
+            return unit.played(talk)
+        self.ends(replies(1, 2, "next", 3), "finish")
+        self.assertEqual((self.program.turns(), len(self.rows("decision")), len(self.rows("refused"))), (["U", "F"], 2, 1))
+        for order, turns in (((2,), []), ((1, 1), ["U"]), ((1, "next"), ["U"]), ((1, 2, 1), ["U"]), ((1, 2, "next", 1), ["U"]), ((1, 2, 3), ["U"]),
+                             ((1, 2, "next", 3, 3), ["U", "F"]), ((1, 2, "next", 3, "next"), ["U", "F"]), ((9,), [])):
+            with self.subTest(order):
+                self.assertIn(replies(*order)["reason"], ("channel failure", "unusable reply"))
+                self.assertEqual(self.program.turns(), turns)
+        self.setUp()  # an id of the conversation before the pause is known too
+        self.play(self.unit(long=True, rest=lambda: bool(self.program.done)), {"stop_reason": "tool_use", "content": [used(1)]})
+        self.ends(self.play(self.unit(long=True), {"stop_reason": "tool_use", "content": [used(1)]}), "unusable reply")
+        self.assertEqual(self.program.turns(), ["U"])
+
+    def test_r4_10_every_reply_is_a_decision_whoever_answers_its_calls(self):
+        for last in (act(press("R")), finish()):
+            self.setUp()
+            unit = self.unit(limits={"decisions": 2})
+
+            def talk():
+                unit.begin()
+                self.answer(unit, act(press("U")))
+                unit.decide({"stop_reason": "tool_use", "content": [used(8), used(9)]})
+                unit.drop("toolu_8", "the client took the call back")
+                self.answer(unit, last)
+            result = unit.played(talk)
+            self.ends(result, "decisions used up")
+            self.assertEqual((result["used"]["decisions"], self.program.turns()), (2, ["U"]))
+        self.setUp()  # and silence after such a reply begins again
+        unit = self.unit()
+
+        def silent():
+            unit.begin()
+            self.answer(unit, [])
+            unit.decide({"stop_reason": "tool_use", "content": [used(8)]})
+            unit.drop("toolu_8", "there is no such tool")
+            self.answer(unit, [])
+            self.answer(unit, finish())
+        self.ends(unit.played(silent), "finish")
+
+
+class Records(Case):
+    def test_a_row_that_somebody_changes_is_seen(self):
+        head = self.play(self.unit(), act(press("U")), finish())["head"]
+        folder = self.folder / "evidence"
+        log, frame = folder / "log-1.jsonl", next((folder / "frames").iterdir())
+        whole, picture = log.read_bytes(), frame.read_bytes()
+        lines = whole.splitlines(keepends=True)
+        for changed in (whole.replace(b'"U"', b'"R"'), b"".join(lines[:4] + lines[5:]), b"".join([*lines[:4], lines[5], lines[4], *lines[6:]]),
+                        b"".join(lines[1:]), whole + lines[-1], whole + b"[]\n", b"".join(lines[:-1])):
+            log.write_bytes(changed)
+            self.assertRaises(record.Damaged, record.read, folder, head)
+        log.write_bytes(whole)
+        record.read(folder, head)
+        frame.write_bytes(picture + b"x")
+        self.assertRaises(record.Damaged, record.read, folder, head)
+        frame.unlink()
+        self.assertRaises(record.Damaged, record.read, folder, head)
+
+    def test_two_drivers_never_write_one_log(self):
+        first, second = (record.Evidence(self.folder / "evidence", self.world, self.folder / "mark.json") for _ in range(2))
+        first.put("began")
+        self.assertRaises((record.Damaged, FileExistsError), second.put, "began")
+
+    def test_r3_07_a_journal_only_grows(self):
+        for change, damaged in ((lambda data: data[:-1], True), (lambda data: b"", True), (lambda data: data.replace(b"U", b"R", 1), True),
+                                (lambda data: data + data[:20], False)):
+            self.setUp()
+            unit = self.unit()
+
+            def talk():
+                unit.begin()
+                self.answer(unit, act(press("U"), press("R")))
+                self.program.journal.write_bytes(change(self.program.journal.read_bytes()))
+                self.answer(unit, finish())
+            self.ends(unit.played(talk), "damaged evidence" if damaged else "finish", None if damaged else "finished")
+        size, digest = self.rows("sealed")[0]["journal"]  # a torn record at the end is none, as for the program itself
+        data = self.program.journal.read_bytes()
+        self.assertEqual((size, digest), (record.whole(data), record.sha(data[:size])))
+        self.assertLess(size, len(data))
+
+    def test_r4_05_no_evidence_goes_on_with_a_part_missing(self):
+        folder, mark = self.folder / "evidence", self.folder / "units" / "unit.json"
+
+        def paused(times=3):
+            self.setUp()
+            for _ in range(times):
+                rest = iter([False, True])
+                self.ends(self.play(self.unit(long=True, rest=lambda: next(rest)), act(press("U"))), "paused")
+            return self.folder / "evidence", self.folder / "units" / "unit.json"
+
+        def cut(path, lines):
+            path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-lines]))
+        for change in (lambda: (folder / "log-2.jsonl").unlink(), lambda: (folder / "log-3.jsonl").unlink(), lambda: cut(folder / "log-3.jsonl", 1),
+                       lambda: cut(folder / "log-3.jsonl", 4), lambda: next((folder / "frames").iterdir()).unlink(),
+                       lambda: next((folder / "frames").iterdir()).write_bytes(b"x"), lambda: mark.unlink(), lambda: mark.write_text("{}"),
+                       lambda: mark.write_text('{"rows": 1, "head": "x"}'), lambda: mark.write_text('{"rows": 0, "head": ""}'),
+                       lambda: [path.unlink() for path in folder.glob("*.jsonl")]):
+            folder, mark = paused()
+            change()
+            with self.assertRaises(record.Damaged):
+                self.unit(long=True)
+        folder, mark = paused(1)
+        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+        # The mark of a row whose writer died before it wrote the mark, and what the ledger holds of an evidence.
+        folder, mark = paused(1)
+        rows, head, _ = record.read(folder)
+        mark.write_text(json.dumps({"rows": len(rows) - 1, "head": rows[-1]["before"]}))
+        record.Evidence(folder, self.world, mark, [len(rows) - 5, rows[-5]["before"]])
+        for held in ([len(rows) - 1, "x"], [len(rows), head], [len(rows) + 3, "x"], [5, "x"]):
+            self.assertRaises(record.Damaged, record.Evidence, folder, self.world, mark, held)
+
+
+class Pauses(Case):
+    def test_a_long_unit_goes_on_in_a_new_conversation(self):
+        rest = iter([False, False, False, True])
+        unit = self.unit(long=True, rest=lambda: next(rest))
+        result = self.play(unit, act(press("U")), ["note", {"text": "First U, then {n}."}], act(press("R")))
+        self.ends(result, "paused")
+        self.assertEqual(self.told[3], ["The note is kept.\nLeft: 13 decisions, 79 actions, 14 minutes."])
+        self.clock.sleep(10**6)  # the pause costs nothing
+        unit = self.unit(long=True)
+        self.assertEqual(unit.left(), "Left: 12 decisions, 78 actions, 14 minutes.")
+        self.ends(self.play(unit, act(press("F")), finish()), "finish", "finished")
+        self.assertIn("Your last note to yourself: First U, then {n}.\nLeft: 12 decisions", self.told[1][1])
+        self.assertEqual((fakes.shown(self.told[1][0]), " ".join(self.program.turns())), ("U R", "U R F"))
+        self.assertEqual((unit.used, len(self.rows("began"))), ({"decisions": 5, "actions": 3}, 2))
+        self.assertRaisesRegex(Stop, "the unit has ended", self.unit, long=True)
+
+    def test_only_a_long_unit_has_notes_and_pauses(self):
+        self.assertEqual([tool["name"] for tool in self.unit().tools], ["act", "finish"])
+        self.assertEqual([tool["name"] for tool in self.unit(long=True).tools], ["act", "finish", "note"])
+        self.ends(self.play(self.unit(rest=lambda: True), finish()), "finish", "finished")
+        self.assertRaisesRegex(Stop, "the unit has ended", self.unit)
+        self.setUp()
+        unit = self.unit(long=True)
+        self.play(unit, ["note", {"text": "x" * driver.NOTE}], ["note", {"text": "x" * (driver.NOTE + 1)}])
+        self.assertEqual((unit.refused, len(self.rows("note"))), (1, 1))
+
+    def test_what_a_pause_may_follow(self):
+        for reason in driver.REASONS:
+            self.setUp()
+            result = self.play(self.unit(long=True, faults={"do 1": Stop(reason)}), act(press("U")))
+            pauses = reason in ("paused", "interrupted", "lost focus", "no reply")
+            self.ends(result, reason, "paused" if pauses else None)
+            if pauses:
+                self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+                self.setUp()  # not if anything else went wrong with it
+                self.ends(self.play(self.unit(long=True, faults={"do 1": Stop(reason), "close 1": {"code": 3, "ended": False}}),
+                                    act(press("U"))), "interrupted" if reason == "interrupted" else "crash" if reason == "paused" else reason,
+                          None)
+
+    def test_a_unit_goes_on_only_as_it_began(self):
+        def paused():
+            self.setUp()
+            self.ends(self.play(self.unit(long=True, rest=lambda: bool(self.program.done)), act(press("U"))), "paused")
+        for change, words in (
+                (dict(limits={"decisions": 99}), "not the unit"), (dict(state=start(history=4)), "not the unit"), (dict(task="M7"), "not the unit"),
+                (lambda: (self.world / "session" / "layout").write_text("x"), "during the pause"),
+                (lambda: self.program.turn("R"), "during the pause"), (lambda: self.program.journal.write_bytes(b""), "does not begin as it did")):
+            paused()
+            more = change if isinstance(change, dict) else change() and {}
+            with self.assertRaisesRegex(Stop, words):
+                self.unit(**({"long": True} | (more or {})))
+
+    def test_a_driver_that_dies_at_any_point_changes_no_history(self):
+        """K2-P4-11, R4-04: before and after each call of the window and each write, between an input and its effect, and in the
+        middle of the end. A long unit goes on: the solver looks and does what is missing, and the driver repeats nothing. If its end
+        was written already, and for every other unit, the next driver writes the one end that is missing."""
+        goal = ["U", "R"]
+
+        def solve(unit):
+            answer = unit.begin()
+            while True:
+                turns = fakes.shown(answer[0]).split()
+                answer = self.answer(unit, finish() if turns == goal else act(press(goal[len(turns)])))
+
+        def dying(step, long):
+            """Runs the unit with a driver that dies at this step, and answers whether it did."""
+            count = itertools.count(1)
+
+            def mortal(real):
+                def call(*given, **fields):
+                    if next(count) == step:
+                        self.die()
+                    answer = real(*given, **fields)
+                    if next(count) == step:
+                        self.die()
+                    return answer
+                return call
+            unit = self.unit(long=long)
+            for owner, names in ((self.program, ("open", "see", "do", "neutral", "close")), (unit.evidence, ("put", "frame", "files"))):
+                for name in names:
+                    setattr(owner, name, mortal(getattr(owner, name)))
+            try:
+                with mock.patch.object(spend, "replaced", mortal(spend.replaced)):
+                    self.result = unit.played(lambda: solve(unit))
+            except Died:
+                return True
+            finally:
+                self.programs.append(self.program)
+            return False
+        for long in (True, False):
+            steps, unknown, died = 0, 0, 0
+            for step in itertools.count(1):
+                self.setUp()
+                self.programs = []
+                if not dying(step, long):
+                    break
+                steps += 1
+                complete = bool(self.rows("result"))
+                if long and step % 3 == 0 and not complete:  # some die twice
+                    dying(step // 2, long)
+                rows, turns = self.rows(), self.program.turns()
+                if not self.rows("result"):
+                    self.assertFalse(dying(0, long))
+                self.assertRaisesRegex(Stop, "the unit has ended", self.unit, long=long)  # it has one end, whoever starts again
+                result = self.rows("result")
+                self.assertEqual(len(result), 1)
+                if any(row["kind"] == "end" and row["reason"] == "finish" for row in rows) or not long and rows:
+                    self.assertEqual(result[0]["reason"], "finish" if complete else "driver died", step)
+                    self.assertEqual(self.program.turns(), turns)  # nothing in it went on
+                else:
+                    self.assertEqual((result[0]["reason"], self.program.turns()), ("finish", goal), step)
+                died += result[0]["reason"] == "driver died"
+                self.assertLessEqual(sum(program.calls.count("do") for program in self.programs), len(self.rows("input")))
+                unknown += any(row["unknown"] for row in self.rows("began"))
+            self.assertGreater(steps, 100)
+            self.assertGreater(unknown if long else died, 6)
+
+    def test_r4_04_what_stopped_the_run_is_not_lost_with_the_driver(self):
+        for reason in sorted(RUN_STOPS - {"interrupted", "driver died"}) + ["finish", "crash", "interrupted"]:
+            for long in (False, True):
+                with self.subTest(reason, long=long):
+                    self.setUp()
+                    unit = self.unit(long=long, faults={"do 1": Stop(reason), "neutral 2": self.die})
+                    self.assertRaises(Died, self.play, unit, act(press("U")))
+                    self.assertEqual(self.rows()[-1]["kind"], "end")  # before anything else happened
+                    unit = self.unit(long=long)
+                    if long and reason == "interrupted":  # a pause goes on
+                        self.ends(self.play(unit, finish()), "finish", "finished")
+                        continue
+                    result = self.play(unit, finish())
+                    self.ends(result, reason if reason in RUN_STOPS else "driver died")
+                    self.assertIn(reason, [result["reason"], *(one for one, _ in result["also"])])
+                    self.assertEqual(self.program.calls, ["neutral", "close"])  # nothing was opened again
+        self.setUp()  # a request had left: only the ledger can say what it costs
+        unit = self.unit()
+        unit.evidence.put("began", active=0)
+        unit.evidence.put("sent", active=0)
+        self.assertIn("only the ledger knows", self.play(self.unit())["note"])
+
+    def test_r4_16_a_break_changes_neither_silence_nor_time(self):
+        def rests(*turns):
+            rest = iter([False] * len(turns) + [True])
+            self.setUp()
+            self.ends(self.play(self.unit(long=True, rest=lambda: next(rest)), *turns), "paused")
+            self.clock.sleep(10**5)
+            return self.unit(long=True)
+        self.ends(self.play(rests([]), []), "two replies without a call")
+        self.ends(self.play(rests([], act(press("U"))), [], finish()), "finish", "finished")
+        self.ends(self.play(rests([], "cut"), [], finish()), "finish", "finished")
+        # The time from the last row to a death counts, up to the longest action; a pause does not.
+        for waited, counted in ((40, 40), (10**5, 60)):
+            self.setUp()
+            unit = self.unit(long=True)
+
+            def talk():
+                unit.begin()
+                self.answer(unit, act(press("U")))
+                self.clock.sleep(waited)
+                self.die()
+            self.assertRaises(Died, unit.played, talk)
+            last = self.rows()[-1]["active"]
+            self.assertEqual(self.unit(long=True).seconds(), last + counted)
+            self.assertEqual(self.unit(long=True).seconds(), last + counted)  # once, however often one looks
+        self.assertEqual(rests().seconds(), 0)
+        self.setUp()  # near the end of the time nothing goes on
+        unit = self.unit(long=True, limits={"minutes": 1})
+        self.assertRaises(Died, unit.played, lambda: (unit.begin(), self.clock.sleep(1000), self.die()))
+        self.ends(self.play(self.unit(long=True, limits={"minutes": 1}), finish()), "minutes used up")
+
+    def test_what_a_cut_off_write_left_is_named_and_not_read(self):
+        with self.assertRaises(Died):
+            unit = self.unit(long=True)
+            self.program.faults = {"do 1": self.die}
+            self.play(unit, act(press("U")))
+        log = self.folder / "evidence" / "log-1.jsonl"
+        log.write_bytes(log.read_bytes() + b'{"before": "12')
+        self.ends(self.play(self.unit(long=True), finish()), "finish", "finished")
+        began = self.rows("began")[1]
+        self.assertEqual((began["torn"], began["unknown"]), ([[14, record.sha(b'{"before": "12')]], self.rows("input")[0]["n"]))
+
+
+class Surroundings(Case):
+    MACHINE = {"SystemRoot": "C:\\Windows", "USERNAME": "ada", "COMPUTERNAME": "ENGINE-1", "UserProfile": "C:\\Users\\ada", "PATH": "C:\\Tools",
+               "ProgramData": "C:\\ProgramData", "GEMINI_API_KEY": "g-1", "ANTHROPIC_API_KEY": "a-1", "TEMP": "C:\\Users\\ada\\Temp"}
+
+    def test_the_environment_is_new_and_names_nobody(self):
+        world = Path("W:/unit")
+        found = surroundings.environment(world, {"M600_EVENTS_DIR": "e"}, self.MACHINE)
+        self.assertEqual({name: found[name] for name in ("SYSTEMROOT", "PATH", "M600_EVENTS_DIR", "PROGRAMDATA")}, {
+            "SYSTEMROOT": "C:\\Windows", "PATH": "C:\\Windows\\System32;C:\\Windows", "M600_EVENTS_DIR": "e", "PROGRAMDATA": "C:\\ProgramData"})
+        for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+            self.assertTrue(Path(found[name]).is_relative_to(world), name)
+        self.assertNotRegex(json.dumps(found), "(?i)ada|engine-1|g-1|a-1|tools")
+
+    def made(self):
+        """A start state as fixtures.py leaves it."""
+        made = self.folder / "made" / "M1"
+        (made / "session").mkdir(parents=True)
+        (made / "session" / "journal").write_bytes(b"")
+        return made, {"files_digest": fixtures.digest(made)}
+
+    def test_a_world_is_new_and_has_the_start_state_of_its_record(self):
+        made, state = self.made()
+        surroundings.prepare(self.world, made, state)
+        self.assertTrue((self.world / "session" / "journal").exists() and (self.world / "home" / "roaming").is_dir())
+        for path in (self.world, *self.world.rglob("*")):  # nothing says when, or in which order, it was made
+            self.assertEqual(path.stat().st_mtime, surroundings.TIME, path)
+            if sys.platform == "win32":
+                self.assertEqual(path.stat().st_birthtime, surroundings.TIME, path)
+        with self.assertRaisesRegex(Stop, "not empty"):
+            surroundings.prepare(self.world, made, state)
+        for bad in ({}, {"files_digest": "0" * 64}):
+            with self.assertRaisesRegex(Stop, "not the one of its record"):
+                surroundings.prepare(self.folder / "other", made, bad)
+        (made / "files").mkdir()
+        (made / "files" / "one.json").write_text("{}")
+        with self.assertRaisesRegex(Stop, "cannot be told yet to open"):
+            surroundings.prepare(self.folder / "other", made, {"files_digest": fixtures.digest(made)})
+        self.assertFalse((self.folder / "other").exists())
+
+    def test_a_sign_in_brings_no_setting(self):
+        login = self.folder / "login"
+        self.assertRaisesRegex(Stop, "not there", surroundings.signed, login)
+        login.mkdir()
+        (login / ".credentials.json").write_text("not looked at")
+        surroundings.signed(login)
+        for name in surroundings.SETTINGS:
+            (login / name).write_text("{}")
+            self.assertRaisesRegex(Stop, re.escape(name), surroundings.signed, login)
+            (login / name).unlink()
+
+    def test_the_search_finds_a_private_text_wherever_it_stands(self):
+        listed, program = self.folder / "private.txt", self.folder / "program"
+        listed.write_text(f"{SECRET}\nX:\\work\\Secret Project\n", encoding="utf-8")
+        texts = surroundings.private(listed, self.MACHINE)
+        self.assertLessEqual({"ada", "ENGINE-1", "C:\\Users\\ada", SECRET, "X:\\work\\Secret Project", str(Path.home()), str(ROOT)}, set(texts))
+        texts = [SECRET, "X:\\work\\Secret Project", "Zo\u00eb"]
+        program.mkdir()
+        (self.world / "session").mkdir(parents=True)
+        (program / "game.exe").write_bytes(b"\0" * 100)
+
+        def search(command=(), given=None, **added):
+            with mock.patch.object(surroundings.os, "environ", self.MACHINE):
+                return surroundings.Search(texts, program, given or {}).at(self.world, list(command), added, {})()
+        self.assertEqual(search(["game.exe"], NAME="x"), [])
+        for data in (b"by ada lovelace.", SECRET.encode("utf-16-le"), b'"X:\\\\work\\\\Secret Project\\\\x"', b"file:///x:/work/secret project/x",
+                     b"by Zo\\u00eb", "Zo\u00eb".encode()):
+            for place in (self.world / "session" / "layout", program / "data.pck"):
+                place.write_bytes(b"\1" + data)
+                found = search()
+                self.assertEqual(len(found), 1, data)
+                self.assertRegex(found[0], r"^(session/layout|data\.pck) holds private text [123]$")
+                place.unlink()
+        (self.world / f"by {SECRET}.txt").write_bytes(SECRET.encode())
+        self.assertEqual(search(), ["a file name holds private text 1", "a file with such a name holds private text 1"])
+        (self.world / f"by {SECRET}.txt").unlink()
+        self.assertEqual(search([f"--user={SECRET}"], WHO=SECRET), ["the command holds private text 1", "the variable WHO holds private text 1"])
+        self.assertEqual(search(given={"the record": json.dumps({"named": {"X": "Zo\u00eb"}})}), ["the record holds private text 3"])
+        (self.world / "session" / "journal").write_bytes(b"x")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError):
+            self.assertIn("session/journal cannot be read", search())
+        with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError):  # it went between the list and the look
+            self.assertEqual(search(), [])
+
+    def test_r4_06_each_look_reads_what_is_new_since_the_last_one(self):
+        layout, program = self.world / "session" / "layout", self.folder / "program"
+        program.mkdir()
+        layout.parent.mkdir(parents=True)
+        for number in range(5):
+            (layout.parent / f"{number}").write_bytes(b"plain")
+        look = surroundings.Search([SECRET], program, {}).at(self.world, [], {}, {})
+        real, read = Path.read_bytes, []
+        with mock.patch.object(Path, "read_bytes", lambda path: read.append(path.name) or real(path)):
+            self.assertEqual((look(), sorted(read)), ([], ["0", "1", "2", "3", "4"]))
+            layout.write_bytes(b"x" * len(SECRET))
+            self.assertEqual((look(), read[5:]), ([], ["layout"]))
+            self.assertEqual((look(), read[6:]), ([], []))
+            layout.write_bytes(SECRET.encode())  # of the same size, and with another time
+            os.utime(layout, (5, 5))
+            self.assertEqual(look(), ["session/layout holds private text 1"])
+            self.assertEqual(look(), ["session/layout holds private text 1"])
+
+    def test_a_private_text_too_short_to_look_for_is_refused(self):
+        listed = self.folder / "private.txt"
+        listed.write_text("\nab\n", encoding="utf-8")
+        with self.assertRaisesRegex(Stop, r"private text \d+ is too short"):
+            surroundings.private(listed, self.MACHINE)
+
+
+class Windows(Case):
+    """window.py on the calls of a Windows that is not there."""
+
+    def setUp(self):
+        super().setUp()
+        self.api, self.ready = fakes.Windows(), self.folder / "ready.json"
+        self.ready.write_text(json.dumps(fakes.READY), encoding="utf-8")
+        self.api.pixels = [self.drawn(1)]
+        self.window = window.Window(lambda: (["game.exe"], {"A": "b"}, self.folder, self.ready), self.api, self.clock)
+
+    @staticmethod
+    def drawn(blue):
+        """The pixels of a window whose first one says which look it is."""
+        return bytes([blue]) + bytes(4 * 1280 * 720 - 1)
+
+    def do(self, action, seconds=10**6):
+        return self.window.do(action, self.clock.now + seconds)
+
+    def opened(self, **faults):
+        self.window.open()
+        self.api.log.clear()
+        self.api.calls, self.api.faults = [], {name.replace("_", " "): fault for name, fault in faults.items()}
+        return self.window
+
+    def test_an_action_as_events(self):
+        down, up = ("key", "Ctrl", True), ("key", "Ctrl", False)
+        cases = ((press("Z", "Ctrl"), [down, ("key", "Z", True), ("key", "Z", False), up]), ({"do": "hold", "key": "Ctrl"}, [down]),
+                 ({"do": "release", "key": "Ctrl"}, [up]),
+                 ({"do": "type", "text": "a\U0001d11e"}, [("letter", code, state) for code in (0x61, 0xD834, 0xDD1E) for state in (True, False)]),
+                 ({"do": "move", "x": 1, "y": 2}, [("move", 1, 2)]),
+                 (click(1, 2, "right"), [("move", 1, 2), ("button", "right", True), ("button", "right", False)]),
+                 ({"do": "scroll", "x": 1, "y": 2, "by": 2}, [("move", 1, 2), ("wheel", -1), ("wheel", -1)]),
+                 ({"do": "scroll", "x": 1, "y": 2, "by": -1}, [("move", 1, 2), ("wheel", 1)]))
+        for action, wanted in cases:
+            self.assertEqual(window.events(action), wanted)
+        drag = window.events({"do": "drag", "x": 0, "y": 100, "to_x": 100, "to_y": 0})
+        self.assertEqual((drag[:3], drag[-2:], len(drag)), (
+            [("move", 0, 100), ("button", "left", True), ("move", 10, 90)], [("move", 100, 0), ("button", "left", False)], 13))
+
+    def test_an_event_as_windows_takes_it(self):
+        desktop = (-1920, 0, 4480, 1440)
+
+        def keyboard(event):
+            return struct.unpack("<I4xHHII4xQ8x", window.packed(event, desktop))[:5]
+
+        def mouse(event):
+            return struct.unpack("<I4xiiIII4xQ", window.packed(event, desktop))[:6]
+        self.assertEqual(keyboard(("key", "A", True)), (1, 0, 0x1E, 0x08, 0))
+        self.assertEqual(keyboard(("key", "Delete", False)), (1, 0, 0x53, 0x0B, 0))
+        self.assertEqual(keyboard(("letter", 0xE9, False)), (1, 0, 0xE9, 0x06, 0))
+        self.assertEqual(mouse(("button", "right", False)), (0, 0, 0, 0, 0x10, 0))
+        self.assertEqual(mouse(("wheel", -1)), (0, 0, 0, 2**32 - 120, 0x800, 0))
+        for x, y in ((-1920, 0), (0, 0), (2559, 1439), (1033, 517)):  # as Windows turns them back into pixels
+            _, dx, dy, _, flags, _ = mouse(("move", x, y))
+            self.assertEqual((dx * 4480 // 65536 - 1920, dy * 1440 // 65536, flags), (x, y, 0xC001))
+        self.assertEqual({len(window.packed(event, desktop)) for event in (("key", "A", True), ("wheel", 1))}, {40})
+        self.assertEqual([window.SCAN[key] for key in ("Escape", "0", "Enter", "Ctrl", "QuoteLeft", "Shift", "Slash", "Alt", "Space", "F10", "F12",
+                                                       "Up", "PageDown")],
+                         [1, 11, 28, 29, 41, 42, 53, 56, 57, 68, 88, 0xE048, 0xE051])
+
+    def test_a_picture_is_plain_pixels(self):
+        made = window.png(bytes(range(4 * 6)), 3, 2)
+        self.assertEqual(spend.png_size(paid.blocks([made])[0]["source"]["data"]), (3, 2))
+        self.assertEqual(zlib.decompress(made[made.index(b"IDAT") + 4:-16]), bytes([0, 2, 1, 0, 6, 5, 4, 10, 9, 8, 0, 14, 13, 12, 18, 17, 16, 22, 21, 20]))
+
+    def test_the_program_starts_and_comes_to_the_front(self):
+        self.assertEqual(self.window.open(), fakes.READY)
+        self.assertEqual(self.api.log, [("empty clipboard", None), ("start", ["game.exe"], {"A": "b"}, self.folder)])
+        self.assertEqual(self.api.focus, self.api.OURS)
+
+    def test_what_keeps_a_window_from_opening(self):
+        cases = ((dict(language=0x0407), {}, "wrong keyboard"), (dict(found=[]), {}, "no answer"), (dict(found=[11, 22]), {}, "no answer"),
+                 ({}, {"bring to front 1": True}, "lost focus"), ({}, {f"empty clipboard {n}": True for n in range(1, 199)}, "private text"))
+        for state, faults, reason in cases:
+            with self.subTest(reason):
+                self.setUp()
+                vars(self.api).update(state, faults=faults)
+                with self.assertRaisesRegex(Stop, reason):
+                    self.window.open()
+        self.setUp()
+        self.ready.write_text('{"build"', encoding="utf-8")
+        with self.assertRaisesRegex(Stop, "no answer"):
+            self.window.open()
+        self.assertGreaterEqual(self.clock.now, window.OPEN)
+        self.setUp()
+        self.api.exit = 5
+        self.assertRaises(Exited, self.window.open)
+
+    def test_a_picture_is_the_window_at_rest(self):
+        self.opened()
+        self.api.pixels = [self.drawn(2), self.drawn(3), self.drawn(3)]
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": []}))  # nothing to compare with
+        self.do(press("U"))
+        self.clock.sleep(1)
+        self.assertEqual(self.window.see(), (window.png(self.drawn(3), *driver.SIZE), {"answer": None, "row": []}))  # nothing changed
+        self.api.pixels = [self.drawn(n % 200 + 1) for n in range(1000)]  # it never rests
+        before = self.clock.now
+        self.window.see()
+        self.assertLess(self.clock.now - before, window.REST + 2 * window.NEXT)
+
+    def test_what_moves_after_an_input_stands_in_a_row_under_the_picture(self):
+        def row(*looks):
+            """The blue of the first pixel of the picture and of each small one, and what is said of them."""
+            self.setUp()
+            self.opened()
+            self.window.see()
+            self.do(press("U"))
+            self.api.pixels = [self.drawn(look) for look in looks]
+            made, moved = self.window.see()
+            width, height = struct.unpack_from(">II", made, 16)
+            lines = zlib.decompress(made[made.index(b"IDAT") + 4:-16])
+            self.assertEqual(len(lines), height * (1 + 3 * width))
+            places = [(0, 0)] + [(at * 320, 720) for at in range(4) if height == 900]
+            self.assertEqual(spend.png_size(paid.blocks([made])[0]["source"]["data"]), driver.SIZE if height == 720 else driver.ROWED)
+            return [lines[y * (1 + 3 * width) + 3 + 3 * x] for x, y in places], moved
+        blue, moved = row(7)  # it looks different at once, and rests
+        self.assertEqual((blue, moved["row"]), ([7], []))
+        self.assertAlmostEqual(moved["answer"], window.GAP, places=3)
+        blue, moved = row(1, 1, 2, 3, 9)
+        self.assertEqual(blue, [9, 2, 3, 0, 0])
+        self.assertEqual((moved["answer"], len(moved["row"])), (moved["row"][0], 2))
+        self.assertAlmostEqual(moved["answer"], window.GAP + 2 * window.NEXT, places=3)
+        blue, moved = row(*range(2, 22), 99)  # four stand for more, the first and the last of them too
+        self.assertEqual((blue[0], blue[1], blue[4], len(moved["row"])), (99, 2, 21, 4))
+        self.assertEqual((sorted(blue[1:]), sorted(moved["row"])), (blue[1:], moved["row"]))
+        blue, _ = row(2, 1)  # something flashed, and the window looks as before
+        self.assertEqual(blue, [1, 2, 0, 0, 0])
+        shot = b"".join(bytes([x // 4, y // 4, 0, 0]) for y in range(720) for x in [*range(1000), *range(280)])
+        small = window.side_by_side([shot, shot])
+        self.assertEqual(len(small), 4 * 1280 * 180)
+        self.assertEqual([small[4 * (1280 * 7 + x):][:2] for x in (5, 325, 645)], [bytes([5, 7]), bytes([5, 7]), bytes(2)])
+
+    def test_without_the_windows_own_picture_there_is_none(self):
+        for state, faults, error in ((dict(pixels=[None]), {}, "no answer"), (dict(pixels=[bytes(4 * 1280 * 720)]), {}, "empty"),
+                                     ({}, {"answers_1": True}, "does not answer"), ({}, {"size_1": (1280, 700)}, "wrong size"),
+                                     (dict(found=[]), {}, "still runs")):
+            with self.subTest(error):
+                self.setUp()
+                self.opened(**faults)
+                vars(self.api).update(state)
+                with self.assertRaisesRegex(Stop, error):
+                    self.window.see()
+        self.setUp()
+        self.opened()
+        self.api.exit = 0
+        self.assertRaises(Exited, self.window.see)
+
+    def test_an_action_is_sent_to_the_window_alone(self):
+        self.opened()
+        self.assertEqual(self.do(click(3, 4)), DONE)
+        self.assertEqual(self.api.log, [("empty clipboard", 77), ("move", 103, 54), ("button", "left", True), ("button", "left", False)])
+        other = fakes.Windows.OTHER
+        cases = (({"under_1": other}, NOTHING, 0), ({"under_2": other}, PART, 1), ({"send_1": True}, NOTHING, 0), ({"send_2": True}, PART, 1),
+                 ({"pointer_1": (900, 900)}, PART, 1), ({"front_1": other}, "lost focus", 0), ({"front_3": other}, "lost focus", 2),
+                 # R4-14: the pointer is somewhere else in the window, the window has another size, or something lies over it
+                 ({"pointer_2": (104, 54)}, PART, 1), ({"pointer_3": (104, 54)}, PART, 2), ({"size_1": (1280, 719)}, NOTHING, 0),
+                 ({"size_2": (1280, 719)}, PART, 1), ({"size_3": (1281, 720)}, PART, 2), ({"under_3": other}, PART, 2))
+        drag = {"do": "drag", "x": 0, "y": 100, "to_x": 100, "to_y": 0}
+        for action, (faults, outcome, sent) in [*((click(3, 4), case) for case in cases), (drag, ({"under_13": other}, PART, 12)),
+                                                (drag, ({"pointer_13": (1, 1)}, PART, 12)), ({"do": "scroll", "x": 1, "y": 1, "by": 3}, (
+                                                    {"pointer_3": (1, 1)}, PART, 2))]:
+            with self.subTest(faults, action=action):
+                self.setUp()
+                self.opened(**faults)
+                if outcome == "lost focus":
+                    self.assertRaisesRegex(Stop, outcome, self.do, action)
+                else:
+                    self.assertEqual(self.do(action), outcome)
+                self.assertEqual(len(self.api.log) - 1, sent)
+                self.assertEqual((self.window.neutral(), self.api.down), ([], set()))
+
+    def test_r4_13_what_went_in_is_answered_event_by_event(self):
+        """The input breaks off at each event: Windows does not take it, or nobody knows whether it did."""
+        for action in (press("Z", "Ctrl", "Shift"), click(3, 4), {"do": "drag", "x": 0, "y": 9, "to_x": 9, "to_y": 0}, {"do": "hold", "key": "A"},
+                       {"do": "type", "text": "ab"}, {"do": "scroll", "x": 1, "y": 2, "by": 3}):
+            planned = [("move", event[1] + 100, event[2] + 50) if event[0] == "move" else event for event in window.events(action)]
+            for number, known in itertools.product(range(1, len(planned) + 1), (True, False)):
+                with self.subTest(action, number=number, known=known):
+                    self.setUp()
+                    self.opened(**{f"send_{number}": True if known else OSError("x")})
+                    if known:
+                        self.assertEqual(self.do(action), PART if number > 1 else NOTHING)
+                    else:
+                        self.assertRaises(OSError, self.do, action)
+                    went = self.window.went()
+                    self.assertEqual([tuple(event[:-1]) for event in went], planned[:number - known])
+                    self.assertEqual([event[-1] is None for event in went], [False] * (number - 1) + [True] * (not known))
+                    self.assertEqual(self.window.went(), [])
+                    # R4-12: every key that is down, or may be, is let go, and the events of that are answered too.
+                    held = {event[1] for event in went if event[0] in ("key", "button") and event[2]} - {
+                        event[1] for event in went if event[0] in ("key", "button") and not event[2] and event[-1]}
+                    self.assertEqual((self.window.neutral(), self.api.down), ([], set()))
+                    let_go = self.window.went()
+                    self.assertEqual({event[1] for event in let_go}, held)
+                    self.assertTrue(all(event[0] in ("key", "button") and not event[2] and event[3] for event in let_go))
+
+    def test_r4_12_what_a_killed_driver_held_is_let_go(self):
+        self.api.down = {"A", "Ctrl", "left", "F12"}
+        self.assertEqual(self.window.neutral(), [])
+        self.assertEqual((self.api.down, {tuple(event[:3]) for event in self.window.went()}),
+                         (set(), {("key", "A", False), ("key", "Ctrl", False), ("button", "left", False), ("key", "F12", False)}))
+
+    def test_r4_08_no_event_goes_in_after_the_deadline(self):
+        for action in ({"do": "type", "text": "x" * 1000}, {"do": "drag", "x": 0, "y": 9, "to_x": 9, "to_y": 0}):
+            for seconds in (0.0, 0.01, 0.05, 0.1):
+                self.setUp()
+                self.opened()
+                began = self.clock.now
+                self.assertEqual(self.do(action, seconds), PART if seconds else NOTHING)
+                times = [event[-1] for event in self.window.went()]
+                self.assertEqual(bool(times), bool(seconds))
+                self.assertTrue(all(at <= round(1_800_000_000 + began + seconds, 3) for at in times))
+        self.setUp()  # what comes before the first event counts too
+        self.opened(empty_clipboard_1=lambda: self.clock.sleep(5))
+        self.assertEqual((self.do(press("U"), 5), self.window.went()), (NOTHING, []))
+
+    def test_a_program_that_closes_during_an_action(self):
+        for change in (dict(exit=0), dict(found=[])):  # it has ended, or it is still about to
+            self.setUp()
+            self.opened(front_3=fakes.Windows.OTHER)
+            real, count = self.api.send, itertools.count(1)
+
+            def send(event):
+                if next(count) == 2:
+                    vars(self.api).update(change)
+                return real(event)
+            self.api.send = send
+            self.assertEqual(self.do(CLOSE), PART)
+            self.window.neutral()
+            self.assertEqual(self.api.down, set())
+        self.setUp()
+        self.opened()
+        self.api.exit = 0
+        self.assertRaises(Exited, self.do, press("U"))
+        self.assertEqual(self.api.log, [])
+
+    def test_a_key_that_stays_down_is_named(self):
+        self.opened(is_down_Shift_2=True)
+        self.do({"do": "hold", "key": "Shift"})
+        self.assertEqual(self.window.neutral(), ["Shift"])
+        self.assertEqual(self.window.neutral(), [])
+
+    def test_the_clipboard_holds_nothing_of_another_program(self):
+        self.opened(**{f"empty clipboard {n}".replace(" ", "_"): True for n in range(1, 199)})
+        self.assertRaisesRegex(Stop, "private text in reach", self.do, press("V", "Ctrl"))
+        self.assertEqual(self.api.down, set())
+
+    def test_the_program_is_closed_or_ended(self):
+        self.opened()
+        self.assertEqual(self.window.close(), {"code": 0, "ended": False})
+        self.assertEqual(self.api.log, ["ask to close", "end job"])
+        self.assertEqual(self.window.close(), {"code": None, "ended": False})
+        self.setUp()
+        self.opened(ask_to_close_1=True)
+        self.assertEqual(self.window.close(), {"code": 1, "ended": True})
+        self.assertGreaterEqual(self.clock.now, window.CLOSE)
+        self.setUp()
+        self.opened(ask_to_close_1=True, end_job_1=True)
+        self.assertRaisesRegex(Stop, "program still runs", self.window.close)
+
+    @unittest.skipUnless(sys.platform == "win32", "the calls of Windows")
+    def test_the_calls_of_windows_exist(self):
+        """Only their names and types, and what changes nothing: no window opens and no input is sent."""
+        api = window.Api()
+        self.assertEqual(api.windows(0), [])
+        self.assertFalse(api.exists(0))
+        self.assertGreater(api.GetSystemMetrics(78), 0)
+
+    @unittest.skipUnless(sys.platform == "win32", "the calls of Windows")
+    def test_a_program_ends_with_its_job_and_all_that_it_started(self):
+        """With a Python that has no window and starts another one."""
+        quiet, api = Path(sys.base_prefix) / "pythonw.exe", window.Api()
+        inner = "import os, time; open('inner', 'w').write(str(os.getpid())); time.sleep(900)"
+        for end in (api.end_job, lambda: api.job.system.CloseHandle(api.job.handle)):  # the driver ends it, or dies
+            process = api.start([str(quiet), "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-c', {inner!r}])"],
+                                dict(os.environ), self.folder)
+            until = time.monotonic() + 300
+            while not (self.folder / "inner").exists() or not (pid := (self.folder / "inner").read_text()):
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.05)
+            self.assertEqual((process.poll(), api.windows(process.pid)), (None, []))
+            end()
+            self.assertIsNotNone(process.wait(300))
+            while f'"{pid}"'.encode() in subprocess.run(["tasklist", "/fi", f"PID eq {pid}", "/fo", "csv", "/nh"], capture_output=True,
+                                                        creationflags=0x08000000).stdout:  # bytes: its words are not UTF-8
+                self.assertLess(time.monotonic(), until)
+                time.sleep(0.05)
+            (self.folder / "inner").unlink()
+            api.job.handle = None
+
+
+class Paid(Case):
+    """The paid channel up to the bytes of its requests, on a temporary ledger."""
+
+    def setUp(self):
+        super().setUp()
+        spend.Ledger().create()
+
+    def played(self, unit, turns, faults=None, **more):
+        self.line = fakes.Connection(turns, faults, **more)
+        return paid.play(unit, paid.channel(unit, "the-key", self.line))
+
+    def test_a_whole_unit(self):
+        result = self.played(self.unit("M6"), [[act(press("U"))], [], [act()], "cut", [finish()]])
+        self.ends(result, "finish", "finished")
+        bodies, asked = self.line.bodies[:5], self.line.bodies[5:]
+        self.assertEqual(set(bodies[0]), {"model", "max_tokens", "inference_geo", "service_tier", "metadata", "system", "tools", "tool_choice",
+                                          "thinking", "output_config", "cache_control", "messages"})
+        self.assertEqual((bodies[0]["metadata"], [tool["name"] for tool in bodies[0]["tools"]]), ({"user_id": "run1/M6/1"}, ["act", "finish"]))
+        self.assertEqual(self.line.headers[0], {"x-api-key": "the-key", "anthropic-version": "2026-10-21", "content-type": "application/json"})
+        for before, after in itertools.pairwise(bodies):  # the conversation only grows
+            self.assertEqual(after["messages"][:len(before["messages"])], before["messages"])
+            self.assertEqual({name: after[name] for name in after if name != "messages"}, {name: before[name] for name in before if name != "messages"})
+        said = [row["content"] for row in bodies[-1]["messages"] if row["role"] == "user"]
+        self.assertEqual([block["type"] for block in said[0]], ["image", "text"])
+        self.assertEqual((said[1][0]["type"], said[1][0]["is_error"], [one["type"] for one in said[1][0]["content"]]),
+                         ("tool_result", False, ["image", "text"]))
+        self.assertTrue(said[2][0]["text"].startswith("Use `act` or `finish`."))
+        self.assertTrue(said[3][0]["is_error"])
+        self.assertTrue(said[4][0]["text"].startswith("Your reply was cut off; nothing was done."))
+        self.assertNotIn("the-key", (self.folder / "evidence" / "log-1.jsonl").read_text())
+        # The questions follow in the same conversation: two moments with their pictures, and the whole.
+        said = [body["messages"][-1]["content"] for body in asked]
+        self.assertEqual([[block["type"] for block in one] for one in said], [["tool_result", "image", "text"], ["image", "text"], ["text"]])
+        self.assertEqual([row["moment"] for row in self.rows("answer")], ["the first turn", "the first surprise", "the task"])
+        self.assertEqual(asked[0]["messages"][:len(bodies[4]["messages"])], bodies[4]["messages"])
+        booked = sum(row["booked"]["nano"] for row in self.rows("reply"))
+        self.assertEqual(spend.Ledger().status()["settled"], booked / spend.USD)
+        self.assertEqual([row["digest"] for row in self.rows("sent")],
+                         [json.loads(line)["body"] for line in spend.LEDGER.read_text().splitlines() if '"reserve"' in line])
+
+    def test_a_lost_request_is_followed_by_a_new_one(self):
+        for fault in (OSError("reset"), TimeoutError(), 500, 529, 429, 408):
+            with self.subTest(fault):
+                self.setUp()
+                unit = self.unit("M6")
+                self.ends(self.played(unit, [[act(press("U"))], [finish()]], {"messages 2": fault}), "finish", "finished")
+                status = spend.Ledger().status()
+                self.assertEqual((status["open"], status["units"]["run1/M6/1"]["requests"]), (["r2"], 3 + 2))  # with two questions
+                self.assertEqual((unit.used["decisions"], self.clock.now), (2, 33))  # 30 seconds after it, and three pictures
+        self.setUp()
+        self.ends(self.played(self.unit("M6"), [[finish()]], {f"messages {n}": 529 for n in range(1, 5)}), "no reply")
+        self.assertEqual((len(self.line.bodies), self.clock.now), (4, 181))  # after 30, 60 and 90 seconds
+
+    def test_r5_1_no_failure_is_told_in_its_own_words(self):
+        """What an exception of the connection says itself, or a server's answer, may hold the request's headers, and so the key."""
+        def answer(kind):
+            return json.dumps({"type": "error", "error": {"type": kind, "message": f"the key {FAKE}"}}).encode()
+        for place in ("connect 1", "messages 1", "answer 1", "read 1"):
+            for error, reason, words in ((ValueError(f"Invalid header value {FAKE!r}"), "budget refused", "ValueError"),
+                                         (UnicodeEncodeError("latin-1", FAKE, 0, 1, FAKE), "budget refused", "UnicodeEncodeError"),
+                                         (RuntimeError(FAKE), "budget refused", "RuntimeError"), (OSError(5, FAKE, FAKE), "finish", "OSError"),
+                                         (http.client.BadStatusLine(FAKE), "finish", "BadStatusLine")):
+                with self.subTest(place, error=type(error).__name__):
+                    self.told_without_key({place: error}, reason, words)
+        for given, reason, words in (((401, answer("authentication_error")), "budget refused", "HTTP 401, authentication_error"),
+                                     ((400, answer(FAKE)), "budget refused", "HTTP 400, another error"),
+                                     ((403, FAKE.encode()), "budget refused", "HTTP 403, another error"),
+                                     ((529, answer("overloaded_error")), "finish", "HTTP 529, overloaded_error"),
+                                     ((200, b"{" + FAKE.encode()), "budget refused", "JSONDecodeError")):
+            with self.subTest(given[0]):
+                self.told_without_key({"messages 1": given}, reason, words)
+
+    def told_without_key(self, faults, reason, words):
+        self.setUp()
+        result = self.played(self.unit("M6"), [[finish()], [finish()]], faults)
+        self.assertEqual(result["reason"], reason)
+        self.assertIn(words, [row["why"].split(": ")[-1] for row in self.rows("no reply", "no request")])
+        self.assertIn("r1", spend.Ledger().status()["open"])  # nobody knows what had left
+        self.hidden(json.dumps(result))
+
+    def test_r5_1_one_function_words_every_failure(self):
+        """In what a paid unit runs through, a caught exception is only handed on, looked into for its own fields, or given to `why` or
+        `fault`. Nobody puts it into a text."""
+        for name in ("paid.py", "driver.py", "play.py", "spend.py"):
+            tree = ast.parse((FOLDER / name).read_text(encoding="utf-8"))
+            if name == "spend.py":  # its other functions never see the transport
+                tree = next(one for one in tree.body if isinstance(one, ast.FunctionDef) and one.name == "send")
+            for handler in (one for one in ast.walk(tree) if isinstance(one, ast.ExceptHandler) and one.name):
+                for node in ast.walk(handler):
+                    used = [node.value] if isinstance(node, ast.FormattedValue) else node.args if isinstance(node, ast.Call) \
+                        and getattr(node.func, "id", getattr(node.func, "attr", "")) not in ("why", "fault", "isinstance", "append", "getattr", "come_back") else []
+                    for one in used:
+                        self.assertFalse(isinstance(one, ast.Name) and one.id == handler.name, f"{name}, line {one.lineno}")
+
+    def test_r5_1_only_what_never_left_gives_its_reservation_back(self):
+        """The limits are looked at once before the connection is opened: what stays here then has cost nothing for certain."""
+        reserve = spend.Ledger._reserve
+        delay = iter([61])
+
+        def slowly(*given):
+            self.clock.sleep(next(delay, 0))
+            return reserve(*given)
+        with mock.patch.object(spend.Ledger, "_reserve", slowly):
+            result = self.played(self.unit("M6", limits={"minutes": 3}), [[finish()]])
+        self.ends(result, "finish", "finished")
+        status = spend.Ledger().status()
+        self.assertEqual((status["open"], status["reserved"], len(self.rows("asked"))), ([], 0, 3))  # the first, the second and a question
+        self.assertEqual([(row["why"], row["open"]) for row in self.rows("no reply")], [("not sent: the limits have changed", None)])
+        self.assertEqual(len(self.line.bodies), 2)
+        self.assertIn('"kind":"unsent","id":"r1"', spend.LEDGER.read_text())
+
+    def test_r3_13_every_request_ends_with_the_limits_of_its_moment(self):
+        self.played(self.unit("M6"), [[act(press("U"))], [finish()]], {"messages 1": 529, "messages 2": 529})
+        said = [" ".join(block["text"] for block in body["messages"][-1]["content"] if block["type"] == "text") for body in self.line.bodies]
+        self.assertEqual([text.rsplit(", ", 1)[1] for text in said[:3]], ["34 minutes.", "34 minutes.", "33 minutes."])
+
+    def test_r4_08_no_request_leaves_after_its_moment(self):
+        """Whatever takes too long before the first byte: the evidence, the reservation, the connection. Then nothing is sent."""
+        def slow(seconds):
+            return lambda *_, **__: self.clock.sleep(seconds)
+        reserve, connect = spend.Ledger._reserve, fakes.Connection.connect
+        for seconds, reason in ((100, "minutes used up"), (61, "finish")):  # past the end, and only past the minute that the request names
+            for place in ("reservation", "connection", "evidence"):
+                with self.subTest(place, seconds=seconds):
+                    self.setUp()
+                    unit, delay = self.unit("M6", limits={"minutes": 1 if reason != "finish" else 3}), iter([slow(seconds)])
+                    put = unit.evidence.put
+
+                    def late(real, *given, **fields):
+                        next(delay, slow(0))()
+                        return real(*given, **fields)
+                    if place == "evidence":
+                        unit.evidence.put = lambda kind, **fields: late(put, kind, **fields) if kind == "sent" else put(kind, **fields)
+                    with mock.patch.object(spend.Ledger, "_reserve", lambda *given: (late if place == "reservation" else lambda real, *more: real(*more))(
+                            reserve, *given)), mock.patch.object(fakes.Connection, "connect", lambda line: late(connect, line) if place == "connection" else None):
+                        result = self.played(unit, [[finish()]])
+                    self.assertEqual(result["reason"], reason, result)
+                    played = [body for body in self.line.bodies if "What did you expect?" not in json.dumps(body["messages"][-1])]
+                    self.assertEqual(len(played), reason == "finish")
+                    if played:  # its last words are the limits of its own moment
+                        self.assertIn("1 minutes.", json.dumps(played[0]["messages"][-1]))
+                    # Only what stayed here before the connection was opened gives its reservation back.
+                    self.assertEqual("r1" in spend.Ledger().status()["open"], place != "reservation")
+        self.setUp()  # the time that is left goes down to the connection itself, and nothing is added to it
+        self.played(self.unit("M6", limits={"minutes": 1}), [[act({"do": "wait", "ms": 50_000})], [finish()]])
+        self.assertEqual([round(seconds) for seconds, _ in itertools.groupby(self.line.waits)], [60, 9, 300])  # and the question has its own
+
+    def test_a_request_does_not_set_out_right_before_a_minute_ends(self):
+        """It would stay here when the minute changes, and its reservation would weigh to the unit's end."""
+        reserve = spend.Ledger._reserve
+
+        def slowly(*given):
+            self.clock.sleep(2)
+            return reserve(*given)
+        for waited in (55, 55.5, 56, 56.9):  # the first request took two seconds, and the picture after the wait one
+            with self.subTest(waited), mock.patch.object(spend.Ledger, "_reserve", slowly):
+                self.setUp()
+                result = self.played(self.unit("M6"), [[act({"do": "wait", "ms": int(1000 * waited)})], [finish()]])
+                self.ends(result, "finish", "finished")
+                self.assertEqual(spend.Ledger().status()["open"], [])
+                self.assertIn(" 33 minutes.", json.dumps(self.line.bodies[1]["messages"][-1])[-200:])
+
+    def test_a_request_that_is_refused_stops_the_run(self):
+        for status in (400, 401, 403, 404, 413, 301):
+            self.setUp()
+            self.ends(self.played(self.unit("M6"), [[finish()]], {"messages 1": status}), "budget refused")
+            self.assertEqual((len(self.line.bodies), spend.Ledger().status()["open"]), (1, ["r1"]))
+
+    def test_the_caps(self):
+        for error, reason in ((spend.UnitCap("no room"), "unit cap reached"), (spend.Refused("no room"), "budget refused"),
+                              (spend.Damaged("no head"), "budget refused")):
+            self.setUp()
+
+            def send(asked):
+                raise error
+            self.ends(paid.play(self.unit("M6"), send), reason)
+
+    def test_r3_12_a_booking_that_says_nothing_stops_the_run(self):
+        good = {"id": "r1", "nano": 5, "known": 5, "stop": None, "scope": None}
+        reply = {"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t", "name": "finish", "input": {"statement": "x"}}]}
+        for booked in (None, {}, good | {"nano": -1}, good | {"nano": 5.0}, good | {"nano": True}, good | {"nano": float("nan")},
+                       good | {"nano": 4}, good | {"nano": 10**12}, good | {"scope": "unit"}, good | {"stop": "x"}, good | {"scope": "all", "stop": "x"},
+                       good | {"more": 1}, {**good, "id": None}):
+            self.setUp()
+            self.ends(paid.play(self.unit("M6"), lambda asked: (reply, booked)), "channel failure")
+        for scope in ("unit", "run"):
+            self.setUp()
+            result = paid.play(self.unit("M6"), lambda asked: (reply, good | {"stop": "why", "scope": scope}))
+            self.ends(result, f"{scope} stopped by the ledger")
+            self.setUp()  # and the ledger's stop is not lost with the row that says so
+            unit = self.unit("M6")
+            put = unit.evidence.put
+            unit.evidence.put = lambda kind, **fields: put(kind, **fields) if kind != "reply" else (_ for _ in ()).throw(record.Damaged("full"))
+            result = paid.play(unit, lambda asked: (reply, good | {"stop": "why", "scope": scope}))
+            self.assertIn(f"{scope} stopped by the ledger", [result["reason"], *(reason for reason, _ in result["also"])])
+            self.assertTrue(result["stops_run"])
+
+    def test_r3_11_what_a_reply_may_hold(self):
+        text = {"type": "text", "text": "I look."}
+        use = {"type": "tool_use", "id": "t", "name": "finish", "input": {"statement": "x"}}
+        booked = {"id": "r1", "nano": 5, "known": 5, "stop": None, "scope": None}
+
+        def end(*replies, seconds=0):
+            self.setUp()
+            left, self.asked = iter(replies), []
+
+            def send(asked):
+                self.asked.append(copy.deepcopy(asked))
+                self.clock.sleep(seconds)
+                return next(left), booked
+            return paid.play(self.unit("M6"), send)
+        for why, content in (("tool_use", [text]), ("end_turn", [use]), ("tool_use", None), ("tool_use", "x"), ("tool_use", [None]),
+                             ("tool_use", [use | {"input": "x"}]), ("tool_use", [{"type": "tool_use", "name": "finish", "input": {}}]),
+                             ("tool_use", [use, {"type": "server_tool_use"}]), ("end_turn", [{"type": "image", "source": {}}]),
+                             ("end_turn", [{"text": "x"}]), ("stop_sequence", [text]), ("pause_turn", [text]), ("end_turn", [text | {"text": None}])):
+            for seconds in (0, 10**6):  # also if it comes too late
+                self.ends(end({"stop_reason": why, "content": content}, seconds=seconds), "unusable reply")
+        self.ends(end({"stop_reason": "refusal", "content": None}, seconds=10**6), "refusal by the model")
+        self.ends(end({"stop_reason": "tool_use", "content": [use]}, seconds=10**6), "minutes used up")
+        broken = {"stop_reason": "schema_enforcement_failed", "content": [use | {"name": "act", "input": {}}]}
+        result = end(broken, broken, {"stop_reason": "tool_use", "content": [use]})
+        self.ends(result, "finish", "finished")
+        self.assertEqual((result["used"]["decisions"], len(self.asked[2]["messages"])), (3, 3))  # thrown away: only the limits are new
+        self.assertNotIn("tool_use", json.dumps(self.asked[2]["messages"]))
+
+    def test_only_the_first_call_of_a_reply_is_done(self):
+        result = self.played(self.unit("M6"), [[act(press("U")), act(press("R"))], [finish()]])
+        self.ends(result, "finish", "finished")
+        self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"]), (["U"], 2, 1))
+        self.assertEqual([block["is_error"] for block in self.line.bodies[1]["messages"][-1]["content"]], [False, True])
+
+    def simulated(self, task, number=1, faults=None, entry=False, **more):
+        """A unit, or its entry, of all its decisions with the real prompt, the largest pictures and the real sizes of what is said."""
+        name, view = f"{task}-{number}-{entry}", check.solver_view(TASK[task])
+        self.world, level = self.folder / f"world-{name}", cards.cards(view["level"])
+        self.program = fakes.Program(self.world, self.clock)
+        self.program.size = driver.ROWED
+        unit = driver.Unit(f"run1/{task}/{number}", driver.ENTRY if entry else view, level, start(task), self.program,
+                           record.Evidence(self.folder / f"evidence-{name}", self.world, self.folder / "units" / name), clock=self.clock)
+        turns = [[act(click(100, 100), press("U"), {"do": "wait", "ms": 500})] for _ in range(unit.task["limits"]["decisions"] - 1)]
+        result = self.played(unit, [*turns, [act()]], faults, output=spend.PLAN[task][3], **more)
+        return result, spend.Ledger().status()["units"].get(unit.name, {}).get("settled")
+
+    def test_k2_p4_07_which_planned_units_fit_under_their_caps(self):
+        """Every decision and every question is used up. M3 has room for all that and its entry. M6 has it without an entry; with a
+        whole one the full bound does not fit any more near the end, and the unit stops before that request (packet.md, section 10)."""
+        for task, cap, entry, fits in (("M3", 8, True, True), ("M6", 4, False, True), ("M6", 4, True, False)):
+            with self.subTest(task, entry=entry):
+                self.setUp()
+                if entry:
+                    result, _ = self.simulated(task, entry=True)
+                    self.assertEqual((result["reason"], len(self.line.bodies)), ("decisions used up", spend.ENTRY + spend.QUESTIONS))
+                result, cost = self.simulated(task)
+                decisions = TASK[task]["limits"]["decisions"]
+                reserved = [json.loads(line)["nano"] / spend.USD for line in spend.LEDGER.read_text().splitlines() if '"reserve"' in line]
+                self.assertLess(cost + max(reserved), cap + reserved[0] * (not fits))
+                self.assertLess(cost, cap)
+                if fits:
+                    self.assertEqual((result["reason"], len(self.line.bodies)), ("decisions used up", decisions + spend.QUESTIONS))
+                    prefix, _, *sizes = spend.PLAN[task]  # the plan's numbers are those of the conversation
+                    planned = spend.planned(task) if entry else spend.estimate(prefix, decisions + spend.QUESTIONS, *sizes)["usd"]
+                    self.assertAlmostEqual(cost / planned, 1, delta=0.06)
+                else:
+                    self.assertEqual((result["reason"], result["stops_run"]), ("unit cap reached", False))
+                    self.assertGreater(result["used"]["decisions"], decisions * 3 // 4)
+
+    def test_r4_01_a_unit_whose_full_bound_does_not_fit_sends_nothing(self):
+        """The prompt alone has more bytes than the cap has room for, whatever a count of its tokens might say."""
+        unit = self.unit("M6")
+        unit.prompt += " " * 600_000
+        self.ends(self.played(unit, [[finish()]]), "unit cap reached")
+        self.assertEqual((self.line.bodies, spend.Ledger().status()["reserved"]), ([], 0))
+
+    def test_k2_p4_07_a_cache_that_misses_ends_the_unit(self):
+        result, cost = self.simulated("M3", misses=(5,))
+        self.assertEqual((result["reason"], len(self.line.bodies)), ("unit stopped by the ledger", 5))
+        self.assertLess(cost, 1)
+
+    def test_k2_p4_07_requests_without_a_reply_weigh_to_the_end(self):
+        """Each request that got lost keeps its worst case. The unit ends before its cap could be passed, and never by a guess."""
+        result, cost = self.simulated("M3", faults={f"messages {n}": 529 for n in range(5, 60, 5)})
+        status = spend.Ledger().status()
+        self.assertEqual((result["reason"], result["stops_run"]), ("unit cap reached", False))
+        self.assertGreater(len(self.line.bodies), 20)
+        reserved = sum(json.loads(line)["nano"] for line in spend.LEDGER.read_text().splitlines()
+                       if '"reserve"' in line and json.loads(line)["id"] in status["open"])
+        self.assertLessEqual(cost + reserved / spend.USD, 8)
+
+    def test_k2_p4_07_earlier_runs_and_the_run_cap(self):
+        """Units of the runs before weigh too: with less than a reservation left nothing is sent, and the run stops."""
+        with mock.patch.object(spend, "CAP", 7 * spend.USD):
+            done = 0
+            for number in range(1, 9):
+                result, _ = self.simulated("M6", number)
+                status = spend.Ledger().status()
+                self.assertLessEqual(status["settled"] + status["reserved"], 7)
+                if result["reason"] == "budget refused":
+                    break
+                done += 1
+        self.assertEqual((result["stops_run"], result["reason"]), (True, "budget refused"))
+        self.assertGreater(done, 1)
+
+
+def alive(pid):
+    """Whether this process runs, on Windows."""
+    found = subprocess.run(["tasklist", "/fi", f"PID eq {pid}", "/fo", "csv", "/nh"], capture_output=True, creationflags=0x08000000).stdout
+    return f'"{pid}"'.encode() in found  # bytes: its words are not UTF-8
+
+
+class Subscription(Case):
+    """The subscription's channel, first event by event and then with processes for client and relay."""
+    GOOD = {"tools": ["mcp__k2__act", "mcp__k2__finish"], "mcp_servers": [{"name": "k2", "status": "connected"}], "model": "claude-opus-5-6",
+            "apiKeySource": "none"}
+
+    def talk(self, unit, proven=True):
+        self.box, self.answers = queue.Queue(), queue.Queue()
+        talk = serve.Talk(unit.tools, self.box, queue.Queue(), self.answers, unit.note, self.clock)
+        talk.proven = proven
+        return talk
+
+    @staticmethod
+    def asks(number, name="act", given=None, call=None):
+        """The client's request with this number, for the call with the id toolu_<number>."""
+        return "asked", {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": {
+            "name": name, "arguments": given or {}, "_meta": {serve.CALL: call or f"toolu_{number}"}}}
+
+    @staticmethod
+    def says(*content, why="tool_use", whole=True):
+        """The events of a reply, up to its end or only nearly."""
+        reply = {"id": f"msg_{next(NUMBERS)}", "stop_reason": why, "content": [
+            block | {"name": block["name"] if block.get("name") == "Bash" else serve.PREFIX + block["name"]} if "name" in block else block for block in content]}
+        events = list(fakes.stream(reply, spend.MODEL))
+        return [("report", {"type": "stream_event", "event": event}) for event in (events if whole else events[:-1])]
+
+    def carried(self, *script, task="M1", cancelled=(), **more):
+        """Plays what the client reports and asks, in this order, until the script is over, which is the end "no reply"."""
+        self.setUp()
+        unit = self.unit(task, **more)
+        talk = self.talk(unit)
+        talk.cancelled |= set(cancelled)
+        for one in script:
+            for item in one if isinstance(one, list) else [one]:
+                self.box.put(item)
+        self.box.put(("gone", "the script is over"))
+        result = unit.played(lambda: (unit.begin(), talk.until(unit)))
+        self.said = {}
+        while not self.answers.empty():
+            answer = json.loads(self.answers.get())
+            self.said[answer["id"]] = answer["result"]
+        return result
+
+    def test_the_protocol_in_both_eras(self):
+        talk = self.talk(self.unit())
+
+        def ask(method, number=1, modern=True, **params):
+            if modern:
+                params["_meta"] = {serve.META + "protocolVersion": serve.MODERN}
+            return talk.answer({"jsonrpc": "2.0", "id": number, "method": method, "params": params}, None)
+        found = ask("server/discover")["result"]
+        self.assertEqual((found["resultType"], found["supportedVersions"][0], found["capabilities"], found["_meta"][serve.META + "serverInfo"]),
+                         ("complete", "2026-07-28", {"tools": {}}, serve.INFO))
+        tools = ask("tools/list")["result"]
+        self.assertEqual(([tool["name"] for tool in tools["tools"]], tools["resultType"], tools["cacheScope"]), (["act", "finish"], "complete", "private"))
+        self.assertEqual(tools["tools"][0], {"name": "act", "description": driver.TOOLS["act"]["description"],
+                                             "inputSchema": driver.TOOLS["act"]["input_schema"]})
+        self.assertEqual(ask("initialize", modern=False, protocolVersion="2025-06-18")["result"],
+                         {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": serve.INFO})
+        self.assertEqual(ask("initialize", modern=False, protocolVersion="1999-01-01")["result"]["protocolVersion"], "2025-11-25")
+        self.assertEqual(set(ask("tools/list", modern=False)["result"]), {"tools"})
+        self.assertEqual(ask("ping", modern=False)["result"], {})
+        self.assertEqual(ask("resources/list")["error"]["code"], -32601)
+        error = talk.answer({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {
+            "_meta": {serve.META + "protocolVersion": "2027-01-01"}}}, None)["error"]
+        self.assertEqual((error["code"], error["data"]["requested"], error["data"]["supported"][0]), (-32022, "2027-01-01", "2026-07-28"))
+        self.assertIsNone(talk.answer({"jsonrpc": "2.0", "method": "notifications/initialized"}, None))
+        for message in ([], "x", {"id": 1, "method": "ping"}, {"jsonrpc": "2.0", "id": 1}):
+            self.assertEqual(talk.answer(message, None)["error"]["code"], -32600)
+
+    def test_r4_02_a_call_is_bound_to_its_block_and_not_to_its_place(self):
+        press_r, press_f = act(press("R"))[1], act(press("F"))[1]
+        first, second = self.says(used(1), used(2, given=press_r)), self.says(used(3, given=press_f))
+        early = first[:len(first) // 2], first[len(first) // 2:]
+        for script in ([first, self.asks(1), self.asks(2), second, self.asks(3)], [self.asks(2), self.asks(1), first, self.asks(3), second],
+                       [first, self.asks(2), self.asks(1), second, self.asks(3)], [early[0], self.asks(2), early[1], self.asks(1), second, self.asks(3)]):
+            result = self.carried(*script)
+            self.ends(result, "no reply")  # the script was over
+            self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"]), (["U", "F"], 2, 1))
+            self.assertEqual({number: said["isError"] for number, said in self.said.items()}, {1: False, 2: True, 3: False})
+        # What the client gives with a call is not looked at: the reply says it.
+        self.carried(self.says(used(1)), self.asks(1, given=press_r))
+        self.assertEqual(self.program.turns(), ["U"])
+        for script, turns in (([first, self.asks(1), self.asks(2), self.asks(4, call="toolu_1")], ["U"]), ([first, self.asks(1), second], ["U"]),
+                              ([first, self.asks(1), self.asks(2), first], ["U"])):
+            result = self.carried(*script)
+            self.assertIn(result["reason"], ("channel failure", "unusable reply"))
+            self.assertEqual(self.program.turns(), turns)
+
+    def test_r4_03_only_a_reply_that_came_to_its_end_is_served(self):
+        for reply, reason in ((self.says(used(1), why="max_tokens"), "no reply"), (self.says(used(1), why="refusal"), "refusal by the model"),
+                              (self.says(used(1), whole=False), "no reply"), (self.says(used(1), why="schema_enforcement_failed"), "no reply"),
+                              (self.says(used(1), why="end_turn"), "unusable reply"), (self.says(used(1), used(1)), "unusable reply"),
+                              (self.says(used(1) | {"id": ""}), "unusable reply"), (self.says({"type": "text"}, used(1)), "unusable reply"),
+                              (self.says({"type": "thinking", "thinking": "x"}, used(1)), "unusable reply"),
+                              (self.says({"type": "redacted_thinking"}, used(1)), "unusable reply")):
+            for script in ((reply, self.asks(1)), (self.asks(1), reply)):
+                self.ends(self.carried(*script), reason)
+                self.assertEqual((self.program.done, self.said), ([], {}))
+        # A reply that broke off is gone with its calls, and the next one counts.
+        self.carried(self.says(used(1), whole=False), self.says(used(2, given=act(press("R"))[1])), self.asks(2))
+        self.assertEqual(self.program.turns(), ["R"])
+        for event in ({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}, {},
+                      {"type": "message_start", "message": {"id": "m", "model": "claude-haiku-5-5"}}):
+            self.ends(self.carried(("report", {"type": "stream_event", "event": event}), self.says(used(1)), self.asks(1)), "channel failure")
+            self.assertEqual(self.program.done, [])
+
+    def test_r4_10_a_cancelled_and_a_foreign_call_count_like_any_other(self):
+        result = self.carried(self.asks(1), self.says(used(1)), self.says(used(2, given=act(press("R"))[1])), self.asks(2), cancelled=[1])
+        self.assertEqual((self.program.turns(), result["used"]["decisions"], set(self.said)), (["R"], 2, {2}))
+        foreign = used(1, "Bash", {"command": "dir"})
+        result = self.carried(self.says(foreign), self.says(used(2)), self.asks(2))
+        self.assertEqual((self.program.turns(), result["used"]["decisions"], result["refused"]), (["U"], 2, 1))
+        for last in ([self.asks(1), self.says(used(1))], [self.says(foreign)]):  # on the last decision they end the unit
+            result = self.carried(*last, self.says(used(2)), self.asks(2), cancelled=[1], limits={"decisions": 1})
+            self.ends(result, "decisions used up")
+            self.assertEqual(self.program.done, [])
+
+    def test_r4_07_the_client_proves_what_it_is(self):
+        unit, good = self.unit(), self.GOOD
+        for report in (good, good | {"tools": [*good["tools"], "EndConversation"]}, good | {"apiKeySource": "oauth"}):
+            talk = self.talk(unit, False)
+            talk.begins(report)
+            self.assertTrue(talk.proven)
+        for change in ({"tools": [*good["tools"], "Bash"]}, {"tools": good["tools"][:1]}, {"tools": [*good["tools"], "mcp__k2__note"]},
+                       {"mcp_servers": []}, {"mcp_servers": [*good["mcp_servers"], {"name": "x", "status": "connected"}]},
+                       {"mcp_servers": [{"name": "k2", "status": "failed"}]}, {"model": "claude-sonnet-5-6"},
+                       {"apiKeySource": "ANTHROPIC_API_KEY"}, {"apiKeySource": None}):
+            with self.assertRaisesRegex(Stop, "channel failure"):
+                self.talk(unit, False).begins(good | change)
+        for name in (None, "", 5):  # a call that does not name its block
+            talk = self.talk(unit)
+            message = self.asks(1)[1]
+            message["params"]["_meta"][serve.CALL] = name
+            self.assertRaisesRegex(Stop, "channel failure", talk.block, message)
+        self.assertRaisesRegex(Stop, "channel failure", self.talk(unit, False).block, self.asks(1)[1])
+
+    def test_a_client_that_goes_silent_ends_the_unit(self):
+        """Each wait has an end: for the tools, for the reply of a call, and for the call of a reply."""
+        for proven, script in ((True, [self.asks(1)]), (True, self.says(used(1))), (False, [])):
+            self.setUp()
+            unit = self.unit()
+            talk = self.talk(unit, proven)
+            talk.turning = True
+            for item in script:
+                self.box.put(item)
+            real = self.box.get
+
+            def get(timeout):
+                self.clock.sleep(timeout)
+                return real(block=False)
+            with mock.patch.object(self.box, "get", get):
+                self.ends(unit.played(lambda: (unit.begin(), talk.until(unit))), "channel failure")
+            self.assertLess(self.clock.now, serve.PATIENCE + 10)
+            self.assertEqual(self.program.done, [])
+
+    def test_the_client_is_started_with_nothing_else(self):
+        flags = serve.flags(self.unit(long=True).tools, Path("c"))
+        for name, value in (("--tools", ""), ("--setting-sources", "user"), ("--permission-mode", "dontAsk"), ("--model", spend.MODEL),
+                            ("--allowedTools", "mcp__k2__act,mcp__k2__finish,mcp__k2__note")):
+            self.assertEqual(flags[flags.index(name) + 1], value)
+        self.assertLessEqual({"--strict-mcp-config", "--disable-slash-commands", "--no-chrome", "--no-session-persistence",
+                              "--include-partial-messages"}, set(flags))
+
+    class Real:
+        """The real time for the processes, in which the fake program loses none."""
+        monotonic, time = staticmethod(time.monotonic), staticmethod(time.time)
+
+        @staticmethod
+        def sleep(seconds):
+            pass
+
+    def client(self, turns, era="modern", unit=None, deaf=False, init=None, late=None):
+        """Plays with real processes for the client and its server, and answers the result."""
+        folder = self.folder / "client"
+        folder.mkdir(exist_ok=True)
+        (folder / "turns.json").write_text(json.dumps({"turns": turns, "era": era, "deaf": deaf, "init": init or {}, "late": late or {}}), encoding="utf-8")
+        given = ([sys.executable, "-B", str(ROOT / "tests" / "fakes.py")],
+                 surroundings.environment(folder, {}) if sys.platform == "win32" else dict(os.environ), folder)
+        unit = unit or self.unit(clock=self.Real)
+        with mock.patch.object(serve, "PATIENCE", 10**6):  # a full machine starts them slowly
+            trial = serve.prove(*given, unit.tools)
+            return serve.play(unit, *given, trial)
+
+    def gone(self, pid):
+        """Whether the process ends in the time that a full machine may take."""
+        until = time.monotonic() + self.LONG
+        while alive(pid):
+            if time.monotonic() > until:
+                return False
+            time.sleep(0.05)
+        return True
+    LONG = 120
+
+    # A shim: it only starts the real client, here one that never ends, and that writes down who it is.
+    INNER = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(900)"
+    SHIM = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {INNER!r}, 'inner'])"
+
+    def inner(self, folder, until=None):
+        until = time.monotonic() + self.LONG
+        while not (folder / "inner").exists() or not (pid := (folder / "inner").read_text()):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.05)
+        self.addCleanup(lambda: alive(int(pid)) and os.kill(int(pid), 9))  # this test had started it
+        return int(pid)
+
+    @unittest.skipUnless(sys.platform == "win32", "a job is a thing of Windows")
+    def test_r5_5_a_client_ends_with_all_that_it_started(self):
+        folder, other = self.folder / "client", self.folder / "other"
+        folder.mkdir()
+        other.mkdir()
+        own = subprocess.Popen([sys.executable, "-c", self.INNER, "inner"], cwd=other)  # a client that somebody else runs
+        self.addCleanup(own.wait)
+        self.addCleanup(own.kill)
+        stranger = self.inner(other)
+        command = [sys.executable, "-c", self.SHIM]
+        with serve.client(command, dict(os.environ), folder, driver.tools(False), "A prompt.", lambda *_, **__: None):
+            pid = self.inner(folder)
+        self.assertTrue(self.gone(pid), "what the shim started is still there")
+        self.assertTrue(alive(stranger))
+        (folder / "inner").unlink()
+        code = f"""
+import os, sys, time
+from pathlib import Path
+sys.path.insert(0, {str(FOLDER)!r})
+import driver, serve
+with serve.client({command!r}, dict(os.environ), Path({str(folder)!r}), driver.tools(False), "A prompt.", lambda *_, **__: None):
+    time.sleep(900)
+"""
+        killed = subprocess.Popen([sys.executable, "-B", "-c", code])
+        self.addCleanup(killed.wait)
+        self.addCleanup(killed.kill)
+        pid = self.inner(folder)
+        killed.kill()
+        self.assertTrue(self.gone(pid), "a killed driver leaves its client")
+        self.assertTrue(alive(stranger))
+
+    def given(self):
+        """What the client was given: the prompt and the kinds of the blocks of each message."""
+        return [(row["prompt"], [block["type"] for block in row["message"]]) for row in map(
+            json.loads, (self.folder / "client" / "given.jsonl").read_text(encoding="utf-8").splitlines())]
+
+    def test_a_whole_unit_with_a_client(self):
+        for era in ("modern", "legacy"):
+            with self.subTest(era):
+                self.setUp()
+                result = self.client([[act(press("U"))], [], [act(press("R")), act(press("F"))], "cut", [finish()]], era)
+                self.ends(result, "finish", "finished")
+                self.assertEqual((self.program.turns(), result["used"], result["refused"]), (["U", "R"], {"decisions": 5, "actions": 2}, 1))
+                seen = [row["frame"] for row in self.rows("seen")]
+                reported = [block["data"] for row in self.rows("client") if row["report"]["type"] == "user"
+                            for block in row["report"]["message"]["content"][0]["content"] if block["type"] == "image"]
+                self.assertEqual(reported, seen[1:3])  # the client gave the solver these pictures
+                # The trial knows nothing of the unit; the greeting comes before the first picture; the questions are last.
+                prompt = (self.folder / "client" / "prompt.txt").read_text(encoding="utf-8")
+                self.assertEqual([row for row in self.given() if row[0] != prompt], [(serve.TRIAL[0], ["text"])])
+                self.assertEqual([kinds for text, kinds in self.given() if text == prompt], [
+                    ["text"], ["image", "text"], ["text"], ["text"], ["image", "text"], ["image", "text"], ["text"]])
+                self.assertEqual([row["moment"] for row in self.rows("answer")], ["the first turn", "the first surprise", "the task"])
+                self.assertEqual({row["text"] for row in self.rows("answer")}, {"I look."})
+                self.assertEqual(len(self.rows("trial")[0]["reports"]) > 0, True)
+
+    def test_r4_07_a_client_that_is_not_ours_gets_nothing_of_the_unit(self):
+        for change in ({"tools": ["Bash"]}, {"model": "claude-sonnet-5-6"}, {"apiKeySource": "ANTHROPIC_API_KEY"}, {"mcp_servers": []}):
+            with self.subTest(change):
+                self.setUp()
+                unit = self.unit(clock=self.Real)
+                with self.assertRaisesRegex(Stop, "channel failure"):
+                    self.client([[finish()]], unit=unit, init=change)
+                self.assertEqual((self.given(), self.rows(), self.program.calls), ([(serve.TRIAL[0], ["text"])], [], ()))
+        self.setUp()  # and if it is another one when the unit begins, no picture goes out and the program never starts
+        self.ends(self.client([[finish()]], late={"tools": ["Bash"]}), "channel failure")
+        self.assertEqual([kinds for _, kinds in self.given()], [["text"], ["text"]])
+        self.assertNotIn("open", self.program.calls)
+
+    def test_a_large_picture_keeps_nobody_waiting(self):
+        """The client asks its server before it reads what the driver says, and it may never read an answer."""
+        noise = window.png(os.urandom(4 * driver.SIZE[0] * driver.SIZE[1]), *driver.SIZE)
+        self.ends(self.client([[finish()]], unit=self.unit(faults={"see 1": noise}, clock=self.Real)), "finish", "finished")
+        self.setUp()
+
+        class Hurried(self.Real):  # from the answer to the first call on each look at the clock costs a minute
+            skew = step = 0
+
+            @classmethod
+            def monotonic(cls):
+                cls.skew += cls.step
+                return time.monotonic() + cls.skew
+        unit = self.unit(faults={"see 2": noise}, clock=Hurried)
+        tell = unit.tell
+
+        def told(*given):
+            answer = tell(*given)
+            Hurried.step = 60 if self.program.done else 0
+            return answer
+        unit.tell = told
+        self.ends(self.client([[act(press("U"))]], unit=unit, deaf=True), "minutes used up", "solver")
+        self.assertEqual((self.program.turns(), len(self.rows("no answer")), self.rows("answer")), (["U"], 1, []))
+
+    def test_what_ends_a_unit_with_a_client(self):
+        for turns, reason in ((["gone"], "no reply"), (["refusal"], "refusal by the model")):
+            with self.subTest(reason):
+                self.setUp()
+                self.ends(self.client(turns), reason)
+                self.assertEqual(self.program.done, [])
+        self.setUp()  # a used-up quota is a pause of a long unit
+        self.ends(self.client(["gone"], unit=self.unit(long=True, clock=self.Real)), "no reply", "paused")
+        self.ends(self.client([[finish()]], unit=self.unit(long=True, clock=self.Real)), "finish", "finished")
+
+
+class Channels(Case):
+    def test_both_channels_play_the_same_turns_alike(self):
+        """K2-P4-10: the same replies give the same words, pictures, counts, questions and end, whoever carries them."""
+        turns = [[act(press("U"), press("R"))], [], [act(press("F")), act(press("D"))], "cut", [act(click(5_000, 0))], [["undo", {}]],
+                 [act(CLOSE)], [act(press("L"))], [finish()]]
+        found = []
+        for name in ("paid", "subscription"):
+            self.setUp()
+            unit = self.unit("M4", clock=Subscription.Real)
+            if name == "paid":
+                bill, line = iter(range(1, 100)), fakes.Connection(turns)
+
+                def send(asked):
+                    line.request("POST", "/v1/messages", json.dumps(asked).encode(), {})
+                    return json.loads(line.read1(0) + line.read1(0)), {"id": f"r{next(bill)}", "nano": 1, "known": 1, "stop": None, "scope": None}
+                line.read1 = lambda _, line=line: (line.data, setattr(line, "data", b""))[0]
+                result = paid.play(unit, send)
+            else:
+                result = Subscription.client(self, turns, unit=unit)
+            self.ends(result, "finish", "finished")
+            kinds = ("told", "seen", "decision", "refused", "input", "became", "exit", "opened", "moment", "end", "question", "answer")
+            changing = ("before", "n", "at", "active", "head", "reply", "ids", "minutes")
+            found.append([{name: [event[:-1] for event in value] if name == "events" else value for name, value in row.items() if name not in changing}
+                          for row in self.rows(*kinds)])
+        self.assertEqual(*found)
+        self.assertEqual(result["used"], {"decisions": 9, "actions": 5})
+
+
+class Play(Case):
+    """play.py: a unit from its file, on the fake Windows. The channel is one that plays turns on the port itself."""
+
+    def setUp(self):
+        super().setUp()
+        spend.Ledger().create()
+        self.api, self.started, self.killed = fakes.Windows(), [], None
+        self.api.pixels = [Windows.drawn(1)]
+        real = self.api.start
+
+        def start(command, environment, folder):
+            self.started.append((command, environment, folder, sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())))
+            (Path(environment["M600_EVENTS_DIR"]) / "ready.json").write_text(json.dumps(fakes.READY), encoding="utf-8")
+            (folder / "session" / "layout").write_text("what the solver did", encoding="utf-8")
+            self.api.exit = None
+            return real(command, environment, folder)
+        self.api.start = start
+
+    def file(self, task="M1", **more):
+        """The file of a unit, its start state and its program."""
+        made, program, login = self.folder / "made", self.folder / "program", self.folder / "login"
+        for folder in (made / task / "session", program, login):
+            folder.mkdir(parents=True, exist_ok=True)
+        (made / task / "session" / "journal").write_bytes(b"")
+        if task == "M6":
+            (made / task / "practice").mkdir(exist_ok=True)
+            (made / task / "practice" / "fixture.json").write_text("{}")
+        (program / "game.exe").write_bytes(b"x")
+        (made / f"{task}.json").write_text(json.dumps(start(task) | {"files_digest": fixtures.digest(made / task), "state_digest": "d"}))
+        (self.folder / "private.txt").write_text(SECRET, encoding="utf-8")
+        config = {"unit": f"run1/{task}/1", "channel": "subscription", "long": False, "start": str(made), "world": str(self.world),
+                  "program": str(program), "command": ["{program}/game.exe", "--session", "{world}/session"], "environment": {"M600_EVENTS_DIR": "{events}"},
+                  "ready": start()["ready"], "private": str(self.folder / "private.txt"), "client": ["claude.exe"], "login": str(login)} | more
+        path = self.folder / "unit.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        if spend.LEDGER.exists() and not spend.Ledger().marked("run1.program")[0]:
+            play.seal("run1", program)
+        return path
+
+    def plays(self, path, *turns, entry=(finish("I looked around."),), rest=bool, ask=None, prove=None):
+        """Plays the file. The test's own folder may name a person, and a person's folders lie above it: only the listed text is looked
+        for, and only inside of the test's folder."""
+        self.said, beside = [], surroundings.beside
+
+        def played(unit, *_):
+            part = "task" if unit.task["brief"] else "entry"
+            if self.killed == "before the " + part:
+                raise Died
+
+            def talk():
+                self.said.append((part, unit.prompt, unit.begin()))
+                for turn in turns if unit.task["brief"] else entry:
+                    if self.killed == part:
+                        raise Died
+                    self.answer(unit, turn() if callable(turn) else turn)
+            return unit.played(talk, ask)
+        with mock.patch.object(surroundings, "private", lambda path: path.read_text(encoding="utf-8").splitlines()), \
+                mock.patch.object(surroundings, "beside", lambda folder: [one for one in beside(folder) if str(self.folder) in one]), \
+                mock.patch.object(serve, "prove", prove or (lambda *given: [])), mock.patch.object(serve, "play", played):
+            return play.play(path, rest, self.api, self.clock)
+
+    def log(self, part, *kinds):
+        folder = self.folder / part
+        return [row for row in record.read(folder)[0] if not kinds or row["kind"] in kinds]
+
+    def test_a_unit_from_its_file(self):
+        result = self.plays(self.file(), act(press("U")), finish(), entry=[act(press("R")), finish()])
+        self.assertEqual((result["reason"], result["class"], result["entry"]["reason"], result["entry"]["class"]), ("finish", "finished", "finish", "finished"))
+        self.assertEqual([part for part, *_ in self.said], ["entry", "task"])
+        self.assertIn("Nobody has given you a task", self.said[0][1])
+        self.assertNotIn(TASK["M1"]["brief"], self.said[0][1])
+        self.assertIn(TASK["M1"]["brief"], self.said[1][1])
+        places = [self.folder / "world-entry-1", self.world]
+        for (command, environment, folder, files), place in zip(self.started, places, strict=True):
+            self.assertEqual((command, folder), ([f"{self.folder / 'program'}/game.exe", "--session", f"{place}/session"], place))
+            self.assertEqual(environment["M600_EVENTS_DIR"], str(place / "events" / "1"))
+            self.assertNotIn("USERNAME", environment)
+            self.assertEqual(files, ["session/journal"])  # the task begins with the start state, whatever was done in the entry
+        self.assertIn("events/1/ready.json", self.log("evidence", "sealed")[0]["files"])
+        for part, head in (("evidence", result["head"]), ("entry-1", result["entry"]["head"])):
+            rows, _, _ = record.read(self.folder / part, head)
+            self.assertEqual(spend.Ledger().marked(f"run1.M1.1.{part}"), [len(rows), head])  # the ledger holds the last row of each
+        with self.assertRaisesRegex(Stop, "the unit has ended"):
+            self.plays(self.file(), finish())
+
+    def test_a_long_unit_goes_on_from_its_file_after_another_entry(self):
+        path, rest = self.file(long=True), iter([False, False, True])
+        result = self.plays(path, act(press("U")), ["note", {"text": "First U."}], rest=lambda: next(rest))
+        self.assertEqual((result["class"], result["entry"]["class"]), ("paused", "finished"))
+        self.assertNotIn("Your last note", self.said[0][2][1])
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")
+        self.assertEqual([(folder.name, Path(environment["M600_EVENTS_DIR"]).name) for _, environment, folder, _ in self.started],
+                         [("world-entry-1", "1"), ("world", "1"), ("world-entry-2", "2"), ("world", "2")])
+        self.assertIn("session/layout", self.started[2][3])  # a copy of what the solver left
+        for part, _, message in self.said:
+            self.assertIn("Your last note to yourself: First U.", message[1], part)
+        self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path)
+
+    def test_the_moments_of_the_entry_are_not_asked_about_again(self):
+        turn = [act({"do": "press", "key": "U", "with": []}), act(click(5_000, 0)), finish()]
+        self.plays(self.file(), *turn, entry=turn, ask=lambda message: "It was fine.")
+        self.assertEqual([row["moment"] for row in self.log("entry-1", "answer")], ["the first surprise", "the entry"])
+        self.assertEqual([row["moment"] for row in self.log("evidence", "answer")], ["the task"])
+        self.assertEqual({row["text"] for row in self.log("evidence", "answer")}, {"It was fine."})
+        said = json.dumps([message[1:] for _, _, message in self.said]) + json.dumps([row["text"] for row in self.log("evidence", "told")])
+        self.assertNotIn("It was fine.", said)  # no answer enters what the solver is told later
+
+    def test_r4_18_only_the_sealed_program_is_started(self):
+        program = self.folder / "program"
+
+        def change():
+            (program / "game.exe").write_bytes(b"y")  # of the same size
+
+        def add():
+            (program / "data").mkdir()
+            (program / "data" / "more.pck").write_bytes(b"")
+
+        def lose():
+            (program / "game.exe").rename(self.folder / "away.exe")
+            (program / "other.exe").write_bytes(b"x")
+        for spoil, first in ((change, "1, the first is game.exe"), (add, "1, the first is data/more.pck"), (lose, "2, the first is game.exe")):
+            with self.subTest(spoil.__name__):
+                self.setUp()
+                program = self.folder / "program"
+                path = self.file()
+                spoil()
+                with self.assertRaisesRegex(Stop, first) as raised:
+                    self.plays(path, finish())
+                self.assertEqual((raised.exception.reason, raised.exception.stops_run, self.started, self.world.exists()), ("wrong identity", True, [], False))
+                self.setUp()  # and in the entry: the task gets its end, and does not begin
+                program = self.folder / "program"
+                path = self.file()
+
+                def spoils():
+                    spoil()
+                    return finish()
+                result = self.plays(path, finish(), entry=[spoils])
+                self.assertEqual((result["reason"], result["stops_run"], result["also"], len(self.started)),
+                                 ("wrong identity", True, [["finish", "I see one turn."]], 1))
+                self.assertEqual([row["reason"] for row in self.log("entry-1", "result")], ["wrong identity"])
+                self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+
+    def test_r5_2_a_change_in_the_last_unit_is_seen(self):
+        for killed in (False, True):
+            with self.subTest(killed=killed):
+                self.setUp()
+                path = self.file()
+
+                def spoils():
+                    (self.folder / "program" / "game.exe").write_bytes(b"y")
+                    if killed:
+                        raise Died
+                    return finish()
+                if killed:
+                    self.assertRaises(Died, self.plays, path, spoils)
+                    result = self.plays(path)
+                    self.assertEqual(result["also"][0][0], "wrong identity")
+                else:
+                    result = self.plays(path, spoils)
+                    self.assertEqual((result["reason"], result["also"]), ("wrong identity", [["finish", "I see one turn."]]))
+                self.assertTrue(result["stops_run"])
+                self.assertIn("wrong identity", json.dumps(self.log("evidence", "result")))
+
+    def test_r5_3_a_link_and_an_emptied_folder_stop_the_run(self):
+        def link():
+            (self.folder / "outside").mkdir()
+            if sys.platform == "win32":
+                import _winapi
+                _winapi.CreateJunction(str(self.folder / "outside"), str(self.folder / "program" / "data"))
+                self.addCleanup(os.rmdir, self.folder / "program" / "data")
+            else:
+                (self.folder / "program" / "data").symlink_to(self.folder / "outside")
+
+        def empty():
+            (self.folder / "program" / "game.exe").unlink()
+
+        def lose():
+            empty()
+            (self.folder / "program").rmdir()
+        for spoil, words in ((link, "data in the program's folder is a link"), (empty, "holds no file"), (lose, "holds no file")):
+            with self.subTest(spoil.__name__):
+                self.setUp()
+                path = self.file()
+                spoil()
+                with self.assertRaisesRegex(Stop, words) as raised:
+                    self.plays(path, finish())
+                self.assertEqual((raised.exception.reason, raised.exception.stops_run), ("wrong identity", True))
+
+    def test_r4_18_a_program_is_sealed_once_and_every_unit_names_the_list(self):
+        path = self.file()
+        listed = spend.LEDGER.with_name("programs") / "run1.json"
+        digest = record.sha(listed.read_bytes())
+        self.assertEqual(json.loads(listed.read_bytes()), {"format": play.SEAL, "run": "run1", "files": {"game.exe": [1, record.sha(b"x")]}})
+        self.assertRaisesRegex(Stop, "sealed already", play.seal, "run1", self.folder / "program")
+        self.assertRaisesRegex(Stop, "nobody has sealed", self.plays, self.file(unit="run2/M1/1"), finish())
+        self.assertEqual(self.plays(self.file(), finish())["reason"], "finish")
+        for part in ("entry-1", "evidence"):
+            self.assertEqual(self.log(part, "began")[0]["pins"]["program"], digest)
+        self.assertEqual(spend.Ledger().marked("run1.program"), [1, digest])
+        for bad in ("Run 1", "run1/M1", ""):
+            self.assertRaisesRegex(Stop, "no name of a run", play.seal, bad, self.folder / "program")
+        (self.folder / "empty").mkdir()
+        self.assertRaisesRegex(Stop, "holds no file", play.seal, "run3", self.folder / "empty")
+        self.assertEqual(play.seal("run3", self.folder / "program")["files"], 1)  # what was refused can be done again
+        # Nobody puts another list in its place, alone or together with its mark.
+        (self.folder / "program" / "game.exe").write_bytes(b"y")
+        listed.write_text(json.dumps({"format": play.SEAL, "run": "run1", "files": {"game.exe": [1, record.sha(b"y")]}}))
+        self.assertRaisesRegex(Stop, "not the one that was sealed", play.sealed, "run1", self.folder / "program")
+        mark = spend.LEDGER.with_name("units") / "run1.program.json"
+        for rows in (1, 2):
+            mark.write_text(json.dumps({"rows": rows, "head": record.sha(listed.read_bytes())}))
+            self.assertRaises((spend.Damaged, Stop), self.plays, path, finish())
+        mark.unlink()
+        self.assertRaises(spend.Damaged, play.seal, "run1", self.folder / "program")
+
+    def test_r4_18_a_seal_that_was_cut_off_is_none(self):
+        self.file(unit="run2/M1/1")
+        real = spend.replaced
+        for name in ("run2.json", "run2.program.json"):  # it dies before the list is there, and before the mark is
+            def dies(path, value, name=name):
+                if path.name == name:
+                    raise Died
+                return real(path, value)
+            with mock.patch.object(spend, "replaced", dies):
+                self.assertRaises(Died, play.seal, "run2", self.folder / "program")
+            self.assertRaisesRegex(Stop, "nobody has sealed", play.sealed, "run2", self.folder / "program")
+        with mock.patch.object(spend.Ledger, "_append", side_effect=Died):  # and here before the ledger has it: the next one takes it up
+            self.assertRaises(Died, play.seal, "run2", self.folder / "program")
+        self.assertRaisesRegex(Stop, "sealed already", play.seal, "run2", self.folder / "program")
+        self.assertRegex(play.sealed("run2", self.folder / "program"), "^[0-9a-f]{64}$")
+
+    def test_r4_18_no_link_leads_out_of_the_program(self):
+        if sys.platform != "win32":
+            self.skipTest("a junction is a thing of Windows")
+        import _winapi
+        self.file()
+        (self.folder / "outside").mkdir()
+        _winapi.CreateJunction(str(self.folder / "outside"), str(self.folder / "program" / "data"))
+        self.addCleanup(os.rmdir, self.folder / "program" / "data")
+        self.assertRaisesRegex(Stop, "data in the program's folder is a link", play.sealed, "run1", self.folder / "program")
+
+    def test_r4_05_one_driver_plays_at_a_time(self):
+        path, found = self.file(), []
+
+        def second():
+            try:
+                play.play(path)
+            except spend.Refused as error:
+                found.append(str(error))
+            return finish()
+        self.plays(path, second, entry=[second])
+        self.assertEqual(found, ["another process holds the driver"] * 2)
+        self.assertEqual(len(self.log("evidence", "began")), 1)
+
+    def test_r4_04_a_unit_whose_driver_died_has_one_end(self):
+        for killed, long in itertools.product(("before the entry", "entry", "before the task", "task"), (False, True)):
+            with self.subTest(killed, long=long):
+                self.setUp()
+                path, self.killed = self.file(long=long), killed
+                self.assertRaises(Died, self.plays, path, act(press("U")), finish())
+                self.killed, starts = None, len(self.started)
+                if long:  # it goes on, after another entry
+                    self.assertEqual(self.plays(path, finish())["reason"], "finish")
+                elif killed == "before the entry":  # nothing of it had begun
+                    self.assertEqual((self.plays(path, finish())["reason"], self.started[0][3]), ("finish", ["session/journal"]))
+                else:
+                    result = self.plays(path, finish())
+                    self.assertEqual((result["reason"], result["stops_run"], len(self.started)), ("driver died", True, starts))
+                    self.assertEqual([row["reason"] for row in self.log("evidence", "result")], ["driver died"])
+                if killed == "entry":
+                    self.assertEqual([row["reason"] for row in self.log("entry-1", "result")], ["driver died"])
+                self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+                self.assertEqual(len(self.log("evidence", "result")), 1)
+
+    def test_r4_05_evidence_that_is_lost_is_missed(self):
+        path = self.file()
+        self.killed = "task"
+        self.assertRaises(Died, self.plays, path, finish())
+        spend.Ledger().carry()
+        self.killed = None
+        for name in ("evidence", "entry-1"):
+            (self.folder / name).rename(self.folder / "away")
+            self.assertRaises(record.Damaged, self.plays, path, finish())
+            for folder in (self.folder / name / "frames", self.folder / name):
+                folder.rmdir()
+            (self.folder / "away").rename(self.folder / name)
+        mark = spend.LEDGER.with_name("units") / "run1.M1.1.evidence.json"
+        mark.rename(self.folder / "away")
+        self.assertRaises(spend.Damaged, self.plays, path, finish())
+
+    def test_an_entry_ends_the_unit_only_if_it_stops_the_run(self):
+        for reason, long, goes_on in (("crash", False, True), ("no reply", False, True), ("keys still down", False, False), ("budget refused", True, False),
+                                      ("interrupted", False, False), ("interrupted", True, False)):
+            with self.subTest(reason, long=long):
+                self.setUp()
+                path = self.file(long=long)
+
+                def stops():
+                    raise Stop(reason)
+                result = self.plays(path, finish(), entry=[stops])
+                self.assertEqual((self.folder / "evidence" / "log-1.jsonl").exists(), goes_on)
+                self.assertEqual(result["reason"], "finish" if goes_on else reason)
+                if long and reason == "interrupted":  # only this one can go on
+                    self.assertEqual((result["class"], result["stops_run"]), ("paused", False))
+                    self.assertEqual(self.plays(path, finish())["reason"], "finish")
+                self.assertRaisesRegex(Stop, "the unit has ended", self.plays, path, finish())
+
+    def test_r4_06_a_private_text_in_a_unit_is_found_before_anything_is_shown(self):
+        for more in ({"command": ["{program}/game.exe", SECRET]}, {"environment": {"M600_EVENTS_DIR": "{events}", "WHO": SECRET}},
+                     {"command": ["{program}/game.exe", str(self.folder / "made" / "M1" / "session")]}):  # the start state, and not the unit's copy
+            self.setUp()
+            more = {"command": ["{program}/game.exe", str(self.folder / "made" / "M1")]} if "made" in str(more) else more
+            result = self.plays(self.file(**more), finish())
+            self.assertEqual((result["reason"], result["stops_run"], self.log("entry-1", "told", "seen"), self.started), ("private text in reach", True, [], []))
+            self.assertNotIn(SECRET, (self.folder / "entry-1" / "log-1.jsonl").read_text())
+        self.setUp()  # in the record beside the start state, whose own files are as they were
+        path = self.file("M5")
+        state = json.loads((self.folder / "made" / "M5.json").read_text())
+        state["named"]["Q"] = f"the piece of {SECRET}"
+        (self.folder / "made" / "M5.json").write_text(json.dumps(state))
+        result = self.plays(path, finish())
+        self.assertEqual((result["reason"], self.said, self.started), ("private text in reach", [], []))
+        self.setUp()  # and one that the program writes during an action
+
+        def writes():
+            (self.world / "session" / "history").write_text(SECRET, encoding="utf-8")
+            return act(press("U"))
+        result = self.plays(self.file(), writes, finish())
+        self.assertEqual((result["reason"], result["stops_run"], len(self.log("evidence", "seen"))), ("private text in reach", True, 1))
+
+    def test_r4_07_nothing_begins_before_the_client_is_proven(self):
+        def prove(*given):
+            self.assertEqual([tool["name"] for tool in given[-1]], ["act", "finish"])
+            self.assertFalse(self.world.exists() or (self.folder / "entry-1").exists())
+            raise Stop("channel failure", "not alone")
+        path = self.file()
+        self.assertRaisesRegex(Stop, "not alone", self.plays, path, finish(), prove=prove)
+        self.assertEqual((self.started, self.world.exists()), ([], False))
+        self.assertEqual(self.plays(path, finish())["reason"], "finish")  # it never began, so it can be played
+
+    def test_r5_4_the_client_works_where_nothing_names_a_person(self):
+        found, place = [], self.folder / "world-client"
+
+        def prove(command, environment, folder, tools):
+            found.append((environment, folder, sorted(one.relative_to(folder).as_posix() for one in folder.rglob("*"))))
+            return self.reports
+        self.reports = [{"kind": "init", "cwd": "somewhere"}]
+        self.assertEqual(self.plays(self.file(), finish(), prove=prove)["reason"], "finish")
+        environment, folder, inside = found[0]
+        self.assertEqual((folder, inside), (place, ["home", "home/local", "home/roaming", "temp"]))  # beside the world, whose path names nobody
+        for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+            self.assertTrue(environment[name].startswith(str(place)), name)
+        for name in ("ENVIRONMENT_INFO", "CURRENT_DATE", "CLAUDE_MDS", "AUTO_MEMORY", "ORG_MEMORY", "GIT_INSTRUCTIONS"):
+            self.assertEqual(environment.get(f"CLAUDE_CODE_DISABLE_{name}"), "1", name)
+        self.assertFalse({"USERNAME", "USERDOMAIN", "COMPUTERNAME", play.KEY} & set(environment))
+        # A private text in its environment, and one in what it reports.
+        for name, reports in ((f"login of {SECRET}", []), ("login", [{"type": "system", "subtype": "init", "account": {"name": SECRET}}])):
+            self.setUp()
+            (self.folder / name).mkdir()
+            self.reports, path = reports, self.file(login=str(self.folder / name))
+            with self.assertRaisesRegex(Stop, "private text 1") as raised:
+                self.plays(path, finish(), prove=prove)
+            self.assertEqual((raised.exception.reason, raised.exception.stops_run, self.started, self.world.exists()), ("private text in reach", True, [], False))
+            self.assertNotIn(SECRET, str(raised.exception))
+
+    def test_r5_4_no_file_beside_the_client_speaks_to_it(self):
+        deep = self.folder / "a" / "b"
+        deep.mkdir(parents=True)
+        found = lambda: [one for one in surroundings.beside(deep) if str(self.folder) in one]
+        self.assertEqual(found(), [])
+        for place in (deep, self.folder):
+            for name in ("CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json"):
+                (place / name).write_text("x")
+                self.assertEqual(found(), [str(place / name)])
+                (place / name).unlink()
+            for name in (".claude", ".git"):
+                (place / name).mkdir()
+                self.assertEqual(found(), [str(place / name)])
+                (place / name).rmdir()
+        path = self.file()
+        (self.folder / "CLAUDE.md").write_text("x")
+        self.assertRaisesRegex(Stop, "CLAUDE.md by itself", self.plays, path, finish())
+        self.assertEqual((self.started, self.world.exists()), ([], False))
+
+    def test_r5_1_a_key_that_is_none_is_refused_and_never_shown(self):
+        """In every form in which one gets out of a file or a shell, through the whole program, with the standard library's own connection
+        up to the socket."""
+        class Socket:
+            def settimeout(self, _):
+                pass
+
+            def sendall(self, data):
+                raise OSError(repr(data))  # with all headers
+
+            def close(self):
+                pass
+
+        class Honest(http.client.HTTPSConnection):
+            def connect(self):
+                self.sock = Socket()
+        channel, real = paid.channel, play.play
+        for number, key in enumerate((f"{FAKE}\n", f"{FAKE}\r", f"{FAKE}\r\n", f"\n{FAKE}", f"{FAKE}\0", f"{FAKE}\u00e9", f"\u4e2d{FAKE}", f"{FAKE}\x7f",
+                                      f'"{FAKE}"', f"'{FAKE}'", f" {FAKE}", f"{FAKE}\t", f"{FAKE} {FAKE}", "", FAKE)):
+            with self.subTest(number):
+                self.setUp()
+                path, out, err = self.file("M6", channel="paid"), io.StringIO(), io.StringIO()
+                with mock.patch.object(os, "environ", dict(os.environ) | {play.KEY: key}), \
+                        mock.patch.object(surroundings, "private", lambda path: [SECRET]), \
+                        mock.patch.object(paid, "channel", lambda unit, key: channel(unit, key, Honest)), \
+                        mock.patch.object(play, "play", lambda path, rest: real(path, rest, self.api, self.clock)), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    play.main([str(path)])
+                result = json.loads(out.getvalue())
+                self.hidden(out.getvalue(), err.getvalue())
+                if key == FAKE:  # a good one, whose connection breaks with every header in the exception's text
+                    self.assertEqual([row["why"] for row in self.log("entry-1", "no reply")], ["OSError"] * 4)
+                    continue
+                self.assertEqual((result["class"], self.started, self.world.exists()), ("not begun", [], False))
+                self.assertIn(f"{play.KEY} is not set, or", result["reason"])
+                self.assertEqual(spend.Ledger().status()["units"], {})  # nothing was reserved
+
+    def test_a_paid_unit_pays_for_its_entry_too(self):
+        path = self.file("M6", channel="paid")
+        line, real = fakes.Connection([[finish()], [act(press("U"))], [finish()]]), paid.channel
+        with mock.patch.dict(os.environ, {play.KEY: "a-key-that-is-none"}), mock.patch.object(paid, "channel", lambda unit, key: real(unit, key, line)):
+            line.turns = iter([[finish()], [], [act(press("U"))], [finish()]])
+            result = self.plays(path)
+        self.assertEqual((result["reason"], result["entry"]["reason"]), ("finish", "finish"), result)
+        status = spend.Ledger().status()
+        self.assertEqual((list(status["units"]), status["units"]["run1/M6/1"]["requests"]), (["run1/M6/1"], len(line.bodies)))
+        self.assertEqual({body["metadata"]["user_id"] for body in line.bodies}, {"run1/M6/1"})
+        self.assertEqual(len({body["system"][0]["text"] for body in line.bodies}), 2)  # two conversations, and neither knows the other
+        self.assertIsNone(status["stopped"] or status["units"]["run1/M6/1"]["stopped"])
+
+    def test_a_file_that_does_not_hold_what_it_has_to(self):
+        for more in ({"channel": "api"}, {"unit": "M1"}, {"unit": "run1/M99/1"}, {"world": "relative"}, {"long": 1}, {"more": 1},
+                     {"login": str(self.folder / "nowhere")}, {"command": []}, {"command": ["C:/other.exe"]}, {"command": ["{program}/../other.exe"]}):
+            with self.assertRaisesRegex(Stop, "fixture"):
+                self.plays(self.file(**more))
+        with mock.patch.dict(os.environ, clear=False), self.assertRaisesRegex(Stop, "ANTHROPIC_API_KEY is not set"):
+            os.environ.pop("ANTHROPIC_API_KEY", None)
+            self.plays(self.file("M3", channel="paid"))
+        path = self.file("M6")
+        for practice in ("M6/../M1.json", "M5/practice/fixture.json", "M6/practice/none.json", str(self.folder / "made" / "M6" / "practice" / "fixture.json")):
+            state = start("M6") | {"files_digest": fixtures.digest(self.folder / "made" / "M6"), "practice_fixture": practice}
+            (self.folder / "made" / "M6.json").write_text(json.dumps(state))
+            with self.assertRaisesRegex(Stop, "practice copy"):
+                self.plays(path)
+        self.assertFalse(self.world.exists())  # nothing of the unit has begun
+        (spend.LEDGER).unlink()
+        self.assertRaises(spend.Damaged, self.plays, self.file())
+
+    def test_what_the_command_line_answers(self):
+        path = self.file()
+        for result, code in (({"class": "finished", "stops_run": False}, 0), ({"class": "paused", "stops_run": False}, 0),
+                             ({"class": "solver", "stops_run": False}, 1), ({"class": "infrastructure", "stops_run": True}, 2)):
+            with mock.patch.object(play, "play", lambda *_: result), mock.patch("builtins.print"):
+                self.assertEqual(play.main([str(path)]), code)
+        with mock.patch("builtins.print"):
+            self.assertEqual([play.main(["seal", "run2", str(self.folder / "program")]) for _ in range(2)], [0, 1])
+        with mock.patch("builtins.print") as printed:
+            self.assertEqual(play.main([str(self.folder / "none.json")]), 2)
+        self.assertEqual(json.loads(printed.call_args[0][0])["class"], "not begun")
+
+
+if __name__ == "__main__":
+    unittest.main()
