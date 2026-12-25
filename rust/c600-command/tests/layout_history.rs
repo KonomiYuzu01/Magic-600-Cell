@@ -814,6 +814,46 @@ fn a_second_layout_step_waits_for_the_first() {
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
 }
 
+/// One answer for every step of the customisations: while they are not in use, a change of the layout alone is refused
+/// as a change of the settings is, as a new step, an undo and a redo, and nothing is written.
+#[test]
+fn a_layout_alone_is_refused_where_the_settings_are() {
+    let layout = |id: &str| [("layout".to_owned(), text(id))].into_iter().collect();
+    let shown = Change { before: layout("solve"), after: layout("learn"), ..change("a", "a", theme("x"), theme("y")) };
+    let set = change("a", "b", theme("default"), theme("compact"));
+    let kinds = [(density("compact"), set, "b"), (Operation::UseLayout { id: "learn".into() }, shown, "a")];
+    let [settings, layout] = kinds.map(|(operation, change, next)| {
+        let mut f = customised("a");
+        let staged = f.layer.stage_customisation(&[operation], change).unwrap();
+        let mut told = Vec::new();
+        // The step, its undo and its redo, each refused first and then made.
+        for (keys, row, to) in [
+            (None, staged.row, next),
+            (Some("Ctrl+Alt+KeyZ"), LAYOUT_UNDO_ROW, "a"),
+            (Some("Ctrl+Alt+KeyY"), LAYOUT_REDO_ROW, next),
+        ] {
+            let mut step = |f: &mut Fixture| match keys {
+                None => f.apply(&staged),
+                Some(keys) => f.press(keys).unwrap(),
+            };
+            let here = f.layer.settings_step().map_or_else(|| content("a"), |step| step.to().to_owned());
+            f.layer.set_overlay(None, true);
+            let before = f.durable();
+            let refused = step(&mut f);
+            assert_eq!(f.durable(), before, "{row} {next}");
+            let Status::Refused(error) = refused.status else { panic!("{row} {next}: {:?}", refused.status) };
+            told.push(error);
+            f.layer.set_overlay(Some(here), false);
+            let made = step(&mut f);
+            assert!(completed(&made) || committed(&made), "{row} {next}: {:?}", made.status);
+            f.publish(to);
+        }
+        told
+    });
+    assert_eq!(layout, settings);
+    assert!(layout.iter().all(|error| error.code == code::ROW_NOT_BUILT));
+}
+
 /// While a step is not in force its own way back is the one way out, so nothing else takes it from its history: a served
 /// row's step, which would drop the whole redo of the layout history, is refused before anything is written, also in the
 /// session opened again. Once the step is settled the row's step is made.

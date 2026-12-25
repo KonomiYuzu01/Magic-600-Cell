@@ -440,6 +440,14 @@ impl Launch {
     }
 }
 
+#[test]
+fn a_new_epoch_invalidates_the_launch_even_in_the_same_opening() {
+    let at = Place { instance: Arc::new(()), epoch: 1 };
+    let next = Place { epoch: 2, ..at.clone() };
+    let job = Launch { at, reference: String::new() };
+    assert!(job.check(Some(next)).is_err());
+}
+
 /// Capture the active opening and epoch before dispatching the job.
 pub fn launched(shell: &mut ShellHost, reference: &str) -> Result<Launch, Failure> {
     shell.drain_keys()?;
@@ -912,7 +920,7 @@ fn inspect(shell: &mut ShellHost, unreadable: Option<String>, tools: &LiveTools)
 }
 
 fn preview_base(shell: &mut ShellHost) -> Result<Observation, CommitFault> {
-    let view = settle(shell, None)?;
+    let view = settle(shell)?;
     if let Some(fault) = view.fault {
         return Err(fault);
     }
@@ -945,8 +953,8 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
 
 /// Only a live undo or redo carries the solver's press here. Replayed
 /// journal steps are observations and can never enter this path.
-fn settle(shell: &mut ShellHost, product: Option<Product>) -> Result<Observation, Failure> {
-    let mut view = refresh(shell, product)?;
+fn settle(shell: &mut ShellHost) -> Result<Observation, Failure> {
+    let mut view = refresh(shell, None)?;
     let Some(one) = layer(shell).filter(|l| l.recovery().is_none()).and_then(CommandLayer::take_overlay_step) else {
         return Ok(view);
     };
@@ -969,11 +977,8 @@ fn following(shell: &mut ShellHost, one: &OverlayStep) -> Result<Prepared, Failu
     let product = overlay.product.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
     let store = overlay.store()?;
     let (next, _) = step(&with_tools(product, &tools), store.overlay(), one).map_err(refuse)?;
-    if &next == store.overlay() {
-        Ok(store.unchanged())
-    } else {
-        store.prepare(next).map_err(refuse)
-    }
+    let prepared = if &next == store.overlay() { store.unchanged() } else { store.prepare(next) };
+    prepared.map_err(refuse)
 }
 
 fn publish(
@@ -1166,7 +1171,7 @@ pub unsafe extern "C" fn m6h_overlay_state(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let view = settle(shell, None)?;
+            let view = settle(shell)?;
             tell_state(shell, view)
         })
     }
@@ -1194,7 +1199,6 @@ pub unsafe extern "C" fn m6h_overlay_shown(handle: *mut ShellHost, layout: *cons
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let mut view = settle(shell, None)?;
             let layout = utf8(layout, layout_len, "layout")?;
             let parsed = json::parse(layout.as_bytes()).ok();
             let fields = parsed.as_ref().and_then(Value::as_object).filter(|v| v.len() == 2);
@@ -1202,6 +1206,7 @@ pub unsafe extern "C" fn m6h_overlay_shown(handle: *mut ShellHost, layout: *cons
             let (Some(id), Some(token)) = (word("layout"), word("token")) else {
                 return Err(refuse("confirm the layout with both its layout id and the token delivered with it"));
             };
+            let mut view = settle(shell)?;
             if let Some(owed) = view.owed.as_ref().filter(|x| x.id == id) {
                 let delivery = &mut held(shell)?.delivery;
                 if delivery.as_ref().is_some_and(|d| d.at == owed.at && d.order == owed.order && token == d.token) {
@@ -1222,6 +1227,7 @@ pub unsafe extern "C" fn m6h_overlay_shown(handle: *mut ShellHost, layout: *cons
 /// `magic600-design-workspaces` document, `keymap` a `magic600-design-keymap` override of the shipped keys, `look` the
 /// theme values by name, and `dropped` each entry left out as `{"place", "code", "message"}`. A layout to show
 /// has both `layout` and `token`. An unreadable file keeps the previous lay or starts with the product defaults.
+/// A step of a layout undo or redo that waits is left to the next [`m6h_overlay_state`], which also tells its fault.
 ///
 /// # Safety
 ///
@@ -1235,7 +1241,7 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
             let mut product = Product::parse(product.as_bytes())
                 .map_err(|fault| (M6H_E_INVALID_ARGUMENT, format!("the product description: {fault}")))?;
             product.router = [Puzzle::JumbleOff, Puzzle::JumbleOn].map(turns::specs).to_vec();
-            let view = settle(shell, Some(product))?;
+            let view = refresh(shell, Some(product))?;
             hand_over(shell, view)
         })
     }
@@ -1341,8 +1347,8 @@ fn script(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(P
     let store = overlay.store()?;
     let plan = plan(&with_tools(product, &tools), store.overlay(), layout, &done.operations, &done.run);
     let (plan, operations) = (plan.map_err(refuse)?, done.operations.clone());
-    let prepared =
-        if plan.change.layout_only() { store.unchanged() } else { store.prepare(plan.overlay).map_err(refuse)? };
+    let prepared = if plan.change.layout_only() { store.unchanged() } else { store.prepare(plan.overlay) };
+    let prepared = prepared.map_err(refuse)?;
     let layer = layer(shell).ok_or_else(|| refuse("no session is open"))?;
     let staged = layer.stage_customisation(&operations, plan.change).map_err(|error| refuse(error.detail))?;
     Ok((prepared, Way::Script(Box::new(staged))))

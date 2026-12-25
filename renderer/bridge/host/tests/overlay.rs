@@ -132,18 +132,21 @@ impl Run {
         }
     }
 
-    fn palette_keys(&self, row: &str) -> Vec<String> {
+    fn palette_entry(&self, row: &str) -> Value {
         // SAFETY: a live handle.
         self.ok(unsafe { m6h_palette(self.host) });
         let palette = self.answer();
-        let entry = field(&palette, "entries")
+        field(&palette, "entries")
             .as_array()
             .unwrap()
             .iter()
             .find(|entry| entry.get("row").and_then(Value::as_str) == Some(row))
             .cloned()
-            .unwrap_or_else(|| panic!("no palette entry for {row}"));
-        entry
+            .unwrap_or_else(|| panic!("no palette entry for {row}"))
+    }
+
+    fn palette_keys(&self, row: &str) -> Vec<String> {
+        self.palette_entry(row)
             .get("keys")
             .and_then(Value::as_array)
             .unwrap()
@@ -1117,12 +1120,18 @@ impl Run {
     }
 
     fn press(&self, chord: &str) {
+        self.pressed(chord);
+    }
+
+    /// Presses `chord`, and which press it was.
+    fn pressed(&self, chord: &str) -> u32 {
         let mut key = M6hKey::default();
         // SAFETY: a live handle, readable bytes and a writable row.
         unsafe {
             self.ok(m6h_key_down(self.host, chord.as_ptr(), chord.len(), 0, &mut key));
             self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
         }
+        key.press
     }
 
     /// The preview of `request`, by its id.
@@ -2644,6 +2653,8 @@ fn agc04_locked_damage_lays_defaults_and_keeps_the_bytes() {
     assert_eq!(field(&opened, "file"), string("unreadable"));
     assert_eq!(field(&run.state(), "file"), string("unreadable"));
     assert_eq!(run.file().unwrap(), damaged);
+    std::fs::remove_file(run.user().join(FILE)).unwrap();
+    assert_eq!(field(&run.state(), "file"), string("none"), "the damaged file is gone");
 }
 
 #[test]
@@ -2855,6 +2866,91 @@ fn agc03_external_file_undo_erases_the_only_evidence_of_publication() {
     assert_eq!(field(&state, "applied").get("layout"), None);
 }
 
+// Orders from the second C2 read.
+
+/// Nothing steps the customisations while they are not in use: in safe mode, before the first lay and with a file that
+/// cannot be read. A layout alone is refused as the settings are, and the journal, the file and the state stay.
+#[test]
+fn no_step_is_made_while_the_customisations_are_not_in_use() {
+    let from_learn = use_layout("solve").replace(r#""layout": "solve""#, r#""layout": "learn""#);
+    let kinds =
+        [("settings", [density("compact"), density("comfortable")]), ("layout", [use_layout("learn"), from_learn])];
+    let [settings, layout] = kinds.map(|(kind, requests)| {
+        // One change to take back, and one to make again.
+        let (run, _) = scripted(&format!("c2-out-{kind}"));
+        for request in &requests {
+            run.apply(request, None).unwrap();
+        }
+        run.press(UNDO);
+        run.state();
+        let folder = run.folder.clone();
+        drop(run);
+        ["safe-mode", "not-laid", "unreadable"].map(|case| {
+            let mut run = Run::create(&format!("c2-out-{kind}-{case}"), &checkout().join("assets"));
+            run.folder = folder.clone();
+            run.open(u32::from(case == "safe-mode"));
+            if case != "not-laid" {
+                run.lay();
+            }
+            run.enter("one");
+            let mut early = None;
+            if case == "unreadable" {
+                early = Some(run.prepared(&requests[1]));
+                std::fs::create_dir_all(run.user()).unwrap();
+                std::fs::write(run.user().join(FILE), b"{").unwrap();
+            }
+            let (state, file, journal) = (run.state(), run.file(), run.journal("one"));
+            let kept = |what: &str| {
+                let now = run.journal("one");
+                assert_eq!(now.len(), journal.len(), "{kind} {case} {what}");
+                assert!(now == journal, "{kind} {case} {what}");
+                assert_eq!((run.state(), run.file()), (state.clone(), file.clone()), "{kind} {case} {what}");
+            };
+            let mut told = Vec::new();
+            if let Some(id) = early {
+                assert_eq!(run.commit(id), M6H_E_HOST);
+                told.push(run.error());
+                kept("commit");
+            }
+            assert_eq!(run.preview(&requests[1]).0, M6H_E_HOST);
+            told.push(run.error());
+            kept("preview");
+            for (chord, row) in [(UNDO, "layout.undo"), (REDO, "layout.redo")] {
+                let press = run.pressed(chord);
+                kept(row);
+                told.push(format!("{press} {}", field(&run.palette_entry(row), "unavailable").canonical()));
+            }
+            told
+        })
+    });
+    assert_eq!(layout, settings);
+}
+
+/// Another window's write made an undo stale. The fault is told once, whatever call comes before the state: a lay, or a
+/// confirmation that is refused.
+#[test]
+fn no_call_before_the_state_loses_a_fault() {
+    let lay = |run: &Run| assert_eq!(field(&run.lay(), "look/scale"), string("1.25"), "the lay is what the file says");
+    let refused = |run: &Run| {
+        // SAFETY: a live host and readable bytes.
+        assert_ne!(unsafe { m6h_overlay_shown(run.host, "learn".as_ptr(), 5) }, M6H_OK);
+    };
+    let calls: [(&str, &dyn Fn(&Run)); 2] = [("lay", &lay), ("shown", &refused)];
+    for (name, call) in calls {
+        let (run, _) = scripted(&format!("c2-fault-{name}"));
+        run.apply(&density("compact"), None).unwrap();
+        external(&run, Overlay::parse(FULL.as_bytes()).unwrap());
+        let file = run.file();
+        run.press(UNDO);
+        call(&run);
+        let state = run.state();
+        let fault = field(&state, "fault");
+        assert!(fault.as_str().is_some_and(|fault| fault.contains("changed")), "{name}: {}", fault.canonical());
+        assert_eq!((field(&state, "recorded"), run.file()), (string("other"), file), "{name}");
+        assert_eq!(field(&run.state(), "fault"), Value::Null, "{name}: once");
+    }
+}
+
 // Orders drive the host's CommandLayer, journal, Store and window acknowledgements.
 // Each row states the expected answer directly, independent of the host's digest tests.
 mod orders {
@@ -2876,7 +2972,11 @@ mod orders {
         Other,
         Remove,
         Crash,
+        CrashOther,
+        CrashBoth,
+        Retry,
         Damage,
+        Held,
         Repair,
         Old,
         Foreign,
@@ -2889,80 +2989,172 @@ mod orders {
         ReadOnly,
     }
 
-    type Row = (Op, &'static str, &'static str);
+    /// The step, then what the state and the window have after it: `recorded`, the layout handed over, `file`, and the
+    /// settings that are laid, by their name in [`settings`].
+    type Row = (Op, &'static str, &'static str, &'static str, &'static str);
     const HISTORY: &[Row] = &[
-        (Settings, "in-use", ""),
-        (Layout, "in-use", "learn"),
-        (Right, "in-use", ""),
-        (BackToSolve, "in-use", "solve"),
-        (Undo, "in-use", "learn"),
-        (Undo, "in-use", "solve"),
-        (Undo, "in-use", ""),
-        (Redo, "in-use", ""),
-        (Redo, "in-use", "learn"),
-        (Redo, "in-use", "solve"),
-        (Reopen, "unconfirmed", "solve"),
-        (Old, "unconfirmed", "solve"),
-        (Foreign, "unconfirmed", "solve"),
-        (Right, "in-use", ""),
-        (Reopen, "in-use", ""),
+        (Settings, "in-use", "", "used", "compact"),
+        (Layout, "in-use", "learn", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (BackToSolve, "in-use", "solve", "used", "comfortable"),
+        (Undo, "in-use", "learn", "used", "compact"),
+        (Undo, "in-use", "solve", "used", "compact"),
+        (Undo, "in-use", "", "used", ""),
+        (Redo, "in-use", "", "used", "compact"),
+        (Redo, "in-use", "learn", "used", "compact"),
+        (Redo, "in-use", "solve", "used", "comfortable"),
+        (Reopen, "unconfirmed", "solve", "used", "comfortable"),
+        (Old, "unconfirmed", "solve", "used", "comfortable"),
+        (Foreign, "unconfirmed", "solve", "used", "comfortable"),
+        (Right, "in-use", "", "used", "comfortable"),
+        (Reopen, "in-use", "", "used", "comfortable"),
     ];
     const WRITERS: &[Row] = &[
-        (Crash, "pending", ""),
-        (Reopen, "pending", ""),
-        (Layout, "pending", "learn"),
-        (Undo, "pending", "solve"),
-        (Undo, "in-use", ""),
-        (Redo, "in-use", ""),
-        (Same, "in-use", ""),
-        (Start, "pending", ""),
-        (Other, "other", ""),
-        (Mine, "other", "mine"),
-        (Remove, "pending", ""),
-        (Reopen, "pending", ""),
+        (Crash, "pending", "", "none", ""),
+        (Reopen, "pending", "", "none", ""),
+        (Layout, "pending", "learn", "none", ""),
+        (Undo, "pending", "solve", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Redo, "in-use", "", "used", "compact"),
+        (Same, "in-use", "", "used", "compact"),
+        (Start, "pending", "", "used", ""),
+        (Other, "other", "", "used", "full"),
+        (Mine, "other", "mine", "used", "full"),
+        (Remove, "pending", "", "used", ""),
+        (Reopen, "pending", "", "used", ""),
     ];
     const DAMAGED: &[Row] = &[
-        (Preview, "", ""),
-        (Other, "", ""),
-        (CommitStale, "", ""),
-        (ScriptPreview, "", ""),
-        (Start, "", ""),
-        (CommitStale, "", ""),
-        (Other, "", ""),
-        (Mine, "in-use", "mine"),
-        (Damage, "unknown", ""),
-        (Repair, "in-use", ""),
-        (Reopen, "unconfirmed", "mine"),
-        (Remove, "incomplete", ""),
-        (Reopen, "incomplete", ""),
+        (Preview, "", "", "none", ""),
+        (Other, "", "", "used", "full"),
+        (CommitStale, "", "", "used", "full"),
+        (ScriptPreview, "", "", "used", "full"),
+        (Start, "", "", "used", ""),
+        (CommitStale, "", "", "used", ""),
+        (Other, "", "", "used", "full"),
+        (Mine, "in-use", "mine", "used", "full"),
+        (Damage, "unknown", "", "unreadable", "full"),
+        (Held, "unknown", "", "unreadable", "full"),
+        (Repair, "in-use", "", "used", "full"),
+        (Reopen, "unconfirmed", "mine", "used", "full"),
+        (Remove, "incomplete", "", "used", ""),
+        (Reopen, "incomplete", "", "used", ""),
     ];
     const CHOICE: &[Row] = &[
-        (Both, "in-use", "learn"),
-        (Settings, "in-use", ""),
-        (Reopen, "unconfirmed", "learn"),
-        (Right, "in-use", ""),
-        (Reopen, "in-use", ""),
+        (Both, "in-use", "learn", "used", "comfortable"),
+        (Settings, "in-use", "", "used", "compact"),
+        (Reopen, "unconfirmed", "learn", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
         #[cfg(windows)]
-        (ReadOnly, "pending", ""),
+        (ReadOnly, "pending", "", "used", "compact"),
         #[cfg(windows)]
-        (Reopen, "pending", ""),
+        (Reopen, "pending", "", "used", "compact"),
+    ];
+    // Neither change reached the file, so the undo of the second one says nothing of the first one's layout.
+    const UNPUBLISHED: &[Row] = &[
+        (CrashBoth, "pending", "", "none", ""),
+        (Crash, "pending", "", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Reopen, "in-use", "", "none", ""),
+        (Undo, "in-use", "solve", "none", ""),
+        (Redo, "in-use", "learn", "used", "compact"),
+        (Right, "in-use", "", "used", "compact"),
+        (Redo, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
+    ];
+    // One publication after the other fails; the retry of the last one puts the first one's settings in the file.
+    const FAILING: &[Row] = &[
+        (CrashBoth, "pending", "", "none", ""),
+        (CrashOther, "pending", "", "none", ""),
+        (Crash, "pending", "", "none", ""),
+        (Reopen, "pending", "", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Undo, "in-use", "", "none", ""),
+        (Reopen, "in-use", "", "none", ""),
+        (Crash, "pending", "", "none", ""),
+        (Retry, "in-use", "learn", "used", "compact"),
+        (CrashOther, "pending", "", "used", "compact"),
+        (Reopen, "pending", "learn", "used", "compact"),
+        (Retry, "in-use", "learn", "used", "comfortable"),
+        (Reopen, "unconfirmed", "learn", "used", "comfortable"),
+        (Right, "in-use", "", "used", "comfortable"),
+    ];
+    // A redo may start from either end of its change, so it is no evidence of the unconfirmed choice before it.
+    const REDONE: &[Row] = &[
+        (Both, "in-use", "learn", "used", "comfortable"),
+        (Settings, "in-use", "", "used", "compact"),
+        (Undo, "in-use", "", "used", "comfortable"),
+        (Undo, "in-use", "solve", "used", ""),
+        (Redo, "in-use", "learn", "used", "comfortable"),
+        (Redo, "in-use", "", "used", "compact"),
+        (Reopen, "in-use", "", "used", "compact"),
+        (Undo, "in-use", "learn", "used", "comfortable"),
+    ];
+    const ORDERS: [(&str, &[Row]); 7] = [
+        ("history", HISTORY),
+        ("writers", WRITERS),
+        ("file", DAMAGED),
+        ("choice", CHOICE),
+        ("unpublished", UNPUBLISHED),
+        ("failing", FAILING),
+        ("redone", REDONE),
     ];
 
-    fn exercise(name: &str, rows: &[Row], cut: Option<(usize, &str)>) {
+    fn themed(preset: &str) -> Overlay {
+        let mut file = Overlay::default();
+        file.theme.density = Some(preset.into());
+        file
+    }
+
+    /// The settings of the rows by their names: the file's, and the digest and the look that a program without a
+    /// session has over that file.
+    fn settings() -> BTreeMap<&'static str, [Value; 3]> {
+        let run = Run::create("agc10-settings", &checkout().join("assets"));
+        run.open(0);
+        let files = [
+            ("", Overlay::default()),
+            ("compact", themed("compact")),
+            ("comfortable", themed("comfortable")),
+            ("full", Overlay::parse(FULL.as_bytes()).unwrap()),
+        ];
+        let said = |(name, file): (_, Overlay)| {
+            external(&run, file.clone());
+            let laid = run.lay();
+            (name, [file.json(), field(&laid, "digest"), field(&laid, "look")])
+        };
+        let settings = BTreeMap::from(files.map(said));
+        for (name, density) in [("", None), ("compact", Some("compact")), ("comfortable", Some("comfortable"))] {
+            assert_eq!(settings[name][2].get("density").and_then(Value::as_str), density);
+        }
+        let digests: std::collections::BTreeSet<String> = settings.values().map(|[_, d, _]| d.canonical()).collect();
+        assert_eq!(digests.len(), settings.len());
+        settings
+    }
+
+    fn exercise(name: &str, rows: &[Row], settings: &BTreeMap<&'static str, [Value; 3]>, cut: Option<(usize, &str)>) {
         let (mut run, _) = scripted(name);
         let mut delivered = Value::Null;
         let mut old = Value::Null;
         let mut saved = None;
         let mut preview = 0;
-        for (index, &(op, status, layout)) in rows.iter().enumerate() {
+        // The look that the window has: it takes over the one of each answer.
+        let mut look = settings[""][2].clone();
+        for (index, &(op, status, layout, file, held)) in rows.iter().enumerate() {
+            let at = format!("{name} {index} {op:?}");
             let mut reply = None;
             let mut state = None;
             let before = run.journal("one").len();
+            let crash = |request: &str| {
+                let bytes = run.file();
+                run.apply(request, Some(WriteStep::PublishOverlay)).unwrap_err();
+                assert_eq!(run.file(), bytes);
+            };
             match op {
                 Settings => reply = Some(run.apply(&density("compact"), None).unwrap()),
                 Layout => reply = Some(run.apply(&use_layout("learn"), None).unwrap()),
                 Mine => reply = Some(run.apply(&use_layout("mine"), None).unwrap()),
                 Both => reply = Some(run.apply(&mixed("comfortable"), None).unwrap()),
+                Retry => reply = Some(run.apply(RETRY, None).unwrap()),
                 BackToSolve => {
                     let request = mixed("comfortable")
                         .replace(r#""id":"learn""#, r#""id":"solve""#)
@@ -2982,23 +3174,25 @@ mod orders {
                     assert!(result.is_err());
                     assert_eq!(run.file(), bytes);
                 }
-                Crash => {
-                    run.apply(&density("compact"), Some(WriteStep::PublishOverlay)).unwrap_err();
-                    assert_eq!(run.file(), None);
-                }
+                Crash => crash(&density("compact")),
+                CrashOther => crash(&density("comfortable")),
+                CrashBoth => crash(&mixed("compact")),
                 Undo => run.press(UNDO),
                 Redo => run.press(REDO),
+                Held => {
+                    for chord in [UNDO, REDO] {
+                        assert_ne!(run.pressed(chord), M6H_PRESS_COMMITTED, "{at}");
+                    }
+                    assert_eq!(run.journal("one").len(), before, "{at}");
+                }
                 Reopen => {
                     let folder = run.folder.clone();
                     drop(run);
                     run = Run::again(&folder, 0);
+                    look = field(&run.answer(), "look");
                     run.enter("one");
                 }
-                Same => {
-                    let mut file = Overlay::default();
-                    file.theme.density = Some("compact".into());
-                    external(&run, file);
-                }
+                Same => external(&run, themed("compact")),
                 Start | Remove => external(&run, Overlay::default()),
                 Other => external(&run, Overlay::parse(FULL.as_bytes()).unwrap()),
                 Damage => {
@@ -3016,18 +3210,32 @@ mod orders {
                     assert_eq!(run.journal("one").len(), before);
                 }
             }
-            if matches!(op, Settings | Layout | Both | BackToSolve | Mine | Undo | Redo | Crash) {
-                assert!(run.journal("one").len() > before, "{name} {index} {op:?}");
+            if matches!(
+                op,
+                Settings | Layout | Both | BackToSolve | Mine | Undo | Redo | Crash | CrashOther | CrashBoth
+            ) {
+                assert!(run.journal("one").len() > before, "{at}");
             }
             let bytes = run.file();
             let state = state.unwrap_or_else(|| run.state());
             if !matches!(op, Undo | Redo) {
-                assert_eq!(run.file(), bytes, "{name} {index} {op:?} wrote on observation");
+                assert_eq!(run.file(), bytes, "{at} wrote on observation");
             }
-            let answer = reply.unwrap_or_else(|| field(&state, "applied"));
+            let applied = field(&state, "applied");
+            for answer in reply.iter().chain([&applied]) {
+                look = answer.get("look").cloned().unwrap_or(look);
+            }
+            let [overlay, digest, expected_look] = &settings[held];
+            assert_eq!(field(&state, "file"), string(file), "{at}");
+            assert_eq!(field(&state, "digest"), *digest, "{at}");
+            assert_eq!(look, *expected_look, "{at}");
+            let overlay = if file == "unreadable" { &Value::Null } else { overlay };
+            assert_eq!(field(&state, "overlay"), *overlay, "{at}");
+
+            let answer = reply.unwrap_or(applied);
             let expected = if status.is_empty() { Value::Null } else { string(status) };
-            assert_eq!(field(&state, "recorded"), expected, "{name} {index} {op:?}");
-            assert_eq!(answer.get("layout").and_then(Value::as_str).unwrap_or(""), layout, "{name} {index} {op:?}");
+            assert_eq!(field(&state, "recorded"), expected, "{at}");
+            assert_eq!(answer.get("layout").and_then(Value::as_str).unwrap_or(""), layout, "{at}");
             if !layout.is_empty() {
                 assert!(answer.get("token").is_some());
                 if delivered.get("token") != answer.get("token") {
@@ -3053,17 +3261,17 @@ mod orders {
 
     #[test]
     fn agc10_fast() {
-        let start = Instant::now();
-        for (name, rows) in [("history", HISTORY), ("writers", WRITERS), ("file", DAMAGED), ("choice", CHOICE)] {
-            exercise(&format!("agc10-{name}"), rows, None);
+        let (start, settings) = (Instant::now(), settings());
+        for (name, rows) in ORDERS {
+            exercise(&format!("agc10-{name}"), rows, &settings, None);
         }
-        eprintln!("4 orders, maximum depth 15 in {:?}", start.elapsed());
+        eprintln!("{} orders, maximum depth 15 in {:?}", ORDERS.len(), start.elapsed());
     }
 
     #[test]
     #[ignore = "full tier: reopen after each prefix of three changes and their undo and redo"]
     fn agc10_prefixes() {
-        let start = Instant::now();
+        let (start, settings) = (Instant::now(), settings());
         // Undo and redo of settings alone (6, 7) still owe the selection from 5.
         for cut in [
             (0, ""),
@@ -3076,7 +3284,7 @@ mod orders {
             (8, "learn"),
             (9, "solve"),
         ] {
-            exercise("agc10-full", HISTORY, Some(cut));
+            exercise("agc10-full", HISTORY, &settings, Some(cut));
         }
         eprintln!("9 orders with an extra reopen in {:?}", start.elapsed());
     }

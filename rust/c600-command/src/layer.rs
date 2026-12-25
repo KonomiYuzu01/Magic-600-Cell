@@ -4965,7 +4965,8 @@ impl<S: Store> CommandLayer<S> {
         self.desk.selection.as_ref()
     }
 
-    /// Latest selection supported by the file or by a later starting point in this journal.
+    /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
+    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
     pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
         self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
     }
@@ -5011,7 +5012,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether the next step of the layout history may be taken: always when it does not change the customisations, and
-    /// otherwise only while one of its own two overlays is in force and no earlier step waits to be.
+    /// otherwise as the desk decides for every step of them.
     fn overlay_steps(&self, direction: Direction) -> Result<(), Error> {
         self.stack(History::Layout, direction).last().map_or(Ok(()), |action| self.desk.may_step(*action))
     }

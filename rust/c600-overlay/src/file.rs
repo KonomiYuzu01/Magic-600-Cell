@@ -324,17 +324,23 @@ impl Store {
         self.previous.as_deref()
     }
 
+    /// Refuses whatever would lead to a write, in safe mode.
+    fn writable(&self) -> Result<(), String> {
+        match self.found {
+            Found::SafeMode => Err("safe mode does not change your customisations".to_owned()),
+            _ => Ok(()),
+        }
+    }
+
     /// Prepares a write of `overlay`, enforcing [`MAX_BYTES`] on the exact bytes (including `previous`) that would be
     /// written before any preview is given. Nothing is written before [`Store::commit`].
     pub fn prepare(&self, overlay: Overlay) -> Result<Prepared, String> {
-        if self.found == Found::SafeMode {
-            return Err("safe mode does not change your customisations".to_owned());
-        }
+        self.writable()?;
         if let Some(twice) = twice(&overlay) {
             return Err(twice);
         }
         if overlay == self.overlay {
-            return Ok(self.unchanged());
+            return self.unchanged();
         }
         let previous = self.version();
         let bytes = overlay.text_with_previous(Some(&previous)).into_bytes();
@@ -355,9 +361,7 @@ impl Store {
     /// The bytes carry their own `previous`, so each undo walks back one step (C, then B, then A). The version left
     /// behind stays in `versions/`; there is no redo.
     pub fn undo(&self) -> Result<Prepared, String> {
-        if self.found == Found::SafeMode {
-            return Err("safe mode does not change your customisations".to_owned());
-        }
+        self.writable()?;
         let Some(prev_digest) = self.previous.as_deref() else {
             return Err("there is no earlier version of your customisations".to_owned());
         };
@@ -375,7 +379,8 @@ impl Store {
         }
         let bytes = read(&self.folder.join(FILE)).map_err(|fault| format!("{FILE} cannot be read: {fault}"))?;
         let digest = bytes.as_deref().map(sha256_hex);
-        if digest != self.base {
+        // A damaged file that could not be renamed was in place, and may be gone by now.
+        if digest != self.base || matches!(self.found, Found::SetAside { name: None, .. }) {
             self.keep_all = true;
             let (overlay, previous) = match bytes {
                 Some(bytes) => Overlay::parse_file(&bytes).map_err(|fault| fault.to_string())?,
@@ -389,22 +394,21 @@ impl Store {
 
     /// A preview that only checks its base. Keep the raw file, including
     /// duplicate entries and the exact previous link, even at the size limit.
-    pub fn unchanged(&self) -> Prepared {
-        Prepared {
+    pub fn unchanged(&self) -> Result<Prepared, String> {
+        self.writable()?;
+        Ok(Prepared {
             overlay: self.overlay.clone(),
             bytes: Vec::new(),
             base: self.base.clone(),
             previous: self.previous.clone(),
             source: None,
-        }
+        })
     }
 
     /// Checks that [`FILE`] still is what `prepared` was made over. It takes no lock and writes nothing: a caller that
     /// records the change elsewhere first asks before it does, and [`Store::commit`] checks again under the lock.
     pub fn check(&self, prepared: &Prepared) -> Result<(), CommitError> {
-        if self.found == Found::SafeMode {
-            return Err(CommitError::not_written("safe mode does not change your customisations".to_owned()));
-        }
+        self.writable().map_err(CommitError::not_written)?;
         let now = read(&self.folder.join(FILE))
             .map_err(|fault| CommitError::not_written(format!("{FILE} cannot be read: {fault}")))?;
         match now.as_deref().map(sha256_hex) == prepared.base && prepared.base == self.base {
@@ -431,9 +435,7 @@ impl Store {
         hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
     ) -> Result<(), CommitError> {
         let not_written = CommitError::not_written;
-        if self.found == Found::SafeMode {
-            return Err(not_written("safe mode does not change your customisations".to_owned()));
-        }
+        self.writable().map_err(not_written)?;
         if prepared.bytes.len() as u64 > MAX_BYTES {
             return Err(not_written(format!("your customisations are larger than {MAX_BYTES} bytes once written")));
         }

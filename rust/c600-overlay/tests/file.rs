@@ -329,17 +329,21 @@ fn c1_07_open_does_not_block_or_rename_damaged_file_when_lock_is_held() {
     let folder_clone = folder.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
-        let mut store = Store::open(&folder_clone, false);
-        let _ = tx.send((store.found().clone(), store.overlay().clone(), store.take_notice()));
+        let _ = tx.send(Store::open(&folder_clone, false));
     });
     let result = rx.recv_timeout(std::time::Duration::from_millis(500));
     drop(lock_file);
     let _ = handle.join();
-    let (found, overlay, notice) = result.expect("open must not block on held lock when setting aside damaged file");
-    assert_eq!(overlay, Overlay::default());
+    let mut store = result.expect("open must not block on held lock when setting aside damaged file");
+    assert_eq!(store.overlay(), &Overlay::default());
+    let found = store.found();
     assert!(matches!(found, Found::SetAside { name: None, .. }), "expected name: None while lock held, got {found:?}");
-    assert!(notice.unwrap().contains("could not be renamed and is still overlay.json"));
+    assert!(store.take_notice().unwrap().contains("could not be renamed and is still overlay.json"));
     assert_eq!(std::fs::read(folder.join(FILE)).unwrap(), b"{", "damaged file stays where it is while locked");
+    store.refresh().unwrap_err();
+    std::fs::remove_file(folder.join(FILE)).unwrap();
+    store.refresh().unwrap();
+    assert_eq!(store.found(), &Found::None, "nothing was set aside, and the damaged file is gone");
 }
 
 #[test]
@@ -712,7 +716,7 @@ fn no_entry_change_still_checks_under_lock() {
     assert_eq!(steps, [WriteStep::CreateDir, WriteStep::LockFolder]);
     assert_eq!((entries(&folder), version_names(&folder)), before);
     let mut other = Store::open(&folder, false);
-    let stale = store.unchanged();
+    let stale = store.unchanged().unwrap();
     let failure = store
         .commit_with_hook(stale, &mut |s| {
             if s == WriteStep::LockFolder {
