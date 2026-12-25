@@ -54,7 +54,8 @@ internal static partial class Program
     // "prepare", "documents", "document <id>", "edit <id>", "invoke <row>" and the others as Calls lists them.
     private sealed class K2P3Host : ISessionHost, IServiceHost
     {
-        private sealed class Job { public string Row = "", Command = ""; public JsonElement Args; public bool Ran; public object? Value; public K2P3Refusal? Error; }
+        // Asks: nobody said that a file which is there may go (SharedDocuments::asking).
+        private sealed class Job { public string Row = "", Command = ""; public JsonElement Args; public bool Ran, Asks; public object? Value; public K2P3Refusal? Error; }
         // A result that the host keeps, of whatever session: the newest one of a command, a request and a digest is the answer.
         private sealed record Kept(ulong Job, string Row, string Command, string Digest, string Opening, object? Value);
         private static readonly Dictionary<string, string[]> Table = Rows();
@@ -159,8 +160,10 @@ internal static partial class Program
         public void SettleKeys() => Prepare();
 
         public bool Open { get; private set; }
-        // The command of the last row, as the answer of its call names it.
+        // The command of the last row, as the answer of its call names it, that answer, and what the call said that the solver saw.
         public string? Command { get; private set; }
+        public string? Answer { get; private set; }
+        public string? Saw { get; private set; }
         public string? Recover() => null;
         public (bool, bool, string?) Cancel(SessionJob stopped) { End(stopped.Job, "cancelled"); return (true, true, null); }
         // An answer that does not read is asked for again: the receipts after the newest one that the window has.
@@ -212,7 +215,7 @@ internal static partial class Program
         {
             Job one = live[id]; if (one.Ran) return;
             one.Ran = true;
-            try { one.Value = Answer(one.Row, one.Args); } catch (K2P3Refusal refusal) { one.Error = refusal; }
+            try { one.Value = Answered(one.Row, one.Args, one.Asks); } catch (K2P3Refusal refusal) { one.Error = refusal; }
         }
         public void Finish(ulong id) { End(id, "committed"); Read(); Services.Settle(); }
 
@@ -245,45 +248,68 @@ internal static partial class Program
 
         private static bool Exclusive(string row) => row is "file.document.compile" or "file.log.check" or "file.log.export";
 
-        // What a call said that the solver saw, against what is here (services.rs, expectation and difference): the stale answer, or
+        // Every answer of a call is written with its fields in the order of their names (json.rs, canonical).
+        private static JsonNode? Ordered(JsonNode? node) => node switch
+        {
+            JsonObject fields => new JsonObject(fields.OrderBy(field => field.Key, StringComparer.Ordinal).Select(field => KeyValuePair.Create(field.Key, Ordered(field.Value)))),
+            JsonArray items => new JsonArray(items.Select(Ordered).ToArray()), _ => node?.DeepClone(),
+        };
+        private static string Canonical(object answer) => Ordered(JsonSerializer.SerializeToNode(answer))!.ToJsonString();
+
+        // The two rows that write to a file which they name, and whether a call of one says that the file which is there may go.
+        private static bool Writing(string? row) => row is "file.document.save_as" or "file.log.export";
+        private static bool Asking(string row, string expect) => Writing(row) && !JsonDocument.Parse(expect).RootElement.TryGetProperty("replace", out _);
+
+        // What a call said that the solver saw, against what is here (services.rs, expectation and compare): the stale answer, or
         // null. The form is the row's own, with exactly its fields.
         private string? Stale(string expect, string? row)
         {
             JsonElement seen = JsonDocument.Parse(expect).RootElement; string? of = row == "app.exit" ? "unsaved" : row is null or "file.document.save" or "file.document.save_as" or "file.document.compile" or "file.document.close" ? "document" : null;
-            Sequence(seen.EnumerateObject().Select(field => field.Name), of == null ? new[] { "opening" } : new[] { "opening", of }, $"{row} says that the solver saw {expect}");
+            bool replaces = Writing(row) && seen.TryGetProperty("replace", out JsonElement said) && said.ValueKind == JsonValueKind.True;
+            Sequence(seen.EnumerateObject().Select(field => field.Name), new[] { "opening", of, replaces ? "replace" : null }.OfType<string>(), $"{row} says that the solver saw {expect}");
             object? Mark(string id) => id == "session" ? new { document = id, number = (long?)null, edit = (long?)null, sha256 = (string?)null, file = sessionFile ?? "session.c600log" }
                 : Docs.TryGetValue(id, out K2P3Doc? doc) ? new { document = id, number = doc.Number, edit = doc.Edit, sha256 = doc.Hash, file = doc.File } : null;
             object? here = of == "document" ? Mark(seen.GetProperty(of).GetProperty("document").GetString()!) : of == null ? null : Docs.Where(one => one.Value.Dirty).Select(one => new { document = one.Key, number = one.Value.Number, edit = one.Value.Edit });
             return Blind || seen.GetProperty("opening").GetString() == Opening &&(of == null || seen.GetProperty(of).GetRawText() == JsonSerializer.Serialize(here)) ? null
-                : JsonSerializer.Serialize(new { code = "KN5:stale.revision_changed", current = of == "document" ? here : null, opening = Opening });
+                : Canonical(new { code = "KN5:stale.revision_changed", current = here, opening = Opening });
         }
 
         public (bool Taken, ulong Job, string? Why) Invoke(string row, string args) => throw new Exception(row + " went without what the solver saw");
 
         public (bool Taken, ulong Job, string? Why) InvokeOn(string row, string args, string expect)
         {
-            Drain(); Command = null; JsonElement given = JsonDocument.Parse(args).RootElement; string call = "invoke " + row;
+            Drain(); Command = Answer = null; Saw = expect; JsonElement given = JsonDocument.Parse(args).RootElement; string call = "invoke " + row;
             string[] takes = row.StartsWith("tool.", StringComparison.Ordinal) ? Array.Empty<string>() : Table[row];
             foreach (JsonProperty field in given.EnumerateObject()) Check(takes.Contains(field.Name) || takes.Contains(field.Name + "?"), $"{row} does not take {field.Name}");
             foreach (string needed in takes.Where(name => !name.EndsWith('?') && name is not "token")) Check(given.TryGetProperty(needed, out _), $"{row} needs {needed}");
-            if (Stale(expect, row) is { } stale) { bool reads = !Crashes(); Check(ServiceAnswers.IsStale(stale), "the answer of a stale call"); return (!reads, 0, reads ? SessionGate.Changed : null); }
+            if (Stale(expect, row) is { } stale) { bool reads = !Crashes(); Check(ServiceAnswers.IsStale(stale), "the answer of a stale call"); Answer = reads ? stale : "{"; return (!reads, 0, reads ? SessionGate.Changed : null); }
             if (Failing(call) is { } lost) return (false, 0, lost);
-            Sent.Add(row + " " + args); string command = "i" + ++commands; object? told; Command = Crashes() ? null : command;
+            Sent.Add(row + " " + args); string command = "i" + ++commands; object? told; bool asks = Asking(row, expect); Command = Crashes() ? null : command;
+            // The answer of a call that was taken (Receipt::to_json): its document, and of a refusal whether the file that it names is there.
+            void Answers(object status, object? document, bool exists = false)
+            {
+                var whole = new Dictionary<string, object?> { ["command"] = command, ["request"] = "r", ["job"] = null, ["status"] = status, ["opening"] = Opening };
+                if (document != null) whole["document"] = document; if (exists) whole["exists"] = true;
+                Answer = Command == null ? "{" : Made("answer " + row, JsonNode.Parse(Canonical(whole)))!.ToJsonString();
+            }
             try
             {
                 if (Refused()) throw new K2P3Refusal("KN7:busy.lane_full", "refused once");
                 if (Refuses is { } why) throw new K2P3Refusal("KN7:busy.lane_full", why);
                 if (Exclusive(row) && live.Values.Any(one => Exclusive(one.Row))) throw new K2P3Refusal("KN7:busy.lane_full", "the exclusive lane holds a job");
-                told = Do(row, given);
+                told = Do(row, given, asks);
             }
             catch (K2P3Refusal refusal)
             {
                 // A refusal of the layer is a receipt of the command, and the call was taken (m6h_invoke).
-                receipts.Add(Whole(session.Did(row, null, outcome: "refused", args: given, code: refusal.Code, message: refusal.Message), command, row == "app.exit" ? Told("session", made: false) : row.StartsWith("file.document.", StringComparison.Ordinal) && !Exclusive(row) ? Refused(given) : null, row: row));
+                object? of = row == "app.exit" ? Told("session", made: false) : row.StartsWith("file.document.", StringComparison.Ordinal) && !Exclusive(row) ? Refused(given) : null;
+                Answers(new { name = "refused", error = new { code = refusal.Code, detail = refusal.Message } }, of, asks && refusal.Code == ServiceAnswers.Confirm);
+                receipts.Add(Whole(session.Did(row, null, outcome: "refused", args: given, code: refusal.Code, message: refusal.Message), command, of, row: row));
                 Then(call); return (true, 0, null);
             }
-            if (!Exclusive(row) && row != "recording.play") { receipts.Add(Whole(session.Did(row, null, args: given), command, told, row: row)); Then(call); return (true, 0, null); }
-            ulong id = ++job; live[id] = new Job { Row = row, Args = given, Command = command };
+            bool runs = Exclusive(row) || row == "recording.play"; Answers(runs ? new { name = "running", job = job + 1 } : (object)new { name = "completed" }, told);
+            if (!runs) { receipts.Add(Whole(session.Did(row, null, args: given), command, told, row: row)); Then(call); return (true, 0, null); }
+            ulong id = ++job; live[id] = new Job { Row = row, Args = given, Command = command, Asks = asks };
             if (Quick) End(id, "committed");
             Then(call); return (true, id, null);
         }
@@ -305,6 +331,11 @@ internal static partial class Program
         // The document whose file lies there, the session's own log among them, and a write that would go over it.
         private string? Holder(string at) => sessionFile != null && Place(sessionFile) == at ? "session" : Docs.FirstOrDefault(one => one.Value.File is { } file && Place(file) == at).Key;
         private void Free(string? document, string file) { if (Holder(Place(file)) is { } holder && holder != document) throw K2P3Refusal.Form($"`{file}` is the file of another open document"); }
+        // A file that is there and not the document's own stays, where the solver is asked first (documents.rs, unused).
+        private void Unused(string? own, string file, bool asks)
+        {
+            if (asks && Disk.ContainsKey(Place(file)) && (own == null || Place(own) != Place(file))) throw new K2P3Refusal(ServiceAnswers.Confirm, $"`{file}` is there already, and nobody said that it is to be replaced");
+        }
         private K2P3Doc Held(string id) => Docs.TryGetValue(id, out K2P3Doc? doc) ? doc : throw K2P3Refusal.Form($"no open document `{id}`");
         private void Insert(string id, string kind, string? file, byte[] bytes, string? saved) { long number = ++numbers; Docs[id] = new K2P3Doc { Kind = kind, File = file, Bytes = bytes, Saved = saved, Number = number, Edit = number }; }
 
@@ -338,8 +369,8 @@ internal static partial class Program
         }
         private object Log(string file, bool dirty) { Dictionary<string, object?> told = Told("session", file, false); (told["sha256"], told["dirty"]) = (K2P3Hash(Snapshot()), dirty); return told; }
 
-        // What a row does at once, and the document it was about. A job does nothing yet.
-        private object? Do(string row, JsonElement args)
+        // What a row does at once, and the document it was about. A job does nothing yet, but an export has its file from here on.
+        private object? Do(string row, JsonElement args, bool asks = false)
         {
             string Arg(string name) => args.GetProperty(name).GetString()!; Dictionary<string, object?> told;
             switch (row)
@@ -359,9 +390,10 @@ internal static partial class Program
                 case "file.document.save_as":
                     bool own = Arg("document") == "session"; string to = Arg("destination");
                     if (Kind(to) != (own ? "log" : Held(Arg("document")).Kind)) throw K2P3Refusal.Form(own ? "the live session is saved as a `.c600log`" : "the destination names another kind of document");
-                    Free(Arg("document"), to);
+                    Free(Arg("document"), to); Unused(own ? sessionFile : Held(Arg("document")).File, to, asks);
                     if (!own) return Save(Arg("document"), to);
                     Place(to); return Write(sessionFile = to);
+                case "file.log.export": Free(null, Arg("destination")); Unused(null, Arg("destination"), asks); break;
                 case "file.document.close" when Arg("document") == "session": throw K2P3Refusal.Form("the live session does not close");
                 case "file.document.close":
                     K2P3Doc closing = Held(Arg("document")); bool discards = args.TryGetProperty("discard", out JsonElement discard) && discard.GetBoolean();
@@ -402,7 +434,7 @@ internal static partial class Program
         }
 
         // What a job answers, at the bytes that are there when its worker reads.
-        private object Answer(string row, JsonElement args)
+        private object Answered(string row, JsonElement args, bool asks)
         {
             string Arg(string name) => args.GetProperty(name).GetString()!;
             switch (row)
@@ -412,7 +444,7 @@ internal static partial class Program
                     object[] problems = passed ? Array.Empty<object>() : doc.Kind == "log" ? new object[] { new { code = "LG:final_hash", gate = "final_hash", at = "/hash", message = "the final hash does not match" } } : Array.Empty<object>();
                     return new { document = Arg("document"), kind = doc.Kind, sha256 = doc.Hash, edit = doc.Edit, passed, bound = passed && doc.Kind == "log", state = passed && doc.Kind == "log" ? "st" : null, problems };
                 case "file.log.check": byte[] read = Bytes(Arg("file")); return new { file = Arg("file"), sha256 = Document.Hash(read), format = "c600log", passed = true, state = "st", problems = Array.Empty<object>() };
-                case "file.log.export": Free(null, Arg("destination")); Disk[Place(Arg("destination"))] = Snapshot(); return new { format = Arg("format"), file = Arg("destination"), sha256 = K2P3Hash(Snapshot()) };
+                case "file.log.export": Unused(null, Arg("destination"), asks); Disk[Place(Arg("destination"))] = Snapshot(); return new { format = Arg("format"), file = Arg("destination"), sha256 = K2P3Hash(Snapshot()) };
                 default: return new { };
             }
         }
@@ -502,6 +534,11 @@ internal static partial class Program
             Question = Services.Leave(UserEvent.Click("window close"), others, decided); if (Question.Goes) Question = null;
             return Question == null ? "" : string.Join(" | ", Question.Words.Concat(Question.Losses.Select(loss => loss.Words + (loss.SaveAs != null ? " [save as " + loss.SaveAs + "]" : "") + (loss.Copies ? " [copy]" : ""))));
         }
+        // The file that the window asks about, and the solver's yes. A question about leaving comes over it, and any other answer is no.
+        public Replacing? Asked { get; private set; }
+        public string? Asks() => (Asked = Question != null ? null : Asked ?? Services.TakeQuestion())?.File;
+        public void Yes() { Replacing file = Asked!; Asked = null; Services.Replace(file, K2P3Press); }
+        public void No() => Asked = null;
         public int Count(string call) => Calls.Count(one => one == call);
         public int Rows(string row) => Sent.Count(one => one.StartsWith(row + " ", StringComparison.Ordinal));
         public string Texts => string.Join("|", Docs.Values.Select(doc => doc.Text));
@@ -516,8 +553,8 @@ internal static partial class Program
             + $"[{string.Join(' ', Logged)}][{string.Join(' ', Posted.Select(one => one.Name))}]{Crash}{Once}{receipts.Count}{active}";
     }
 
-    // The editor's code field as EditorPanel has it: it has one form of line end, and it tells of a change in the same event or,
-    // as the engine's own does, at the end of the step.
+    // The editor's code field as EditorPanel has it: it has one form of line end and a history of its own, and it tells of a change in
+    // the same event or, as the engine's own does, at the end of the step.
     private sealed class K2P3Box
     {
         private readonly K2P3Host host;
@@ -525,12 +562,30 @@ internal static partial class Program
         // What the field was last given, and how often that was of another script.
         public ScriptView? View { get; private set; }
         public int Others { get; private set; }
+        // What the ways back and forward in the field lead to, each with the script that the field showed then (Others).
+        private readonly Stack<(string Text, int Of)> back = new(), ahead = new();
         public bool Editable => View?.Unavailable == null;
         public K2P3Box(K2P3Host host)
         {
             this.host = host;
-            host.Services.Field.Code = new CodeText(() => Text, view => { View = view; if (view.Other) Others++; Text = view.Text.Replace("\r\n", "\n").Replace('\r', '\n'); }, "starter");
+            host.Services.Field.Code = new CodeText(() => Text, Show, "starter");
         }
-        public void Type(string text, bool told = true) { if (!Editable) return; Text = text; if (told) host.Services.Field.Read(); }
+        // As EditorPanel.Show: a text that is set is a step of the history too, and the view says whether the history ends.
+        private void Show(ScriptView view)
+        {
+            var (sets, ends) = view.Over(Text);
+            if (sets) { back.Push((Text, Others)); ahead.Clear(); Text = view.Text.Replace("\r\n", "\n").Replace('\r', '\n'); }
+            View = view; if (view.Other) Others++; if (ends) { back.Clear(); ahead.Clear(); }
+        }
+        private void Set(string text, bool told) { Text = text; if (told) host.Services.Field.Read(); }
+        public void Type(string text, bool told = true) { if (!Editable) return; back.Push((Text, Others)); ahead.Clear(); Set(text, told); }
+        // One step back in the history or, where there is none, one forward: null where nothing is left or the field takes no change,
+        // else whether the text is one of the script that the field shows.
+        public bool? Back(bool told = true)
+        {
+            var (from, to) = back.Count > 0 ? (back, ahead) : (ahead, back); if (!Editable || from.Count == 0) return null;
+            var (text, of) = from.Pop(); to.Push((Text, Others)); Set(text, told); return of == Others;
+        }
+        public string History => $"{string.Join(',', back.Select(one => one.Text + (one.Of == Others)))}/{string.Join(',', ahead.Select(one => one.Text + (one.Of == Others)))}";
     }
 }

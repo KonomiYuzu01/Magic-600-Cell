@@ -71,7 +71,7 @@ internal sealed class ServicesAdapter : IServicesAdapter
     private Func<IReadOnlyList<Loss>>? _losses;
     private SessionServices? _services;
     private CodeText? _code;
-    private LeaveSheet? _sheet;
+    private QuestionSheet? _sheet;
     // The question that the solver just decided on, until the close that follows from it.
     private Parting? _decided;
 
@@ -121,6 +121,11 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
         services.Run(command, argument, asked);
         Show(services, DocumentSet.Handles(command));
+        if (services.Asks)
+        {
+            // The palette that ran the row opens once more with its refusal, and the question comes over it.
+            Callable.From(AskFile).CallDeferred();
+        }
     }
 
     public void Step(ulong adopted)
@@ -129,7 +134,31 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             services.Settle();
             Show(services, false);
+            // A question that a job's end raised waits for whatever is open.
+            if (services.Asks && _seat?.Frame.OpenOverlay == null)
+            {
+                AskFile();
+            }
         }
+    }
+
+    // One question for each file that is there. Only the answer that says so writes over it.
+    private void AskFile()
+    {
+        if (_services is { } services && _seat is { } seat && services.TakeQuestion() is { } file)
+        {
+            Sheet(seat).Ask(QuestionSheet.Replace, new[] { $"`{file.File}` is there already." }, Array.Empty<QuestionSheet.Row>(),
+                new(QuestionSheet.ReplaceWord, () => services.Replace(file, UserEvent.Click("replace file"))));
+        }
+    }
+
+    private QuestionSheet Sheet(AdapterSeat seat)
+    {
+        if (_sheet == null)
+        {
+            seat.Frame.Overlays.AddChild(_sheet = new QuestionSheet(() => seat.Frame.Tokens));
+        }
+        return _sheet;
     }
 
     public string? Held() => _services?.Field.Held();
@@ -148,20 +177,13 @@ internal sealed class ServicesAdapter : IServicesAdapter
         {
             return true;
         }
-        if (parting.Mark == null)
-        {
-            seat.Frame.Say(string.Join(" · ", parting.Words), true);
-            return false;
-        }
-        if (_sheet == null)
-        {
-            seat.Frame.Overlays.AddChild(_sheet = new LeaveSheet(() => seat.Frame.Tokens));
-        }
-        _sheet.Ask(parting, seat.Registry.Commands[SaveAsRow].Label, SaveAs, Copy, () =>
+        var saveAs = seat.Registry.Commands[SaveAsRow].Label;
+        Sheet(seat).Ask(QuestionSheet.Leave, parting.Losses.Count > 0 ? parting.Words.Append(QuestionSheet.Lost) : parting.Words, parting.Losses.Select(loss => new QuestionSheet.Row(loss.Words,
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)), new(QuestionSheet.LeaveWord, () =>
         {
             _decided = parting;
             again();
-        });
+        }));
         return false;
 
         // The line asks for the path; the row's own answer says what became of it.
@@ -265,49 +287,68 @@ internal sealed class ServicesAdapter : IServicesAdapter
     }
 }
 
-/// <summary>What closing the window would lose: a sheet inside the window in the form of the consent sheet, with each thing by its
-/// name and what can be done for it beside it. Leaving the sheet keeps the window.</summary>
-internal sealed partial class LeaveSheet : ChromeOverlay
+/// <summary>One question to the solver, about a close of the window or about a file that is there: a sheet inside the window in the
+/// form of the consent sheet, with each thing by its name and what can be done for it beside it. Leaving the sheet answers no. The
+/// list of the things scrolls, so the two answers stay in view with any number of them.</summary>
+internal sealed partial class QuestionSheet : ChromeOverlay
 {
-    public const string Title = "Close the window?", Lost = "This would be lost:", StayWord = "Cancel", LeaveWord = "Close";
+    public const string Leave = "Close the window?", Lost = "This would be lost:", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
+    private const float Share = .36f, Top = .18f;
 
-    public LeaveSheet(Func<TokenSet> tokens) : base(tokens, .36f, .18f) => Name = "LeaveSheet";
+    /// <summary>What a button of the sheet says and does.</summary>
+    public sealed record Way(string Word, Action Does);
 
-    public void Ask(Parting parting, string saveAs, Action<string> saves, Action copies, Action leaves)
+    /// <summary>One thing that the question names, and what can be done for it.</summary>
+    public sealed record Row(string Words, Way? Way);
+
+    private readonly VBoxContainer _column = new(), _rows = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly ScrollContainer _scroll = new() { FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill };
+    private readonly HFlowContainer _answers = new() { Alignment = FlowContainer.AlignmentMode.End };
+    private readonly Label _title = ChromeWidgets.Text("", "TitleLabel", true);
+
+    public QuestionSheet(Func<TokenSet> tokens) : base(tokens, Share, Top)
     {
-        foreach (var child in Panel.GetChildren())
+        Name = "QuestionSheet";
+        Panel.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
+        Panel.AddChild(_column);
+        _column.AddChild(_title);
+        _column.AddChild(_scroll);
+        _scroll.AddChild(_rows);
+        _column.AddChild(new HSeparator());
+        _column.AddChild(_answers);
+        Resized += Place;
+        _rows.MinimumSizeChanged += Place;
+        _column.MinimumSizeChanged += Place;
+    }
+
+    public void Ask(string title, IEnumerable<string> words, IEnumerable<Row> rows, Way yes)
+    {
+        foreach (var child in _rows.GetChildren().Concat(_answers.GetChildren()))
         {
-            Panel.RemoveChild(child);
+            child.GetParent().RemoveChild(child);
             child.QueueFree();
         }
-        var column = new VBoxContainer();
-        Panel.AddChild(column);
-        column.AddChild(ChromeWidgets.Text(Title, "TitleLabel", true));
-        foreach (var words in parting.Losses.Count > 0 ? parting.Words.Append(Lost) : parting.Words)
+        _title.Text = _title.TooltipText = title;
+        foreach (var line in words)
         {
-            column.AddChild(Line(words));
+            _rows.AddChild(Line(line));
         }
-        foreach (var loss in parting.Losses)
+        foreach (var one in rows)
         {
             var row = new HBoxContainer();
-            row.AddChild(Line(loss.Words));
-            if (loss.SaveAs is { } document)
+            row.AddChild(Line(one.Words));
+            if (one.Way is { } way)
             {
-                row.AddChild(Answer(saveAs, () => saves(document)));
+                row.AddChild(Answer(way));
             }
-            if (loss.Copies)
-            {
-                row.AddChild(Answer(ScriptField.CopyLabel, copies));
-            }
-            column.AddChild(row);
+            _rows.AddChild(row);
         }
-        column.AddChild(new HSeparator());
-        var answers = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
-        column.AddChild(answers);
-        var stay = Answer(StayWord, () => { });
-        answers.AddChild(stay);
-        answers.AddChild(Answer(LeaveWord, leaves));
+        var stay = Answer(new(StayWord, () => { }));
+        _answers.AddChild(stay);
+        _answers.AddChild(Answer(yes));
         Open();
+        Place();
+        _scroll.ScrollVertical = 0;
         stay.GrabFocus();
     }
 
@@ -321,6 +362,20 @@ internal sealed partial class LeaveSheet : ChromeOverlay
         return true;
     }
 
+    // As high as its contents, and no higher than the window: then the list between the title and the answers scrolls. In a narrow
+    // window it is as wide as the help card, or as the window.
+    private void Place()
+    {
+        if (!IsOpen)
+        {
+            return;
+        }
+        var least = Panel.GetCombinedMinimumSize();
+        var (y, height) = FrameFit.Sheet((int)Size.Y, (int)Math.Ceiling(least.Y + _rows.GetCombinedMinimumSize().Y), Top);
+        Panel.Size = new Vector2(Math.Max(least.X, Math.Min(Size.X, Math.Max(Size.X * Share, 15 * Tokens().Px("row.height")))), height);
+        Panel.Position = new Vector2(Math.Max(0, (Size.X - Panel.Size.X) / 2), y);
+    }
+
     private static Label Line(string words)
     {
         var line = ChromeWidgets.Text(words);
@@ -330,15 +385,15 @@ internal sealed partial class LeaveSheet : ChromeOverlay
     }
 
     // Each answer ends the question first: what it does may ask another one.
-    private Button Answer(string word, Action does)
+    private Button Answer(Way way)
     {
-        var button = ChromeWidgets.Tool(word, word);
-        button.Name = "Leave" + word.Replace(" ", "", StringComparison.Ordinal);
+        var button = ChromeWidgets.Tool(way.Word, way.Word);
+        button.Name = "Answer" + way.Word.Replace(" ", "", StringComparison.Ordinal);
         button.FocusMode = FocusModeEnum.All;
         button.Pressed += () =>
         {
             Close();
-            does();
+            way.Does();
         };
         return button;
     }
@@ -346,22 +401,27 @@ internal sealed partial class LeaveSheet : ChromeOverlay
 
 public partial class Shell
 {
+    // What the last m6h_invoke_on answered.
+    private string? _answer;
+
     (bool Taken, ulong Job, string? Why) ISessionHost.InvokeOn(string row, string args, string expect)
     {
         var library = _hostLibrary!;
-        _command = null;
+        _command = _answer = null;
         if (library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok)
         {
             return (false, 0, library.LastError(_host));
         }
-        var answer = library.Answer(_host);
-        if (ServiceAnswers.IsStale(answer))
+        _answer = library.Answer(_host);
+        if (ServiceAnswers.IsStale(_answer))
         {
             return (false, 0, SessionGate.Changed);
         }
-        _command = CommandReceipt.CommandOf(answer);
+        _command = CommandReceipt.CommandOf(_answer);
         return (true, job, null);
     }
+
+    string? ISessionHost.Answer => _answer;
 
     /// <summary>What a close of the window would lose beside the documents (K2 P3): each part of the window adds its own here, by
     /// name. A view's job makes only a picture.</summary>

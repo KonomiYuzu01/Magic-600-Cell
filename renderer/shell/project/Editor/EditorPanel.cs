@@ -452,14 +452,18 @@ public sealed class EditorPanel : IShellModule
     }
 
     // K2 P3: the field shows a text of the session's scripts, or none and why. The way back in the field's own history ends
-    // where another text comes, and what was found in another script goes with that one.
+    // where another text or another script comes (ScriptView.Over), and what was found in another script goes with that one.
     private void Show(ScriptView view)
     {
-        if (_code.Text != view.Text)
+        var (sets, ends) = view.Over(_code.Text);
+        if (sets)
         {
             _code.Text = view.Text;
-            _code.ClearUndoHistory();
             _dirty = true;
+        }
+        if (ends)
+        {
+            _code.ClearUndoHistory();
         }
         _code.Editable = view.Unavailable == null;
         _unavailable = view.Unavailable;

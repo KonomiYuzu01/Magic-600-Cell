@@ -25,6 +25,9 @@ internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded);
 /// documents were open, and the log that it could not write, with the reason.</summary>
 internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
 
+/// <summary>What is unsaved now, as the host says it to an exit that was for another state: what the next exit has to say.</summary>
+internal sealed record ToldUnsaved(string Opening, IReadOnlyList<UnsavedMark> Documents);
+
 /// <summary>What an edit came to: the document as it is now, or the code of why nothing was done.</summary>
 internal sealed record ToldEdit(HeldDocument? Made, string? Code);
 
@@ -43,7 +46,7 @@ internal sealed record ToldFinding(string Of, string Digest, long? Edit, string?
 internal static class ServiceAnswers
 {
     public const string Unreadable = SessionFeed.Unreadable, NoText = "its bytes are no text";
-    public const string Stale = "KN5:stale.revision_changed", Busy = "KN7:busy.lane_full";
+    public const string Stale = "KN5:stale.revision_changed", Busy = "KN7:busy.lane_full", Confirm = "KN5:input.confirmation_required";
     private const int Version = 1;
     // The code before a reason of the host, which is no word for the screen.
     private static readonly Regex Code = new(@"\A(?:[A-Z]{2}\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
@@ -68,6 +71,21 @@ internal static class ServiceAnswers
         }
         return of.GetProperty("unwritten") is { ValueKind: JsonValueKind.Object } left
             ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString())) : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null);
+    });
+
+    /// <summary>Whether a Save As or an export did nothing because the file that it names is there, and nobody said that it goes.</summary>
+    public static bool IsThere(string? answer) => answer != null && Read(answer, root => root.GetProperty("status") is var status && status.GetProperty("name").GetString() == "refused"
+        && status.GetProperty("error").GetProperty("code").GetString() == Confirm && IsTrue(root, "exists") ? Confirm : null) != null;
+
+    /// <summary>What is unsaved now, by the answer of an exit that was for another state, or null where the answer is none of that.</summary>
+    public static ToldUnsaved? Unsaved(string? answer) => answer == null ? null : Read(answer, root =>
+    {
+        if (NoneOf(root) != Stale || root.GetProperty("current") is not { ValueKind: JsonValueKind.Array } current)
+        {
+            return null;
+        }
+        return new ToldUnsaved(Opening(root), current.EnumerateArray().Select(one =>
+            new UnsavedMark(one.GetProperty("document").GetString() ?? throw new FormatException("no document"), one.GetProperty("number").GetInt64(), one.GetProperty("edit").GetInt64())).ToArray());
     });
 
     /// <summary>What became of an edit.</summary>

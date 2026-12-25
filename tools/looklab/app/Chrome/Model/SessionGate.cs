@@ -20,6 +20,8 @@ public interface ISessionHost
     string? Prepare() { SettleKeys(); return null; }
     // The command that the answer of the last call named, or null: its receipt has the same.
     string? Command => null;
+    // What the last call of InvokeOn answered, as JSON text, or null: whoever knows the row reads it.
+    string? Answer => null;
     // m6h_invoke. Job: the job of a command that runs on, else 0.
     (bool Taken, ulong Job, string? Why) Invoke(string row, string args);
     // m6h_invoke_on: the same against what the window showed (Expect). Where the session shows something else by now nothing
@@ -41,31 +43,38 @@ public enum SentState { NotSent, Running, Ended }
 public sealed record SentCall(SentState State, ulong? Job = null, string? Why = null)
 {
     public CommandReceipt? Receipt { get; init; }
+    // The host's answer to a call that says what the solver saw, as JSON text, or null.
+    public string? Answer { get; init; }
+}
+
+// An unsaved document as an exit names it: its id, and the numbers of its opening and of its text.
+public readonly record struct UnsavedMark(string Document, long Number, long Edit)
+{
+    public static UnsavedMark Of(HeldDocument shown) => new(shown.Id, shown.Number, shown.Edit);
 }
 
 // K2 P3: what the window showed when the solver acted, as a call carries it (services.rs, expectation). The host compares it
 // under the admission in which it acts, so nothing is read anew to make a call fit. This is the one writer of its forms.
 public static class Expect
 {
-    // Of a row that concerns no document: the opening of the session.
-    public static string Opening(string opening) => JsonSerializer.Serialize(new { opening });
+    // Of a row that concerns no document: the opening of the session. Replace, here and below: the solver said that the file
+    // which is there goes. Only a Save As and an export may say it.
+    public static string Opening(string opening, bool replace = false) =>
+        replace ? JsonSerializer.Serialize(new { opening, replace }) : JsonSerializer.Serialize(new { opening });
 
     // Of an edit and of a document's row. The live session's log has no text of its own.
-    public static string Document(HeldDocument shown)
+    public static string Document(HeldDocument shown, bool replace = false)
     {
-        bool own = shown.Kind == DocumentKind.Session;
-        return JsonSerializer.Serialize(new
-        {
-            opening = shown.Opening,
-            document = new { document = shown.Id, number = own ? (long?)null : shown.Number, edit = own ? (long?)null : shown.Edit, sha256 = own ? null : shown.Digest, file = shown.File },
-        });
+        bool own = shown.Kind == DocumentKind.Session; string opening = shown.Opening;
+        var document = new { document = shown.Id, number = own ? (long?)null : shown.Number, edit = own ? (long?)null : shown.Edit, sha256 = own ? null : shown.Digest, file = shown.File };
+        return replace ? JsonSerializer.Serialize(new { opening, document, replace }) : JsonSerializer.Serialize(new { opening, document });
     }
 
     // Of an exit: exactly the documents whose text is in no file, in the order of their ids' bytes.
-    public static string Unsaved(string opening, IEnumerable<HeldDocument> shown) => JsonSerializer.Serialize(new
+    public static string Unsaved(string opening, IEnumerable<UnsavedMark> shown) => JsonSerializer.Serialize(new
     {
         opening,
-        unsaved = shown.OrderBy(one => Convert.ToHexString(Encoding.UTF8.GetBytes(one.Id)), StringComparer.Ordinal).Select(one => new { document = one.Id, number = one.Number, edit = one.Edit }),
+        unsaved = shown.OrderBy(one => Convert.ToHexString(Encoding.UTF8.GetBytes(one.Document)), StringComparer.Ordinal).Select(one => new { document = one.Document, number = one.Number, edit = one.Edit }),
     });
 }
 
@@ -118,7 +127,7 @@ public sealed class SessionGate
             return new SentCall(SentState.NotSent, Why: refused);
         if (Takes(row) && Guard?.Invoke() is { } held) return new SentCall(SentState.NotSent, Why: held);
         (bool taken, ulong job, string? why) = expect == null ? host.Invoke(row, args) : host.InvokeOn(row, args, expect);
-        string? command = taken ? host.Command : null;
+        string? command = taken ? host.Command : null, answer = expect == null ? null : host.Answer;
         CommandReceipt? own = null;
         bool ended = false, over = false;
         // The call's own receipt has its command. A session that opens meanwhile gives the names and the numbers again.
@@ -132,8 +141,8 @@ public sealed class SessionGate
         feed.Received += Follow;
         try { host.Read(); }
         finally { feed.Received -= Follow; }
-        return !taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job)
-            : new SentCall(SentState.Ended, job != 0 ? job : null) { Receipt = own };
+        return (!taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job)
+            : new SentCall(SentState.Ended, job != 0 ? job : null) { Receipt = own }) with { Answer = answer };
     }
 
     /// <summary>Whether a row writes to the session: the commits, the history's rows among them, and the rows of the workspace,

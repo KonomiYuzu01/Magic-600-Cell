@@ -21,12 +21,13 @@ internal static partial class Program
         ("K2P3TheWindowHoldsForEverySequence", K2P3TheWindowHoldsForEverySequence),
     };
 
-    // One step. Type, Other (the other document of the tabs), Close, Discard, Open (the file of a closed document), SaveAs,
-    // Switch, Leave, Confirm (the second decision), Copy and Take (the session's text) are the solver's. Undo, Reopen and Foreign are posted
+    // One step. Type, Back (one step in the field's own history), Other (the other document of the tabs), Close, Discard, Open (the
+    // file of a closed document), SaveAs, Switch, Leave, Confirm (yes to the question that stands: about leaving, or about a file that
+    // is there), Copy and Take (the session's text) are the solver's. Undo, Reopen and Foreign are posted
     // and wait for the next call that drains: an undo over the solve's opening, a close and reopening of the first document,
     // and an edit of it by another part of the window. Crash: the next answer does not read, though the host did what was
     // asked, and after two of them no answer reads any more. Refuse: the host refuses the next edit, row or exit.
-    private enum K2P3Act { Type, Other, Undo, Reopen, Foreign, Step, Close, Discard, Open, SaveAs, Switch, Crash, Refuse, Leave, Confirm, Copy, Take }
+    private enum K2P3Act { Type, Back, Other, Undo, Reopen, Foreign, Step, Close, Discard, Open, SaveAs, Switch, Crash, Refuse, Leave, Confirm, Copy, Take }
 
     // A world with the ledger of what was written in it and what the host did.
     private abstract class K2P3World
@@ -50,6 +51,7 @@ internal static partial class Program
         protected abstract IEnumerable<string> Done { get; }
 
         protected string Writes(string by, string? over) { string text = by + ++written; if (over != null) alive.Remove(over); alive.Add(text); return text; }
+        protected void Again(string text) => alive.Add(text);
         protected void GivesUp(params string?[] texts) { foreach (string? text in texts) if (text != null) alive.Remove(text); }
         protected void GivesUpAll() => alive.Clear();
         protected void Copies(string text) => clipboard.Add(text);
@@ -96,8 +98,9 @@ internal static partial class Program
     private sealed class K2P3Rules
     {
         public sealed record Doc(string Id, int Number, int Edit, string Text, string? File, string? Saved) { public bool Dirty => Text != Saved; }
-        // Kind: "ok", "stale", "busy", "refused", or "unread" for an answer that does not read.
-        public sealed record Answer(string Kind, Doc? Of = null, string? Word = null);
+        // Kind: "ok", "stale", "busy", "refused", "there" for a file that nobody said may go, or "unread" for an answer that does not
+        // read. Now: what an exit has to say next, the opening and what is unsaved, where it was for another state.
+        public sealed record Answer(string Kind, Doc? Of = null, string? Word = null, (int Opening, Doc[] Unsaved)? Now = null);
         public int Opening; public string Solve = "B";
         public readonly List<Doc> Docs = new();
         public readonly SortedDictionary<string, string> Files = new(StringComparer.Ordinal) { ["Ax"] = "ax", ["Ay"] = "ay", ["Bx"] = "bx", ["By"] = "by" };
@@ -134,7 +137,7 @@ internal static partial class Program
             if (Stale(opening, shown)) return Says(new Answer("stale"));
             Doc made = shown with { Text = text, Edit = ++Numbers }; Put(made); return Says(new Answer("ok", made));
         }
-        public Answer Invoke(int opening, Doc? shown, K2P3Act row)
+        public Answer Invoke(int opening, Doc? shown, K2P3Act row, bool replace = false)
         {
             Drain();
             if (Stale(opening, shown)) return Says(new Answer("stale"));
@@ -147,6 +150,7 @@ internal static partial class Program
                 case K2P3Act.Open:
                     string? shut = new[] { "x", "y" }.FirstOrDefault(id => Docs.All(doc => doc.Id != id)); if (shut == null) return Says(new Answer("refused"));
                     Insert(shut, Solve + shut); made = Docs.Find(doc => doc.Id == shut); word = $"opened {Opening}.{shut}.{made!.Number}"; break;
+                case K2P3Act.SaveAs when !replace && shown!.File != Solve + shown.Id + "2" && Files.ContainsKey(Solve + shown.Id + "2"): return Says(new Answer("there"));
                 case K2P3Act.SaveAs: Files[Solve + shown!.Id + "2"] = shown.Text; Put(made = shown with { File = Solve + shown.Id + "2", Saved = shown.Text }); word = $"saved {made.File} {shown.Edit}"; break;
                 default: if (Unsaved) return Says(new Answer("refused")); Opens(Solve == "A" ? "B" : "A"); word = $"solve {Solve} {Opening}"; break;
             }
@@ -156,7 +160,7 @@ internal static partial class Program
         public Answer Exit(int opening, IReadOnlyList<Doc> unsaved)
         {
             Drain();
-            if (Stale(opening, null) || !unsaved.Select(doc => (doc.Id, doc.Number, doc.Edit)).SequenceEqual(Docs.Where(doc => doc.Dirty).Select(doc => (doc.Id, doc.Number, doc.Edit)))) return Says(new Answer("stale"));
+            if (Stale(opening, null) || !unsaved.Select(doc => (doc.Id, doc.Number, doc.Edit)).SequenceEqual(Docs.Where(doc => doc.Dirty).Select(doc => (doc.Id, doc.Number, doc.Edit)))) return Says(new Answer("stale", Now: (Opening, Docs.Where(doc => doc.Dirty).ToArray())));
             if (Refuses()) return Says(new Answer("refused"));
             Kept = Docs.Where(doc => doc.Dirty).Select(doc => doc.Text).ToArray(); Done.Add("left"); return Says(new Answer("ok", Word: "left"));
         }
@@ -164,9 +168,10 @@ internal static partial class Program
     }
 
     // A rule that a wrong window leaves out, each of which the walk has to find.
-    private enum K2P3Wrong { None, EditsWhatIsThere, DropsARefusedText, BelievesEveryAnswer, DiscardsWhatIsThere, ASecondCloseIsConsent, WaitsForTheAnswer, FollowsOverARefusedText }
+    private enum K2P3Wrong { None, EditsWhatIsThere, DropsARefusedText, BelievesEveryAnswer, DiscardsWhatIsThere, ASecondCloseIsConsent, WaitsForTheAnswer, FollowsOverARefusedText, ActsBesideACopiedText, ReplacesUnasked, AnOldYesIsForTheNextExit }
 
-    // The window as the contract has it. It keeps what it shows, one refused text and one question, and nothing else.
+    // The window as the contract has it. It keeps what it shows, one refused text and one question, about leaving or about a file that
+    // is there, and nothing else.
     private sealed class K2P3Model : K2P3World
     {
         private readonly K2P3Rules host = new();
@@ -175,14 +180,17 @@ internal static partial class Program
         private int opening; private K2P3Rules.Doc[] shown = Array.Empty<K2P3Rules.Doc>(); private string active = "x";
         // Unread: the last reading failed. Behind: receipts came since, whose documents are not read yet.
         private bool unread, behind;
-        private (string Text, bool Copied)? refused;
-        private (string Now, string?[] Texts, bool Unread)? question;
+        // The refused text, with the document that the field shows with it. Next: what the solver's yes asks the host for, where the
+        // exit before was for another state.
+        private (string Text, bool Copied, string Of)? refused;
+        private (string Now, string?[] Texts, bool Unread, (int Opening, K2P3Rules.Doc[] Unsaved)? Next)? question;
+        private (int Opening, K2P3Rules.Doc Of, string File)? file;
         private bool quit;
         public K2P3Model(K2P3Wrong wrong = K2P3Wrong.None) { this.wrong = wrong; host.Foreign = over => Writes("f", over); Read(); }
         public override bool Quit => quit;
         public override bool Asked => question != null;
         protected override string Host => $"{host.Opening}{host.Solve}{host.Numbers}[{string.Join(' ', host.Docs)}]{string.Join(' ', host.Files)}[{string.Join(' ', host.Kept)}]{string.Join(' ', host.Posted)}{host.Crash}{host.Refuse}";
-        protected override string Window => $"{Now}{active}{refused}{question?.Now}{question?.Unread}[{string.Join(' ', question?.Texts ?? Array.Empty<string?>())}]{quit}{string.Join(' ', told.Order(StringComparer.Ordinal))}";
+        protected override string Window => $"{Now}{active}{refused}{question?.Now}{question?.Unread}{question?.Next?.Opening}[{string.Join(' ', question?.Next?.Unsaved ?? Array.Empty<K2P3Rules.Doc>())}]{file}[{string.Join(' ', question?.Texts ?? Array.Empty<string?>())}]{quit}{string.Join(' ', told.Order(StringComparer.Ordinal))}";
         protected override IEnumerable<string> Documents => host.Docs.Select(doc => doc.Text);
         protected override IEnumerable<string> Files => host.Files.Values;
         protected override IEnumerable<string> Kept => host.Kept;
@@ -194,13 +202,19 @@ internal static partial class Program
         private string Now => $"{opening}[{string.Join(' ', (object[])shown)}]{unread}{behind}{(Stopped ? refused!.Value.Text : "")}";
         private K2P3Rules.Doc? Active => shown.FirstOrDefault(doc => doc.Id == active) ?? shown.FirstOrDefault();
         private bool Stopped => refused is { Copied: false };
-        private void Read() { if (host.Documents() is not var (at, docs)) { unread = true; return; } (opening, shown, unread, behind) = (at, docs, false, false); if (refused is { Copied: true } || wrong == K2P3Wrong.FollowsOverARefusedText) refused = null; }
+        private string Of(K2P3Rules.Doc doc) => $"{opening}.{doc.Id}.{doc.Number}";
+        // A copied text stays in view until another script comes.
+        private void Read()
+        {
+            if (host.Documents() is not var (at, docs)) { unread = true; return; }
+            (opening, shown, unread, behind) = (at, docs, false, false); if (refused is { Copied: true, Of: var of } && Active is { } now && Of(now) != of || wrong == K2P3Wrong.FollowsOverARefusedText) refused = null;
+        }
         private bool Ran(K2P3Rules.Answer answer) { if (answer.Kind == "ok" && answer.Word != null) told.Add(answer.Word); return answer.Kind == "ok"; }
 
         private void Type()
         {
             if (unread || refused != null || Active is not { } doc) return;
-            string text = Writes("t", doc.Text), solve = opening == host.Opening ? host.Solve : "gone"; refused = (text, false);
+            string text = Writes("t", doc.Text), solve = opening == host.Opening ? host.Solve : "gone"; refused = (text, false, Of(doc));
             K2P3Rules.Doc before = doc;
             if (wrong == K2P3Wrong.EditsWhatIsThere) { host.Drain(); before = host.Docs.Find(one => one.Id == doc.Id) ?? doc; }
             var answer = host.Edit(wrong == K2P3Wrong.EditsWhatIsThere ? host.Opening : opening, before, text);
@@ -213,41 +227,48 @@ internal static partial class Program
 
         private void Row(K2P3Act row)
         {
-            if (Stopped) return;
             bool on = row is K2P3Act.Close or K2P3Act.Discard or K2P3Act.SaveAs; K2P3Rules.Doc? doc = Active;
-            if (on && doc == null) return;
+            if (Stopped || on && (doc == null || refused != null && wrong != K2P3Wrong.ActsBesideACopiedText)) return;
+            if (on && refused != null) Breaks($"{row} is of {doc!.Text}, and the field shows {refused.Value.Text}");
             if (row == K2P3Act.Discard)
             {
                 GivesUp(doc!.Text);
                 if (wrong == K2P3Wrong.DiscardsWhatIsThere) { host.Drain(); doc = host.Docs.Find(one => one.Id == doc.Id) ?? doc; }
             }
-            string? at = row == K2P3Act.SaveAs ? $"{host.Solve}{doc!.Id}2" : null, had = at == null ? null : host.Files.GetValueOrDefault(at);
-            var answer = host.Invoke(wrong == K2P3Wrong.DiscardsWhatIsThere ? host.Opening : opening, on ? doc : null, row);
-            // The host replaces a file that no open document has, and says nothing of it. The solver named that file, so this
-            // counts as their word here; whether the program should ask first is open.
-            if (had != null && host.Files[at!] != had) GivesUp(had);
+            var answer = host.Invoke(wrong == K2P3Wrong.DiscardsWhatIsThere ? host.Opening : opening, on ? doc : null, row, wrong == K2P3Wrong.ReplacesUnasked);
+            if (answer.Kind == "there") file = (opening, doc!, $"{host.Solve}{doc!.Id}2");
             if (!Ran(answer) && wrong == K2P3Wrong.BelievesEveryAnswer && answer.Kind == "unread") told.Add($"{row} {doc?.Id}");
             // A discard that did not happen gave up nothing. Nobody has to take the word again: the text is still there.
             Read();
         }
 
-        // The one way out.
-        private void Leave()
+        // The solver's yes for a file that is there: the same row again, for the document and the opening that they were asked about.
+        private void Replace((int Opening, K2P3Rules.Doc Of, string File) asked)
         {
-            question = null;
-            var unsaved = shown.Where(doc => doc.Dirty).ToArray(); var answer = host.Exit(opening, unsaved); bool kept = Ran(answer);
-            if (kept && !Stopped) { quit = true; return; }
+            file = null; if (Stopped) return;
+            string had = host.Files[asked.File]; Ran(host.Invoke(asked.Opening, asked.Of, K2P3Act.SaveAs, true)); if (host.Files[asked.File] != had) GivesUp(had);
             Read();
-            // The session is another one than the solver was shown: they see it now, and leave again.
-            if (answer.Kind == "stale" || wrong == K2P3Wrong.WaitsForTheAnswer && answer.Kind == "unread") return;
-            question = (Now, (kept ? Array.Empty<string?>() : shown.Where(doc => doc.Dirty).Select(doc => (string?)doc.Text)).Append(Stopped ? refused!.Value.Text : null).ToArray(), unread);
+        }
+
+        // The one way out. Next and gone: the yes to a question whose exit was for another state, and the refused text that it named.
+        private void Leave((int Opening, K2P3Rules.Doc[] Unsaved)? next = null, string? gone = null)
+        {
+            (question, file) = (null, null);
+            var (at, unsaved) = next ?? (opening, shown.Where(doc => doc.Dirty).ToArray()); var answer = host.Exit(at, unsaved); bool kept = Ran(answer); string? own = Stopped ? refused!.Value.Text : null;
+            if (kept && (own == null || own == gone)) { GivesUp(own); quit = true; return; }
+            Read();
+            if (wrong == K2P3Wrong.WaitsForTheAnswer && answer.Kind == "unread") return;
+            // The session is another one than the solver was shown: they see what is unsaved now, and their yes asks for the exit again.
+            question = answer.Now is { } now ? ("", new[] { own }, false, now)
+                : (Now, (kept ? Array.Empty<string?>() : shown.Where(doc => doc.Dirty).Select(doc => (string?)doc.Text)).Append(own).ToArray(), unread, null);
         }
 
         // The second decision is for exactly this answer. Where the window shows something else by now, they are asked anew.
         private void Confirm()
         {
-            if (question is not { } asked) return;
-            if (asked.Now != Now && wrong != K2P3Wrong.ASecondCloseIsConsent) { Leave(); return; }
+            if (question is not { } asked) { if (file is { } there) Replace(there); return; }
+            if (asked.Next is { } next && wrong != K2P3Wrong.AnOldYesIsForTheNextExit) { Leave(next, asked.Texts[0]); return; }
+            if (asked.Next == null && asked.Now != Now && wrong != K2P3Wrong.ASecondCloseIsConsent) { Leave(); return; }
             GivesUp(asked.Texts); if (asked.Unread) GivesUpAll();
             quit = true;
         }
@@ -258,6 +279,8 @@ internal static partial class Program
             switch (act)
             {
                 case K2P3Act.Type: Type(); break;
+                // The model's field has no history of its own; the walk over the window's classes has.
+                case K2P3Act.Back: break;
                 case K2P3Act.Other: if (!Stopped && shown.FirstOrDefault(doc => doc != Active) is { } other) { active = other.Id; refused = null; } break;
                 case K2P3Act.Undo or K2P3Act.Reopen or K2P3Act.Foreign: if (host.Posted.Count < 2) host.Posted.Enqueue(act); break;
                 case K2P3Act.Step: Read(); break;
@@ -265,7 +288,7 @@ internal static partial class Program
                 case K2P3Act.Refuse: host.Refuse = 1; break;
                 case K2P3Act.Leave: Leave(); break;
                 case K2P3Act.Confirm: Confirm(); break;
-                case K2P3Act.Copy: if (refused is { } held) { Copies(held.Text); refused = (held.Text, true); } break;
+                case K2P3Act.Copy: if (refused is { } held) { Copies(held.Text); refused = held with { Copied = true }; } break;
                 case K2P3Act.Take: if (refused is { } gone) { GivesUp(gone.Text); refused = null; Read(); } break;
                 default: Row(act); break;
             }
@@ -285,14 +308,17 @@ internal static partial class Program
         private string[] named = Array.Empty<string>(); private bool more, quit;
         public K2P3Real(bool late = false, bool blind = false)
         {
-            host = new K2P3Host(starts: solve => new[] { ("x", $"solves/{solve}x.6cs"), ("y", $"solves/{solve}y.6cs") }, files: disk => { foreach (string file in new[] { "s1x", "s1y", "s2x", "s2y" }) disk[K2P3Path(file + ".6cs")] = file; }) { Blind = blind };
-            box = new K2P3Box(host); this.late = late; Check(box.Text == "s1x" && box.Editable, "the field of the walk: " + box.Text);
+            host = new K2P3Host(starts: solve => new[] { ("x", $"solves/{solve}x.6cs"), ("y", $"solves/{solve}y.6cs") }, files: disk => { // The two scripts of a solve have the same text at the start.
+                foreach (string file in new[] { "s1x", "s1y", "s2x", "s2y" }) disk[K2P3Path(file + ".6cs")] = file[..2]; }) { Blind = blind };
+            // Somebody else's text is in the file that a Save As of x names.
+            host.File("s1x2.6cs", Writes("other", null));
+            box = new K2P3Box(host); this.late = late; Check(box.Text == "s1" && box.Editable, "the field of the walk: " + box.Text);
         }
         public override bool Quit => quit;
         public override bool Asked => host.Question?.Mark != null;
         protected override string Host => host.Picture;
         // Everything that the window's classes keep, whatever it is for, so that two states are one only where they are alike.
-        protected override string Window => $"{Fields(host.Services)}{Fields(host.Services.Field)}{host.Feed.Latest}{host.Feed.Last?.Opening}{box.Text}{box.View}{host.Set.Active.Id}[{Join(host.Set.Documents.Select(doc => doc.Held))}]{host.Question?.Mark}[{Join(named)}]{more}{quit}{Join(Told)}{Join(host.Did)}";
+        protected override string Window => $"{Fields(host.Services)}{Fields(host.Services.Field)}{host.Feed.Latest}{host.Feed.Last?.Opening}{box.Text}{box.View}{box.History}{host.Asked}{host.Set.Active.Id}[{Join(host.Set.Documents.Select(doc => doc.Held))}]{host.Question?.Mark}[{Join(named)}]{more}{quit}{Join(Told)}{Join(host.Did)}";
         private static string Join(IEnumerable<object?> of) => string.Join(' ', of);
         private static string Fields(object of) => Join(Hidden[of.GetType()].Select(field => field.GetValue(of) switch { string text => text, DocumentSet or Delegate => null, IEnumerable many => "[" + Join(many.Cast<object?>()) + "]", var value => value }));
         protected override IEnumerable<string> Documents => host.Docs.Values.Select(doc => doc.Text);
@@ -312,20 +338,35 @@ internal static partial class Program
             if (host.Docs.Any(one => one.Value.Text == text && (host.Name != solve || (one.Key, one.Value.Number) != (doc.Id, doc.Number)))) Breaks($"the text {text} reached another document");
         }
 
+        private void Back()
+        {
+            string had = box.Text; if (box.Back(!late) is not { } own) return;
+            GivesUp(had); Again(box.Text); if (!own) Breaks($"the way back brought {box.Text} from another script");
+        }
+
         private void Row(string row, string? argument)
         {
             if (host.Services.Reason(row, argument) != null) return;
-            string? at = row == "file.document.save_as" ? K2P3Path(argument!["solves/".Length..]) : null, had = at != null && host.Disk.ContainsKey(at) ? host.Disk[at] : null;
+            // Beside a refused text, copied or not, no row acts on the script.
+            if (row is "file.document.close" or "file.document.save_as" && box.View!.Refused) Breaks($"{row} is of {host.Set.Active.Text}, and the field shows {box.Text}");
             if (argument == "discard") GivesUp(host.Set.Active.Text, box.Text);
-            host.Run(row, argument); if (had != null && host.Disk[at!] != had) GivesUp(had);
+            host.Run(row, argument);
+        }
+
+        // A file goes on the solver's yes for it and on nothing else.
+        private void Yes()
+        {
+            string at = K2P3Path(host.Asked!.File["solves/".Length..]), had = host.Disk[at]; host.Yes(); if (host.Disk[at] == had) return;
+            GivesUp(had); if (box.View!.Refused) Breaks($"{at} got {host.Disk[at]}, and the field shows {box.Text}");
         }
 
         // The question's own words say what the solver gives up with it.
-        private void Leave(Func<string> closes)
+        private void Leave(Func<string> closes, ToldUnsaved? next = null)
         {
-            string asked = closes(); quit = host.Question == null;
+            string asked = closes(); quit = host.Question == null; if (next != null && host.Saw != Expect.Unsaved(next.Opening, next.Documents)) Breaks("the yes is not for what the question named");
             if (quit) { GivesUp(named); if (more) GivesUpAll(); return; }
-            named = host.Question!.Losses.Select(loss => loss.SaveAs is { } id ? host.Doc(id).Text : host.Services.Field.Kept!.Value.Text).ToArray(); more = asked.Contains("more may be unsaved", StringComparison.Ordinal);
+            // Where the session was another one, their yes asks for the exit again, and the documents go nowhere without its answer.
+            named = host.Question!.Losses.Where(loss => host.Question.Next == null || loss.Copies).Select(loss => loss.SaveAs is { } id ? host.Doc(id).Text : host.Services.Field.Kept!.Value.Text).ToArray(); more = asked.Contains("more may be unsaved", StringComparison.Ordinal);
         }
 
         public override void Do(K2P3Act act)
@@ -335,6 +376,7 @@ internal static partial class Program
             switch (act)
             {
                 case K2P3Act.Type: Type(); break;
+                case K2P3Act.Back: Back(); break;
                 case K2P3Act.Other: if (host.Set.Documents.FirstOrDefault(doc => doc.Kind == DocumentKind.Script && doc != active) is { } other) host.Services.Select(other.Id); break;
                 case K2P3Act.Undo: Posts(() => { if (host.Name == "s1" && host.Docs.Values.All(doc => !doc.Dirty)) host.Opens("s2"); }); break;
                 case K2P3Act.Reopen: Posts(() => { if (host.Docs.GetValueOrDefault("x") is { Dirty: false, File: { } file }) host.Beside(("file.document.close", """{"document":"x"}"""), ("file.document.open", $$"""{"file":"{{file}}"}""")); }); break;
@@ -349,10 +391,11 @@ internal static partial class Program
                 case K2P3Act.Crash: host.Crash = host.Crash == 0 ? 1 : -1; break;
                 case K2P3Act.Refuse: host.Once = true; break;
                 case K2P3Act.Leave: Leave(() => host.Leaves()); break;
-                case K2P3Act.Confirm: if (Asked) Leave(() => host.Decides()); break;
+                case K2P3Act.Confirm: if (Asked) Leave(() => host.Decides(), host.Question!.Next); else if (host.Asked != null) Yes(); break;
                 case K2P3Act.Copy: host.Services.Field.Copy(Copies); break;
                 case K2P3Act.Take: if (box.View!.Refused) { GivesUp(box.Text); host.Services.Take(); } break;
             }
+            host.Asks();
         }
     }
 

@@ -7,7 +7,13 @@ namespace Magic600.Shell;
 /// <summary>What the code field has to show: a text, and why it takes no change, or null. Other: it is not the script that the
 /// field showed before, so nothing that was found in that one is of it. Refused: it is a change that the session did not take,
 /// and the solver copies it or takes the session's text.</summary>
-internal sealed record ScriptView(string Text, string? Unavailable, bool Other, bool Refused);
+internal sealed record ScriptView(string Text, string? Unavailable, bool Other, bool Refused)
+{
+    /// <summary>What a field that has this text does with the view: whether it gets the view's text, and whether its own way back
+    /// ends there. It ends with every other text and with every other script, also with one of the same text: what is on the way
+    /// back is not that script's.</summary>
+    public (bool Sets, bool Ends) Over(string text) => (text != Text, text != Text || Other);
+}
 
 /// <summary>The editor's code field: the text that it has, how it takes a view, and what it shows with no script open.</summary>
 internal sealed record CodeText(Func<string> Text, Action<ScriptView> Show, string Empty);
@@ -61,7 +67,12 @@ internal sealed class ScriptField
         return Kept == null ? null : Words;
     }
 
-    private string Words => $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied" : " · copy it or take the session's text");
+    /// <summary>The same for a row on this document. A copy does not end it: the field still shows a text that the row would not act
+    /// on, until the session's text or another script is in it.</summary>
+    public string? Held(Document of) =>
+        Held() ?? (_refused is { } text && of.Kind == DocumentKind.Script && (of.Id == text.Of.Id || of == _services.Set.Active) ? Words : null);
+
+    private string Words => $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied · take the session's text" : " · copy it or take the session's text");
 
     /// <summary>Gives the session what the solver typed.</summary>
     public void Read()
@@ -85,7 +96,8 @@ internal sealed class ScriptField
         Give(false);
     }
 
-    /// <summary>The solver copies the refused text. It stays in view, and anything may replace it from here on.</summary>
+    /// <summary>The solver copies the refused text. It stays in view, and another script may take its place from here
+    /// on.</summary>
     public void Copy(Action<string> clipboard)
     {
         if (_refused is { } text)
