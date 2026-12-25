@@ -723,6 +723,10 @@ impl ShellHost {
 
     /// Numbers and keeps the receipt of `step`, first shown at `engine_revision`.
     pub(crate) fn receive(&mut self, step: Step, engine_revision: u64) {
+        // K2 P7-03: the observation is of the head after the newest step. An ending session has given up `turns`.
+        if let Some(turns) = &self.turns {
+            self.observation.stands(&self.opening, turns.menu_set(), &step.after.revision, engine_revision);
+        }
         if let (Some(typed), Some(job)) = (&step.result, step.job) {
             self.results.keep(ResultRow {
                 opening: self.opening.clone(),

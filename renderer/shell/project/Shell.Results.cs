@@ -323,6 +323,8 @@ public partial class Shell : ISessionHost
         {
             menu.Close();
         }
+        // K2 C2: what the solver's customisations have of the retired session goes before any receipt is read.
+        ShellAdapters.Overlay.Session.Forget();
         // The retired session's last receipts, the ends of its jobs among them.
         TakeReceipts();
         _posted.Clear();
@@ -340,6 +342,8 @@ public partial class Shell : ISessionHost
         {
             D02.ShellStyle.Committed(revision);
         }
+        // K2 C2: the new session's waiting change is named.
+        ShellAdapters.Overlay.Session.SessionChanged();
     }
 
     /// <summary>One process step of the packages, after the shell's own work.</summary>

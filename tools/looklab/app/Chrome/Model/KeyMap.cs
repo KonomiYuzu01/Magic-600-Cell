@@ -364,6 +364,9 @@ public sealed class KeySets
             ? Directory.GetFiles(folder, "*.json").OrderBy(p => p, StringComparer.Ordinal).Select(p => (Path.GetFileNameWithoutExtension(p), File.ReadAllText(p))).ToArray()
             : Array.Empty<(string, string)>(), registry);
 
+    // Each preset over the defaults, by its name.
+    public IReadOnlyDictionary<string, Keymap> Presets => presets.ToDictionary(preset => preset.Key, preset => Keymap.Parse(preset.Value, registry, defaults), StringComparer.Ordinal);
+
     // Why the key set row cannot run here: no key sets, or none with that name. Null: it runs; no name takes the next.
     // ADR-D03 A7 (ADR-D01.14): a key set is a layout-history step. Step names it; LayoutPart is the key set's part of
     // the layout state where the host keeps it there (kept), else empty; Restores says whether a restored part names a

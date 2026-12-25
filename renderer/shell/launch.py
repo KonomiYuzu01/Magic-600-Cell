@@ -2,7 +2,7 @@
 
   python -B renderer/shell/launch.py --out NEW_FOLDER [--build DIR] [--run-id ID] [--echo] [--resolution WxH]
                                      [--puzzle jumble-off|jumble-on] [--lx4 --lx4-fixtures DIR]
-                                     [--lx2-injection CHILD] [--editor] [--cold-start] [--dry-run]
+                                     [--lx2-injection CHILD] [--editor] [--safe-mode] [--cold-start] [--dry-run]
                                      [--position X,Y] [--d02 [--d02-state ID] [--d02-fixture DIR] [--d02-script FILE]
                                      [--d02-data DIR]] [--solve | --session DIR]
 
@@ -72,6 +72,11 @@ data, marked by a "sample" chip: the strip, the rail, the draft line, the Librar
 Console, Tasks, the editor and scripts, the key map and the pick layers. The views, History, the readouts and the
 session's undo and redo stay the real session's.
 
+Safe mode (K2 C1): `--safe-mode` (with `--frame` only) adds `M600_SAFE_MODE=1`: the shell starts with what the program
+ships, and nothing of the solver's customisations is read or written. Shift held while the window starts does the same.
+`launch.json` records the flag. The customisations' own folder is not the launcher's: the shell takes `M600_OVERLAY_DIR`
+where the caller sets it, else a folder of the user zone.
+
 ADR-D02's build (B4): `--d02` (with `--frame` only) adds `M600_D02=1`, which turns the frame's D02 surfaces on, and
 starts the shell for watching: never on top and never taking the foreground (the owner, 26 November 2026). The process
 gets STARTUPINFO with SW_SHOWNOACTIVATE, and `M600_D02_FOREGROUND` names the window that had the foreground just before
@@ -122,7 +127,7 @@ SHELL_VARIABLES = ("M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS
                    "M600_LX4_DLL", "M600_LX4_FIXTURES", "M600_SESSION_FIXTURE", "M600_RUNTIME",
                    "M600_EXIT_AT_FIRST_FRAME", "M600_LX2", "M600_CHROME", "M600_EDITOR", "M600_EDITOR_DLL",
                    "M600_D02", "M600_D02_STATE", "M600_D02_FIXTURE", "M600_D02_SCRIPT", "M600_D02_FOREGROUND",
-                   "M600_D02_DATA", "M600_SAMPLE", "M600_MEASURED")
+                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE", "M600_MEASURED")
 # The file of an LX-4 fixture folder that the launcher checks and records (renderer/bridge/lx4's fixtures.rs).
 LX4_MANIFEST = "MANIFEST.json"
 # LX-2's fault variables, which the injection child reads at its start: a run starts with them unset, and only LX-2's
@@ -218,7 +223,7 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
                 puzzle: str = PUZZLES[0], lx4: Path | None = None, cold_start: bool = False,
                 lx2_injection: Path | None = None, frame: bool = False, editor: bool = False,
                 d02: dict | None = None, sample: bool = False, solve: Path | None = None,
-                no_session: bool = False) -> dict:
+                no_session: bool = False, safe_mode: bool = False) -> dict:
     """The process environment: `base` (default: this process's) without any shell variable or LX-2 fault variable,
     then the launch's. `lx4` is LX-4's fixture folder, which turns its module on with the build's library.
     `lx2_injection` replaces the build's runtime with LX-2's injection child. `editor` turns the editor panel on
@@ -244,6 +249,8 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
         env["M600_CHROME"] = "1"
     if sample:
         env["M600_SAMPLE"] = "1"
+    if safe_mode:
+        env["M600_SAFE_MODE"] = "1"
     if editor:
         env.update({"M600_EDITOR": "1", "M600_EDITOR_DLL": str(build / build_product.EDITOR_DLL)})
     if lx2_injection is not None:
@@ -460,6 +467,8 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                         help="open the frame (A5): the chrome library over the window, the core under the Global view")
     parser.add_argument("--sample", action="store_true",
                         help="sample mode (B4a): ADR-D01's whole frame on sample data, marked as such; needs --frame")
+    parser.add_argument("--safe-mode", action="store_true",
+                        help="K2 C1: start without the solver's customisations and leave their file alone; needs --frame")
     parser.add_argument("--editor", action="store_true",
                         help="LP4-3: create the editor panel of the write-check-run flow in the shell")
     parser.add_argument("--position", help="the window's top left corner as X,Y (a watched restart keeps its place)")
@@ -503,6 +512,10 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
             raise LaunchError("--sample needs --frame: sample mode fills the frame")
         if args.sample and args.cold_start:
             raise LaunchError("--cold-start measures the product; a sample-mode start is not measured")
+        if args.safe_mode and not args.frame:
+            raise LaunchError("--safe-mode needs --frame: a window without it has no customisations")
+        if args.safe_mode and args.cold_start:
+            raise LaunchError("--cold-start measures the product; a safe-mode start is not measured")
         if args.d02 and not args.frame:
             raise LaunchError("--d02 needs --frame: the D02 surfaces live in the frame")
         if not args.d02 and (args.d02_state or args.d02_script is not None or args.d02_data is not None):
@@ -538,7 +551,8 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                    if value}
         env = environment(product, build, out, run_id, args.echo, puzzle=args.puzzle, lx4=fixtures,
                           cold_start=args.cold_start, lx2_injection=child, frame=args.frame, editor=args.editor,
-                          d02=d02, sample=args.sample, solve=solve, no_session=args.solve)
+                          d02=d02, sample=args.sample, solve=solve, no_session=args.solve,
+                          safe_mode=args.safe_mode)
     except (LaunchError, build_product.ProductError, OSError) as error:
         out_stream(f"launch: {error}")
         return 2
@@ -589,6 +603,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                                  "echo": args.echo, "puzzle": args.puzzle, "lx4": args.lx4,
                                  "lx4_fixtures": None if manifest is None else {"manifest_sha256": manifest},
                                  "lx2_injection": injection, "editor": args.editor, "sample": args.sample,
+                                 "safe_mode": args.safe_mode,
                                  "d02": None if d02 is None else {
                                      "state": args.d02_state,
                                      "fixture": None if d02_fixture is None else {

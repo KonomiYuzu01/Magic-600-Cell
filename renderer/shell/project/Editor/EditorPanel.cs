@@ -563,7 +563,8 @@ public sealed class EditorPanel : IShellModule
         Shown(newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"));
     }
 
-    /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits.</summary>
+    /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits. The changes of a
+    /// customisation (K2 C2) become a preview in the frame, which only the solver's Apply commits.</summary>
     private void Shown(JsonElement run, JsonElement result)
     {
         if (run.ValueKind != JsonValueKind.Object || run.GetProperty("status").GetString() is not { } status
@@ -585,8 +586,7 @@ public sealed class EditorPanel : IShellModule
         }
         if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)
         {
-            Say($"the macro asks for {changes.GetProperty("operations").GetArrayLength()} changes of the window; nothing is "
-                + "changed, and this version of the window has no way to apply them yet");
+            Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));
             return;
         }
         var word = result.GetProperty("word");

@@ -57,10 +57,10 @@ impl Rim {
 /// The rims of every cap in one scan of the occupied cut cells: a cell of domain d at pole e lies on the cut of cap
 /// c when d's frame carries n_e to n_c (the lattice domain's frame is the identity). Only an admissible cap's rim is
 /// read, and it equals the count of that cap's [`cap_cells`].
-fn all_rims(ctx: &Context, t: &Tables, dom: &Domains) -> Vec<Rim> {
+fn all_rims(ctx: &Context, t: &Tables, dom: &Domains, cancel: Cancel) -> Result<Vec<Rim>, Halt> {
     let mut rims = vec![Rim::default(); POLES];
     let mut cap_of: HashMap<(u32, u16), Option<usize>> = HashMap::new();
-    seam_scan(t, dom, |d, ti, occ| {
+    seam_scan(t, dom, cancel, |d, ti, occ| {
         let e = t.pole[ti as usize];
         let c = *cap_of.entry((d, e)).or_insert_with(|| {
             if d == 0 {
@@ -72,8 +72,8 @@ fn all_rims(ctx: &Context, t: &Tables, dom: &Domains) -> Vec<Rim> {
         if let Some(c) = c {
             rims[c].add(occ);
         }
-    });
-    rims
+    })?;
+    Ok(rims)
 }
 
 /// JI.6 `rim_summary`: every cap, or the named caps ascending and without repeats, each with its status (J1's
@@ -87,6 +87,18 @@ pub fn rim_summary(
     caps: Option<&[i64]>,
     eval_budget: Option<u64>,
 ) -> Result<Value, String> {
+    Ok(rim_summary_until(ctx, state, caps, eval_budget, Cancel::NEVER)?)
+}
+
+/// [`rim_summary`], which `cancel` ends between two items, a cap's pose groups included: a deep state's cap that can turn
+/// is the longest single item of the summary.
+pub fn rim_summary_until(
+    ctx: &Context,
+    state: &mut State,
+    caps: Option<&[i64]>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
     let t = tables(ctx)?;
     let selected: Vec<usize> = match caps {
         None => (0..POLES).collect(),
@@ -101,12 +113,13 @@ pub fn rim_summary(
             set
         }
     };
-    let facts = pose_facts(ctx, t, state)?;
-    let dom = domains(ctx, t, state, &facts)?;
-    let rims = all_rims(ctx, t, &dom);
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
+    let rims = all_rims(ctx, t, &dom, cancel)?;
     let (mut rows, mut grip_n, mut uncertain) = (Vec::with_capacity(selected.len()), 0i64, 0i64);
     for &c in &selected {
-        let status = state.classify(ctx, c, false, true, eval_budget).map_err(|e| e.0)?.status();
+        cancel.check()?;
+        let status = state.classify_until(ctx, c, false, true, eval_budget, cancel)?.status();
         let mut row = vec![("cap", int(c as i64)), ("status", text(status.as_str()))];
         match status {
             Status::Admissible => {
@@ -126,7 +139,7 @@ pub fn rim_summary(
                 row.extend(Rim::undefined());
                 row.push(("undefined", text("uncertain_under_budget")));
             }
-            other => return Err(format!("cap {c}: a classification has status {}", other.as_str())),
+            other => return Err(format!("cap {c}: a classification has status {}", other.as_str()).into()),
         }
         rows.push(obj(row));
     }
