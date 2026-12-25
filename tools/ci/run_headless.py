@@ -423,6 +423,7 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
+    "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
     "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.

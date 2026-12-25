@@ -158,6 +158,8 @@ SEEN = {
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
+    "continued": "6e45fc0b65e9be00b9dd9c91a10910c8aad62b2873f7205d5ae4ccf493affae0",
+    "tools": "c187855f0466003f153024d63c8732049660d40257e255bd40938454a56d4960",
 }
 
 
@@ -325,9 +327,10 @@ def marked(text: str, name: str) -> str:
 
 
 def digests(tasks: dict, prompt: str) -> dict[str, str]:
-    """The digest of each text that a solver sees: its task's part, the prompt and the reminder."""
+    """The digest of each text that a solver sees: its task's part, the prompt, the driver's other messages and the tools."""
     texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in tasks["tasks"]}
-    texts |= {name: marked(prompt, name) for name in ("prompt", "reminder")}
+    texts |= {name: marked(prompt, name) for name in ("prompt", "reminder", "continued")}
+    texts["tools"] = json.dumps(load(HERE / "tools.json"), sort_keys=True)
     return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
 
 
@@ -906,7 +909,7 @@ def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[s
     patterns find a number or a text; a hint in other words is for the reader who renews the digest."""
     errors, public = [], public_forms(scripts)
     prompt = (folder / "solver_prompt.md").read_text(encoding="utf-8")
-    for name in ("tasks.json", "packet.md", "solver_prompt.md"):
+    for name in ("tasks.json", "packet.md", "solver_prompt.md", "tools.json"):
         text = (folder / name).read_text(encoding="utf-8")
         errors += [f"{name} gives away {found}" for script in scripts for found in leaks(script, text, public)]
     for name, digest in digests(tasks, prompt).items():

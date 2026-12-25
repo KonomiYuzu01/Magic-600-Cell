@@ -3,20 +3,22 @@
 `send` is the only way to the API. It checks the final request body against the list of what has a price here, reserves the
 worst case, hands the bytes to the driver's transport once, and books what the returned usage costs.
 
-- The body may hold only what `BODY` lists: the priced model, text, client tools, cache lifetimes with a price, global
-  inference at standard speed. Server tools, fallbacks, containers, images, files and every other field are refused.
+- The body may hold only what `BODY` lists: the priced model, text, pictures of one kind, client tools, cache lifetimes with
+  a price, global inference at standard speed. Server tools, fallbacks, containers, files, links and every other field are
+  refused. A picture stands in the body as a PNG of plain pixels, small enough that the API does not make it smaller.
 - The worst case is the whole prompt at the dearest price a prompt token can have, which is the one-hour cache write, and
-  the body's whole `max_tokens`. A prompt has at most as many tokens as the body has bytes, with `HIDDEN` for what the API
-  adds and the unit's earlier output for the thinking that a signature may hold. A count of the same body lowers that to
-  the count x 1.15 + 1,000; a count above that bound proves it wrong, and the request is not sent.
+  the body's whole `max_tokens`. A prompt has at most as many tokens as the body has bytes, with `IMAGE_TOKENS` for each
+  picture in place of its bytes, `HIDDEN` for what the API adds, and the unit's earlier output for the thinking that a
+  signature may hold. A count of the same body lowers that to the count x 1.15 + 1,000; a count above that bound proves it
+  wrong, and the request is not sent.
 - A reservation belongs to the digest of the bytes and to one dispatch. A reply settles it once, with an id that no other
   reply had, the reserved model, and a usage in which every count has a price. Any other reply leaves it reserved and stops
   everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it. Two units never
   have the same body open, so that no exchanged reply moves a cost from one unit to another.
 - The USD 100 cap is a guarantee for all runs together (it never trusts `count` and always weighs the full payload-byte
   bound). A unit's cap (USD 8 for M3, USD 4 for M6, and no other task is paid) is not a guarantee: a wrong count can take a
-  unit past its cap by one request, never past the USD 100, and the unit then stops. No argument raises any cap:
-  `credit_left` can only make a reservation stricter.
+  unit past its cap by one request, never past the USD 100, and the unit then stops, as it does when a booking that is
+  only a bound takes it there. No argument raises any cap: `credit_left` can only make a reservation stricter.
 - From a unit's second request on, a usage with zero cache reads stops the unit; a null cache read count is no proof
   of a miss and never does. A null cache count books the whole reservation only if the known charges stay within
   it; if the known charges alone are more, they are booked and everything stops, as for any bound that failed.
@@ -40,12 +42,15 @@ It holds no API client, reads no key and calls nothing by itself. Standard libra
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import time
+import zlib
 from collections.abc import Callable
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
@@ -58,7 +63,6 @@ UNIT_CAPS = {"M3": 8 * USD, "M6": 4 * USD}
 OUTPUT_LIMIT = 16_000
 MAX_TOKENS = 10**12
 MAX_WHOLE = 10**18
-# Plausibility floor only (not a proof): the USD 100 cap never trusts a count and always uses the full payload-byte bound.
 MAX_BYTES_PER_TOKEN = 64
 MODEL = "claude-opus-5-6"
 # The one price table, in nano-dollars for one token (Claude API, model page of Claude Opus 5.6). A model that is not in
@@ -72,17 +76,29 @@ RATES = ("input", "write_5m", "write_1h", "read", "output")
 # frame of a few tokens. The rest is room.
 HIDDEN = 2_000
 
+# What a picture costs, after the vision guide (read on PRICES_DATE): ceil(width / 28) x ceil(height / 28) tokens, and never
+# more than IMAGE_TOKENS, because the API makes a larger one smaller first. Such a one is refused here, so that the pixels
+# that the solver names are the window's. The other three are the API's own limits for a request.
+PATCH = 28
+IMAGE_TOKENS = 4_784
+IMAGE_SIDE = 2_576
+IMAGES = 600
+IMAGE_BYTES = 10_000_000
+PAYLOAD_BYTES = 128_000_000
+
 # What a request may hold, after the reference of POST /v1/messages (read on PRICES_DATE), as shapes for `odd`. Only these
 # fields and values have a known price. Without `inference_geo` or `service_tier` a workspace's own default would choose, and
 # "us" or "priority" costs more.
 CACHE = {"type": {"ephemeral"}, "ttl": {"5m", "1h"}}
 TEXT = {"type": {"text"}, "text": str, "citations": None, "cache_control": CACHE}
-BLOCKS = [(TEXT,
+IMAGE = {"type": {"image"}, "source": {"type": {"base64"}, "media_type": {"image/png"}, "data": str}, "cache_control": CACHE}
+BLOCKS = [(TEXT, IMAGE,
            {"type": {"thinking"}, "thinking": str, "signature": str},
            {"type": {"redacted_thinking"}, "data": str},
            {"type": {"tool_use"}, "id": str, "name": str, "input": dict, "caller": {"type": {"direct"}}, "toolset_name": None,
             "cache_control": CACHE},
-           {"type": {"tool_result"}, "tool_use_id": str, "content": (str, [TEXT]), "is_error": bool, "cache_control": CACHE})]
+           {"type": {"tool_result"}, "tool_use_id": str, "content": (str, [(TEXT, IMAGE)]), "is_error": bool,
+            "cache_control": CACHE})]
 BODY = {
     "model": str, "max_tokens": int, "inference_geo": {"global"}, "service_tier": {"standard_only"},
     "messages": [{"role": {"user", "assistant", "system"}, "content": (str, BLOCKS)}],
@@ -114,25 +130,35 @@ LOCK_SECONDS = 30.0
 NO_LEDGER = "there is no ledger: `create` makes it once, and a lost one is looked for first"
 
 
-class Refused(Exception):
-    """The request is not sent, or its reply cannot be booked (`sent`). It ends the run, if it is no `UnitCap`."""
+class Failure(Exception):
+    """A request that brought no booked reply. `sent` is its reservation if it had left, which then stays open, and None if
+    nothing was sent and nothing reserved. Nobody can change it afterwards."""
 
-    sent = False
+    def __init__(self, reason: str = "", sent: str | None = None) -> None:
+        super().__init__(reason)
+        self._sent = sent
+
+    @property
+    def sent(self) -> str | None:
+        return self._sent
+
+
+class Refused(Failure):
+    """The request is not sent, or its reply cannot be booked. It ends the run, if it is no `UnitCap`."""
 
 
 class UnitCap(Refused):
-    """The request fits under the cap of all runs and into the credit, but not under its unit's: only the unit ends."""
+    """The request fits under the cap of all runs and into the credit, but not under its unit's: only the unit ends.
+    `send` raises it before the dispatch and never after it."""
 
 
 class Damaged(Refused):
     """The ledger cannot be trusted, so nothing is sent until a person has looked at it."""
 
 
-class NoReply(Exception):
-    """The connection lost the request or its reply, for certain. Only a transport or a `count` raises it, never the ledger. `send`
-    sets `sent` where the request had left and stays reserved; a lost count has cost and reserved nothing."""
-
-    sent = False
+class NoReply(Failure):
+    """The connection lost the request or its reply, for certain. A transport or a `count` raises it, never the ledger, and
+    `send` raises its own one with the reservation. A lost count has cost and reserved nothing."""
 
 
 def price(model: str) -> dict[str, int]:
@@ -211,6 +237,56 @@ def text_bytes(asked: dict) -> int:
     return total
 
 
+def png_size(data: object) -> tuple[int, int]:
+    """Width and height of a picture in base64. Only a PNG in 8-bit RGB with nothing beside its pixels passes: no text, no
+    date, no other chunk, and no byte behind its end."""
+    try:
+        raw = base64.b64decode(data, validate=True)
+        if raw[:8] != b"\x89PNG\r\n\x1a\n" or base64.b64encode(raw).decode("ascii") != data:
+            raise ValueError
+        at, kinds = 8, []
+        while at < len(raw):
+            size, kind = struct.unpack_from(">I4s", raw, at)
+            if struct.unpack_from(">I", raw, at + 8 + size)[0] != zlib.crc32(raw[at + 4:at + 8 + size]):
+                raise ValueError
+            kinds.append(kind)
+            at += 12 + size
+        width, height, *layout = struct.unpack_from(">IIBBBBB", raw, 16)
+        if (kinds[0], kinds[-1], set(kinds[1:-1]), kinds[1:-1] != []) != (b"IHDR", b"IEND", {b"IDAT"}, True) \
+                or layout != [8, 2, 0, 0, 0] or not width or not height:
+            raise ValueError
+    except (TypeError, ValueError, struct.error, IndexError):
+        raise Refused("a picture is no PNG of plain pixels in base64") from None
+    return width, height
+
+
+def image_tokens(width: int, height: int) -> int:
+    return -(-width // PATCH) * -(-height // PATCH)
+
+
+def pictures(asked: dict) -> tuple[int, int, int]:
+    """How many pictures `asked` holds, their characters in the body, and the tokens of their pixels."""
+    rows = [row["content"] for row in asked["messages"] if isinstance(row.get("content"), list)]
+    blocks = [block for row in rows for block in row]
+    blocks += [one for block in blocks if isinstance(block.get("content"), list) for one in block["content"]]
+    found = [block for block in blocks if block.get("type") == "image"]
+    characters = tokens = 0
+    for block in found:
+        source = block.get("source", {})
+        if set(source) != {"type", "media_type", "data"}:
+            raise Refused("a picture has no complete source")
+        if len(source["data"]) > IMAGE_BYTES:
+            raise Refused(f"a picture has more than {IMAGE_BYTES} characters")
+        size = png_size(source["data"])
+        if max(size) > IMAGE_SIDE or image_tokens(*size) > IMAGE_TOKENS:
+            raise Refused("the API would make a picture of {} x {} smaller".format(*size))
+        characters += len(source["data"])
+        tokens += image_tokens(*size)
+    if len(found) > IMAGES:
+        raise Refused(f"a request holds at most {IMAGES} pictures")
+    return len(found), characters, tokens
+
+
 def has_thinking(asked: dict) -> bool:
     """Whether `asked` carries any thinking or redacted_thinking block whose signature may hold hidden tokens."""
     return any(isinstance(row.get("content"), list)
@@ -235,8 +311,9 @@ def odd(value: object, shape: object, where: str) -> str | None:
     return None if value is None and shape is None or type(value) is shape else where
 
 
-def authorized(body: dict) -> tuple[bytes, dict]:
-    """The bytes to send for `body`, and what they say. A body with anything that has no known price is refused."""
+def authorized(body: dict) -> tuple[bytes, dict, int, int]:
+    """The bytes to send for `body`, what they say, and the most and the fewest tokens that their prompt can have, without
+    the thinking of earlier replies. A body with anything that has no known price is refused."""
     if not plain_json(body):
         raise Refused("the body is no JSON: only plain dict, list, str, int, float, bool and None are allowed")
     try:
@@ -255,7 +332,12 @@ def authorized(body: dict) -> tuple[bytes, dict]:
     price(asked["model"])
     if not 0 < asked["max_tokens"] <= OUTPUT_LIMIT:
         raise Refused(f"max_tokens is at most {OUTPUT_LIMIT}, and not 0")
-    return payload, asked
+    if len(payload) > PAYLOAD_BYTES:
+        raise Refused(f"a request holds at most {PAYLOAD_BYTES} bytes")
+    number, characters, tokens = pictures(asked)
+    most = len(payload) - characters + number * IMAGE_TOKENS + HIDDEN
+    # A plausibility floor only (not a proof): the USD 100 cap never trusts a count and always uses `most`.
+    return payload, asked, most, text_bytes(asked) // MAX_BYTES_PER_TOKEN + tokens // 2
 
 
 def cache_parts(parts: object, written: int | None) -> tuple[int, int]:
@@ -398,6 +480,7 @@ class Books:
 
     def __init__(self) -> None:
         self.settled = 0
+        self.confirmed = 0  # the part of `settled` that a usage says, without what a missing count adds as a bound
         self.open: dict[str, dict] = {}
         self.units: dict[str, dict] = {}
         self.replies: set[str] = set()
@@ -446,6 +529,7 @@ class Books:
             unit["settled"] += record["nano"]
             unit["output"] += tokens["output_tokens"]
             self.settled += record["nano"]
+            self.confirmed += expected
             unit["stopped"] = unit["stopped"] or record["unit_stopped"]
             self.stopped = self.stopped or record["run_stopped"]
         elif record["kind"] == "stop":
@@ -527,7 +611,8 @@ class Ledger:
             self._mark(books.records, books.chain)
         return books
 
-    def _reserve(self, unit: str, payload: bytes, asked: dict, counted: int | None, credit_left: str | int | None) -> str:
+    def _reserve(self, unit: str, payload: bytes, asked: dict, most: int, least: int, counted: int | None,
+                 credit_left: str | int | None) -> str:
         """Reserves one request at its worst case and answers its id, or refuses."""
         task = UNIT.fullmatch(unit)
         if not task or task[1] not in UNIT_CAPS:
@@ -546,11 +631,10 @@ class Ledger:
             thinking = has_thinking(asked)
             if thinking and not state["output"]:
                 raise Refused("a thinking block is not allowed before this unit has settled output")
-            full_prompt = len(payload) + HIDDEN + state["output"]
+            full_prompt = most + state["output"]
             if counted is not None and counted > full_prompt:
                 raise Refused("the count is above the bound of the body's bytes")
-            # Plausibility check only (not a proof): the USD 100 cap below always uses full_prompt.
-            if counted is not None and counted < text_bytes(asked) // MAX_BYTES_PER_TOKEN:
+            if counted is not None and counted < least:
                 raise Refused("the count is below the lower bound of the body's bytes")
             if counted is not None:
                 unit_prompt = min(full_prompt, -(-counted * 115 // 100) + 1_000 + (state["output"] if thinking else 0))
@@ -614,8 +698,11 @@ class Ledger:
                 extra = {}
             over = (known_prompt > row["prompt_tokens"] or tokens["output_tokens"] > row["output_limit"]
                     or known_nano > row["nano"] or known_nano > row["cap_nano"])
-            read = tokens["cache_read_input_tokens"]
-            if row["request"] > 1 and read == 0:
+            # What the unit has on the books with this reply: its open requests, whose replies are lost, weigh their bound.
+            total = books.units[row["unit"]]["settled"] + nano + books.reserved(row["unit"]) - row["cap_nano"]
+            if total > UNIT_CAPS[UNIT.fullmatch(row["unit"])[1]]:
+                unit_stopped = "the unit is past its cap"
+            elif row["request"] > 1 and tokens["cache_read_input_tokens"] == 0:
                 unit_stopped = "no cache read from the second request on"
             else:
                 unit_stopped = None
@@ -625,7 +712,7 @@ class Ledger:
             self._append(record, books)
         # The strongest stop, one that was on the books before this reply included.
         run, one = books.stopped or record["run_stopped"], books.units[row["unit"]]["stopped"] or unit_stopped
-        return {"usd": nano / USD, "stop": run or one, "scope": "run" if run else "unit" if one else None}
+        return {"id": name, "nano": nano, "known": known_nano, "stop": run or one, "scope": "run" if run else "unit" if one else None}
 
     def status(self, readonly: bool = False) -> dict:
         if readonly:
@@ -634,7 +721,7 @@ class Ledger:
             with locked(self.path):
                 books = self._read()
         left = CAP - books.settled - books.reserved()
-        return {"settled": books.settled / USD, "reserved": books.reserved() / USD, "left": left / USD,
+        return {"settled": books.settled / USD, "confirmed": books.confirmed / USD, "reserved": books.reserved() / USD, "left": left / USD,
                 "open": sorted(books.open), "stopped": books.stopped,
                 "units": {unit: {"requests": state["requests"], "settled": state["settled"] / USD, "stopped": state["stopped"]}
                           for unit, state in books.units.items()}}
@@ -642,50 +729,56 @@ class Ledger:
 
 def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], count: Callable[[dict], int] | None = None,
          credit_left: str | int | None = None) -> tuple[dict, dict]:
-    """Sends one request of `unit`, or raises `Refused`, and answers the reply and {"usd", "stop", "scope"}: `stop` says why the
-    "unit" or the whole "run" ends here, also if another reply had stopped it before, and `scope` which of the two. `transport`
-    gets the bytes to send and answers the SHA-256 of what it sent and the reply as a dict. `send` cannot observe retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic
-    retries off and no manual retry on time-out, 429, 5xx or connection error, or real spend can exceed the ledger and cap.
-    `count` gets the same body and answers its counted tokens. `credit_left` is a fresh finite non-negative reading of what
-    the account still holds, in dollars, when that is less than the cap leaves (already reflecting settled spend). Whatever
-    the transport raises comes through, and the request stays reserved: `NoReply` for a time-out, a rate limit, an overload or a
-    lost connection, after which a new request may follow, and anything else is a failure that ends the run. A failure of the
-    ledger's own files is `Damaged`: after it nobody knows what is booked, so no other request may follow."""
-    payload, asked = authorized(body)
+    """Sends one request of `unit`, and answers the reply and its booking {"id", "nano", "known", "stop", "scope"}: the
+    reservation, what is booked in nano-dollars, how much of that the usage says for certain, and why the "unit" or the whole
+    "run" ends here, also if another reply had stopped it before.
+
+    `transport` gets the bytes to send and answers the SHA-256 of what it sent and the reply as a dict. `send` cannot observe
+    retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic retries off and no manual
+    retry on time-out, 429, 5xx or connection error, or real spend can exceed the ledger and cap. `count` gets the same body
+    and answers its counted tokens. `credit_left` is a fresh finite non-negative reading of what the account still holds, in
+    dollars, when that is less than the cap leaves (already reflecting settled spend).
+
+    Each failure is a new `Failure`, whose `sent` names the reservation that stays open. `NoReply` says that a transport or a
+    count lost its connection for certain, after which a new request may follow. `UnitCap` ends the unit, before anything was
+    sent. Every other one is `Refused` and ends the run: also whatever else a transport raises, a `UnitCap` included, and
+    `Damaged`, a failure of the ledger's own files, after which nobody knows what is booked."""
+    payload, asked, most, least = authorized(body)
     counted = None
     if count is not None:
         try:
             counted = count(json.loads(payload))
-        except NoReply:
-            raise
+        except NoReply as error:
+            raise NoReply(str(error)) from error
         except Exception as error:
             raise Refused(f"the count failed, and nothing was sent: {error!r}") from error
         if not whole(counted, MAX_TOKENS) or not counted:
             raise Refused("a count is a positive whole number")
     ledger = Ledger()
     try:
-        name = ledger._reserve(unit, payload, asked, counted, credit_left)
+        name = ledger._reserve(unit, payload, asked, most, least, counted, credit_left)
     except OSError as error:
         raise Damaged(f"the ledger failed before the request, and nothing was sent: {error!r}") from error
     try:
         answer = transport(payload)
-    except NoReply as lost:
-        lost.sent = True
-        raise
+    except NoReply as error:
+        raise NoReply(str(error), name) from error
+    except Exception as error:
+        raise Refused(f"the transport failed, and {name} stays reserved: {error!r}", name) from error
     try:
         booked = ledger._settle(name, answer)
-    except Refused as error:
-        error.sent = True
-        raise
     except OSError as error:
-        failed = Damaged(f"the ledger failed after the reply to {name}: {error!r}")
-        failed.sent = True
-        raise failed from error
+        raise Damaged(f"the ledger failed after the reply to {name}: {error!r}", name) from error
+    except Damaged as error:
+        raise Damaged(str(error), name) from error
+    except Refused as error:
+        raise Refused(str(error), name) from error
     return answer[1], booked
 
 
-# The planned units: a prefix of 12,000 tokens and 1,000 tokens of observation for each decision.
-PLAN = {"M3": (12_000, 40, 1_000, 1_500), "M6": (12_000, 20, 1_000, 1_800)}
+# The planned units: the tokens of prompt and tools, the decisions, the tokens of an answer with its picture (1,196) and its
+# words, and those of a reply. The first and the third come from played units (tests/test_k2_driver.py).
+PLAN = {"M3": (12_000, 40, 1_300, 1_500), "M6": (15_000, 20, 1_300, 1_800)}
 CASES = (("expected", 1, True), ("twice the tokens", 2, True), ("three times", 3, True), ("the cache never hits", 1, False))
 
 

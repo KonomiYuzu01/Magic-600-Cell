@@ -1,30 +1,94 @@
-"""Two small programs with a journal, a scripted model, a clock and a log in memory, for tests/test_k2_driver.py. The programs keep the
-window's contract of driver.py and give the evidence that it asks for. `Program` is a count of turns with an undo, an editor and a
-file chooser; `Scripted` is built from a reference script and takes only what the script does. Program and model can fail at every
-point: `faults` maps a call by its name and number ("do 3", "read 1", "open 2", "journal 4", "neutral 1", "close 1", "reply 2") to
-what happens there, which is an exception to raise or, for a program, one of the words in Window.
+"""What stands in for the real thing in the tests of K2's driver: a clock, a small program behind the window's contract of driver.py,
+the calls of Windows, the other end of the paid channel's connection, and a client of the MCP server. None of them opens a
+window, reaches the desktop or the network, or costs anything.
 
-Nothing here opens or sends anything. Standard library only.
+Program, connection and Windows can fail at every point: `faults` maps a call by its name and number ("do 3", "see 1") to what
+happens there, which is an exception to raise or an answer in place of the usual one.
+
+A model's turns are a list, the same for both channels. A turn is the list of a reply's calls, each a tool's name and its input;
+an empty list is a reply without a call, and "cut" and "refusal" are replies that ended so.
+
+    python -B tests/fakes.py FLAGS...     plays Claude Code with the flags of serve.py, by `turns.json` in its folder
+
+Standard library only.
 """
-import copy
+import functools
 import hashlib
+import itertools
 import json
-import re
+import os
+import struct
+import subprocess
+import sys
+import time
+import zlib
+from pathlib import Path
 
-import check
-import driver
-import spend
 
-SIZE = [1880, 1080]
-IDENTITY = {"build": "b" * 64, "model": "600-cell-Full", "overlay": "none", "session": "session-5c1e"}
-SERVICES = ["engine", "journal", "session store"]
-FILES = ["first log", "second log", "old log"]  # the last one is named by no goal
-# What the program knows, the driver may log, and no solver may see.
-RECEIPT, HIDDEN_IDS = "receipt-7f3a", ["session.undo", "file.log.import"]
-PATH = "C:\\Runs\\run2\\M2\\2\\session"
+def client(flags):
+    """Claude Code, as far as serve.py has to do with it. `turns.json` holds the `turns`, the `era` of its MCP ("modern" or
+    "legacy"), and changes to what it reports of itself. A turn may also be "gone": the client ends there. One that is `deaf`
+    reads no answer to a call."""
+    plan = json.loads(Path("turns.json").read_text(encoding="utf-8"))
+    config = json.loads(Path(flags[flags.index("--mcp-config") + 1]).read_text(encoding="utf-8"))["mcpServers"]["k2"]
+    server = subprocess.Popen([config["command"], *config["args"]], env=os.environ | config["env"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE)
+    numbers = iter(range(1, 10**6))
+
+    def report(**fields):
+        print(json.dumps(fields), flush=True)
+
+    def ask(method, **params):
+        if plan["era"] == "modern":
+            params["_meta"] = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
+        number = next(numbers)
+        server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}).encode() + b"\n")
+        server.stdin.flush()
+        if method == "tools/call" and plan["deaf"]:
+            time.sleep(60)
+        answer = json.loads(server.stdout.readline())
+        assert answer["id"] == number
+        return answer["result"]
+
+    ask("server/discover") if plan["era"] == "modern" else ask("initialize", protocolVersion="2025-11-25", capabilities={})
+    tools = ["mcp__k2__" + tool["name"] for tool in ask("tools/list")["tools"]]
+    turns = iter(plan["turns"])
+    for _ in sys.stdin:
+        report(**{"type": "system", "subtype": "init", "tools": tools, "mcp_servers": [{"name": "k2", "status": "connected"}],
+                  "model": flags[flags.index("--model") + 1], "apiKeySource": "none"} | plan["init"])
+        for number, turn in enumerate(turns, 1):
+            if turn == "gone":
+                os._exit(3)
+            reply = {"id": f"msg_{next(numbers)}", "model": flags[flags.index("--model") + 1]}
+            calls = [] if isinstance(turn, str) else turn
+            if not calls:
+                report(type="assistant", message=reply | {"content": [{"type": "text", "text": "I look."}]})
+                report(type="result", subtype="success", is_error=False, num_turns=number,
+                       stop_reason={"cut": "max_tokens", "refusal": "refusal"}.get(turn or "", "end_turn"))
+                break
+            for name, given in calls:
+                report(type="assistant", message=reply | {"content": [
+                    {"type": "tool_use", "id": f"toolu_{next(numbers)}", "name": "mcp__k2__" + name, "input": given}]})
+            for name, given in calls:
+                answer = ask("tools/call", name=name, arguments=given)
+                report(type="user", message={"role": "user", "content": [{"type": "tool_result", "content": answer["content"]}]})
+
+
+if __name__ == "__main__":  # before the imports, which take their time
+    client(sys.argv[1:])
+    sys.exit()
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "renderer" / "shell" / "k2_reference"))
+
+import driver  # noqa: E402
+import window  # noqa: E402
+
+READY = {"build": "b" * 64, "session": "session-5c1e", "epoch": 1, "sample": False, "services": ["engine", "journal"]}
 
 
 class Clock:
+    """Time passes only while somebody sleeps."""
+
     def __init__(self):
         self.now = 0.0
 
@@ -36,456 +100,224 @@ class Clock:
 
 
 class Faulty:
-    """Counts its calls and answers the fault that waits for this one, if it is no exception. A time-out takes its time."""
+    """Keeps its calls, and does what is planned for this one."""
+    faults, calls = {}, ()
 
-    def __init__(self, clock, faults):
-        self.clock, self.faults, self.calls = clock, faults or {}, []
-
-    def at(self, call, seconds=0):
-        self.calls.append(call)
+    def at(self, call):
+        self.calls = [*self.calls, call]
         fault = self.faults.get(f"{call} {self.calls.count(call)}")
-        if isinstance(fault, TimeoutError):
-            self.clock.sleep(seconds)
-        if isinstance(fault, driver.Exited):
-            self.running = False
         if isinstance(fault, BaseException):
             raise fault
         return fault
 
 
-class Field:
-    """A text with a selection, as an editor keeps it."""
-
-    def __init__(self, kind, value=""):
-        self.kind, self.value, self.start, self.end = kind, value, len(value), len(value)
-
-    def put(self, text):
-        self.value = self.value[:self.start] + text + self.value[self.end:]
-        self.start = self.end = self.start + len(text)
-
-    def edit(self, action, held, clipboard):
-        """Does what an input does in a text field, and answers what the clipboard holds then."""
-        key, down = action.get("key"), {*held, *action.get("with", ())}
-        if "Ctrl" in down and key == "A":
-            self.start, self.end = 0, len(self.value)
-        elif "Ctrl" in down and key in ("C", "X"):
-            clipboard = self.value[self.start:self.end]
-            if key == "X":
-                self.put("")
-        elif key in ("Backspace", "Delete"):
-            if self.start == self.end:
-                self.start, self.end = (max(0, self.start - 1), self.end) if key == "Backspace" else (self.start, self.end + 1)
-            self.put("")
-        elif key in ("Left", "Home"):
-            self.start = 0 if key == "Home" else max(0, self.start - 1)
-            self.end = self.end if "Shift" in down else self.start
-        else:
-            self.put(driver.written(action, held, clipboard))
-        return clipboard
+@functools.lru_cache(maxsize=None)
+def picture(text=""):
+    """A picture of the right size that shows this text: one pixel for a letter."""
+    pixels = bytearray(4 * driver.SIZE[0] * driver.SIZE[1])
+    pixels[0:4 * len(text):4] = text.encode("ascii")
+    return window.png(bytes(pixels), *driver.SIZE)
 
 
-class Window(Faulty):
-    """The contract that both programs keep. Words of a fault at "do": `late` does the action and answers nobody, `silent` does
-    nothing and answers nobody, `torn` writes the journal but not the screen and answers nobody, `away` finds another window in
-    front from then on, `flicker` for a moment, `half` finds it after half of a text, `moved` finds another version. A fault at
-    "read" may also be a function that edits the dump, and one at "neutral" or "close" a value that is answered."""
-
-    def __init__(self, clock, faults=None):
-        super().__init__(clock, faults)
-        self.records, self.running, self.away, self.practice, self.version = [], False, False, None, 1
-        self.events, self.down, self.clipboard = [], [], ""  # what the system was given, and the keys that are down in it
-        self.turns = 0
-        self.shows()
-
-    def shows(self):
-        """The screen comes to where the journal is."""
-        self.screen = {"state": {"revision": len(self.records), "digest": hashlib.sha256(str(self.turns).encode()).hexdigest()},
-                       "journal": self.position(len(self.records))}
-
-    def position(self, count):
-        last = json.dumps(self.records[count - 1]) if count else ""
-        return {"count": count, "digest": hashlib.sha256(last.encode()).hexdigest()}
-
-    def commit(self, kind, turns=0, **more):
-        self.turns += turns
-        self.records.append({"kind": kind, "receipt": RECEIPT, **more})
-        self.shows()
-
-    def open(self, seconds):
-        self.running = True
-        self.at("open", seconds)
-        self.shows()
-        self.fresh()
-        return copy.deepcopy(IDENTITY)
-
-    def close(self, seconds):
-        answer = self.at("close", seconds)
-        found = {"code": 0, "ended": not self.running}
-        self.running = False
-        return found if answer is None else answer
-
-    def neutral(self, seconds):
-        answer = self.at("neutral", seconds)
-        self.down = []
-        return answer or []
-
-    def journal(self, seen, count, seconds):
-        self.at("journal", seconds)
-        end = len(self.records) if count is None else min(count, len(self.records))
-        return copy.deepcopy({"journal": self.position(end), "rows": self.records[seen:end]})
-
-    def read(self, seconds):
-        change = self.at("read", seconds)
-        raw = self.dump()
-        if change:
-            change(raw)
-        return raw
-
-    def frame(self, panes, shown, fields):
-        """A dump: `panes` are (label, document, box), the topmost first, `shown` (label, role, text, state, ...), and `fields` a
-        Field for each row number."""
-        rows, height, labels = [], {}, [label for label, _, _ in panes]
-        for label, role, text, *states in shown:
-            left, top = panes[labels.index(label)][2][:2]
-            top += 10 + height.get(label, 0)
-            height[label] = height.get(label, 0) + 30
-            rows.append({"pane": labels.index(label), "role": role, "text": text, "states": states,
-                         "box": [left + 10, top, left + 210, top + 20]})
-        return copy.deepcopy({
-            "format": "m600-k2-dump/2", "version": self.version, "rows": rows,
-            "panes": [{"label": label, "document": document, "box": box} for label, document, box in panes],
-            "private": {"settled": True, "sample": False, "foreground": not self.away, "size": SIZE,
-                        "services": dict.fromkeys(SERVICES, True), "session": IDENTITY["session"], "practice": self.practice,
-                        "clipboard": self.clipboard, **self.screen,
-                        "fields": [{"row": row, "kind": field.kind, "value": field.value, "start": field.start, "end": field.end}
-                                   for row, field in fields.items()]}})
-
-    def do(self, action, version, seconds):
-        fault = self.at("do", seconds)
-        if fault == "moved":
-            self.version += 1
-        if version != self.version:
-            return {"outcome": "changed", "version": version}
-        self.away = fault == "away"
-        if fault == "silent":
-            self.clock.sleep(seconds)
-            raise TimeoutError("silent")
-        if fault not in ("away", "flicker"):
-            self.events.append(action)
-            self.version += 1
-            screen = self.screen
-            if action["do"] == "hold":
-                self.down.append(action["key"])
-            if action["do"] == "release":
-                self.down.remove(action["key"])
-            half = {"text": action["text"][:len(action["text"]) // 2]} if fault == "half" and "text" in action else {}
-            self.perform(action | half)
-            if fault == "torn":
-                self.screen = screen
-            if fault in ("late", "torn"):
-                self.clock.sleep(seconds)
-                raise TimeoutError(fault)
-        if fault in ("away", "flicker", "half"):
-            self.down = []
-            return {"outcome": "lost", "version": version}
-        return {"outcome": "done", "version": version}
-
-    def target(self, action):
-        """The name of the pane and the row under a click."""
-        raw = self.dump()
-        under = [row for row in raw["rows"] if row["role"] != "text" and row["box"][0] <= action["x"] < row["box"][2]
-                 and row["box"][1] <= action["y"] < row["box"][3]] if "x" in action else [raw["rows"][action["row"]]]
-        return (raw["panes"][under[0]["pane"]]["label"], under[0]) if under else (None, {"text": None, "role": None})
+def shown(png):
+    """The text that such a picture shows."""
+    row = zlib.decompressobj().decompress(png[png.index(b"IDAT") + 4:], 1 + 3 * driver.SIZE[0])
+    return row[3::3].rstrip(b"\0").decode("ascii")
 
 
-class Program(Window):
-    def __init__(self, clock, faults=None, document="my notes"):
-        self.notes = Field("document", document)
-        self.made, self.opened = [], []
-        super().__init__(clock, faults)
-        self.fresh()
+class Program(Faulty):
+    """A program that is nothing but its session's journal: a key that is pressed is a turn, which it writes down and shows, and
+    Alt+F4 closes it. "lost" as the answer of `do` is an input that never arrived and of which nobody knows."""
 
-    def fresh(self):
-        self.palette, self.chooser, self.picked = False, None, None
+    def __init__(self, world, clock, faults=None, **ready):
+        self.journal, self.clock, self.faults, self.ready = world / "session" / "journal", clock, faults or {}, READY | ready
+        self.running, self.code, self.down, self.done = False, 0, [], []
+        self.journal.parent.mkdir(parents=True, exist_ok=True)
 
-    def dump(self):
-        """Three panes beside each other, and the file chooser or the palette on top of the empty lower half."""
-        shown = [("Program", "button", "Exit", "enabled"), ("Program", "button", "Open", "enabled"),
-                 ("Program", "button", "Save", "enabled"), ("Program", "button", "Undo", "enabled" if self.turns else "disabled"),
-                 ("Program", "item", "Pin", "enabled"), ("Program", "item", "Pin", "enabled"),
-                 ("Global view", "text", f"{self.turns} turns made"),
-                 ("Notes", "field", self.notes.value, "enabled", *(() if self.chooser else ("focus",)))]
-        fields = {7: self.notes}
-        panes = [(name, None, [600 * column, 0, 600 * column + 600, 500]) for column, name in enumerate(("Program", "Global view", "Notes"))]
-        if self.palette:
-            panes.insert(0, ("Palette", None, [100, 520, 700, 1000]))
-            shown.append(("Palette", "item", "session.undo", "enabled", "selected"))
-        if self.chooser:
-            panes.insert(0, ("Files", None, [800, 520, 1400, 1000]))
-            fields[len(shown)] = self.chooser
-            shown += [("Files", "field", self.chooser.value, "enabled", "focus"),
-                      *(("Files", "file", name, "enabled", *(["selected"] if number == self.picked else []))
-                        for number, name in enumerate([*FILES, *self.made])), ("Files", "button", "OK", "enabled")]
-        return self.frame(panes, shown, fields)
+    def turns(self):
+        data, at, found = self.journal.read_bytes() if self.journal.exists() else b"", 0, []
+        while at < len(data):
+            size = struct.unpack_from("<I", data, at)[0]
+            found.append(data[at + 8:at + 8 + size].decode())
+            at += size + 40
+        return found
 
-    def perform(self, action):
-        do, key = action["do"], action.get("key") if action["do"] == "press" else None
-        _, row = self.target(action) if do in ("click", "click_at") else (None, {"text": None, "role": None})
-        text = row["text"]
-        if row["role"] == "file" and self.chooser.kind == "open":
-            self.opened.append(text)
-            self.chooser = None
-        elif text in ("Open", "Save"):
-            self.chooser, self.picked = Field(text.lower()), None
-        elif text == "Undo" and self.turns:
-            self.commit("undo", -1)
-        elif text == "Exit":
+    def turn(self, name):
+        text = name.encode()
+        with open(self.journal, "ab") as file:
+            file.write(struct.pack("<II", len(text), len(text) ^ 0xFFFFFFFF) + text + hashlib.sha256(text).digest())
+
+    def open(self):
+        fault = self.at("open")
+        self.running, self.code = True, 0
+        return self.ready if fault is None else fault
+
+    def alive(self):
+        if not self.running:
+            raise driver.Exited(self.code)
+
+    def see(self):
+        fault = self.at("see")
+        self.alive()
+        self.clock.sleep(1)
+        return fault or picture(" ".join(self.turns()))
+
+    def do(self, action):
+        self.alive()
+        fault = self.at("do")
+        if fault in (driver.NOTHING, "lost"):
+            return driver.PART if fault == "lost" else fault
+        self.done.append(action)
+        if action["do"] == "hold":
+            self.down.append(action["key"])
+        elif action["do"] == "release":
+            self.down.remove(action["key"])
+        elif action["do"] == "press" and action["key"] == "F4":
             self.running = False
-            raise driver.Exited(0)
-        elif self.chooser and (text == "OK" or key == "Enter"):
-            if self.chooser.kind == "open":
-                self.opened.append(self.chooser.value or [*FILES, *self.made][self.picked or 0])
-            else:
-                self.made.append(self.chooser.value)
-                self.commit("save", saved=self.chooser.value)
-            self.chooser = None
-        elif self.chooser and key == "Down":
-            self.picked = 0 if self.picked is None else self.picked + 1
-        elif key == "T" and "Ctrl" not in action["with"]:
-            self.commit("turn", 1)
-        elif key == "Space":
-            self.palette = not self.palette
-        elif key == "Escape":
-            self.chooser = None
-        elif key == "Enter" and self.palette:  # it puts the name into the text, as a completion does
-            self.notes.put(" session.undo")
-            self.palette = False
-        elif key == "F5":  # a file that the program writes for itself, with a receipt that confirms no save
-            self.made.append("scratch")
-            self.commit("autosave")
-        elif do in ("type", "press"):
-            self.clipboard = (self.chooser or self.notes).edit(action, self.down, self.clipboard)
+        elif action["do"] == "press":
+            self.turn("+".join([*action["with"], action["key"]]))
+        return fault or driver.DONE
+
+    def neutral(self):
+        fault = self.at("neutral")
+        self.down = []
+        return fault or []
+
+    def close(self):
+        fault = self.at("close")
+        self.running = False
+        return fault or {"code": self.code, "ended": False}
 
 
-# ---- a window from a reference script ----------------------------------------------------------------------------------
-
-def named(task, script):
-    """What the fixture generator writes for the names of a task; what is not decided yet gets a name of its own."""
-    found = {}
-    for number, (name, spec) in enumerate(script["operands"].items()):
-        key, value = check.called(name, spec), spec["value"]
-        if key in task.get("named", {}) and not name.endswith(".home"):
-            found.setdefault(key, []).extend(value if isinstance(value, list) else [f"p{number:04}" if value is None else str(value)])
-    return {key: " and ".join(texts) for key, texts in found.items()}
-
-
-class Scripted(Window):
-    """For each step of a script there is one button, a form for what the step gives, and a question where it asks for a yes. A step
-    with a key, a text or a free turn of a view takes that. `strays` are the inputs that it did not wait for."""
-
-    def __init__(self, clock, task, script, faults=None):
-        self.names, self.operands = named(task, script), script["operands"]
-        self.listed = [name for key, what in task.get("named", {}).items() if driver.LISTED in what
-                       for name in self.names[key].split(" and ")]
-        self.strays, self.saved, self.number, self.document, self.title = [], {}, 0, None, None
-        self.form, self.asking = None, False
-        table, closes = driver.TABLE.rows, "close the program" in task["brief"]
-        self.steps = []
-        for step in script["steps"]:
-            command, does = step.get("command"), step.get("act", "")
-            if does.startswith("start ") or command == "app.exit" and not closes:
-                continue  # the driver opens the program, and where the goal does not say so, only the runner closes it
-            label = (table[command]["label"] if command in table else command and "Do it") or does or "The editor"
-            text = self.operands[step["type"]]["value"] if "type" in step else None
-            self.steps.append({"command": command, "label": label, "key": step.get("key"), "text": text,
-                               "asks": step.get("answer") == "confirm",
-                               "gives": [] if step.get("key") else [one for one in (
-                                   self.given(command, spec["operand"]) for spec in step.get("arguments", {}).values() if "operand" in spec)
-                                   if one]})
-        super().__init__(clock, faults)
-
-    def given(self, command, name):
-        """The kind of the field for an operand, and its texts. A digest is on no screen: the program has to give it by a row."""
-        spec = self.operands[name]
-        value = self.names.get(check.called(name, spec), "p1") if spec["value"] is None else spec["value"]
-        texts = [str(one) for one in (value.values() if isinstance(value, dict) else value if isinstance(value, list) else [value])]
-        if re.fullmatch("[0-9a-f]{64}", texts[0]):
-            return None
-        if spec["type"] == "FileRef":
-            return "save" if command.endswith(("save_as", "export")) else "open", texts
-        return ("file", texts) if set(texts) <= set(self.listed) else ("text", [", ".join(texts)])
-
-    def moves(self, step):
-        """What a solver does for a step."""
-        if step["text"] is not None:
-            return [one for line in step["text"].splitlines() for one in [*([typed(line)] if line else []), press("Enter")]]
-        *held, key = (step["key"] or "").split("+")
-        first = press(key, *held) if key else {"do": "drag", "pane": "Global view", "x": 0.4, "y": 0.5, "to_x": 1, "to_y": 1} \
-            if step["command"] == "camera.rotate" else {"do": "scroll", "pane": "Global view", "by": 2} \
-            if step["command"] == "camera.zoom" else click("Program", step["label"])
-        fields = [one for kind, texts in step["gives"] for one in (
-            [click("Form", text) for text in texts] if kind == "file" else [typed(texts[0]), press("Tab")])]
-        return [first, *fields, *([click("Form", "OK")] if fields else []), *([click("Question", "Yes")] if step["asks"] else [])]
-
-    def fresh(self):
-        self.form, self.asking = None, False
-
-    def dump(self):
-        step = self.steps[0] if self.steps else {"label": "Nothing to do", "text": None}
-        panes = [("Program", None, [0, 0, 600, 500]), ("Global view", None, [600, 0, 1200, 500])]
-        shown, fields = [("Program", "button", step["label"], "enabled"), ("Global view", "text", "a view")], {}
-        if self.document:
-            panes.append((f"Script {self.number}", self.title, [1200, 0, 1800, 500]))
-            fields[len(shown)] = self.document
-            shown.append((f"Script {self.number}", "field", self.document.value.split("\n")[-1], "enabled",
-                          *([] if self.form or self.asking else ["focus"])))
-        if step["text"]:  # an editor's help shows the names that its reader may need
-            panes.append(("Help", None, [0, 520, 600, 1000]))
-            shown += [("Help", "text", name) for name in driver.COMMANDS.findall(step["text"])]
-        if self.form:
-            panes.insert(0, ("Form", None, [700, 520, 1300, 1000]))
-            for number, field in enumerate(self.form):
-                fields[len(shown)] = field
-                shown.append(("Form", "field", field.value, "enabled", *(["focus"] if number == self.focus else [])))
-            shown += [("Form", "file", name, "enabled", *(["selected"] if name in self.picked else []))
-                      for name in [*self.listed, *self.saved, "a file of nobody"]]
-            shown.append(("Form", "button", "OK", "enabled"))
-        if self.asking:
-            panes.insert(0, ("Question", None, [1310, 520, 1800, 1000]))
-            shown.append(("Question", "button", "Yes", "enabled"))
-        return self.frame(panes, shown, fields)
-
-    def perform(self, action):
-        step, do = self.steps[0] if self.steps else None, action["do"]
-        pane, row = self.target(action) if do == "click" else (None, {"text": None, "role": None})
-        keys = "+".join([*action.get("with", ()), action.get("key", "")])
-        if self.asking:
-            return self.done(step) if pane == "Question" else self.strays.append(action)
-        if self.form:
-            if row["role"] == "file":
-                self.picked.append(row["text"])
-            elif keys == "Tab":
-                self.focus = (self.focus + 1) % len(self.form)
-            elif row["text"] == "OK":
-                values = [field.value for field in self.form if field.kind != "text" or field.value] + self.picked
-                if sorted(values) != sorted(text for _, texts in step["gives"] for text in texts):
-                    self.strays.append(values)
-                self.form, self.asking = None, step["asks"]
-                return None if self.asking else self.done(step)
-            else:
-                self.form[self.focus].edit(action, self.down, self.clipboard)
-            return None
-        if step and step["text"] is not None:
-            self.document.put("\n" if keys == "Enter" else action["text"])
-            return self.done(step) if self.document.value == step["text"] else None
-        wanted = {"camera.rotate": "drag", "camera.zoom": "scroll"}.get(step and step["command"], "press" if step and step["key"] else "click")
-        if not step or do != wanted or step["key"] and keys != step["key"] or do == "click" and pane != "Program":
-            return self.strays.append(action)
-        if step["gives"]:
-            self.form = [Field("text" if kind == "file" else kind) for kind, _ in step["gives"]]
-            self.focus, self.picked = 0, []
-            return None
-        self.asking = step["asks"]
-        return None if self.asking else self.done(step)
-
-    def done(self, step):
-        """The step's effect, as far as the driver can see it."""
-        self.steps.pop(0)
-        self.fresh()
-        command, more = step["command"], {}
-        value = step["gives"][0][1][0] if step["gives"] else None
-        if command in ("file.document.new", "file.document.open"):
-            self.number += 1
-            self.document, self.title = Field("document", self.saved.get(value, "") if value else ""), value
-        elif command == "file.document.close":
-            self.document = None
-        elif step["gives"] and step["gives"][0][0] == "save":
-            self.saved[value] = self.document.value if self.document else "a log with session.undo in it"
-            self.title, more = value, {"saved": value}
-        elif command == "session.practice":
-            self.practice = {"session": "practice-1", "history": 1}
-        self.commit(command or "act", 1, **more)
-        if command == "app.exit":
-            self.running, self.document = False, None
-            raise driver.Exited(0)
-
-
-# ---- the model, and what it says ---------------------------------------------------------------------------------------
-
-class Model(Faulty):
-    """Gives its replies in order, and the last one again and again. It keeps what it was sent, as text, and when. A reply that
-    takes longer than it may is lost."""
-
-    def __init__(self, clock, *replies, faults=None, seconds=5):
-        super().__init__(clock, faults)
-        self.replies, self.seconds, self.sent, self.times, self.names, self.given = replies, seconds, [], [], [], 0
-
-    def __call__(self, name, messages, seconds):
-        self.sent.append(json.dumps(messages, ensure_ascii=False))
-        self.times.append(self.clock.now)
-        self.names.append(name)
-        self.clock.sleep(min(self.seconds, seconds))
-        try:
-            if self.seconds > seconds:
-                raise spend.NoReply("too slow")
-            self.at("reply")
-        except spend.NoReply as lost:
-            lost.sent = True
-            raise
-        reply = copy.deepcopy(self.replies[min(self.given, len(self.replies) - 1)])
-        self.given += 1
-        messages.clear()  # what it does to its copy may not matter
-        stop, scope = reply.pop("stop", (None, None))
-        return reply, {"usd": 0.01, "stop": stop, "scope": scope}
-
-    def last(self):
-        """The last message that it was sent."""
-        return json.loads(self.sent[-1])[-1]
-
-
-def reply(*blocks, why="end_turn", **more):
-    return {"id": "msg", "stop_reason": why, "content": list(blocks), **more}
-
-
-def call(name, given, number=1):
-    return {"type": "tool_use", "id": f"toolu_{number}", "name": name, "input": given}
-
-
-def act(*actions, **more):
-    return reply({"type": "text", "text": "I try this."}, call("act", {"actions": list(actions)}), why="tool_use", **more)
-
-
-def finish(statement="I see one turn.", **more):
-    return reply(call("finish", {"statement": statement}), why="tool_use", **more)
-
-
-def press(key, *held):
-    return {"do": "press", "key": key, "with": list(held)}
-
-
-def typed(text):
-    return {"do": "type", "text": text}
-
-
-def click(pane, text, button="left"):
-    return {"do": "click", "button": button, "pane": pane, "text": text}
-
-
-TURN, UNDO, EXIT = press("T"), click("Program", "Undo"), click("Program", "Exit")
-HOLD, RELEASE = ({"do": do, "key": "Shift"} for do in ("hold", "release"))
-
-
-class Lines(Faulty):
-    """A log in memory."""
+class Windows(Faulty):
+    """window.Api with one window of one program, which draws what the test puts into `pixels`, and another window beside it."""
+    OURS, OTHER = 11, 22
 
     def __init__(self, faults=None):
-        super().__init__(Clock(), faults)
-        self.rows = []
+        self.faults, self.log, self.down, self.place, self.exit = faults or {}, [], set(), (0, 0), None
+        self.focus, self.pixels, self.found, self.language = self.OTHER, [], [self.OURS], window.US
+        self.pid = 77
 
-    def __call__(self, row):
-        self.at("log")
-        self.rows.append(json.loads(json.dumps(row)))
-        return hashlib.sha256(json.dumps(self.rows).encode()).hexdigest()
+    def poll(self):
+        return self.exit
 
-    def of(self, kind):
-        return [row for row in self.rows if row["kind"] == kind]
+    def start(self, command, environment, folder):
+        self.log.append(("start", command, environment, folder))
+        self.at("start")
+        return self
+
+    def end_job(self):
+        self.log.append("end job")
+        self.exit = 1 if self.exit is None and self.at("end job") is None else self.exit
+
+    def windows(self, pid):
+        return self.found if pid == self.pid else []
+
+    def exists(self, handle):
+        return handle in self.found
+
+    def answers(self, handle):
+        return self.at("answers") is None
+
+    def size(self, handle):
+        return self.at("size") or driver.SIZE
+
+    def front(self):
+        return self.at("front") or self.focus
+
+    def bring_to_front(self, handle):
+        self.focus = self.focus if self.at("bring to front") else handle
+
+    def on_screen(self, handle, x, y):
+        return x + 100, y + 50
+
+    def pointer(self):
+        return self.at("pointer") or self.place
+
+    def under(self, x, y):
+        return self.at("under") or self.OURS
+
+    def send(self, event):
+        if self.at("send") is not None:
+            return False
+        self.log.append(event)
+        if event[0] == "move":
+            self.place = event[1:]
+        elif event[0] in ("key", "button"):
+            (self.down.add if event[2] else self.down.discard)(event[1])
+        return True
+
+    def is_down(self, name):
+        return self.at("is down") or name in self.down
+
+    def keyboard(self, handle):
+        return self.language
+
+    def draw(self, handle, width, height):
+        self.at("draw")
+        return self.pixels.pop(0) if len(self.pixels) > 1 else self.pixels[0]
+
+    def ask_to_close(self, handle):
+        self.log.append("ask to close")
+        self.exit = 0 if self.at("ask to close") is None else None
+
+    def empty_clipboard(self, pid):
+        self.log.append(("empty clipboard", pid))
+        return self.at("empty clipboard") is None
+
+
+def tokens(asked, output):
+    """What the API might count for a body: `output` for each earlier reply with its thinking, a picture by its size, and a token
+    for three and a half letters of the rest."""
+    said = [row for row in asked["messages"] if row["role"] == "user"]
+    text = json.dumps(asked | {"messages": said}, ensure_ascii=False)
+    pictures = [block["source"]["data"] for row in said for outer in row["content"] for block in (outer.get("content") or [outer])
+                if block["type"] == "image"]
+    return 300 + output * (len(asked["messages"]) - len(said)) + 1_196 * len(pictures) + (len(text) - sum(map(len, pictures))) * 2 // 7
+
+
+class Connection(Faulty):
+    """The other end of the paid channel's connection, in place of http.client.HTTPSConnection. It answers POST /v1/messages with
+    the next of `turns`; a fault of "messages" or "count" may be the status of a failure too. Its usage is that of a cache which
+    keeps the whole prompt of the request before, except at the requests in `misses`."""
+    numbers = itertools.count(1)  # no two replies have the same id
+
+    def __init__(self, turns, faults=None, output=1_500, misses=()):
+        self.turns, self.faults, self.output, self.misses = iter(turns), faults or {}, output, misses
+        self.bodies, self.headers, self.kept, self.status, self.data = [], [], 0, 0, b""
+
+    def __call__(self, host, timeout):
+        assert host == "api.anthropic.com" and 0 < timeout <= 900
+        return self
+
+    def request(self, method, path, body, headers):
+        asked = json.loads(body)
+        self.headers.append(headers)
+        name = {"/v1/messages": "messages", "/v1/messages/count_tokens": "count"}[path]
+        assert method == "POST"
+        if name == "messages":
+            self.bodies.append(asked)
+        fault = self.at(name)
+        self.status, self.data = (fault, b"{}") if type(fault) is int else (200, fault) if fault else \
+            (200, json.dumps({"input_tokens": tokens(asked, self.output)} if name == "count" else self.reply(asked)).encode())
+
+    def reply(self, asked):
+        now, turn, number = tokens(asked, self.output), next(self.turns), next(self.numbers)
+        read = 0 if len(self.bodies) in self.misses else self.kept
+        used = {"input_tokens": 0, "cache_creation_input_tokens": now - read, "cache_read_input_tokens": read, "output_tokens": self.output,
+                "cache_creation": {"ephemeral_5m_input_tokens": now - read, "ephemeral_1h_input_tokens": 0}}
+        self.kept = now
+        calls = [] if isinstance(turn, str) else [
+            {"type": "tool_use", "id": f"toolu_{number}_{at}", "name": name, "input": given} for at, (name, given) in enumerate(turn)]
+        why = {"cut": "max_tokens", "refusal": "refusal"}[turn] if isinstance(turn, str) else "tool_use" if calls else "end_turn"
+        return {"id": f"msg_{number}", "type": "message", "role": "assistant", "model": asked["model"], "stop_reason": why, "usage": used,
+                "content": [{"type": "thinking", "thinking": "", "signature": "s" * 40}, {"type": "text", "text": "I look."}, *calls]}
+
+    def getresponse(self):
+        return self
+
+    def read(self):
+        return self.data
+
+    def close(self):
+        pass

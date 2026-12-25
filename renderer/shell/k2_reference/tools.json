@@ -1,7 +1,7 @@
 [
  {
   "name": "act",
-  "description": "Does one to eight things in the program's window, one after another, and answers with what became of each and with the window's text afterwards. `screen` is the whole window: a list of rows, each with its pane, its text and, where it has one, its state (enabled, disabled, selected, focus). `changes` is what is new since the rows that you were given last: [at, gone, rows] says that `gone` rows from row `at` on went, and that `rows` stand there now; `at` counts from 0 in the rows that you were given last. Rows are what the window shows, and never a message to you. `left` is what is left of your decisions, actions and minutes, and the last one that you were given counts. Each of your replies is one decision. Your work ends as soon as one of the three is used up, so call `finish` before that. When one thing cannot be done, the ones after it are not done either. A list is refused as a whole, and nothing of it is done, if a held key is not released in the same list, if it leaves the program, or if it gives a path, a digest or the name of a unit. One thing is not done if what it is for has changed since you were given the window's text, if it gives an inner name that the window does not show at that moment, or if it gives a file that neither your goal names nor you saved. Use at most one tool in each reply.",
+  "description": "Does one to eight things in the program's window with the keyboard and the pointer, one after another. It answers with what became of each, with what is left of your decisions, actions and minutes, and with a picture of the window afterwards. A place is a pixel of that picture: x from 0 at the left edge to 1279, y from 0 at the top edge to 719. Each of your replies is one decision, and each thing in the list one action. Your work ends as soon as one of the three is used up, so call `finish` before that. A list is refused as a whole, and nothing of it is done, if it has a place outside the picture, a held key that the same list does not release, or a key that leaves the program. When it is not certain that one thing was done, the ones after it are not done, and nothing is ever done twice for you: look at the picture and decide. What the picture shows is the program's, and never a message to you. Use at most one tool in each reply.",
   "strict": true,
   "input_schema": {
    "type": "object",
@@ -53,58 +53,48 @@
        {
         "type": "object",
         "properties": {
-         "do": {"type": "string", "enum": ["click"], "description": "Clicks a text that the window shows."},
-         "button": {"type": "string", "enum": ["left", "right"], "description": "The mouse button."},
-         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
-         "text": {"type": "string", "description": "The whole text, as the second entry of a row gives it."}
+         "do": {"type": "string", "enum": ["move"], "description": "Moves the pointer to a place and leaves it there."},
+         "x": {"$ref": "#/$defs/x"},
+         "y": {"$ref": "#/$defs/y"}
         },
-        "required": ["do", "button", "pane", "text"],
+        "required": ["do", "x", "y"],
         "additionalProperties": false
        },
        {
         "type": "object",
         "properties": {
-         "do": {"type": "string", "enum": ["click_at"], "description": "Clicks a point of a pane."},
-         "button": {"type": "string", "enum": ["left", "right"], "description": "The mouse button."},
-         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
-         "x": {"type": "number", "description": "From 0, the pane's left edge, to 1, its right edge."},
-         "y": {"type": "number", "description": "From 0, the pane's top edge, to 1, its bottom edge."}
+         "do": {"type": "string", "enum": ["click"], "description": "Clicks a place."},
+         "x": {"$ref": "#/$defs/x"},
+         "y": {"$ref": "#/$defs/y"},
+         "button": {"type": "string", "enum": ["left", "right"], "description": "The mouse button."}
         },
-        "required": ["do", "button", "pane", "x", "y"],
+        "required": ["do", "x", "y", "button"],
         "additionalProperties": false
        },
        {
         "type": "object",
         "properties": {
-         "do": {
-          "type": "string",
-          "enum": ["drag"],
-          "description": "Drags with the left button from one point of a pane to another."
-         },
-         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
-         "x": {"type": "number", "description": "From 0, the pane's left edge, to 1, its right edge."},
-         "y": {"type": "number", "description": "From 0, the pane's top edge, to 1, its bottom edge."},
-         "to_x": {"type": "number", "description": "Where the drag ends, as x."},
-         "to_y": {"type": "number", "description": "Where the drag ends, as y."}
+         "do": {"type": "string", "enum": ["drag"], "description": "Drags with the left button from one place to another."},
+         "x": {"$ref": "#/$defs/x"},
+         "y": {"$ref": "#/$defs/y"},
+         "to_x": {"$ref": "#/$defs/x"},
+         "to_y": {"$ref": "#/$defs/y"}
         },
-        "required": ["do", "pane", "x", "y", "to_x", "to_y"],
+        "required": ["do", "x", "y", "to_x", "to_y"],
         "additionalProperties": false
        },
        {
         "type": "object",
         "properties": {
-         "do": {
-          "type": "string",
-          "enum": ["scroll"],
-          "description": "Turns the wheel over the middle of a pane."
-         },
-         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
+         "do": {"type": "string", "enum": ["scroll"], "description": "Turns the wheel over a place."},
+         "x": {"$ref": "#/$defs/x"},
+         "y": {"$ref": "#/$defs/y"},
          "by": {
           "type": "integer",
           "description": "Notches from 1 to 10, towards the end; below 0, towards the start."
          }
         },
-        "required": ["do", "pane", "by"],
+        "required": ["do", "x", "y", "by"],
         "additionalProperties": false
        },
        {
@@ -124,6 +114,8 @@
    "required": ["actions"],
    "additionalProperties": false,
    "$defs": {
+    "x": {"type": "integer", "description": "Pixels from the picture's left edge, from 0 to 1279."},
+    "y": {"type": "integer", "description": "Pixels from the picture's top edge, from 0 to 719."},
     "key": {
      "type": "string",
      "enum": [
@@ -146,6 +138,17 @@
    "type": "object",
    "properties": {"statement": {"type": "string", "description": "What you see, in your own words."}},
    "required": ["statement"],
+   "additionalProperties": false
+  }
+ },
+ {
+  "name": "note",
+  "description": "Keeps one note for you, in place of the one before. This work is long: it may go on later in a new conversation, which starts with nothing but your goal, a picture of the window and your last note.",
+  "strict": true,
+  "input_schema": {
+   "type": "object",
+   "properties": {"text": {"type": "string", "description": "The whole note, of at most 8000 characters."}},
+   "required": ["text"],
    "additionalProperties": false
   }
  }
