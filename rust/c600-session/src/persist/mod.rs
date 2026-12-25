@@ -65,14 +65,17 @@
 //! - [`word::admit_in`] takes whether a letter is retained from its caller, which computes it from the pinned menu, and
 //!   refuses a jumble letter with Jumble off with the command layer's code.
 
+pub mod backup;
 pub mod codec;
 pub mod facts;
+pub mod inventory;
 pub mod legacy;
 pub mod migrate;
 pub mod pick;
 pub mod record;
 pub mod run;
 pub mod word;
+pub mod zip;
 
 use std::fmt;
 
