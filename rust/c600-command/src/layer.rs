@@ -162,12 +162,10 @@ use crate::workspace::{
 };
 
 mod documents;
-#[path = "history.rs"]
 pub mod history;
 mod lifecycle;
 mod names;
 mod playback;
-#[path = "solving.rs"]
 pub mod solving;
 
 pub use names::{
