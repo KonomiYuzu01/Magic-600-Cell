@@ -973,10 +973,7 @@ fn legacy_apply_never_retargets() {
             ]),
             Unavailable::UnknownVersion("filter-99".to_owned()),
         ),
-        (
-            StoredFilter::from_legacy_layer(&"0".repeat(64), 7, 2).to_payload(),
-            Unavailable::OtherModel,
-        ),
+        (StoredFilter::from_legacy_layer(&"0".repeat(64), 7, 2).to_payload(), Unavailable::OtherModel),
         (json::object([("broken", Json::Bool(true))]), Unavailable::Form),
     ];
     for (bad_payload, expected_reason) in bad_cases {
@@ -1010,14 +1007,15 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
         layer.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(kernel_arc(), exact.clone()).unwrap()));
     };
     let apply_rules = |session: &mut Session, rules: &[FilterRule], kind: FilterKind, gen: u64| {
-        let cand = session
-            .layer
-            .prepare_filter_rules(rules, None, kind, FilterComposition::Replace, gen)
-            .unwrap();
+        let cand = session.layer.prepare_filter_rules(rules, None, kind, FilterComposition::Replace, gen).unwrap();
         let rev = session.layer.revision().to_json();
         let r = session
             .shell
-            .invoke(&mut session.layer, FILTER_PREVIEW_ROW, json::object([("predicate", cand.to_json()), ("revision", rev)]))
+            .invoke(
+                &mut session.layer,
+                FILTER_PREVIEW_ROW,
+                json::object([("predicate", cand.to_json()), ("revision", rev)]),
+            )
             .unwrap();
         let Status::Running(pjob) = r.status else { panic!("{r:?}") };
         session.layer.take_program_job().unwrap();
@@ -1053,7 +1051,9 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
         .find(|&g| {
             let rec = kernel().word(&[g]).unwrap();
             match kernel().derive(&kernel().solved(), &rec, &kernel().protected_set(&[]).unwrap()).unwrap() {
-                c600_kernel::Derivation::Derived(d) => kernel().positions(&d.state, &[1000]).unwrap()[0].position != Some(1000),
+                c600_kernel::Derivation::Derived(d) => {
+                    kernel().positions(&d.state, &[1000]).unwrap()[0].position != Some(1000)
+                }
                 _ => false,
             }
         })
@@ -1102,6 +1102,35 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
     // `new_pos` matched the Reference rule first -> visible (`keeps == true`), NOT eligible work (`eligible_work == false`).
     assert!(app_live.keeps(&ObjectId::Piece(new_pos)));
     assert!(!app_live.eligible_work(&ObjectId::Piece(new_pos)));
+    let Applied::Members(live) = &app_live else { panic!("{app_live:?}") };
+    assert!(!live.work_pieces.is_empty() && live.work_pieces.is_subset(&live.pieces));
+    // On a sheet the reference-only piece and its stickers are shown beside a piece of the work, neither of them is
+    // eligible, and what is analysed is as it was.
+    let worked = *live.work_pieces.first().expect("a work position");
+    let stickers = live.slots.difference(&live.work_slots).map(|&slot| ObjectId::Sticker(slot));
+    let objects: Vec<ObjectId> =
+        [ObjectId::Piece(new_pos), ObjectId::Piece(worked)].into_iter().chain(stickers).collect();
+    assert!(objects.len() > 2, "the piece has stickers");
+    let hidden = ObjectId::Piece((0..).find(|piece| !live.pieces.contains(piece)).expect("a hidden position"));
+    let listed: Vec<_> = objects.iter().chain([&hidden]).enumerate().collect();
+    let occurrences: Vec<_> =
+        listed.iter().map(|(i, object)| occurrence(*i as u64 + 1, (*object).clone(), None)).collect();
+    let analysed = [ObjectId::Piece(new_pos), hidden.clone()];
+    let sheet = Representation::layout(&header(1, &revision(1)), &analysed, Vec::new(), &occurrences).expect("a sheet");
+    let view = app_live.show(&sheet).expect("the sheet filters");
+    assert_eq!((view.unavailable, shown(&view.representation)), (None, objects.clone()));
+    assert_eq!(view.representation.analysed(), sheet.analysed());
+    let eligible: Vec<ObjectId> = objects.into_iter().filter(|object| app_live.eligible_work(object)).collect();
+    assert_eq!(eligible, [ObjectId::Piece(worked)]);
+
+    // Before the exact model is there, nothing has read the query: it is unavailable, and nothing is eligible.
+    let store = s.layer.store().clone();
+    let bare = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+    let waiting = Applied::read(&bare);
+    assert_eq!(waiting, Applied::Unavailable(Unavailable::AwaitingNames));
+    assert!(!waiting.keeps(&ObjectId::Piece(new_pos)) && !waiting.eligible_work(&ObjectId::Piece(worked)));
+    let view = waiting.show(&sheet).expect("shown as without a filter");
+    assert_eq!((view.unavailable, view.representation), (Some(Unavailable::AwaitingNames), sheet));
 
     // 5. Malformed, unknown-version, wrong-model: distinct Unavailable, keeps == false, eligible_work == false,
     //    show returns unfiltered layout + unavailable reason + intact analysed set.
@@ -1117,17 +1146,13 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
             ]),
             Unavailable::UnknownVersion("filter-99".to_owned()),
         ),
-        (
-            StoredFilter::from_legacy_layer(&"0".repeat(64), 2, 1).to_payload(),
-            Unavailable::OtherModel,
-        ),
+        (StoredFilter::from_legacy_layer(&"0".repeat(64), 2, 1).to_payload(), Unavailable::OtherModel),
     ] {
         let mut store = s.layer.store().clone();
         // Find last `filter.apply` transaction and replace its payload.
         let tx = store.log.iter_mut().rev().find(|t| t.row == FILTER_APPLY_ROW).unwrap();
         tx.records[0].value.as_mut().unwrap().payload = bad_payload;
-        let reopened =
-            CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+        let reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
         let app = Applied::read(&reopened);
         assert_eq!(app, Applied::Unavailable(expected_reason.clone()));
         assert!(!app.keeps(&ObjectId::Piece(0)), "Unavailable must not treat pieces as kept");

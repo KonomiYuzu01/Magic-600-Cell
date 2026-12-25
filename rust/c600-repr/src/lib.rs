@@ -75,15 +75,16 @@
 //!   set overlay holding the mechanically analysed set with its exact-set digest. A layout filter rebuilds primitive
 //!   0, the instance list and the source map's entries only. Filters of trees, complexes and graphs, and of layouts
 //!   with edges or triangles, are not built.
-//! - LP3 plan, C6, the applied filter's display ([`applied`]): it shows an applied filter while the layer keeps its
-//!   filter preview and every record the preview read still holds what it read. It does not ask that the preview be
-//!   fresh: `fresh_filter_preview` gates the apply (LI.41), not the display, and a layer predicate reads no state, so
-//!   after a twist its members are still the ones the solver applied. A write of a record the filter read, a reopen,
-//!   which keeps no filter preview, and a newer filter preview that replaced the stale one each leave the layout
-//!   unfiltered, with the reason ([`applied::Unavailable`]). A slot is kept when it is a member, and an identity by its
-//!   home: a sticker when its home slot is a member, a piece when its home position is, a certificate point by its
-//!   witness piece. The members name no cell, grip, cap or orbit, so no occurrence of one is kept while a filter
-//!   applies. A filter of what sits in a layer now would read the state, which the members do not.
+//! - LP3 plan, C6 and K2 P5, the applied filter's display ([`applied`]): `filter.apply` holds the applied definition
+//!   itself, so the display resolves it on the present state, after a twist, an undo and a reopen too. A live query
+//!   follows the state and the sets it names, a position filter keeps its positions, and an identity filter follows
+//!   its pieces. `fresh_filter_preview` gates the apply (LI.41), not the display. A definition that nothing can check
+//!   yet, whose named sets were written again, or that belongs to another format or model leaves the layout
+//!   unfiltered, with the reason ([`applied::Unavailable`]), and makes no piece eligible for work. The reference that
+//!   sessions applied before is shown while the layer keeps the preview it names and the preview's predicate stands.
+//!   A slot is kept when it is a member, a sticker when its home slot is, a piece when its position is, and a
+//!   certificate point by its witness piece. The members name no cell, grip, cap or orbit, so no occurrence of one is
+//!   kept while a filter applies.
 //! - LB4, linked selection: a representation with no occurrence of the selected object answers
 //!   [`layout::Linked::NoImage`], a case of its own beside the images. An unknown relation (EV3.9) is not modelled
 //!   here; `c600_jumble_tool::relation` has one at pose level, a slot's current occupant, with "none: off the

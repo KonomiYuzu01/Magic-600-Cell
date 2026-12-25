@@ -25,6 +25,7 @@
 
 use c600_kernel::json::{self, Value};
 
+use crate::filter::{note_copy, runtime_nat, RevisionView};
 use crate::receipt::{code, Error, Revision};
 
 /// The row whose completion writes a saved set.
@@ -91,66 +92,14 @@ impl SavedSet {
     }
 
     /// Strictly decodes the persisted five-field saved set payload `{kind, members, model, name, revision}` written to
-    /// `set/<name>`: checks field set, kind, non-empty model, strictly ascending distinct members below `PIECES`, and
-    /// a valid nine-field capture revision in runtime value form whose model matches `model`.
+    /// `set/<name>`, with every check of its form made before anything is copied.
     pub fn from_payload(payload: &Value) -> Result<StoredSavedSet, Error> {
-        let invalid = |detail: &str| {
-            Error::new(code::NAMED_OBJECT_INVALID, format!("persisted saved set {detail}"))
-        };
-        let Some(fields) = payload.as_object().filter(|fields| fields.len() == 5) else {
-            return Err(invalid("is not `{kind, members, model, name, revision}`"));
-        };
-        let kind = fields.get("kind").and_then(Value::as_str).and_then(|kind| KINDS.into_iter().find(|k| *k == kind));
-        let Some(kind) = kind else {
-            return Err(invalid("names neither the kind `identity` nor `position`"));
-        };
-        let Some(name) = fields.get("name").and_then(Value::as_str) else {
-            return Err(invalid("has no text name"));
-        };
-        let Some(model) = fields.get("model").and_then(Value::as_str).filter(|m| !m.is_empty()) else {
-            return Err(invalid("has no model identity"));
-        };
-        let Some(raw_members) = fields.get("members").and_then(Value::as_array) else {
-            return Err(invalid("has no list of members"));
-        };
-        if raw_members.len() > c600_kernel::PIECES {
-            return Err(invalid("has more members than pieces in the model"));
-        }
-        let Some(members) = raw_members.iter().map(member).collect::<Option<Vec<u64>>>() else {
-            return Err(invalid("has a member that is not a canonical piece or position"));
-        };
-        if !members.windows(2).all(|pair| pair[0] < pair[1]) {
-            return Err(invalid("has members that are not strictly ascending and distinct"));
-        }
-        let Some(revision) = fields.get("revision").and_then(runtime_revision) else {
-            return Err(invalid("has a malformed capture revision"));
-        };
-        if revision.identity != model {
-            return Err(invalid("has a capture revision whose model differs from `model`"));
-        }
-        Ok(StoredSavedSet {
-            set: SavedSet { name: name.to_owned(), kind, members },
-            model: model.to_owned(),
-            revision,
-        })
+        SavedSetView::read(payload, None).map(|view| view.decode())
     }
 
     /// Decodes a persisted saved set record and verifies its exact case-sensitive name and model identity.
     pub fn from_record(expected_name: &str, expected_model: &str, payload: &Value) -> Result<StoredSavedSet, Error> {
-        let stored = Self::from_payload(payload)?;
-        if stored.set.name != expected_name {
-            return Err(Error::new(
-                code::NAMED_OBJECT_INVALID,
-                format!("saved set record name `{}` does not match `{expected_name}`", stored.set.name),
-            ));
-        }
-        if stored.model != expected_model {
-            return Err(Error::new(
-                c600_kernel::codes::IDENTITY_MISMATCH,
-                "saved set belongs to another model",
-            ));
-        }
-        Ok(stored)
+        preflight_saved_set(payload, expected_name, expected_model).map(|view| view.decode())
     }
 
     /// The exact set `{kind, members, model}` in the runtime's value form.
@@ -195,45 +144,87 @@ impl SavedSet {
     }
 }
 
+/// A persisted saved set read by borrow: its form and every limit hold, and it is of the wanted name and model.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SavedSetView<'a> {
+    name: &'a str,
+    kind: &'static str,
+    model: &'a str,
+    members: &'a [Value],
+    revision: RevisionView<'a>,
+}
+
+/// Checks the payload of `set/<name>` on the borrowed value: its fields, its kind, that it is the saved set `name` of
+/// `model`, at most `PIECES` members in canonical decimal, strictly ascending and in range, and its capture revision.
+pub(crate) fn preflight_saved_set<'a>(payload: &'a Value, name: &str, model: &str) -> Result<SavedSetView<'a>, Error> {
+    SavedSetView::read(payload, Some((name, model)))
+}
+
+impl<'a> SavedSetView<'a> {
+    fn read(payload: &'a Value, expected: Option<(&str, &str)>) -> Result<SavedSetView<'a>, Error> {
+        let invalid = |detail: &str| Error::new(code::NAMED_OBJECT_INVALID, format!("persisted saved set {detail}"));
+        let Some(fields) = payload.as_object().filter(|fields| fields.len() == 5) else {
+            return Err(invalid("is not `{kind, members, model, name, revision}`"));
+        };
+        let text = |key: &str| fields.get(key).and_then(Value::as_str);
+        let Some(kind) = KINDS.into_iter().find(|kind| text("kind") == Some(*kind)) else {
+            return Err(invalid("names neither the kind `identity` nor `position`"));
+        };
+        let Some(name) = text("name") else {
+            return Err(invalid("has no text name"));
+        };
+        let Some(model) = text("model").filter(|model| !model.is_empty()) else {
+            return Err(invalid("has no model identity"));
+        };
+        if expected.is_some_and(|(expected, _)| expected != name) {
+            return Err(invalid("holds another name than its record"));
+        }
+        if expected.is_some_and(|(_, expected)| expected != model) {
+            return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, "saved set belongs to another model"));
+        }
+        let Some(members) = fields.get("members").and_then(Value::as_array) else {
+            return Err(invalid("has no list of members"));
+        };
+        if members.len() > c600_kernel::PIECES {
+            return Err(invalid("has more members than pieces in the model"));
+        }
+        let mut last = None;
+        for value in members {
+            let Some(member) = member(value) else {
+                return Err(invalid("has a member that is not a canonical piece or position"));
+            };
+            if last.replace(member).is_some_and(|last| last >= member) {
+                return Err(invalid("has members that are not strictly ascending and distinct"));
+            }
+        }
+        let Some(revision) = fields.get("revision").and_then(|value| RevisionView::read(value, model, runtime_nat))
+        else {
+            return Err(invalid("has no capture revision of its model"));
+        };
+        Ok(SavedSetView { name, kind, model, members, revision })
+    }
+
+    /// The saved set as an owned value: the one copy of a checked payload.
+    pub(crate) fn decode(&self) -> StoredSavedSet {
+        note_copy();
+        let members = self.members.iter().filter_map(member).collect();
+        StoredSavedSet {
+            set: SavedSet { name: self.name.to_owned(), kind: self.kind, members },
+            model: self.model.to_owned(),
+            revision: self.revision.decode(),
+        }
+    }
+}
+
 /// An integer as the runtime writes it: `{"int": "<decimal>"}`.
 fn int(n: u64) -> Value {
     json::object([("int", Value::String(n.to_string()))])
 }
 
-/// A canonical runtime natural integer `{"int": "<decimal>"}` with no sign and no leading zero.
-fn runtime_nat(value: &Value) -> Option<u64> {
-    let digits = value.as_object().filter(|fields| fields.len() == 1)?.get("int")?.as_str()?;
-    let canonical =
-        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && (digits == "0" || !digits.starts_with('0'));
-    digits.parse().ok().filter(|_| canonical)
-}
-
 /// A member in the runtime's value form: `{"int": "<decimal>"}` with no sign and no leading zero, for a piece or a
 /// position below the kernel's `PIECES`.
 fn member(value: &Value) -> Option<u64> {
-    let n = runtime_nat(value)?;
-    usize::try_from(n).is_ok_and(|n| n < c600_kernel::PIECES).then_some(n)
-}
-
-/// Reads KN0.2's nine-field `RevisionRef` with counters encoded in runtime value form `{"int": "<decimal>"}`.
-fn runtime_revision(value: &Value) -> Option<Revision> {
-    let fields = value.as_object().filter(|fields| fields.len() == 9)?;
-    let text = |key: &str| fields.get(key)?.as_str().map(str::to_owned);
-    let nat = |key: &str| runtime_nat(fields.get(key)?);
-    let mode = [crate::layer::MODE, crate::layer::JUMBLE_ON_MODE]
-        .into_iter()
-        .find(|m| Some(*m) == fields.get("mode").and_then(Value::as_str))?;
-    Some(Revision {
-        session: text("session")?,
-        epoch: nat("epoch")?,
-        identity: text("identity")?,
-        mode,
-        head: text("head")?,
-        state: nat("state")?,
-        workspace: nat("workspace")?,
-        protection: nat("protection")?,
-        digest: text("digest")?,
-    })
+    runtime_nat(value).filter(|&n| n < c600_kernel::PIECES as u64)
 }
 
 /// FP.5's bytes of a JSON value without the terminal line feed: object keys in the map's order, which is Unicode scalar

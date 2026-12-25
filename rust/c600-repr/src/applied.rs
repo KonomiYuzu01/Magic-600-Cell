@@ -1,34 +1,21 @@
-//! The applied filter's display (LP3 plan, C6; K2 P5 A1, P5-08, P5-09): the applied filter in `filter.apply`, resolved
-//! on the command layer to its members on the present state, and a representation's layout filtered to them (LB4.4).
+//! The applied filter's display (LP3 plan, C6; K2 P5 A1, P5-08, P5-09): the filter that the command layer has applied,
+//! and a representation's layout filtered to its members (LB4.4).
 //!
-//! 1. With no record `filter.apply`, no filter applies ([`Applied::None`]).
-//! 2. A versioned `filter-1` [`c600_command::StoredFilter`] (live query, parenthesized or general expression, `none`,
-//!    or frozen `identity`/`position`) resolves on the present state after checking its format, model, canonical
-//!    semantics, and transitive named dependencies, surviving predicate overwrites, newer previews, undo/redo and reopen.
-//! 3. An exact legacy two-field record `{"epoch": {"int": "..."}, "job": {"int": "..."}}` resolves only while its
-//!    original preview and predicate reads still stand in the current epoch, and never reconstructs from the latest
-//!    `structure.layer`. Otherwise the record is preserved and [`Unavailable`] reports the specific reason.
-//! 4. Unknown versions, malformed payloads, incompatible models, and changed named dependencies report [`Unavailable`]
-//!    as a state of its own: [`Applied::keeps`] and [`Applied::eligible_work`] return `false` (no piece counts as
-//!    eligible work because of it), [`Applied::show`] returns an [`AppliedView`] showing the pieces as without a filter
-//!    with `unavailable: Some(reason)`, and the mechanical analysed set remains unrestricted.
+//! 1. The layer resolves the record `filter.apply`: [`CommandLayer::resolve_applied_membership`] checks it as every
+//!    other consumer does, also a reference from before `filter-1`. This module reads no filter record itself. It
+//!    projects the answer onto display objects.
+//! 2. With no record `filter.apply`, no filter applies ([`Applied::None`]).
+//! 3. A filter that the layer cannot use now is a state of its own with its reason ([`Unavailable`]), and the record is
+//!    kept: [`Applied::keeps`] and [`Applied::eligible_work`] return `false`, so no piece counts as eligible work
+//!    because of it, [`Applied::show`] shows the pieces as without a filter beside the reason, and the mechanically
+//!    analysed set stays unrestricted.
 
 use std::collections::BTreeSet;
 
-use c600_command::{
-    decode_legacy_apply_ref, decode_legacy_layer_predicate, CommandLayer, FilterUnavailable, RecordRead, Store,
-};
-#[cfg(test)]
-use c600_command::RecordValue;
+use c600_command::{CommandLayer, FilterUnavailable, Store};
 use c600_display::plan::ObjectId;
 
 use crate::layout::{LayoutError, Representation};
-
-/// The record the tool's `apply_filter` writes: the durable `filter-1` definition (or legacy `FilterPreviewRef`).
-pub const APPLIED_RECORD: &str = "filter.apply";
-
-/// The record the tool's `layer_predicate` writes: a layer predicate, its cell and layer.
-pub const PREDICATE_RECORD: &str = "structure.layer";
 
 /// The resolved members of an applied filter on the present state (visible and work-eligible positions and slots).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,16 +38,16 @@ pub struct Members {
 /// counts as eligible work because of it, and the record is preserved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// The record `filter.apply`, or the legacy predicate's record, holds a malformed or semantically invalid value.
+    /// The record `filter.apply` holds a malformed or semantically invalid value.
     Form,
+    /// The stored filter waits for the names of the session's objects: no exact model is loaded yet.
+    AwaitingNames,
     /// The stored filter names an unknown format version.
     UnknownVersion(String),
     /// The stored filter belongs to another model.
     OtherModel,
-    /// A referenced named set or saved query changed provider, kind, definition, version, or went missing/ambiguous.
+    /// A referenced named set or saved query changed provider, kind, definition, origin, or went missing/ambiguous.
     DependencyChanged(String),
-    /// The stored filter is valid but cannot be evaluated in the current display context.
-    UnsupportedDefinition,
     /// A legacy applied filter preview was made in another engine epoch: the session has been reopened since, and a
     /// reopen keeps no filter preview.
     OtherEpoch,
@@ -71,6 +58,22 @@ pub enum Unavailable {
     PredicateWritten,
     /// The command layer refused evaluation with this code (e.g. `KN5:input.retained_tool_needs_jumble_off`).
     Refused(&'static str),
+}
+
+impl From<FilterUnavailable> for Unavailable {
+    fn from(why: FilterUnavailable) -> Unavailable {
+        match why {
+            FilterUnavailable::Form(_) => Unavailable::Form,
+            FilterUnavailable::AwaitingNames => Unavailable::AwaitingNames,
+            FilterUnavailable::UnknownVersion(version) => Unavailable::UnknownVersion(version),
+            FilterUnavailable::OtherModel => Unavailable::OtherModel,
+            FilterUnavailable::DependencyChanged(detail) => Unavailable::DependencyChanged(detail),
+            FilterUnavailable::OtherEpoch => Unavailable::OtherEpoch,
+            FilterUnavailable::NotKept => Unavailable::NotKept,
+            FilterUnavailable::PredicateWritten => Unavailable::PredicateWritten,
+            FilterUnavailable::Refused(code) => Unavailable::Refused(code),
+        }
+    }
 }
 
 /// The result of projecting a [`Representation`] through [`Applied::show`]: the displayed representation (whose
@@ -93,12 +96,19 @@ pub enum Applied {
 }
 
 impl Applied {
-    /// The applied filter on `layer` now. Reads the records, preview, and current state without mutating anything.
+    /// The applied filter on `layer` now, as the layer resolves it. Changes nothing.
     pub fn read<S: Store>(layer: &CommandLayer<S>) -> Applied {
-        match resolve(layer) {
-            Ok(Some(members)) => Applied::Members(members),
+        match layer.resolve_applied_membership() {
             Ok(None) => Applied::None,
-            Err(why) => Applied::Unavailable(why),
+            Ok(Some(resolved)) => Applied::Members(Members {
+                cell: resolved.layer.map(|(cell, _)| cell),
+                layer: resolved.layer.map(|(_, layer)| layer),
+                pieces: resolved.visible_pieces,
+                slots: resolved.visible_slots,
+                work_pieces: resolved.work_pieces,
+                work_slots: resolved.work_slots,
+            }),
+            Err(why) => Applied::Unavailable(why.into()),
         }
     }
 
@@ -151,123 +161,6 @@ impl Applied {
             Applied::Unavailable(why) => {
                 Ok(AppliedView { representation: representation.clone(), unavailable: Some(why.clone()) })
             }
-        }
-    }
-}
-
-/// Resolves `filter.apply`: durable `filter-1` definitions (live or frozen) on the present state, or exact legacy
-/// `{epoch, job}` references only while their original preview and reads stand.
-fn resolve<S: Store>(layer: &CommandLayer<S>) -> Result<Option<Members>, Unavailable> {
-    let Some(applied) = layer.record(APPLIED_RECORD) else { return Ok(None) };
-    if let Some((epoch, job)) = decode_legacy_apply_ref(&applied.payload) {
-        if epoch != layer.revision().epoch {
-            return Err(Unavailable::OtherEpoch);
-        }
-        let preview =
-            layer.filter_preview(job).filter(|preview| preview.deps.epoch == epoch).ok_or(Unavailable::NotKept)?;
-        let reads = &preview.resolved.reads;
-        if reads.iter().any(|read| RecordRead::of(&read.record, layer.records().get(&read.record)) != *read) {
-            return Err(Unavailable::PredicateWritten);
-        }
-        if !reads.iter().any(|read| read.record == PREDICATE_RECORD) {
-            return Err(Unavailable::Form);
-        }
-        let predicate = layer.record(PREDICATE_RECORD).ok_or(Unavailable::Form)?;
-        let (cell, named) = decode_legacy_layer_predicate(&predicate.payload).ok_or(Unavailable::Form)?;
-        return layer_members(layer, cell, named).map(Some);
-    }
-    match layer.resolve_applied_membership() {
-        Ok(None) => Ok(None),
-        Ok(Some(resolved)) => Ok(Some(Members {
-            cell: resolved.layer.map(|(c, _)| c),
-            layer: resolved.layer.map(|(_, l)| l),
-            pieces: resolved.visible_pieces,
-            slots: resolved.visible_slots,
-            work_pieces: resolved.work_pieces,
-            work_slots: resolved.work_slots,
-        })),
-        Err(why) => Err(match why {
-            FilterUnavailable::Form(_) => Unavailable::Form,
-            FilterUnavailable::UnknownVersion(version) => Unavailable::UnknownVersion(version),
-            FilterUnavailable::OtherModel => Unavailable::OtherModel,
-            FilterUnavailable::DependencyChanged(detail) => Unavailable::DependencyChanged(detail),
-            FilterUnavailable::Legacy => Unavailable::Form,
-            FilterUnavailable::Refused(err_code) => Unavailable::Refused(err_code),
-        }),
-    }
-}
-
-fn layer_members<S: Store>(layer: &CommandLayer<S>, cell: u32, named: u32) -> Result<Members, Unavailable> {
-    let members = layer
-        .layer_members(i64::from(cell), i64::from(named))
-        .map_err(|error| Unavailable::Refused(error.code))?;
-    let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect::<BTreeSet<u32>>();
-    let pieces = narrow(&members.pieces);
-    let slots = narrow(&members.slots);
-    Ok(Members {
-        cell: Some(members.cell as u32),
-        layer: Some(members.layer as u32),
-        work_pieces: pieces.clone(),
-        work_slots: slots.clone(),
-        pieces,
-        slots,
-    })
-}
-
-/// The two natural fields of a record whose payload is a record of exactly those fields, each in the canonical form
-/// the tool's entries write, `{"int": "n"}` with `n` in decimal digits without a sign or a leading zero.
-#[cfg(test)]
-fn naturals(record: &RecordValue, keys: [&str; 2]) -> Option<[u64; 2]> {
-    (record.payload.as_object()?.len() == keys.len()).then_some(())?;
-    let natural = |key: &str| -> Option<u64> {
-        let int = record.payload.get(key)?;
-        (int.as_object()?.len() == 1).then_some(())?;
-        let digits = int.get("int")?.as_str()?;
-        let n: u64 = digits.parse().ok()?;
-        (n.to_string() == digits).then_some(n)
-    };
-    Some([natural(keys[0])?, natural(keys[1])?])
-}
-
-#[cfg(test)]
-mod tests {
-    use c600_kernel::json::{self, Value};
-
-    use super::*;
-
-    fn int(digits: &str) -> Value {
-        json::object([("int", Value::String(digits.to_owned()))])
-    }
-
-    fn pair(epoch: Value, job: Value) -> Value {
-        json::object([("epoch", epoch), ("job", job)])
-    }
-
-    /// A record's two naturals are read only in the form the tool's entries write: a record of exactly the two fields,
-    /// each `{"int": "n"}` with canonical decimal digits that fit.
-    #[test]
-    fn a_record_is_read_only_in_the_form_the_entries_write() {
-        let read = |payload: &Value| {
-            naturals(&RecordValue { payload: payload.clone(), provenance: "block".to_owned() }, ["epoch", "job"])
-        };
-        assert_eq!(read(&pair(int("3"), int("12"))), Some([3, 12]));
-        assert_eq!(read(&pair(int("0"), int("18446744073709551615"))), Some([0, u64::MAX]));
-        let loose = json::object([("int", Value::String("3".to_owned())), ("more", Value::Null)]);
-        for payload in [
-            pair(Value::Int(3), Value::Int(12)),
-            json::object([("epoch", int("3"))]),
-            json::object([("epoch", int("3")), ("job", int("12")), ("more", int("1"))]),
-            pair(int("-3"), int("12")),
-            pair(int("+3"), int("12")),
-            pair(int("007"), int("12")),
-            pair(int("3"), int("00")),
-            pair(int(" 3"), int("12")),
-            pair(int(""), int("12")),
-            pair(int("18446744073709551616"), int("12")),
-            pair(loose, int("12")),
-            Value::Null,
-        ] {
-            assert_eq!(read(&payload), None, "{payload:?}");
         }
     }
 }
