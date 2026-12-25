@@ -212,12 +212,13 @@ internal sealed class ServicesAdapter : IServicesAdapter
         _sheet?.Close();
     }
 
-    // One question about what would be lost: each thing by its name, with what the solver can do for it first.
+    // One question about what a yes would lose or save: each thing by its name under the heading that says which, with what the
+    // solver can do for it first.
     private void Ask(AdapterSeat seat, string title, IReadOnlyList<string> words, IReadOnlyList<Loss> losses, QuestionSheet.Way yes, Action? left = null)
     {
         var saveAs = seat.Registry.Commands[SaveAsRow].Label;
-        Sheet(seat).Ask(title, losses.Count > 0 ? words.Append(QuestionSheet.Lost) : words, losses.Select(loss => new QuestionSheet.Row(loss.Words,
-            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)), yes, left);
+        Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left);
 
         // The line asks for the path; the row's own answer says what became of it.
         void SaveAs(string document)
@@ -325,13 +326,13 @@ internal sealed class ServicesAdapter : IServicesAdapter
 /// answers no. The list of the things scrolls, so the two answers stay in view with any number of them.</summary>
 internal sealed partial class QuestionSheet : ChromeOverlay
 {
-    public const string Leave = "Close the window?", Lost = "This would be lost:", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
+    public const string Leave = "Close the window?", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
     private const float Share = .36f, Top = .18f;
 
     /// <summary>What a button of the sheet says and does.</summary>
     public sealed record Way(string Word, Action Does);
 
-    /// <summary>One thing that the question names, and what can be done for it.</summary>
+    /// <summary>One thing that the question names, and what can be done for it, or a heading over the next ones.</summary>
     public sealed record Row(string Words, Way? Way);
 
     private readonly VBoxContainer _column = new(), _rows = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };

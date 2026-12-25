@@ -103,6 +103,8 @@ internal static partial class Program
         // Why the log of a name cannot be written, and whether the session has Jumble on, which converts to no log.
         public readonly Dictionary<string, string> Unwritable = new();
         public bool Quick, Jumble;
+        // What happens once after the next job is admitted and before it runs, within the call or later.
+        public Action? Admitted;
         public SessionFeed Feed { get; } = new(K2P3Registry.Value, () => "10:00");
         public SessionGate Gate { get; }
         public SessionServices Services { get; }
@@ -317,6 +319,7 @@ internal static partial class Program
             bool runs = Exclusive(row) || row == "recording.play"; Answers(runs ? new { name = "running", job = job + 1 } : (object)new { name = "completed" }, told);
             if (!runs) { receipts.Add(Whole(session.Did(row, null, args: given), command, told, row: row)); Then(call); return (true, 0, null); }
             ulong id = ++job; live[id] = new Job { Row = row, Args = given, Command = command, Asks = asks };
+            Action? meanwhile = Admitted; Admitted = null; meanwhile?.Invoke();
             if (Quick) End(id, "committed");
             Then(call); return (true, id, null);
         }
@@ -540,7 +543,7 @@ internal static partial class Program
         private string Asks(Parting? decided, Loss[] others)
         {
             Question = Services.Leave(UserEvent.Click("window close"), others, decided); if (Question.Goes) Question = null;
-            return Question == null ? "" : string.Join(" | ", Question.Words.Concat(Question.Losses.Select(loss => loss.Words + (loss.SaveAs != null ? " [save as " + loss.SaveAs + "]" : "") + (loss.Copies ? " [copy]" : ""))));
+            return Question == null ? "" : string.Join(" | ", Question.Words.Concat(Question.Losses.Select(loss => (loss.Saved ? "saved: " : "") + loss.Words + (loss.SaveAs != null ? " [save as " + loss.SaveAs + "]" : "") + (loss.Copies ? " [copy]" : ""))));
         }
         // The file that the window asks about, and the solver's yes. A question about leaving comes over it, and any other answer is no.
         public Replacing? Asked { get; private set; }
@@ -581,11 +584,15 @@ internal static partial class Program
         // As EditorPanel.Show: a text that is set is a step of the history too, and the view says whether the history ends.
         private void Show(ScriptView view)
         {
-            var (sets, ends) = view.Over(Text);
+            var (sets, anew) = view.Over(Text); unchecked_ |= anew; if (view.Other) Found = null;
             if (sets) { back.Push((Text, Others)); ahead.Clear(); Text = view.Text.Replace("\r\n", "\n").Replace('\r', '\n'); }
-            View = view; if (view.Other) Others++; if (ends) { back.Clear(); ahead.Clear(); }
+            View = view; if (view.Other) Others++; if (anew) { back.Clear(); ahead.Clear(); }
         }
-        private void Set(string text, bool told) { Text = text; if (told) host.Services.Field.Read(); }
+        // The check that EditorPanel.Sync makes in the next step, of a text that takes a change: the text that it was made of.
+        private bool unchecked_ = true;
+        public string? Found { get; private set; }
+        public void Step() { if (unchecked_ && Editable) (unchecked_, Found) = (false, Text); }
+        private void Set(string text, bool told) { Text = text; unchecked_ = true; if (told) host.Services.Field.Read(); }
         public void Type(string text, bool told = true) { if (!Editable) return; back.Push((Text, Others)); ahead.Clear(); Set(text, told); }
         // One step back in the history or, where there is none, one forward: null where nothing is left or the field takes no change,
         // else whether the text is one of the script that the field shows.

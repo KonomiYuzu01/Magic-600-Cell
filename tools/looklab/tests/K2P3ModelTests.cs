@@ -366,7 +366,7 @@ internal static partial class Program
             string asked = closes(); quit = host.Question == null; if (next != null && host.Saw != Expect.Unsaved(next.Opening, next.Documents)) Breaks("the yes is not for what the question named");
             if (quit) { GivesUp(named); if (more) GivesUpAll(); return; }
             // Where the session was another one, their yes asks for the exit again, and the documents go nowhere without its answer.
-            named = host.Question!.Losses.Where(loss => host.Question.Next == null || loss.Copies).Select(loss => loss.SaveAs is { } id ? host.Doc(id).Text : host.Services.Field.Kept!.Value.Text).ToArray(); more = asked.Contains("more may be unsaved", StringComparison.Ordinal);
+            named = host.Question!.Losses.Where(loss => !loss.Saved).Select(loss => loss.SaveAs is { } id ? host.Doc(id).Text : host.Services.Field.Kept!.Value.Text).ToArray(); more = asked.Contains("more may be unsaved", StringComparison.Ordinal);
         }
 
         public override void Do(K2P3Act act)

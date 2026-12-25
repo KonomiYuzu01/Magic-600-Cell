@@ -9,10 +9,10 @@ namespace Magic600.Shell;
 /// and the solver copies it or takes the session's text.</summary>
 internal sealed record ScriptView(string Text, string? Unavailable, bool Other, bool Refused)
 {
-    /// <summary>What a field that has this text does with the view: whether it gets the view's text, and whether its own way back
-    /// ends there. It ends with every other text and with every other script, also with one of the same text: what is on the way
-    /// back is not that script's.</summary>
-    public (bool Sets, bool Ends) Over(string text) => (text != Text, text != Text || Other);
+    /// <summary>What a field that has this text does with the view: whether it gets the view's text, and whether it starts anew, so
+    /// that its own way back ends there and the text is checked again. It does with every other text and with every other script, also
+    /// with one of the same text: neither what is on the way back nor what was found is that script's.</summary>
+    public (bool Sets, bool Anew) Over(string text) => (text != Text, text != Text || Other);
 }
 
 /// <summary>The editor's code field: the text that it has, how it takes a view, and what it shows with no script open.</summary>
