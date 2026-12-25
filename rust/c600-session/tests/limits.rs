@@ -301,8 +301,8 @@ fn mpult_log_without_native_profile_is_refused_on_check_and_export_without_chang
     assert_eq!(import_receipt.status.code(), Some(c600_command::code::ROW_NOT_BUILT));
     assert_eq!(f.state_snapshot(), before);
 
-    // Exporting as MPUlt without a native profile fails and writes no file.
-    let export_receipt = f.job_receipt(
+    // An export as MPUlt without a native profile is refused where it is asked: no job, no file.
+    let export_receipt = f.press(
         LOG_EXPORT_ROW,
         json::object([
             ("destination", text("logs/out.log")),
@@ -311,6 +311,7 @@ fn mpult_log_without_native_profile_is_refused_on_check_and_export_without_chang
         ]),
     );
     assert_eq!(export_receipt.status.code(), Some(c600_command::code::ROW_NOT_BUILT));
+    assert_eq!(f.layer.run_jobs(), 0);
     assert!(files.get("logs/out.log").is_none());
     assert_eq!(f.state_snapshot(), before);
 }
