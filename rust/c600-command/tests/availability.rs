@@ -589,7 +589,7 @@ fn the_command_layer_depends_on_no_language_crate() {
             }
         }
     }
-    let kernel: BTreeSet<String> = ["c600-digest", "c600-jumble", "c600-kernel"].map(String::from).into();
+    let kernel: BTreeSet<String> = ["c600-digest", "c600-jumble", "c600-kernel", "c600-names"].map(String::from).into();
     let why = concat!(
         "the command layer's path dependencies changed: ",
         "a new kernel crate belongs in this list, a language crate does not",
