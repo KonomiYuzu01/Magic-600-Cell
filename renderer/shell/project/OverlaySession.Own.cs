@@ -508,8 +508,12 @@ public sealed partial class OverlaySession
             {
                 (string? has, string? gets) = back ? (write.Now, write.Was) : (write.Was, write.Now);
                 if (has == gets) continue;
-                if (_aside.TryGetValue(write.Place, out string? held)) { if (held == has) { _aside[write.Place] = gets; over = true; } continue; }
-                if (file.GetValueOrDefault(write.Place) != has) continue;
+                // The file's own entry goes first, whatever lies over it: that has a write of its own, or stays.
+                if (file.GetValueOrDefault(write.Place) != has)
+                {
+                    if (_aside.TryGetValue(write.Place, out string? held) && held == has) { _aside[write.Place] = gets; over = true; }
+                    continue;
+                }
                 Put(next, write.Place, gets, write.At); other = true;
                 if (gets == null) file.Remove(write.Place); else file[write.Place] = gets;
             }

@@ -140,6 +140,16 @@ public sealed class LayoutKeeps
     public static string? SaveName(string? argument) =>
         argument != null && argument.StartsWith(SaveArgument, StringComparison.Ordinal) ? argument.Substring(SaveArgument.Length).Trim() : null;
 
+    // The names and the ids of a frame's own set of layouts, which no saved layout takes: the presets', and those of the layouts
+    // that the solver's file has beside them.
+    public sealed class TakenNames(WorkspaceSet presets, WorkspaceSet layouts) : IEnumerable<string>
+    {
+        private static IEnumerable<string> Of(WorkspaceSet set) => set.Order.Concat(set.Names.Values);
+        public bool IsPreset(string name) => Of(presets).Contains(name, StringComparer.OrdinalIgnoreCase);
+        public IEnumerator<string> GetEnumerator() => Of(layouts).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     // Why a name cannot be saved under, or null. A preset keeps its name: a saved layout never stands in for one.
     public static string? NameReason(string? name, IEnumerable<string> presets)
     {
@@ -147,7 +157,11 @@ public sealed class LayoutKeeps
         if (string.IsNullOrEmpty(name)) return NoName;
         if (name.Length > NameLength) return "a layout's name has at most " + NameLength + " characters";
         if (!name.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_')) return "a layout's name takes letters, digits, spaces, hyphens and underscores";
-        if (presets.Any(preset => string.Equals(preset, name, StringComparison.OrdinalIgnoreCase))) return name + " is a preset's name; a saved layout takes another";
+        if (presets.Any(preset => string.Equals(preset, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (presets is TakenNames taken && !taken.IsPreset(name)) return "the name " + name + " is saved already; choose another";
+            return name + " is a preset's name; a saved layout takes another";
+        }
         return null;
     }
 

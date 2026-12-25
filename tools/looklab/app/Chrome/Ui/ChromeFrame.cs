@@ -306,6 +306,8 @@ public sealed partial class ChromeFrame : Control
     public FrameModel Model { get; } = new();
     public TokenSet Tokens { get; private set; }
     public WorkspaceSet Workspaces { get; private set; }
+    // The layouts that the frame was made with: the program's own, whatever the solver's file adds to them later.
+    private readonly WorkspaceSet shipped;
     public string Workspace { get; private set; }
     public HBoxContainer BarTools { get; } = new();
     public Label Health { get; } = ChromeWidgets.Text("", "DimLabel");
@@ -424,7 +426,7 @@ public sealed partial class ChromeFrame : Control
 
     public ChromeFrame(TokenSet tokens, WorkspaceSet workspaces)
     {
-        Tokens = tokens; Workspaces = workspaces; Workspace = workspaces.Order[0];
+        Tokens = tokens; Workspaces = shipped = workspaces; Workspace = workspaces.Order[0];
         Name = "ChromeFrame";
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         Model.Changed += () => { dirty = true; NoteLayoutChange(); };
@@ -547,7 +549,7 @@ public sealed partial class ChromeFrame : Control
     // A layout is a preset or one the user saved; a saved layout never takes a preset's name or id.
     public bool HasWorkspace(string id) => OwnArrangement(id) != null;
     public string WorkspaceName(string id) => Workspaces.Names.TryGetValue(id, out string? name) ? name : keeps?.Name(id) ?? id;
-    public IEnumerable<string> PresetNames => Workspaces.Order.Concat(Workspaces.Names.Values);
+    public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Workspaces);
     private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
 
     // ADR-D03 C20 (ADR-D03.6): a layout that a program prepared, for a host that holds layout previews (the shell with

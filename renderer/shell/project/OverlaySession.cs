@@ -282,7 +282,8 @@ public sealed partial class OverlaySession
     public void Detach()
     {
         if (_window != null) _window.Feed.Jobs.Changed -= JobsChanged;
-        _window = null;
+        // A step that is still on its way ends without this window: its receipt finds nothing to go on with.
+        (_window, _crossing) = (null, null);
     }
 
     // ----- the layout that a change shows -----
@@ -352,11 +353,14 @@ public sealed partial class OverlaySession
         string? why = null;
         bool read = Read(root =>
         {
-            IReadOnlyList<OverlayChange> changes = Changes(root, "changes");
+            // A step back or forth that is tried again goes under what is set aside: nothing changes there.
+            bool under = source == FromSession && WaitingWay != null;
+            IReadOnlyList<OverlayChange> In(string field) => Changes(root, field).Where(change => !under || !_aside.ContainsKey(change.Place)).ToArray();
+            IReadOnlyList<OverlayChange> changes = In("changes");
             string? show = Text(root, "layout");
-            string look = LookOver(_window.Look.Store(), _shippedLook, Here().Look, Here(Map(root.GetProperty("look"))));
+            string look = LookOver(_window.Look.Store(), _shippedLook, Here().Look, Here(Map(root.GetProperty("look")), under));
             why = NewIssues(_window.Look, look) is { Count: > 0 } issues ? "Low contrast: " + string.Join("; ", issues)
-                : previews.Prepare(id, name, source, Arrangement(show ?? _window.Layout, changes), Lines(changes, Changes(root, "stored"), look, show), show, number);
+                : previews.Prepare(id, name, source, Arrangement(show ?? _window.Layout, changes), Lines(changes, In("stored"), look, show), show, number);
             return id;
         }, out string? unread) != null;
         return read ? why : unread;
@@ -386,16 +390,20 @@ public sealed partial class OverlaySession
         {
             // The file has the change, and an entry of it may not be in use all the same.
             if (laid.Left.Except(InForce!.Left).ToArray() is { Length: > 0 } left) (line, warns) = (line + "; " + LeftWords(left), true);
-            // A step back or forth that waited is taken over as that step.
-            string? way = Waiting?.Step switch { "undo" => UndoRow, "redo" => RedoRow, _ => null };
+            // A step back or forth that waited is taken over as that step; another change that is applied meanwhile is none.
+            string? way = preview.Source == FromSession ? WaitingWay : null;
             Waiting = null;
-            Take(laid, LayoutPreviews.StepName(preview), way);
+            Take(laid, LayoutPreviews.StepName(preview), way, way != null);
         }
         _window.Say(line, warns);
         // The answer tells of this call; how the change stands, and what of it is not in use, the state does.
         Follow(null, outcome.Message);
         return null;
     }
+
+    // Where a change comes from that is tried again, and the row of the step back or forth that waits.
+    private const string FromSession = "session";
+    private string? WaitingWay => Waiting?.Step switch { "undo" => UndoRow, "redo" => RedoRow, _ => null };
 
     private static string LeftWords(IReadOnlyList<OverlayLeft> left) =>
         left.Count == 1 ? "not in use: " + left[0].Place + ": " + left[0].Reason : left.Count + " parts are not in use, the Console says which";
@@ -426,7 +434,7 @@ public sealed partial class OverlaySession
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         // The waiting change, prepared again: the solver asks for it, and applies it as any other.
-        if (command == RetryRow) { Told(Preview("{\"retry\":true}", RetryLabel, Waiting?.Name ?? "your last change", "session")); return; }
+        if (command == RetryRow) { Told(Preview("{\"retry\":true}", RetryLabel, Waiting?.Name ?? "your last change", FromSession)); return; }
         if (command == OwnChanges.OpenRow) { _window!.ShowOwn(); return; }
         if (LineOf(command, argument) is { } arrangement) { Told(_window!.Previews!.Prepare(LineId, LineName, "console", arrangement)); return; }
         string? why = command switch
@@ -569,14 +577,14 @@ public sealed partial class OverlaySession
             Owes(laid);
             // A layout that comes again, or the way back of a change that waited, puts in force what this window has already.
             taken = laid.Digest != InForce!.Digest || laid.Show != null && laid.Show != window.Layout || way != null && !waited;
-            if (taken) Take(laid, way == null ? FollowStep : _registry!.Commands[way].Label, way);
+            if (taken) Take(laid, way == null ? FollowStep : _registry!.Commands[way].Label, way, way != null && InFile(now.Word));
             else { LogNew(laid); InForce = laid; }
         }
         (_file, _known) = (now.File, now.File ?? _known);
         Settled();
         _marks[_mark].To ??= _file;
         // What the change is shows by the file before and after it, where the host says that the file has it.
-        if (way != null || _change is { To: null }) _change = now.Word is InUse or Unconfirmed or Partly ? (way != null ? before : _change!.Value.From, _file) : null;
+        if (way != null || _change is { To: null }) _change = InFile(now.Word) ? (way != null ? before : _change!.Value.From, _file) : null;
         // The solver's hand wrote the file after the session's last change. That is no surprise, and where it took the change out
         // the change waits for nothing: the host goes by the file alone and calls it one that has still to come.
         bool byHand = _written != null && now.Digest == _written && now.Word is Other or NotYet;
@@ -590,6 +598,9 @@ public sealed partial class OverlaySession
         else if (again || taken || wrong != _wrong) { Wrong(wrong); return; }
         if (taken && way == null) window.Say(TakenLine, false);
     }
+
+    // Whether the host says that the file has the session's last change.
+    private static bool InFile(string? word) => word is InUse or Unconfirmed or Partly;
 
     private void Wrong(string line)
     {
@@ -609,11 +620,13 @@ public sealed partial class OverlaySession
 
     // The window takes over what is in force, as one step of its layout history: the step that it went back or forth to, when
     // that one was made under the same customisations, else a new one under `name`.
-    private void Take(OverlayLaid laid, string name, string? way = null)
+    // `under`: it is the session's own step, which goes under what this window has set aside.
+    private void Take(OverlayLaid laid, string name, string? way, bool under)
     {
         OverlayLaid before = Here(); IOverlayWindow window = _window!;
         LogNew(laid); Owes(laid);
-        Yield(laid); _refused.Clear();
+        if (!under) Yield(laid);
+        _refused.Clear();
         InForce = laid;
         OverlayLaid here = Here();
         void Over()

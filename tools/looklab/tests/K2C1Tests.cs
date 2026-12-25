@@ -50,6 +50,12 @@ internal static partial class Program
         ("K2C2KeptWhenTheSecondWriteFails", K2C2KeptWhenTheSecondWriteFails),
         ("K2C2KeptWhileTheUndoRuns", K2C2KeptWhileTheUndoRuns),
         ("K2C2KeptWhenTheUndoIsRefused", K2C2KeptWhenTheUndoIsRefused),
+        ("K2C2RedoOfPutBackReachesTheFile", K2C2RedoOfPutBackReachesTheFile),
+        ("K2C2HeldStaysOverTheSessionsOwnStep", K2C2HeldStaysOverTheSessionsOwnStep),
+        ("K2C2AnotherProgramWritesWhileTheUndoRuns", K2C2AnotherProgramWritesWhileTheUndoRuns),
+        ("K2C2KeptIsSaidOnlyOfAWrite", K2C2KeptIsSaidOnlyOfAWrite),
+        ("K2C2ReceiptAfterDetach", K2C2ReceiptAfterDetach),
+        ("K2C2SavedNameIsNoPresetsName", K2C2SavedNameIsNoPresetsName),
         ("K2C2InUseIsTheSessionsLastChange", K2C2InUseIsTheSessionsLastChange),
         ("K2C2PutBackIsOneStep", K2C2PutBackIsOneStep),
         ("K2C2KeepThatCannotBe", K2C2KeepThatCannotBe),
@@ -149,7 +155,7 @@ internal static partial class Program
         public readonly List<(string Place, string Reason)> NoEffect = new();
         public (string Code, bool Published, string Recorded)? CommitFails;
         public bool Safe;
-        public Action? KeyOnItsWay, BeforePreview, BeforeShown, BeforeCommit;
+        public Action? KeyOnItsWay, BeforePreview, BeforeShown, BeforeCommit, BeforeStep;
         /// <summary>Another word in an answer of the state.</summary>
         public Action<JsonObject>? Tells;
         public Action? AfterCommit;
@@ -436,6 +442,7 @@ internal static partial class Program
         {
             Calls.Add(row); int by = row == OverlaySession.UndoRow ? -1 : 1;
             Equal(args, "{\"hint\":" + Hint(At + by) + "}", "a step of the session's history does not go with the session's hint");
+            BeforeStep?.Invoke(); BeforeStep = null;
             if (StepFails != null) return (false, 0, StepFails);
             if (StepRuns != 0) { running = by; return (true, StepRuns, null); }
             if (StepEnds != "committed") Receipt(row, null, StepEnds); else Step(by);
@@ -515,7 +522,7 @@ internal static partial class Program
         {
             Host = host; Overlay = new OverlaySession(host);
             Overlay.Open("user", safeMode);
-            (Layouts, keys, CommandRegistry registry, Look) = K2C1Product();
+            (Layouts, keys, CommandRegistry registry, Look) = K2C1Product(); shipped = Layouts;
             // The shipped key set, and one whose keys the host gives away.
             over = laidKeys => new KeySets(laidKeys, new[] { ("left-hand", File.ReadAllText(FileAt("data/design/keymaps/left-hand.json"))), ("own-keys", K2C1OwnKeys) }, registry);
             KeySets = over(keys).Presets;
@@ -537,6 +544,9 @@ internal static partial class Program
 
         public string Layout { get; private set; } = "solve";
         public WorkspaceSet Layouts { get; private set; }
+        /// <summary>ChromeFrame.PresetNames.</summary>
+        public IEnumerable<string> PresetNames => new LayoutKeeps.TakenNames(shipped, Layouts);
+        private readonly WorkspaceSet shipped;
         public FrameModel Model { get; } = new();
         public LayoutKeeps? Keeps { get; } = new();
         public LayoutPreviews? Previews { get; }
@@ -557,7 +567,7 @@ internal static partial class Program
         private string Framed(string own) => LayoutPreviews.CopyOf(Model) is var probe && probe.Apply(own) ? probe.Store() : own;
         /// <summary>"Save as" (ChromeFrame.SaveWorkspace): the layout in use has a name of its own, and the one that it was keeps
         /// its edits.</summary>
-        public void SaveAs(string name) { Equal(LayoutKeeps.NameReason(name, Layouts.Order.Concat(Layouts.Names.Values)), null); Layout = Keeps!.SaveAs(Model, Layout, Framed(OwnArrangement(Layout)!), name); Tracker.Record(); }
+        public void SaveAs(string name) { Equal(LayoutKeeps.NameReason(name, PresetNames), null); Layout = Keeps!.SaveAs(Model, Layout, Framed(OwnArrangement(Layout)!), name); Tracker.Record(); }
         /// <summary>The tabs of the bar, as ChromeFrame shows them.</summary>
         public string Tabs => string.Join(", ", Layouts.Order.Select(id => Layouts.Names[id]).Concat(Keeps!.Alone(Layouts).Select(id => Keeps.Name(id)! + "*")));
         public int Lists;
@@ -1274,10 +1284,32 @@ internal static partial class Program
         return (host, window);
     }
 
+    private const string K2C1Full = "the disk is full", K2C1Runs = "{\"version\":1,\"jobs\":[{\"owner\":\"session\",\"job\":5,\"command\":\"layout.undo\",\"request\":\"r\",\"row\":\"layout.undo\",\"state\":\"running\"}],\"results\":[]}", K2C1NoJobs = "{\"version\":1,\"jobs\":[],\"results\":[]}";
+    /// <summary>The session takes its step back, and what was kept over it cannot be written again.</summary>
+    private static void K2C1UndoFails(K2C1Host host, K2C1Window window)
+    {
+        void Fails(CommandReceipt _) => host.WriteFails = K2C1Full;
+        window.Feed.Received += Fails; window.Press(K2C1Undo); window.Feed.Received -= Fails; host.WriteFails = null;
+    }
+    private const string K2C1First = "display.frame.toggle", K2C1Second = "theme.select|next|Next theme", K2C1Third = "workspace.set|layout:reference|Reference", K2C1OwnSet = "keys.own-keys | own-keys | default | Not kept";
+    /// <summary>Three rows on F9: a script's first change has one and its second change another, and a key set is kept over
+    /// that. No step of the layout history says so, so the next undo is the session's.</summary>
+    private static (K2C1Host Host, K2C1Window Window) K2C1Three()
+    {
+        var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); window.Script(new K2C1Custom('a') { Keys = new() { ["F9"] = K2C1First } }); window.Apply();
+        window.Script(K2C1Dense with { Keys = new() { ["F9"] = K2C1Second } }); window.Apply(); window.UseKeySet("own-keys"); window.Keep(); window.UseKeySet("default");
+        Equal((host.At, host.File.Keys["F9"], window.Row("F9"), window.Overlay.NotKept.Count, window.Notice), (2, "help.open", "help.open", 0, "Kept: Key set")); return (host, window);
+    }
+    /// <summary>The same, and the session's step cannot be put into the file.</summary>
+    private static void K2C1UndoWaits(K2C1Host host, K2C1Window window)
+    {
+        host.BeforeStep = () => host.WriteFails = K2C1Full; window.Press(K2C1Undo); host.WriteFails = null;
+        Check(window.Overlay.Waiting is { Step: "undo" } && window.Own.Contains(K2C1OwnSet), "an undo that waits: " + window.Notice + "; " + string.Join("; ", window.Own));
+    }
+
     private static void K2C2KeptWhenTheSecondWriteFails()
     {
-        const string full = "the disk is full"; string before = new K2C1Host().File.Text;
-        void UndoFails(K2C1Host host, K2C1Window window) { void Fails(CommandReceipt _) => host.WriteFails = full; window.Feed.Received += Fails; window.Press(K2C1Undo); window.Feed.Received -= Fails; host.WriteFails = null; }
+        const string full = K2C1Full; string before = new K2C1Host().File.Text; Action<K2C1Host, K2C1Window> UndoFails = K2C1UndoFails;
         // The step is made, and the second write fails: what was kept stands here with its values, not kept, and the window says so.
         foreach (var (every, back) in new[] { (false, false), (false, true), (true, false), (true, true) })
         {
@@ -1309,7 +1341,7 @@ internal static partial class Program
     private static void K2C2KeptWhileTheUndoRuns()
     {
         // The step runs on: nothing further is written before its own receipt has come, and what came of it decides.
-        const string still = "Undo layout change is still running", running = "{\"version\":1,\"jobs\":[{\"owner\":\"session\",\"job\":5,\"command\":\"layout.undo\",\"request\":\"r\",\"row\":\"layout.undo\",\"state\":\"running\"}],\"results\":[]}", none = "{\"version\":1,\"jobs\":[],\"results\":[]}";
+        const string still = "Undo layout change is still running", running = K2C1Runs, none = K2C1NoJobs;
         foreach (string end in new[] { "committed", "refused", "unknown", "never", "another session" })
         {
             var (host, window) = K2C1Under(); string kept = host.File.Text; int commits = window.Called("commit"); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(running);
@@ -1335,6 +1367,98 @@ internal static partial class Program
             var (host, window) = K2C1Under(); string kept = host.File.Text; if (call) host.StepFails = "another step came first"; else host.StepEnds = "refused"; window.Press(K2C1Undo);
             Equal((host.At, window.Look.Density, window.Look.DisplayScale, host.File.Text, window.Overlay.NotKept.Count), (1, "comfortable", 1.25, kept, 0), "a refused undo: " + window.Notice); if (call) Equal(window.Said[^1], ("another step came first", true));
         }
+    }
+
+    private static void K2C2RedoOfPutBackReachesTheFile()
+    {
+        // The file has one row on the key and another one lies over it, not kept. Put back takes both, and its undo and redo do too.
+        var (host, window) = K2C1Three(); K2C1UndoFails(host, window); Equal((host.At, host.File.Keys["F9"], window.Row("F9")), (1, K2C1First, "help.open"), window.Notice); Sequence(window.Own, new[] { K2C1OwnSet });
+        window.Back("keys.own-keys"); Equal((host.File.Keys.Count, window.Row("F9"), window.Own.Length), (0, null, 0), "put back: " + host.File.Text);
+        foreach (int turn in new[] { 1, 2 })
+        {
+            window.Press(K2C1Undo); Equal((host.File.Keys.GetValueOrDefault("F9"), window.Row("F9")), (K2C1First, "help.open"), "its undo, " + turn + ": " + window.Notice); Sequence(window.Own, new[] { K2C1OwnSet });
+            window.Press(K2C1Redo); Equal((host.File.Keys.Count, window.Row("F9"), window.Own.Length), (0, null, 0), "its redo, " + turn + ": " + host.File.Text + "; " + string.Join("; ", window.Own));
+        }
+    }
+
+    private static void K2C2HeldStaysOverTheSessionsOwnStep()
+    {
+        // The step itself cannot be put into the file: what lies over it stays through the retry, whose preview says no other.
+        var (host, window) = K2C1Three(); K2C1UndoWaits(host, window);
+        window.Press(OverlaySession.RetryRow); Check(window.Previews!.Current != null && window.Lines.Contains("Density: Comfortable → Compact") && !window.Lines.Any(line => line.Contains("F9")), "the retry: " + window.Notice + "; " + string.Join("; ", window.Lines));
+        window.Apply(); Equal((host.At, host.File.Keys["F9"], window.Look.Density, window.Row("F9")), (1, K2C1First, "compact", "help.open"), "the retry: " + window.Notice); Sequence(window.Own, new[] { K2C1OwnSet });
+        // The step is in the file and what lay over it is not: the redo goes under it as well.
+        (host, window) = K2C1Three(); K2C1UndoFails(host, window); window.Press(K2C1Redo);
+        Equal((host.At, host.File.Keys["F9"], window.Look.Density, window.Row("F9")), (2, K2C1Second, "comfortable", "help.open"), "the redo: " + window.Notice); Check(window.Own.Contains(K2C1OwnSet), "the redo: " + string.Join("; ", window.Own));
+        window.Keep(); Equal((host.File.Keys["F9"], window.Overlay.NotKept.Count), ("help.open", 0), "keep after the redo: " + window.Notice);
+        // Another hand's row on that key is theirs: a script's change, also one that is applied while an undo waits, and another program's.
+        K2C1Custom theirs = new('o') { Keys = new() { ["F9"] = K2C1Third } };
+        foreach (string hand in new[] { "a script", "a script while the undo waits", "another program" })
+        {
+            (host, window) = K2C1Three(); if (hand == "a script while the undo waits") K2C1UndoWaits(host, window); else K2C1UndoFails(host, window);
+            if (hand == "another program") { host.Foreign(theirs); window.Press(K2C1Redo); } else { window.Script(theirs); window.Apply(); }
+            Equal((host.File.Keys["F9"], window.Row("F9")), (K2C1Third, "workspace.set"), hand + ": " + window.Notice + "; " + string.Join("; ", window.Own));
+        }
+    }
+
+    private static void K2C2AnotherProgramWritesWhileTheUndoRuns()
+    {
+        // The step itself changes the kept place: that is no other program, and what was kept is written again.
+        {
+            var (host, window) = K2C1Three(); window.Press(K2C1Undo); Equal((host.At, window.Look.Density, host.File.Keys["F9"], window.Row("F9"), window.Overlay.NotKept.Count, window.Warned), (1, "compact", "help.open", "help.open", 0, false), "the undo: " + window.Notice);
+            window.Press(K2C1Redo); Equal((host.At, window.Look.Density, host.File.Keys["F9"], window.Overlay.NotKept.Count), (2, "comfortable", "help.open", 0), "the redo: " + window.Notice);
+        }
+        // What another program writes at a kept place while the step runs is not written over, however the step ends.
+        foreach (string end in new[] { "committed", "refused" })
+        {
+            var (host, window) = K2C1Under(); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); int commits = window.Called("commit");
+            host.Foreign(new K2C1Custom('o') { Look = new() { ["scale"] = "1.75", ["theme"] = "paper" } }); string theirs = host.File.Text; host.Ends(end);
+            Equal((host.File.Text, window.Called("commit")), (theirs, commits), end + ": another program's file is written over: " + window.Notice);
+            Check(window.Own.Contains(K2C1Scaled) && window.Look.DisplayScale == 1.25 && window.Warned && window.Said.Any(said => said.Text.StartsWith("Not kept: Display scale; another program")), end + ", what was kept: " + window.Notice + "; " + string.Join("; ", window.Own));
+            window.Keep("theme.scale"); Equal((host.File.Look["scale"], host.File.Look["theme"], window.Look.Theme), ("1.25", "paper", "paper"), end + ", and keep: " + window.Notice);
+            // It wrote elsewhere: what was kept goes beside it.
+            (host, window) = K2C1Under(); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); host.Foreign(new K2C1Custom('o') { Look = new() { ["theme"] = "paper" } }); host.Ends(end);
+            Equal((host.File.Look.Count, host.File.Look["scale"], host.File.Look["theme"], window.Look.DisplayScale), (2, "1.25", "paper", 1.25), end + ", written elsewhere: " + host.File.Text + "; " + window.Notice);
+        }
+    }
+
+    private static void K2C2KeptIsSaidOnlyOfAWrite()
+    {
+        // The only kept change is put back while the undo runs: nothing is written at its end, and nothing is said to be kept.
+        foreach (string end in new[] { "committed", "refused", "never" })
+        {
+            var (host, window) = K2C1Under(); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); int commits = window.Called("commit"); window.Said.Clear();
+            window.Back("theme.scale"); if (end == "never") window.Feed.Jobs.Take(K2C1NoJobs); else host.Ends(end);
+            Check(window.Called("commit") == commits && window.Said.All(said => !said.Text.StartsWith("Kept")), end + ": " + string.Join("; ", window.Said)); Equal((window.Look.DisplayScale, host.File.Look.ContainsKey("scale")), (1.0, false), end);
+        }
+        // One of two is put back: the other one is written, and it alone is named.
+        {
+            var host = new K2C1Host(); var window = new K2C1Window(host); window.Tune(a => a.SetDisplayScale(1.25)); window.Tune(a => a.SetTheme("paper")); window.Script(K2C1Dense); window.Apply(); window.Keep();
+            host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); window.Back("theme.scale"); host.Ends("committed");
+            Equal(window.Said[^1], ("Kept: Theme", false)); Sequence(host.File.Look.Keys, new[] { "theme" }, host.File.Text);
+        }
+    }
+
+    private static void K2C2ReceiptAfterDetach()
+    {
+        // The window goes while an undo of the session runs: its receipt finds nobody, and nothing is written.
+        var (host, window) = K2C1Under(); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); int said = window.Said.Count; string file = host.File.Text;
+        CommandReceipt? last = null; window.Feed.Received += receipt => last = receipt; window.Overlay.Detach(); host.Calls.Clear();
+        // The feed keeps a handler's fault to itself, so the receipt is given once more by hand.
+        host.Ends("refused"); Equal(last?.Job, 5ul); window.Overlay.Received(last!); window.Feed.Jobs.Take(K2C1NoJobs); Equal((host.Calls.Count, window.Said.Count, host.File.Text), (0, said, file), "a receipt after the window is gone: " + string.Join(" ", host.Calls));
+    }
+
+    private static void K2C2SavedNameIsNoPresetsName()
+    {
+        // A layout that was saved here and kept is among the frame's own: its name is taken, and it is no preset's.
+        var host = new K2C1Host(); var window = new K2C1Window(host); window.Arrange(.7); window.SaveAs("Blocks"); window.Keep(); Check(window.Layouts.Names.Values.Contains("Blocks"), window.Notice);
+        const string saved = "the name Blocks is saved already; choose another"; Equal(LayoutKeeps.NameReason("Blocks", window.PresetNames), saved); Equal(LayoutKeeps.NameReason("Blocks 2", window.PresetNames), null);
+        foreach (string preset in new[] { "Solve", "solve", "REFERENCE" }) Equal(LayoutKeeps.NameReason(preset, window.PresetNames), preset + " is a preset's name; a saved layout takes another");
+        // A layout file with that name is refused with the same words.
+        string file = "{\"format\":\"" + LayoutKeeps.Format + "\",\"version\":1,\"layouts\":[{\"name\":\"Blocks\",\"arrangement\":" + window.Model.Store() + "}]}";
+        Equal(LayoutKeeps.Read(file, window.PresetNames).Reason, "Blocks: " + saved); Equal(LayoutKeeps.CheckLine("mine.json", file, window.PresetNames, out bool refused), LayoutKeeps.Refused("mine.json", "Blocks: " + saved)); Check(refused, "the file is not refused");
+        // The next window has it from the file: it was never saved there, and the words are as true.
+        var next = new K2C1Window(host.Reopened()); Equal((next.Keeps!.Saved.Count, LayoutKeeps.NameReason("Blocks", next.PresetNames)), (0, saved)); Equal(LayoutKeeps.NameReason("Solve", next.PresetNames), "Solve is a preset's name; a saved layout takes another");
     }
 
     private static void K2C2InUseIsTheSessionsLastChange()
