@@ -23,6 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+import solve_state
 from test_d02_drawing import fixture_folder, workspace_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -905,7 +906,7 @@ class ProductBuild(unittest.TestCase):
             names = {line.split("=", 1)[0][len("env: "):] for line in lines if line.startswith("env: ")}
             expected = ({"M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS_DIR", "M600_BUILD_IDENTITY",
                          "M600_RUN_ID", "M600_SESSION_DIR", "M600_TWIST_MENU", "M600_PUZZLE", "M600_SESSION_FIXTURE",
-                         "M600_RUNTIME"}
+                         "M600_RUNTIME", "M600_MEASURED"}
                         | ({"M600_INPUT_ECHO"} if "--echo" in flags else set())
                         | ({"M600_LX4", "M600_LX4_DLL", "M600_LX4_FIXTURES"} if "--lx4" in flags else set())
                         | ({"M600_LX2"} if "--lx2-injection" in flags else set())
@@ -2004,7 +2005,12 @@ class D02Fixtures(unittest.TestCase):
         # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
         self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
-        self.assertEqual(shell.count("StateDigest("), 1)
+        # One read binds. The other is K2 P2's, which binds nothing: the run row takes from it the puzzle of the solve that
+        # the window's start opened.
+        note = shell[shell.index("private void NoteSolve()"):shell.index("private void OpenChrome()")]
+        self.assertEqual((shell.count("StateDigest("), note.count("StateDigest(")), (2, 1))
+        self.assertNotIn("Bind", note)
+        self.assertNotIn("_boundRevision", note)
 
 
 class D02Shape(unittest.TestCase):
@@ -2442,6 +2448,40 @@ class D02Documents(unittest.TestCase):
         self.assertIn("frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right)", documents)
         self.assertIn("ShellDocuments.Dump(json);", text(PROJECT / "D02" / "ShellJumble.cs"))
 
+    def test_the_services_exports_are_called_with_the_hosts_arguments(self):
+        # K2 P3: each export of services.rs has one call, whose form has as many arguments as the Rust function.
+        module = text(ROOT / "renderer" / "bridge" / "host" / "src" / "services.rs")
+        partial = text(PROJECT / "HostLibrary.Services.cs")
+        rust = {name: given.count(":") for name, given in
+                re.findall(r'extern "C" fn (m6h_[a-z_]+)\(\s*(.*?)\s*\) -> i32', module, re.S)}
+        self.assertEqual(set(rust), set(csharp_list("ServicesExports", "HostLibrary.Services.cs")))
+        forms = {**{name: types.count(",") + 1 for types, name in re.findall(r'<([^<>]*), int>\)_exports\["(m6h_[a-z_]+)"\]', partial)},
+                 **{name: 3 for name in re.findall(r'=> Named\(host, "(m6h_[a-z_]+)"', partial)}}
+        self.assertEqual(forms, rust)
+
+    def test_the_session_owns_the_documents_outside_sample_mode(self):
+        # K2 P3: the services' adapter answers for the rows, keeps the documents and says which are unsaved.
+        adapter = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("public string? Missing => null;", adapter)
+        self.assertIn("Solve = new SolveTexts(services);", adapter)
+        self.assertIn("if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)", adapter)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", documents)
+        # A change of the documents that no row of the solver's made leaves the panes where they are.
+        refresh = documents[documents.index("internal static void Refresh(bool forward)"):documents.index("internal static void Search(")]
+        self.assertLess(refresh.index("if (forward || PaneOf(set.Active) != shownPane)"), refresh.index("ShowActive(frame, set);"))
+        # A closed document's pane goes before the document shown is, and a switch of the tab waits for a text that the session refused.
+        self.assertLess(refresh.index("forward |= DropClosed(frame, set);"), refresh.index("if (forward || "))
+        switch = documents[documents.index("tabs.Activated += "):documents.index("tabs.TabMade = ")]
+        self.assertIn("if (sampleOn && !set.Activate(id)) return;", switch)
+        self.assertLess(switch.index("ShellAdapters.Services.Select(id) is { } why"), switch.index("ShowActive(frame, set);"))
+        self.assertIn("public string? Held() => _services?.Field.Held();", adapter)
+        # The session has each change of the field in the same event.
+        editor = text(PROJECT / "Editor" / "EditorPanel.cs")
+        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
+        self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
+        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
+
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
         self.assertIs(run.EXPECT["documents"], run.expect_documents)
@@ -2469,7 +2509,9 @@ class D02Session(unittest.TestCase):
         self.assertIn("_ when ShellSession.Handles(command) => ShellSession.Unavailable(command)", chrome)
         self.assertIn("case var session when ShellSession.Handles(session):", chrome)
         self.assertIn("ShellSession.Execute(frame, command, argument);", chrome)
-        self.assertIn("ShellSession.Describe(_live && _shown <= int.MaxValue ? (int)_shown : null);", chrome)
+        # K2 P2: the cell's revision is the open solve's, or none.
+        self.assertIn("ShellSession.Describe(Revision is { } known && known <= int.MaxValue ? (int)known : null);", chrome)
+        self.assertIn("private ulong? Revision => Feed.Shows(_shown);", chrome)
         # ADR-D03 A1: the History dock's one subscriber runs every row it raises, session.completion among them, through
         # ExecuteAt as the dock's press (tests/test_d03_a.py, class A1).
         history = chrome[chrome.index("history.Command += (command, argument)"):chrome.index("var find =")]
@@ -4067,7 +4109,8 @@ class D02TwistStallSF3(unittest.TestCase):
     def test_the_bind_holds_the_host_and_names_its_parts(self):
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
         bind = jumble[jumble.index("public static void Bind(string digests, long revision)"):jumble.index("private static void Rebind(")]
-        self.assertEqual(bind.count("_host?.Hold();"), 2)
+        self.assertEqual(bind.count("_host?.Hold();"), 3)  # Bind, Unknown and, at a switch of the solve (K2 P2), Unbind
+        self.assertEqual(bind.count("_host?.Release()"), 3)
         self.assertIn('Timed("flush", () => _host?.Release());', bind)
         self.assertLess(bind.index("_host?.Hold();"), bind.index("Feed.Adopt(JumbleFeed.Read(digests, revision));"))
         self.assertIn('return Kept(path, text => text, "record");', jumble)
@@ -4267,6 +4310,361 @@ class OverlayShellTests(unittest.TestCase):
         # A new layout's name and arrangement reach the frame without a restart.
         self.assertIn("public WorkspaceSet Workspaces { get; private set; }", frame)
         self.assertIn("Workspaces = next; dirty = true;", frame)
+
+
+class K2P2Lifecycle(unittest.TestCase):
+    """K2 P2, the shell's half: the solve's lifecycle reaches the host through one file, with the arguments that
+    lifecycle.rs takes, and a measured run opens and closes its session as it did. The rules themselves run in
+    tools/looklab/tests/K2P2Tests.cs."""
+
+    def setUp(self):
+        self.rust = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lifecycle.rs")
+        self.model = text(PROJECT / "SessionLifecycle.cs")
+        self.adapter = text(PROJECT / "ShellAdapters.Lifecycle.cs")
+        self.shell = text(PROJECT / "Shell.cs")
+
+    def test_each_row_sends_only_arguments_the_host_takes(self):
+        allowed = {row: set(re.findall(r'"([a-z]+)"', fields)) for row, fields in
+                   re.findall(r'"(session\.(?:new|resume|practice|reset))" => &\[(.*?)\]', self.rust)}
+        self.assertEqual(set(allowed), {"session.new", "session.resume", "session.practice", "session.reset"})
+        names = dict(re.findall(r'(New|Resume|Reset|Practice) = "(session\.[a-z]+)"', self.model))
+        request = self.model[self.model.index("private string Request("):self.model.index("private static string PracticeFolder(")]
+        sent = {row: set() for row in allowed}
+        for name, line in re.findall(r"case (New|Resume|Reset|Practice)\b[^\n]*?: (json[^\n]*)", request):
+            sent[names[name]].update(re.findall(r'WriteString\("([a-z]+)"', line))
+        for row in sent:
+            self.assertTrue(sent[row], row)
+            if row != "session.reset":
+                sent[row].add("menu")
+            if row != "session.resume":
+                sent[row].add("confirm")
+            self.assertLessEqual(sent[row], allowed[row], row)
+        self.assertIn('if (menu != null && command != Reset) json.WriteString("menu", menu);', request)
+        self.assertIn('if (command != Resume) json.WriteBoolean("confirm", true);', request)
+
+    def test_the_confirmation_is_the_solver_s_press(self):
+        # The one place that writes the confirmation is the request, and a request of a row that needs one is built only
+        # behind the press of the question's own button.
+        self.assertEqual(self.model.count('"confirm", true'), 1)
+        run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
+        self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
+                      'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
+        # Without that press only the row that needs none is sent: session.resume, and the solve that the start names.
+        self.assertIn("if (command is Resume or Exit)", run)
+        self.assertEqual(run.count("Send("), 1)
+        self.assertLess(run.index("Confirmed("), run.index("Send(command, given)"))
+        self.assertEqual(self.model.count(" Confirmed("), 2)
+        # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
+        confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
+        self.assertEqual(confirmed.count("Send("), 2)
+        self.assertEqual(self.model.count("Send("), 5)
+        self.assertIn("return Send(Resume, folder);", self.model)
+        self.assertEqual(self.model.count(".Choose("), 1)
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given)"))
+        # Each of the two sheets makes the press's event where its own yes is pressed.
+        self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
+        self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
+        self.assertIn("button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));", self.adapter)
+        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, "
+                      "UserEvent.Click(SessionLifecycle.QuestionInput))),", self.adapter)
+        asks = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("new(question.Answers[0], yes), left);", asks[asks.index("public void Asks("):asks.index("public void Switched()")])
+
+    def test_only_the_adapter_calls_the_lifecycle(self):
+        # The window writes no inventory of its own: the texts of a solve have one source, the host's documents, and the tabs of
+        # workspace.json could bring the same text back beside it (SessionLifecycle.cs).
+        for path in sorted(PROJECT.rglob("*.cs")):
+            if ".godot" in path.parts or path.name == "HostLibrary.Lifecycle.cs":
+                continue
+            source = text(path)
+            self.assertNotIn(".SessionInventory(", source, path.name)
+            if path.name != "ShellAdapters.Lifecycle.cs":
+                self.assertNotIn("ibrary.Lifecycle(", source, path.name)
+
+    def test_a_measured_run_keeps_its_start_and_its_close(self):
+        start = self.shell[self.shell.index("if (ShellAdapters.Lifecycle.Start(hostLibrary, _host) is { } started)"):]
+        self.assertLess(start.index("else if (withSession)"), start.index("hostLibrary.OpenSession(_host, puzzleCode, session!, menu!,"))
+        self.assertIn('var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";', self.adapter)
+        begins = self.model[self.model.index("public void Begins("):]
+        self.assertIn("if (measured) Runs = menu != null ? folder : null;", begins[:begins.index("\n    }")])
+        self.assertIn("public bool Durable => _lifecycle?.Open.IsOpen == true;", self.adapter)
+        # The switch is the launcher's, for every run that brings a session of its own: no folder and no file decides it.
+        launch = shell_module("launch")
+        self.assertIn("M600_MEASURED", launch.SHELL_VARIABLES)
+        self.assertNotIn("File.Exists(", begins[:begins.index("\n    }")])
+        disk = text(ROOT / "rust" / "c600-session" / "src" / "store.rs")
+        self.assertIn('const JOURNAL: &str = "journal";', disk)
+
+    def test_a_launch_opens_an_existing_solve_itself(self):
+        # The build, the launcher and the machine of ProductBuild's launches.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        started, lines = {}, []
+
+        class Process:
+            def wait(self):
+                return 0
+
+        def popen(arguments, cwd, env):
+            started.update(env=env)
+            return Process()
+
+        def run(*flags, start=popen):
+            return launch.main(["--out", str(temp / "run"), "--build", str(build), "--run-id", "r5", *flags],
+                               popen=start, out_stream=lines.append, machine=FakeMachine(),
+                               state=temp / "last-exit.json")
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("a refused launch started a process")
+        solve = temp / "my solve"
+        solve.mkdir()
+        # A folder without a journal is no solve, and a launch that brings a session of its own opens none.
+        self.assertEqual(run("--session", str(solve), start=refuse), 2)
+        self.assertEqual(lines[-1], "launch: --session: no solve in my solve (a solve's folder holds a journal)")
+        (solve / "journal").write_bytes(b"the solver's journal")
+        for flags in (["--cold-start"], launches.lx4, ["--sample", "--frame"]):
+            self.assertEqual(run("--session", str(solve), *flags, start=refuse), 2)
+            self.assertIn(f"{flags[0]} runs on a session of its own", lines[-1])
+        self.assertEqual(run("--session", str(build / "session-fixture" / "session"), start=refuse), 2)
+        self.assertIn("the build's own fixture", lines[-1])
+        self.assertFalse((temp / "run").exists())
+        # The shell gets the folder itself and no fixture, and nothing is copied.
+        self.assertEqual(run("--session", str(solve)), 0, lines)
+        self.assertEqual(started["env"]["M600_SESSION_DIR"], str(solve.resolve()))
+        self.assertNotIn("M600_SESSION_FIXTURE", started["env"])
+        self.assertTrue(started["env"]["M600_TWIST_MENU"])
+        # P2-03: only the frame can show what the host says about the solve, so the solve brings it.
+        self.assertEqual(started["env"]["M600_CHROME"], "1")
+        self.assertFalse((temp / "run" / "session").exists())
+        self.assertEqual((solve / "journal").read_bytes(), b"the solver's journal")
+        record = text(temp / "run" / "launch.json")
+        self.assertIs(json.loads(record)["existing_solve"], True)
+        self.assertNotIn("my solve", record)
+        self.assertIs(json.loads(text(temp / "run" / "startup.jsonl").splitlines()[0])["cold"]["fresh_session_copy"], False)
+        plain = launches.run_plain()
+        self.assertIs(json.loads(text(plain / "launch.json"))["existing_solve"], False)
+        self.assertTrue((plain / "session" / "journal").is_file())
+
+    def test_a_solver_s_start_brings_no_session(self):
+        # P2-16: the first solve is made in the window. The start gives the frame and the twist menu, which the host needs for a
+        # solve of either puzzle, and no folder and no fixture; every start with a session of its own says that it has one.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        started, lines = {}, []
+
+        class Process:
+            def wait(self):
+                return 0
+
+        def popen(arguments, cwd, env):
+            started.update(env=env)
+            return Process()
+
+        def run(name, *flags, start=popen):
+            return launch.main(["--out", str(temp / name), "--build", str(build), "--run-id", name, *flags],
+                               popen=start, out_stream=lines.append, machine=FakeMachine(), state=temp / "last-exit.json")
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("a refused launch started a process")
+        self.assertEqual(run("solver", "--solve"), 0, lines)
+        env = started["env"]
+        self.assertEqual((env["M600_CHROME"], env["M600_TWIST_MENU"]), ("1", str(build.resolve() / "menu" / "wj-I_a.json")))
+        for name in ("M600_SESSION_DIR", "M600_SESSION_FIXTURE", "M600_MEASURED", "M600_SAMPLE"):
+            self.assertNotIn(name, env)
+        self.assertFalse((temp / "solver" / "session").exists())
+        record = json.loads(text(temp / "solver" / "launch.json"))
+        self.assertEqual((record["solver_start"], record["existing_solve"], record["opened"]), (True, False, None))
+        self.assertIs(json.loads(text(temp / "solver" / "startup.jsonl").splitlines()[0])["cold"]["fresh_session_copy"], False)
+        # An existing solve is the solver's too, and any other start is a run that brings its own session.
+        solve = temp / "my solve"
+        solve.mkdir()
+        (solve / "journal").write_bytes(b"the solver's journal")
+        self.assertEqual(run("named", "--session", str(solve)), 0, lines)
+        self.assertNotIn("M600_MEASURED", started["env"])
+        for name, flags in (("plain", []), ("frame", ["--frame"]), ("jumble", ["--frame", "--puzzle", "jumble-on"]),
+                            ("sample", ["--frame", "--sample"]), ("d02", ["--frame", "--d02"])):
+            started.clear()
+            self.assertEqual(launch.main(["--out", str(temp / name), "--build", str(build), "--run-id", name, *flags],
+                                         popen=lambda arguments, cwd, env, **options: popen(arguments, cwd, env),
+                                         out_stream=lines.append, machine=FakeMachine(), state=temp / "last-exit.json"), 0, lines)
+            self.assertEqual((name, started["env"].get("M600_MEASURED")), (name, "1"))
+            self.assertEqual(started["env"]["M600_SESSION_DIR"], str((temp / name).resolve() / "session"))
+            self.assertIs(json.loads(text(temp / name / "launch.json"))["solver_start"], False)
+        # It goes with nothing that brings a session, and the puzzle is chosen where a solve is made.
+        for flags, says in ((["--session", str(solve)], "--session"), (["--cold-start"], "--cold-start"), (launches.lx4, "--lx4"),
+                            (["--sample", "--frame"], "--sample"), (["--puzzle", "jumble-on"], "when a solve is made")):
+            self.assertEqual(run("refused", "--solve", *flags, start=refuse), 2)
+            self.assertIn(says, lines[-1])
+            self.assertFalse((temp / "refused").exists())
+
+    def test_a_launch_records_what_was_opened(self):
+        # P2-06: the puzzle that a solve runs and whether it opened are the shell's to say, from the host's answer. The
+        # options are recorded as what the launch asked for, and the solve's folder is recorded nowhere.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        solve = temp / "my solve"
+        solve.mkdir()
+        (solve / "journal").write_bytes(b"the solver's journal")
+
+        def record(name, asked, row):
+            out = temp / name
+
+            class Process:
+                def wait(self):
+                    if row is not None:
+                        (out / "events.jsonl").write_text(json.dumps(row) + '\n{"t": "key"}\n', encoding="utf-8")
+                    return 0
+            self.assertEqual(launch.main(["--out", str(out), "--build", str(build), "--run-id", name, "--puzzle", asked,
+                                          "--session", str(solve)], popen=lambda arguments, cwd, env: Process(),
+                                         out_stream=lambda line: None, machine=FakeMachine(),
+                                         state=temp / "last-exit.json"), 0)
+            body = text(out / "launch.json")
+            self.assertNotIn("my solve", body)
+            return {key: json.loads(body)[key] for key in ("puzzle", "existing_solve", "opened")}
+
+        for ran, asked in (launch.PUZZLES, launch.PUZZLES[::-1]):
+            self.assertEqual(record("ran-" + ran, asked, {"t": "run", "puzzle": ran, "opened": ran}),
+                             {"puzzle": asked, "existing_solve": True, "opened": ran})
+        refused = {"puzzle": "jumble-on", "existing_solve": True, "opened": None}
+        self.assertEqual(record("refused", "jumble-on", {"t": "run", "puzzle": "jumble-on", "opened": None}), refused)
+        self.assertEqual(record("no-log", "jumble-on", None), refused)
+        self.assertEqual(record("other", "jumble-on", {"t": "run", "opened": str(solve)}), refused)
+        # The shell writes the row's field when a session is open and from the host's own answer.
+        log = text(PROJECT / "EventLog.cs")
+        self.assertIn('json.WriteString("opened", _opened);', log)
+        self.assertEqual(launch.EVENTS, re.search(r'const string FileName = "(.*?)";', log).group(1))
+        note = self.shell[self.shell.index("private void NoteSolve()"):]
+        note = note[:note.index("\n    }")]
+        self.assertIn("if (!_session || !ShellAdapters.Lifecycle.Durable ||", note)
+        self.assertLess(note.index("library.StateDigest(_host) == HostLibrary.Ok"), note.index("log.Opened("))
+        ready = self.shell[self.shell.index("public override void _Ready()"):self.shell.index("private void NoteSolve()")]
+        self.assertLess(ready.index("OpenChrome();"), ready.index("NoteSolve();"))
+
+    def test_a_solve_is_never_opened_without_the_frame(self):
+        # P2-03: the launcher says that the solve brings the frame, and a start without it leaves the solve closed.
+        help_line = re.search(r'"--session".*?help="(.*?)"\)', re.sub(r'"\s*\n\s*"', "", text(SHELL / "launch.py")), re.S)
+        self.assertTrue(help_line.group(1).endswith("; opens the frame too"), help_line.group(1))
+        start = self.adapter[self.adapter.index("public OpenedSession? Start("):self.adapter.index("public void Attach(")]
+        self.assertLess(start.index('if (folder != null && Named("M600_CHROME") != "1")'), start.index("GD.PushWarning("))
+        self.assertNotIn(".Start(", start)
+
+    def test_a_bad_close_is_told_before_the_quit(self):
+        begin = self.shell[self.shell.index("private void BeginClose()"):self.shell.index("private void FinishClose(bool answered)")]
+        self.assertLess(begin.index("if (!ShellAdapters.Services.Leaves(BeginClose))"), begin.index("HideWindow();"))
+        finish = self.shell[self.shell.index("private void FinishClose(bool answered)"):self.shell.index("private bool TellClose(")]
+        self.assertLess(finish.index("_log?.Correctness("), finish.index("if (TellClose(closed))"))
+        self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit("))
+        self.assertIn("var stays = closed.Code == HostLibrary.SessionRefused;", self.shell)
+
+
+class SolveState(unittest.TestCase):
+    """K2 P2, read 1: twice a surface kept something of the solve that was left. Each member of the window's classes that
+    could is named in renderer/shell/solve-state.json with what a switch does with it (tests/solve_state.py)."""
+
+    VERDICTS = ("cleared", "follows", "window", "texts", "sample", "value")
+
+    def setUp(self):
+        self.ledger = json.loads(text(SHELL / "solve-state.json"))
+        self.cleared = {path: entry.split(": ") for path, entry in self.ledger["cleared"].items()}
+
+    def unnamed(self, members):
+        """What the ledger does not name, and what it names that is not there."""
+        named = [(owner, name) for owner, names in self.cleared.values() for name in names.split()]
+        named += [(owner, name) for verdict in self.VERDICTS[1:]
+                  for owner, names in self.ledger[verdict].items() for name in names.split()]
+        self.assertEqual(sorted({one for one in named if named.count(one) > 1}), [], "named with two verdicts")
+        found = {(owner, name) for owner, names in members.items() for name in names}
+        return sorted(found - set(named)), sorted(set(named) - found)
+
+    def test_every_member_that_can_keep_a_solve_is_named(self):
+        self.assertEqual(tuple(self.ledger)[2:], self.VERDICTS)
+        new, gone = self.unnamed(solve_state.members())
+        self.assertEqual(new, [], "does the next solve still see these? Clear them, or name them as kept, in "
+                                  "renderer/shell/solve-state.json (the verdicts are in tests/solve_state.py)")
+        self.assertEqual(gone, [], "renderer/shell/solve-state.json names members that are gone")
+
+    def test_a_new_member_is_found(self):
+        head = "public static class ShellPick\n{"
+        source = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertEqual(source.count(head), 1)
+        added = """
+            private static (int Piece, ulong At)? _earlier;   // a field
+            private static readonly Dictionary<int, string> Kept = new() { [1] = "};" };
+            internal static string? Last { get; private set; } = $"{(true ? "a;" : "b")}";
+            private int one = 1, two;
+            private static readonly string[] Words = { "a" };
+            private static readonly int[] Selected = new int[4];
+            private const int Three = 3;
+            private static Func<int>? _asks;
+            private static Label? _label;
+            public static int Sum => Kept.Count + (Last == null ? 1 : 2);
+            public static event Action? Told;
+            private static int Twice(int value) { int local = value; return local * 2; }
+            private sealed class Inner { public List<int> Held { get; } = new(); }
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> Shared = new();
+            private static readonly PriorityQueue<int, long> Ranked = new();
+            private static readonly ImmutableArray<int> Fixed = ImmutableArray<int>.Empty;
+            private static readonly ConditionalWeakTable<object, string> Tagged = new();
+            private static readonly ObservableCollection<int> Watched = new();
+            private sealed class Captured(List<int> given, int turn = 0, string only = "", string unused = "")
+            {
+                public int Next() => given.Count + only.Length + turn++;
+            }
+        """
+        code = solve_state.blank(source.replace(head, head + added))
+        before = solve_state.blank(source)
+        new, _ = self.unnamed(solve_state.members(tuple(code if one == before else one for one in solve_state.project())))
+        self.assertEqual(new, [("ShellPick", name) for name in ("Fixed", "Kept", "Last", "Ranked", "Selected", "Shared", "Tagged",
+                                                                "Watched", "Words", "_earlier", "one", "two")]
+                         + [("ShellPick.Captured", "given"), ("ShellPick.Captured", "turn"), ("ShellPick.Inner", "Held")])
+
+    def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
+        self.assertEqual(solve_state.Reader().wrong(self.ledger), [], "renderer/shell/solve-state.json says of these what the "
+                                                                      "code does not do")
+
+    def test_a_wrong_entry_is_found(self):
+        # P2-19. An entry of the list that the code does not bear out: what the method only reads, what another one clears, and
+        # what a switch clears although it is named as kept.
+        def said(change):
+            ledger = json.loads(json.dumps(self.ledger))
+            change(ledger)
+            return solve_state.Reader().wrong(ledger)
+        forget = "JumbleHost.ForgetSolve > LocalCap.Forget"
+        self.assertEqual(said(lambda ledger: ledger["cleared"].update({forget: "LocalCap: Last Named Shown"})),
+                         [f"{forget}: LocalCap.Forget does not clear LocalCap.Named"])
+        marks = "ShellStatus.Switched > SolveMarks.Open"
+        self.assertEqual(said(lambda ledger: ledger["cleared"].update({marks: "SolveMarks: PositionsAt solve suspended"})),
+                         [f"{marks}: SolveMarks.Open does not clear SolveMarks.PositionsAt"])
+        self.assertEqual(said(lambda ledger: ledger["window"].update({"ShellCards": "_locations"})),
+                         ["ShellCards.Clear: ShellCards.Clear clears ShellCards._locations, which is named as window"])
+        self.assertEqual(said(lambda ledger: ledger["cleared"].update({"ShellPick.Retire > ShellSlice.Forget": "ShellSlice: Restyle"}))[0],
+                         "ShellPick.Retire > ShellSlice.Forget: ShellPick.Retire does not call ShellSlice.Forget")
+
+    def test_a_method_that_only_names_a_member_clears_nothing(self):
+        # P2-19. The same list over a source that keeps the member: read, compared, given back to itself, cleared on another
+        # object, or left to a method of the same name on another class.
+        def said(name, old, new):
+            source = text(next(PROJECT.rglob(name)))
+            self.assertEqual(source.count(old), 1, old)
+            before, after = solve_state.blank(source), solve_state.blank(source.replace(old, new))
+            return solve_state.Reader(tuple(after if one == before else one for one in solve_state.project())).wrong(self.ledger)
+        retire = ["ShellPick.Retire: ShellPick.Retire does not clear ShellPick._pickedHoverAt"]
+        for kept in ("Told(_pickedHoverAt);", "if (_pickedHoverAt == null) return;", "_pickedHoverAt = Later(_pickedHoverAt);",
+                     "_pickedHoverAt ??= null;", "Pending._pickedHoverAt = null;", ""):
+            with self.subTest(kept=kept):
+                old = "        _pickedHoverAt = null;\n        Clear();"
+                self.assertEqual(said("ShellPick.cs", old, f"        {kept}\n        Clear();"), retire)
+        self.assertEqual(said("ShellStatus.cs", "        Solve.Open(folder, practiceOf);", "        ShellTint.Open(folder, practiceOf);"),
+                         ["ShellStatus.Switched > SolveMarks.Open: ShellStatus.Switched does not call SolveMarks.Open",
+                          "ShellStatus.Switched > SolveMarks.Open > SolveMarks.Clear: ShellStatus.Switched does not call SolveMarks.Open"])
+
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")

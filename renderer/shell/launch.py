@@ -4,7 +4,7 @@
                                      [--puzzle jumble-off|jumble-on] [--lx4 --lx4-fixtures DIR]
                                      [--lx2-injection CHILD] [--editor] [--safe-mode] [--cold-start] [--dry-run]
                                      [--position X,Y] [--d02 [--d02-state ID] [--d02-fixture DIR] [--d02-script FILE]
-                                     [--d02-data DIR]]
+                                     [--d02-data DIR]] [--solve | --session DIR]
 
 The launcher recomputes every part of the product build (`build_product.verify`; default: the newest build under
 work/build/c9-product), creates the run folder `--out`, which must not exist yet, and starts the pinned Godot (the
@@ -48,6 +48,24 @@ runtime running at launch (read with EnumProcesses, never tasklist; a process th
 fresh session copy; and the seconds since the previous product exit, from `work/build/c9-product/last-exit.json`, which
 every launch rewrites when the shell exits, or null when there is none or it is from another boot (DRAFT: "this sign-in"
 read as "this boot").
+
+K2 P2: a launch that opens a fresh copy of a fixture sets `M600_MEASURED=1`: the shell runs that session by itself and
+cannot switch to another, which every measured run and the sample window rely on. The two starts below are the solver's
+and set none.
+
+`--solve` is the solver's start: the frame and the twist menu, with no session and no fixture. The window opens without a
+solve, and the solver makes one there (`session.new`, which asks for the puzzle) or resumes one (`session.resume`). It is
+refused with every flag that brings a session, and with `--puzzle jumble-on`: the puzzle is chosen when a solve is made.
+`launch.json` records it as `solver_start`.
+
+`--session DIR` is the same start with an existing solve, the one in DIR itself, a folder with the host's `journal`:
+`M600_SESSION_DIR` is DIR and the shell resumes the solve (SessionLifecycle.Begins), and what is turned stays in it. Both
+open the frame, as `--frame` does: only the frame can show what the host says about a solve. An existing solve runs its
+own puzzle, whatever `--puzzle` says. `--session` is refused with `--cold-start`, `--lx4` and `--lx2-injection`, which
+measure a fixture's copy, with `--sample`, and with `--d02-fixture` and `--d02-script`, which bring a session of their
+own. In `launch.json` `puzzle` and `existing_solve` are what the launch asked for and `opened` is what came of it: the
+puzzle of the session that the shell's start opened, from the shell's run row, or null when it opened none or left no
+log. The solve's folder is never recorded.
 
 Sample mode (B4a): `--sample` (with `--frame` only) adds `M600_SAMPLE=1`, which mounts ADR-D01's whole frame on sample
 data, marked by a "sample" chip: the strip, the rail, the draft line, the Library, the inspector's tiers, Problems,
@@ -102,18 +120,22 @@ import build_product  # noqa: E402
 
 FORMAT = "magic600-c9-launch-v1"
 RECORD = "launch.json"
+# The shell's event log (EventLog.FileName).
+EVENTS = "events.jsonl"
 SHELL_VARIABLES = ("M600_CORE_DLL", "M600_HOST_DLL", "M600_ASSETS", "M600_EVENTS_DIR", "M600_BUILD_IDENTITY",
                    "M600_RUN_ID", "M600_INPUT_ECHO", "M600_SESSION_DIR", "M600_TWIST_MENU", "M600_PUZZLE", "M600_LX4",
                    "M600_LX4_DLL", "M600_LX4_FIXTURES", "M600_SESSION_FIXTURE", "M600_RUNTIME",
                    "M600_EXIT_AT_FIRST_FRAME", "M600_LX2", "M600_CHROME", "M600_EDITOR", "M600_EDITOR_DLL",
                    "M600_D02", "M600_D02_STATE", "M600_D02_FIXTURE", "M600_D02_SCRIPT", "M600_D02_FOREGROUND",
-                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE")
+                   "M600_D02_DATA", "M600_SAMPLE", "M600_SAFE_MODE", "M600_MEASURED")
 # The file of an LX-4 fixture folder that the launcher checks and records (renderer/bridge/lx4's fixtures.rs).
 LX4_MANIFEST = "MANIFEST.json"
 # LX-2's fault variables, which the injection child reads at its start: a run starts with them unset, and only LX-2's
 # module sets them, in the shell's process.
 LX2_FAULT_VARIABLES = ("C600_LX2_CEILING", "C600_LX2_FAULT")
 SESSION = "session"
+# The file that makes a folder a solve's (rust/c600-session/src/store.rs).
+JOURNAL = "journal"
 # Charter E3's startup log (tools/perf/c9/cold_start.py) and the launcher's record of the previous exit.
 STARTUP_FORMAT = "magic600-c9-startup-v1"
 STARTUP = "startup.jsonl"
@@ -173,14 +195,41 @@ def d02_folder(d02: bool, fixture: Path | None) -> Path | None:
     return folder
 
 
+def solver_start(own: list[str], puzzle: str) -> None:
+    """LaunchError where the solver's start, which brings no session, stands beside one of `own`, the given flags that
+    bring one, or beside a puzzle: that is chosen when a solve is made."""
+    if own:
+        raise LaunchError(f"--solve opens the window without a session; {own[0]} brings one of its own")
+    if puzzle != PUZZLES[0]:
+        raise LaunchError("--solve: the puzzle is chosen when a solve is made, not with --puzzle")
+
+
+def solve_folder(session: Path | None, build: Path, own: list[str]) -> Path | None:
+    """The existing solve's folder, resolved; LaunchError for a folder without a journal, for the build's own fixture,
+    which a run never changes, or beside one of `own`, the given flags that bring a session of their own."""
+    if session is None:
+        return None
+    if own:
+        raise LaunchError(f"--session opens an existing solve; {own[0]} runs on a session of its own")
+    folder = session.resolve()
+    if not (folder / JOURNAL).is_file():
+        raise LaunchError(f"--session: no solve in {folder.name} (a solve's folder holds a {JOURNAL})")
+    if folder.is_relative_to(build):
+        raise LaunchError("--session: this is the build's own fixture, which every launch copies")
+    return folder
+
+
 def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, base: dict | None = None,
                 puzzle: str = PUZZLES[0], lx4: Path | None = None, cold_start: bool = False,
                 lx2_injection: Path | None = None, frame: bool = False, editor: bool = False,
-                d02: dict | None = None, sample: bool = False, safe_mode: bool = False) -> dict:
+                d02: dict | None = None, sample: bool = False, solve: Path | None = None,
+                no_session: bool = False, safe_mode: bool = False) -> dict:
     """The process environment: `base` (default: this process's) without any shell variable or LX-2 fault variable,
     then the launch's. `lx4` is LX-4's fixture folder, which turns its module on with the build's library.
     `lx2_injection` replaces the build's runtime with LX-2's injection child. `editor` turns the editor panel on
-    with the build's editor library. `d02` holds the D02 variables of a watched start (B4)."""
+    with the build's editor library. `d02` holds the D02 variables of a watched start (B4). `solve` is an existing
+    solve's folder, which the shell opens itself instead of a fixture's copy; `no_session` starts it without any. Every
+    other run is measured: it has a fixture's copy and cannot switch."""
     env = {key: value for key, value in (os.environ if base is None else base).items()
            if key.upper() not in SHELL_VARIABLES + LX2_FAULT_VARIABLES}
     env.update({"M600_CORE_DLL": str(build / build_product.CORE_DLL), "M600_HOST_DLL": str(build / build_product.HOST_DLL),
@@ -211,6 +260,12 @@ def environment(product: dict, build: Path, out: Path, run_id: str, echo: bool, 
         env.update({"M600_D02": "1", **d02})
         if "M600_D02_FIXTURE" in d02:
             env["M600_SESSION_FIXTURE"] = d02["M600_D02_FIXTURE"]
+    if solve is None and not no_session:
+        env["M600_MEASURED"] = "1"
+        return env
+    del env["M600_SESSION_FIXTURE"], env["M600_SESSION_DIR"]
+    if solve is not None:
+        env["M600_SESSION_DIR"] = str(solve)
     return env
 
 
@@ -359,6 +414,16 @@ def seal(out: Path, run: dict, process_start: int) -> None:
     body.unlink(missing_ok=True)
 
 
+def opened(out: Path) -> str | None:
+    """The puzzle of the session that the shell's start opened (its run row, EventLog.cs), or None when it says none."""
+    try:
+        with (out / EVENTS).open(encoding="utf-8") as stream:
+            puzzle = json.loads(stream.readline()).get("opened")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return puzzle if puzzle in PUZZLES else None
+
+
 def position_ok(position: str) -> bool:
     parts = position.split(",")
     return len(parts) == 2 and all(part.lstrip("-").isdigit() for part in parts)
@@ -416,8 +481,14 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                         help="play this D02 script in the shell, which then quits; needs --d02")
     parser.add_argument("--d02-data", type=Path, metavar="DIR",
                         help="the data folder a data-only reload reads (the watch command's); needs --d02")
+    parser.add_argument("--session", type=Path, metavar="DIR",
+                        help="open the existing solve in this folder, not a copy of the build's session fixture; "
+                             "opens the frame too")
+    parser.add_argument("--solve", action="store_true",
+                        help="the solver's start: the frame without a session, where a solve is made or resumed")
     parser.add_argument("--dry-run", action="store_true", help="check and print; create and start nothing")
     args = parser.parse_args(argv)
+    args.frame = args.frame or args.session is not None or args.solve
     try:
         build = args.build.resolve() if args.build else build_product.newest()
         if build is None:
@@ -459,6 +530,13 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
             script = args.d02_script.resolve()
             if not script.is_file():
                 raise LaunchError(f"--d02-script: no file {script.name}")
+        own = [flag for flag, given in (
+            ("--cold-start", args.cold_start), ("--lx4", args.lx4), ("--lx2-injection", child is not None),
+            ("--sample", args.sample), ("--d02-fixture", d02_fixture is not None),
+            ("--d02-script", script is not None)) if given]
+        solve = solve_folder(args.session, build, own)
+        if args.solve:
+            solver_start(own + (["--session"] if solve is not None else []), args.puzzle)
         out = check_out(args.out)
         run_id = args.run_id or run_id_now()
         arguments = command(product, build, out, args.resolution, args.position)
@@ -473,7 +551,8 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                    if value}
         env = environment(product, build, out, run_id, args.echo, puzzle=args.puzzle, lx4=fixtures,
                           cold_start=args.cold_start, lx2_injection=child, frame=args.frame, editor=args.editor,
-                          d02=d02, sample=args.sample, safe_mode=args.safe_mode)
+                          d02=d02, sample=args.sample, solve=solve, no_session=args.solve,
+                          safe_mode=args.safe_mode)
     except (LaunchError, build_product.ProductError, OSError) as error:
         out_stream(f"launch: {error}")
         return 2
@@ -490,8 +569,9 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
     machine = machine or Machine()
     out.mkdir(parents=True)
     try:
-        shutil.copytree(build / build_product.fixture_session(args.puzzle) if d02_fixture is None
-                        else d02_fixture / SESSION, out / SESSION)
+        if solve is None and not args.solve:
+            shutil.copytree(build / build_product.fixture_session(args.puzzle) if d02_fixture is None
+                            else d02_fixture / SESSION, out / SESSION)
     except OSError as error:
         out_stream(f"launch: the session fixture did not copy: {error}")
         return 2
@@ -514,7 +594,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
     code = process.wait()
     record_exit(machine, state)
     seconds = round(time.monotonic() - clock, 3)
-    cold = {"new_process": True, "no_product_process_at_launch": not running, "fresh_session_copy": True,
+    cold = {"new_process": True, "no_product_process_at_launch": not running, "fresh_session_copy": solve is None and not args.solve,
             "seconds_since_previous_exit": gap}
     seal(out, {"t": "run", "format": STARTUP_FORMAT, "run_id": run_id, "build_identity": product["identity"],
                "qpc_frequency": frequency, "synthetic": False, "cold": cold}, process_start)
@@ -530,6 +610,7 @@ def main(argv: list[str] | None = None, popen=subprocess.Popen, out_stream=print
                                          "sha256": injection_record(d02_fixture / D02_FIXTURE)["sha256"]},
                                      "script": None if script is None else injection_record(script),
                                      "data_reload": args.d02_data is not None},
+                                 "existing_solve": solve is not None, "solver_start": args.solve, "opened": opened(out),
                                  "cold_start": args.cold_start, "command": sanitized(arguments, build, out),
                                  "started_utc": started.strftime("%Y-%m-%dT%H:%M:%SZ"), "seconds": seconds,
                                  "exit_code": code}, indent=2) + "\n")

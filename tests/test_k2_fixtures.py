@@ -124,7 +124,7 @@ class Fixtures(unittest.TestCase):
 
     def test_every_task_is_made_or_names_its_missing_packages(self):
         self.assertEqual(sorted([*self.records, *self.missing]), sorted(TASKS["order"]))
-        self.assertLessEqual({"M1", "M3", "M4", "M6", "M7", "M8", "M11"}, set(self.records))
+        self.assertLessEqual({"M1", "M3", "M4", "M6", "M7", "M8", "M9", "M10", "M11"}, set(self.records))
         for name, needs in self.missing.items():
             self.assertTrue(needs, name)
             self.assertLessEqual({row["package"] for row in needs}, set(check.PACKAGES), name)
@@ -162,6 +162,39 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(moves["practice"]["moves"], ["opening", *moves["solve"]["moves"]])
         self.assertEqual(len(copied["committed"]), self.records["M6"]["history"])
 
+    def test_the_files_of_the_research_session_lie_beside_the_solve(self):
+        self.assertEqual([name for name, record in self.records.items() if record["documents"]], ["M9", "M10"])
+        folder = self.folder / "one" / "M9"
+        files = {path.relative_to(folder / "files").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                 for path in (folder / "files").rglob("*") if path.is_file()}
+        self.assertEqual({row["name"]: row["sha256"] for row in self.records["M9"]["documents"]}, files)
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["files", "session"], "the script opens the research")
+        operands = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items()}
+        self.assertLessEqual({operands["manifest"], *operands["members"], *operands["inputs"].values()}, set(files))
+
+    def test_the_two_logs_lie_beside_the_solve_and_differ_in_one_digit(self):
+        folder = self.folder / "one" / "M10"
+        files = {path.relative_to(folder / "files").as_posix(): path.read_bytes()
+                 for path in (folder / "files").rglob("*") if path.is_file()}
+        self.assertEqual({row["name"]: row["sha256"] for row in self.records["M10"]["documents"]},
+                         {name: hashlib.sha256(log).hexdigest() for name, log in files.items()})
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["files", "session"], "no solve that made them is left")
+        operands = {name: spec["value"] for name, spec in BY_TASK["M10"]["operands"].items() if spec["given_by"] == "fixture"}
+        # In the program a file's name begins with the name of the folder that the solver opened.
+        logs = {f"files/{name}": log for name, log in files.items()}
+        self.assertEqual(set(operands.values()), set(logs))
+        # Neither what the solver is told nor the time of a file says which log is which.
+        self.assertEqual(self.records["M10"]["named"], {"the two logs": "files/log-1.c600log and files/log-2.c600log"})
+        self.assertEqual(len({(folder / name).stat().st_mtime for name in logs}), 1)
+        damaged, good = logs[operands["damaged"]], logs[operands["good"]]
+        self.assertEqual((len(damaged), sum(one != other for one, other in zip(damaged, good))), (len(good), 1))
+        bad, record = json.loads(damaged), json.loads(good)
+        states = [log["payload"]["log"]["saved"]["state"].pop("sha256") for log in (bad, record)]
+        self.assertNotEqual(*states)
+        self.assertRegex(states[0], r"\A[0-9a-f]{64}\Z")
+        self.assertEqual(states[1], record["payload"]["log"]["history"]["moves"][-1]["post"]["sha256"])
+        self.assertEqual(bad, record, "nothing but the state that the log records for its end")
+
     def test_the_solver_of_the_practice_task_is_told_both_boundaries(self):
         prompt = check.marked((check.HERE / "solver_prompt.md").read_text(encoding="utf-8"), "prompt")
         task = next(task for task in TASKS["tasks"] if task["id"] == "M6")
@@ -189,6 +222,9 @@ class Fixtures(unittest.TestCase):
             "X": f"pc{operands['X']:04}", "Z": f"pc{operands['Z']:04}",
             "the two buffer places": f"p{operands['A']:04} and p{operands['B']:04}"})
         self.assertEqual(self.records["M11"]["named"], {"this control": "Unlock orbit"})
+        given = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items() if spec["given_by"] == "fixture"}
+        self.assertEqual(self.records["M9"]["named"], {
+            "the archive manifest": given["manifest"], "the claim files": ", ".join(given["members"])})
 
     def test_the_locked_orbit_comes_first_in_the_certified_order(self):
         atlas = json.loads((ROOT / "assets" / "seed_atlas.json").read_text(encoding="utf-8"))
@@ -208,8 +244,8 @@ class Fixtures(unittest.TestCase):
             for operand, spec in script["operands"].items():
                 if spec["given_by"] == "script":
                     with self.subTest(task=name, operand=operand):
-                        ty, value = spec["type"], spec["value"]
-                        said = f"{check.NOUNS[ty].split('|')[0]} {value}" if ty in check.NOUNS else str(value)
+                        value, noun = spec["value"], check.NOUNS.get(spec["type"], operand.rsplit(".", 1)[-1]).split("|")[0]
+                        said = f"{noun} {value}" if isinstance(value, int) else str(value)
                         planted = copy.deepcopy(record)
                         planted["named"]["a hint"] = said
                         self.assertIn(f"{script['id']} {operand}", fixtures.leaks(BY_TASK[name], planted))
@@ -233,6 +269,19 @@ class Fixtures(unittest.TestCase):
             planted = copy.deepcopy(record)
             planted["named"]["a hint"] = said
             self.assertEqual(fixtures.leaks(BY_TASK["M3"], planted), [], said)
+
+    def test_the_part_that_a_file_plays_is_a_hint(self):
+        # The program's list has every file, and the task names the claim files itself; no text may single out another one.
+        record, inputs = self.records["M9"], BY_TASK["M9"]["operands"]["inputs"]["value"]
+        named = {inputs[role]: role for role in inputs if inputs[role] in BY_TASK["M9"]["operands"]["members"]["value"]}
+        self.assertEqual(set(named.values()), {"jams"})
+        for role, name in inputs.items():
+            planted = copy.deepcopy(record)
+            planted["named"]["a hint"] = f"use {name}"
+            self.assertEqual(fixtures.leaks(BY_TASK["M9"], planted), [] if name in named else ["B9 inputs"], role)
+        planted = copy.deepcopy(record)
+        planted["documents"][0]["name"] = f"the {BY_TASK['M9']['operands']['checker']['value']} table"
+        self.assertEqual(fixtures.leaks(BY_TASK["M9"], planted), ["B9 checker"])
 
     def test_an_incomplete_answer_makes_no_record(self):
         made = {"task": "M1", "session": "M1/session", "puzzle": "jumble-off", "state_digest": "0" * 64, "history": 0,

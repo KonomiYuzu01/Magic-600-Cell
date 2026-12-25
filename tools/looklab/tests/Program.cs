@@ -469,6 +469,11 @@ internal static partial class Program
         tests.AddRange(K2P1Tests());
         // K2 packages C1 and C2: the customisation overlay in the shell.
         tests.AddRange(K2C1Tests());
+        // K2 wiring package P2: the solve's lifecycle in the window.
+        tests.AddRange(K2P2Tests());
+        // K2 wiring package P3: the session's documents, recorder and views in the window.
+        tests.AddRange(K2P3ModelTests());
+        tests.AddRange(K2P3Tests());
         // K2 wiring package P7-05: cap cell notation and named repair columns.
         tests.AddRange(K2P7NameTests());
         int passed = 0, failed = 0, skipped = 0;

@@ -444,7 +444,7 @@ impl Table {
 }
 
 /// The stored rows the command layer builds itself; no entry serves them.
-const LAYER_ROWS: [&str; 34] = [
+const LAYER_ROWS: [&str; 40] = [
     "operation.preview",
     "operation.execute",
     "operation.preview.cancel",
@@ -452,6 +452,12 @@ const LAYER_ROWS: [&str; 34] = [
     "session.redo",
     crate::layer::LAYOUT_UNDO_ROW,
     crate::layer::LAYOUT_REDO_ROW,
+    crate::layer::history::ROW,
+    crate::layer::solving::TARGET_ROW,
+    crate::layer::solving::APPEND_ROW,
+    crate::layer::solving::EDIT_ROW,
+    crate::view::VIEW_OPEN_ROW,
+    crate::view::VIEW_CLOSE_ROW,
     crate::layer::EXPLORE_ROW,
     crate::layer::PARTIAL_UNDO_ROW,
     crate::layer::ONE_KEY_ROW,

@@ -13,11 +13,14 @@
 //!   `c600-archive` and the check runs it made through R8's job adapter. No row is answered by running language code
 //!   (KN5.5); the command layer gains no edge (ONE.48). [`Host::read`] gives the panel a row's answer with charter D2's
 //!   state: current, pending, stale (naming the revision it was computed at), or an error (ONE.12).
-//! - [`files`]: the host's file grant. `file` rows read and write only granted files (PS3.17, LB5.18).
+//! - [`files`]: the host's file grant (`file` rows read and write only granted files, PS3.17, LB5.18) and the saved
+//!   bytes a session keeps in its folder for a reopen, once the host is told where ([`Host::restore`]).
 //!
 //! H-08's `session.branch.select` and `job.stop` stay as H-08 has them ([`rows::H08_ROWS`]): the panel invokes them,
-//! and the research host serves neither. A running check or reproduction stops through the handle of
-//! [`Host::stopper`], the job's cooperative cancellation (KN7.6).
+//! and the research host serves neither. `job.stop` ends a queued or a running job in the command layer. A running check or
+//! reproduction also stops at its next charge through the handle of [`Host::stopper`], the job's cooperative
+//! cancellation (KN7.6). A job that `job.stop` ended before [`Host::finish`] reports it publishes nothing, so the earlier
+//! results stay.
 //!
 //! # The human-solve boundary
 //!
@@ -49,7 +52,12 @@
 //!   group's preflight, and only its reports enter the group's evidence, under a key of the group's statement scoped to
 //!   the run's pinned input (`crate::evidence::admit`).
 //! - Records written, each under R8's provenance block: `research.run/<sha256 of the run record>` holds the run
-//!   record's FP.5 text and its reports' FP.5 text, and `research.reproduction/<same>` DET.7's latest answer for it.
+//!   record's FP.5 text, its reports' FP.5 text, the claim group it was asked for and its number in the session, and
+//!   `research.reproduction/<same>` DET.7's latest answer for it.
+//! - A reopen ([`Host::restore`]) reads and validates the listed imports again, and lists the recorded runs. A recorded run
+//!   is no evidence: its reading is open, it has no verdict and no report, and it enters no evidence word, until
+//!   `research.run.reproduce` runs it again from the kept bytes with an equal payload. Nothing runs again by itself. A file
+//!   grant is a capability of one launch, so a reopened session holds none.
 //! - A certificate or input of `research.check.run` names a granted member of a published import, stated by the
 //!   corpus manifest's digest, or else a granted file, stated by its own bytes. `research.obligation.export`'s
 //!   `statement` is a typed StatementId; its body is a granted file with that SHA-256, or none, which the translator
@@ -62,9 +70,9 @@
 //!
 //! # Not built
 //!
-//! - The host keeps its imports, runs and exports in memory. After a reopen the workspace records hold every run and
-//!   reproduction, but the host does not read them back yet, and it serves its rows again as every host does.
-//! - `session.branch.select` and `job.stop` are the command layer's; it does not build `job.stop` today.
+//! - The host keeps its exports in memory, and after a reopen it lists none; the written files stay. It does not read the
+//!   recorded reproductions back either: a recorded run shows one once it is reproduced again.
+//! - `session.branch.select` is the command layer's, which does not build it: it answers `KN5:input.row_not_built`.
 //!
 //! Tests: `tests/panel.rs`, the headless driver, and `tests/obligation_export.rs`, the export row's checks. R10 has no
 //! indexed conformance test of its own (LP5 plan, section 5); their markers name the parts they run of R8's and R9's
@@ -86,7 +94,9 @@ pub mod host;
 pub mod rows;
 mod wire;
 
+/// The exact engines a [`Host`] runs its checks on.
+pub use c600_checkers::engines::Loaded;
 pub use files::Grant;
-pub use host::{Host, Read, D2};
+pub use host::{Computed, Host, Read, ANSWERS, D2};
 pub use rows::{palette, table, PanelRow, DELTA, H08_ROWS, MODULE, ROWS};
 pub use wire::invoke;

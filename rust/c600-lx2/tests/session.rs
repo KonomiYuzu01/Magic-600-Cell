@@ -53,6 +53,37 @@ fn the_control_commits_three_words_and_a_reopen_replays_its_state() {
     assert!(c.journal.len() >= 3, "three commits are journaled: {:?}", c.journal);
 }
 
+/// P8-59: a session that opens for reading only is no session: at the start of a trial the trial does not run, and at
+/// its end the trial agrees with nothing.
+#[test]
+fn a_reopen_in_read_only_recovery_is_no_reopen() {
+    let c = control("recovery");
+    // The first record is the new session's own; the second is the epoch of its opening.
+    c600_session::command_store::fail_journal_sync(2, false);
+    let first = run("recovery-first", Trial::Control);
+    let Observed::Other(why) = &first.observed else { panic!("{first:#?}") };
+    assert!(why.starts_with("no session: ") && why.contains("was made, but it is not open"), "{why}");
+    // The epoch of the reopen comes after every record of the trial.
+    c600_session::command_store::fail_journal_sync(c.journal.len() + 1, false);
+    let last = run("recovery-last", Trial::Control);
+    assert_eq!((&last.observed, &last.journal, &last.state, last.open), (&c.observed, &c.journal, &c.state, true));
+    assert_eq!(last.replayed, None);
+    assert!(!last.agrees(&c));
+}
+
+/// Rule 3, P8-58: a trial's session is a solve, so it does not start inside research, whole or not.
+#[test]
+fn no_trial_starts_inside_a_research_session() {
+    let above = common::fresh("inside-research");
+    std::fs::create_dir_all(above.join("research")).unwrap();
+    std::fs::write(above.join("research/session"), b"research-0").unwrap();
+    let folder = above.join("trial");
+    let trial = run_session_trial(&common::runtime(), &common::kernel(), &folder, Trial::Control);
+    assert!(trial.observed.describe().contains("LG3:capability.grant_mismatch"), "{trial:#?}");
+    assert!(std::fs::read_dir(&above).unwrap().map(|entry| entry.unwrap().file_name()).eq(["research"]));
+    std::fs::remove_dir_all(&above).unwrap();
+}
+
 #[test]
 fn each_fault_leaves_the_journal_and_the_state_of_the_control_and_the_session_open() {
     let c = control("faults");

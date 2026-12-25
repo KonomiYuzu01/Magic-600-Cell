@@ -274,11 +274,21 @@ DOCUMENT_ROWS = "d03-d-document-rows"
 ROWS = (("file.document.new", "log", "New document"), ("file.document.open", "census.6cs", "Open document"),
         ("file.document.save", None, "Save document"), ("file.document.save_as", "copy.6cs", "Save document as"),
         ("file.document.compile", None, "Compile document"), ("file.document.close", None, "Close document"))
-DOCUMENT_ROWS_STEPS = ["start", "wait 3000 ms"] + [f"command {row} {argument}" if argument else f"command {row}"
-                                                   for row, argument, _label in ROWS]
-# The shell's reason outside sample mode (ShellDocuments.Waiting). The rows wait for LP4's document services and
-# K2's wiring (ADR-D01.84); the screen names neither (the outside review's T-4, 8 December 2026).
-WAITING = "the document services are not in this build yet"
+# K2 P3: outside sample mode the rows are the open session's. Each step of the script with what the frame says after it, by the
+# row's label for a refusal, and whether the log that the first row makes is open then. None: the compile's job may still run.
+# The console test K2P3TheRowsScriptSaysWhatTheSessionSays runs the same steps against the same words.
+MADE_LOG = "untitled-1"
+DOCUMENT_ROWS_SAID = (
+    ("wait 3000 ms", None, False),
+    ("command file.document.new log", "opened Untitled log 1", True),
+    ("command file.document.open census.6cs", "Open document: " "`census.6cs` is not a file of an open folder", True),
+    ("command file.document.save", "Save document: " "never saved \u00b7 use Save as", True),
+    ("command file.document.save_as copy.6cs", "Save document as: " "the destination names another kind of document", True),
+    ("command file.document.compile", None, True),
+    ("wait 1000 ms", "compiled clean", True),
+    ("command file.document.close", "Close document: " "unsaved changes \u00b7 save or discard before closing", True),
+    ("command file.document.close discard", "closed Untitled log 1", False))
+DOCUMENT_ROWS_STEPS = ["start"] + [do for do, _said, _open in DOCUMENT_ROWS_SAID]
 
 
 def frame_lines(dump: dict) -> list[str]:
@@ -349,9 +359,9 @@ def expect_compile_key(dumps: list[dict], source: dict, state: str | None) -> li
 
 
 def expect_document_rows(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """D9 outside sample mode (ADR-D03.44, .2): each of the table's six document rows is offered and refuses with the
-    one reason, that the document services are not in this build yet, said with the row's label; no row opens, closes or
-    compiles a document, so the tabs and their lamps stay as the window opened with them."""
+    """D9 outside sample mode (ADR-D03.44, .2; K2 P3): each of the table's six document rows is offered and does what the
+    open session does, or says the session's own reason with the row's label. The log that the first row makes is the one
+    document beside the session until the last row closes it, and its lamp is lit by its compile alone."""
     if [dump.get("do") for dump in dumps] != DOCUMENT_ROWS_STEPS:
         return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
     problems = []
@@ -359,12 +369,15 @@ def expect_document_rows(dumps: list[dict], source: dict, state: str | None) -> 
         problems.append("the document rows' script runs in sample mode")
     for i, dump in enumerate(dumps):
         problems += lamp_problems(i, dump)
-    opened = lamps(dumps[1])
-    for i, (row, _argument, label) in enumerate(ROWS, start=2):
-        if not any(f"{label}: {WAITING}" in line for line in frame_lines(dumps[i])):
-            problems.append(f"step {i}: {row} does not refuse with K2's reason: {frame_lines(dumps[i])!r}")
-        if lamps(dumps[i]) != opened:
-            problems.append(f"step {i}: {row} changed the documents: {lamps(dumps[i])!r}")
+    compiled = DOCUMENT_ROWS_STEPS.index("wait 1000 ms")
+    for i, (do, said, is_open) in enumerate(DOCUMENT_ROWS_SAID, start=1):
+        if said is not None and not any(said in line for line in frame_lines(dumps[i])):
+            problems.append(f"step {i}: after {do!r} the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+        # The compile's own step may show the lamp before its answer or after it.
+        lit = ["Clean"] if i >= compiled else ["NotCompiled", "Clean"] if i == compiled - 1 else ["NotCompiled"]
+        found = lamps(dumps[i])
+        if not (found in [{"session": None, MADE_LOG: lamp} for lamp in lit] if is_open else found == {"session": None}):
+            problems.append(f"step {i}: after {do!r} the documents are {found!r}")
     return problems
 
 

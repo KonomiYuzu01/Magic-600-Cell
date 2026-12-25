@@ -3,32 +3,40 @@
 //! it before the record's word is previewed (KN5.26, BND.84, BND.85). It lists a block's parts that the host keeps,
 //! which the layer keeps with the action that writes the record, and it admits a record's word with the part blocks
 //! the session keeps as well as its own (CT-BND-27; LP2 draft).
+//!
+//! Admission reads policy table version 1 (overlay OV-5; K2 P3), the reading of the owner's boundary of 6 December 2026:
+//! the word of the solver's own tool, or of a fork of a built-in tool, is admitted as a preview that names its source; an
+//! imported or unknown author's word and research output are refused at any depth of the word's parts; and a picked word
+//! takes the class of its list's producer. The output of a tool-authoring run stays refused: such a run is not held to
+//! the base tier, and its `propose` is a capture that no engine preview follows (BND.60).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use c600_command::{CommandLayer, Error, Provenance, Store, Table};
-use c600_run::boundary::{admit_preview, Pins, Store as RunStore};
+use c600_command::{CommandLayer, Error, PickOrigin, Provenance, Store, Table};
+use c600_module::HostPolicy;
+use c600_run::boundary::{self, admit_preview_under, BoundaryPolicy, Pins, Store as RunStore};
 use c600_run::provenance::{self, field};
 
 use crate::tool;
 
 /// The provenance reader of a host of these tools. [`Provenance::check`] reads a block with
-/// `c600_run::provenance::read`; [`Provenance::admit`] is `c600_run::boundary::admit_preview` over the block and the
-/// blocks the host keeps, under the pins the policy in force holds, and [`Provenance::admit_kept`] reads the part
-/// blocks the session keeps as well. Clones share the kept blocks, so a host keeps a run's blocks through its clone
-/// after the layer took the reader.
+/// `c600_run::provenance::read`; [`Provenance::admit`] is `c600_run::boundary::admit_preview_under` policy table version
+/// 1 over the block and the blocks the host keeps, under the pins the policy in force holds, and
+/// [`Provenance::admit_kept`] reads the part blocks the session keeps as well. Clones share the kept blocks, so a host
+/// keeps a run's blocks through its clone after the layer took the reader.
 #[derive(Clone, Debug)]
 pub struct Reader {
     pins: Pins,
-    /// Only the store's blocks are read: preview admission resolves parts by content digest.
+    policy: Arc<BoundaryPolicy>,
+    /// Only the store's blocks and pick records are read, each by its content digest.
     kept: Arc<Mutex<RunStore>>,
 }
 
 impl Reader {
-    /// A reader under `pins` that keeps no block yet.
+    /// A reader under `pins` and policy table version 1 that keeps no block yet.
     pub fn new(pins: Pins) -> Reader {
-        Reader { pins, kept: Arc::default() }
+        Reader { pins, policy: Arc::new(HostPolicy::v1().boundary()), kept: Arc::default() }
     }
 
     /// Keeps block bytes, readable or not, under their content digest (PS1.33) and returns the digest, so that a word
@@ -37,18 +45,71 @@ impl Reader {
         self.kept().keep(block)
     }
 
-    /// Keeps every block a run's store holds: the blocks of the run's inputs and of what it proposed or stored.
-    /// Kept blocks are never dropped.
+    /// Keeps every block a run's store holds, the blocks of the run's inputs and of what it proposed or stored, and its
+    /// pick records. Kept blocks and records are never dropped.
     pub fn keep_run(&self, run: &RunStore) {
         let mut kept = self.kept();
         for (digest, block) in &run.blocks {
             kept.blocks.entry(*digest).or_insert_with(|| block.clone());
+        }
+        for (digest, record) in &run.picks {
+            kept.picks.entry(*digest).or_insert_with(|| record.clone());
         }
     }
 
     fn kept(&self) -> MutexGuard<'_, RunStore> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    /// `answer` over the blocks and the pick records the host keeps, with the part blocks the session keeps (`kept`),
+    /// each under the digest of its own bytes whatever its key in `kept`.
+    fn over<T>(&self, kept: &BTreeMap<String, String>, answer: impl FnOnce(&RunStore) -> T) -> T {
+        let held = self.kept();
+        if kept.is_empty() {
+            return answer(&held);
+        }
+        let mut store = RunStore { blocks: held.blocks.clone(), picks: held.picks.clone(), ..RunStore::default() };
+        for part in kept.values() {
+            store.keep(part.as_bytes());
+        }
+        answer(&store)
+    }
+}
+
+/// Whether the word of `block`, or one it took in, was picked from a list and `store` has no record of the pick. A
+/// reopened session has none: the journal keeps a word's part blocks, and no frozen record kind has room for a
+/// `c600-pick` record beside them (K2 P3), so such a word is refused until its tool runs and the solver picks again.
+fn pick_lost(block: &[u8], store: &RunStore) -> bool {
+    let (mut seen, mut pending) = (BTreeSet::new(), vec![block]);
+    while let Some(bytes) = pending.pop() {
+        let Ok(read) = provenance::read(bytes) else { continue };
+        if field::pick_record(&read).is_some_and(|record| !store.picks.contains_key(&record)) {
+            return true;
+        }
+        let parts = field::parts(&read).into_iter().filter(|part| seen.insert(*part));
+        pending.extend(parts.filter_map(|part| store.blocks.get(&part).map(Vec::as_slice)));
+    }
+    false
+}
+
+/// Refuses a word that a tool-authoring run made, or that took one in at any depth, whoever wrote the tool. Policy table
+/// version 1 admits the author class, but the boundary's point 1 counts a module as the solver's own tool only when it
+/// calls the base tier alone, which a tool-authoring run does not check, and BND.60 gives such a run no preview, a
+/// built-in tool's included. `store` holds every part: the version's own admission passed before.
+fn no_authoring_run(block: &[u8], store: &RunStore) -> Result<(), Error> {
+    let (mut seen, mut pending) = (BTreeSet::new(), vec![("the word's block".to_owned(), block.to_vec())]);
+    while let Some((what, bytes)) = pending.pop() {
+        let Ok(read) = provenance::read(&bytes) else { continue };
+        if field::producer(&read) == "program" && field::profile(&read) == "tool_authoring" {
+            let detail = format!("{what} is the output of a tool-authoring run, which prepares no preview (BND.60)");
+            return Err(Error::new(c600_command::code::NOT_GRANTED, detail));
+        }
+        for part in field::parts(&read).into_iter().filter(|part| seen.insert(*part)) {
+            let what = format!("part {}", provenance::hex(&part));
+            pending.extend(store.blocks.get(&part).map(|bytes| (what, bytes.clone())));
+        }
+    }
+    Ok(())
 }
 
 impl Provenance for Reader {
@@ -61,8 +122,8 @@ impl Provenance for Reader {
     }
 
     /// Preview admission of a record's word in a solving session (KN5.26), the only profile of this host: the word's
-    /// block and every part, read recursively from the blocks the host keeps, refused with `admit_preview`'s code and
-    /// detail.
+    /// block and every part, read recursively from the blocks the host keeps, refused with `admit_preview_under`'s code
+    /// and detail.
     fn admit(&self, block: &[u8]) -> Result<(), Error> {
         self.admit_kept(block, &BTreeMap::new())
     }
@@ -84,29 +145,33 @@ impl Provenance for Reader {
     }
 
     /// [`Provenance::admit`] with the part blocks the session keeps (`kept`) as well as the host's: a part is read
-    /// from either, each block under the digest of its own bytes whatever its key in `kept`, and a part that neither
-    /// holds reads `unknown` and fails closed (BND.21, BND.85).
+    /// from either, and a part that neither holds reads `unknown` and fails closed (BND.21, BND.85).
     fn admit_kept(&self, block: &[u8], kept: &BTreeMap<String, String>) -> Result<(), Error> {
-        let held = self.kept();
-        let admitted = if kept.is_empty() {
-            admit_preview(block, &held, &self.pins)
-        } else {
-            let mut store = RunStore::default();
-            store.blocks.clone_from(&held.blocks);
-            for part in kept.values() {
-                store.keep(part.as_bytes());
-            }
-            admit_preview(block, &store, &self.pins)
-        };
-        admitted.map_err(|refusal| Error::new(refusal.code, refusal.detail))
+        self.over(kept, |store| {
+            admit_preview_under(block, store, &self.pins, &self.policy).map_err(|refusal| {
+                let again = if pick_lost(block, store) { "; run its tool and pick again" } else { "" };
+                Error::new(refusal.code, format!("{}{again}", refusal.detail))
+            })?;
+            no_authoring_run(block, store)
+        })
+    }
+
+    /// The producer of the list a picked word was picked from, as admission resolves it, so that the word's preview
+    /// names its source (BND.85; OV-5's decision 9).
+    fn pick_origin(&self, block: &[u8], kept: &BTreeMap<String, String>) -> Option<PickOrigin> {
+        match self.over(kept, |store| boundary::pick_origin(block, store, &self.policy))? {
+            boundary::PickOrigin::Producer(bytes) => String::from_utf8(bytes).ok().map(PickOrigin::Producer),
+            boundary::PickOrigin::ObjectSet => Some(PickOrigin::ObjectSet),
+        }
     }
 
     /// The block of a recording's conversion (EV4.23, BND.24; LP4-9 draft), under the first contract the pins hold:
     /// target `draft` is the solver's own word, a `manual` block; target `source` is a program's, the generated module
-    /// (its source text's SHA-256) with entry `replay`, profile `solving` and `read_state: no`, which BND.84 refuses at
-    /// preview in a solving session. Both list every contributing word's block in `parts` by content digest, and the
-    /// reader keeps those blocks, so admission reads them (BND.85). A target with no source text, or `draft` with one,
-    /// is refused with `KN5:input.argument_form`; pins with no contract with `KN5:input.row_not_built`.
+    /// (its source text's SHA-256) with entry `replay`, author `own`, profile `solving` and `read_state: no`. Its record
+    /// holds the module's text and no word, so no draft previews it. Both list every contributing word's block in
+    /// `parts` by content digest, and the reader keeps those blocks, so admission reads them (BND.85). A target with no
+    /// source text, or `draft` with one, is refused with `KN5:input.argument_form`; pins with no contract with
+    /// `KN5:input.row_not_built`.
     fn assemble(&self, target: &str, source: Option<&str>, parts: &[String]) -> Result<String, Error> {
         let Some(contract) = self.pins.contracts.first().cloned() else {
             return Err(Error::new(c600_command::code::ROW_NOT_BUILT, "the reader's pins hold no contract"));

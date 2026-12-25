@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use c600_command::macros::macro_record;
 use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status};
@@ -13,13 +14,15 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Step, PIECES, SLOTS};
+use c600_session::disk::FsDisk;
 use c600_shell_host::fixture;
-use c600_shell_host::research::{self, Research};
-use c600_shell_host::results::Refusal;
-use c600_shell_host::turns::{Head, Puzzle, Turns};
+use c600_shell_host::overlay;
+use c600_shell_host::services::SAVES;
+use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
 
 use crate::ej::{load_ej_entry, load_menu_file, EJ_TASKS};
 use crate::heights::{max_height, LeftHeights};
+use crate::host::Host;
 
 pub const TASKS: [&str; 11] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
 
@@ -29,25 +32,68 @@ pub fn is_ej_task(task: &str) -> bool {
 
 /// The rows that a start state cannot do without, each with its package. A row leaves this list when the recipe of its
 /// task is written in [`make`].
-const NEEDS: [(&str, &str, &str); 7] = [
-    ("M2", "work.layout.set", "C2"),      // the saved layout
-    ("M2", "view.open", "P3"),            // the history view in it
-    ("M5", "workspace.set", "P3"),        // the draft as the solver keeps it
-    ("M5", "operation.phase.edit", "P5"), // the draft in the work area
-    ("M9", RESEARCH, "P8"),
-    ("M10", "file.log.export", "P3"),    // the good log
-    ("M10", "file.document.open", "P9"), // the program's list with the two logs
+const NEEDS: [(&str, &str, &str); 2] = [
+    ("M2", "work.layout.set", "C2"), // the saved layout
+    ("M2", "view.open", "P3"),       // the history view in it
 ];
-/// Not a row of the solve: the research session is one of its own.
-const RESEARCH: &str = "the research session";
+
+/// What M9's research session is granted beside the pinned menu, each file under its name in the checkout: the archive's
+/// manifest, the four members that the task's claim files are, and what else the claim's binding asks for before its check
+/// may run (`c600-archive`, edition 1). The Rust test compares the list with that binding.
+const GRANTED: [&str; 20] = [
+    "work/experiments/language-lx/envelope-facts/MANIFEST.json",
+    "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+    "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json",
+    "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json",
+    "research/jumbling/restoration/16-six-jams/jams.json",
+    "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json",
+    "assets/manifest.json",
+    "assets/model.npz",
+    "assets/primitives.npz",
+    "research/jumbling/exact.py",
+    "research/jumbling/fixtures/wj.py",
+    "research/jumbling/sim/__init__.py",
+    "research/jumbling/sim/kernel.py",
+    "research/jumbling/sim/kplus.py",
+    "research/jumbling/sim/model.py",
+    "research/jumbling/sim/regions.py",
+    "research/jumbling/sim/state.py",
+    "research/jumbling/sim/twists.py",
+    "research/jumbling/theory/trees.py",
+    "research/jumbling/witness.py",
+];
+/// The name of the pinned menu among them. The checkout has it only as a part of the twist menu file.
+const GRANTED_MENU: &str = "fixtures/wj-I_a.menu.json";
 
 /// The orbit that M3's solver works on, and the locked one, which comes before it in the certified order: O6 is the first
 /// of `assets/seed_atlas.json`'s stages. The library's other seed is O25's, a word of the same length as O33's.
 const ORBIT: i64 = 33;
 const LOCKED: i64 = 6;
 const OTHER: i64 = 25;
+/// The layer that M5's solver looks at, by its cell and its number (`filter.cell` and `filter.layer` of the reference).
+const LAYER: (i64, i64) = (1, 2);
+/// The letters of M5's scramble.
+const SCRAMBLE: usize = 100;
 /// The library's names. They say nothing about what a macro does.
 const NAMES: [&str; 3] = ["first", "second", "third"];
+
+/// M10's two logs, the damaged one first. The names do not say which it is.
+const LOGS: [&str; 2] = ["log-1.c600log", "log-2.c600log"];
+/// The preferences of M10's solve: a look as the window stores one (`Appearance.Store` of tools/looklab/app/Chrome). No line
+/// is the shipped default; only the theme is the one that the window starts with where Windows is set to light.
+const LOOK: &str = "theme=paper\ndensity=comfortable\nscale=1.25\ncontrast=high\nscene=inspecting\ncharacter=other\n\
+    motion=reduced\nrewards=off\nknob.paper.accentHue=310\nknob.paper.blackLevel=0.04\nknob.paper.contrast=1.1\n\
+    knob.paper.gridIntensity=0.8\nknob.paper.tone=-0.02";
+/// The script that M10's solver has not saved.
+const UNSAVED: &str = "\
+edition \"6cs-1\";
+module notes requires [];
+
+# The orbits that I have finished. I add each one by hand.
+export fn finished() -> List<Nat> effects [] {
+    return list<Nat>();
+}
+";
 
 /// What every start state is made with.
 pub struct Maker<'a> {
@@ -55,6 +101,8 @@ pub struct Maker<'a> {
     pub exact: Arc<Exact>,
     pub menu: &'a Path,
     pub words: PathBuf,
+    /// The checkout that the assets are in.
+    pub root: &'a Path,
 }
 
 /// A finished start state.
@@ -66,6 +114,8 @@ pub struct Start {
     pub prepared: Vec<Value>,
     pub locks: Vec<i64>,
     pub library: Vec<Value>,
+    /// The files beside the session, `files/<name>` each.
+    pub documents: Vec<Value>,
     /// The operands of the reference script that only the start state fixes.
     pub operands: Vec<(&'static str, Value)>,
     /// For EJ tasks: the exact off-lattice piece count and left-height histogram.
@@ -104,9 +154,23 @@ struct Solve<'a> {
 }
 
 impl<'a> Solve<'a> {
-    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle) -> Result<Solve<'a>, String> {
-        let exact = maker.exact.clone();
-        let turns = Turns::open_with(maker.kernel.clone(), || Ok(exact), folder, maker.menu, puzzle)?;
+    /// The session of `part` (a task, or a copy beside it) in `folder`. Two makings of it have to be equal. So its name
+    /// comes from `part`, where the program draws one at random; and it is made on a disk that is given to it, so it stays
+    /// in its first command epoch, where one that the program makes is opened again under a random epoch.
+    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle, part: &str) -> Result<Solve<'a>, String> {
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let disk = FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?;
+        let opening = Opening {
+            kernel: maker.kernel.clone(),
+            exact: Box::new(|| Ok(maker.exact.clone())),
+            folder,
+            menu_file: maker.menu,
+            overlay: None,
+            gate: &gate,
+            disk: None,
+        };
+        let name = c600_digest::sha256_hex(format!("start state {part}").as_bytes());
+        let turns = Turns::create_on(opening, puzzle, Box::new(disk), &name)?;
         let mut solve = Solve { maker, turns, prepared: Vec::new() };
         if puzzle == Puzzle::JumbleOn {
             solve.note("jumble.on", vec![])?; // the opening commits it
@@ -151,12 +215,18 @@ impl<'a> Solve<'a> {
         found.map(|item| item as u64).ok_or_else(|| format!("no such turn at cap {cap} in the pinned menu"))
     }
 
-    /// One live turn whose word is the generator `letter`.
-    fn turn(&mut self, letter: i64) -> Result<(), String> {
+    /// The cap of the generator `letter`, and the item of the pinned menu there whose word it is.
+    fn letter_item(&mut self, letter: i64) -> Result<(usize, u64), String> {
         let cap = (letter.unsigned_abs() as usize - 1) / 2;
         let item = self.item(cap, |exact, twist| {
             twist.kidx.and_then(|k| exact.kplus.a4_word(cap, k)).is_some_and(|word| word == [letter])
         })?;
+        Ok((cap, item))
+    }
+
+    /// One live turn whose word is the generator `letter`.
+    fn turn(&mut self, letter: i64) -> Result<(), String> {
+        let (cap, item) = self.letter_item(letter)?;
         let menu = self.turns.pinned_menu()?;
         let binding = Binding {
             request: menu_request(&menu.identity, &menu.order, item),
@@ -217,6 +287,7 @@ impl<'a> Solve<'a> {
             prepared: self.prepared,
             locks,
             library,
+            documents: vec![],
             operands,
             off: None,
             heights: None,
@@ -230,18 +301,13 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
     if needs.is_empty() {
         return Ok(Vec::new());
     }
-    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff)?.turns.palette()?;
+    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff, "scratch")?.turns.palette()?;
     let entries = palette.get("entries").and_then(Value::as_array).ok_or("the palette has no entries")?;
     let mut missing = Vec::new();
     for &&(_, what, package) in &needs {
-        let code = if what == RESEARCH {
-            research::jobs(&Research::default()).err().map(|Refusal { code, .. }| code.to_owned())
-        } else {
-            let entry = entries.iter().find(|entry| entry.get("row").and_then(Value::as_str) == Some(what));
-            let entry = entry.ok_or_else(|| format!("the command table has no row `{what}`"))?;
-            entry.get("unavailable").and_then(Value::as_str).map(str::to_owned)
-        };
-        if let Some(code) = code {
+        let entry = entries.iter().find(|entry| entry.get("row").and_then(Value::as_str) == Some(what));
+        let entry = entry.ok_or_else(|| format!("the command table has no row `{what}`"))?;
+        if let Some(code) = entry.get("unavailable").and_then(Value::as_str) {
             missing.push(json::object([("needs", text(what)), ("package", text(package)), ("code", text(code))]));
         }
     }
@@ -253,26 +319,36 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
     Ok(missing)
 }
 
-/// Makes the start state of `task` in `folder/session`, and what else it needs beside that.
-pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
+/// Makes the start state of `task` in `folder/session`, and what else it needs beside that. `host` has no solve open.
+pub fn make(maker: &Maker, host: &Host, task: &str, folder: &Path) -> Result<Start, String> {
     let session = folder.join(fixture::SESSION);
-    let start = |puzzle| Solve::new(maker, &session, puzzle);
+    let start = |puzzle| Solve::new(maker, &session, puzzle, task);
     match task {
         "M1" | "M4" | "M7" => start(Puzzle::JumbleOff)?.end(vec![], vec![], vec![]),
         "M3" => home_block(start(Puzzle::JumbleOff)?),
+        "M5" => scrambled(start(Puzzle::JumbleOff)?),
         "M6" => {
             practice(maker, &folder.join("practice"))?;
             three_turns(start(Puzzle::JumbleOff)?)
         }
         "M8" => {
-            let file = std::fs::read(maker.menu).map_err(|error| format!("the twist menu file: {error}"))?;
-            let file = json::parse(&file).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))?;
+            let file = menu_file(maker)?;
             let records = file.get("journal").and_then(|journal| journal.get("records")).and_then(Value::as_array);
             let records = records.filter(|records| records.len() >= 2).ok_or("the twist menu file has no journal")?;
             let mut solve = start(Puzzle::JumbleOn)?;
             records[..2].iter().try_for_each(|record| solve.menu_turn(record))?;
             solve.end(vec![], vec![], vec![])
         }
+        // The solve, and beside it the files that the reference grants its research session. That session is not made here:
+        // each one has a random identity, so no two makings would be equal, and the reference opens an empty one, which the
+        // program makes itself.
+        "M9" => {
+            let mut solve = start(Puzzle::JumbleOff)?;
+            solve.turn(1)?;
+            let documents = granted(maker, &folder.join("files"))?;
+            Ok(Start { documents, ..solve.end(vec![], vec![], vec![])? })
+        }
+        "M10" => two_logs(host, folder, start(Puzzle::JumbleOff)?),
         "M11" => three_turns(start(Puzzle::JumbleOff)?),
         task if is_ej_task(task) => {
             let (menu, _) = load_menu_file(&maker.exact, maker.menu)?;
@@ -301,6 +377,7 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
                 prepared: solve.prepared,
                 locks: vec![],
                 library: vec![],
+                documents: vec![],
                 operands: vec![],
                 off: Some(off),
                 heights: Some(heights),
@@ -308,6 +385,112 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
         }
         _ => Err(format!("{task} has no recipe")),
     }
+}
+
+fn menu_file(maker: &Maker) -> Result<Value, String> {
+    let file = std::fs::read(maker.menu).map_err(|error| format!("the twist menu file: {error}"))?;
+    json::parse(&file).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))
+}
+
+/// Writes the files of M9's research session to `folder`, and answers the name and the digest of each.
+fn granted(maker: &Maker, folder: &Path) -> Result<Vec<Value>, String> {
+    let menu = menu_file(maker)?.get("menu").ok_or("the twist menu file has no menu")?.canonical().into_bytes();
+    let mut documents = Vec::new();
+    for name in GRANTED.into_iter().chain([GRANTED_MENU]) {
+        let failed = |error: std::io::Error| format!("the granted file {name}: {error}");
+        let bytes =
+            if name == GRANTED_MENU { menu.clone() } else { std::fs::read(maker.root.join(name)).map_err(failed)? };
+        let file = folder.join(name);
+        std::fs::create_dir_all(file.parent().unwrap_or(folder)).map_err(failed)?;
+        std::fs::write(&file, &bytes).map_err(failed)?;
+        documents.push(document(name, &bytes));
+    }
+    Ok(documents)
+}
+
+fn document(name: &str, bytes: &[u8]) -> Value {
+    json::object([("name", text(name)), ("sha256", text(c600_digest::sha256_hex(bytes)))])
+}
+
+/// Sends `row` to the host's solve, and answers its receipt once it has ended. It must take effect.
+fn ended(host: &Host, row: &str, args: Value) -> Result<Value, String> {
+    let sent = host.invoke(row, &args)?;
+    let command = sent.get("command").ok_or_else(|| format!("`{row}` has no command"))?;
+    let end = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < end {
+        host.pump()?;
+        let answer = host.receipts()?;
+        let mut receipts = answer.get("receipts").and_then(Value::as_array).into_iter().flatten();
+        if let Some(receipt) = receipts.find(|receipt| receipt.get("command") == Some(command)) {
+            let done = receipt.get("code") == Some(&Value::Null);
+            return done.then(|| receipt.clone()).ok_or_else(|| format!("`{row}`: {}", receipt.canonical()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Err(format!("`{row}` does not end"))
+}
+
+/// M10: the solve after one turn, with preferences and an unsaved script, and beside it two logs of another solve. The
+/// program writes all of that, on solves in `folder/making`, which does not stay: a solve that the program has opened has a
+/// random epoch in its journal, so no two makings of it are equal. What the program writes beside the journal has no epoch,
+/// so the start state gets those two files from a copy of itself, byte for byte.
+fn two_logs(host: &Host, folder: &Path, mut solve: Solve) -> Result<Start, String> {
+    let (maker, making) = (solve.maker, folder.join("making"));
+    let failed = |error: std::io::Error| format!("the files beside the solve: {error}");
+    let part = |value: &Value, key: &str| value.get(key).cloned().ok_or_else(|| format!("the host names no {key}"));
+    solve.turn(5)?;
+    let start = solve.end(vec![], vec![], vec![])?;
+
+    let (session, copy) = (folder.join(fixture::SESSION), making.join("copy"));
+    crate::copy(&session, &copy).map_err(failed)?;
+    let status = host.resume(&copy, maker.menu)?;
+    let Value::Object(mut inventory) = part(&status, "inventory")? else { return Err("no inventory".to_owned()) };
+    inventory.insert("preferences".to_owned(), text(LOOK));
+    let inventory = [("revision", part(&status, "revision")?), ("inventory", Value::Object(inventory))];
+    host.session_inventory(&json::object(inventory))?;
+    let receipt = ended(host, "file.document.new", json::object([("kind", text("script"))]))?;
+    let Value::Object(mut mark) = part(&receipt, "document")? else { return Err("no new document".to_owned()) };
+    mark.retain(|key, _| ["document", "number", "edit", "sha256", "file"].contains(&key.as_str()));
+    let expect = json::object([("opening", part(&receipt, "opening")?), ("document", Value::Object(mark))]);
+    let edited = host.edit_document_on(&expect, UNSAVED)?;
+    if edited.get("sha256") != Some(&text(c600_digest::sha256_hex(UNSAVED.as_bytes()))) {
+        return Err(format!("the script was not taken: {}", edited.canonical()));
+    }
+    host.close()?;
+    std::fs::create_dir(session.join(SAVES)).map_err(failed)?;
+    for written in [Path::new("workspace.json"), &Path::new(SAVES).join("session.c600log")] {
+        std::fs::copy(copy.join(written), session.join(written)).map_err(failed)?;
+    }
+
+    let (other, files) = (making.join("other"), folder.join("files"));
+    let mut another = Solve::new(maker, &other, Puzzle::JumbleOff, "M10 log")?;
+    [1, 2].into_iter().try_for_each(|letter| another.turn(letter))?;
+    drop(another);
+    std::fs::create_dir(&files).map_err(failed)?;
+    host.resume(&other, maker.menu)?;
+    let granted = part(&host.open_folder(&files)?, "folder")?;
+    let destination = format!("{}/{}", granted.as_str().ok_or("the folder has no name")?, LOGS[1]);
+    let export = [("history", "session"), ("format", "c600log"), ("destination", &destination)];
+    ended(host, "file.log.export", json::object(export.map(|(name, value)| (name, text(value)))))?;
+    host.close()?;
+    std::fs::remove_dir_all(&making).map_err(failed)?;
+
+    let good = std::fs::read(files.join(LOGS[1])).map_err(failed)?;
+    let bad = damaged(&good)?;
+    std::fs::write(files.join(LOGS[0]), &bad).map_err(failed)?;
+    Ok(Start { documents: vec![document(LOGS[0], &bad), document(LOGS[1], &good)], ..start })
+}
+
+/// `log` with another first digit in the state that it records for its end. Its last turn records the same state before.
+fn damaged(log: &[u8]) -> Result<Vec<u8>, String> {
+    let record = json::parse(log).map_err(|error| format!("the exported log is not JSON: {error:?}"))?;
+    let state = ["payload", "log", "saved", "state", "sha256"].iter().try_fold(&record, |value, key| value.get(key));
+    let state = state.and_then(Value::as_str).ok_or("the exported log records no state")?;
+    let place =
+        log.windows(state.len()).rposition(|bytes| bytes == state.as_bytes()).ok_or("the state is not there")?;
+    let mut damaged = log.to_vec();
+    damaged[place] = if log[place] == b'0' { b'1' } else { b'0' };
+    Ok(damaged)
 }
 
 /// The word [1, 2, 5] as three live turns. A practice copy replays live turns and no word (P2, `lifecycle::practice`).
@@ -318,7 +501,7 @@ fn three_turns(mut solve: Solve) -> Result<Start, String> {
 
 /// The copy that `session.practice` starts from: a session with the same turns, and the record that P2 reads there.
 fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
-    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff)?;
+    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff, "practice")?;
     [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
     let (puzzle, committed) = (solve.turns.puzzle(), solve.turns.committed().to_vec());
     let record = json::object([
@@ -331,6 +514,45 @@ fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
     ]);
     std::fs::write(folder.join(fixture::RECORD), record.canonical() + "\n")
         .map_err(|error| format!("the practice copy's record: {error}"))
+}
+
+/// M5: a fixed legal scramble, committed as one word. The named piece lies in the layer that the task looks at, and the
+/// reference's turn takes it out of there, so what was true before the turn is wrong after it. The piece has one sticker, so
+/// one cell and one layer. No orbit is locked: every turn moves every orbit, so a lock refuses each single turn.
+fn scrambled(mut solve: Solve) -> Result<Start, String> {
+    let kernel = solve.maker.kernel.clone();
+    let refused = |refusal: c600_kernel::Refusal| format!("{}: {}", refusal.code, refusal);
+    let letter = |n: usize| {
+        let drawn = c600_digest::sha256_hex(format!("M5 scramble {n}").as_bytes());
+        let drawn = u32::from_str_radix(&drawn[..8], 16).map_err(|error| error.to_string())?;
+        let letter = 1 + (drawn >> 1) as i32 % c600_kernel::GENERATORS as i32;
+        Ok(if drawn & 1 == 0 { letter } else { -letter })
+    };
+    solve.word(&(0..SCRAMBLE).map(letter).collect::<Result<Vec<i32>, String>>()?)?;
+
+    let state = solve.turns.state()?;
+    let layer = kernel.layer_members(LAYER.0, LAYER.1).map_err(refused)?.pieces;
+    let inside = |place: Option<usize>| place.is_some_and(|place| layer.contains(&place));
+    let all: Vec<i64> = (0..PIECES as i64).collect();
+    let places = kernel.positions(&state, &all).map_err(refused)?;
+    let one_sticker = |orbit: i32, home: &[i32]| i64::from(orbit) == ORBIT && home.len() == 1;
+    let named =
+        places.iter().find(|place| one_sticker(place.orbit, &place.home) && !place.solved() && inside(place.position));
+    let named = named.ok_or("no scrambled piece of the orbit lies in the layer")?.piece as i64;
+    for letter in 1..=c600_kernel::GENERATORS as i64 {
+        let turn = kernel.word(&[letter]).map_err(refused)?;
+        let Derivation::Derived(after) =
+            kernel.derive(&state, &turn, &ProtectedSet::none()).map_err(|error| format!("the kernel: {error:?}"))?
+        else {
+            return Err("a turn is refused without a lock".to_owned());
+        };
+        if !inside(kernel.positions(&after.state, &[named]).map_err(refused)?[0].position) {
+            let (cap, item) = solve.letter_item(letter)?;
+            let [cap, item] = [cap as i64, item as i64].map(Value::Int);
+            return solve.end(vec![], vec![], vec![("Q", Value::Int(named)), ("T.cap", cap), ("T.rotation", item)]);
+        }
+    }
+    Err("no turn takes the piece out of the layer".to_owned())
 }
 
 /// M3: a library of three macros, a locked orbit, and the inverse of a certified star of [`ORBIT`], so that one star

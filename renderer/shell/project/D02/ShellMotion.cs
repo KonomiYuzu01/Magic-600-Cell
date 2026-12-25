@@ -34,6 +34,15 @@ internal static class ShellMotion
         if (!waiting && Keys.Active is null && Keys.Count > 0) Callable.From(Drain).CallDeferred();
     }
 
+    /// <summary>K2 P2: the host runs another session. The keys that waited for an answer or a sweep of the earlier one were
+    /// pressed in that solve: they are not sent to this one.</summary>
+    internal static void Forget()
+    {
+        Posted = 0;
+        Keys.Forget();
+        _send = null;
+    }
+
     internal static void KeyPosted(bool staticMotion)
     {
         Posted++;

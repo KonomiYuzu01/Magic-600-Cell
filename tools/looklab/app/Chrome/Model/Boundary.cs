@@ -220,4 +220,12 @@ public sealed class RepairStage
 
     // Removes the span under an index, whole.
     public int Remove(int index) => Word.Remove(index);
+
+    // K2 P2: another solve is open. The word, the picks that made it and the last refusal were the earlier one's.
+    public void Forget()
+    {
+        records.Clear(); Refusal = null;
+        Word.Clear();
+        Safe.Raise(Changed);
+    }
 }

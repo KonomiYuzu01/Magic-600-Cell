@@ -26,16 +26,22 @@ public static partial class ShellGrip
     private static Func<ulong> _adopted = () => 0;
     private static Func<bool> _canClick = () => false;
     private static Func<IEnumerable<GripPane>> _panes = () => Array.Empty<GripPane>();
+    private static Func<bool> _follow = () => false;
     private static GripLayer? _layer;
     private static byte[]? _rings;
 
+    /// <summary><paramref name="follow"/> makes the change to the solve that the host has open, where that is another one now
+    /// (Shell.FollowSolve): the host ends the keys on their way before it answers about the grip.</summary>
     internal static void Connect(HostLibrary library, IntPtr host, CorePlaces places, Func<ulong> adopted,
-        Func<bool> canClick, Func<IEnumerable<GripPane>> panes)
+        Func<bool> canClick, Func<IEnumerable<GripPane>> panes, Func<bool> follow)
     {
-        (_library, _host, _places, _adopted, _canClick, _panes) = (library, host, places, adopted, canClick, panes);
-        if (library.GripReport(host) == HostLibrary.Ok)
+        (_library, _host, _places, _adopted, _canClick, _panes, _follow) = (library, host, places, adopted, canClick, panes, follow);
+        var report = library.GripReport(host) == HostLibrary.Ok ? library.Answer(host) : null;
+        // The change has dropped this grip (Drop), and the solve that is open now gets its own.
+        if (follow()) return;
+        if (report is not null)
         {
-            using var answer = JsonDocument.Parse(library.Answer(host));
+            using var answer = JsonDocument.Parse(report);
             Model.Set(answer.RootElement);
         }
     }
@@ -45,6 +51,16 @@ public static partial class ShellGrip
         FocusLost();
         _library = null;
         _host = IntPtr.Zero;
+    }
+
+    /// <summary>K2 P2: the solve whose grip this was is not open any more, or it runs the base puzzle now: no view and no
+    /// keycap shows its marks. The shell connects the grip again where the solve that is open has one.</summary>
+    public static void Drop()
+    {
+        Disconnect();
+        Model.Clear();
+        // The layer asks for its drawing only while the model is ready, so the last marks are taken away here.
+        _layer?.QueueRedraw();
     }
 
     public static void Attach(JumbleHost host, ChromeFrame frame)
@@ -91,10 +107,11 @@ public static partial class ShellGrip
             cap = selected!.Value;
         }
         if (!execute) return null;
+        var (told, refused) = Report(library);
+        if (refused != null) return refused;
         if (pickedRevision is ulong revision)
         {
-            if (library.GripReport(_host) != HostLibrary.Ok) return library.LastError(_host);
-            using var report = JsonDocument.Parse(library.Answer(_host));
+            using var report = JsonDocument.Parse(told);
             if (report.RootElement.GetProperty("revision").GetUInt64() != revision)
                 return "Pick a sticker at the current revision";
         }
@@ -106,12 +123,25 @@ public static partial class ShellGrip
     /// the act of grip.select, without a text to read. Returns why the grip did not follow, or null.
     /// </summary>
     public static string? Select(int cap, int frame) =>
-        _library is not { } library || !Model.Ready ? GripFrame.NeedsSession : Take(library, cap, frame);
+        _library is not { } library || !Model.Ready ? GripFrame.NeedsSession
+            : Report(library).Refused ?? Take(library, cap, frame);
+
+    /// <summary>K2 P2: the grip's report ends the keys on their way, so a grip is set after it in the solve that it was asked
+    /// for in, or not at all.</summary>
+    private static (string Told, string? Refused) Report(HostLibrary library)
+    {
+        var read = library.GripReport(_host) == HostLibrary.Ok;
+        var told = read ? library.Answer(_host) : library.LastError(_host);
+        return (told, _follow() ? SessionRows.OtherSession : read ? null : told);
+    }
 
     private static string? Take(HostLibrary library, int cap, int frame)
     {
-        if (library.GripSet(_host, (uint)cap, (uint)frame) != HostLibrary.Ok) return library.LastError(_host);
-        using var answer = JsonDocument.Parse(library.Answer(_host));
+        var set = library.GripSet(_host, (uint)cap, (uint)frame) == HostLibrary.Ok;
+        var told = set ? library.Answer(_host) : library.LastError(_host);
+        if (_follow()) return SessionRows.OtherSession;
+        if (!set) return told;
+        using var answer = JsonDocument.Parse(told);
         Model.Set(answer.RootElement);
         return null;
     }
@@ -240,7 +270,9 @@ public static partial class ShellGrip
     public static void Dump(Utf8JsonWriter json)
     {
         if (_library is not { } library || library.GripReport(_host) != HostLibrary.Ok) return;
-        using var answer = JsonDocument.Parse(library.Answer(_host));
+        var told = library.Answer(_host);
+        if (_follow()) return;
+        using var answer = JsonDocument.Parse(told);
         var report = answer.RootElement;
         json.WriteStartObject("grip");
         Model.Dump(json);

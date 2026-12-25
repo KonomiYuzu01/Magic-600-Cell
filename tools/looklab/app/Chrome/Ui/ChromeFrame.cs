@@ -199,6 +199,13 @@ public sealed partial class ViewFrame : PanelContainer
         string? words = named ? PickLayer.Status(layers) : null;
         if (pickLayer != words) { pickLayer = words; RefreshStatus(); }
     }
+    // K2 P2: the view shows no pick layer any more (the session changed to the jumbled puzzle, which draws none).
+    public void DropPickLayer()
+    {
+        int at = added.FindIndex(shown => IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot);
+        if (at >= 0) ReplaceMarks(added[at].Mark.Glyph, null);
+        if (pickLayer != null) { pickLayer = null; RefreshStatus(); }
+    }
     public string? PickLayerWords => pickLayer;
     private string? pickLayer;
 

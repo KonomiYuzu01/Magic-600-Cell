@@ -171,6 +171,9 @@ public sealed class CutSlice
     public void Cancel() => Previewing = null;
     public void Refuse(string reason) => Refusal = reason;
 
+    // K2 P2: another solve is open, in which no turn has been previewed, named or refused.
+    public void Forget() { Cancel(); Named = null; Refusal = null; }
+
     // The ghost is drawn only while a preview is held at an admissible cap.
     public bool Ghost => Previewing is not null;
 

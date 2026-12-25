@@ -267,7 +267,11 @@ fn three_letters_preview_the_same_prefixes_as_the_menu_row() {
         assert_ne!(m6h_preview_prefix_moved(run.host, id, 1, actual.as_mut_ptr(), actual.len() as u32), M6H_OK);
         let row = b"jumble.twist.menu";
         for (step, expected) in control.committed().iter().enumerate() {
-            let expected = in_session(expected, &layer_revision);
+            // The two sessions differ in their names and their epochs alone, which every opening draws at random.
+            let mut expected = in_session(expected, &layer_revision);
+            let Value::Object(fields) = &mut expected else { panic!("{expected:?}") };
+            let Some(Value::Object(at)) = fields.get_mut("revision") else { panic!("no revision") };
+            at.insert("epoch".to_owned(), layer_revision.get("epoch").cloned().expect("the run's epoch"));
             run.ok(m6h_preview_args(run.host, second, step as u32));
             assert_eq!(run.answer(), expected, "the preview's arguments differ from Turns::twist_letter");
             if step == 0 {

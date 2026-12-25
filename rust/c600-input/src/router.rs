@@ -187,8 +187,8 @@ pub enum Routed {
     PrefixClosed,
     /// An invocation reached the command layer.
     Dispatched(Box<Dispatch>),
-    /// The shell refused the press before any envelope: a relative name had nothing to resolve to, or the shell's own
-    /// gate refused. Nothing reached the layer.
+    /// The shell refused the press before any envelope: the host did not admit it ([`Router::key_if`]), a relative name had
+    /// nothing to resolve to, or the shell's own gate refused. Nothing reached the layer.
     Refused {
         row: String,
         error: Error,
@@ -220,6 +220,9 @@ enum Take {
     Binding(Box<Binding>),
     Other,
 }
+
+/// Whether the host lets a binding be sent ([`Router::key_if`]).
+pub type Admits<'a> = &'a mut dyn FnMut(&Binding) -> Result<(), Error>;
 
 /// The headless input router.
 pub struct Router {
@@ -301,6 +304,18 @@ impl Router {
     /// Routes one key event. A key-down is a repeat when the platform flags it or when the router still holds the key;
     /// a repeat runs only a binding whose row's H-08 `repeat` flag is set, and only while its key is held.
     pub fn key<S: Store>(&mut self, shell: &mut Shell, layer: &mut CommandLayer<S>, event: KeyEvent) -> Routed {
+        self.key_if(shell, layer, event, &mut |_| Ok(()))
+    }
+
+    /// [`Router::key`], where the host has a say: `admits` is asked about the binding that the event is about to send, after
+    /// focus, repeats and the pending prefix had theirs, and its error is answered as [`Routed::Refused`].
+    pub fn key_if<S: Store>(
+        &mut self,
+        shell: &mut Shell,
+        layer: &mut CommandLayer<S>,
+        event: KeyEvent,
+        admits: Admits<'_>,
+    ) -> Routed {
         match event {
             KeyEvent::FocusLost => {
                 self.release();
@@ -315,10 +330,10 @@ impl Router {
                 _ => Routed::Unhandled,
             },
             KeyEvent::Down { chord, repeat, text } => match self.held.get(&chord.key).cloned() {
-                Some(take) => self.repeat(shell, layer, take),
+                Some(take) => self.repeat(shell, layer, take, admits),
                 None if repeat => Routed::Dropped(DropReason::NotHeld),
                 None => {
-                    let (take, routed) = self.press(shell, layer, chord, text);
+                    let (take, routed) = self.press(shell, layer, chord, text, admits);
                     self.held.insert(chord.key, take);
                     routed
                 }
@@ -326,11 +341,17 @@ impl Router {
         }
     }
 
-    fn repeat<S: Store>(&mut self, shell: &mut Shell, layer: &mut CommandLayer<S>, take: Take) -> Routed {
+    fn repeat<S: Store>(
+        &mut self,
+        shell: &mut Shell,
+        layer: &mut CommandLayer<S>,
+        take: Take,
+        admits: Admits<'_>,
+    ) -> Routed {
         match take {
             Take::Text => Routed::Text,
             Take::Binding(binding) => match layer.table().row(&binding.command).is_some_and(|row| row.repeat) {
-                true => self.dispatch(shell, layer, &binding),
+                true => self.dispatch(shell, layer, &binding, admits),
                 false => Routed::Dropped(DropReason::NotRepeatable(Some(binding.command.clone()))),
             },
             Take::Capture | Take::Other => Routed::Dropped(DropReason::NotRepeatable(None)),
@@ -344,6 +365,7 @@ impl Router {
         layer: &mut CommandLayer<S>,
         chord: Chord,
         text: Option<char>,
+        admits: Admits<'_>,
     ) -> (Take, Routed) {
         let pending = std::mem::take(&mut self.pending);
         let class = self.focus.class();
@@ -355,7 +377,7 @@ impl Router {
                     return (Take::Other, Routed::Focus);
                 }
                 if let Some(binding) = self.bound(&[chord], RoutingClass::List) {
-                    let routed = self.dispatch(shell, layer, &binding);
+                    let routed = self.dispatch(shell, layer, &binding, admits);
                     return (Take::Binding(Box::new(binding)), routed);
                 }
             }
@@ -380,7 +402,7 @@ impl Router {
             // bound to a commit row.
             Some(binding) if class == RoutingClass::Text && self.commits(layer, &binding) => (Take::Text, Routed::Text),
             Some(binding) => {
-                let routed = self.dispatch(shell, layer, &binding);
+                let routed = self.dispatch(shell, layer, &binding, admits);
                 (Take::Binding(Box::new(binding)), routed)
             }
             None if pending.is_empty() => (Take::Other, Routed::Unhandled),
@@ -421,9 +443,15 @@ impl Router {
     }
 
     /// Resolves the binding's relative names at this press and sends the invocation.
-    fn dispatch<S: Store>(&mut self, shell: &mut Shell, layer: &mut CommandLayer<S>, binding: &Binding) -> Routed {
+    fn dispatch<S: Store>(
+        &mut self,
+        shell: &mut Shell,
+        layer: &mut CommandLayer<S>,
+        binding: &Binding,
+        admits: Admits<'_>,
+    ) -> Routed {
         let refused = |error: Error| Routed::Refused { row: binding.command.clone(), error };
-        let args = match self.arguments(shell, layer, binding) {
+        let args = match admits(binding).and_then(|()| self.arguments(shell, layer, binding)) {
             Ok(args) => args,
             Err(error) => return refused(error),
         };

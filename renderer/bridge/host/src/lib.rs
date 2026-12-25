@@ -74,7 +74,8 @@
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
 //!   recovery ([`turns`]); only a changed mechanical state reaches the adoption worker. The [`results`] module holds what
 //!   it finds: a receipt for each command, the jobs with their typed results, and the checker's record. The
-//!   [`lifecycle`] module opens durable solves. Services, research and overlays install separately.
+//!   [`lifecycle`] module opens durable solves and [`research`] is the research session's (K2 P8). Services and
+//!   overlays install separately.
 //!
 //! Calls: a handle is used by one thread at a time, as the core's context is (a `sa2_create` context takes no lock,
 //! and the caller serialises). Every function checks its pointers, catches a panic and answers a status code. A panic
@@ -378,6 +379,8 @@ impl M6hPresented {
 
 /// What a handle points to.
 pub struct ShellHost {
+    /// The lifetime of a binding, independent of the session's journal identity.
+    opening: String,
     host: Host<RenderBackend<DllCore>>,
     kernel: Arc<Kernel>,
     geometry: GeometryInput,
@@ -607,6 +610,7 @@ impl ShellHost {
         let mut host = Host::new(backend, ctx, base.clone());
         host.open_view(VIEW).map_err(host_error)?;
         let mut shell = ShellHost {
+            opening: services::fresh_opening(),
             host,
             publication: publication(&geometry, primitive, &base),
             charts: charts::ChartModel::load(&geometry, &assets).ok().map(Arc::new),
@@ -872,6 +876,8 @@ impl ShellHost {
 
     /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
+        self.opening = services::fresh_opening();
+        turns.services().opening = self.opening.clone();
         turns.follow();
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         self.lifecycle.describe_opening(&mut opening);
@@ -886,9 +892,10 @@ impl ShellHost {
     /// Ends the open session so that another can take its place (K2 P2): routes every posted key, cancels every live job
     /// (each command gets its receipt), ends the view run and drops the session with its previews, its tokens and its
     /// folder's lock. The view keeps the last picture until [`ShellHost::start_session`]. No session open answers
-    /// [`M6H_E_SESSION`].
+    /// [`M6H_E_SESSION`], and so does one with unsaved documents, which stays open (K2 P3).
     pub fn retire_session(&mut self) -> Result<(), Failure> {
         self.turns()?;
+        lifecycle::nothing_unsaved(self)?;
         Refusal::optional(lifecycle::closing(&mut self.lifecycle)).map_err(refused)?;
         self.finish_retirement();
         self.sync_preview()
@@ -902,6 +909,7 @@ impl ShellHost {
         self.retired = Some(turns.position().clone());
         drop(turns);
         self.apply(steps);
+        self.opening = services::fresh_opening();
         // Clear the pane preview without clobbering `self.error`. If the core clear fails while
         // `pending.revision == self.revision`, `PreviewDrawing::clear` returns before clearing
         // `self.pending`; calling it again under a distinct revision clears `self.pending`
@@ -988,6 +996,7 @@ impl ShellHost {
             Ok(back) => back,
             Err(error) => {
                 self.turns = None;
+                self.opening = services::fresh_opening();
                 return Err((M6H_E_SESSION, error));
             }
         };
@@ -2554,14 +2563,20 @@ pub unsafe extern "C" fn m6h_open_session(
                 }),
             }
             .map_err(|reason| (M6H_E_SESSION, reason))?;
+            // The session of a direct solve stands from here on, so a failure says that; a fixture's was there before.
+            let stands = |(code, why): Failure| match fixture {
+                None => (code, format!("the session in `{}` was made, but it is not open: {why}", folder.display())),
+                Some(_) => (code, why),
+            };
             let (presses, _) = turns.presses();
             let at = puzzle.opened_at() + presses;
-            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle)).map_err(refused)?;
+            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle))
+                .map_err(|refusal| stands(refused(refusal)))?;
             if at > ENGINE_REVISION {
-                let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
+                let head = turns.head().map_err(|e| stands((M6H_E_SESSION, e)))?;
                 if let Err(failure) = shell.adopt(&head, at) {
                     let _ = lifecycle::closing(&mut shell.lifecycle);
-                    return Err(failure);
+                    return Err(stands(failure));
                 }
             }
             shell.begin_session(turns, at);
@@ -2573,34 +2588,41 @@ pub unsafe extern "C" fn m6h_open_session(
     }
 }
 
-/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it. This is the one
-/// function in the host that calls `Runtime::start`, covering both initial startup and restarting a dead child.
+/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it: the gate's refusal, or what
+/// the start answers. This is the one function in the host that calls `Runtime::start`, covering both initial startup and
+/// restarting a dead child.
+fn checked_start(
+    runtime: &mut Runtime,
+    program: &Path,
+    gate: &overlay::Gate,
+) -> Result<Result<(), c600_runtime::Fault>, Refusal> {
+    gate.verify_runtime(program)?;
+    runtime.config_mut().program = program.to_path_buf();
+    Ok(runtime.start())
+}
+
+/// [`checked_start`] for a view job, which a refused program ends as a fault.
 pub(crate) fn ensure_runtime(
     runtime: &mut Runtime,
     program: &Path,
     gate: &overlay::Gate,
 ) -> Result<(), c600_runtime::Fault> {
-    gate.verify_runtime(program).map_err(|refusal| c600_runtime::Fault {
-        kind: c600_runtime::FaultKind::Spawn,
-        detail: refusal.to_string(),
-        exit: None,
-        stderr: String::new(),
-    })?;
-    runtime.config_mut().program = program.to_path_buf();
-    runtime.start()
+    checked_start(runtime, program, gate).unwrap_or_else(|refusal| {
+        Err(c600_runtime::Fault {
+            kind: c600_runtime::FaultKind::Spawn,
+            detail: refusal.to_string(),
+            exit: None,
+            stderr: String::new(),
+        })
+    })
 }
 
 /// Starts the language runtime's process (route RT1) from `program` after checking its bytes through `gate`, and waits
 /// for its hello, as [`m6h_load_runtime`] does.
 pub fn start_runtime(program: &Path, gate: &overlay::Gate) -> Result<Runtime, String> {
     let mut runtime = Runtime::new(RuntimeConfig::new(PathBuf::new()));
-    ensure_runtime(&mut runtime, program, gate).map_err(|fault| {
-        if fault.detail.starts_with(overlay::KERNEL_CHANGED) {
-            fault.detail
-        } else {
-            format!("the runtime did not start: {fault}")
-        }
-    })?;
+    let started = checked_start(&mut runtime, program, gate).map_err(|refusal| refusal.to_string())?;
+    started.map_err(|fault| format!("the runtime did not start: {fault}"))?;
     Ok(runtime)
 }
 
@@ -2670,6 +2692,8 @@ pub unsafe extern "C" fn m6h_run_view(
             let entry = utf8(entry, entry_len, "entry name")?;
             shell.settle(deferred::Wait::Done)?;
             let ticket = shell.run_view(source, entry)?;
+            shell.results.view_openings.retain(|id, _| shell.views.records.contains_key(id));
+            shell.results.view_openings.insert(ticket, shell.opening.clone());
             out_ticket.write(ticket);
             Ok(())
         })
@@ -2917,7 +2941,8 @@ pub unsafe extern "C" fn m6h_palette(handle: *mut ShellHost) -> i32 {
 /// Invokes the row `row` (UTF-8, `row_len` bytes) from the palette with the absolute arguments `args` (a JSON object,
 /// UTF-8, `args_len` bytes; empty for none) through the shell, the key route's own path (LP4-3; EV4.2). The host then
 /// builds what the layer queued and shows a fresh pending preview. `*out_job` gets the program job of a `running`
-/// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON). A row the shell
+/// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON), and for a row of the
+/// documents the `document` that it was about ([`services`]). A row the shell
 /// cannot send answers [`M6H_E_HOST`]; a refusal by the layer is a receipt. A state that the row changed, whichever row
 /// it is, gets the next engine revision as a key's does; [`m6h_receipts`](results::m6h_receipts) gives what it did.
 ///
@@ -2934,39 +2959,8 @@ pub unsafe extern "C" fn m6h_invoke(
     args_len: usize,
     out_job: *mut u64,
 ) -> i32 {
-    if out_job.is_null() {
-        return M6H_E_INVALID_ARGUMENT;
-    }
-    // SAFETY: the contract.
-    unsafe {
-        with_host(handle, |shell| {
-            out_job.write(0);
-            let row = utf8(row, row_len, "row")?;
-            let args = match (args.is_null(), args_len) {
-                (true, 0) => json::object([]),
-                _ => json::parse(utf8(args, args_len, "arguments")?.as_bytes())
-                    .ok()
-                    .filter(|value| value.as_object().is_some())
-                    .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the arguments are no JSON object".to_owned()))?,
-            };
-            if matches!(row, "session.undo" | "session.rollback") {
-                shell.drain_keys()?;
-            }
-            if lifecycle::routed(shell, row, &args) {
-                return lifecycle::route(shell, row, &args);
-            }
-            let receipt = shell.turns()?.invoke(row, args);
-            shell.reconcile();
-            let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
-            if let c600_command::Status::Running(job) = receipt.status {
-                out_job.write(job);
-            }
-            shell.answer = receipt.to_json().canonical();
-            // As for a key: a preview that cannot be shown is the next poll's failure.
-            let _ = shell.sync_preview();
-            Ok(())
-        })
-    }
+    // SAFETY: the contract above. Legacy callers supply no expectation.
+    unsafe { services::invoke(handle, None, row, row_len, args, args_len, out_job) }
 }
 
 /// Takes the next program job of the session's layer (LP4-3): a language row's, which the host holds from here until
@@ -2992,7 +2986,7 @@ pub unsafe extern "C" fn m6h_take_job(handle: *mut ShellHost, out_job: *mut u64)
             shell.answer = match &job {
                 Some(job) => {
                     out_job.write(job.job);
-                    job_json(job).canonical()
+                    services::stamped(job_json(job), &shell.opening).canonical()
                 }
                 None => "null".to_owned(),
             };
@@ -3037,7 +3031,10 @@ pub unsafe extern "C" fn m6h_finish_job(
             };
             let receipt = shell.turns()?.finish_job(job, result);
             shell.reconcile();
-            shell.answer = receipt.map_or_else(|| "null".to_owned(), |receipt| receipt.to_json().canonical());
+            shell.answer = receipt.map_or_else(
+                || "null".to_owned(),
+                |receipt| services::stamped(receipt.to_json(), &shell.opening).canonical(),
+            );
             // As for a key: a preview that cannot be shown is the next poll's failure.
             let _ = shell.sync_preview();
             Ok(())
@@ -3124,7 +3121,8 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
 /// twists changed the session or for a session fixture, else against the journal. A command whose job is still live gets
 /// a cancelled receipt. `shown_revision` is the engine
 /// revision of the newest frame the shell saw presented (0 for none). `*out_pass` gets 1 when the control passed and
-/// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`].
+/// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`]. So does this call when unsaved
+/// documents would go with the session, which then stays open (K2 P3).
 ///
 /// # Safety
 ///
@@ -3151,6 +3149,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
                 out_pass.write(u32::from(pass));
                 return Ok(());
             }
+            lifecycle::nothing_unsaved(shell)?;
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();
@@ -3165,6 +3164,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             });
             let record = turns.close(shown);
             shell.apply(steps);
+            shell.opening = services::fresh_opening();
             let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
             shell.check = record.canonical();
             out_pass.write(u32::from(pass));
