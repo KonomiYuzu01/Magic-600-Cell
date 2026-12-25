@@ -124,7 +124,7 @@ class Fixtures(unittest.TestCase):
 
     def test_every_task_is_made_or_names_its_missing_packages(self):
         self.assertEqual(sorted([*self.records, *self.missing]), sorted(TASKS["order"]))
-        self.assertLessEqual({"M1", "M3", "M4", "M6", "M7", "M8", "M9", "M11"}, set(self.records))
+        self.assertLessEqual({"M1", "M3", "M4", "M6", "M7", "M8", "M9", "M10", "M11"}, set(self.records))
         for name, needs in self.missing.items():
             self.assertTrue(needs, name)
             self.assertLessEqual({row["package"] for row in needs}, set(check.PACKAGES), name)
@@ -163,7 +163,7 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(len(copied["committed"]), self.records["M6"]["history"])
 
     def test_the_files_of_the_research_session_lie_beside_the_solve(self):
-        self.assertEqual([name for name, record in self.records.items() if record["documents"]], ["M9"])
+        self.assertEqual([name for name, record in self.records.items() if record["documents"]], ["M9", "M10"])
         folder = self.folder / "one" / "M9"
         files = {path.relative_to(folder / "files").as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                  for path in (folder / "files").rglob("*") if path.is_file()}
@@ -171,6 +171,24 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["files", "session"], "the script opens the research")
         operands = {name: spec["value"] for name, spec in BY_TASK["M9"]["operands"].items()}
         self.assertLessEqual({operands["manifest"], *operands["members"], *operands["inputs"].values()}, set(files))
+
+    def test_the_two_logs_lie_beside_the_solve_and_differ_in_one_digit(self):
+        folder = self.folder / "one" / "M10"
+        files = {path.relative_to(folder / "files").as_posix(): path.read_bytes()
+                 for path in (folder / "files").rglob("*") if path.is_file()}
+        self.assertEqual({row["name"]: row["sha256"] for row in self.records["M10"]["documents"]},
+                         {name: hashlib.sha256(log).hexdigest() for name, log in files.items()})
+        self.assertEqual(sorted(path.name for path in folder.iterdir()), ["files", "session"], "no solve that made them is left")
+        operands = {name: spec["value"] for name, spec in BY_TASK["M10"]["operands"].items() if spec["given_by"] == "fixture"}
+        self.assertEqual(set(operands.values()), set(files))
+        damaged, good = files[operands["damaged"]], files[operands["good"]]
+        self.assertEqual((len(damaged), sum(one != other for one, other in zip(damaged, good))), (len(good), 1))
+        bad, record = json.loads(damaged), json.loads(good)
+        states = [log["payload"]["log"]["saved"]["state"].pop("sha256") for log in (bad, record)]
+        self.assertNotEqual(*states)
+        self.assertRegex(states[0], r"\A[0-9a-f]{64}\Z")
+        self.assertEqual(states[1], record["payload"]["log"]["history"]["moves"][-1]["post"]["sha256"])
+        self.assertEqual(bad, record, "nothing but the state that the log records for its end")
 
     def test_the_solver_of_the_practice_task_is_told_both_boundaries(self):
         prompt = check.marked((check.HERE / "solver_prompt.md").read_text(encoding="utf-8"), "prompt")

@@ -1103,6 +1103,7 @@ fn jumble_reset_at_solved_and_refused_reset_both_name_their_copy() {
     // The copy was made before anything asked whether the reset is allowed, and it stays.
     let copy = named_copy(&folder, &run.error());
     assert_eq!(at(&run.answer(), "recovery_folder"), &path(&copy));
+    assert_eq!(at(&run.answer(), "opening"), at(&reopened, "opening"), "the solve that is still open");
     same(&before, &run.status());
     // The other route in names it too.
     fs::remove_dir_all(copy).unwrap();
@@ -2109,8 +2110,14 @@ fn a_caller_gets_what_it_got_before() {
             ("/document", "null"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
-        // The rows that the program serves grow with every package. Each package's own tests judge them.
+        // The rows that the program serves grow with every package, and none of those that it served may go.
         let served = field.ends_with(" palette") && before.contains_key(field);
+        if field.ends_with(" rows") {
+            let rows: Vec<&str> = value.split(' ').collect();
+            let gone = include_str!("answers/rows.txt").lines().filter(|row| !rows.contains(row));
+            other.extend(gone.map(|row| format!("{field}: `{row}` is gone")));
+            continue;
+        }
         if !(same || added || served || (epoch || name) && value == "<varies>") {
             other.push(format!("{field}: {:?}, now {value}", before.get(field)));
         }

@@ -13,6 +13,8 @@ For a task that was made it holds then:
   it `practice_fixture`. The opening is an entry of the copy, so its prepared entries are read from it once it is open.
 - `M9/files/`, for M9 alone: every file that the research session is granted, at the path that is its name in the program's list.
   The session itself is not there: the program makes a new, empty one beside `M9/session`, and the files are granted to it then.
+- `M10/files/`, for M10 alone: the two logs. The folder is granted to the solve, and in the program's list each name begins with
+  the folder's, as in `files/log-1.c600log`. The preferences and the unsaved script are in `M10/session`, where the program keeps them.
 - `M3.json`: the record, which no solver sees. `named` (the text of each name in the brief) and `history` (the number of
   prepared actions) are what the driver puts into the prompt. `files_digest` is `digest` of the folder `M3`, `state_digest` the
   head's. `prepared` lists every entry of the move history with its order and the state after it, and with its `event`, the

@@ -12,6 +12,7 @@ mod mt19937;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use c600_jumble::levels;
@@ -45,7 +46,9 @@ fn menu() -> PathBuf {
 
 /// The start states of `tasks` in a folder of the test's own, and the line of each.
 fn made(tasks: &[&str]) -> (Temp, Vec<Value>) {
-    let name = format!("k2-fixtures-{}-{}", tasks.concat(), std::process::id());
+    static MADE: AtomicUsize = AtomicUsize::new(0);
+    let number = MADE.fetch_add(1, Ordering::Relaxed);
+    let name = format!("k2-fixtures-{}-{}-{number}", tasks.concat(), std::process::id());
     let out = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
     let mut command = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"));
     command.arg("--assets").arg(repo().join("assets")).arg("--menu").arg(menu()).arg("--out").arg(&out.0);
@@ -64,12 +67,13 @@ fn word(value: &Value) -> Vec<i64> {
     value.as_array().unwrap().iter().map(|letter| letter.as_i64().unwrap()).collect()
 }
 
-/// Two makings of a start state are equal, byte for byte: a solve, one with a practice copy beside it, and one that has
-/// Jumble on. What a session draws at random when the program makes it (its name, its epoch) is fixed here.
+/// Two makings of a start state are equal, byte for byte: a solve, one with a practice copy beside it, one that has Jumble
+/// on, and one with two logs beside it, preferences and an unsaved document. What a session draws at random when the program
+/// makes it (its name, its epoch) is fixed here.
 #[test]
 fn two_makings_of_a_start_state_are_equal() {
-    let (one, lines) = made(&["M1", "M6", "M8"]);
-    let (two, mut again) = made(&["M8", "M6", "M1"]);
+    let (one, lines) = made(&["M1", "M6", "M8", "M10"]);
+    let (two, mut again) = made(&["M10", "M8", "M6", "M1"]);
     again.reverse();
     assert_eq!(lines, again);
     let (one, two) = (snapshot_dir(&one.0), snapshot_dir(&two.0));
@@ -419,6 +423,255 @@ fn the_reference_check_of_the_claim_plays_twice_beside_the_solve() {
         assert!(journal() == solve, "the solve's journal is as it was");
         host.close().unwrap();
     }
+}
+
+/// The state after `letters`, counted from the first state by the kernel alone.
+fn counted(kernel: &Kernel, letters: &[i64]) -> String {
+    if letters.is_empty() {
+        return kernel.solved().digest().to_owned();
+    }
+    let none = kernel.protected_set(&[]).unwrap();
+    match kernel.derive(&kernel.solved(), &kernel.word(letters).unwrap(), &none).unwrap() {
+        Derivation::Derived(derived) => derived.state.digest().to_owned(),
+        Derivation::Refused(refused) => panic!("{refused:?}"),
+    }
+}
+
+/// The turns of a log, each a commit of one word. The states that the log records are those that the kernel counts.
+fn turns_of(kernel: &Kernel, bytes: &[u8]) -> Vec<i64> {
+    let record = json::parse(bytes).unwrap();
+    let log = at(&record, "payload/log");
+    assert_eq!(at(log, "start/kind").as_str(), Some("solved"));
+    let mut letters = Vec::new();
+    for step in at(log, "history/moves").as_array().unwrap() {
+        assert_eq!(at(step, "pre/sha256").as_str().unwrap(), counted(kernel, &letters));
+        let [part] = at(step, "recipe").as_array().unwrap() else { panic!("one word: {}", step.canonical()) };
+        letters.extend(word(at(part, "moves")));
+        assert_eq!(at(step, "post/sha256").as_str().unwrap(), counted(kernel, &letters));
+    }
+    assert_eq!(at(log, "saved/state/sha256").as_str().unwrap(), counted(kernel, &letters));
+    letters
+}
+
+/// Sends `row`, and answers its receipt once its job has ended. A row of one document goes with what the host says of it,
+/// as the window sends it.
+fn receipt(host: &Host, row: &str, args: &Value) -> Value {
+    let sent = match args.get("document") {
+        None => host.invoke(row, args).unwrap(),
+        Some(id) => {
+            let shown = host.document(id.as_str().unwrap()).unwrap();
+            let mark = ["document", "number", "edit", "sha256", "file"].map(|key| (key, at(&shown, key).clone()));
+            let expect = [("opening", at(&shown, "opening").clone()), ("document", json::object(mark))];
+            host.invoke_on(&json::object(expect), row, args).unwrap()
+        }
+    };
+    let command = at(&sent, "command");
+    for _ in 0..60_000 {
+        host.pump().unwrap();
+        let answer = host.receipts().unwrap();
+        let ended =
+            at(&answer, "receipts").as_array().unwrap().iter().find(|receipt| at(receipt, "command") == command);
+        if let Some(ended) = ended {
+            return ended.clone();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("`{row}` does not end")
+}
+
+/// The value that `row` gives.
+fn value(host: &Host, row: &str, args: &Value) -> Value {
+    let receipt = receipt(host, row, args);
+    assert_eq!(at(&receipt, "code"), &Value::Null, "{}", receipt.canonical());
+    host.result(at(&receipt, "command").as_str().unwrap()).unwrap()
+}
+
+/// M10's solve is one live turn of the generator 5, and one undo leads back to the first state.
+#[test]
+fn the_log_task_starts_after_one_turn() {
+    let (out, lines) = made(&["M10"]);
+    let (line, kernel) = (&lines[0], Kernel::load(&repo().join("assets")).unwrap());
+    let [entry] = at(line, "prepared").as_array().unwrap() else { panic!("one entry") };
+    assert_eq!((at(entry, "row").as_str(), word(at(entry, "letters"))), (Some("twist.apply"), vec![5]));
+    assert_eq!(at(line, "state_digest").as_str().unwrap(), counted(&kernel, &[5]));
+    assert_eq!(at(line, "puzzle").as_str(), Some("jumble-off"));
+
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let start = host.resume(&out.0.join("M10/session"), &menu()).unwrap();
+    assert_eq!(at(&start, "revision/digest"), at(line, "state_digest"));
+    let entries = |status: &Value| ["cursor", "length"].map(|key| at(at(status, "mechanical"), key).as_i64().unwrap());
+    assert_eq!(entries(&start), [1, 1]);
+    host.invoke("session.undo", &json::object([("hint", at(&start, "mechanical/undo").clone())])).unwrap();
+    let first = host.status().unwrap();
+    assert_eq!((at(&first, "revision/digest").as_str().unwrap(), entries(&first)), (kernel.solved().digest(), [0, 1]));
+    host.close().unwrap();
+}
+
+/// M10's two logs: the good one has the live turns 1 and 2 from the solve's first state, and the other one is the same but
+/// for one digit of the state that the log records for its end.
+#[test]
+fn one_digit_of_a_recorded_state_differs_between_the_logs() {
+    let (out, lines) = made(&["M10"]);
+    let kernel = Kernel::load(&repo().join("assets")).unwrap();
+    let files = snapshot_dir(&out.0.join("M10/files"));
+    let names: Vec<_> = files.keys().map(|name| name.to_str().unwrap()).collect();
+    assert_eq!(names, ["log-1.c600log", "log-2.c600log"]);
+    for (row, (name, bytes)) in at(&lines[0], "documents").as_array().unwrap().iter().zip(&files) {
+        assert_eq!(at(row, "name").as_str(), name.to_str());
+        assert_eq!(at(row, "sha256").as_str().unwrap(), c600_digest::sha256_hex(bytes));
+    }
+    let [damaged, good] = names[..] else { unreachable!() };
+    let [damaged, good] = [damaged, good].map(|name| std::str::from_utf8(&files[Path::new(name)]).unwrap());
+    assert_eq!(turns_of(&kernel, good.as_bytes()), [1, 2]);
+
+    assert_eq!(damaged.len(), good.len());
+    let differs: Vec<_> = (0..good.len()).filter(|&n| damaged.as_bytes()[n] != good.as_bytes()[n]).collect();
+    let [differs] = differs[..] else { panic!("the logs differ in {} bytes", differs.len()) };
+    let [bad, state] = [damaged, good].map(|log| {
+        let record = json::parse(log.as_bytes()).unwrap();
+        at(&record, "payload/log/saved/state/sha256").as_str().unwrap().to_owned()
+    });
+    assert_ne!(bad, state);
+    assert_eq!(good.replacen(&state, &bad, 9).matches(&bad).count(), 2, "the last turn records the same state");
+    assert_eq!(damaged.find(&bad).map(|place| (place..place + 64).contains(&differs)), Some(true));
+}
+
+/// M10's preferences stand where the program keeps those of a solve, in its inventory, and are a look as the window stores
+/// one (`Appearance.Store` of tools/looklab/app/Chrome). The design data know each choice, and none is the shipped one.
+#[test]
+fn no_preference_of_the_log_task_is_a_default() {
+    let (out, _) = made(&["M10"]);
+    let stored = json::parse(&std::fs::read(out.0.join("M10/session/workspace.json")).unwrap()).unwrap();
+    let mut look: BTreeMap<_, _> = at(&stored, "inventory/preferences")
+        .as_str()
+        .expect("the solve has preferences")
+        .lines()
+        .map(|line| line.split_once('=').unwrap())
+        .collect();
+    let design = repo().join("tools/looklab/data/design");
+    let read = |file: PathBuf| std::fs::read_to_string(file).unwrap();
+    // The design data have fractions, which the kernel's JSON does not read.
+    let after = |text: &str, key: &str| text.split_once(&format!("\"{key}\":")).unwrap().1.to_owned();
+
+    let theme = look.remove("theme").unwrap();
+    let mut themes: Vec<_> = std::fs::read_dir(design.join("themes")).unwrap().map(|e| e.unwrap().path()).collect();
+    themes.sort();
+    assert!(
+        themes[1..].contains(&design.join("themes").join(format!("{theme}.json"))),
+        "the first theme is the default"
+    );
+    let density = after(&read(design.join("system.json")), "density");
+    let chosen = format!("\"{}\"", look.remove("density").unwrap());
+    assert!(after(&density, "presets").split(']').next().unwrap().contains(&chosen));
+    assert!(!after(&density, "shipped").trim_start().starts_with(&chosen));
+    let knobs = after(&read(design.join("themes").join(format!("{theme}.json"))), "knobs");
+    for knob in ["accentHue", "blackLevel", "contrast", "gridIntensity", "tone"] {
+        let chosen: f64 = look.remove(format!("knob.{theme}.{knob}").as_str()).unwrap().parse().unwrap();
+        let [min, max, default] = ["min", "max", "value"].map(|key| {
+            let number = after(&after(&knobs, knob), key);
+            number.split([',', '}']).next().unwrap().trim().parse::<f64>().unwrap()
+        });
+        assert!(min <= chosen && chosen <= max && chosen != default, "{knob} {chosen}");
+    }
+    let rest = [("character", "other"), ("contrast", "high"), ("motion", "reduced"), ("rewards", "off")];
+    let rest = rest.into_iter().chain([("scale", "1.25"), ("scene", "inspecting")]);
+    assert_eq!(look, rest.collect());
+}
+
+/// The steps of the reference script on a copy of M10's start state. The check of the damaged log does not pass, its import is
+/// refused for the check's own reason and changes nothing; the good log is taken over as one entry, with a checkpoint before
+/// it. The preferences and the solver's unsaved text are the same all the way, and after closing and opening.
+#[test]
+fn the_damaged_log_is_refused_and_the_good_one_taken_over() {
+    let (out, _) = made(&["M10"]);
+    let (kernel, unit) = (Kernel::load(&repo().join("assets")).unwrap(), out.0.join("unit"));
+    copy_dir(&out.0.join("M10"), &unit);
+    let session = unit.join("session");
+    let text = |text: &str| Value::String(text.to_owned());
+    let host = Host::new(&repo().join("assets")).unwrap();
+    let start = host.resume(&session, &menu()).unwrap();
+    let [draft] = at(&start, "drafts/back").as_array().unwrap() else { panic!("one unsaved document") };
+    assert_eq!((at(&start, "drafts/kept"), at(&start, "drafts/unread")), (&Value::Array(vec![]), &Value::Null));
+    assert_eq!(at(&host.documents().unwrap(), "documents").as_array().unwrap().len(), 1);
+    let own = || {
+        let document = host.document(draft.as_str().unwrap()).unwrap();
+        let document = ["kind", "file", "dirty", "contents"].map(|key| at(&document, key).clone());
+        let preferences = at(&host.status().unwrap(), "inventory/preferences").clone();
+        (document, preferences, std::fs::read(session.join("workspace.json")).unwrap())
+    };
+    let kept = own();
+    let ([kind, file, dirty, contents], preferences, _) = &kept;
+    assert_eq!((kind.as_str(), file, dirty), (Some("script"), &Value::Null, &Value::Bool(true)));
+    assert!(contents.as_str().unwrap().contains("\n# "), "it has a comment");
+    assert_ne!(preferences, &Value::Null);
+    let program = value(&host, "file.document.compile", &json::object([("document", draft.clone())]));
+    assert_eq!(at(&program, "passed"), &Value::Bool(true), "{}", program.canonical());
+
+    let stands = || {
+        let status = host.status().unwrap();
+        ["revision/digest", "revision/head", "mechanical", "workspace", "protection"]
+            .map(|key| at(&status, key).clone())
+    };
+    let before = stands();
+    let state = |letters: &[i64]| text(&counted(&kernel, letters));
+    assert_eq!(before[0], state(&[5]));
+    let granted = host.open_folder(&unit.join("files")).unwrap();
+    let named = |name: &str| text(&format!("{}/{name}", at(&granted, "folder").as_str().unwrap()));
+    let [damaged, good, backup] = ["log-1.c600log", "log-2.c600log", "backup.c600log"].map(named);
+
+    let export = [("history", text("session")), ("format", text("c600log")), ("destination", backup)];
+    value(&host, "file.log.export", &json::object(export));
+    assert_eq!(turns_of(&kernel, &std::fs::read(unit.join("files/backup.c600log")).unwrap()), [5]);
+
+    let check = |file: &Value| value(&host, "file.log.check", &json::object([("file", file.clone())]));
+    for (file, passes) in [(&damaged, false), (&good, true)] {
+        let opened = receipt(&host, "file.document.open", &json::object([("file", file.clone())]));
+        let document = json::object([("document", at(&opened, "document/document").clone())]);
+        let compiled = value(&host, "file.document.compile", &document);
+        assert_eq!(at(&compiled, "passed"), &Value::Bool(passes), "{}", compiled.canonical());
+    }
+    let import = |checked: &Value, confirm: bool| {
+        let file = json::object(["file", "sha256"].map(|key| (key, at(checked, key).clone())));
+        let import =
+            receipt(&host, "file.log.import", &json::object([("checked", file), ("confirm", Value::Bool(confirm))]));
+        ["outcome", "code", "message"].map(|key| at(&import, key).as_str().unwrap_or_default().to_owned())
+    };
+
+    // The log's seal covers every byte, so the check stops there, before it counts the state whose digit is another.
+    let checked = check(&damaged);
+    assert_eq!(at(&checked, "passed"), &Value::Bool(false));
+    let [problem] = at(&checked, "problems").as_array().unwrap() else { panic!("{}", checked.canonical()) };
+    let problem = ["code", "at", "message"].map(|key| at(problem, key).as_str().unwrap());
+    let seal = "the record's content differs from its seal";
+    assert_eq!(problem, ["PS1:input.digest_mismatch", "payload.seal", seal]);
+    let [outcome, code, message] = import(&checked, true);
+    assert_eq!((outcome.as_str(), code.as_str()), ("refused", "PS1:input.digest_mismatch"));
+    assert_eq!(message, format!("the file's check did not pass: payload.seal: {seal}"));
+    assert_eq!((stands(), own()), (before.clone(), kept.clone()));
+
+    let checked = check(&good);
+    assert_eq!((at(&checked, "passed"), at(&checked, "problems")), (&Value::Bool(true), &Value::Array(vec![])));
+    let [outcome, code, _] = import(&checked, false);
+    assert_eq!((outcome.as_str(), code.as_str()), ("refused", "KN5:input.confirmation_required"));
+    assert_eq!((stands(), own()), (before.clone(), kept.clone()));
+    assert_eq!(import(&checked, true)[..2], ["committed", ""]);
+    let after = stands();
+    assert_eq!(after[0], state(&[1, 2]));
+    assert_eq!(["cursor", "length"].map(|key| at(&after[2], key).as_i64()), [Some(2); 2], "one entry");
+    assert_eq!(after[3..], before[3..]);
+    let checkpoint = std::fs::read(session.join("saves/session.checkpoint-1.c600log")).unwrap();
+    assert_eq!(turns_of(&kernel, &checkpoint), [5]);
+    assert_eq!(own(), kept);
+
+    host.close().unwrap();
+    host.resume(&session, &menu()).unwrap();
+    assert_eq!((stands(), own()), (after.clone(), kept.clone()));
+    for (row, way, letters) in [("session.undo", "undo", &[5][..]), ("session.redo", "redo", &[1, 2])] {
+        host.invoke(row, &json::object([("hint", at(&stands()[2], way).clone())])).unwrap();
+        assert_eq!(stands()[0], state(letters), "{row}");
+    }
+    assert_eq!(own(), kept);
+    host.close().unwrap();
 }
 
 /// CPython MT19937 integer seeding, twist across N=624, `_randbelow`, and the `restore.py` / `heights_k.py` draw.
