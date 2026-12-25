@@ -10,5 +10,11 @@ public sealed unsafe partial class HostLibrary
 {
     private static readonly IReadOnlyList<string> OverlayExports = new string[]
     {
+        "m6h_overlay_open",
+        "m6h_overlay_state",
+        "m6h_overlay_lay",
+        "m6h_overlay_preview",
+        "m6h_overlay_undo",
+        "m6h_overlay_commit",
     };
 }

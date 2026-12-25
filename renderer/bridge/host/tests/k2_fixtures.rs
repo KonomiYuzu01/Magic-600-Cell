@@ -211,12 +211,14 @@ fn the_made_jumble_state_has_repairs_at_the_named_cap() {
         caps.filter(|(_, row)| at(row, "N_c").as_i64().is_some_and(|n| n > 0)).map(|(cap, _)| cap).collect::<Vec<_>>()
     };
 
+    let Ok(gate) = c600_shell_host::overlay::checkout_gate() else { panic!("the kernel check") };
     let mut turns = Turns::resume(Opening {
         kernel: Arc::new(Kernel::load(&assets).unwrap()),
         exact: Box::new(|| Ok(exact.clone())),
         folder: &session,
         menu_file: &menu(),
         overlay: None,
+        gate: &gate,
         disk: None,
     })
     .unwrap();
