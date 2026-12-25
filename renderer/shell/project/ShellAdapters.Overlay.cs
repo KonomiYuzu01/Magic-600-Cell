@@ -16,8 +16,9 @@ internal interface IOverlayAdapter : IShellAdapter
     /// and sample mode never open them.</summary>
     OverlaySession Session { get; }
 
-    /// <summary>Reads the solver's file before a session opens, or in safe mode has the host leave it alone.</summary>
-    void Open(HostLibrary library, IntPtr host, bool safeMode);
+    /// <summary>Reads the solver's file before a session opens, or in safe mode has the host leave it alone.
+    /// <paramref name="follow"/> has the window go over to the solve that the host has open (Shell.FollowSolve).</summary>
+    void Open(HostLibrary library, IntPtr host, bool safeMode, Func<bool> follow);
 
     /// <summary>The parts of the window that a customisation goes to and that no seat has. ShellChrome gives them while it
     /// makes the frame.</summary>
@@ -46,9 +47,9 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
     public OverlaySession Session { get; private set; } = new(null);
     public string? Missing => Session.Missing;
 
-    public void Open(HostLibrary library, IntPtr host, bool safeMode)
+    public void Open(HostLibrary library, IntPtr host, bool safeMode, Func<bool> follow)
     {
-        Session = new OverlaySession(new NativeHost(library, host));
+        Session = new OverlaySession(new NativeHost(library, host, follow));
         Session.Open(OverlaySession.ResolveFolder(System.Environment.GetEnvironmentVariable(OverlaySession.FolderVariable), OS.GetUserDataDir()), safeMode);
     }
 
@@ -160,16 +161,30 @@ internal sealed class OverlayAdapter : IOverlayAdapter, IOverlayWindow
     void IOverlayWindow.Say(string text, bool warns) => Frame.Say(text, warns);
     void IOverlayWindow.Unsay() => Frame.Unsay(LayoutPreviews.IsApplied);
 
-    private sealed class NativeHost(HostLibrary library, IntPtr host) : IOverlayHost
+    // Each of these calls ends the keys on their way, and one of them may have opened another solve: the window goes over to
+    // that one before it shows what the call did (OverlaySession.Forget). To follow is to ask the host again, so what the call
+    // answered is taken first.
+    private sealed class NativeHost(HostLibrary library, IntPtr host, Func<bool> follow) : IOverlayHost
     {
+        private string _answer = "", _error = "";
+
         public string? MissingExport => library.MissingOverlayExport();
-        public int Open(string folder, bool safeMode) => library.OverlayOpen(host, folder, safeMode);
-        public int State() => library.OverlayState(host);
-        public int Lay(string product) => library.OverlayLay(host, product);
-        public int Preview(string request, out ulong id) => library.OverlayPreview(host, request, out id);
-        public int Commit(ulong id) => library.OverlayCommit(host, id);
-        public int Shown(string confirmation) => library.OverlayShown(host, confirmation);
-        public string Answer() => library.Answer(host);
-        public string LastError() => library.LastError(host);
+        public int Open(string folder, bool safeMode) => Shows(Told(library.OverlayOpen(host, folder, safeMode)), follow());
+        public int State() => Shows(Told(library.OverlayState(host)), follow());
+        public int Lay(string product) => Shows(Told(library.OverlayLay(host, product)), follow());
+        public int Preview(string request, out ulong id) => Shows(Told(library.OverlayPreview(host, request, out id)), follow());
+        public int Commit(ulong id) => Shows(Told(library.OverlayCommit(host, id)), follow());
+        public int Shown(string confirmation) => Shows(Told(library.OverlayShown(host, confirmation)), follow());
+        public string Answer() => _answer;
+        public string LastError() => _error;
+
+        private (int Code, string Answer, string Error) Told(int code) => (code, library.Answer(host), code == HostLibrary.Ok ? "" : library.LastError(host));
+
+        // Following may have made calls of its own here: this one's answer is the last.
+        private int Shows((int Code, string Answer, string Error) told, bool _)
+        {
+            (_answer, _error) = (told.Answer, told.Error);
+            return told.Code;
+        }
     }
 }

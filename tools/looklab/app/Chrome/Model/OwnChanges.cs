@@ -51,6 +51,8 @@ public static class OwnChanges
     // Why a change is not written again where the solver's file has something else by now.
     public const string Theirs = "another program wrote there";
     public static string NotKeptLine(IReadOnlyList<OwnChange> lost, string? why) => NotKept + ": " + (lost.Count == 1 ? lost[0].Name : lost.Count + " changes") + (why == null ? "" : "; " + why);
+    // A change that the close would lose, under the question's own heading: what stands now, and why it is not one to keep.
+    public static string LostLine(OwnChange change) => change.Name + ": " + change.Now + (change.CanKeep || change.Note == null ? "" : "; " + change.Note);
     public static string BackLine(OwnChange change) => Back + ": " + LayoutPreviews.ChangeLine(new PreviewChange(change.Name, change.Now, change.Before));
     public static string StepName(OwnChange change) => Back + ": " + change.Name;
 }

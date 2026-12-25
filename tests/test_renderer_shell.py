@@ -4287,7 +4287,17 @@ class OverlayShellTests(unittest.TestCase):
     def test_a_preview_ends_with_its_session(self):
         switched = self.between("Shell.Results.cs", "private void Switched(ulong revision)", "\n    }\n")
         self.assertRegex(switched, r"ShellAdapters\.Overlay\.Session\.SessionChanged\(\);\n    }\n$")
-        self.assertLess(switched.index("((ISessionHost)this).Read();"), switched.index("SessionChanged();"))
+        # What belonged to the retired session goes before its last receipts are read, and the new one is followed after its first.
+        self.in_order(switched, "ShellAdapters.Overlay.Session.Forget();", "TakeReceipts();", "((ISessionHost)this).Read();", "ShellAdapters.Overlay.Session.SessionChanged();")
+
+    def test_an_answer_is_taken_before_the_window_follows_the_host(self):
+        # Following asks the host again. That a call may bring another session is run in K2C2AnotherSessionOnTheWayOfACall.
+        host = self.between("ShellAdapters.Overlay.cs", "private sealed class NativeHost(", "\n}\n")
+        calls = re.findall(r"=> (.*library\.Overlay\w+\(host.*);", host)
+        self.assertEqual(len(calls), len(re.findall(r"public int ", host)))
+        for call in calls:
+            self.assertRegex(call, r"^Shows\(Told\(library\.Overlay\w+\(host[^()]*\)\), follow\(\)\)$")
+        self.assertIn("=> (code, library.Answer(host), code == HostLibrary.Ok ? \"\" : library.LastError(host));", host)
 
     def test_nothing_is_decided_by_a_sentence(self):
         # Every text that OverlaySession compares is a name of a place; the host's sentences are only shown.

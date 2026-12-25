@@ -450,7 +450,7 @@ public partial class Shell : Control
         // and sample mode leave them alone.
         if (FrameFolder() is not null && !ShellChrome.SampleOn)
         {
-            ShellAdapters.Overlay.Open(hostLibrary, _host, SafeModeAsked());
+            ShellAdapters.Overlay.Open(hostLibrary, _host, SafeModeAsked(), FollowSolve);
         }
         Require(hostLibrary, "m6h_set_viewport", hostLibrary.SetViewport(_host, (uint)_size.X, (uint)_size.Y));
         // ADR-D02 (owner, 26 November 2026: smaller stickers): with --d02 the view takes the owner's opening shape.

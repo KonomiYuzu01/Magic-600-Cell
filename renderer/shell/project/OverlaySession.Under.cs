@@ -36,9 +36,12 @@ public sealed partial class OverlaySession
 
     private string? Across(string way, UserEvent? asked, string args)
     {
-        JsonObject? Wanted() => way == UndoRow ? _marks[_mark].To : Beyond(way) is { } next ? _marks[next].From : null;
+        int session = _session;
+        // A step of the window's that an earlier session's change came with has no file any more.
+        JsonObject? Wanted() => way == UndoRow ? _marks[_mark].To : Beyond(way) is { } next ? _marks.GetValueOrDefault(next)?.From : null;
         bool Over() => asked != null && _crossing == null && Waiting == null && _file != null && Wanted() is { } wanted && !JsonNode.DeepEquals(wanted, _file);
         if (Over()) Follow(null, again: false);
+        if (session != _session) return SessionRows.OtherSession;
         if (!Over()) return _window!.Send(way, args, asked).Why;
         JsonObject wants = Wanted()!; SortedDictionary<string, string> had = Entries(_file), left = Entries(wants);
         if (Write((JsonObject)wants.DeepClone()) is { Laid: null, Why: var refused }) return refused;
@@ -48,6 +51,8 @@ public sealed partial class OverlaySession
         foreach (var (place, value) in crossing.Kept) _aside[place] = value;
         Follow(null, again: false);
         crossing.Changes = Own().Where(change => !change.Kept && change.Covers.Any(crossing.Kept.ContainsKey)).ToArray();
+        // The step is the earlier session's: it is not sent to the next one.
+        if (session != _session) return OwnChanges.NotKeptLine(crossing.Changes, SessionRows.OtherSession);
         SentCall sent = _window!.Send(way, args, asked);
         // Another session came meanwhile, and said so.
         if (_crossing != crossing) return null;
@@ -67,7 +72,8 @@ public sealed partial class OverlaySession
         Crossing crossing = _crossing!; string? late = null; string[] written = Array.Empty<string>();
         string[] Held() => crossing.Kept.Keys.Where(_aside.ContainsKey).ToArray();
         OwnChange[] Of(string[] places) => crossing.Changes.Where(change => change.Covers.Any(places.Contains)).ToArray();
-        if (known) Follow(null, again: false);
+        int session = _session;
+        if (known) { Follow(null, again: false); known = session == _session; }
         if (known && Held() is { Length: > 0 } held && (late = _file == null ? UnreadableLine : Waiting is { } waits ? WaitingLine(waits, null) : null) == null)
         {
             // The host says that the file is as the session's last change left it, or the place is still as the first write left it.

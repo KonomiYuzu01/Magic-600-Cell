@@ -85,6 +85,10 @@ public sealed partial class OverlaySession
     /// place for. <see cref="OwnChange.CanKeep"/> tells the ones that can be kept.</summary>
     public IReadOnlyList<OwnChange> NotKept => Own().Where(change => !change.Kept).ToArray();
 
+    /// <summary>The same for the one question of a close. It asks where at least one of them can be kept, and names them all then:
+    /// one that cannot be kept is lost whatever the solver answers. Another solve loses none.</summary>
+    internal IReadOnlyList<Loss> Lost => NotKept is var lost && lost.Any(change => change.CanKeep) ? lost.Select(change => new Loss(OwnChanges.LostLine(change))).ToArray() : Array.Empty<Loss>();
+
     // The host names an entry that is out of use by its place, or by its number in the file.
     private IReadOnlyDictionary<string, string> LeftOut() => LeftOut(InForce!.Left, _known);
     private static IReadOnlyDictionary<string, string> LeftOut(IReadOnlyList<OverlayLeft> entries, JsonObject? file)
@@ -294,7 +298,9 @@ public sealed partial class OverlaySession
     {
         // The host holds one preview, so the one that this window showed is over.
         if (_window!.Previews is { Overlay: not null } held) held.Dismiss();
-        if (_host!.Preview(to.ToJsonString(), out ulong number) != Ok) return (null, Plain(_host.LastError()));
+        int session = _session; bool prepared = _host!.Preview(to.ToJsonString(), out ulong number) == Ok;
+        if (session != _session) return (null, SessionRows.OtherSession);
+        if (!prepared) return (null, Plain(_host.LastError()));
         if (stops != null && Read(LeftIn, out _) is { } left && stops(LeftOut(left, to))) return (null, null);
         OverlayOutcome outcome = Outcome(_host.Commit(number));
         if (outcome.Laid is { } laid)
@@ -302,7 +308,7 @@ public sealed partial class OverlaySession
             LogNew(laid);
             (InForce, _written, _marks[_mark].Digest) = (laid, laid.Digest, laid.Digest);
         }
-        return (outcome.Laid, outcome.Message);
+        return (outcome.Laid, outcome.Laid == null && session != _session ? SessionRows.OtherSession : outcome.Message);
     }
 
     // The keys and the layouts after a write by hand. The appearance stands as it is: what was written stood already, or the
@@ -497,7 +503,7 @@ public sealed partial class OverlaySession
     // solver's press; a place that another hand has written since keeps what it has.
     private string? Walk(int to, UserEvent? asked)
     {
-        IOverlayWindow window = _window!; LayoutTracker tracker = window.Tracker; bool back = to < tracker.Layout.Cursor;
+        IOverlayWindow window = _window!; LayoutTracker tracker = window.Tracker; bool back = to < tracker.Layout.Cursor; int session = _session;
         OwnWrite[] writes = Between(to).Where(Written).SelectMany(step => { var all = _writes.GetOrCreateValue(step); return back ? all.AsEnumerable().Reverse() : all; }).ToArray();
         OverlayLaid? laid = null; bool written = asked != null && writes.Any(write => !write.Aside && write.Was != write.Now), over = false;
         string? why = !written ? null : _file == null ? UnreadableLine : _crossing is { } crossing ? StillRuns(crossing) : null;
@@ -518,6 +524,8 @@ public sealed partial class OverlaySession
                 if (gets == null) file.Remove(write.Place); else file[write.Place] = gets;
             }
             if (other) (laid, why) = Write(next);
+            // Another session came in the write, and nothing was written: the steps may be others now.
+            if (laid == null && session != _session) return why;
         }
         _taking = () =>
         {
