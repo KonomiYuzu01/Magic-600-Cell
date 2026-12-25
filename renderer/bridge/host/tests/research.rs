@@ -272,7 +272,22 @@ impl Run {
         if !reopen {
             self.temp_dirs.push(folder.to_path_buf());
         }
-        self.answer()
+        assert_eq!(field(&self.answer(), "state"), string("loading"));
+        let status = self.await_open();
+        assert_eq!(field(&status, "state"), string("open"), "{}", status.canonical());
+        status
+    }
+
+    fn await_open(&self) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let status = self.research_status();
+            if field(&status, "state") != string("loading") {
+                return status;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn research_close(&self) {
@@ -286,7 +301,23 @@ impl Run {
         self.ok(unsafe {
             m6h_research_grant_read(self.host, name.as_ptr(), name.len(), file_s.as_ptr(), file_s.len())
         });
-        self.answer()
+        let accepted = self.answer();
+        assert_eq!(field(&accepted, "state"), string("loading"));
+        self.await_grant(name, &accepted)
+    }
+
+    fn await_grant(&self, name: &str, accepted: &Value) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let status = self.research_status();
+            let result = status.get("grants").unwrap().get(name).unwrap();
+            assert_eq!(field(result, "job"), field(accepted, "job"));
+            if field(result, "state") != string("loading") {
+                return result.clone();
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn research_grant_write(&self, name: &str, file: &Path) -> Value {
@@ -302,7 +333,7 @@ impl Run {
         let scratch = fresh(tag);
         let (menu_path, supported_path) = write_menu_and_supported(&scratch);
         for name in [MANIFEST, R01, R01_CHECK, STOP, JAMS, TABLE] {
-            self.research_grant_read(name, &checkout().join(name));
+            assert_eq!(field(&self.research_grant_read(name, &checkout().join(name)), "state"), string("ready"));
         }
         self.research_grant_read(MENU, &menu_path);
         self.research_grant_read(SUPPORTED, &supported_path);
@@ -316,9 +347,8 @@ impl Run {
         let args_s = args.canonical();
         let mut job = 0;
         // SAFETY: live handle and readable strings.
-        let code = unsafe {
-            m6h_research_invoke(self.host, row.as_ptr(), row.len(), args_s.as_ptr(), args_s.len(), &mut job)
-        };
+        let code =
+            unsafe { m6h_research_invoke(self.host, row.as_ptr(), row.len(), args_s.as_ptr(), args_s.len(), &mut job) };
         (code, job)
     }
 
@@ -330,9 +360,7 @@ impl Run {
 
     fn research_read_raw(&self, command: &str, request: &str) -> i32 {
         // SAFETY: live handle and readable strings.
-        unsafe {
-            m6h_research_read(self.host, command.as_ptr(), command.len(), request.as_ptr(), request.len())
-        }
+        unsafe { m6h_research_read(self.host, command.as_ptr(), command.len(), request.as_ptr(), request.len()) }
     }
 
     fn research_read(&self, receipt: &Value) -> Value {
@@ -405,24 +433,35 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     let word = [1i32, 2i32];
     // SAFETY: live handle and 2 readable i32s.
     run.ok(unsafe { m6h_set_draft_word(run.host, word.as_ptr(), word.len()) });
-    let (code, preview_receipt, _) = run.invoke_solving(
-        "operation.preview",
+    let preview_args = json::object([(
+        "draft",
         json::object([(
-            "draft",
-            json::object([(
-                "recipe",
-                Value::Array(vec![json::object([
-                    ("kind", string("word")),
-                    ("moves", Value::Array(vec![int(1)])),
-                ])]),
-            )]),
+            "recipe",
+            Value::Array(vec![json::object([("kind", string("word")), ("moves", Value::Array(vec![int(1), int(2)]))])]),
         )]),
-    );
+    )]);
+    let (code, preview_receipt, preview_id) = run.invoke_solving("operation.preview", preview_args.clone());
     assert_eq!(code, M6H_OK);
+    assert_ne!(preview_id, 0);
     let preview_cmd = field(&preview_receipt, "command").as_str().expect("cmd").to_owned();
     let preview_req = field(&preview_receipt, "request").as_str().expect("req").to_owned();
     run.settle();
 
+    let preview = run.shared(&preview_receipt);
+    assert_eq!(field(&preview, "type"), string("preview"));
+    assert_eq!(field(&preview, "value/id"), int(preview_id as i64));
+    let preview_live = |run: &Run| {
+        // SAFETY: the live test handle is idle.
+        run.ok(unsafe { m6h_palette(run.host) });
+        let palette = run.answer();
+        let cancel = array(&palette, "entries")
+            .into_iter()
+            .find(|v| field(v, "row") == string("operation.preview.cancel"))
+            .unwrap();
+        assert_eq!(field(&cancel, "unavailable"), Value::Null);
+        assert_eq!(run.shared(&preview_receipt), preview);
+    };
+    preview_live(&run);
     // Register a solving tool row and start a live solving job.
     let [module, entry, label] = ["m", "go", "Go"];
     // SAFETY: live handle and readable strings.
@@ -456,7 +495,22 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
 
     // 1. Grant crossing: solving cannot run any of the 11 research rows; research refuses ungranted files.
     for row in &panel::ROWS {
-        let (code, ans, job) = run.invoke_solving(row.id, json::object([]));
+        let args = match row.id {
+            panel::rows::IMPORT => four_members_args(),
+            panel::rows::CHECK => r01_check_args(),
+            panel::rows::CLAIMS | panel::rows::WORD => json::object([("group", string(R01_GROUP))]),
+            panel::rows::BUNDLE => {
+                json::object([("records", Value::Array(vec![string(R01)])), ("destination", string(BUNDLE_OUT))])
+            }
+            panel::rows::OBLIGATION => {
+                json::object([("statement", string(&supported_vector().1)), ("destination", string(LEAN_OUT))])
+            }
+            panel::rows::REPORT => json::object([("run", string(&"0".repeat(64))), ("check", int(0))]),
+            panel::rows::REPRODUCE => json::object([("run", string(&"0".repeat(64)))]),
+            _ => json::object([]),
+        };
+        let (code, ans, job) = run.invoke_solving(row.id, args);
+        preview_live(&run);
         assert_eq!(job, 0, "solving must not queue research row `{}`", row.id);
         if code == M6H_OK {
             let status = field(&ans, "status/name").as_str().unwrap_or_default().to_owned();
@@ -465,18 +519,12 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     }
     let solving_receipts_after_negative = run.receipts(0).len();
     assert_eq!(solving_receipts_after_negative, solving_receipts_before + panel::ROWS.len());
-    let (_, ungranted) = run.research_run(
-        panel::rows::IMPORT,
-        json::object([("manifest", string(MANIFEST)), ("members", Value::Array(vec![string("not/granted.json")]))]),
-    );
-    assert_eq!(field(&ungranted, "state"), string("error"));
-    assert_eq!(field(&ungranted, "code"), string("LG3:capability.not_granted"));
-
     // 2. Token / solving-row / Jumble crossing: research refuses commit, preview, token and Jumble rows.
     for solving_row in [
         "twist.apply",
         "operation.preview",
         "operation.execute",
+        "operation.preview.cancel",
         "jumble.on",
         "jumble.off",
         "jumble.twist.menu",
@@ -484,7 +532,13 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
         "jumble.repair.list",
         "session.undo",
     ] {
-        let (code, job) = run.research_invoke_raw(solving_row, json::object([]));
+        let args = match solving_row {
+            "operation.preview" => preview_args.clone(),
+            "operation.execute" | "operation.preview.cancel" => json::object([("preview", int(preview_id as i64))]),
+            _ => json::object([]),
+        };
+        let (code, job) = run.research_invoke_raw(solving_row, args);
+        preview_live(&run);
         assert_eq!((code, job), (M6H_E_HOST, 0), "research must refuse `{solving_row}`");
         assert!(run.error().contains("LG3:capability.grant_mismatch"), "{}", run.error());
     }
@@ -508,12 +562,24 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     assert_eq!(taken_again, 0, "research jobs must never enter solving's editor job consumer");
 
     // Cross-owner cancel attempts using the ACTUAL live job IDs are refused and leave the other owner's job intact.
-    assert_ne!(solving_job, check_job);
+    let both_live = || {
+        let jobs = array(&run.jobs(), "jobs");
+        for (owner, id) in [("session", solving_job), ("research", check_job)] {
+            assert!(jobs.iter().any(|j| field(j, "owner") == string(owner) && field(j, "job") == int(id as i64)));
+        }
+    };
+    both_live();
+    // SAFETY: a live handle, the real research job ID and one valid result byte.
+    run.ok(unsafe { m6h_finish_job(run.host, check_job, b"1".as_ptr(), 1, ptr::null(), 0, ptr::null(), 0) });
+    assert_eq!(run.answer(), Value::Null);
+    both_live();
     let (cancelled, ans) = run.cancel(M6H_JOB_RESEARCH, solving_job);
     assert_eq!((cancelled, field(&ans, "code")), (0, string("m6h:job.not_live")));
+    both_live();
     let (cancelled, ans) = run.cancel(M6H_JOB_SESSION, check_job);
     assert_eq!((cancelled, field(&ans, "code")), (0, string("m6h:job.not_live")));
 
+    both_live();
     // Wait for research check to finish.
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -537,12 +603,22 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     // - Passing a solving (command, request) to m6h_research_read is refused.
     assert_eq!(run.research_read_raw(&preview_cmd, &preview_req), M6H_E_HOST);
     assert!(run.error().contains("KN5:stale.result_gone"), "{}", run.error());
-    // - Trying to finish the research job through solving's m6h_finish_job returns null and changes nothing.
-    // SAFETY: live handle.
-    run.ok(unsafe {
-        m6h_finish_job(run.host, check_job + 500, "1".as_ptr(), 1, ptr::null(), 0, ptr::null(), 0)
-    });
-    assert_eq!(run.answer(), Value::Null);
+    let shared = run.shared(&check_receipt);
+    assert_eq!(field(&shared, "owner"), string("research"));
+    assert!(!run.receipts(0).iter().any(|r| r.get("command") == check_receipt.get("command")));
+    for (left, right) in [(&preview_receipt, &check_receipt), (&check_receipt, &preview_receipt)] {
+        let mixed = json::object([("command", field(left, "command")), ("request", field(right, "request"))]);
+        assert_eq!(run.shared(&mixed), Value::Null);
+    }
+    preview_live(&run);
+    assert_eq!(run.shared(&check_receipt), shared);
+    // The solve's pinned menu file was never granted here under its solving name.
+    let (_, ungranted) = run.research_run(
+        panel::rows::IMPORT,
+        json::object([("manifest", string(MANIFEST)), ("members", Value::Array(vec![string(&menu_file())]))]),
+    );
+    assert_eq!(field(&ungranted, "state"), string("error"));
+    assert_eq!(field(&ungranted, "code"), string("LG3:capability.not_granted"));
 
     // Solving job is still live and finishes normally; solving session closes cleanly while research is open!
     let jobs = run.jobs();
@@ -550,17 +626,35 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     assert_eq!(live.len(), 1);
     assert_eq!((field(&live[0], "owner"), field(&live[0], "job")), (string("session"), int(solving_job as i64)));
     // SAFETY: live handle.
-    run.ok(unsafe {
-        m6h_finish_job(run.host, solving_job, "99".as_ptr(), 2, ptr::null(), 0, ptr::null(), 0)
-    });
+    run.ok(unsafe { m6h_finish_job(run.host, solving_job, "99".as_ptr(), 2, ptr::null(), 0, ptr::null(), 0) });
+    let (_, cancelled, _) =
+        run.invoke_solving("operation.preview.cancel", json::object([("preview", int(preview_id as i64))]));
+    assert_eq!(field(&cancelled, "status/name"), string("completed"));
+    run.press("Ctrl+Enter");
+    run.settle();
+    let receipts = run.receipts(0);
+    let replay = receipts.last().unwrap();
+    assert_eq!(field(replay, "row"), string("operation.preview"));
+    assert_eq!(field(replay, "args"), preview_args);
     let (pass, control) = run.close_solving(2);
     assert!(pass, "{}", control.canonical());
     run.research_close();
 
-    // 6. Negative profile test: reopening the closed solving session folder as research is refused by Host::serve!
-    assert_eq!(run.research_open_raw(&solving_folder, 1), M6H_E_HOST);
-    assert!(run.error().contains("LG3:capability.grant_mismatch"), "{}", run.error());
-    assert_eq!(field(&run.research_status(), "open"), Value::Bool(false));
+    // P8-01. A refused reopen cannot even settle a torn tail.
+    let journal = solving_folder.join("journal");
+    let mut bytes = std::fs::read(&journal).unwrap();
+    for tail in [&[][..], &[42, 0][..]] {
+        bytes.extend_from_slice(tail);
+        std::fs::write(&journal, &bytes).unwrap();
+        run.ok(run.research_open_raw(&solving_folder, 1));
+        let refused = run.await_open();
+        assert_eq!(field(&refused, "state"), string("error"));
+        assert_eq!(field(&refused, "code"), string("LG3:capability.grant_mismatch"));
+        assert_eq!(field(&refused, "open"), Value::Bool(false));
+        assert!(std::fs::read(&journal).unwrap() == bytes);
+        assert!(!solving_folder.join("research").exists());
+        run.research_close();
+    }
 }
 
 /// Item 2: all eleven built rows run through the live C interface; unbuilt rows explain themselves in plain words.
@@ -579,7 +673,10 @@ fn all_eleven_built_rows_run_live_and_unbuilt_rows_say_so_plainly() {
         assert_eq!(field(e, "available"), Value::Bool(true), "{}", row.id);
     }
     let branch = entries.iter().find(|e| field(e, "row") == string("session.branch.select")).expect("branch");
-    assert_eq!((field(branch, "available"), field(branch, "code")), (Value::Bool(false), string("KN5:input.row_not_built")));
+    assert_eq!(
+        (field(branch, "available"), field(branch, "code")),
+        (Value::Bool(false), string("KN5:input.row_not_built"))
+    );
 
     // Unbuilt rows say so in plain words.
     for unbuilt in ["session.branch.select", "research.unbuilt.row", "evidence.unbuilt"] {
@@ -697,7 +794,8 @@ fn answers_bind_revision_and_research_digest_and_stale_when_data_changes() {
     assert_ne!(field(&stale_after_import, "current_research"), data0);
 
     // Refresh claims at head: current.
-    let (claims_receipt, claims_read) = run.research_run(panel::rows::CLAIMS, json::object([("group", string(R01_GROUP))]));
+    let (claims_receipt, claims_read) =
+        run.research_run(panel::rows::CLAIMS, json::object([("group", string(R01_GROUP))]));
     assert_eq!(field(&claims_read, "state"), string("current"));
     let rev1 = field(&claims_read, "answer/revision");
 
@@ -714,7 +812,7 @@ fn answers_bind_revision_and_research_digest_and_stale_when_data_changes() {
     // Adding a grant alone also marks the current check receipt stale.
     let (check_receipt, _) = run.research_run(panel::rows::RUNS, json::object([]));
     assert_eq!(field(&run.research_read(&check_receipt), "state"), string("current"));
-    run.research_grant_write("out/extra.zip", &folder.join("extra.zip"));
+    run.research_grant_write("out/extra.zip", &_scratch.join("extra.zip"));
     let stale_runs = run.research_read(&check_receipt);
     assert_eq!(field(&stale_runs, "state"), string("stale"));
     assert_eq!(field(&stale_runs, "research_moved"), Value::Bool(true));
@@ -777,7 +875,10 @@ fn jobs_run_off_frame_thread_with_cancel_and_earlier_result_stays() {
     let (_, failed_read) = run.research_run(panel::rows::CHECK, bad_args);
     assert_eq!(field(&failed_read, "state"), string("error"));
     assert_eq!(field(&run.research_read(&first_receipt), "state"), string("current"));
-    assert_eq!(field(&run.research_status(), "last_valid/research.check.run/command"), field(&first_receipt, "command"));
+    assert_eq!(
+        field(&run.research_status(), "last_valid/research.check.run/command"),
+        field(&first_receipt, "command")
+    );
 }
 
 /// Item 5: reopening restores validated imports and recorded runs, reproduces equally (`check.run` then
@@ -800,13 +901,12 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
 
     // Reopen with zero grants: validated import restores, recorded run has open reading until reproduced.
     let reopened = run.research_open(&folder, true);
+    let (_, no_grant) = run.research_run(panel::rows::IMPORT, four_members_args());
+    assert_eq!(field(&no_grant, "code"), string(c600_command::code::NOT_GRANTED));
     let restored_imports = array(&reopened, "restored/imports");
     assert_eq!(field(&restored_imports[0], "state"), string("restored"));
     let (_, inv) = run.research_run(panel::rows::INVENTORY, json::object([("stage", int(15))]));
-    let r01 = array(&inv, "answer/answer/rows")
-        .into_iter()
-        .find(|r| field(r, "name") == string(R01))
-        .expect("R01");
+    let r01 = array(&inv, "answer/answer/rows").into_iter().find(|r| field(r, "name") == string(R01)).expect("R01");
     assert_eq!((field(&r01, "present"), field(&r01, "integrity")), (Value::Bool(true), string("pass")));
 
     let (_, runs_before) = run.research_run(panel::rows::RUNS, json::object([]));
@@ -815,7 +915,10 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
     assert_eq!(field(rec, "reading/code"), string("KN5:stale.result_gone"));
     let (_, rep_before) =
         run.research_run(panel::rows::REPORT, json::object([("run", string(&sha)), ("check", int(0))]));
-    assert_eq!((field(&rep_before, "state"), field(&rep_before, "code")), (string("error"), string("KN5:stale.result_gone")));
+    assert_eq!(
+        (field(&rep_before, "state"), field(&rep_before, "code")),
+        (string("error"), string("KN5:stale.result_gone"))
+    );
 
     // Reproduce from kept bytes (no file granted in this launch): equal payload digest and live report restored!
     let (_, repro2) = run.research_run(panel::rows::REPRODUCE, json::object([("run", string(&sha))]));
@@ -864,10 +967,9 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
         assert_ne!(forged_prov, rec.provenance);
         let mut shell = Shell::new(secret, "tamper");
         let wrong_sha = "0".repeat(64);
-        for (name, prov) in [
-            (format!("research.run/{sha}"), forged_prov),
-            (format!("research.run/{wrong_sha}"), rec.provenance),
-        ] {
+        for (name, prov) in
+            [(format!("research.run/{sha}"), forged_prov), (format!("research.run/{wrong_sha}"), rec.provenance)]
+        {
             let args = json::object([
                 ("record", string(&name)),
                 ("payload", rec.payload.clone()),
@@ -897,4 +999,175 @@ fn reopen_restores_imports_and_runs_reproduces_equally_and_rejects_bad_evidence_
     let (_, repro_none) = run.research_run(panel::rows::REPRODUCE, json::object([("run", string(&sha))]));
     assert_eq!(field(&repro_none, "state"), string("error"));
     assert_eq!(field(&repro_none, "code"), string(c600_command::code::NAMED_OBJECT_INVALID));
+}
+
+impl Run {
+    fn settled_row(&self, receipt: &Value) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let read = self.research_read(receipt);
+            if field(&read, "state") != string("loading") {
+                return read;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn shared(&self, receipt: &Value) -> Value {
+        let cmd = field(receipt, "command");
+        let cmd = cmd.as_str().unwrap();
+        let req = field(receipt, "request");
+        let req = req.as_str().unwrap();
+        // SAFETY: live handle, readable command and request, no digest filter.
+        self.ok(unsafe { m6h_job_result(self.host, cmd.as_ptr(), cmd.len(), req.as_ptr(), req.len(), ptr::null(), 0) });
+        self.answer()
+    }
+}
+
+#[test]
+fn p8_05_and_14_shared_results_use_revision_and_pin_each_last_valid_row() {
+    let mut run = Run::new();
+    run.research_open(&fresh("revision"), false);
+    run.grant_exported_files("revision-files");
+    let (check, _) = run.research_invoke(panel::rows::CHECK, r01_check_args());
+    let (claims, _) = run.research_invoke(panel::rows::CLAIMS, json::object([("group", string(R01_GROUP))]));
+    assert_eq!(field(&run.settled_row(&check), "state"), string("current"));
+    let stale = run.settled_row(&claims);
+    assert_eq!(field(&stale, "state"), string("stale"));
+    assert_eq!(field(&stale, "research_moved"), Value::Bool(false));
+    let listed =
+        array(&run.jobs(), "results").into_iter().find(|r| field(r, "command") == field(&claims, "command")).unwrap();
+    assert_eq!(field(&listed, "stale"), Value::Bool(true));
+    assert_eq!(field(&run.shared(&claims), "stale"), Value::Bool(true));
+    for _ in 0..VALUES {
+        run.research_run(panel::rows::INVENTORY, json::object([]));
+    }
+    assert_eq!(field(&run.research_read(&check), "state"), string("current"));
+    assert_eq!(field(&run.shared(&check), "dropped"), Value::Bool(false));
+    assert_eq!(field(&run.research_status(), "last_valid/research.check.run/stale"), Value::Bool(false));
+}
+
+#[test]
+fn p8_06_regrant_while_queued_does_not_redirect_export() {
+    let mut run = Run::new();
+    run.research_open(&fresh("regrant"), false);
+    let scratch = run.grant_exported_files("regrant-files");
+    let (import, _) = run.research_run(panel::rows::IMPORT, four_members_args());
+    let (query, _) = run.research_invoke(panel::rows::CLAIMS, json::object([]));
+    let (bundle, _) = run.research_invoke(
+        panel::rows::BUNDLE,
+        json::object([("destination", string(BUNDLE_OUT)), ("records", Value::Array(vec![string(R01)]))]),
+    );
+    let other = scratch.join("other.zip");
+    run.research_grant_write(BUNDLE_OUT, &other);
+    assert_eq!(field(&run.research_read(&import), "state"), string("stale"));
+    run.settled_row(&query);
+    let result = run.settled_row(&bundle);
+    assert!(!other.exists());
+    assert!(std::fs::read(scratch.join("bundle.zip")).unwrap().starts_with(b"PK"));
+    assert_eq!(field(&result, "state"), string("stale"));
+}
+
+#[test]
+fn p8_10_open_is_a_cancellable_job() {
+    let mut run = Run::new();
+    let folder = fresh("loading");
+    run.temp_dirs.push(folder.clone());
+    run.ok(run.research_open_raw(&folder, 0));
+    let loading = run.answer();
+    assert_eq!(field(&loading, "state"), string("loading"));
+    let job = field(&loading, "job").as_i64().unwrap() as u64;
+    assert!(array(&run.jobs(), "jobs").iter().any(|r| field(r, "job") == int(job as i64)));
+    assert_eq!(run.cancel(M6H_JOB_RESEARCH, job).0, 1);
+    let status = run.research_status();
+    assert_eq!(field(&status, "open"), Value::Bool(false));
+    assert_eq!(field(&status, "state"), string("cancelled"));
+}
+
+#[test]
+fn p8_12_old_receipts_and_jobs_cannot_select_a_replacement_session() {
+    let mut run = Run::new();
+    let first = run.research_open(&fresh("identity-a"), false);
+    let (a, _) = run.research_run(panel::rows::INVENTORY, json::object([]));
+    run.research_close();
+    let folder = fresh("identity-b");
+    let second = run.research_open(&folder, false);
+    let (b, new) = run.research_invoke(panel::rows::INVENTORY, json::object([]));
+    assert_ne!(field(&first, "revision/session"), field(&second, "revision/session"));
+    assert_ne!(field(&a, "command"), field(&b, "command"));
+    assert_ne!(field(&a, "request"), field(&b, "request"));
+    let old = field(&a, "job").as_i64().unwrap() as u64;
+    assert_ne!(old, new);
+    assert_eq!(run.cancel(M6H_JOB_RESEARCH, old).0, 0);
+    assert_eq!(
+        run.research_read_raw(field(&a, "command").as_str().unwrap(), field(&a, "request").as_str().unwrap()),
+        M6H_E_HOST
+    );
+    assert_eq!(field(&run.settled_row(&b), "state"), string("empty"));
+    run.research_close();
+    let reopened = run.research_open(&folder, true);
+    assert_eq!(field(&second, "revision/session"), field(&reopened, "revision/session"));
+    assert_ne!(field(&second, "revision/epoch"), field(&reopened, "revision/epoch"));
+}
+
+#[test]
+fn p8_02_storage_aliases_never_become_native_grants() {
+    let mut run = Run::new();
+    let solve = run.open_solving("protected", M6H_PUZZLE_JUMBLE_OFF);
+    let research = fresh("protected-r");
+    run.research_open(&research, false);
+    let scratch = fresh("aliases");
+    std::fs::create_dir_all(&scratch).unwrap();
+    run.temp_dirs.push(scratch.clone());
+    let other = scratch.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("journal"), b"other").unwrap();
+    std::fs::write(other.join("lock"), b"").unwrap();
+    let alias = scratch.join("alias");
+    std::fs::hard_link(other.join("journal"), &alias).unwrap();
+    let original = std::fs::read(solve.join("journal")).unwrap();
+    for path in [
+        solve.join("journal"),
+        solve.join("objects/../journal"),
+        research.join("lock"),
+        research.join("research/session"),
+        other.join("journal"),
+        alias,
+    ] {
+        let file = path_str(path.clone());
+        // SAFETY: live handle, valid UTF-8 name and path.
+        let code = unsafe { m6h_research_grant_write(run.host, b"d".as_ptr(), 1, file.as_ptr(), file.len()) };
+        assert_eq!(code, M6H_E_HOST);
+        assert_eq!(field(&run.research_grant_read("source", &path), "state"), string("error"));
+    }
+    assert!(std::fs::read(solve.join("journal")).unwrap() == original);
+    assert_eq!(std::fs::read(other.join("journal")).unwrap(), b"other");
+}
+
+#[test]
+fn p8_04_export_and_cancel_have_one_winner() {
+    let mut run = Run::new();
+    run.research_open(&fresh("publication"), false);
+    let scratch = run.grant_exported_files("pub-files");
+    run.research_run(panel::rows::IMPORT, four_members_args());
+    let path = scratch.join("bundle.zip");
+    let args = json::object([("destination", string(BUNDLE_OUT)), ("records", Value::Array(vec![string(R01)]))]);
+    let (receipt, id) = run.research_invoke(panel::rows::BUNDLE, args.clone());
+    let (won, why) = run.cancel(M6H_JOB_RESEARCH, id);
+    if won == 1 {
+        assert_eq!(field(&run.settled_row(&receipt), "code"), string(c600_command::code::BY_USER));
+        assert_eq!(field(&run.research_status(), "live_jobs"), int(0));
+        assert!(!path.exists());
+    } else {
+        assert_eq!(field(&why, "code"), string("m6h:job.too_late"));
+        assert_eq!(field(&run.settled_row(&receipt), "state"), string("current"));
+        assert!(path.exists());
+    }
+    let (completed, read) = run.research_run(panel::rows::BUNDLE, args);
+    assert_eq!(field(&read, "state"), string("current"));
+    let (won, why) = run.cancel(M6H_JOB_RESEARCH, field(&completed, "job").as_i64().unwrap() as u64);
+    assert_eq!(won, 0);
+    assert_eq!(field(&why, "code"), string("m6h:job.too_late"));
+    assert!(std::fs::read(path).unwrap().starts_with(b"PK"));
 }

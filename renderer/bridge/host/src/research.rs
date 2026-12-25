@@ -19,6 +19,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{
+    atomic::{AtomicU64, AtomicU8, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use std::thread::JoinHandle;
 
 use c600_command::{
@@ -26,7 +30,7 @@ use c600_command::{
     JOB_STOP_ROW,
 };
 use c600_kernel::json::{self, Value};
-use c600_research::panel::{self, Computed, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS};
+use c600_research::panel::{self, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS};
 use c600_research::Cancel;
 use c600_session::disk::FsDisk;
 use c600_session::persist::codec::Json as Fp5;
@@ -36,39 +40,337 @@ use crate::results::{JobRow, Refusal, ResultRow, M6H_JOB_RESEARCH, RESULTS, RESU
 use crate::{utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 const RESEARCH_SUBDIR: &str = "research";
-const SESSION_NAME: &str = "research";
 const WORKER_STOPPED: &str = "m6h:research.worker_stopped";
 const JOB_NOT_LIVE: &str = "m6h:job.not_live";
+const TOO_LATE: &str = "m6h:job.too_late";
 const GRANT_MISMATCH: &str = "LG3:capability.grant_mismatch";
 
-/// A worker thread that runs one research program job at a time off the frame thread.
-struct Worker {
-    to: Option<Sender<(Host<'static>, ProgramJob)>>,
-    from: Receiver<(Host<'static>, Result<Computed, ProgramJob>)>,
-    thread: Option<JoinHandle<()>>,
+type Layer = CommandLayer<JournalStore>;
+type Shared = Arc<Mutex<Layer>>;
+
+// Each opening gets a new block, disjoint from the small solve IDs and exact in JSON.
+static NEXT_OPEN: AtomicU64 = AtomicU64::new(1 << 16);
+
+/// P2's operating-system source replaces the draft source here. This is an ID, never a launch secret.
+fn new_identity() -> String {
+    let draw = || c600_command::token::fresh_epoch(&Default::default());
+    format!("research-{:016x}{:016x}", draw(), draw())
 }
 
-impl Worker {
-    fn start() -> Result<Worker, String> {
-        let (to, inbox) = channel::<(Host<'static>, ProgramJob)>();
-        let (outbox, from) = channel::<(Host<'static>, Result<Computed, ProgramJob>)>();
-        let thread = std::thread::Builder::new()
-            .name("c600-shell-research".to_owned())
-            .spawn(move || {
-                while let Ok((mut host, job)) = inbox.recv() {
-                    let result = host.compute(job);
-                    if outbox.send((host, result)).is_err() {
-                        return;
-                    }
-                }
-            })
-            .map_err(|error| format!("the research worker thread did not start: {error}"))?;
-        Ok(Worker { to: Some(to), from, thread: Some(thread) })
+/// Check the checksum and profile of the very first frame while holding the lock
+/// that JournalStore::open will retain. No settlement, object load or epoch yet.
+pub(crate) fn checked_session(disk: &mut FsDisk, expected: Profile) -> Result<String, Failure> {
+    use c600_session::disk::Disk;
+    let invalid = || (M6H_E_SESSION, "invalid command session first frame".to_owned());
+    disk.lock().map_err(|e| (M6H_E_SESSION, e.to_string()))?;
+    let bytes = disk.read("journal").map_err(|e| (M6H_E_SESSION, e.to_string()))?.ok_or_else(invalid)?;
+    let n = u32::from_le_bytes(bytes.get(..4).ok_or_else(invalid)?.try_into().unwrap()) as usize;
+    let end = n.checked_add(8 + 32).ok_or_else(invalid)?;
+    let scan = c600_session::journal::scan(bytes.get(..end).ok_or_else(invalid)?);
+    let payload = scan.payloads.first().ok_or_else(invalid)?;
+    let first = json::parse(payload).map_err(|_| invalid())?;
+    let text = |key: &str| first.get(key).and_then(Value::as_str);
+    if first.canonical().as_bytes() != payload
+        || text("record") != Some("command_session")
+        || text("format") != Some(c600_session::command_store::FORMAT)
+    {
+        return Err(invalid());
+    }
+    let profile = match (first.as_object().ok_or_else(invalid)?.len(), first.get("profile")) {
+        (7, None) => Profile::Solving,
+        (8, Some(v)) => Profile::from_name(v.as_str().ok_or_else(invalid)?).ok_or_else(invalid)?,
+        _ => return Err(invalid()),
+    };
+    if profile != expected {
+        return Err((M6H_E_HOST, format!("{GRANT_MISMATCH}: the session has another profile")));
+    }
+    Ok(text("session").ok_or_else(invalid)?.to_owned())
+}
+
+const WAITING: u8 = 0;
+const RUNNING: u8 = 1;
+const CANCELLED: u8 = 2;
+const PUBLISHING: u8 = 3;
+
+/// One winner between cancellation and publication, independent of frame polling.
+#[derive(Clone)]
+struct Ticket {
+    id: u64,
+    phase: Arc<AtomicU8>,
+    stop: Cancel,
+}
+impl Ticket {
+    fn new(id: u64) -> Self {
+        Self { id, phase: Arc::new(AtomicU8::new(WAITING)), stop: Cancel::new() }
+    }
+    fn start(&self) -> bool {
+        self.phase.compare_exchange(WAITING, RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+    fn publish(&self) -> bool {
+        self.phase.compare_exchange(RUNNING, PUBLISHING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+    fn cancel(&self) -> bool {
+        let won = self
+            .phase
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |phase| (phase <= RUNNING).then_some(CANCELLED))
+            .is_ok();
+        if won {
+            self.stop.cancel();
+        }
+        won
+    }
+    fn phase(&self) -> u8 {
+        self.phase.load(Ordering::Acquire)
     }
 }
 
-impl Drop for Worker {
+struct Job {
+    ticket: Ticket,
+    row: JobRow,
+}
+enum Work {
+    Read(String, PathBuf),
+    Write(String, Grant),
+    Row(ProgramJob),
+}
+struct Opened {
+    layer: Shared,
+    shell: Shell,
+    revision: Revision,
+    digest: String,
+    restored: Value,
+}
+enum Snapshot {
+    Open(Result<Opened, Failure>),
+    Grant { job: u64, name: String, digest: String, answer: Value },
+    Row { job: u64, receipt: Receipt, revision: Revision, digest: String, answer: Option<Fp5>, value: Option<Value> },
+}
+
+fn load(
+    assets: &Path,
+    cache: &OnceLock<Loaded>,
+    folder: &Path,
+    reopen: bool,
+    ticket: &Ticket,
+) -> Result<(Opened, Host<'static>, Shell), Failure> {
+    use c600_session::documents::{Files, FsFiles};
+    let cancelled = || (M6H_E_HOST, cmd_code::BY_USER.to_owned());
+    let check = || if ticket.stop.is_cancelled() { Err(cancelled()) } else { Ok(()) };
+    check()?;
+    if reopen {
+        if !folder.join("objects").is_dir() || !folder.join("journal").is_file() || !folder.join("lock").is_file() {
+            return Err((M6H_E_SESSION, "incomplete research session folder".to_owned()));
+        }
+    } else if folder.exists() && std::fs::read_dir(folder).map_err(|e| (M6H_E_SESSION, e.to_string()))?.next().is_some()
+    {
+        return Err((M6H_E_SESSION, "the research session folder is not empty".to_owned()));
+    }
+    // A fresh load can be stopped without creating the destination.
+    let mut disk = if reopen { Some(FsDisk::new(folder).map_err(|e| (M6H_E_SESSION, e.to_string()))?) } else { None };
+    let data = folder.join(RESEARCH_SUBDIR);
+    let mut files = FsFiles::new(&data);
+    let id = if reopen {
+        let id = checked_session(disk.as_mut().unwrap(), Profile::Research)?;
+        if files.read("session").ok().as_deref() != Some(id.as_bytes()) {
+            return Err((M6H_E_SESSION, "research session identity missing or inconsistent".into()));
+        }
+        id
+    } else {
+        new_identity()
+    };
+    check()?;
+    let loaded = match cache.get() {
+        Some(loaded) => loaded.clone(),
+        None => {
+            let loaded = Loaded::load(assets).map_err(|r| (M6H_E_HOST, format!("{}: {}", r.code, r.message)))?;
+            let _ = cache.set(loaded.clone());
+            loaded
+        }
+    };
+    check()?;
+    let store = if let Some(disk) = disk {
+        JournalStore::open(Box::new(disk))
+    } else {
+        let disk = FsDisk::new(folder).map_err(|e| (M6H_E_SESSION, e.to_string()))?;
+        JournalStore::create(Box::new(disk))
+    }
+    .map_err(|e| (M6H_E_SESSION, format!("research journal: {e:?}")))?;
+    let secret = Secret::launch();
+    let kernel = loaded.kernel().clone();
+    let mut layer = if reopen {
+        CommandLayer::open(kernel, panel::table(), secret.clone(), store)
+            .map_err(|e| (M6H_E_SESSION, format!("research reopen: {e:?}")))?
+    } else {
+        let solved = kernel.solved();
+        let none = kernel.protected_set(&[]).map_err(|e| (M6H_E_SESSION, format!("{e:?}")))?;
+        files.write("session", id.as_bytes()).map_err(|e| (M6H_E_SESSION, e.detail))?;
+        CommandLayer::new_with_profile(
+            kernel,
+            panel::table(),
+            secret.clone(),
+            store,
+            &id,
+            solved,
+            none,
+            Profile::Research,
+        )
+    };
+    if let Some(e) = layer.recovery() {
+        return Err((M6H_E_SESSION, format!("research recovery: {e:?}")));
+    }
+    check()?;
+    c600_tools::workspace::install(&mut layer);
+    let mut host = Host::owned(loaded, Grant::new());
+    host.serve(&mut layer).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
+    host.set_stopper(ticket.stop.clone());
+    host.restore(&layer, &data);
+    check()?;
+    let opened = Opened {
+        revision: layer.revision().clone(),
+        digest: host.research(),
+        restored: fp5_to_value(host.restored()),
+        layer: Arc::new(Mutex::new(layer)),
+        shell: Shell::new(secret.clone(), &id),
+    };
+    Ok((opened, host, Shell::new(secret, &format!("{id}-stop"))))
+}
+
+// Windows stable Rust does not expose link count on Metadata. Keep the native
+// handle inspection here at the C boundary until the platform supplies it.
+#[cfg(windows)]
+mod native {
+    use std::{
+        fs::{File, OpenOptions},
+        io,
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
+    };
+    pub fn check(file: &File) -> io::Result<()> {
+        #[repr(C)]
+        struct Information {
+            attributes: u32,
+            times: [u32; 6],
+            volume: u32,
+            size: [u32; 2],
+            links: u32,
+            index: [u32; 2],
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetFileInformationByHandle(handle: *mut std::ffi::c_void, info: *mut Information) -> i32;
+        }
+        let mut info = std::mem::MaybeUninit::<Information>::uninit();
+        // SAFETY: the borrowed file owns a live handle and the output has the
+        // documented BY_HANDLE_FILE_INFORMATION layout (thirteen DWORDs).
+        let info = unsafe {
+            if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            info.assume_init()
+        };
+        if info.links != 1 || info.attributes & 0x400 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(())
+    }
+    pub fn guard(path: &Path) -> io::Result<Option<File>> {
+        // BACKUP_SEMANTICS opens a directory. Deny delete sharing to pin its name.
+        OpenOptions::new().access_mode(0x80).share_mode(3).custom_flags(0x02000000).open(path).map(Some)
+    }
+}
+#[cfg(not(windows))]
+mod native {
+    use std::{fs::File, io, path::Path};
+    pub fn check(_: &File) -> io::Result<()> {
+        Ok(())
+    }
+    pub fn guard(_: &Path) -> io::Result<Option<File>> {
+        Ok(None)
+    }
+}
+
+fn process(host: &mut Host<'static>, layer: &Shared, control: &mut Shell, ticket: Ticket, work: Work) -> Snapshot {
+    let job = ticket.id;
+    let started = ticket.start();
+    host.set_stopper(ticket.stop.clone());
+    let (name, grant) = match work {
+        Work::Row(program) => {
+            let local = program.job;
+            let command = program.command.clone();
+            let computed = started.then(|| host.compute(program)).and_then(Result::ok);
+            let mut layer = layer.lock().expect("research layer");
+            let live = layer.live_jobs().into_iter().find(|j| j.id == local).expect("an admitted research job");
+            let receipt = computed.and_then(|done| host.finish_if(&mut layer, done, || ticket.publish()));
+            let receipt = receipt.unwrap_or_else(|| {
+                if ticket.phase() == CANCELLED {
+                    let _ = control.invoke(&mut layer, JOB_STOP_ROW, json::object([("job", Value::Int(local as i64))]));
+                } else {
+                    ticket.publish();
+                    let _ = layer.finish_program_job_with(
+                        local,
+                        Err(c600_command::Error::new(GRANT_MISMATCH, "invalid research invocation")),
+                    );
+                }
+                layer.outcome(&command, &live.request).expect("settled job")
+            });
+            let revision = layer.revision().clone();
+            let answer = host.read(&layer, &receipt).answer;
+            drop(layer);
+            let value = answer.as_ref().map(fp5_to_value);
+            return Snapshot::Row { job, receipt, revision, digest: host.research(), answer, value };
+        }
+        Work::Read(name, path) => {
+            let result = if started {
+                Grant::new().read_checked(&name, &path, &ticket.stop, native::check)
+            } else {
+                Err(std::io::ErrorKind::Interrupted.into())
+            };
+            (name, result)
+        }
+        Work::Write(name, grant) => (name, Ok(grant)),
+    };
+    let (state, code, hash) = if !ticket.publish() {
+        ("cancelled", Some(cmd_code::BY_USER), None)
+    } else if let Ok(grant) = grant {
+        let hash = grant.digest(&name).map(str::to_owned);
+        host.grant_mut().add(grant);
+        ("ready", None, hash)
+    } else {
+        ("error", Some(cmd_code::NOT_GRANTED), None)
+    };
+    let digest = host.research();
+    let answer = json::object([
+        ("job", Value::Int(job as i64)),
+        ("name", Value::String(name.clone())),
+        ("state", Value::String(state.into())),
+        ("sha256", hash.map_or(Value::Null, Value::String)),
+        ("code", code.map_or(Value::Null, |s| Value::String(s.into()))),
+        ("research", Value::String(digest.clone())),
+    ]);
+    Snapshot::Grant { job, name, digest, answer }
+}
+struct Session {
+    base: u64,
+    next: u64,
+    to: Option<Sender<(Ticket, Work)>>,
+    from: Receiver<Snapshot>,
+    thread: Option<JoinHandle<()>>,
+    opening: Ticket,
+    failure: Option<Failure>,
+    opened: Option<Opened>,
+    live: BTreeMap<u64, Job>,
+    grants: BTreeMap<String, Value>,
+    receipts: BTreeMap<(String, String), Receipt>,
+    answers: BTreeMap<u64, Fp5>,
+    results: VecDeque<ResultRow>,
+    last_valid: BTreeMap<String, u64>,
+    research_digest: String,
+}
+impl Drop for Session {
     fn drop(&mut self) {
+        for job in self.live.values() {
+            job.ticket.cancel();
+        }
         drop(self.to.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -76,387 +378,267 @@ impl Drop for Worker {
     }
 }
 
-/// The research job currently running on the worker thread.
-struct InFlight {
-    job: u64,
-    cancel: Cancel,
+fn stopped() -> Refusal {
+    Refusal::new(WORKER_STOPPED, "the research worker stopped")
 }
-
-/// A frame-thread mirror of one completed answer, so [`m6h_research_read`] never waits while a later job runs.
-struct CachedAnswer {
-    research: String,
-    value: Fp5,
-    digest: String,
-}
-
-/// The latest valid completed result for one research row; a cancelled or failed run leaves it intact.
-struct ValidSnapshot {
-    command: String,
-    request: String,
-    job: u64,
-    digest: String,
-    revision: Revision,
-    research: String,
-}
-
-/// An open research session on disk, separate from the solving session.
-struct Session {
-    layer: CommandLayer<JournalStore>,
-    shell: Shell,
-    /// Owned here while idle; moved to `worker` while one job runs.
-    host: Option<Host<'static>>,
-    worker: Worker,
-    in_flight: Option<InFlight>,
-    /// File grants added while a job ran, applied as soon as `host` returns.
-    pending_grants: Vec<Grant>,
-    /// Cached `host.research()` digest so reads stay non-blocking while a job is in flight.
-    research_digest: String,
-    /// Cached `host.restored()` summary from open/reopen.
-    restored: Fp5,
-    /// Receipts issued by this research session, keyed by `(command, request)`.
-    receipts: BTreeMap<(String, String), Receipt>,
-    /// Row metadata by job ID for result attribution.
-    by_job: BTreeMap<u64, (String, String, String)>,
-    /// Completed answers mirrored for non-blocking reads while a later job runs.
-    answers: BTreeMap<u64, CachedAnswer>,
-    /// Finished research job results, oldest first, for [`results`].
-    results: VecDeque<ResultRow>,
-    /// Latest valid completed result per row, kept while a new job loads, fails or is cancelled.
-    last_valid: BTreeMap<String, ValidSnapshot>,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Some(in_flight) = self.in_flight.take() {
-            in_flight.cancel.cancel();
-        }
-        // `worker` drops before `layer` (field declaration order? No: `layer` is before `worker`), so wait for the
-        // worker explicitly before `layer` releases its journal lock.
-        drop(self.worker.to.take());
-        if let Some(thread) = self.worker.thread.take() {
-            let _ = thread.join();
-        }
-    }
+fn unavailable() -> Failure {
+    (M6H_E_SESSION, "no research session is ready".into())
 }
 
 impl Session {
-    fn open(loaded: Loaded, folder: &Path, reopen: bool) -> Result<Session, Failure> {
-        if reopen {
-            if !folder.is_dir() {
-                return Err((
-                    M6H_E_SESSION,
-                    "the research session folder does not exist; a reopen needs the session's folder".to_owned(),
-                ));
-            }
-        } else if std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
-            return Err((
-                M6H_E_SESSION,
-                "the research session folder is not empty; open a fresh folder or reopen it".to_owned(),
-            ));
-        }
-        let disk = FsDisk::new(folder).map_err(|error| (M6H_E_SESSION, format!("the research folder: {error}")))?;
-        let store = if reopen {
-            JournalStore::open(Box::new(disk))
-        } else {
-            JournalStore::create(Box::new(disk))
-        }
-        .map_err(|error| (M6H_E_SESSION, format!("the research journal: {error:?}")))?;
-        let secret = Secret::launch();
-        let kernel = loaded.kernel().clone();
-        let mut layer = if reopen {
-            CommandLayer::open(kernel, panel::table(), secret.clone(), store)
-                .map_err(|error| (M6H_E_SESSION, format!("the research session did not reopen: {error:?}")))?
-        } else {
-            let solved = kernel.solved();
-            let none = kernel
-                .protected_set(&[])
-                .map_err(|error| (M6H_E_SESSION, format!("the research protected set: {error:?}")))?;
-            CommandLayer::new_with_profile(
-                kernel,
-                panel::table(),
-                secret.clone(),
-                store,
-                SESSION_NAME,
-                solved,
-                none,
-                Profile::Research,
-            )
+    fn start(assets: PathBuf, cache: Arc<OnceLock<Loaded>>, folder: PathBuf, reopen: bool) -> Result<Session, Failure> {
+        let base = NEXT_OPEN.fetch_add(1, Ordering::Relaxed) << 32;
+        let opening = Ticket::new(base);
+        let ticket = opening.clone();
+        let (send, inbox) = channel();
+        let (out, from) = channel();
+        let thread = std::thread::Builder::new()
+            .name("c600-shell-research".into())
+            .spawn(move || {
+                if !ticket.start() {
+                    return;
+                }
+                let result = load(&assets, &cache, &folder, reopen, &ticket);
+                if !ticket.publish() {
+                    return;
+                }
+                let (opened, mut host, mut control) = match result {
+                    Ok(loaded) => loaded,
+                    Err(e) => {
+                        let _ = out.send(Snapshot::Open(Err(e)));
+                        return;
+                    }
+                };
+                let layer = opened.layer.clone();
+                if out.send(Snapshot::Open(Ok(opened))).is_err() {
+                    return;
+                }
+                while let Ok((ticket, work)) = inbox.recv() {
+                    if out.send(process(&mut host, &layer, &mut control, ticket, work)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| (M6H_E_HOST, e.to_string()))?;
+        let row = JobRow {
+            owner: M6H_JOB_RESEARCH,
+            job: base,
+            command: format!("open/{base}"),
+            request: String::new(),
+            row: None,
+            running: true,
         };
-        if let Some(recovery) = layer.recovery() {
-            return Err((M6H_E_SESSION, format!("the research session opened in recovery: {recovery:?}")));
-        }
-        c600_tools::workspace::install(&mut layer);
-        let mut host = Host::owned(loaded, Grant::new());
-        // The profile check of `panel::Host::serve` is never relaxed.
-        host.serve(&mut layer).map_err(|error| (M6H_E_HOST, format!("{}: {}", error.code, error.detail)))?;
-        host.restore(&layer, &folder.join(RESEARCH_SUBDIR));
-        let research_digest = host.research();
-        let restored = host.restored().clone();
-        let worker = Worker::start().map_err(|error| (M6H_E_HOST, error))?;
+        let live = BTreeMap::from([(base, Job { ticket: opening.clone(), row })]);
         Ok(Session {
-            layer,
-            shell: Shell::new(secret, SESSION_NAME),
-            host: Some(host),
-            worker,
-            in_flight: None,
-            pending_grants: Vec::new(),
-            research_digest,
-            restored,
+            base,
+            next: base + 1,
+            to: Some(send),
+            from,
+            thread: Some(thread),
+            opening,
+            failure: None,
+            opened: None,
+            live,
+            grants: BTreeMap::new(),
             receipts: BTreeMap::new(),
-            by_job: BTreeMap::new(),
             answers: BTreeMap::new(),
             results: VecDeque::new(),
             last_valid: BTreeMap::new(),
+            research_digest: String::new(),
         })
     }
 
-    /// Launches the next queued program job on the worker thread if the worker is idle. Never blocks.
-    fn dispatch(&mut self) {
-        if self.in_flight.is_some() || self.host.is_none() {
-            return;
-        }
-        let Some(job) = self.layer.take_program_job() else { return };
-        let mut host = self.host.take().expect("checked above");
-        let cancel = Cancel::new();
-        host.set_stopper(cancel.clone());
-        let job_id = job.job;
-        let sent = self.worker.to.as_ref().map(|to| to.send((host, job)));
-        match sent {
-            Some(Ok(())) => {
-                self.in_flight = Some(InFlight { job: job_id, cancel });
+    fn enqueue(&mut self, work: Work, command: String, request: String, row: Option<String>) -> Result<u64, Failure> {
+        let job = self.next;
+        self.next += 1;
+        let ticket = Ticket::new(job);
+        self.to
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .send((ticket.clone(), work))
+            .map_err(|_| (M6H_E_HOST, stopped().message))?;
+        self.live.insert(
+            job,
+            Job { ticket, row: JobRow { owner: M6H_JOB_RESEARCH, job, command, request, row, running: false } },
+        );
+        Ok(job)
+    }
+
+    fn grant(&mut self, name: &str, work: Work) -> Result<Value, Failure> {
+        let job = self.enqueue(work, format!("grant/{}", self.next), String::new(), None)?;
+        self.refresh();
+        let answer = json::object([
+            ("version", Value::Int(RESULTS_VERSION)),
+            ("job", Value::Int(job as i64)),
+            ("name", Value::String(name.to_owned())),
+            ("state", Value::String("loading".into())),
+            ("research", Value::String(self.research_digest.clone())),
+        ]);
+        self.grants.insert(name.to_owned(), answer.clone());
+        Ok(answer)
+    }
+
+    /// Pending grant generations invalidate old snapshots immediately. FIFO delivery
+    /// ensures a row always sees exactly the grants accepted before its invocation.
+    fn refresh(&mut self) {
+        if let Some(open) = &self.opened {
+            self.research_digest = open.digest.clone();
+            for job in self.live.values().filter(|j| j.row.row.is_none() && j.ticket.phase() != CANCELLED) {
+                self.research_digest =
+                    c600_digest::sha256_hex(format!("{}/{}", self.research_digest, job.ticket.id).as_bytes());
             }
-            Some(Err(error)) => {
-                let (host, job) = error.0;
-                let failed = c600_command::Error::new(WORKER_STOPPED, "the research worker stopped");
-                let _ = self.layer.finish_program_job_with(job.job, Err(failed));
-                self.research_digest = host.research();
-                self.host = Some(host);
-            }
-            None => {}
         }
     }
 
-    /// Collects a finished job from the worker thread without waiting, reports it to the research layer, applies any
-    /// grants queued meanwhile, and starts the next queued job.
     fn pump(&mut self) -> Result<(), Refusal> {
-        if self.in_flight.is_some() {
-            match self.worker.from.try_recv() {
-                Ok((mut host, computed)) => {
-                    self.in_flight = None;
-                    self.land(&mut host, computed);
-                    for grant in self.pending_grants.drain(..) {
-                        host.grant_mut().add(grant);
+        loop {
+            match self.from.try_recv() {
+                Ok(Snapshot::Open(result)) => {
+                    self.live.remove(&self.base);
+                    match result {
+                        Ok(opened) => self.opened = Some(opened),
+                        Err(error) => self.failure = Some(error),
                     }
-                    self.research_digest = host.research();
-                    self.host = Some(host);
                 }
-                Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => {
-                    self.in_flight = None;
-                    return Err(Refusal::new(WORKER_STOPPED, "the research worker stopped"));
+                Ok(Snapshot::Grant { job, name, digest, answer }) => {
+                    self.live.remove(&job);
+                    self.opened.as_mut().unwrap().digest = digest;
+                    if self.grants.get(&name).and_then(|v| v.get("job")).and_then(Value::as_i64) == Some(job as i64) {
+                        self.grants.insert(name, answer);
+                    }
                 }
+                Ok(Snapshot::Row { job, mut receipt, revision, digest, answer, value }) => {
+                    let open = self.opened.as_mut().unwrap();
+                    open.revision = revision;
+                    open.digest = digest;
+                    let row = self.live.remove(&job).unwrap().row;
+                    receipt.job = Some(job);
+                    if let (Status::Completed(completion), Some(answer)) = (&mut receipt.status, answer) {
+                        if let Some(result) = &mut completion.result {
+                            result.job = Some(job);
+                            let name = row.row.expect("research row");
+                            let state = answer.get("research").and_then(Fp5::as_text).unwrap().to_owned();
+                            self.last_valid.insert(name.clone(), job);
+                            self.answers.insert(job, answer);
+                            self.results.push_back(ResultRow {
+                                owner: M6H_JOB_RESEARCH,
+                                job,
+                                command: receipt.command.clone(),
+                                request: receipt.request.clone(),
+                                row: Some(name),
+                                kind: "program_value",
+                                digest: result.digest.clone(),
+                                state,
+                                revision: Some(completion.revision.clone()),
+                                value,
+                            });
+                            self.evict();
+                        }
+                    }
+                    self.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt);
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) if self.failure.is_some() || self.opening.phase() == CANCELLED => break,
+                Err(TryRecvError::Disconnected) => return Err(stopped()),
             }
-        } else if let Some(host) = self.host.as_mut() {
-            if !self.pending_grants.is_empty() {
-                for grant in self.pending_grants.drain(..) {
-                    host.grant_mut().add(grant);
-                }
-                self.research_digest = host.research();
-            }
+            self.refresh();
         }
-        self.dispatch();
         Ok(())
     }
 
-    /// Reports one finished worker computation to the research layer and records its answer if it completed.
-    fn land(&mut self, host: &mut Host<'static>, computed: Result<Computed, ProgramJob>) {
-        let Ok(computed) = computed else { return };
-        let receipt = host.finish(&mut self.layer, computed);
-        let Some(receipt) = receipt else { return };
-        self.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt.clone());
-        let Status::Completed(ref completion) = receipt.status else { return };
-        let Some(ref res) = completion.result else { return };
-        let read = host.read(&self.layer, &receipt);
-        let Some(answer) = read.answer else { return };
-        let stored_research =
-            answer.get("research").and_then(Fp5::as_text).map(str::to_owned).unwrap_or_else(|| host.research());
-        let job_id = res.job.or(receipt.job).unwrap_or(0);
-        self.answers.insert(
-            job_id,
-            CachedAnswer { research: stored_research.clone(), value: answer.clone(), digest: res.digest.clone() },
-        );
-        while self.answers.len() > ANSWERS {
-            self.answers.pop_first();
+    fn evict(&mut self) {
+        let pinned = &self.last_valid;
+        let old = |row: &ResultRow| !pinned.values().any(|id| *id == row.job);
+        while self.answers.len() > VALUES.min(ANSWERS) {
+            let row = self.results.iter_mut().find(|r| old(r) && r.value.is_some()).unwrap();
+            row.value = None;
+            self.answers.remove(&row.job);
         }
-        let row_name = self
-            .by_job
-            .get(&job_id)
-            .map(|(_, _, row)| row.clone())
-            .or_else(|| answer.get("row").and_then(Fp5::as_text).map(str::to_owned));
-        let row = ResultRow {
-            owner: M6H_JOB_RESEARCH,
-            job: job_id,
-            command: receipt.command.clone(),
-            request: receipt.request.clone(),
-            row: row_name.clone(),
-            kind: "program_value",
-            digest: res.digest.clone(),
-            state: stored_research.clone(),
-            value: Some(fp5_to_value(&answer)),
-        };
-        self.keep_result(row);
-        if let Some(name) = row_name {
-            self.last_valid.insert(
-                name,
-                ValidSnapshot {
-                    command: receipt.command,
-                    request: receipt.request,
-                    job: job_id,
-                    digest: res.digest.clone(),
-                    revision: completion.revision.clone(),
-                    research: stored_research,
-                },
-            );
-        }
-    }
-
-    fn keep_result(&mut self, row: ResultRow) {
-        self.results.retain(|kept| {
-            !(kept.owner == row.owner
-                && kept.command == row.command
-                && kept.request == row.request
-                && kept.digest == row.digest)
-        });
-        self.results.push_back(row);
         while self.results.len() > RESULTS {
-            self.results.pop_front();
-        }
-        if self.results.len() > VALUES {
-            let old = self.results.len() - VALUES;
-            self.results[old - 1].value = None;
-        }
-    }
-
-    fn add_grant(&mut self, grant: Grant) {
-        if let Some(host) = self.host.as_mut() {
-            host.grant_mut().add(grant);
-            self.research_digest = host.research();
-        } else {
-            self.pending_grants.push(grant);
+            self.results.remove(self.results.iter().position(old).unwrap());
         }
     }
 
     fn live_jobs(&self) -> Vec<JobRow> {
-        let running_id = self.in_flight.as_ref().map(|in_flight| in_flight.job);
-        self.layer
-            .live_jobs()
-            .into_iter()
-            .map(|live| JobRow {
-                owner: M6H_JOB_RESEARCH,
-                job: live.id,
-                command: live.command,
-                request: live.request,
-                row: Some(live.row),
-                running: live.running || running_id == Some(live.id),
+        self.live
+            .values()
+            .filter(|j| j.ticket.phase() != CANCELLED)
+            .map(|j| {
+                let mut row = j.row.clone();
+                row.running = j.ticket.phase() != WAITING;
+                row
             })
             .collect()
     }
 
-    fn cancel(&mut self, job: u64) -> Result<(), Refusal> {
-        if !self.layer.live_jobs().iter().any(|live| live.id == job) {
-            return Err(Refusal::new(JOB_NOT_LIVE, format!("the research job {job} is not live")));
+    fn cancel(&mut self, id: u64) -> Result<(), Refusal> {
+        let late = || Refusal::new(TOO_LATE, "the research job has already reached publication");
+        let Some(job) = self.live.get(&id) else {
+            return Err(if (self.base..self.next).contains(&id) {
+                late()
+            } else {
+                Refusal::new(JOB_NOT_LIVE, "no such research job")
+            });
+        };
+        if !job.ticket.cancel() {
+            return Err(late());
         }
-        if let Some(in_flight) = &self.in_flight {
-            if in_flight.job == job {
-                in_flight.cancel.cancel();
-            }
-        }
-        let args = json::object([("job", Value::Int(job as i64))]);
-        let receipt = self
-            .shell
-            .invoke(&mut self.layer, JOB_STOP_ROW, args)
-            .map_err(|error| Refusal::new(error.code, error.detail))?;
-        if let Status::Refused(error) | Status::Failed(error) = receipt.status {
-            return Err(Refusal::new(error.code, error.detail));
-        }
-        if let Some((command, request, _)) = self.by_job.get(&job).cloned() {
-            if let Some(updated) = self.layer.outcome(&command, &request) {
-                self.receipts.insert((command, request), updated);
-            }
-        }
+        // The ticket makes publication impossible now. Only the worker settles
+        // the receipt, after job.stop releases the command lane for a retry.
+        self.refresh();
         Ok(())
     }
 
-    /// Reads `receipt`'s D2 state and answer without blocking: uses [`Host::read`] when idle, or the frame-thread
-    /// mirror when a later job is running on the worker.
     fn read(&self, receipt: &Receipt) -> Read {
-        if let Some(host) = &self.host {
-            return host.read(&self.layer, receipt);
-        }
-        let now = self.layer.outcome(&receipt.command, &receipt.request).unwrap_or_else(|| receipt.clone());
-        let status = now.status.name();
-        let (state, answer) = match &now.status {
-            Status::Accepted | Status::Running(_) => (D2::Loading { job: now.job }, None),
-            Status::Completed(completion) => {
-                let stored = completion
-                    .result
-                    .as_ref()
-                    .and_then(|result| Some((result, self.answers.get(&result.job?)?)))
-                    .filter(|(result, stored)| stored.digest == result.digest);
-                match stored {
-                    None => (D2::Error { code: cmd_code::RESULT_GONE }, None),
-                    Some((_, stored)) => {
-                        let research_moved = stored.research != self.research_digest;
-                        let state = if completion.revision != *self.layer.revision() || research_moved {
-                            D2::Stale { at: Some(completion.revision.clone()), research_moved }
-                        } else if answer_empty(stored.value.get("answer")) {
-                            D2::Empty
-                        } else {
-                            D2::Current
-                        };
-                        (state, Some(stored.value.clone()))
-                    }
+        let status = receipt.status.name();
+        let (state, answer) = match &receipt.status {
+            Status::Accepted | Status::Running(_) => (D2::Loading { job: receipt.job }, None),
+            Status::Completed(completion) => match receipt.job.and_then(|id| self.answers.get(&id)) {
+                None => (D2::Error { code: cmd_code::RESULT_GONE }, None),
+                Some(value) => {
+                    let research_moved = value.get("research").and_then(Fp5::as_text) != Some(&self.research_digest);
+                    let state = if research_moved || completion.revision != self.opened.as_ref().unwrap().revision {
+                        D2::Stale { at: Some(completion.revision.clone()), research_moved }
+                    } else if answer_empty(value.get("answer")) {
+                        D2::Empty
+                    } else {
+                        D2::Current
+                    };
+                    (state, Some(value.clone()))
                 }
-            }
+            },
             Status::Refused(error) | Status::Failed(error) if error.code.contains(":busy.") => {
                 (D2::Busy { code: error.code }, None)
             }
             Status::Refused(error) | Status::Failed(error) => (D2::Error { code: error.code }, None),
-            Status::Cancelled(CancelReason::ReplacedRevision | CancelReason::Superseded(_)) => {
-                (D2::Stale { at: None, research_moved: false }, None)
-            }
             Status::Cancelled(CancelReason::ByUser) => (D2::Error { code: cmd_code::BY_USER }, None),
             Status::Cancelled(CancelReason::Budget) => (D2::Error { code: cmd_code::BUDGET_CEILING }, None),
-            Status::Committed(_) | Status::UnknownOutcome => (D2::Error { code: cmd_code::RESULT_GONE }, None),
+            Status::Cancelled(_) => (D2::Stale { at: None, research_moved: false }, None),
+            _ => (D2::Error { code: cmd_code::RESULT_GONE }, None),
         };
         Read { status, state, answer }
     }
 }
 
-/// The research session a handle holds.
 #[derive(Default)]
 pub struct Research {
     session: Option<Session>,
-    /// Cached engines loaded from the handle's assets folder, reused across close/reopen on the same handle.
-    loaded: Option<(PathBuf, Loaded)>,
+    cache: Arc<OnceLock<Loaded>>,
 }
 
 impl Research {
-    fn loaded(&mut self, assets: &Path) -> Result<Loaded, Failure> {
-        if let Some((path, loaded)) = &self.loaded {
-            if path == assets {
-                return Ok(loaded.clone());
-            }
-        }
-        let loaded =
-            Loaded::load(assets).map_err(|refusal| (M6H_E_HOST, format!("{}: {}", refusal.code, refusal.message)))?;
-        self.loaded = Some((assets.to_path_buf(), loaded.clone()));
-        Ok(loaded)
-    }
-
     fn session_mut(&mut self) -> Result<&mut Session, Failure> {
-        self.session.as_mut().ok_or_else(|| (M6H_E_SESSION, "no research session is open".to_owned()))
+        let session = self.session.as_mut().ok_or_else(unavailable)?;
+        session.pump().map_err(|e| (M6H_E_HOST, e.message))?;
+        if session.opened.is_none() {
+            return Err(unavailable());
+        }
+        Ok(session)
     }
+}
+
+pub fn revision(state: &Research) -> Option<&Revision> {
+    Some(&state.session.as_ref()?.opened.as_ref()?.revision)
 }
 
 // ----- host integration hooks (called by lib.rs and results.rs)
@@ -508,9 +690,7 @@ fn fp5_to_value(value: &Fp5) -> Value {
         Fp5::Int(n) => Value::Int(*n),
         Fp5::Text(s) => Value::String(s.clone()),
         Fp5::List(items) => Value::Array(items.iter().map(fp5_to_value).collect()),
-        Fp5::Object(fields) => {
-            Value::Object(fields.iter().map(|(k, v)| (k.clone(), fp5_to_value(v))).collect())
-        }
+        Fp5::Object(fields) => Value::Object(fields.iter().map(|(k, v)| (k.clone(), fp5_to_value(v))).collect()),
     }
 }
 
@@ -567,21 +747,21 @@ fn read_json(read: &Read, session: &Session) -> Value {
         ("code", code.map_or(Value::Null, |c| Value::String(c.to_owned()))),
         ("at", at.map_or(Value::Null, Revision::to_json)),
         ("research_moved", Value::Bool(research_moved)),
-        ("current_revision", session.layer.revision().to_json()),
+        ("current_revision", session.opened.as_ref().unwrap().revision.to_json()),
         ("current_research", Value::String(session.research_digest.clone())),
         ("answer", read.answer.as_ref().map_or(Value::Null, fp5_to_value)),
     ])
 }
 
 /// Checks that `row` is one of the eleven built research rows; otherwise explains plainly why it is refused.
-fn classify_row(session: &Session, row: &str) -> Result<(), Failure> {
+fn classify_row(layer: &Layer, row: &str) -> Result<(), Failure> {
     if ROWS.iter().any(|built| built.id == row) {
         return Ok(());
     }
     if row == "session.branch.select"
         || row.starts_with("research.")
         || row.starts_with("evidence.")
-        || session.layer.table().row(row).is_none()
+        || layer.table().row(row).is_none()
     {
         return Err((
             M6H_E_HOST,
@@ -590,7 +770,9 @@ fn classify_row(session: &Session, row: &str) -> Result<(), Failure> {
     }
     Err((
         M6H_E_HOST,
-        format!("{GRANT_MISMATCH}: row `{row}` belongs to the solving session and is not served in the research session"),
+        format!(
+            "{GRANT_MISMATCH}: row `{row}` belongs to the solving session and is not served in the research session"
+        ),
     ))
 }
 
@@ -601,7 +783,7 @@ fn classify_row(session: &Session, row: &str) -> Result<(), Failure> {
 /// restoring validated imports and listing recorded runs (marking missing, changed or invalid-provenance evidence as
 /// `not_available`). Reopening a solving session's folder is refused with `LG3:capability.grant_mismatch`.
 ///
-/// [`crate::m6h_answer`] gives `{"version", "revision", "research", "restored"}`. The solving session is untouched.
+/// Returns {version, state: loading, job}. Poll status for completion, revision, digest and restored evidence.
 ///
 /// # Safety
 ///
@@ -620,18 +802,19 @@ pub unsafe extern "C" fn m6h_research_open(
             let reopen = match reopen {
                 0 => false,
                 1 => true,
-                other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a reopen flag of this interface"))),
+                other => {
+                    return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a reopen flag of this interface")))
+                }
             };
             if shell.research.session.is_some() {
-                return Err((M6H_E_SESSION, "a research session is already open".to_owned()));
+                return Err((M6H_E_SESSION, "a research session is already open or loading".into()));
             }
-            let loaded = shell.research.loaded(&shell.assets)?;
-            let session = Session::open(loaded, folder, reopen)?;
+            let folder = std::path::absolute(folder).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
+            let session = Session::start(shell.assets.clone(), shell.research.cache.clone(), folder, reopen)?;
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
-                ("revision", session.layer.revision().to_json()),
-                ("research", Value::String(session.research_digest.clone())),
-                ("restored", fp5_to_value(&session.restored)),
+                ("job", Value::Int(session.base as i64)),
+                ("state", Value::String("loading".into())),
             ])
             .canonical();
             shell.research.session = Some(session);
@@ -651,21 +834,18 @@ pub unsafe extern "C" fn m6h_research_close(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let Some(mut session) = shell.research.session.take() else {
-                return Err((M6H_E_SESSION, "no research session is open".to_owned()));
-            };
-            if let Some(in_flight) = &session.in_flight {
-                let _ = session.cancel(in_flight.job);
-            }
+            let session = shell.research.session.take().ok_or_else(unavailable)?;
             drop(session);
+            shell.answer =
+                json::object([("version", Value::Int(RESULTS_VERSION)), ("open", Value::Bool(false))]).canonical();
             Ok(())
         })
     }
 }
 
 /// Grants the file at `path` (UTF-8) for reading under the logical archive name `name` (UTF-8) in the research
-/// session's own file grant. Its bytes are captured now; earlier answers become stale. [`crate::m6h_answer`] gives
-/// `{"version", "name", "sha256", "research"}`.
+/// session's own file grant. Returns {version, name, job, research, state: loading}.
+/// Poll status.grants[name] for the captured sha256 or refusal.
 ///
 /// # Safety
 ///
@@ -684,19 +864,8 @@ pub unsafe extern "C" fn m6h_research_grant_read(
             let name = utf8(name, name_len, "grant name")?;
             let path = Path::new(utf8(path, path_len, "grant path")?);
             let session = shell.research.session_mut()?;
-            let _ = session.pump();
-            let grant = Grant::new()
-                .read(name, path)
-                .map_err(|error| (M6H_E_HOST, format!("the granted file `{name}` did not read: {error}")))?;
-            let sha256 = grant.digest(name).unwrap_or_default().to_owned();
-            session.add_grant(grant);
-            shell.answer = json::object([
-                ("version", Value::Int(RESULTS_VERSION)),
-                ("name", Value::String(name.to_owned())),
-                ("sha256", Value::String(sha256)),
-                ("research", Value::String(session.research_digest.clone())),
-            ])
-            .canonical();
+            let path = std::path::absolute(path).map_err(|e| (M6H_E_INVALID_ARGUMENT, e.to_string()))?;
+            shell.answer = session.grant(name, Work::Read(name.to_owned(), path))?.canonical();
             Ok(())
         })
     }
@@ -704,7 +873,7 @@ pub unsafe extern "C" fn m6h_research_grant_read(
 
 /// Grants the file at `path` (UTF-8) for writing under the logical name `name` (UTF-8) in the research session's own
 /// file grant. Nothing is written until an export row runs; earlier answers become stale. [`crate::m6h_answer`] gives
-/// `{"version", "name", "research"}`.
+/// `{"version", "name", "job", "research", "state"}`. The destination is bound before returning.
 ///
 /// # Safety
 ///
@@ -723,14 +892,10 @@ pub unsafe extern "C" fn m6h_research_grant_write(
             let name = utf8(name, name_len, "grant name")?;
             let path = Path::new(utf8(path, path_len, "grant path")?);
             let session = shell.research.session_mut()?;
-            let _ = session.pump();
-            session.add_grant(Grant::new().write(name, path));
-            shell.answer = json::object([
-                ("version", Value::Int(RESULTS_VERSION)),
-                ("name", Value::String(name.to_owned())),
-                ("research", Value::String(session.research_digest.clone())),
-            ])
-            .canonical();
+            let grant = Grant::new()
+                .write_checked(name, path, native::check, native::guard)
+                .map_err(|_| (M6H_E_HOST, cmd_code::NOT_GRANTED.to_owned()))?;
+            shell.answer = session.grant(name, Work::Write(name.to_owned(), grant))?.canonical();
             Ok(())
         })
     }
@@ -748,8 +913,15 @@ pub unsafe extern "C" fn m6h_research_palette(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             let session = shell.research.session_mut()?;
-            let _ = session.pump();
-            let availability = panel::palette(&session.layer);
+            let layer = session
+                .opened
+                .as_ref()
+                .unwrap()
+                .layer
+                .try_lock()
+                .map_err(|_| (M6H_E_HOST, cmd_code::LANE_FULL.to_owned()))?;
+            let availability = panel::palette(&layer);
+            drop(layer);
             let computed = c600_command::Binding::Computed;
             let entries: Vec<Value> = ROWS
                 .iter()
@@ -820,17 +992,25 @@ pub unsafe extern "C" fn m6h_research_invoke(
                     .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the research arguments are no JSON object".to_owned()))?,
             };
             let session = shell.research.session_mut()?;
-            let _ = session.pump();
-            classify_row(session, row)?;
-            let args_fp5 = value_to_fp5(&args)?;
-            let receipt = panel::invoke(&mut session.shell, &mut session.layer, row, &args_fp5)
-                .map_err(|error| (M6H_E_HOST, format!("{}: {}", error.code, error.detail)))?;
-            session.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt.clone());
-            if let Some(job_id) = receipt.job {
-                session.by_job.insert(job_id, (receipt.command.clone(), receipt.request.clone(), row.to_owned()));
-                out_job.write(job_id);
+            let open = session.opened.as_mut().unwrap();
+            let mut layer = open.layer.try_lock().map_err(|_| (M6H_E_HOST, cmd_code::LANE_FULL.to_owned()))?;
+            classify_row(&layer, row)?;
+            let mut receipt = panel::invoke(&mut open.shell, &mut layer, row, &value_to_fp5(&args)?)
+                .map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
+            let program = receipt.job.and_then(|_| layer.take_program_job());
+            drop(layer);
+            if let Some(program) = program {
+                let id = session.enqueue(
+                    Work::Row(program),
+                    receipt.command.clone(),
+                    receipt.request.clone(),
+                    Some(row.to_owned()),
+                )?;
+                receipt.job = Some(id);
+                receipt.status = Status::Running(id);
+                out_job.write(id);
             }
-            session.dispatch();
+            session.receipts.insert((receipt.command.clone(), receipt.request.clone()), receipt.clone());
             shell.answer = receipt.to_json().canonical();
             Ok(())
         })
@@ -859,14 +1039,10 @@ pub unsafe extern "C" fn m6h_research_read(
             let command = utf8(command, command_len, "command ID")?;
             let request = utf8(request, request_len, "request digest")?;
             let session = shell.research.session_mut()?;
-            let _ = session.pump();
             let Some(receipt) = session.receipts.get(&(command.to_owned(), request.to_owned())).cloned() else {
                 return Err((
                     M6H_E_HOST,
-                    format!(
-                        "{}: the research session holds no receipt for `{command}`",
-                        cmd_code::RESULT_GONE
-                    ),
+                    format!("{}: the research session holds no receipt for `{command}`", cmd_code::RESULT_GONE),
                 ));
             };
             let read = session.read(&receipt);
@@ -887,46 +1063,62 @@ pub unsafe extern "C" fn m6h_research_status(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let Some(session) = shell.research.session.as_mut() else {
-                shell.answer = json::object([
-                    ("version", Value::Int(RESULTS_VERSION)),
-                    ("open", Value::Bool(false)),
-                    ("revision", Value::Null),
-                    ("research", Value::Null),
-                    ("restored", Value::Null),
-                    ("live_jobs", Value::Int(0)),
-                    ("last_valid", json::object([])),
-                ])
-                .canonical();
-                return Ok(());
-            };
-            let _ = session.pump();
-            let head = session.layer.revision();
-            let current_research = session.research_digest.as_str();
+            pump(&mut shell.research).map_err(|e| (M6H_E_HOST, e.message))?;
+            let session = shell.research.session.as_ref();
+            let open = session.and_then(|s| s.opened.as_ref());
             let mut last_valid = BTreeMap::new();
-            for (row, snap) in &session.last_valid {
-                let stale = snap.revision != *head || snap.research != current_research;
-                last_valid.insert(
-                    row.clone(),
-                    json::object([
-                        ("command", Value::String(snap.command.clone())),
-                        ("request", Value::String(snap.request.clone())),
-                        ("job", Value::Int(snap.job as i64)),
-                        ("digest", Value::String(snap.digest.clone())),
-                        ("revision", snap.revision.to_json()),
-                        ("research", Value::String(snap.research.clone())),
-                        ("stale", Value::Bool(stale)),
-                    ]),
-                );
+            if let (Some(session), Some(open)) = (session, open) {
+                for (name, job) in &session.last_valid {
+                    let Some(row) = session.results.iter().find(|r| r.job == *job && r.value.is_some()) else {
+                        continue;
+                    };
+                    let revision = row.revision.as_ref().unwrap();
+                    last_valid.insert(
+                        name.clone(),
+                        json::object([
+                            ("command", Value::String(row.command.clone())),
+                            ("request", Value::String(row.request.clone())),
+                            ("job", Value::Int(*job as i64)),
+                            ("digest", Value::String(row.digest.clone())),
+                            ("revision", revision.to_json()),
+                            ("research", Value::String(row.state.clone())),
+                            ("stale", Value::Bool(*revision != open.revision || row.state != session.research_digest)),
+                        ]),
+                    );
+                }
             }
+            let (state, code, message) = match session {
+                None => ("closed", Value::Null, Value::Null),
+                Some(s) if s.opening.phase() == CANCELLED => {
+                    ("cancelled", Value::String(cmd_code::BY_USER.into()), Value::Null)
+                }
+                Some(s) if s.failure.is_some() => {
+                    let (_, message) = s.failure.as_ref().unwrap();
+                    let code =
+                        if message.starts_with(GRANT_MISMATCH) { GRANT_MISMATCH } else { "m6h:research.open_failed" };
+                    ("error", Value::String(code.into()), Value::String(message.clone()))
+                }
+                Some(_) if open.is_some() => ("open", Value::Null, Value::Null),
+                Some(_) => ("loading", Value::Null, Value::Null),
+            };
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
-                ("open", Value::Bool(true)),
-                ("profile", Value::String("research".to_owned())),
-                ("revision", head.to_json()),
-                ("research", Value::String(session.research_digest.clone())),
-                ("restored", fp5_to_value(&session.restored)),
-                ("live_jobs", Value::Int(session.live_jobs().len() as i64)),
+                ("open", Value::Bool(open.is_some())),
+                ("state", Value::String(state.into())),
+                ("code", code),
+                ("message", message),
+                ("job", session.map_or(Value::Null, |s| Value::Int(s.base as i64))),
+                ("profile", open.map_or(Value::Null, |_| Value::String("research".into()))),
+                ("revision", open.map_or(Value::Null, |o| o.revision.to_json())),
+                (
+                    "research",
+                    session
+                        .filter(|_| open.is_some())
+                        .map_or(Value::Null, |s| Value::String(s.research_digest.clone())),
+                ),
+                ("restored", open.map_or(Value::Null, |o| o.restored.clone())),
+                ("live_jobs", Value::Int(session.map_or(0, |s| s.live_jobs().len() as i64))),
+                ("grants", Value::Object(session.map_or_else(BTreeMap::new, |s| s.grants.clone()))),
                 ("last_valid", Value::Object(last_valid)),
             ])
             .canonical();

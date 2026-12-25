@@ -805,7 +805,16 @@ fn exported_disk_panel(folder: &Path, reopened: bool) -> Panel<JournalStore> {
     } else {
         let store = JournalStore::create(disk).expect("a new journal");
         let (solved, none) = (kernel.solved(), kernel.protected_set(&[]).expect("no protected orbit"));
-        CommandLayer::new_with_profile(kernel, panel::table(), secret.clone(), store, "r", solved, none, Profile::Research)
+        CommandLayer::new_with_profile(
+            kernel,
+            panel::table(),
+            secret.clone(),
+            store,
+            "r",
+            solved,
+            none,
+            Profile::Research,
+        )
     };
     assert_eq!(layer.recovery(), None);
     c600_tools::workspace::install(&mut layer);
@@ -877,10 +886,7 @@ fn exported_end_to_end_reopen_reproduce_cancel_and_malformed_record_rejection() 
     drop(p);
 
     let mut p = exported_disk_panel(&folder, true);
-    let entry = items(at(p.host.restored(), &["runs"]))
-        .iter()
-        .find(|r| text_at(r, &["run"]) == sha)
-        .expect("listed");
+    let entry = items(at(p.host.restored(), &["runs"])).iter().find(|r| text_at(r, &["run"]) == sha).expect("listed");
     assert_eq!(text_at(entry, &["state"]), "not_available");
     assert_eq!(text_at(entry, &["code"]), code::PERSISTENCE_FORMAT);
 
@@ -893,10 +899,287 @@ fn exported_end_to_end_reopen_reproduce_cancel_and_malformed_record_rejection() 
     drop(p);
 
     let p = exported_disk_panel(&folder, true);
-    let entry = items(at(p.host.restored(), &["runs"]))
-        .iter()
-        .find(|r| text_at(r, &["run"]) == sha)
-        .expect("listed");
+    let entry = items(at(p.host.restored(), &["runs"])).iter().find(|r| text_at(r, &["run"]) == sha).expect("listed");
     assert_eq!(text_at(entry, &["state"]), "not_available");
     assert_eq!(text_at(entry, &["code"]), code::PERSISTENCE_FORMAT);
+}
+
+#[test]
+fn p8_02_grants_exclude_session_storage_even_after_binding() {
+    let folder = scratch("storage");
+    let disk = folder.join("other");
+    std::fs::create_dir_all(disk.join("objects")).unwrap();
+    let target = disk.join("objects/export");
+    let old = Grant::new().write("d", &target);
+    std::fs::write(disk.join("journal"), b"journal").unwrap();
+    std::fs::write(disk.join("lock"), b"").unwrap();
+    assert!(Grant::new().read("j", &disk.join("objects/../journal")).is_err());
+    assert!(Grant::new().write("d", &target).writable("d").is_err());
+    assert!(old.writable("d").is_err());
+    // The native C test exercises the bridge's handle check on Windows.
+    #[cfg(unix)]
+    {
+        let alias = folder.join("alias");
+        std::fs::hard_link(disk.join("journal"), &alias).unwrap();
+        assert!(Grant::new().read("j", &alias).is_err());
+        assert!(Grant::new().write("d", &alias).writable("d").is_err());
+    }
+    assert_eq!(std::fs::read(disk.join("journal")).unwrap(), b"journal");
+}
+
+#[test]
+fn p8_03_same_number_does_not_authorize_another_layer_or_receipt() {
+    let mut p = Panel::new();
+    let mut q = Panel::new();
+    let a = invoke(&mut p.shell, &mut p.layer, panel::rows::INVENTORY, &obj(&[])).unwrap();
+    let b = invoke(&mut q.shell, &mut q.layer, panel::rows::INVENTORY, &obj(&[("stage", Json::Int(15))])).unwrap();
+    assert_eq!(a.job, b.job);
+    let job = p.layer.take_program_job().unwrap();
+    let other = q.layer.take_program_job().unwrap();
+    let Ok(done) = p.host.compute(job) else { panic!() };
+    assert!(p.host.finish(&mut q.layer, done).is_none());
+    assert_eq!(q.layer.live_jobs()[0].id, other.job);
+    assert!(q.host.run(&mut q.layer, other).is_ok());
+    let finished = q.layer.outcome(&b.command, &b.request).unwrap();
+    assert!(q.host.read(&q.layer, &finished).answer.is_some());
+    assert!(q.host.read(&layer(Profile::Solving), &finished).answer.is_none());
+    assert!(q.host.read(&layer(Profile::Research), &finished).answer.is_none());
+}
+
+#[test]
+fn p8_04_cancel_before_finish_keeps_both_destinations_and_digest() {
+    let mut p = Panel::new();
+    p.answer(panel::rows::IMPORT, four_members());
+    for (row, name, path, arg) in [
+        (panel::rows::BUNDLE, BUNDLE_OUT, "bundle.zip", ("records", texts(&[R01]))),
+        (panel::rows::OBLIGATION, LEAN_OUT, "obligation.lean", ("statement", t(&supported().1))),
+    ] {
+        let file = p.folder.join(path);
+        std::fs::write(&file, b"old").unwrap();
+        let before = p.host.research();
+        let args = obj(&[("destination", t(name)), arg]);
+        let r = invoke(&mut p.shell, &mut p.layer, row, &args).unwrap();
+        let Ok(done) = p.host.compute(p.layer.take_program_job().unwrap()) else { panic!() };
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        p.stop(r.job.unwrap());
+        assert!(p.host.finish(&mut p.layer, done).is_none());
+        assert_eq!(std::fs::read(&file).unwrap(), b"old");
+        assert_eq!(p.host.research(), before);
+    }
+}
+
+#[test]
+fn p8_06_rebinding_a_destination_changes_the_grant_without_disclosing_paths() {
+    let mut p = Panel::new();
+    let (before, _) = p.answer(panel::rows::INVENTORY, obj(&[]));
+    p.host.grant_mut().add(Grant::new().write(BUNDLE_OUT, &p.folder.join("elsewhere.zip")));
+    assert!(matches!(p.host.read(&p.layer, &before).state, D2::Stale { research_moved: true, .. }));
+    assert!(!text_of(&p.host.grant().json()).contains("elsewhere"));
+}
+
+fn forged_run(tag: &str, group: bool) {
+    let folder = scratch(tag);
+    let mut p = exported_disk_panel(&folder, false);
+    let (_, run) = p.answer(panel::rows::CHECK, r01_standalone_check());
+    let sha = text_at(&run, &["run"]);
+    let value = p.layer.record(&format!("research.run/{sha}")).unwrap().clone();
+    let mut payload = c600_session::persist::codec::parse(value.payload.canonical().as_bytes()).unwrap();
+    let Json::Object(fields) = &mut payload else { panic!() };
+    let mut key = sha.to_owned();
+    if group {
+        fields.insert("group".into(), t(R01_GROUP));
+    } else {
+        let bytes = fields["record"].as_text().unwrap().replace("\"author\":\"built_in\"", "\"author\":\"own\"");
+        c600_session::persist::run::Record::read(bytes.as_bytes()).expect("structurally valid");
+        key = c600_digest::sha256_hex(bytes.as_bytes());
+        assert_ne!(sha, key);
+        fields.insert("record".into(), t(&bytes));
+    }
+    let args = obj(&[
+        ("record", t(&format!("research.run/{key}"))),
+        ("payload", payload),
+        ("provenance", t(&value.provenance)),
+    ]);
+    let r = invoke(&mut p.shell, &mut p.layer, "workspace.set", &args).unwrap();
+    assert!(matches!(r.status, Status::Completed(_) | Status::Committed(_)));
+    drop(p);
+    let mut p = exported_disk_panel(&folder, true);
+    let entry = items(at(p.host.restored(), &["runs"])).iter().find(|r| text_at(r, &["run"]) == key).unwrap();
+    assert_eq!(text_at(entry, &["state"]), "not_available");
+    if !group {
+        assert_eq!(text_at(entry, &["code"]), code::PROVENANCE_INCOMPATIBLE);
+    }
+    assert_eq!(p.failed(panel::rows::REPRODUCE, obj(&[("run", t(&key))])), code::NAMED_OBJECT_INVALID);
+}
+
+#[test]
+fn p8_07_standalone_cannot_gain_a_group_without_preflight() {
+    forged_run("preflight", true);
+}
+
+#[test]
+fn p8_08_own_embedded_record_with_builtin_wrapper_is_unavailable() {
+    forged_run("embedded", false);
+}
+
+#[test]
+fn p8_09_equal_records_keep_occurrences_and_group_order() {
+    let folder = scratch("occurrences");
+    let mut p = Panel::on_disk(&folder, false);
+    let (_, a) = p.answer(panel::rows::CHECK, r01_check());
+    let (_, b) = p.answer(panel::rows::CHECK, r01_standalone_check());
+    assert_eq!(at(&a, &["run"]), at(&b, &["run"]));
+    drop(p);
+    let mut p = Panel::on_disk(&folder, true);
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+    let rows = items(at(&runs, &["rows"]));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(at(&rows[0], &["group"]), &t(R01_GROUP));
+    assert_eq!(at(&rows[1], &["group"]), &Json::Null);
+    p.answer(panel::rows::REPRODUCE, obj(&[("run", at(&a, &["run"]).clone())]));
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+    assert_eq!(items(at(&runs, &["rows"])).len(), 2);
+}
+
+#[test]
+fn p8_11_cancel_import_before_validation_keeps_storage_empty() {
+    let folder = scratch("cancel-import");
+    let mut p = exported_disk_panel(&folder, false);
+    let before = p.host.research();
+    p.host.stopper().cancel();
+    assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::BY_USER);
+    assert!(!folder.join("session/research/files").exists());
+    assert_eq!(p.host.research(), before);
+    // Cancel after the validator has returned, before any file can be saved.
+    let request = invoke(&mut p.shell, &mut p.layer, panel::rows::IMPORT, &four_members()).unwrap();
+    let Ok(computed) = p.host.compute(p.layer.take_program_job().unwrap()) else { panic!() };
+    p.host.stopper().cancel();
+    p.host.finish(&mut p.layer, computed).unwrap();
+    assert_eq!(p.host.read(&p.layer, &request).state, D2::Error { code: code::BY_USER });
+    assert!(!folder.join("session/research/files").exists());
+    assert_eq!(p.host.research(), before);
+    p.answer(panel::rows::IMPORT, four_members());
+}
+
+#[test]
+fn p8_13_missing_corrupt_and_replaced_indexes_cannot_be_overwritten() {
+    for damage in
+        [None, Some(b"bad".as_slice()), Some(br#"{"format":"c600-research-imports-draft-1","imports":[]}"#.as_slice())]
+    {
+        let folder = scratch("lost-import");
+        let mut p = exported_disk_panel(&folder, false);
+        p.answer(panel::rows::IMPORT, four_members());
+        drop(p);
+        let index = folder.join("session/research/imports.json");
+        if let Some(bytes) = damage {
+            std::fs::write(&index, bytes).unwrap()
+        } else {
+            std::fs::remove_file(&index).unwrap()
+        }
+        let mut p = exported_disk_panel(&folder, true);
+        assert!(items(at(p.host.restored(), &["imports"])).iter().any(|v| text_at(v, &["state"]) == "not_available"));
+        p.host.grant_mut().add(exported_grant(&folder));
+        assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::PERSISTENCE_FORMAT);
+        assert_eq!(std::fs::read(index).ok().as_deref(), damage);
+    }
+}
+
+#[test]
+fn p8_14_last_valid_answer_survives_the_window() {
+    let mut p = Panel::new();
+    let (check, _) = p.answer(panel::rows::CHECK, r01_check());
+    for _ in 0..panel::ANSWERS {
+        p.answer(panel::rows::INVENTORY, obj(&[]));
+    }
+    assert_eq!(p.host.read(&p.layer, &check).state, D2::Current);
+}
+
+#[test]
+fn p8_15_genuine_preview_token_and_live_tool_cannot_cross_profiles() {
+    let mut solve = layer(Profile::Solving);
+    let mut shell = Shell::new(Secret::fixed([7; 32]), "solver");
+    let mut p = Panel::new();
+    let draft = c600_checkers::claims::document(br#"{"draft":{"recipe":[{"kind":"word","moves":[1,2]}]}}"#).unwrap();
+    let id = shell.invoke(&mut solve, "operation.preview", draft).unwrap().job.unwrap();
+    solve.run_jobs();
+    c600_command::HeadlessFrames::new().present(&mut shell, &mut solve, id).unwrap();
+    let args = c600_checkers::claims::document(format!(r#"{{"preview":{id}}}"#).as_bytes()).unwrap();
+    let token = shell.prepare(&solve, "operation.execute", args).unwrap();
+    assert!(token.token.is_some());
+    // Use a different launch and session for the rejecting side.
+    let secret = Secret::launch();
+    let k = loaded().kernel().clone();
+    let mut other = CommandLayer::new_with_profile(
+        k.clone(),
+        panel::table(),
+        secret,
+        MemoryStore::default(),
+        "separate",
+        k.solved(),
+        k.protected_set(&[]).unwrap(),
+        Profile::Research,
+    );
+    let target = Host::new(loaded(), Grant::new());
+    target.serve(&mut other).unwrap();
+    let before = other.revision().clone();
+    let refused = other.invoke(&c600_command::Caller::Shell, token.clone());
+    assert!(matches!(refused.status, Status::Refused(_)));
+    assert_eq!(other.revision(), &before);
+    assert!(matches!(shell.send(&mut solve, token).status, Status::Committed(_)));
+
+    let mut solve = layer(Profile::Solving);
+    solve
+        .register_overlay(
+            "tool.full.run",
+            Kind::Query,
+            &[],
+            c600_command::Overlay { module: "tools/full".into(), entry: "run".into() },
+        )
+        .unwrap();
+    let foreign = invoke(&mut shell, &mut solve, "tool.full.run", &obj(&[])).unwrap();
+    let actual = solve.take_program_job().unwrap();
+    let local = invoke(&mut p.shell, &mut p.layer, panel::rows::INVENTORY, &obj(&[])).unwrap();
+    assert_eq!(foreign.job, local.job);
+    let Ok(done) = p.host.compute(p.layer.take_program_job().unwrap()) else { panic!() };
+    assert!(p.host.finish(&mut solve, done).is_none());
+    assert!(solve.live_jobs().iter().any(|j| j.id == actual.job && j.running));
+    let value = c600_checkers::claims::document(b"99").unwrap();
+    assert!(matches!(solve.finish_program_job(actual.job, Ok(value)).unwrap().status, Status::Completed(_)));
+    assert_eq!(p.host.read(&p.layer, &local).state, D2::Loading { job: local.job });
+}
+
+#[test]
+fn p8_07_missing_saved_convention_prevents_reproduction_as_claim_evidence() {
+    let folder = scratch("missing-preflight");
+    let mut p = Panel::on_disk(&folder, false);
+    let (_, run) = p.answer(panel::rows::CHECK, r01_check());
+    let sha = text_at(&run, &["run"]).to_owned();
+    let bindings = Bindings::edition_1();
+    let row = bindings.find(R01_GROUP).unwrap();
+    let pin = bindings
+        .stored(row)
+        .into_iter()
+        .map(|(i, _)| bindings.file(i))
+        .find(|pin| ![R01, TABLE, JAMS, R01_CHECK, MENU].contains(&pin.path.as_str()))
+        .expect("a convention file");
+    drop(p);
+    std::fs::remove_file(folder.join("session/research/files").join(&pin.sha256)).unwrap();
+    let mut p = Panel::on_disk(&folder, true);
+    let restored = &items(at(p.host.restored(), &["runs"]))[0];
+    assert_eq!(text_at(restored, &["state"]), "not_available");
+    assert_eq!(p.failed(panel::rows::REPRODUCE, obj(&[("run", t(&sha))])), code::NAMED_OBJECT_INVALID);
+    assert_eq!(r01_words(&mut p), 1);
+}
+
+#[test]
+fn p8_06_changed_grant_between_compute_and_finish_cannot_redirect_a_write() {
+    let mut p = Panel::new();
+    let args = obj(&[("statement", t(&supported().1)), ("destination", t(LEAN_OUT))]);
+    let request = invoke(&mut p.shell, &mut p.layer, panel::rows::OBLIGATION, &args).unwrap();
+    let Ok(done) = p.host.compute(p.layer.take_program_job().unwrap()) else { panic!() };
+    let other = p.folder.join("new.lean");
+    p.host.grant_mut().add(Grant::new().write(LEAN_OUT, &other));
+    p.host.finish(&mut p.layer, done).unwrap();
+    assert_eq!(p.host.read(&p.layer, &request).state, D2::Error { code: code::NOT_GRANTED });
+    assert!(!p.folder.join("obligation.lean").exists() && !other.exists());
 }

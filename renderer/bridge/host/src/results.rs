@@ -491,14 +491,16 @@ pub struct ResultRow {
     pub row: Option<String>,
     pub kind: &'static str,
     pub digest: String,
-    /// The mechanical digest of the state it was made for.
+    /// A research completion has a revision as well as its data digest.
+    pub revision: Option<c600_command::Revision>,
+    /// The mechanical state digest or the research data digest.
     pub state: String,
     /// The value; `None` once the handle dropped it ([`VALUES`]), or for a view job's, which has only its digest.
     pub value: Option<Value>,
 }
 
 impl ResultRow {
-    fn json(&self, state: Option<&str>, value: bool) -> Value {
+    fn json(&self, state: Option<&str>, revision: Option<&c600_command::Revision>, value: bool) -> Value {
         let mut row = json::object([
             ("owner", text(Some(OWNERS[self.owner as usize]))),
             ("job", number(self.job)),
@@ -508,7 +510,12 @@ impl ResultRow {
             ("type", text(Some(self.kind))),
             ("digest", text(Some(&self.digest))),
             ("state_digest", text(Some(&self.state))),
-            ("stale", Value::Bool(state != Some(self.state.as_str()))),
+            (
+                "stale",
+                Value::Bool(
+                    state != Some(self.state.as_str()) || self.revision.as_ref().is_some_and(|r| Some(r) != revision),
+                ),
+            ),
             ("dropped", Value::Bool(self.value.is_none())),
         ]);
         if let (Value::Object(fields), true) = (&mut row, value) {
@@ -651,6 +658,7 @@ impl ShellHost {
                 row: step.row.clone(),
                 kind: typed.kind,
                 digest: typed.digest.clone(),
+                revision: None,
                 state: typed.state.clone(),
                 value: Some(typed.value.clone()),
             });
@@ -729,6 +737,7 @@ impl ShellHost {
             request: hex_bytes(&record.digest),
             row: None,
             kind: "view",
+            revision: None,
             digest: record.value.map(|digest| hex_bytes(&digest)).unwrap_or_default(),
             state: self.digests.get(&record.revision).cloned().unwrap_or_default(),
             value: None,
@@ -750,13 +759,17 @@ impl ShellHost {
 
     fn cancel(&mut self, owner: u32, job: u64) -> Result<(bool, Option<Refusal>), Failure> {
         let live = |jobs: Vec<JobRow>| jobs.iter().any(|row| (row.owner, row.job) == (owner, job));
+        if owner == M6H_JOB_RESEARCH {
+            return Ok(match crate::research::cancel(&mut self.research, job) {
+                Ok(()) => (true, None),
+                Err(why) => (false, Some(why)),
+            });
+        }
         if !live(self.jobs()?) {
             let name = OWNERS
                 .get(owner as usize)
                 .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("{owner} is not a job owner of this interface")))?;
-            let absent = (owner == M6H_JOB_RESEARCH).then(|| crate::research::jobs(&self.research).err()).flatten();
-            let not_live = || Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live"));
-            return Ok((false, Some(absent.unwrap_or_else(not_live))));
+            return Ok((false, Some(Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live")))));
         }
         match owner {
             M6H_JOB_SESSION => {
@@ -772,11 +785,7 @@ impl ShellHost {
                 self.host.cancel(c600_display::plan::CommandId(job));
                 self.settle_views();
             }
-            _ => {
-                if let Err(refusal) = crate::research::cancel(&mut self.research, job) {
-                    return Ok((false, Some(refusal)));
-                }
-            }
+            _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))
     }
@@ -840,9 +849,19 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            crate::research::pump(&mut shell.research).map_err(refused)?;
             let jobs = shell.jobs()?;
             let results = shell.finished()?;
-            let results = results.iter().map(|row| row.json(shell.state_digest(row.owner).as_deref(), false)).collect();
+            let results = results
+                .iter()
+                .map(|row| {
+                    row.json(
+                        shell.state_digest(row.owner).as_deref(),
+                        crate::research::revision(&shell.research),
+                        false,
+                    )
+                })
+                .collect();
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
                 ("jobs", Value::Array(jobs.iter().map(JobRow::json).collect())),
@@ -884,11 +903,16 @@ pub unsafe extern "C" fn m6h_job_result(
             let request = text(request, request_len, "request digest")?;
             let digest = text(digest, digest_len, "result digest")?;
             shell.settle_keys(true)?;
+            crate::research::pump(&mut shell.research).map_err(refused)?;
             let found = shell.finished()?.into_iter().rev().find(|row| row.named(command, request, digest));
             shell.answer = found.map_or_else(
                 || "null".to_owned(),
                 |row| {
-                    let mut answer = row.json(shell.state_digest(row.owner).as_deref(), true);
+                    let mut answer = row.json(
+                        shell.state_digest(row.owner).as_deref(),
+                        crate::research::revision(&shell.research),
+                        true,
+                    );
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }

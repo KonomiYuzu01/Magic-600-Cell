@@ -4,7 +4,131 @@
 //! file dialog or reaches a path the grant does not name.
 
 use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use crate::Cancel;
+
+fn denied() -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, "file is in session storage, linked or changed since the grant")
+}
+
+/// Resolve the enclosing directory once. Never follow a final link or allow an alternate stream.
+fn destination(path: &Path) -> io::Result<PathBuf> {
+    let leaf = path.file_name().and_then(|s| s.to_str()).ok_or_else(denied)?;
+    if leaf.contains(':') || leaf.ends_with([' ', '.']) {
+        return Err(denied());
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
+    for dir in parent.ancestors() {
+        if dir.join("journal").try_exists()?
+            || (dir.join(c600_session::disk::LOCK).try_exists()? && dir.join("objects").try_exists()?)
+        {
+            return Err(denied());
+        }
+    }
+    let target = parent.join(leaf);
+    match target.symlink_metadata() {
+        Ok(m) if !m.is_file() || target.canonicalize()? != target => return Err(denied()),
+        Ok(_) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    Ok(target)
+}
+
+/// The native bridge supplies its handle check here. A read checks the handle it consumes.
+pub type CheckFile = fn(&File) -> io::Result<()>;
+fn regular(file: &File) -> io::Result<()> {
+    let meta = file.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return Err(denied());
+        }
+    }
+    if meta.is_file() {
+        Ok(())
+    } else {
+        Err(denied())
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Destination {
+    target: PathBuf,
+    created: Option<std::time::SystemTime>,
+    check: CheckFile,
+    // A native directory handle can prevent the directory moving during the grant.
+    _guard: Option<Arc<File>>,
+}
+
+impl Destination {
+    fn validate(&self) -> io::Result<()> {
+        let parent = self.target.parent().ok_or_else(denied)?;
+        if destination(&self.target)? != self.target || parent.metadata()?.created().ok() != self.created {
+            return Err(denied());
+        }
+        if self.target.try_exists()? {
+            let file = File::open(&self.target)?;
+            regular(&file)?;
+            (self.check)(&file)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Staged {
+    temp: PathBuf,
+    destination: Destination,
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
+impl Staged {
+    pub(super) fn publish(self) -> Result<(), Error> {
+        self.destination
+            .validate()
+            .and_then(|()| fs::rename(&self.temp, &self.destination.target))
+            .map_err(|e| Error::new(code::NOT_GRANTED, format!("the granted file was not replaced: {e}")))
+    }
+}
+
+pub(super) fn checkpoint(cancel: &Cancel) -> Result<(), Error> {
+    if cancel.is_cancelled() {
+        Err(Error::new(code::BY_USER, "research job stopped"))
+    } else {
+        Ok(())
+    }
+}
+
+fn capture(mut file: File, cancel: &Cancel) -> io::Result<Held> {
+    let mut bytes = Vec::new();
+    let mut hash = c600_digest::Sha256::new();
+    let mut buf = vec![0; 64 * 1024];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        hash.update(&buf[..n]);
+    }
+    Ok(Held { sha256: c600_digest::hex(&hash.finish()), bytes })
+}
+
+static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 use c600_command::{code, Error};
 use c600_session::persist::codec::Json;
@@ -22,7 +146,8 @@ struct Held {
 #[derive(Clone, Debug, Default)]
 pub struct Grant {
     reads: BTreeMap<String, Held>,
-    writes: BTreeMap<String, PathBuf>,
+    writes: BTreeMap<String, Destination>,
+    generation: u64,
 }
 
 impl Grant {
@@ -32,16 +157,52 @@ impl Grant {
 
     /// Grants the file at `path` for reading under `name`. Its bytes are read once, here: a later change on disk is
     /// not seen until the file is granted again.
-    pub fn read(mut self, name: &str, path: &Path) -> std::io::Result<Grant> {
-        let bytes = std::fs::read(path)?;
-        self.reads.insert(name.to_owned(), Held { sha256: c600_digest::sha256_hex(&bytes), bytes });
+    pub fn read(self, name: &str, path: &Path) -> std::io::Result<Grant> {
+        self.read_checked(name, path, &Cancel::new(), regular)
+    }
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn read_checked(mut self, name: &str, path: &Path, cancel: &Cancel, check: CheckFile) -> io::Result<Grant> {
+        let path = destination(path)?;
+        let file = File::open(&path)?;
+        regular(&file)?;
+        check(&file)?;
+        if destination(&path)? != path {
+            return Err(denied());
+        }
+        self.reads.insert(name.to_owned(), capture(file, cancel)?);
+        self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
         Ok(self)
     }
 
-    /// Grants the file at `path` for writing under `name`. Nothing is written until a row writes it.
+    /// Grants only an admissible destination. A failed replacement revokes the old name.
     pub fn write(mut self, name: &str, path: &Path) -> Grant {
-        self.writes.insert(name.to_owned(), path.to_owned());
+        self.writes.remove(name);
+        self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        if let Ok(grant) = Grant::new().write_checked(name, path, regular, |_| Ok(None)) {
+            self.add(grant);
+        }
         self
+    }
+
+    pub fn write_checked(
+        mut self,
+        name: &str,
+        path: &Path,
+        check: CheckFile,
+        guard: fn(&Path) -> io::Result<Option<File>>,
+    ) -> io::Result<Grant> {
+        let target = destination(path)?;
+        let parent = target.parent().ok_or_else(denied)?;
+        let hold = guard(parent)?.map(Arc::new);
+        let created = parent.metadata()?.created().ok();
+        let dest = Destination { target, created, check, _guard: hold };
+        dest.validate()?;
+        self.writes.insert(name.to_owned(), dest);
+        self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+        Ok(self)
     }
 
     /// Adds the files of `granted` to the grant of a host that is open ([`Host::grant_mut`](super::Host::grant_mut)); a
@@ -49,6 +210,7 @@ impl Grant {
     pub fn add(&mut self, granted: Grant) {
         self.reads.extend(granted.reads);
         self.writes.extend(granted.writes);
+        self.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The bytes of the file granted for reading under `name`.
@@ -70,7 +232,7 @@ impl Grant {
 
     /// Whether `name` is granted for writing.
     pub fn writable(&self, name: &str) -> Result<(), Error> {
-        if self.writes.contains_key(name) {
+        if self.writes.get(name).is_some_and(|d| d.validate().is_ok()) {
             Ok(())
         } else {
             Err(Error::new(
@@ -80,20 +242,33 @@ impl Grant {
         }
     }
 
-    /// Writes `bytes` to the file granted for writing under `name`, whole. The caller builds the bytes in full first,
-    /// so a refusal before this point writes nothing.
-    pub(crate) fn put(&self, name: &str, bytes: &[u8]) -> Result<(), Error> {
+    /// Staging is reversible. Only finish may publish the sibling by an in-place rename.
+    pub(super) fn stage(&self, name: &str, bytes: &[u8], cancel: &Cancel) -> Result<Staged, Error> {
         self.writable(name)?;
-        std::fs::write(&self.writes[name], bytes).map_err(|error| {
-            Error::new(code::NOT_GRANTED, format!("the granted file `{name}` was not written: {error}"))
-        })
+        let destination = self.writes[name].clone();
+        let temp = destination
+            .target
+            .with_file_name(format!(".m6-export-{:x}.partial", c600_command::token::fresh_epoch(&Default::default())));
+        let failure = |e: io::Error| Error::new(code::NOT_GRANTED, format!("the granted file was not staged: {e}"));
+        let mut file = File::create_new(&temp).map_err(failure)?;
+        let staged = Staged { temp, destination };
+        for block in bytes.chunks(64 * 1024) {
+            checkpoint(cancel)?;
+            file.write_all(block).map_err(failure)?;
+        }
+        file.sync_all().map_err(failure)?;
+        Ok(staged)
     }
 
     /// The grant as research data: each read's name and digest, and each write's name (never a path).
     pub fn json(&self) -> Json {
         let reads = self.reads.iter().map(|(name, held)| (name.clone(), Json::text(&held.sha256))).collect();
         let writes = self.writes.keys().map(|name| Json::text(name)).collect();
-        Json::object([("reads", Json::Object(reads)), ("writes", Json::List(writes))])
+        Json::object([
+            ("reads", Json::Object(reads)),
+            ("writes", Json::List(writes)),
+            ("generation", Json::Int(self.generation as i64)),
+        ])
     }
 }
 
@@ -105,10 +280,14 @@ impl Grant {
 /// | --- | --- |
 /// | `files/<sha256>` | The bytes with that SHA-256, whole. |
 /// | `imports.json` | FP.5 JSON: `{format, imports}`, each import `{manifest, members}` with a name and a SHA-256 per file, in the order they were published. |
+/// | `published.json` | Independent published list. A mismatch disables replacement until recovery. |
+/// | `occurrences/<sha256>` | Ordered occurrences of a run, selected by its journal wrapper. |
 ///
-/// Each file is written beside its place, synced and renamed over it, so a crash leaves the earlier one.
+/// Each file is synced before rename. A crash between index renames leaves both copies for recovery.
 pub(super) mod saved {
-    use std::path::Path;
+    use super::{capture, checkpoint, Cancel, File};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
 
     use c600_archive::import::{GrantedFile, GrantedFiles};
     use c600_command::{code, Error};
@@ -124,6 +303,9 @@ pub(super) mod saved {
     /// A research session's saved files.
     pub(crate) struct Saved {
         files: FsFiles,
+        folder: PathBuf,
+        writable: bool,
+        cancel: Cancel,
         /// The listed imports, those that did not restore among them: their bytes may come back.
         imports: Vec<Json>,
     }
@@ -135,37 +317,94 @@ pub(super) mod saved {
     }
 
     /// A list entry of the granted files of an import.
-    pub(crate) fn entry(files: &GrantedFiles) -> Json {
+    pub(crate) fn entry(files: &GrantedFiles, cancel: &Cancel) -> Result<Json, Error> {
         let file = |file: &GrantedFile| {
-            object(vec![
+            checkpoint(cancel)?;
+            let mut hash = c600_digest::Sha256::new();
+            for block in file.bytes.chunks(65536) {
+                checkpoint(cancel)?;
+                hash.update(block);
+            }
+            Ok(object(vec![
                 ("name", Json::text(&file.name)),
-                ("sha256", Json::text(&c600_digest::sha256_hex(&file.bytes))),
-            ])
+                ("sha256", Json::text(&c600_digest::hex(&hash.finish()))),
+            ]))
         };
-        object(vec![("manifest", file(&files.manifest)), ("members", list(files.members.iter().map(file)))])
+        let manifest = file(&files.manifest)?;
+        let members = files.members.iter().map(file).collect::<Result<Vec<_>, Error>>()?;
+        Ok(object(vec![("manifest", manifest), ("members", list(members))]))
+    }
+
+    const PUBLISHED: &str = "published.json";
+
+    fn unread() -> Error {
+        Error::new(code::PERSISTENCE_FORMAT, "the research import indexes are missing, damaged or inconsistent")
+    }
+
+    fn index(imports: &[Json]) -> Vec<u8> {
+        canonical(&object(vec![("format", Json::text(FORMAT)), ("imports", list(imports.iter().cloned()))]))
+    }
+
+    fn checked(value: &Json) -> bool {
+        let file = |v: &Json| {
+            matches!(v,Json::Object(m) if m.len()==2)
+                && v.get("name").and_then(Json::as_text).is_some()
+                && v.get("sha256").and_then(Json::as_text).is_some_and(valid_hash)
+        };
+        matches!(value,Json::Object(m) if m.len()==2)
+            && value.get("manifest").is_some_and(file)
+            && matches!(value.get("members"),Some(Json::List(items)) if items.iter().all(file))
+    }
+
+    fn valid_hash(sha: &str) -> bool {
+        sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     }
 
     impl Saved {
-        /// The saved files under `folder`, which is created when something is first saved. A list that does not read
-        /// is an error beside an empty list.
-        pub(crate) fn open(folder: &Path) -> (Saved, Option<Error>) {
-            let mut files = FsFiles::new(folder);
-            let listed = match folder.join(IMPORTS).try_exists() {
-                Ok(false) => Ok(Vec::new()),
-                _ => files.read(IMPORTS).and_then(|bytes| {
-                    let unread =
-                        || Error::new(code::PERSISTENCE_FORMAT, "the list of the session's imports does not read");
-                    let value = read_canonical(&bytes).map_err(|_| unread())?;
-                    match (value.get("format").and_then(Json::as_text), value.get("imports")) {
-                        (Some(FORMAT), Some(Json::List(imports))) => Ok(imports.clone()),
-                        _ => Err(unread()),
-                    }
-                }),
+        // Keep two independent copies. A crash between renames leaves both generations
+        // available for recovery. Never repair either copy by guessing which won.
+        fn load(&mut self) -> Result<Vec<Json>, Error> {
+            let exists = |name: &str| match self.folder.join(name).symlink_metadata() {
+                Ok(m) if m.is_file() => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                _ => Err(unread()),
             };
-            match listed {
-                Ok(imports) => (Saved { files, imports }, None),
-                Err(error) => (Saved { files, imports: Vec::new() }, Some(error)),
+            if !exists(IMPORTS)? && !exists(PUBLISHED)? {
+                return Ok(Vec::new());
             }
+            let a = self.files.read(IMPORTS).map_err(|_| unread())?;
+            let b = self.files.read(PUBLISHED).map_err(|_| unread())?;
+            if a != b {
+                return Err(unread());
+            }
+            let value = read_canonical(&a).map_err(|_| unread())?;
+            let Some(Json::List(imports)) = value.get("imports") else { return Err(unread()) };
+            if index(imports) != a || !imports.iter().all(checked) {
+                return Err(unread());
+            }
+            Ok(imports.clone())
+        }
+
+        pub(crate) fn open(folder: &Path, cancel: &Cancel) -> (Saved, Option<Error>) {
+            let mut saved = Saved {
+                files: FsFiles::new(folder),
+                folder: folder.to_owned(),
+                imports: Vec::new(),
+                writable: false,
+                cancel: cancel.clone(),
+            };
+            match saved.load() {
+                Ok(imports) => {
+                    saved.imports = imports;
+                    saved.writable = true;
+                    (saved, None)
+                }
+                Err(error) => (saved, Some(error)),
+            }
+        }
+
+        pub(crate) fn set_stopper(&mut self, cancel: &Cancel) {
+            self.cancel = cancel.clone();
         }
 
         pub(crate) fn imports(&self) -> &[Json] {
@@ -174,25 +413,85 @@ pub(super) mod saved {
 
         /// Keeps `bytes` by its SHA-256.
         pub(crate) fn keep(&mut self, bytes: &[u8]) -> Result<(), Error> {
-            let sha256 = c600_digest::sha256_hex(bytes);
+            checkpoint(&self.cancel)?;
+            let mut hash = c600_digest::Sha256::new();
+            for block in bytes.chunks(65536) {
+                checkpoint(&self.cancel)?;
+                hash.update(block);
+            }
+            let sha256 = c600_digest::hex(&hash.finish());
             if self.bytes(&sha256).is_some() {
                 return Ok(());
             }
-            self.files.write(&format!("files/{sha256}"), bytes)
+            checkpoint(&self.cancel)?;
+            let folder = self.folder.join("files");
+            let failure = |e: std::io::Error| {
+                Error::new(c600_session::code::DISK_FULL, format!("research input was not saved: {e}"))
+            };
+            std::fs::create_dir_all(&folder).map_err(failure)?;
+            let partial =
+                folder.join(format!(".{sha256}-{}.partial", c600_command::token::fresh_epoch(&Default::default())));
+            let mut out = File::create_new(&partial).map_err(failure)?;
+            let result = (|| {
+                for block in bytes.chunks(65536) {
+                    checkpoint(&self.cancel)?;
+                    out.write_all(block).map_err(failure)?;
+                }
+                checkpoint(&self.cancel)?;
+                out.sync_all().map_err(failure)?;
+                drop(out);
+                checkpoint(&self.cancel)?;
+                std::fs::rename(&partial, folder.join(sha256)).map_err(failure)
+            })();
+            if result.is_err() {
+                let _ = std::fs::remove_file(&partial);
+            }
+            result
         }
 
-        /// The kept bytes with this SHA-256; `None` when they are gone or changed.
         pub(crate) fn bytes(&mut self, sha256: &str) -> Option<Vec<u8>> {
-            let bytes = self.files.read(&format!("files/{sha256}")).ok()?;
-            (c600_digest::sha256_hex(&bytes) == sha256).then_some(bytes)
+            if !valid_hash(sha256) || self.cancel.is_cancelled() {
+                return None;
+            }
+            let file = File::open(self.folder.join("files").join(sha256)).ok()?;
+            let held = capture(file, &self.cancel).ok()?;
+            (held.sha256 == sha256).then_some(held.bytes)
+        }
+
+        /// Only a journal wrapper referencing this immutable list publishes its occurrences.
+        pub(crate) fn occurrences(&mut self, entries: &Json) -> Result<String, Error> {
+            checkpoint(&self.cancel)?;
+            let bytes = canonical(entries);
+            let sha = c600_digest::sha256_hex(&bytes);
+            checkpoint(&self.cancel)?;
+            self.files.write(&format!("occurrences/{sha}"), &bytes)?;
+            Ok(sha)
+        }
+
+        pub(crate) fn history(&mut self, sha: &str) -> Option<Vec<Json>> {
+            if !valid_hash(sha) {
+                return None;
+            }
+            let bytes = self.files.read(&format!("occurrences/{sha}")).ok()?;
+            if c600_digest::sha256_hex(&bytes) != sha {
+                return None;
+            }
+            let Json::List(entries) = read_canonical(&bytes).ok()? else { return None };
+            Some(entries)
         }
 
         /// Lists the import `entry`, whose bytes are kept, as the newest one.
         pub(crate) fn list(&mut self, entry: &Json) -> Result<(), Error> {
             let mut imports: Vec<Json> = self.imports.iter().filter(|listed| *listed != entry).cloned().collect();
             imports.push(entry.clone());
-            let value = object(vec![("format", Json::text(FORMAT)), ("imports", list(imports.iter().cloned()))]);
-            self.files.write(IMPORTS, &canonical(&value))?;
+            if !self.writable || self.load()? != self.imports {
+                return Err(unread());
+            }
+            let bytes = index(&imports);
+            self.writable = false;
+            self.files.write(IMPORTS, &bytes)?;
+            self.files.write(PUBLISHED, &bytes)?;
+            self.writable = true;
             self.imports = imports;
             Ok(())
         }
@@ -202,6 +501,9 @@ pub(super) mod saved {
             let malformed = || Lost { code: code::PERSISTENCE_FORMAT, missing: Vec::new() };
             let mut missing = Vec::new();
             let mut file = |value: &Json| {
+                if self.cancel.is_cancelled() {
+                    return Err(Lost { code: code::BY_USER, missing: Vec::new() });
+                }
                 let text = |key: &str| value.get(key).and_then(Json::as_text).map(str::to_owned);
                 let (Some(name), Some(sha256)) = (text("name"), text("sha256")) else { return Err(malformed()) };
                 let bytes = self.bytes(&sha256).unwrap_or_else(|| {
