@@ -575,9 +575,14 @@ def _feature_groups(by_name: dict[str, dict], selected: list[str]) -> list[list[
     that is asked of it anywhere in the same call, and a feature can add tests. So a crate whose own test run does not
     turn on a feature that some member asks of it stays with every selected crate that is or reaches that member. What a
     manifest could ask under any condition counts as asked; what a crate asks of itself counts for its own run only
-    without a condition. None if a manifest cannot be read."""
+    without a condition. None if a manifest cannot be read or a member uses a local crate outside the workspace, whose
+    manifest is not at hand. (A crate's tests see its own features only: one that is on in a crate it uses, or not, does
+    not change which tests it has.)"""
     group = {name: {name} for name in selected}
     try:
+        if any(dependency.get("path") and dependency["name"] not in by_name
+               for package in by_name.values() for dependency in package["dependencies"]):
+            return None
         reached: dict[str, set[str]] = {}
         for name in selected:
             reached[name], pending = {name}, [name]

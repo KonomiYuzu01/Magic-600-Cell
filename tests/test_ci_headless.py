@@ -903,6 +903,23 @@ class LinuxRustShardTests(unittest.TestCase):
                     self.assertIn(together, commands)
                     self.assertFalse([command for command in commands if "third" in command and "asked" in command])
 
+    def test_a_local_crate_outside_the_workspace_keeps_the_selection_in_one_call(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            asks = '[package]\nname = "asks"\n[dependencies]\noutside = { path = "../../outside" }\n'
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["asks", "asked"]\n', "asks/Cargo.toml": asks, "asks/src/lib.rs": "",
+                "asked/Cargo.toml": '[package]\nname = "asked"\n[features]\nmore = []\n', "asked/src/lib.rs": "",
+            })
+            (root / "outside/src").mkdir(parents=True)
+            (root / "outside/Cargo.toml").write_text('[package]\nname = "outside"\nversion = "0.1.0"\n', encoding="utf-8")
+            (root / "outside/src/lib.rs").write_text("", encoding="utf-8")
+            timings = {"crates": {"asks": 900.0, "asked": 900.0}}
+            members = rh.rust_workspace(root)
+            self.assertEqual(sorted(package["name"] for package in members.values()), ["asked", "asks"])
+            parts = rh.rust_shards(None, root=root, timings=timings)
+            self.assertEqual([part["commands"] for part in parts], [[["-p", "asked", "-p", "asks"]]])
+
     def test_features_that_cannot_be_read_keep_the_selection_in_one_call(self):
         members = {name: dict(package) for name, package in rh.rust_workspace().items()}
         members["rust/c600-kernel/"]["dependencies"] = None
