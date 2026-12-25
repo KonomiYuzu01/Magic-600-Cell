@@ -38,9 +38,9 @@ use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::{Canceller, Ended, Fault, Job, JobOptions, Killer, Refused, Runtime, Stage};
 
 use crate::{
-    host_error, Failure, M6hViewResult, ShellHost, M6H_E_RUNTIME, M6H_VIEW_KIND_DRAFT, M6H_VIEW_KIND_RUN,
-    M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED, VIEW, VIEW_ALLOWANCE, VIEW_DEADLINE,
-    VIEW_LIMITS,
+    ensure_runtime, host_error, overlay, Failure, M6hViewResult, ShellHost, M6H_E_RUNTIME, M6H_VIEW_KIND_DRAFT,
+    M6H_VIEW_KIND_RUN, M6H_VIEW_STATUS_PENDING, M6H_VIEW_STATUS_PUBLISHED, M6H_VIEW_STATUS_REFUSED, VIEW,
+    VIEW_ALLOWANCE, VIEW_DEADLINE, VIEW_LIMITS,
 };
 
 /// The plan dependency that names the program a publication came from.
@@ -98,15 +98,15 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Moves `runtime`, whose child the program `program` starts, to a new worker thread.
-    pub fn start(runtime: Runtime, program: PathBuf) -> Result<Worker, String> {
+    /// Moves `runtime`, whose child the program `program` starts under `gate`, to a new worker thread.
+    pub fn start(runtime: Runtime, program: PathBuf, gate: overlay::Gate) -> Result<Worker, String> {
         let (jobs, queue) = mpsc::channel();
         let (sender, ends) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let state = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("c600-shell-view-jobs".into())
-            .spawn(move || work(runtime, program, queue, sender, state))
+            .spawn(move || work(runtime, program, gate, queue, sender, state))
             .map_err(|e| format!("no thread for the view jobs: {e}"))?;
         Ok(Worker { jobs: Some(jobs), ends, shared, thread: Some(thread) })
     }
@@ -176,10 +176,12 @@ impl Drop for Worker {
     }
 }
 
-/// The worker: runs the jobs in order against no host and sends each end back.
+/// The worker: runs the jobs in order against no host and sends each end back. Checks `program` through `gate` before
+/// every start, including when restarting a dead child.
 fn work(
     mut runtime: Runtime,
     program: PathBuf,
+    gate: overlay::Gate,
     queue: Receiver<ViewJob>,
     ends: Sender<(u64, JobEnd)>,
     shared: Arc<Mutex<Shared>>,
@@ -197,9 +199,9 @@ fn work(
                 continue;
             }
         }
-        // The worker starts the child itself, outside the lock, so that a destroy never waits for a start.
-        runtime.config_mut().program = program.clone();
-        if let Err(fault) = runtime.start() {
+        // The worker verifies the executable through `gate` and starts the child itself, outside the lock, so that a
+        // destroy never waits for a start and a restarted child is always verified.
+        if let Err(fault) = ensure_runtime(&mut runtime, &program, &gate) {
             if ends.send((ticket, JobEnd::Fault(fault))).is_err() {
                 break;
             }
@@ -400,11 +402,11 @@ impl ShellHost {
     /// [`crate::m6h_run_view`]: schedules a view job for `source` and hands it to the worker.
     pub(crate) fn run_view(&mut self, source: &str, entry: &str) -> Result<u64, Failure> {
         if self.views.worker.is_none() {
-            let (runtime, program) = self
+            let (runtime, program, gate) = self
                 .runtime
                 .take()
                 .ok_or_else(|| (M6H_E_RUNTIME, "no runtime is loaded: m6h_load_runtime starts it".to_owned()))?;
-            self.views.worker = Some(Worker::start(runtime, program).map_err(|e| (M6H_E_RUNTIME, e))?);
+            self.views.worker = Some(Worker::start(runtime, program, gate).map_err(|e| (M6H_E_RUNTIME, e))?);
         }
         let digest = sha256(source.as_bytes());
         let text = hex(&digest);
