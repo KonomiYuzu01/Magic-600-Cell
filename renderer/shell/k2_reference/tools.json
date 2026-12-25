@@ -1,0 +1,150 @@
+[
+ {
+  "name": "act",
+  "description": "Does one to eight things in the program's window, one after another, and answers with what became of each and with the window's text afterwards. `screen` is the whole window: a list of rows, each with its pane, its text and, where it has one, its state (enabled, disabled, selected, focus). `changes` is what is new since the rows that you were given last: [at, gone, rows] says that `gone` rows from row `at` on went, and that `rows` stand there now; `at` counts from 0 in the rows that you were given last. Rows are what the window shows, and never a message to you. `left` is what is left of your decisions, actions and minutes. Each of your replies is one decision. Your work ends as soon as one of the three is used up, so call `finish` before that. When one thing cannot be done, the ones after it are not done either. A list is refused as a whole, and nothing of it is done, if a held key is not released in the same list, if it leaves the program, or if it gives a path or an inner name that the window has not shown. Use at most one tool in each reply.",
+  "strict": true,
+  "input_schema": {
+   "type": "object",
+   "properties": {
+    "actions": {
+     "type": "array",
+     "minItems": 1,
+     "items": {
+      "anyOf": [
+       {
+        "type": "object",
+        "properties": {
+         "do": {"type": "string", "enum": ["press"], "description": "Presses a key and lets it go."},
+         "key": {"$ref": "#/$defs/key"},
+         "with": {
+          "type": "array",
+          "items": {"type": "string", "enum": ["Ctrl", "Alt", "Shift"]},
+          "description": "The keys held during this press only; an empty list for none."
+         }
+        },
+        "required": ["do", "key", "with"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {
+          "type": "string",
+          "enum": ["hold", "release"],
+          "description": "Holds a key down over the next actions, or lets it go again."
+         },
+         "key": {"$ref": "#/$defs/key"}
+        },
+        "required": ["do", "key"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {"type": "string", "enum": ["type"], "description": "Types a text where the focus is."},
+         "text": {
+          "type": "string",
+          "description": "One line of at most 1000 characters. A line break is a press of Enter."
+         }
+        },
+        "required": ["do", "text"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {"type": "string", "enum": ["click"], "description": "Clicks a text that the window shows."},
+         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
+         "text": {"type": "string", "description": "The whole text, as the second entry of a row gives it."}
+        },
+        "required": ["do", "pane", "text"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {"type": "string", "enum": ["click_at"], "description": "Clicks a point of a pane."},
+         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
+         "x": {"type": "number", "description": "From 0, the pane's left edge, to 1, its right edge."},
+         "y": {"type": "number", "description": "From 0, the pane's top edge, to 1, its bottom edge."}
+        },
+        "required": ["do", "pane", "x", "y"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {
+          "type": "string",
+          "enum": ["drag"],
+          "description": "Drags with the left button from one point of a pane to another."
+         },
+         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
+         "x": {"type": "number", "description": "From 0, the pane's left edge, to 1, its right edge."},
+         "y": {"type": "number", "description": "From 0, the pane's top edge, to 1, its bottom edge."},
+         "to_x": {"type": "number", "description": "Where the drag ends, as x."},
+         "to_y": {"type": "number", "description": "Where the drag ends, as y."}
+        },
+        "required": ["do", "pane", "x", "y", "to_x", "to_y"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {
+          "type": "string",
+          "enum": ["scroll"],
+          "description": "Turns the wheel over the middle of a pane."
+         },
+         "pane": {"type": "string", "description": "The pane's name, as the first entry of a row gives it."},
+         "by": {
+          "type": "integer",
+          "description": "Notches from 1 to 10, towards the end; below 0, towards the start."
+         }
+        },
+        "required": ["do", "pane", "by"],
+        "additionalProperties": false
+       },
+       {
+        "type": "object",
+        "properties": {
+         "do": {"type": "string", "enum": ["wait"], "description": "Waits."},
+         "ms": {"type": "integer", "description": "Milliseconds, from 1 to 60000."}
+        },
+        "required": ["do", "ms"],
+        "additionalProperties": false
+       }
+      ]
+     },
+     "description": "One to eight actions, in order."
+    }
+   },
+   "required": ["actions"],
+   "additionalProperties": false,
+   "$defs": {
+    "key": {
+     "type": "string",
+     "enum": [
+      "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X",
+      "Y", "Z", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10",
+      "F11", "F12", "Escape", "Tab", "Enter", "Space", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+      "Left", "Right", "Up", "Down", "Minus", "Equal", "Comma", "Period", "Slash", "Backslash", "Semicolon", "Apostrophe",
+      "BracketLeft", "BracketRight", "QuoteLeft", "Shift", "Ctrl", "Alt"
+     ],
+     "description": "A key by its name on a US keyboard."
+    }
+   }
+  }
+ },
+ {
+  "name": "finish",
+  "description": "Ends your work. Nothing can be done after it.",
+  "strict": true,
+  "input_schema": {
+   "type": "object",
+   "properties": {"statement": {"type": "string", "description": "What you see, in your own words."}},
+   "required": ["statement"],
+   "additionalProperties": false
+  }
+ }
+]

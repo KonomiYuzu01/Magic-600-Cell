@@ -137,6 +137,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_solve_test.py"],
     # K2's fixed benchmark: tasks, reference scripts, the leak check and the spending guard (renderer/shell/k2_reference).
     ["tests/test_k2_reference.py"],
+    # The driver of K2's solver-agent runs, on fakes: no window, network or model.
+    ["tests/test_k2_driver.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
     ["tests/test_c9_measure.py"],
     ["tests/test_feature_costs.py"],
