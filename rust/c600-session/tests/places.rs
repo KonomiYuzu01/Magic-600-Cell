@@ -11,8 +11,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use c600_command::{
-    code, Caller, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table,
-    LOG_EXPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
+    code, Caller, CancelReason, CommandLayer, DocumentKind, Documents, Error, LogFormat, Secret, Shell, Status, Table,
+    LOG_CHECK_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
@@ -79,7 +79,7 @@ impl Gate {
 }
 
 /// Files with three gates: when a place is known and its file is about to be read, when it is about to be written, and
-/// when it has just been written.
+/// when it has just been written. While `broken` is armed, a write breaks its thread.
 #[derive(Clone)]
 struct Gated<F> {
     files: F,
@@ -87,6 +87,7 @@ struct Gated<F> {
     writing: Gate,
     written: Gate,
     lookup: Gate,
+    broken: Gate,
 }
 
 impl<F: Files> Gated<F> {
@@ -97,12 +98,14 @@ impl<F: Files> Gated<F> {
             writing: Gate::default(),
             written: Gate::default(),
             lookup: Gate::default(),
+            broken: Gate::default(),
         }
     }
 }
 
 impl<F: Files> Files for Gated<F> {
     fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
+        self.reading.pass();
         self.files.read(file)
     }
 
@@ -129,6 +132,7 @@ impl<F: Files> Files for Gated<F> {
 
     fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         self.writing.pass();
+        assert!(*self.broken.at() != At::Armed, "the write breaks");
         self.files.write_at(place, bytes, &mut || {
             published();
             self.written.pass();
@@ -249,9 +253,13 @@ struct Served {
 
 impl Served {
     fn new(files: impl Files + 'static) -> Served {
+        Served::over(files, MemFiles::new())
+    }
+
+    fn over(files: impl Files + 'static, own: impl Files + 'static) -> Served {
         let mut layer = layer();
         let mut store = store(&layer, files);
-        store.set_session_files(Box::new(MemFiles::new()));
+        store.set_session_files(Box::new(own));
         let docs = SharedDocuments::new(store);
         layer.set_documents(Box::new(docs.clone()));
         let end = Arc::default();
@@ -263,6 +271,14 @@ impl Served {
         let args =
             [("destination", text(file)), ("format", text(LogFormat::Log.name())), ("history", text(WHOLE_SESSION))];
         self.shell.invoke(&mut self.layer, LOG_EXPORT_ROW, json::object(args)).unwrap()
+    }
+
+    /// An export to `file`, or a check of it.
+    fn job(&mut self, row: &str, file: &str) -> c600_command::Receipt {
+        match row {
+            LOG_EXPORT_ROW => self.export(file),
+            _ => self.shell.invoke(&mut self.layer, row, json::object([("file", text(file))])).unwrap(),
+        }
     }
 
     fn outcome(&self, started: &c600_command::Receipt) -> Status {
@@ -1377,4 +1393,315 @@ fn r4_09_a_direct_save_does_not_hold_the_store() {
     job.join().unwrap().unwrap();
     exit.join().unwrap().unwrap();
     result.expect("exit blocked on an unrelated save").unwrap();
+}
+
+/// A little more than the time that a job waits for another one's thread.
+const PAST: Duration = Duration::from_millis(2100);
+
+/// The rulings on the read of 6f44c51f, 1: a job that works has no limit, however long it takes; only one that waits for
+/// another job's thread has. A session or an epoch that ends takes the worker's word: an export that writes has an unknown
+/// outcome, which its late answer settles, and a check that still reads is cancelled.
+#[test]
+fn r8_1_only_a_wait_for_another_jobs_thread_has_a_limit() {
+    for (slow, restart) in
+        [(LOG_EXPORT_ROW, false), (LOG_EXPORT_ROW, true), (LOG_CHECK_ROW, false), (LOG_CHECK_ROW, true)]
+    {
+        let (what, export) = (format!("{slow}, restart: {restart}"), slow == LOG_EXPORT_ROW);
+        let files = Gated::new(MemFiles::new());
+        files.files.put("a.c600log", b"no log");
+        let mut f = Served::new(files.clone());
+        let gate = if export { &files.writing } else { &files.reading };
+        gate.set(At::Armed);
+        let first = f.job(slow, "a.c600log");
+        f.layer.run_jobs();
+        assert!(gate.wait(At::Stopped, true, Duration::from_secs(10)), "{what}");
+        f.layer.run_jobs();
+        std::thread::sleep(PAST);
+        f.layer.run_jobs();
+        assert!(matches!(f.outcome(&first), Status::Running(_)), "{what}: {:?}", f.outcome(&first));
+        assert_eq!(f.layer.live_jobs().len(), 1, "{what}");
+
+        match restart {
+            true => f.layer.restart(Secret::fixed(SECRET)),
+            false => f.layer.end_document_jobs(),
+        }
+        let ended = if export { Status::UnknownOutcome } else { Status::Cancelled(CancelReason::ByUser) };
+        assert_eq!(f.outcome(&first), ended, "{what}");
+
+        // A second job waits for the thread, and no longer than its limit.
+        let second = f.export("b.c600log");
+        f.layer.run_jobs();
+        assert!(matches!(f.outcome(&second), Status::Running(_)), "{what}: {:?}", f.outcome(&second));
+        std::thread::sleep(PAST);
+        f.layer.run_jobs();
+        let refused = f.outcome(&second);
+        assert!(matches!(&refused, Status::Failed(e) if e.code == code::LANE_FULL), "{what}: {refused:?}");
+        assert_eq!(f.outcome(&first), ended, "{what}");
+        let third = f.export("b.c600log");
+        gate.go();
+        assert!(matches!(f.finish(&third), Status::Completed(_)), "{what}");
+        if export {
+            let sha256 = text(&c600_digest::sha256_hex(&files.files.get("a.c600log").unwrap()));
+            assert_eq!(f.answer(&first).get("sha256"), Some(&sha256), "its late answer settles it");
+        } else {
+            assert_eq!(f.outcome(&first), ended, "{what}");
+        }
+    }
+}
+
+/// A check and an export that take longer than that complete with their answers.
+#[test]
+fn r8_1_a_slow_job_completes() {
+    for slow in [LOG_EXPORT_ROW, LOG_CHECK_ROW] {
+        let files = Gated::new(MemFiles::new());
+        files.files.put("a.c600log", b"no log");
+        let mut f = Served::new(files.clone());
+        let gate = if slow == LOG_EXPORT_ROW { &files.writing } else { &files.reading };
+        gate.set(At::Armed);
+        let job = f.job(slow, "a.c600log");
+        for _ in 0..3 {
+            f.layer.run_jobs();
+            std::thread::sleep(PAST / 2);
+        }
+        gate.go();
+        let status = f.finish(&job);
+        assert!(matches!(status, Status::Completed(_)), "{slow}: {status:?}");
+        assert_eq!(f.answer(&job).get("file"), Some(&text("a.c600log")));
+    }
+}
+
+/// Ruling 2: a receipt whose late answer is awaited is kept through every restart, and settles when the answer comes, also
+/// when the thread broke. Then it goes with the next restart like any other.
+#[test]
+fn r8_2_a_late_answer_settles_after_any_number_of_restarts() {
+    for broken in [false, true] {
+        let files = Gated::new(MemFiles::new());
+        let mut f = Served::new(files.clone());
+        files.writing.set(At::Armed);
+        let export = f.export("a.c600log");
+        f.layer.run_jobs();
+        assert!(files.writing.wait(At::Stopped, true, Duration::from_secs(10)));
+        for restart in 1..4 {
+            f.layer.restart(Secret::fixed(SECRET));
+            f.layer.run_jobs();
+            assert_eq!(f.outcome(&export), Status::UnknownOutcome, "restart {restart}");
+        }
+        if broken {
+            files.broken.set(At::Armed);
+        }
+        files.writing.go();
+        for _ in 0..2500 {
+            f.layer.run_jobs();
+            if f.outcome(&export) != Status::UnknownOutcome {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        match f.outcome(&export) {
+            Status::Completed(_) if !broken => _ = f.answer(&export),
+            Status::Failed(e) if broken => assert_eq!(e.code, code::ENGINE_LOST),
+            other => panic!("broken: {broken}: {other:?}"),
+        }
+        files.broken.go();
+        let next = f.export("a.c600log");
+        assert!(matches!(f.finish(&next), Status::Completed(_)), "its file and the thread are free");
+        f.layer.restart(Secret::fixed(SECRET));
+        assert_eq!(f.outcome(&export), Status::UnknownOutcome, "it goes like any other");
+    }
+}
+
+/// Ruling 3: the file of an export is free before the export is told as completed, so that whoever saw the answer opens it.
+#[test]
+fn r8_3_a_file_is_free_before_its_export_is_told() {
+    let disk = Disk::new("free");
+    let files = Checked { point: Point::Told, files: disk.folders.clone(), checks: Gate::default() };
+    let mut f = Served::new(files.clone());
+    files.checks.set(At::Armed);
+    let export = f.export("logs/deep/x.c600log");
+    f.layer.run_jobs();
+    assert!(files.checks.wait(At::Stopped, true, Duration::from_secs(10)), "the thread is at the telling");
+    let told = f.finish(&export);
+    let opened = f.docs.open("deep/x.c600log");
+    files.checks.go();
+    assert!(matches!(told, Status::Completed(_)), "{told:?}");
+    opened.expect("the file is free");
+    drop((f, files));
+    disk.end();
+
+    let files = Gated::new(MemFiles::new());
+    let mut f = Served::new(files.clone());
+    files.written.set(At::Armed);
+    let export = f.export("x.c600log");
+    f.layer.run_jobs();
+    assert!(files.written.wait(At::Stopped, true, Duration::from_secs(10)));
+    let told = f.finish(&export);
+    let opened = f.docs.open("x.c600log");
+    files.written.go();
+    assert!(matches!(told, Status::Completed(_)), "{told:?}");
+    opened.expect("the file is free");
+}
+
+/// Files whose folder does not sync while the gate is armed.
+#[derive(Clone)]
+struct Unsynced<F> {
+    files: F,
+    fails: Gate,
+}
+
+impl<F: Files> Files for Unsynced<F> {
+    fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
+        self.files.read(file)
+    }
+
+    fn create(&self, place: &Place, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(place, bytes)
+    }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.files.exists(file)
+    }
+
+    fn existing(&self, file: &str) -> Result<Option<FilePlace>, Error> {
+        self.files.existing(file)
+    }
+
+    fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
+        self.files.place(file, make)
+    }
+
+    fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        let fails = self.fails.clone();
+        on_points(Some(Box::new(move |at| at != Point::Syncs || *fails.at() == At::Open)));
+        let written = self.files.write_at(place, bytes, published);
+        on_points(None);
+        written
+    }
+}
+
+/// Ruling 4: nothing is told as saved before its folder is synced. When that fails, the failure says that the file is there,
+/// and the document stays unsaved.
+#[test]
+fn r8_4_nothing_is_told_as_saved_before_its_folder_is_synced() {
+    let disk = Disk::new("synced");
+    let fails = Gate::default();
+    let files = Unsynced { files: disk.folders.clone(), fails: fails.clone() };
+    let saves = FsFiles::inside(&disk.root.join("session"), "saves").unwrap();
+    let mut f = Served::over(files.clone(), Unsynced { files: saves, fails: fails.clone() });
+    let there = |answer: Result<Value, Error>, what: &str| {
+        let error = answer.expect_err(what);
+        assert_eq!(error.code, c600_session::code::DISK_FULL, "{what}");
+        assert!(error.detail.contains("is there"), "{what}: {}", error.detail);
+    };
+    let a = script(&mut f.docs, b"one");
+    fails.set(At::Armed);
+    there(f.docs.save_as(&a, "logs/a.6cs"), "a save as");
+    assert_eq!(disk.get("logs/a.6cs"), b"one");
+    assert_eq!((field(&f.docs, &a, "dirty"), field(&f.docs, &a, "file")), (Value::Bool(true), Value::Null));
+    fails.go();
+    f.docs.save_as(&a, "logs/a.6cs").unwrap();
+    f.docs.with(|store| store.edit(&a, b"two")).unwrap();
+    fails.set(At::Armed);
+    there(f.docs.save(&a), "a save");
+    assert_eq!(disk.get("logs/a.6cs"), b"two");
+    assert_eq!(field(&f.docs, &a, "dirty"), Value::Bool(true), "a power cut may still take it");
+
+    // An export is no success, and its failure is its outcome and nothing that is found later.
+    there(f.docs.export(LogFormat::Log, "logs/e.c600log"), "an export");
+    let job = f.export("logs/j.c600log");
+    let Status::Failed(error) = f.finish(&job) else { panic!("{:?}", f.outcome(&job)) };
+    there(Err(error), "an export's job");
+    assert!(!disk.get("logs/e.c600log").is_empty() && !disk.get("logs/j.c600log").is_empty());
+    assert_eq!(f.docs.with(|store| store.moved()), Value::Array(Vec::new()));
+
+    // The session's own log holds a draft now, so the end of the session takes it out again.
+    there(f.docs.save(SESSION_DOCUMENT), "a save of the session");
+    there(f.docs.exit(), "an exit");
+    fails.go();
+    f.docs.close(&a, true).unwrap();
+    f.docs.forget().unwrap();
+    let log = c600_log::read(&disk.get("session/saves/session.c600log")).unwrap();
+    assert!(log.documents.is_empty(), "a discarded text does not come back");
+    fails.set(At::Armed);
+    there(f.docs.save_as(SESSION_DOCUMENT, "logs/s.c600log"), "a save as of the session");
+    fails.go();
+    f.docs.exit().unwrap();
+    drop((f, files));
+    disk.end();
+}
+
+/// Ruling 7: a file has one spelling. An empty part, `.`, `..`, a separator at the end and a backslash are refused as any
+/// wrong name is, and nothing is made on the way.
+#[test]
+fn r8_7_a_file_has_one_spelling() {
+    let disk = Disk::new("spelled");
+    disk.put("logs/deep/a.c600log", b"no log");
+    let mut docs = alone(disk.folders.clone());
+    let new = id(&docs.create(DocumentKind::Log).unwrap());
+    let own = FsFiles::new(&disk.root.join("logs")).unwrap();
+    for name in [
+        "/deep/a.c600log",
+        "deep//a.c600log",
+        "./deep/a.c600log",
+        "deep/./a.c600log",
+        "deep/../deep/a.c600log",
+        "../logs/deep/a.c600log",
+        "deep/a.c600log/",
+        "deep/a.c600log/.",
+        "deep\\a.c600log",
+        "/new/a.c600log",
+        "new//a.c600log",
+    ] {
+        // The session's own files have the same door.
+        let error = own.read(name).unwrap_err();
+        assert!(error.detail.contains("is not a relative file name"), "{name}: {}", error.detail);
+        let name = format!("logs/{name}");
+        assert_eq!(refusal(disk.folders.read(&name)), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(disk.folders.exists(&name)), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(disk.folders.place(&name, true).map(|_| ())), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(docs.open(&name)), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(docs.check(&name)), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(docs.save_as(&new, &name)), code::ARGUMENT_FORM, "{name}");
+        assert_eq!(refusal(docs.export(LogFormat::Log, &name)), code::ARGUMENT_FORM, "{name}");
+    }
+    disk.holds("logs", &["deep"]);
+    disk.holds("logs/deep", &["a.c600log"]);
+    docs.open("logs/deep/a.c600log").unwrap();
+    drop((docs, own));
+    disk.end();
+}
+
+/// Ruling 8: whether the session's log holds a draft is known from the log that is written. A document that is made while the
+/// session is saved is in the log or not, and once it was discarded it is out of the log in either case. The two threads
+/// meet at a new distance each time.
+#[test]
+fn r8_8_a_draft_in_the_log_is_known_to_be_there() {
+    const TIMES: u32 = 4000;
+    let own = MemFiles::new();
+    let docs = session(MemFiles::new(), &own, &Places::default());
+    let meet = Arc::new(std::sync::Barrier::new(2));
+    let (mut editing, met) = (docs.clone(), Arc::clone(&meet));
+    let editor = std::thread::spawn(move || {
+        for time in 0..TIMES {
+            met.wait();
+            for _ in 0..time % 400 {
+                std::hint::spin_loop();
+            }
+            let made = id(&editing.create(DocumentKind::Script).unwrap());
+            met.wait();
+            editing.close(&made, true).unwrap();
+            met.wait();
+        }
+    });
+    let mut saving = docs.clone();
+    let mut back = 0;
+    for _ in 0..TIMES {
+        meet.wait();
+        saving.save(SESSION_DOCUMENT).unwrap();
+        meet.wait();
+        meet.wait();
+        docs.forget().unwrap();
+        back += c600_log::read(&own.get(SESSION_FILE).unwrap()).unwrap().documents.len();
+    }
+    editor.join().unwrap();
+    assert_eq!(back, 0, "discarded documents would come back");
 }

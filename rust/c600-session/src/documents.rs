@@ -27,12 +27,15 @@
 //! - Every opening of a document has a number that no other one gets, and so has every text of it. Saves of one document
 //!   run one after the other, and what came of a save is recorded only for the opening that it began with. A document is
 //!   clean when its file is known to hold its text: never while a save of it is under way, and after one that failed only
-//!   when the bytes that are in the file say so.
+//!   when the file still holds what it was known to hold before.
 //! - An exit writes the session's own log, with the unsaved documents, beside the log that the solver chose. The next
 //!   opening of the session brings these drafts back as unsaved documents ([`SharedDocuments::restore`]). Nothing is written
 //!   over that log before, and a log or a draft that does not read is kept in a file beside it.
-//! - An export is told as done when its file has its name ([`JobEnd`]), and not when its thread has ended. That its folder
-//!   was moved meanwhile is a second statement, which can come later ([`DocumentStore::moved`]).
+//! - What is told as saved has its name in a folder that was synced after that, and its place is free by then
+//!   ([`Files::write_at`]). An export is told as done at that moment ([`JobEnd`]), and not when its thread has ended. That
+//!   its folder was moved meanwhile is a second statement, which can come later ([`DocumentStore::moved`]).
+//! - A Save As and an export write over a file that is there, as their rows say. A caller that asks the solver first has them
+//!   refused instead ([`SharedDocuments::asking`]).
 //! - Files get their names one after the other in one folder, whatever name leads to it, and independently in others. No
 //!   operation waits for a folder or document without a limit. File operations run outside the document lock.
 //!
@@ -116,7 +119,9 @@ pub enum Point {
     Taken,
     /// It is about to give its file the name, as the only one that names a file in that folder.
     Names,
-    /// Its file has the name, and the publisher has been notified.
+    /// Its file has the name, and it is about to sync the folder. The answer `false` makes that fail.
+    Syncs,
+    /// Its file has the name, its place is free, and the publisher has been notified.
     Named,
     /// Its job's outcome was told.
     Told,
@@ -266,19 +271,30 @@ pub trait Files: Send + Sync {
         }
     }
 
-    /// Publish under the naming turn. Only the later folder check can fail after notification.
+    /// Writes the file whole, in this order: it gets its name, its folder is synced, its place is given back, and
+    /// `published` is called. So the name of what is told as saved is there to stay, and its file is free. Only the look at
+    /// the folder after that can fail still.
     fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         self.reached(&place.name)?;
         let folder = place.folder()?.clone();
         let name = place.name.clone();
-        folder
-            .whole(&place, bytes, |new, path| {
-                std::fs::rename(new, path)?;
-                published();
-                Ok(())
-            })
-            .map_err(|e| unwritten(&name, e))?;
+        let mut named = false;
+        let written = folder.whole(&place, bytes, |new, path| {
+            std::fs::rename(new, path)?;
+            named = true;
+            folder.sync()
+        });
+        written.map_err(|e| match named {
+            true => Error::new(
+                code::DISK_FULL,
+                format!(
+                    "`{name}` is there with its new contents, but its folder was not synced, so it may not last: {e}"
+                ),
+            ),
+            false => unwritten(&name, e),
+        })?;
         drop(place);
+        published();
         pass(Point::Named);
         pass(Point::Checks);
         folder.check().map_err(|e| {
@@ -319,8 +335,8 @@ impl Files for MemFiles {
     fn write_at(&self, place: Place, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
         pass(Point::Names);
         self.put(&place.name, bytes);
-        published();
         drop(place);
+        published();
         pass(Point::Named);
         Ok(())
     }
@@ -462,6 +478,14 @@ impl Root {
         done
     }
 
+    /// Makes the names in the folder last.
+    fn sync(&self) -> io::Result<()> {
+        if pass(Point::Syncs) == Some(false) {
+            return Err(io::Error::other("a test's folder does not sync"));
+        }
+        c600_platform::sync_directory(&self.path)
+    }
+
     /// Writes `bytes` at `name` when nothing has it, and syncs the folder's entry then ([`Files::create`]).
     fn create(&self, place: &Place, bytes: &[u8]) -> io::Result<bool> {
         let path = self.file(&place.at.name)?;
@@ -475,7 +499,7 @@ impl Root {
         self.whole(place, bytes, |new, path| {
             std::fs::hard_link(new, path)?;
             std::fs::remove_file(new)?;
-            c600_platform::sync_directory(&self.path).and_then(|()| self.check()).inspect_err(|_| {
+            self.sync().and_then(|()| self.check()).inspect_err(|_| {
                 // In another folder the name is another file's.
                 if self.check().is_ok() {
                     let _ = std::fs::remove_file(path);
@@ -538,9 +562,9 @@ impl Places {
     }
 }
 
-/// Files under a root folder of the file system. A name is a relative path without `..`, spelled as the file system
-/// spells it, so that a file has one name; a name whose folder or file is a link is refused, so that no name leaves the
-/// root. The root is the folder that was opened: when another one has its name, nothing is read or written. The folder that
+/// Files under a root folder of the file system. A name is the parts of a relative path with one `/` between two of them,
+/// none of them `.` or `..`, spelled as the file system spells it, so that a file has one name; a name whose folder or file
+/// is a link is refused, so that no name leaves the root. The root is the folder that was opened: when another one has its name, nothing is read or written. The folder that
 /// a file is in is held while the file is read or written, and is looked at before and after. What is written goes to a new
 /// file beside the target first, is synced, and only then takes the target's name.
 pub struct FsFiles {
@@ -592,8 +616,9 @@ impl FsFiles {
     /// The root and the path of `file` in it.
     fn path(&self, file: &str, make: bool) -> Result<(Root, PathBuf), Error> {
         let relative = Path::new(file);
-        let plain = relative.components().all(|c| matches!(c, Component::Normal(_)));
-        if file.is_empty() || !plain {
+        // `Path` leaves out an empty part, a `.` and a separator at the end, so the text itself is looked at.
+        let plain = !file.contains('\\') && file.split('/').all(|part| !matches!(part, "" | "." | ".."));
+        if !plain || !relative.components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a relative file name")));
         }
         let failed = |e| if make { unwritten(file, e) } else { unread(file, e) };
@@ -1072,6 +1097,8 @@ pub struct DocumentStore {
     saved_as: Option<(Place, Option<String>)>,
     /// [`DocumentStore::exit_by_journal`].
     by_journal: bool,
+    /// [`SharedDocuments::asking`].
+    asks: bool,
     preferences: Option<String>,
     documents: BTreeMap<String, Doc>,
     /// The document that the last `new` or `open` gave.
@@ -1111,6 +1138,7 @@ impl DocumentStore {
             log: None,
             saved_as: None,
             by_journal: false,
+            asks: false,
             preferences: None,
             documents: BTreeMap::new(),
             active: None,
@@ -1462,6 +1490,11 @@ fn script_json(document: &str, contents: Vec<u8>) -> Value {
 }
 
 impl Live {
+    /// How many of the documents that it holds are unsaved. What is written and this are of one moment.
+    fn unsaved(&self) -> usize {
+        self.documents.iter().filter(|doc| doc.dirty).count()
+    }
+
     fn log(self) -> Result<Log, Error> {
         let history = self.history.history();
         // A reader keeps the journal open and its session locked, so it goes as soon as it has read.
@@ -1685,6 +1718,16 @@ fn destination(held: &mut impl Held, files: &dyn Files, name: &str) -> Result<Fi
     })
 }
 
+/// Refuses the place `name`, which its new owner has by now, when it is to be `new` and a file is there
+/// ([`SharedDocuments::asking`]).
+fn unused(files: &dyn Files, name: &str, new: bool) -> Result<(), Error> {
+    if new && files.exists(name)? {
+        let detail = format!("`{name}` is there already, and nobody said that it is to be replaced");
+        return Err(Error::new(layer_code::CONFIRMATION_REQUIRED, detail));
+    }
+    Ok(())
+}
+
 fn create(held: &mut impl Held, kind: DocumentKind) -> Result<Value, Error> {
     held.with(|store| {
         let contents = match kind {
@@ -1781,14 +1824,16 @@ fn save_as(held: &mut impl Held, document: &str, destination: &str) -> Result<Va
     }
     let at = self::destination(held, files.as_ref(), destination)?;
     let turns = held.with(|s| Ok(s.turns.clone()))?;
-    let (place, turn) = held.with(|s| {
+    let (place, turn, new) = held.with(|s| {
+        let new = s.asks && s.holder(&at).is_none();
         let place = s.take(Some(document), destination, at)?;
-        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO)))
+        Ok((place, turns.enter(number, PartialEq::eq, Duration::ZERO), new))
     })?;
     let _turn = turn
         .or_else(|| turns.enter(number, PartialEq::eq, PATIENCE))
         .ok_or_else(|| busy("a save of this document is under way"))?;
     pass(Point::Placed);
+    unused(files.as_ref(), destination, new)?;
     if !session {
         return write_document(held, files.as_ref(), document, number, place);
     }
@@ -1806,24 +1851,24 @@ fn write_document(
     number: u64,
     place: Place,
 ) -> Result<Value, Error> {
-    let (bytes, edit) = held.with(|store| {
+    let (bytes, edit, before) = held.with(|store| {
         let doc = store.current(document, number)?;
+        let before = doc.saved.clone().filter(|_| doc.sure);
         doc.sure = false;
-        let snapshot = (doc.contents.clone(), doc.edit);
+        let snapshot = (doc.contents.clone(), doc.edit, before);
         store.inventory += 1;
         Ok(snapshot)
     })?;
     pass(Point::Taken);
-    let mut named = false;
-    if let Err(error) = files.write_at(place.clone(), &bytes, &mut || named = true) {
-        // Where a folder was moved under the write, nothing is certain, and the document stays unsaved.
+    if let Err(error) = files.write_at(place.clone(), &bytes, &mut || ()) {
+        // Only what the file was known to hold before is certain still. A new text in it may not last: its folder was not
+        // synced, or was moved. The document stays unsaved then.
         let file = held.with(|store| Ok(store.current(document, number)?.file.clone())).ok().flatten();
-        let read = |file: Place| files.read_at(&file.name, &file.at).ok();
-        let found = file.filter(|_| !named).and_then(read).map(|bytes| sha256_hex(&bytes));
+        let found = file.and_then(|file| files.read_at(&file.name, &file.at).ok()).map(|bytes| sha256_hex(&bytes));
         let _ = held.with(|store| {
             let doc = store.current(document, number)?;
-            if found.is_some() {
-                (doc.saved, doc.sure) = (found, true);
+            if found.is_some() && found == before {
+                doc.sure = true;
                 store.inventory += 1;
             }
             Ok(())
@@ -1871,28 +1916,32 @@ fn write_log(
         Ok(s.files.clone())
     })?;
     let hash = sha256_hex(bytes);
-    files.write_at(place.clone(), bytes, &mut || {
+    let done = files.write_at(place.clone(), bytes, &mut || {
         written.push(json::object([("file", text(&place.name)), ("sha256", text(&hash))]));
-    })?;
+    });
+    // Also after a failure the log can be there, with its drafts.
+    let there = done.is_ok() || files.read_at(&place.name, &place.at).is_ok_and(|found| found == bytes);
     held.with(|s| {
         match drafts {
-            Some(dirty) => s.drafts.held = dirty,
-            None => s.saved_as = Some((place, Some(hash))),
+            Some(dirty) if there => s.drafts.held = dirty,
+            None if done.is_ok() => s.saved_as = Some((place, Some(hash))),
+            _ => {}
         }
         Ok(())
-    })
+    })?;
+    done
 }
 
 fn save_session(held: &mut impl Held) -> Result<Value, Error> {
     let chosen = held.with(|s| Ok(s.saved_as.as_ref().map(|p| p.0.clone())))?;
+    if chosen.is_none() {
+        restore(held, true)?;
+    }
+    let live = held.with(|s| Ok(s.live()))?;
     let (place, drafts) = match chosen {
         Some(place) => (place, None),
-        None => {
-            restore(held, true)?;
-            held.with(|s| Ok((s.private_log(), Some(s.unsaved() > 0))))?
-        }
+        None => (held.with(|s| Ok(s.private_log()))?, Some(live.unsaved() > 0)),
     };
-    let live = held.with(|s| Ok(s.live()))?;
     let bytes = live.bytes()?;
     pass(Point::Taken);
     write_log(held, place.clone(), &bytes, drafts, &mut Vec::new())?;
@@ -2040,6 +2089,8 @@ struct Export {
     issuer: Weak<Queue<u64>>,
     format: LogFormat,
     place: Place,
+    /// Whether no file may be there ([`unused`]), asked at the admission and again before the write.
+    new: bool,
     input: Result<Arc<Vec<u8>>, Error>,
 }
 
@@ -2049,17 +2100,20 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result
         _ => Ok((store.files.clone(), Arc::downgrade(&store.turns))),
     })?;
     let at = self::destination(held, files.as_ref(), destination)?;
-    let place = held.with(|s| s.take(None, destination, at))?;
+    let (place, new) = held.with(|s| Ok((s.take(None, destination, at)?, s.asks)))?;
     pass(Point::Placed);
+    unused(files.as_ref(), destination, new)?;
     let input = held.with(|s| Ok(s.live()))?.bytes().map(Arc::new);
     pass(Point::Taken);
-    Ok(Reserved::new(Export { issuer, format, place, input }))
+    Ok(Reserved::new(Export { issuer, format, place, new, input }))
 }
 
 fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
     let (files, model, issuer) = held.with(|s| Ok((s.files.clone(), s.model.clone(), Arc::downgrade(&s.turns))))?;
-    let (format, destination, input) = reserved
-        .inspect(|e: &Export| e.issuer.ptr_eq(&issuer).then(|| (e.format, e.place.name.clone(), e.input.clone())))
+    let (format, destination, new, input) = reserved
+        .inspect(|e: &Export| {
+            e.issuer.ptr_eq(&issuer).then(|| (e.format, e.place.name.clone(), e.new, e.input.clone()))
+        })
         .flatten()
         .ok_or_else(cancelled)?;
     let bytes = model.export((*input?).clone(), format, destination.ends_with(".gz"))?;
@@ -2068,6 +2122,7 @@ fn export(held: &mut impl Held, reserved: &Reserved) -> Result<Value, Error> {
         ("file", text(&destination)),
         ("sha256", text(&sha256_hex(&bytes))),
     ]);
+    unused(files.as_ref(), &destination, new)?;
     held.decide()?;
     let export = reserved.take().and_then(|e| e.downcast::<Export>().ok()).ok_or_else(cancelled)?;
     let mut named = false;
@@ -2116,9 +2171,8 @@ fn exit(held: &mut impl Held) -> Result<Value, Error> {
         restore(held, true)?;
         let mut written = Vec::new();
         for _ in 0..3 {
-            let (live, generation, unsaved, journal) =
-                held.with(|s| Ok((s.live(), s.inventory, s.unsaved(), s.by_journal)))?;
-            let open = live.documents.len();
+            let (live, generation, journal) = held.with(|s| Ok((s.live(), s.inventory, s.by_journal)))?;
+            let (open, unsaved) = (live.documents.len(), live.unsaved());
             let bytes = live.bytes();
             pass(Point::Taken);
             let report = |error: Error, written: &[Value]| {
@@ -2250,6 +2304,21 @@ impl SharedDocuments {
 
     pub fn with<T>(&self, f: impl FnOnce(&mut Editor<'_>) -> T) -> T {
         f(&mut Editor(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner)))
+    }
+
+    /// Runs `work`, in which a Save As and an export do not write over a file that is there and that their document does not
+    /// have: they are refused with `KN5:input.confirmation_required` and write nothing. For a caller that asks the solver
+    /// first. A file that comes to be there before an admitted export writes ends its job with the same code.
+    pub fn asking<T>(&self, work: impl FnOnce() -> T) -> T {
+        struct Asks<'a>(&'a SharedDocuments);
+        impl Drop for Asks<'_> {
+            fn drop(&mut self) {
+                self.0.with(|s| s.0.asks = false);
+            }
+        }
+        self.with(|s| s.0.asks = true);
+        let _asks = Asks(self);
+        work()
     }
 
     pub fn session(&self) -> Result<Log, Error> {

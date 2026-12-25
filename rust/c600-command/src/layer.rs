@@ -2573,7 +2573,7 @@ impl<S: Store> CommandLayer<S> {
     /// Ends the epoch and starts a fresh random one with a new per-launch secret (CT-ONE-21, L10). Previews, jobs,
     /// handles, the value store's values ([`CommandLayer::values`]), the copied texts ([`CommandLayer::copied_text`])
     /// and the frame reports end; durable receipts stay, and so do those of the document jobs it ends, whose files outlive
-    /// an epoch ([`CommandLayer::end_document_jobs`]);
+    /// an epoch, and of the one that an earlier end left at work ([`CommandLayer::end_document_jobs`]);
     /// other receipts become `unknown_outcome`, and the refusals retained for the epoch are dropped; no token of the old epoch is valid. A transaction whose fate was unknown is adopted if the
     /// store answers that it holds it durably and dropped if the store answers that it does not; either answer ends its
     /// recovery. While the store cannot tell, the transaction stays unknown and the layer stays in read-only recovery,
@@ -2592,7 +2592,8 @@ impl<S: Store> CommandLayer<S> {
         self.last_seen = None;
         self.rollback = None;
         let documents = self.jobs.iter().filter(|job| matches!(job.kind, JobKind::Document { .. }));
-        let documents: Vec<Key> = documents.map(|job| (job.scope.clone(), job.command.clone())).collect();
+        let documents = documents.map(|job| (job.scope.clone(), job.command.clone()));
+        let documents: Vec<Key> = documents.chain(self.awaited_document().cloned()).collect();
         self.end_document_jobs();
         self.jobs.clear();
         self.running.clear();

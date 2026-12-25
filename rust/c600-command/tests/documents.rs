@@ -768,6 +768,40 @@ fn an_ended_epoch_takes_the_workers_word_for_its_document_job() {
     }
 }
 
+/// The rulings on the read of 6f44c51f, 1 and 3: a job whose thread breaks while it has its destination gives it back before
+/// its failure is told, also when its epoch ended before.
+#[test]
+fn a_document_job_that_breaks_frees_its_destination_before_it_is_told() {
+    for ended in [false, true] {
+        let mut f = fixture(&[], true);
+        let ((word, go), (writes, begun)) = (channel(), channel());
+        let end = Arc::new(JobEnd::default());
+        let slow = Slow { fake: f.fake.clone(), go, writes: Some(writes), end: end.clone(), tells: false };
+        f.layer.set_document_worker(Box::new(slow), end);
+        let export = f.press(LOG_EXPORT_ROW, args_of(LOG_EXPORT_ROW));
+        f.layer.run_jobs();
+        word.send(()).unwrap();
+        begun.recv().unwrap();
+        if ended {
+            f.layer.restart(Secret::fixed([7; 32]));
+            f.layer.restart(Secret::fixed([7; 32]));
+        }
+        assert_eq!(f.fake.calls().owned, 1);
+        drop(word);
+        let limit = Instant::now() + Duration::from_secs(30);
+        let failed = loop {
+            f.layer.run_jobs();
+            let receipt = f.layer.kernel_outcome(&Caller::Shell, &export.command, &export.request);
+            if !matches!(receipt.status, Status::Running(_) | Status::UnknownOutcome) {
+                break receipt;
+            }
+            assert!(Instant::now() < limit, "the job does not end (ended: {ended})");
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(f.fake.calls().owned, 0, "ended: {ended}");
+        assert_eq!(code_of(&failed), code::ENGINE_LOST, "ended: {ended}");
+    }
+}
 /// K2 P3, P3-07: a layer that goes does not wait for a document job's thread.
 #[test]
 fn a_layer_goes_without_waiting_for_its_document_job() {
