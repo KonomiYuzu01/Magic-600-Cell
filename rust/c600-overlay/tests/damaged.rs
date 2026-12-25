@@ -364,3 +364,28 @@ fn an_unknown_field_path_is_never_echoed_in_the_fault_or_notice() {
         assert!(line.contains("#3: unknown field"), "notice must still name place: {line}");
     }
 }
+
+#[test]
+fn c1_21_saves_after_a_damaged_file_keep_the_intact_versions() {
+    let folder = folder("c1-21-damaged-history");
+    let scaled = |scale| {
+        let mut overlay = Overlay::parse(FULL.as_bytes()).unwrap();
+        overlay.theme.scale = Some(scale);
+        overlay
+    };
+    let mut store = Store::open(&folder, false);
+    let mut kept = Vec::new();
+    for scale in [1.25, 1.5] {
+        store.commit(store.prepare(scaled(scale)).unwrap()).unwrap();
+        let path = folder.join("versions").join(format!("{}.json", store.digest().unwrap()));
+        kept.push((path, std::fs::read(folder.join(FILE)).unwrap()));
+    }
+    std::fs::write(folder.join(FILE), b"{").unwrap();
+    let mut store = Store::open(&folder, false);
+    for scale in [2.0, 2.5, 3.0] {
+        store.commit(store.prepare(scaled(scale)).unwrap()).unwrap();
+        for (path, bytes) in &kept {
+            assert_eq!(std::fs::read(path).ok().as_ref(), Some(bytes), "after saving {scale}");
+        }
+    }
+}

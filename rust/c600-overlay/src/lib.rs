@@ -8,7 +8,7 @@
 //! - [`lay`](mod@lay): the pure function of product and overlay, with its digest ([`lay()`]), and what differs between
 //!   two of its results ([`changes`]).
 //! - [`file`](mod@file): the file on the disk ([`Store`]): a damaged one is set aside and never stops the start, safe
-//!   mode reads and writes nothing, and a write is a preview first, atomic, with the last good version kept.
+//!   mode reads and writes nothing, and a write is a preview first, atomic, with earlier versions kept.
 //! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
 //!
 //! Two kinds of fault are kept apart. A file that breaks the format is set aside whole. An entry that is well formed

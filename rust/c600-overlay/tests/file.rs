@@ -1,5 +1,5 @@
 //! The overlay file on the disk: content-addressed `versions/<digest>.json`, single-rename publication of
-//! `overlay.json`, read-only opening, non-blocking locked set-aside, exact-byte undo, post-publication pruning, safe
+//! `overlay.json`, read-only opening, non-blocking locked set-aside, exact-byte undo, kept and pruned versions, safe
 //! mode, and the full crash + concurrent second-program + restart table over every write step of save, undo and
 //! setting aside.
 
@@ -182,7 +182,7 @@ fn the_line_that_is_said_names_the_reason_the_place_and_the_file_but_no_folder()
 }
 
 #[test]
-fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_prune_only_old_versions() {
+fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_a_save_deletes_none() {
     let folder = folder("c1-versions-rules");
     let mut store = Store::open(&folder, false);
     let a = with_scale(1.25);
@@ -192,11 +192,11 @@ fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_prune_only_old_ver
     let d_a = store.digest().unwrap().to_owned();
     let d_empty = store.previous().unwrap().to_owned();
 
-    // Place an unrelated file in versions/: pruning must never touch it.
+    // Place an unrelated file in versions/: a save must never touch it.
     std::fs::write(folder.join(VERSIONS).join("notes.txt"), b"keep me").unwrap();
     std::fs::write(folder.join(VERSIONS).join("short.json"), b"keep me too").unwrap();
 
-    // Save B: versions/<d_a>.json already exists with right digest -> reused; d_empty is pruned after publication!
+    // Save B: versions/<d_a>.json already exists with right digest -> reused; d_empty stays.
     let mut prev_written = false;
     let prep_b = store.prepare(b.clone()).unwrap();
     store
@@ -209,7 +209,7 @@ fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_prune_only_old_ver
         .unwrap();
     assert!(!prev_written, "existing versions/<digest>.json with right digest must be reused");
     let d_b = store.digest().unwrap().to_owned();
-    assert!(!folder.join(VERSIONS).join(format!("{d_empty}.json")).exists(), "old version was pruned");
+    assert!(folder.join(VERSIONS).join(format!("{d_empty}.json")).is_file(), "older version stays");
     assert!(folder.join(VERSIONS).join(format!("{d_a}.json")).is_file(), "previous version stays");
     assert!(folder.join(VERSIONS).join(format!("{d_b}.json")).is_file(), "current version stays");
     assert_eq!(std::fs::read(folder.join(VERSIONS).join("notes.txt")).unwrap(), b"keep me");
@@ -416,6 +416,92 @@ fn an_overlay_whose_written_bytes_exceed_the_limit_is_refused_before_preview() {
     assert!(err.contains("larger than"), "{err}");
 }
 
+#[test]
+fn c1_22_three_saves_and_three_undos_walk_back_and_keep_every_version() {
+    let folder = folder("c1-22-walk-back");
+    let mut store = Store::open(&folder, false);
+    let saved = [Overlay::default(), with_scale(1.25), with_scale(1.5), with_scale(2.0)];
+    let mut digests = Vec::new();
+    for overlay in &saved[1..] {
+        store.commit(store.prepare(overlay.clone()).unwrap()).unwrap();
+        digests.push(format!("{}.json", store.digest().unwrap()));
+    }
+    for back in saved[..3].iter().rev() {
+        store = Store::open(&folder, false);
+        store.commit(store.undo().unwrap()).unwrap();
+        assert_eq!(Store::open(&folder, false).overlay(), back);
+    }
+    let names = version_names(&folder);
+    assert!(digests.iter().all(|d| names.contains(d)), "a version left behind stays: {names:?}");
+}
+
+#[test]
+fn c1_23_a_failed_directory_sync_keeps_the_version_that_a_power_cut_would_need() {
+    let folder = folder("c1-23-failed-sync");
+    let mut store = Store::open(&folder, false);
+    store.commit(store.prepare(with_scale(1.25)).unwrap()).unwrap();
+    store.commit(store.prepare(with_scale(1.5)).unwrap()).unwrap();
+    let before = std::fs::read(folder.join(FILE)).unwrap();
+    let prepared = store.prepare(with_scale(2.0)).unwrap();
+    let outcome = store.commit_with_hook(prepared, &mut |step| match step {
+        WriteStep::SyncOverlayDir => Err(io::Error::other("sync failed")),
+        _ => Ok(()),
+    });
+    assert!(outcome.unwrap_err().published);
+    // The power cut loses the rename.
+    std::fs::write(folder.join(FILE), before).unwrap();
+    assert_eq!(Store::open(&folder, false).undo().unwrap().overlay(), &with_scale(1.25));
+}
+
+#[test]
+fn c1_24_a_save_that_is_not_published_leaves_no_version_behind() {
+    let folder = folder("c1-24-unpublished");
+    let mut store = Store::open(&folder, false);
+    store.commit(store.prepare(with_scale(1.25)).unwrap()).unwrap();
+    store.commit(store.prepare(with_scale(1.5)).unwrap()).unwrap();
+    let before = version_names(&folder);
+    let steps = [WriteStep::SyncNewVersionDir, WriteStep::WriteOverlayTemp, WriteStep::PublishOverlay];
+    for (i, step) in steps.into_iter().enumerate() {
+        let prepared = store.prepare(with_scale(2.0 + i as f64 * 0.25)).unwrap();
+        let outcome = store.commit_with_hook(prepared, &mut |at| match at == step {
+            true => Err(io::Error::other("no space")),
+            false => Ok(()),
+        });
+        assert!(!outcome.unwrap_err().published);
+        assert_eq!(version_names(&folder), before, "{step:?}");
+    }
+}
+
+#[test]
+fn seventy_saves_keep_64_versions_and_a_whole_undo_chain_of_16() {
+    let folder = folder("seventy");
+    let mut store = Store::open(&folder, false);
+    let overlay = |i: usize| with_scale(1.0 + i as f64 * 0.01);
+    for i in 1..=70 {
+        store.commit(store.prepare(overlay(i)).unwrap()).unwrap();
+    }
+    assert_eq!(version_names(&folder).len(), 64);
+
+    // Neither a failed directory sync nor a run that found a damaged file removes anything.
+    let prepared = store.prepare(overlay(71)).unwrap();
+    let outcome = store.commit_with_hook(prepared, &mut |step| match step {
+        WriteStep::SyncOverlayDir => Err(io::Error::other("sync failed")),
+        _ => Ok(()),
+    });
+    assert!(outcome.unwrap_err().published);
+    assert_eq!(version_names(&folder).len(), 65);
+    for i in (55..=70).rev() {
+        store.commit(store.undo().unwrap()).unwrap();
+        assert_eq!(store.overlay(), &overlay(i));
+    }
+    std::fs::write(folder.join(FILE), b"{").unwrap();
+    let mut damaged = Store::open(&folder, false);
+    let held = version_names(&folder);
+    damaged.commit(damaged.prepare(overlay(72)).unwrap()).unwrap();
+    let after = version_names(&folder);
+    assert!(after.len() > 64 && held.iter().all(|name| after.contains(name)));
+}
+
 /// Complete crash, concurrent second-program, and restart table for every single write step of SAVE.
 #[test]
 fn save_crash_second_program_and_restart_table_covers_every_write_step() {
@@ -491,7 +577,13 @@ fn save_crash_second_program_and_restart_table_covers_every_write_step() {
         let final_open = Store::open(&folder, false);
         assert_eq!(final_open.overlay(), &d, "save {step:?} final start");
         assert_eq!(final_open.undo().unwrap().overlay(), &expected_prev_for_d, "save {step:?} final undo");
-        assert_eq!(version_names(&folder).len(), 2, "save {step:?} pruned to current + previous");
+        // The failed save left nothing behind, and no version was removed.
+        let versions = match step {
+            WriteStep::WritePrevVersionTemp | WriteStep::RenamePrevVersion | WriteStep::SyncPrevVersionDir => 2,
+            _ if published => 5,
+            _ => 4,
+        };
+        assert_eq!(version_names(&folder).len(), versions, "save {step:?} versions");
     }
 }
 

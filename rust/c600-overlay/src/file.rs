@@ -12,14 +12,19 @@
 //!   writes, under a non-blocking folder lock, after reading the file again; if the lock is busy, the damaged file
 //!   stays where it is and the program still starts on the built-in values with the notice.
 //! - An undo takes the exact bytes of `versions/<previous>.json`, verifies their digest, and publishes them as they
-//!   are without re-serializing. Old versions of our own `<64-hex>.json` form (never the current or previous one) are
-//!   pruned only after publication; a pruning failure is not an error.
+//!   are without re-serializing.
+//! - A write that is not published removes the version files that it created.
+//! - Versions stay. Only when there are more than [`KEPT`] files of our own `<64-hex>.json` form are the oldest removed,
+//!   after a publication whose directory sync succeeded: never the current version or the [`UNDO_KEPT`] before it on
+//!   the chain of `previous` links, and never in a run that found the file damaged or changed. A failure there is not
+//!   an error.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use c600_digest::sha256_hex;
 use c600_platform::{open_lock_file, sync_directory};
@@ -35,6 +40,10 @@ pub const VERSIONS: &str = "versions";
 pub const LOCK: &str = "overlay.lock";
 /// The largest file that is read or written, in bytes.
 pub const MAX_BYTES: u64 = 1 << 20;
+/// Version files are removed only above this number of them, and then down to it.
+const KEPT: usize = 64;
+/// How many versions before the current one are never removed.
+const UNDO_KEPT: usize = 16;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -180,6 +189,8 @@ pub struct Store {
     base: Option<String>,
     /// The `previous` digest recorded in the current [`FILE`], if any.
     previous: Option<String>,
+    /// Set once this run has found [`FILE`] damaged, or not as it left it: no version is removed any more.
+    keep_all: bool,
     /// The startup damage notice, delivered at most once by [`Store::take_notice`].
     notice: Option<String>,
 }
@@ -214,7 +225,8 @@ impl Store {
     ) -> Store {
         let make = |found: Found, overlay, base, previous| {
             let notice = found.line();
-            Store { folder: folder.to_owned(), found, overlay, base, previous, notice }
+            let keep_all = matches!(found, Found::SetAside { .. });
+            Store { folder: folder.to_owned(), found, overlay, base, previous, keep_all, notice }
         };
         if safe_mode {
             return make(Found::SafeMode, Overlay::default(), None, None);
@@ -301,6 +313,9 @@ impl Store {
 
     /// Prepares the way back to the version named by `previous`: reads the exact bytes from `versions/<previous>.json`,
     /// verifies their SHA-256 digest, and never writes them out anew. Takes no lock and writes nothing.
+    ///
+    /// The bytes carry their own `previous`, so each undo walks back one step (C, then B, then A). The version left
+    /// behind stays in `versions/`; there is no redo.
     pub fn undo(&self) -> Result<Prepared, String> {
         if self.found == Found::SafeMode {
             return Err("safe mode does not change your customisations".to_owned());
@@ -348,32 +363,40 @@ impl Store {
         hook(WriteStep::LockFolder).map_err(failed)?;
         let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
 
-        let now = read(&self.folder.join(FILE))
-            .map_err(|fault| not_written(format!("{FILE} cannot be read: {fault}")))?;
+        // Declared after the lock, so that its removals happen while the lock is still held.
+        let mut unpublished = Unpublished(Vec::new());
+
+        let now = read(&self.folder.join(FILE)).map_err(|fault| {
+            self.keep_all = true;
+            not_written(format!("{FILE} cannot be read: {fault}"))
+        })?;
         if now.as_deref().map(sha256_hex) != prepared.base || prepared.base != self.base {
+            self.keep_all = true;
             return Err(not_written(format!("{FILE} changed after this preview was made")));
         }
 
         let new_digest = sha256_hex(&prepared.bytes);
+        let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());
+        let prior_digest = sha256_hex(&prior_bytes);
         if prepared.is_undo {
             // Re-verify that the target version file in `versions/` is still present and intact under the lock.
             read_checked_version(&self.folder, &new_digest).map_err(not_written)?;
-        } else {
-            let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());
-            let prior_digest = sha256_hex(&prior_bytes);
-            if prepared.previous.as_deref() != Some(prior_digest.as_str()) {
-                return Err(not_written(format!("{FILE} changed after this preview was made")));
-            }
-            ensure_version(
-                &versions_dir,
-                &prior_digest,
-                &prior_bytes,
-                WriteStep::WritePrevVersionTemp,
-                WriteStep::RenamePrevVersion,
-                WriteStep::SyncPrevVersionDir,
-                hook,
-            )
-            .map_err(not_written)?;
+        } else if prepared.previous.as_deref() != Some(prior_digest.as_str()) {
+            return Err(not_written(format!("{FILE} changed after this preview was made")));
+        }
+        // The version that is left behind, which an undo may find only in `overlay.json`.
+        ensure_version(
+            &versions_dir,
+            &prior_digest,
+            &prior_bytes,
+            WriteStep::WritePrevVersionTemp,
+            WriteStep::RenamePrevVersion,
+            WriteStep::SyncPrevVersionDir,
+            &mut unpublished,
+            hook,
+        )
+        .map_err(not_written)?;
+        if !prepared.is_undo {
             ensure_version(
                 &versions_dir,
                 &new_digest,
@@ -381,6 +404,7 @@ impl Store {
                 WriteStep::WriteNewVersionTemp,
                 WriteStep::RenameNewVersion,
                 WriteStep::SyncNewVersionDir,
+                &mut unpublished,
                 hook,
             )
             .map_err(not_written)?;
@@ -395,6 +419,7 @@ impl Store {
         overlay_temp.persist_as(&self.folder.join(FILE)).map_err(failed)?;
 
         // Single publication point passed: the new version is now live on disk.
+        unpublished.0.clear();
         self.base = Some(new_digest.clone());
         self.previous = prepared.previous;
         self.overlay = prepared.overlay;
@@ -402,9 +427,9 @@ impl Store {
 
         let sync_result = hook(WriteStep::SyncOverlayDir).and_then(|()| sync_directory(&self.folder));
 
-        // Prune old versions only after publication; a failure here is not an error.
-        if hook(WriteStep::PruneOldVersions).is_ok() {
-            prune_old_versions(&versions_dir, &new_digest, self.previous.as_deref());
+        // Old versions go only after a publication that is durable; a failure here is not an error.
+        if sync_result.is_ok() && !self.keep_all && hook(WriteStep::PruneOldVersions).is_ok() {
+            prune_old_versions(&self.folder, &new_digest, self.previous.as_deref());
         }
 
         match sync_result {
@@ -436,7 +461,8 @@ fn read_checked_version(folder: &Path, digest: &str) -> Result<Vec<u8>, String> 
 
 /// Ensures `versions/<digest>.json` holds `bytes`. If a file already exists there with the right digest it is reused;
 /// with a wrong digest (or unreadable/directory) it is refused. Otherwise it is written once under an exclusive
-/// temporary name, synced, renamed in place, and the `versions/` directory is synced.
+/// temporary name, synced, renamed in place (and noted in `unpublished`), and the `versions/` directory is synced.
+#[allow(clippy::too_many_arguments)]
 fn ensure_version(
     versions_dir: &Path,
     digest: &str,
@@ -444,6 +470,7 @@ fn ensure_version(
     write_step: WriteStep,
     rename_step: WriteStep,
     sync_step: WriteStep,
+    unpublished: &mut Unpublished,
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), String> {
     let dest = versions_dir.join(format!("{digest}.json"));
@@ -462,28 +489,56 @@ fn ensure_version(
     write_and_sync(&mut temp, bytes).map_err(failed)?;
     hook(rename_step).map_err(failed)?;
     temp.persist_as(&dest).map_err(failed)?;
+    unpublished.0.push(dest);
     hook(sync_step).map_err(failed)?;
     sync_directory(versions_dir).map_err(failed)?;
     Ok(())
 }
 
-/// Removes old version files of our own `<64-hex>.json` form from `versions_dir`, never touching `current`, `previous`,
-/// or any file not of our own form. Failures are ignored.
-fn prune_old_versions(versions_dir: &Path, current: &str, previous: Option<&str>) {
-    let Ok(entries) = fs::read_dir(versions_dir) else { return };
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else { continue };
-        let Some(stem) = name.strip_suffix(".json") else { continue };
-        if !is_sha256_hex(stem) || stem == current || previous == Some(stem) {
-            continue;
+/// The version files that one write created and has not published yet; they are removed on drop, and a failure to
+/// remove one is ignored.
+struct Unpublished(Vec<PathBuf>);
+
+impl Drop for Unpublished {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_file(path);
         }
-        let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let _ = fs::remove_file(entry.path());
     }
-    let _ = sync_directory(versions_dir);
+}
+
+/// Above [`KEPT`] version files of our own `<64-hex>.json` form, removes the oldest by modification time down to it,
+/// never `current` or the [`UNDO_KEPT`] versions before it. Nothing is removed when that chain cannot be read, and
+/// failures are ignored.
+fn prune_old_versions(folder: &Path, current: &str, previous: Option<&str>) -> Option<()> {
+    let versions_dir = folder.join(VERSIONS);
+    let mut files: Vec<(SystemTime, String, PathBuf)> = fs::read_dir(&versions_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".json").filter(|stem| is_sha256_hex(stem))?.to_owned();
+            // The entry's own metadata: a link is not followed.
+            let meta = entry.metadata().ok().filter(|meta| meta.is_file())?;
+            Some((meta.modified().ok()?, stem, entry.path()))
+        })
+        .collect();
+    let excess = files.len().checked_sub(KEPT).filter(|&excess| excess > 0)?;
+
+    let mut kept = vec![current.to_owned()];
+    let mut link = previous.map(str::to_owned);
+    for _ in 0..UNDO_KEPT {
+        let Some(digest) = link else { break };
+        link = Overlay::parse_file(&read_checked_version(folder, &digest).ok()?).ok()?.1;
+        kept.push(digest);
+    }
+    files.retain(|(_, stem, _)| !kept.contains(stem));
+    files.sort();
+    for (_, _, path) in files.into_iter().take(excess) {
+        let _ = fs::remove_file(path);
+    }
+    let _ = sync_directory(&versions_dir);
+    Some(())
 }
 
 /// Exclusive per-folder lock held for the duration of a write or set-aside.
