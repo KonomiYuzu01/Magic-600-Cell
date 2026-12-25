@@ -183,6 +183,9 @@ class Fixtures(unittest.TestCase):
         # In the program a file's name begins with the name of the folder that the solver opened.
         logs = {f"files/{name}": log for name, log in files.items()}
         self.assertEqual(set(operands.values()), set(logs))
+        # Neither what the solver is told nor the time of a file says which log is which.
+        self.assertEqual(self.records["M10"]["named"], {"the two logs": "files/log-1.c600log and files/log-2.c600log"})
+        self.assertEqual(len({(folder / name).stat().st_mtime for name in logs}), 1)
         damaged, good = logs[operands["damaged"]], logs[operands["good"]]
         self.assertEqual((len(damaged), sum(one != other for one, other in zip(damaged, good))), (len(good), 1))
         bad, record = json.loads(damaged), json.loads(good)

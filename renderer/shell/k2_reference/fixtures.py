@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -62,6 +63,7 @@ BINARY = BRIDGE / "target" / "release" / ("c600-k2-fixtures" + (".exe" if sys.pl
 # M11's control: it stands in the first context of every layout, has a help text of its own, and pressing it changes nothing,
 # since that start state has no lock.
 CONTROL = "protection.orbit.unlock"
+FILE_TIME = 1_798_000_000  # any fixed moment
 
 
 def label(name: str) -> str:
@@ -99,13 +101,16 @@ def complete(script: dict, operands: dict) -> dict:
 
 
 def names(task: dict, script: dict) -> dict[str, str]:
-    """The text for each name that the task gives to its solver."""
-    named: dict[str, str] = {}
+    """The text for each name that the task gives to its solver. Several files under one name stand sorted: the script's own
+    order would say which is which (M10's damaged log)."""
+    several: dict[str, list[str]] = {}
     for name, spec in script["operands"].items():
         key = check.called(name, spec)
         if key in task.get("named", {}) and not name.endswith(".home"):  # a piece is named by its home
-            shown = on_screen(spec["type"], spec["value"])
-            named[key] = f"{named[key]} and {shown}" if key in named else shown
+            several.setdefault(key, []).append(on_screen(spec["type"], spec["value"]))
+            if spec["type"] == "FileRef":
+                several[key].sort()
+    named = {key: " and ".join(shown) for key, shown in several.items()}
     if set(named) != set(task.get("named", {})):
         raise ValueError(f"{task['id']}: the start state names {sorted(named)}")
     return named
@@ -145,6 +150,10 @@ def leaks(script: dict, record: dict) -> list[str]:
 
 def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
     operands = made["operands"]
+    # The files that a solver can choose from have one time: the later one of M10's logs would be the damaged one.
+    for path in (out / task["id"] / "files").rglob("*"):
+        if path.is_file():
+            os.utime(path, (FILE_TIME, FILE_TIME))
     if task["id"] == "M11":
         operands = {"control": CONTROL, "earlier": made["prepared"][0]["event"]}
     record = {"format": FORMAT, **made, "operands": operands, "named": names(task, complete(script, operands)),
