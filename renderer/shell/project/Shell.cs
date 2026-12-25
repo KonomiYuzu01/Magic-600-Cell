@@ -70,7 +70,6 @@ public partial class Shell : Control
     private string _lastPress = "none";
     private string _lastClick = "none";
     private bool _hadFocus;
-    private bool _focused;
     private bool _session;
     /// <summary>Brief SF2: posted keys waiting for their commit answer, by ticket.</summary>
     private readonly Dictionary<ulong, PostedKey> _posted = new();
@@ -567,16 +566,16 @@ public partial class Shell : Control
     }
 
     /// <summary>Routes a key event to the session: a key-down's press goes to the log; a key-up releases it.</summary>
-    private void Turn(InputEventKey key, long qpc)
+    private void Turn(InputEventKey key, long qpc, Magic600.Chrome.PressFacts? saw = null)
     {
         if (!_session || KeyChord.Code(key.PhysicalKeycode) is not { } code)
         {
             return;
         }
         // P4-02: a key acts on what the solver saw when it went down, so its facts are taken now and go with it, queued
-        // behind a sweep or not.
-        var facts = default(Magic600.Chrome.PressFacts);
-        if (key.Pressed && _hostLibrary is { } library && library.KeyFacts(_host, out facts) != HostLibrary.Ok)
+        // behind a sweep or not. A click that turns brings those of its own moment.
+        var facts = saw ?? default;
+        if (key.Pressed && saw is null && _hostLibrary is { } library && library.KeyFacts(_host, out facts) != HostLibrary.Ok)
         {
             GD.PushWarning($"m6h_press_facts: {library.LastError(_host)}");
             return;
@@ -592,6 +591,12 @@ public partial class Shell : Control
     private void SendTurn(Magic600.Chrome.MotionKey key, bool staticMotion)
     {
         if (!_session || _hostLibrary is not { } library) return;
+        // K2 P4-02: a key of the preview is the window's; the session's router never hears of it.
+        if (key.Own is { } own)
+        {
+            if (key.Pressed && !key.Echo) _chrome?.RunOwn?.Invoke(own);
+            return;
+        }
         if (!key.Pressed)
         {
             library.KeyUp(_host, key.Code);
@@ -753,6 +758,18 @@ public partial class Shell : Control
     public override void _Input(InputEvent @event)
     {
         FollowSolve();
+        // K2 P4-09: a key or a button that was down when the window lost the focus is nobody's until it was let go once. A
+        // button's release still goes on to the controls, but it clicks nothing.
+        var let = false;
+        if (!Counts(@event))
+        {
+            if (@event is InputEventKey)
+            {
+                GetViewport().SetInputAsHandled();
+                return;
+            }
+            let = true;
+        }
         _chrome?.SawInput(@event);
         if (@event is InputEventKey previewKey && _editor?.TextFocused != true && _chrome?.TakePreviewKey(previewKey) == true)
         {
@@ -768,6 +785,7 @@ public partial class Shell : Control
             _contextMenuPress = contextMenuOpen && left.Pressed;
         // K2 P2: until the open solve is drawn, the pointer is on the picture of the earlier one and picks nothing there.
         menuPointer |= !OfOpenSolve(@event);
+        menuPointer |= let;
         FollowGripInput(@event, menuPointer);
         // ADR-D03 D18 (ADR-D01.58; D03-E-07): a left press on a sticker of the selected piece carries that sticker's
         // typed reference out of the view. The camera and the pan take no part in that press, and its release is the
@@ -861,6 +879,58 @@ public partial class Shell : Control
                 return;
         }
         echo.Text = EchoText();
+    }
+
+    // K2 P4-09: what is down, and what the window has let go of.
+    private readonly Magic600.Chrome.HeldInput _held = new();
+
+    private bool Counts(InputEvent input) => input switch
+    {
+        InputEventKey key => _held.Counts((long)key.PhysicalKeycode, key.Pressed, key.Echo),
+        InputEventMouseButton button => _held.Counts(Magic600.Chrome.HeldInput.Button((long)button.ButtonIndex), button.Pressed, false),
+        _ => true,
+    };
+
+    /// <summary>K2 P4-09: ends every gesture of the pointer in the views where it stands. The release that follows is no
+    /// click, no menu and no drop.</summary>
+    private void EndGestures()
+    {
+        _held.LetGoOfPointer();
+        _gripPress = null;
+        _contextMenuPress = false;
+        _camera.LetGo();
+        D02.ShellLocal.Own.LetGo();
+        D02.ShellJumble.Pan.LetGo();
+        if (_viewDrag.Release() && GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
+    }
+
+    /// <summary>
+    /// K2 P4-09: puts a view back to its opening picture at once: the 4D rotation, the 3D spin, the zoom and the pan. The
+    /// clicks on the picture that is left pick nothing. The selection, the link and everything of the solve stay. Answers
+    /// whether the other view turned with it, as linked views do.
+    /// </summary>
+    internal bool ResetView(string view)
+    {
+        var local = view == Magic600.Chrome.ViewPresets.Local;
+        var core = local ? HostLibrary.Local : HostLibrary.View;
+        var camera = local ? D02.ShellLocal.Camera(_camera) : _camera;
+        EndGestures();
+        camera.Reset();
+        D02.ShellJumble.Zoom.Reset(core);
+        D02.ShellJumble.Pan.Reset(core);
+        D02.ShellPick.DropClicks();
+        return _localOpen && D02.ShellLocal.Linked;
+    }
+
+    /// <summary>K2 P4-09: the window lost the focus. Every held key and every gesture ends and sends nothing; the session's
+    /// router lets its keys go as well, for their releases never arrive.</summary>
+    private void LetGo()
+    {
+        EndGestures();
+        _held.LetGo();
+        if (GetViewport().GuiIsDragging()) GetViewport().GuiCancelDrag();
+        _chrome?.LetGo();
+        if (_session && _hostLibrary is { } library) library.FocusLost(_host);
     }
 
     /// <summary>The Global opening, or the whole window without the frame, in the window's pixels.</summary>
@@ -1172,13 +1242,6 @@ public partial class Shell : Control
             _log?.LostForeground();
             _input?.LostForeground();
         }
-        if (_focused && !focused && _session && _hostLibrary is { } library)
-        {
-            // The router releases its held keys; their key-ups never arrive.
-            library.FocusLost(_host);
-            D02.ShellGrip.FocusLost();
-        }
-        _focused = focused;
     }
 
     private int? _gripPress;
@@ -1190,12 +1253,15 @@ public partial class Shell : Control
         {
             return;
         }
-        // ADR-D01.55: focus loss or closing settles the motion and releases held keys; then the grip's own handling.
+        // ADR-D01.55: focus loss or closing settles the motion and releases held keys; then the grip's own handling. A
+        // press that was finished before and only waited for a turn is sent; a key that is only held sends nothing.
         if ((what == (int)NotificationWMWindowFocusOut || what == (int)NotificationWMCloseRequest) && D02.ShellJumble.On)
         {
+            D02.ShellMotion.Keys.DropUnfinished();
             FlushMotion();
             D02.ShellMotion.Keys.ReleaseHeldKeys();
         }
+        if (what == NotificationWMWindowFocusOut) LetGo();
         if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
         {
             // Outside the window procedure that delivered the request, so the window can leave the screen at once.
@@ -1234,12 +1300,25 @@ public partial class Shell : Control
         var revision = _adoptedRevision;
         var qpc = EventLog.Now();
         var view = ViewAt(up.Position);
+        // K2 P4-02: the click is the press. Its pick is answered some frames later, so what the solver saw is taken now, and a
+        // click that is too old by then turns nothing and says so.
+        if (_hostLibrary is not { } library || library.KeyFacts(_host, out var facts) != HostLibrary.Ok) return true;
         D02.ShellPick.GripClick(at.X, at.Y, pick =>
         {
-            if (revision != _adoptedRevision || press != D02.ShellGrip.Gesture || !CanClickGrip()) return true;
+            if (press != D02.ShellGrip.Gesture || !CanClickGrip())
+            {
+                RefuseClick(view, Magic600.Chrome.Presses.GripMoved);
+                return true;
+            }
+            if (revision != _adoptedRevision)
+            {
+                RefuseClick(view, Magic600.Chrome.Presses.TurnMoved);
+                return true;
+            }
             if (!D02.ShellGrip.ClickHits(pick, revision)) return false;
-            Turn(new InputEventKey { Keycode = Key.J, PhysicalKeycode = Key.J, Pressed = true }, qpc);
-            _hostLibrary?.KeyUp(_host, "KeyJ");
+            // The release goes the way of its press: behind a turn that still runs both wait, and neither goes first.
+            Turn(new InputEventKey { Keycode = Key.J, PhysicalKeycode = Key.J, Pressed = true }, qpc, facts);
+            Turn(new InputEventKey { Keycode = Key.J, PhysicalKeycode = Key.J, Pressed = false }, qpc);
             return true;
         }, view);
         return true;

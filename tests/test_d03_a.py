@@ -721,8 +721,13 @@ class A11(unittest.TestCase):
         has(self, "if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }", saw)
         has(self, "?.Command != KeyMapModel.StopRow) jobs.Disarm();", saw)
         window = text(PROJECT / "Shell.cs")
-        head = window.split("public override void _Input(InputEvent @event)")[1][:200]
+        # K2 P4-09: before it stands only the check of a key that was down when the window lost the focus: such a key is no
+        # input of the solver's until it was let go once.
+        head = window.split("public override void _Input(InputEvent @event)")[1].split("_chrome?.TakePreviewKey(previewKey)")[0]
         has(self, "_chrome?.SawInput(@event);", head)
+        self.assertEqual(head.count("return;"), 1)
+        self.assertLess(head.index("if (!Counts(@event))"), head.index("return;"))
+        self.assertLess(head.index("return;"), head.index("_chrome?.SawInput(@event);"))
 
     def test_the_arm_is_drawn_on_the_job_and_on_the_keycap(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
@@ -941,7 +946,7 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         self.assertEqual(shell.count("KeysFor(KeyRules.Commit, null)"), 2)
         # The frame decides which key a pending preview takes, so the d03-ui lane drives the decision; the shell names the rows.
         self.assertIn("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", shell)
-        self.assertIn("if (Frame.PreviewKey(name, PreviewRow) == null) return false;", shell)
+        self.assertIn("if (Frame.PreviewKey(name, PreviewRow) is not { } binding) return false;", shell)
         frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
         self.assertIn("public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>\n"
                       "        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)\n"

@@ -72,9 +72,11 @@ public sealed record PieceInspection(uint Id, uint Sticker, int? Cell, bool Jumb
             if (!Jumble) return line;
             return line + (Sample is { } sample
                 ? FormattableString.Invariant($" · sample · domain {sample.Domain} · height {sample.Height}")
-                : " · draft · domain pending · height pending");
+                : " · draft · domain pending · height pending") + (Turns is { } turns ? " · " + turns.Line : "");
         }
     }
+    // K2 P4-03: what the turns of the cell's cap would do now, by the host.
+    public CapTurns? Turns { get; init; }
 }
 
 // The two inspector tiers read this one model (ADR-D01.22): the strip shows the selection and the Essential
