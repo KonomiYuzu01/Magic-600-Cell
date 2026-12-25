@@ -305,7 +305,7 @@ public sealed partial class ChromeFrame : Control
 
     public FrameModel Model { get; } = new();
     public TokenSet Tokens { get; private set; }
-    public WorkspaceSet Workspaces { get; }
+    public WorkspaceSet Workspaces { get; private set; }
     public string Workspace { get; private set; }
     public HBoxContainer BarTools { get; } = new();
     public Label Health { get; } = ChromeWidgets.Text("", "DimLabel");
@@ -555,11 +555,17 @@ public sealed partial class ChromeFrame : Control
         {
             if (ReferenceEquals(previews, value)) return;
             // The frame lets go of the one it held, and that one listens to the frame model no more.
-            if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; previews.Dispose(); }
+            if (previews != null) { previews.Changed -= PreviewChanged; previews.Rest = null; previews.Dispose(); }
             previews = value;
-            if (previews != null) { previews.Changed += KeepsChanged; previews.Rest = LayoutRest; }
+            if (previews != null) { previews.Changed += PreviewChanged; previews.Rest = LayoutRest; }
             dirty = true;
         }
+    }
+    // A sheet shows the preview that is held and no other: whoever ends or replaces it, its sheet closes.
+    private void PreviewChanged()
+    {
+        dirty = true;
+        if (PreviewSheet is { IsOpen: true } sheet && !ReferenceEquals(sheet.Preview, previews?.Current)) sheet.Close();
     }
     // The parts of the layout that the frame model does not hold: a change of any makes a prepared layout stale.
     private string LayoutRest() => Workspace + "\n" + Tokens.Density + "\n" + (Labels ? "labels" : "");
@@ -681,6 +687,20 @@ public sealed partial class ChromeFrame : Control
         if (id == Workspace) baseline = Model.Store();
         naming = false; dirty = true;
         return true;
+    }
+
+    // K2 C2: the frame takes the layouts of the solver's overlay, while the window is made and after each change of them. A
+    // layout whose own arrangement is another now shows that one; the others keep their edits, the one in use too.
+    public void TakeWorkspaces(WorkspaceSet next, string? show = null)
+    {
+        (IReadOnlyList<string> changed, string shown) = LayoutPreviews.Taking(Model, Workspaces, next, Workspace, show);
+        Workspaces = next; dirty = true;
+        if (!entered) { Workspace = shown; return; }
+        void Forget() { foreach (string id in changed) keeps?.Forget(id); }
+        Forget();
+        // Leaving a layout keeps the arrangement it had: one that is gone, or is another now, lets that go as well.
+        if (shown != Workspace) { SelectWorkspace(shown); Forget(); }
+        else if (changed.Contains(shown)) ResetWorkspace(shown);
     }
 
     public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey);

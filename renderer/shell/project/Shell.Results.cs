@@ -249,6 +249,8 @@ public partial class Shell : ISessionHost
         {
             D02.ShellStyle.Committed(revision);
         }
+        // K2 C2: a customisation's preview ends with its session, and the new session's waiting change is named.
+        ShellAdapters.Overlay.Session.SessionChanged();
     }
 
     /// <summary>One process step of the packages, after the shell's own work.</summary>

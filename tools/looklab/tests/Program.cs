@@ -467,6 +467,8 @@ internal static partial class Program
         tests.AddRange(K2P0Tests());
         // K2 wiring package P1: the host's receipts and jobs in the window's model.
         tests.AddRange(K2P1Tests());
+        // K2 packages C1 and C2: the customisation overlay in the shell.
+        tests.AddRange(K2C1Tests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

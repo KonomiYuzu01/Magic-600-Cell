@@ -16,7 +16,18 @@ namespace Magic600.Chrome;
 //   A layout change is a change of the frame's stored arrangement, of the maximised pair, or of a part of the layout
 //   the frame model does not hold (the layout in use, the density, the labels), which the host names (Rest).
 // No layout value is stored before its payload packet exists (K2): previews live on sample data, in memory.
-public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision);
+// - A customisation that a script prepares (K2 C2) is one preview too: beside the arrangement it lists what the same Apply
+//   changes in the layouts, the keys and the appearance, and the host holds and commits it, by its number.
+public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision)
+{
+    public IReadOnlyList<PreviewChange> Changes { get; init; } = Array.Empty<PreviewChange>();
+    // The host's number of a customisation's preview; null for a layout that only this frame holds.
+    public ulong? Overlay { get; init; }
+}
+
+// One thing that a customisation changes beside the arrangement: what it is, what stands now where that is said, and what
+// will stand.
+public sealed record PreviewChange(string What, string? Before, string After);
 
 // One box of a layout's schematic, in fractions of the frame: an open dock panel, one of the two main views, or a
 // group of panes with its tabs.
@@ -96,12 +107,16 @@ public sealed class LayoutPreviews : IDisposable
 
     // A program prepares a layout by its whole value. Why it is not held, or null. A new preview takes the place of
     // the one that was held.
-    public string? Prepare(string id, string name, string source, string value)
+    public string? Prepare(string id, string name, string source, string value) => Prepare(id, name, source, value, Array.Empty<PreviewChange>(), null, null);
+
+    // A customisation's preview: the arrangement that will stand, what else changes, the layout it shows where it names
+    // one, and the host's number.
+    public string? Prepare(string id, string name, string source, string value, IReadOnlyList<PreviewChange> changes, string? layout, ulong? overlay)
     {
         FrameModel probe = Copy();
         if (!probe.Apply(value)) return probe.Refusal;
-        if (probe.Store() == model.Store()) return Same;
-        Current = new LayoutPreview(id, name, source, value, Revision);
+        if (probe.Store() == model.Store() && changes.Count == 0 && layout == null) return Same;
+        Current = new LayoutPreview(id, name, source, value, Revision) { Changes = changes.ToArray(), Overlay = overlay };
         Safe.Raise(Changed);
         return null;
     }
@@ -145,6 +160,20 @@ public sealed class LayoutPreviews : IDisposable
     public static string DismissedLine(LayoutPreview preview) => "Dismissed the layout " + preview.Name;
     public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;
     public static string ClosesLine(IReadOnlyList<string> titles) => titles.Count == 0 ? "Closes no pane" : "Closes: " + string.Join(", ", titles);
+
+    public static string ChangeLine(PreviewChange change) =>
+        change.What + ": " + (change.Before == null || change.Before == change.After ? change.After : change.Before + StripDelta.Arrow + change.After);
+
+    // K2 C2: the layouts of a frame that stands in `inUse` become `next`, the solver's overlay over the shipped ones. The
+    // layouts whose own arrangement is another now, as this frame stores it, the ones that are gone among them; and the
+    // layout to show: the one asked for, else the one in use while it is there, else the first.
+    public static (IReadOnlyList<string> Changed, string Show) Taking(FrameModel model, WorkspaceSet now, WorkspaceSet next, string inUse, string? show)
+    {
+        FrameModel probe = CopyOf(model);
+        string? Own(WorkspaceSet set, string id) => !set.Stored.TryGetValue(id, out string? stored) ? null : probe.Apply(stored) ? probe.Store() : stored;
+        string shown = show != null && next.Stored.ContainsKey(show) ? show : next.Stored.ContainsKey(inUse) || !now.Stored.ContainsKey(inUse) ? inUse : next.Order[0];
+        return (now.Order.Union(next.Order).Where(id => Own(now, id) != Own(next, id)).ToArray(), shown);
+    }
 
     // ----- the schematic -----
 
