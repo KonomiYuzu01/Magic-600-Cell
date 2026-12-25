@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-25] decision | What counts as a finished solve
+Recorded in [owner-decisions-2026-12-25-solved-by-labels](decisions/owner-decisions-2026-12-25-solved-by-labels.md): complete when every label is home; restored colours alone get a smaller congratulation, and the pieces that are left are marked.
+
 ## [2026-12-25] decision | The picks for K2
 Recorded in [owner-decisions-2026-12-25-k2-picks](decisions/owner-decisions-2026-12-25-k2-picks.md): the owner's 217 picks, with four contradictions settled as recommended. Their content is in `docs/progress/1.0/k2-picks.md`.
 

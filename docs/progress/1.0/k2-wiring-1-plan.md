@@ -128,6 +128,8 @@ until then the parts below use the present look.
 **The small part after the packages** (before run 1): the choice of the puzzle on a new session; the fifth layout and the history along the
 bottom, in the present look; the second window; the viewing picture for the fourth direction; the record of a solve with its window, replay and
 picture, and the map of finished orbits; the start-up of sound, with every event in place and the sounds themselves from the art round.
+The window comes in two sizes ([decision](../../wiki/decisions/owner-decisions-2026-12-25-solved-by-labels.md)): the full one when every label is home, and a smaller one when
+only the colours are restored, with the number of pieces that are left and marks on them.
 
 **Hooks for the large changes after run 1.** Each package leaves these behind in the parts that it touches, so that the art round and the
 findings of run 1 change values and not code paths:
@@ -136,7 +138,7 @@ findings of run 1 change values and not code paths:
 2. *Values.* Colours, corners, strokes, type sizes, times and sounds come from the theme's tokens. A wired part holds no literal of these.
 3. *Motion.* One function gives the time and the curve of a movement; it knows the speed switch and that the keyboard goes at once.
 4. *Events.* One stream says what happened, with its revision: committed, turned back, jumped, preview shown, dropped or out of date, refused, job
-   done, piece placed, block joined, orbit finished, solved. Light, marks, motion and sound listen to it and to nothing else.
+   done, piece placed, block joined, orbit finished, colours restored, solved. Light, marks, motion and sound listen to it and to nothing else.
 5. *States of a sticker.* Selected, target, wanted, protected, filtered out, just moved and in the way reach the renderer as states, not as colours.
 6. *Words and icons.* A control takes its name, its short form and its icon from its command row, so that three steps of naming need no change in a
    panel.

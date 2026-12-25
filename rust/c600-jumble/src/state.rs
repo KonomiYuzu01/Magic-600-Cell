@@ -324,6 +324,11 @@ impl StraddlerSet {
             "blocked"
         }
     }
+
+    /// True when every piece was classified, with none left uncertain under a budget.
+    pub fn is_complete(&self) -> bool {
+        self.uncertain == 0
+    }
 }
 
 type Anchors = Arc<Vec<(usize, Vec<u32>)>>;
@@ -415,6 +420,15 @@ impl State {
         self.pose_id.iter().filter(|&&id| self.poses[id as usize].kidx().is_none()).count()
     }
 
+    /// Every piece whose exact pose lies outside K⁺, ascending. Distinct from a blocked cap's [`State::straddler_set`].
+    pub fn off_lattice_pieces(&self) -> Vec<u32> {
+        self.pose_id
+            .iter()
+            .enumerate()
+            .filter_map(|(p, &id)| self.poses[id as usize].kidx().is_none().then_some(p as u32))
+            .collect()
+    }
+
     pub fn moved_count(&self) -> usize {
         self.pose_id.iter().filter(|&&id| id != 0).count()
     }
@@ -486,7 +500,7 @@ impl State {
             .map_err(|halt| EngineError(halt.into()))
     }
 
-    /// [`State::classify`], which `cancel` ends between two pose groups.
+    /// [`State::classify`], which `cancel` ends before the first item and between pose groups, anchors and pieces.
     pub fn classify_until(
         &mut self,
         ctx: &Context,
@@ -496,6 +510,7 @@ impl State {
         budget: Option<u64>,
         cancel: Cancel,
     ) -> Result<Classification, Halt> {
+        cancel.check()?;
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(e);
         let mut inside: Vec<u32> = Vec::new();
@@ -516,6 +531,7 @@ impl State {
             let anchors = self.anchors(ctx, *pid, members)?;
             let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[e]));
             for (anchor, sub) in anchors.iter() {
+                cancel.check()?;
                 if budget.is_some_and(|b| cl.exact_evaluations >= b) {
                     cl.uncertain += sub.len() as u64;
                     continue;
@@ -539,6 +555,7 @@ impl State {
                     Class::Straddle { .. } => {}
                 }
                 for &p in sub {
+                    cancel.check()?;
                     match eval(&ev, &reg.vform(p as usize, kp, model), &mut cl, budget) {
                         Class::Uncertain(_) => cl.uncertain += 1,
                         Class::Straddle { below, above, .. } => {
@@ -628,6 +645,19 @@ impl State {
         budget: Option<u64>,
         protect: &[u32],
     ) -> Result<Outcome, EngineError> {
+        self.apply_until(ctx, twist, budget, protect, Cancel::NEVER).map_err(|halt| EngineError(halt.into()))
+    }
+
+    /// [`State::apply`], which `cancel` ends before committing; a cancelled twist changes nothing.
+    pub fn apply_until(
+        &mut self,
+        ctx: &Context,
+        twist: &Twist,
+        budget: Option<u64>,
+        protect: &[u32],
+        cancel: Cancel,
+    ) -> Result<Outcome, Halt> {
+        cancel.check()?;
         if let Some(menu) = &self.menu {
             if !menu.contains(ctx, twist) {
                 return Ok(Outcome::refused(
@@ -638,7 +668,7 @@ impl State {
                 ));
             }
         }
-        let cl = self.classify(ctx, twist.grip, true, true, budget)?;
+        let cl = self.classify_until(ctx, twist.grip, true, true, budget, cancel)?;
         if cl.status() != Status::Admissible {
             return Ok(Outcome::from_classification(cl));
         }
@@ -764,15 +794,32 @@ impl State {
         cap: usize,
         budget: Option<u64>,
     ) -> Result<StraddlerSet, EngineError> {
+        self.straddler_set_until(ctx, cap, budget, Cancel::NEVER).map_err(|halt| EngineError(halt.into()))
+    }
+
+    /// [`State::straddler_set`], which `cancel` ends before the first item and between pose groups, anchors and pieces.
+    pub fn straddler_set_until(
+        &mut self,
+        ctx: &Context,
+        cap: usize,
+        budget: Option<u64>,
+        cancel: Cancel,
+    ) -> Result<StraddlerSet, Halt> {
+        cancel.check()?;
+        if cap >= crate::model::POLES {
+            return Err(Halt::Failed(format!("cap {cap} is outside 0..599")));
+        }
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(cap);
         cl.counts.signature = (NP - self.off_lattice_count()) as u64;
         let mut certificates = Vec::new();
         let groups = self.groups();
         for (pid, members) in groups.iter() {
+            cancel.check()?;
             let anchors = self.anchors(ctx, *pid, members)?;
             let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[cap]));
             for (anchor, sub) in anchors.iter() {
+                cancel.check()?;
                 if budget.is_some_and(|b| cl.exact_evaluations >= b) {
                     cl.uncertain += sub.len() as u64;
                     continue;
@@ -789,6 +836,7 @@ impl State {
                     }
                 }
                 for &p in sub {
+                    cancel.check()?;
                     match eval(&ev, &reg.vform(p as usize, kp, model), &mut cl, budget) {
                         Class::Uncertain(_) => cl.uncertain += 1,
                         Class::Straddle { below, above, .. } => {
