@@ -243,6 +243,8 @@ impl Store {
         match read_result {
             Ok((overlay, digest, previous)) => make(Found::Used, overlay, Some(digest), previous),
             Err(fault) => {
+                // Whatever another window made of the damaged file since, this run saw it damaged and prunes nothing.
+                let seen = |store: Store| Store { keep_all: true, ..store };
                 // Only setting a damaged file aside takes the lock, non-blocking, and re-reads under the lock.
                 on_io("try-lock");
                 let guard = hook(SetAsideStep::TryLock).and_then(|()| FolderLock::try_acquire(folder)).ok();
@@ -251,14 +253,14 @@ impl Store {
                 };
                 on_io("reread");
                 let reread = match read(&path) {
-                    Ok(None) => return make(Found::None, Overlay::default(), None, None),
+                    Ok(None) => return seen(make(Found::None, Overlay::default(), None, None)),
                     Ok(Some(bytes)) => {
                         Overlay::parse_file(&bytes).map(|(overlay, previous)| (overlay, sha256_hex(&bytes), previous))
                     }
                     Err(reread_fault) => Err(reread_fault),
                 };
                 match reread {
-                    Ok((overlay, digest, previous)) => make(Found::Used, overlay, Some(digest), previous),
+                    Ok((overlay, digest, previous)) => seen(make(Found::Used, overlay, Some(digest), previous)),
                     Err(final_fault) => {
                         on_io("set-aside");
                         let name = set_aside_locked(folder, FILE, hook);

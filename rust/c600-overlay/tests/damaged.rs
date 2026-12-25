@@ -389,3 +389,35 @@ fn c1_21_saves_after_a_damaged_file_keep_the_intact_versions() {
         }
     }
 }
+
+/// A run that read a damaged file prunes nothing, also when another window sets the file aside or replaces it first.
+#[test]
+fn c1_21_damage_seen_before_the_lock_still_keeps_every_version() {
+    let scaled = |step: u32| {
+        let mut overlay = Overlay::parse(FULL.as_bytes()).unwrap();
+        overlay.theme.scale = Some(1.0 + f64::from(step) / 100.0);
+        overlay
+    };
+    for replaced in [false, true] {
+        let folder = folder(if replaced { "c1-21-replaced" } else { "c1-21-set-aside" });
+        let mut store = Store::open(&folder, false);
+        store.commit(store.prepare(scaled(1)).unwrap()).unwrap();
+        let good = std::fs::read(folder.join(FILE)).unwrap();
+        let first = folder.join("versions").join(format!("{}.json", store.digest().unwrap()));
+        std::fs::write(folder.join(FILE), b"{").unwrap();
+        let mut store = Store::open_with_hook(&folder, false, &mut |step| {
+            if matches!(step, c600_overlay::SetAsideStep::TryLock) {
+                if replaced {
+                    std::fs::write(folder.join(FILE), &good)?;
+                } else {
+                    std::fs::remove_file(folder.join(FILE))?;
+                }
+            }
+            Ok(())
+        });
+        for step in 2..70 {
+            store.commit(store.prepare(scaled(step)).unwrap()).unwrap();
+        }
+        assert_eq!(std::fs::read(first).ok(), Some(good), "replaced: {replaced}");
+    }
+}
