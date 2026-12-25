@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -473,10 +474,32 @@ def plan(changed: list[str] | None, literals: set[str]) -> tuple[str, str, list[
     return mode, reason, checks, deferred
 
 
-# Package names that may go on a cargo command line.
+# Package names and Cargo target names that may go on a cargo command line.
 _PACKAGE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+# Test-name filter tokens for cutting a long test program into complementary halves.
+_TEST_FILTER = re.compile(r"[A-Za-z0-9_:-]+")
 # The Linux workflow's J1 comparisons: one job per selected check of this form.
 _J1_COMPARISON = re.compile(r"tests/test_jumbling_rust_(.+)\.py")
+
+# Recorded Linux Rust test times used to cut the selected crates into time-balanced shards.
+LINUX_RUST_TIMINGS_PATH = Path(__file__).resolve().with_name("linux_rust_timings.json")
+# Target test-execution budget per Linux Rust shard (seconds), leaving 3 to 4 minutes for compiling within 15 minutes.
+RUST_SHARD_BUDGET_SECONDS = 480.0
+# Default weights when a crate or test program has no recorded time (it still runs, placed by rule).
+DEFAULT_RUST_CRATE_SECONDS = 15.0
+DEFAULT_RUST_PROGRAM_SECONDS = 5.0
+
+
+def load_linux_rust_timings(path: Path = LINUX_RUST_TIMINGS_PATH) -> dict:
+    """Recorded Linux Rust test times next to this tool, or an empty mapping if the file is absent or empty."""
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        if not text:
+            return {}
+        data = json.loads(text)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def rust_members(root: Path = ROOT) -> dict[str, str] | None:
@@ -495,6 +518,259 @@ def rust_members(root: Path = ROOT) -> dict[str, str] | None:
     except (OSError, KeyError, TypeError, AttributeError, tomllib.TOMLDecodeError):
         return None
     return members
+
+
+def rust_crate_targets(crate_dir: Path) -> dict | None:
+    """The default `cargo test` targets of one crate, derived from its manifest and `src/` / `tests/` folders:
+    `lib` (unit tests), `bins` (non-gated bin unit tests), `doc` (doc tests) and sorted integration `tests`."""
+    try:
+        manifest = tomllib.loads((crate_dir / "Cargo.toml").read_text(encoding="utf-8"))
+        package = manifest["package"]
+        pkg_name = package["name"]
+    except (OSError, KeyError, TypeError, tomllib.TOMLDecodeError):
+        return None
+
+    lib_cfg = manifest.get("lib")
+    has_lib = lib_cfg is not None or (crate_dir / "src" / "lib.rs").is_file()
+    lib_test = has_lib and (bool(lib_cfg.get("test", True)) if isinstance(lib_cfg, dict) else True)
+    doc_test = has_lib and (bool(lib_cfg.get("doctest", True)) if isinstance(lib_cfg, dict) else True)
+
+    autobins = bool(package.get("autobins", True))
+    explicit_bins = manifest.get("bin", [])
+    if not isinstance(explicit_bins, list):
+        return None
+    bin_paths = {entry.get("path") for entry in explicit_bins if isinstance(entry, dict) and entry.get("path")}
+    bin_names = {entry.get("name") for entry in explicit_bins if isinstance(entry, dict) and entry.get("name")}
+    has_bins = any(
+        isinstance(entry, dict) and not entry.get("required-features") and entry.get("test", True)
+        for entry in explicit_bins
+    )
+    if autobins and not has_bins:
+        if (crate_dir / "src" / "main.rs").is_file() and "src/main.rs" not in bin_paths and pkg_name not in bin_names:
+            has_bins = True
+        src_bin = crate_dir / "src" / "bin"
+        if not has_bins and src_bin.is_dir():
+            for path in src_bin.glob("*.rs"):
+                if f"src/bin/{path.name}" not in bin_paths and path.stem not in bin_names:
+                    has_bins = True
+                    break
+        if not has_bins and src_bin.is_dir():
+            for path in src_bin.glob("*/main.rs"):
+                if f"src/bin/{path.parent.name}/main.rs" not in bin_paths and path.parent.name not in bin_names:
+                    has_bins = True
+                    break
+
+    autotests = bool(package.get("autotests", True))
+    explicit_tests = manifest.get("test", [])
+    if not isinstance(explicit_tests, list):
+        return None
+    test_paths = {entry.get("path") for entry in explicit_tests if isinstance(entry, dict) and entry.get("path")}
+    test_names = {entry.get("name") for entry in explicit_tests if isinstance(entry, dict) and entry.get("name")}
+    tests: set[str] = set()
+    for entry in explicit_tests:
+        if not isinstance(entry, dict):
+            return None
+        if entry.get("required-features") or entry.get("test", True) is False:
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not _PACKAGE_NAME.fullmatch(name):
+            return None
+        tests.add(name)
+    tests_dir = crate_dir / "tests"
+    if autotests and tests_dir.is_dir():
+        for path in tests_dir.glob("*.rs"):
+            if f"tests/{path.name}" not in test_paths and path.stem not in test_names:
+                if not _PACKAGE_NAME.fullmatch(path.stem):
+                    return None
+                tests.add(path.stem)
+        for path in tests_dir.glob("*/main.rs"):
+            stem = path.parent.name
+            if f"tests/{stem}/main.rs" not in test_paths and stem not in test_names:
+                if not _PACKAGE_NAME.fullmatch(stem):
+                    return None
+                tests.add(stem)
+
+    return {"lib": lib_test, "bins": has_bins, "doc": doc_test, "tests": sorted(tests)}
+
+
+def _crate_seconds(pkg: str, timings: dict) -> float:
+    crates = timings.get("crates")
+    if isinstance(crates, dict) and pkg in crates:
+        return max(0.0, float(crates[pkg]))
+    programs = timings.get("programs")
+    if isinstance(programs, dict) and isinstance(programs.get(pkg), dict):
+        return max(0.0, sum(float(v) for v in programs[pkg].values()))
+    return DEFAULT_RUST_CRATE_SECONDS
+
+
+def _program_seconds(pkg: str, key: str, timings: dict) -> float:
+    programs = timings.get("programs")
+    if isinstance(programs, dict) and isinstance(programs.get(pkg), dict) and key in programs[pkg]:
+        return max(0.0, float(programs[pkg][key]))
+    crates = timings.get("crates")
+    if key in ("unit", "doc") and isinstance(crates, dict) and pkg in crates:
+        return 0.0
+    return DEFAULT_RUST_PROGRAM_SECONDS
+
+
+def _valid_split(pkg: str, test_name: str, seconds: float, timings: dict, budget: float) -> tuple[list[str], float] | None:
+    if seconds <= budget:
+        return None
+    splits = timings.get("splits")
+    if not isinstance(splits, dict):
+        return None
+    crate_splits = splits.get(pkg)
+    if not isinstance(crate_splits, dict):
+        return None
+    cfg = crate_splits.get(test_name)
+    if not isinstance(cfg, dict):
+        return None
+    filters = cfg.get("filters")
+    fraction = cfg.get("match_fraction")
+    if (
+        not isinstance(filters, list)
+        or not filters
+        or not all(isinstance(f, str) and _TEST_FILTER.fullmatch(f) for f in filters)
+        or not isinstance(fraction, (int, float))
+        or not (0.0 < float(fraction) < 1.0)
+    ):
+        return None
+    return list(filters), float(fraction)
+
+
+def _split_crate_shards(pkg: str, targets: dict, timings: dict, budget: float) -> list[dict]:
+    """Pack one crate's unit tests, doc tests and integration tests (cutting any over-budget test that has a
+    configured complementary split) into time-balanced shards of that crate."""
+    items: list[tuple[str, str, float, list[str]]] = []
+    unit_flags = (["--lib"] if targets["lib"] else []) + (["--bins"] if targets["bins"] else [])
+    if unit_flags:
+        items.append(("unit", "unit", _program_seconds(pkg, "unit", timings), unit_flags))
+    if targets["doc"]:
+        items.append(("doc", "doc", _program_seconds(pkg, "doc", timings), ["--doc"]))
+    for test_name in targets["tests"]:
+        secs = _program_seconds(pkg, f"test:{test_name}", timings)
+        split = _valid_split(pkg, test_name, secs, timings, budget)
+        if split is not None:
+            filters, fraction = split
+            match_secs = round(secs * fraction, 2)
+            skip_secs = round(secs - match_secs, 2)
+            items.append(("cut", f"test:{test_name}:1", match_secs, ["--test", test_name, "--", *filters]))
+            skip_args = [arg for f in filters for arg in ("--skip", f)]
+            items.append(("cut", f"test:{test_name}:2", skip_secs, ["--test", test_name, "--", *skip_args]))
+        else:
+            items.append(("test", f"test:{test_name}", secs, ["--test", test_name]))
+
+    if not items:
+        return [{"name": pkg, "seconds": 0.0, "commands": [["-p", pkg]]}]
+
+    total = sum(item[2] for item in items)
+    count = max(1, min(len(items), math.ceil(total / budget)))
+    loads = [0.0] * count
+    bins: list[list[tuple[str, str, float, list[str]]]] = [[] for _ in range(count)]
+    for item in sorted(items, key=lambda x: (-x[2], x[1])):
+        index = min(range(count), key=lambda k: (loads[k], k))
+        bins[index].append(item)
+        loads[index] += item[2]
+
+    non_empty = [part for part in bins if part]
+    raw_shards: list[dict] = []
+    other_indices: list[int] = []
+    for part in non_empty:
+        part_sorted = sorted(part, key=lambda x: x[1])
+        combined: list[str] = []
+        commands: list[list[str]] = []
+        has_doc = False
+        for kind, _, _, flags in part_sorted:
+            if kind in ("unit", "test"):
+                combined.extend(flags)
+            elif kind == "cut":
+                commands.append(["-p", pkg, *flags])
+            elif kind == "doc":
+                has_doc = True
+        if combined:
+            commands.insert(0, ["-p", pkg, *combined])
+        if has_doc:
+            commands.append(["-p", pkg, "--doc"])
+        secs = round(sum(x[2] for x in part_sorted), 2)
+        if len(part_sorted) == 1 and part_sorted[0][0] == "cut":
+            _, key, _, _ = part_sorted[0]
+            _, test_name, half = key.split(":")
+            name = f"{pkg} ({test_name} {half}/2)"
+        elif len(part_sorted) == 1 and part_sorted[0][0] == "test":
+            name = f"{pkg} ({part_sorted[0][1].split(':', 1)[1]})"
+        else:
+            name = ""
+            other_indices.append(len(raw_shards))
+        raw_shards.append({"name": name, "seconds": secs, "commands": commands})
+
+    for pos, idx in enumerate(other_indices, start=1):
+        if len(other_indices) == 1:
+            raw_shards[idx]["name"] = f"{pkg} (rest)" if len(raw_shards) > 1 else pkg
+        else:
+            raw_shards[idx]["name"] = f"{pkg} (part {pos}/{len(other_indices)})"
+    return raw_shards
+
+
+def rust_shards(
+    packages: list[str] | None,
+    root: Path = ROOT,
+    timings: dict | None = None,
+    budget: float = RUST_SHARD_BUDGET_SECONDS,
+) -> list[dict]:
+    """Partition the selected Rust crates into time-balanced shards for Linux CI.
+
+    Each shard is `{"name": str, "seconds": float, "commands": list[list[str]]}`, where each entry of
+    `commands` is the arguments after `cargo test --locked --offline --no-fail-fast`. A small selection
+    fits on one runner; a crate over `budget` is split by its targets discovered from `Cargo.toml` and
+    `tests/`, never from the timings file, so unrecorded crates or renamed programs still run.
+    """
+    if packages == []:
+        return []
+    members = rust_members(root)
+    if members is None:
+        return [{"name": "workspace", "seconds": 0.0, "commands": [["--workspace"]]}]
+    dir_by_pkg = {name: root / directory for directory, name in members.items()}
+    selected = sorted(dir_by_pkg) if packages is None else sorted(set(packages))
+    if not selected:
+        return []
+    data = load_linux_rust_timings() if timings is None else timings
+    total = sum(_crate_seconds(pkg, data) for pkg in selected)
+    if total <= budget:
+        name = ", ".join(selected) if len(selected) <= 2 else ("workspace" if packages is None else f"{len(selected)} crates")
+        cmd = [arg for pkg in selected for arg in ("-p", pkg)]
+        return [{"name": name, "seconds": round(total, 2), "commands": [cmd]}]
+
+    result: list[dict] = []
+    whole_crates: list[str] = []
+    for pkg in selected:
+        if _crate_seconds(pkg, data) > budget and pkg in dir_by_pkg:
+            targets = rust_crate_targets(dir_by_pkg[pkg])
+            if targets is not None:
+                result.extend(_split_crate_shards(pkg, targets, data, budget))
+                continue
+        whole_crates.append(pkg)
+
+    if whole_crates:
+        whole_total = sum(_crate_seconds(pkg, data) for pkg in whole_crates)
+        count = max(1, min(len(whole_crates), math.ceil(whole_total / budget)))
+        loads = [0.0] * count
+        bins: list[list[str]] = [[] for _ in range(count)]
+        for pkg in sorted(whole_crates, key=lambda p: (-_crate_seconds(p, data), p)):
+            index = min(range(count), key=lambda k: (loads[k], k))
+            bins[index].append(pkg)
+            loads[index] += _crate_seconds(pkg, data)
+        non_empty = [sorted(part) for part in bins if part]
+        for idx, part in enumerate(non_empty, start=1):
+            if len(part) <= 2:
+                name = ", ".join(part)
+            elif len(non_empty) == 1:
+                name = f"{len(part)} crates"
+            else:
+                name = f"crates {idx}/{len(non_empty)}"
+            cmd = [arg for pkg in part for arg in ("-p", pkg)]
+            secs = round(sum(_crate_seconds(pkg, data) for pkg in part), 2)
+            result.append({"name": name, "seconds": secs, "commands": [cmd]})
+    return result
 
 
 def rust_packages(changed: list[str], root: Path = ROOT) -> list[str] | None:
@@ -518,19 +794,28 @@ def rust_packages(changed: list[str], root: Path = ROOT) -> list[str] | None:
     return sorted(packages)
 
 
-def linux_jobs(mode: str, changed: list[str] | None, checks: list[list[str]], root: Path = ROOT) -> dict[str, str]:
-    """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, and the J1
-    comparisons among the selected checks (so a deferred comparison waits for the full tier too)."""
+def linux_jobs(
+    mode: str,
+    changed: list[str] | None,
+    checks: list[list[str]],
+    root: Path = ROOT,
+    timings: dict | None = None,
+) -> dict[str, str]:
+    """The Linux workflow's step outputs: whether `cargo test` runs, its package arguments, its parallel
+    shards, and the J1 comparisons among the selected checks (so a deferred comparison waits for the full
+    tier too)."""
     if mode == "full":
         packages: list[str] | None = None
     elif mode == "pr":
         packages = rust_packages(changed or [], root)
     else:
         packages = []
+    plan_shards = rust_shards(packages, root=root, timings=timings)
     j1 = [match.group(1) for check in checks if (match := _J1_COMPARISON.fullmatch(check[0]))]
     return {
-        "rust": "true" if packages is None or packages else "false",
+        "rust": "true" if plan_shards else "false",
         "packages": "--workspace" if packages is None else " ".join(f"-p {name}" for name in packages),
+        "rust_shards": json.dumps(plan_shards),
         "j1": json.dumps(j1),
     }
 
