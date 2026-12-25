@@ -16,7 +16,7 @@ use crate::canonical;
 use crate::chart::{self, Admission, ChartAdmission, ChartCheck};
 use crate::error::{codes, Error};
 use crate::plan::*;
-use crate::source;
+use crate::source::Pinned;
 
 /// The cells, and so the grips, of the 600-cell.
 pub const CELLS: u32 = 600;
@@ -325,6 +325,7 @@ fn lineage(lineage: Option<&Lineage>, identity: &IdentityBlock) -> Result<(), Er
 struct Check<'a> {
     ctx: &'a Context,
     publication: &'a Publication,
+    sources: Pinned<'a>,
     invalid: Vec<Error>,
     unsupported: Vec<Error>,
     features: BTreeSet<&'static str>,
@@ -382,7 +383,7 @@ impl Check<'_> {
             return Err(invalid(format!("node {} has a dangling or self child", node.node.0)));
         }
         if let Some(link) = &node.source {
-            source::admit(link, &self.publication.sources)?;
+            self.sources.admit(link)?;
         }
         if node.kind == NodeKind::Relation && node.claims.is_empty() {
             return Err(invalid(format!("relation node {} states no claim key (RPI.65)", node.node.0)));
@@ -430,10 +431,9 @@ impl Check<'_> {
                 self.note(Err(invalid(format!("source map {} names a plan outside the publication", map.map.0))));
             }
         }
-        for (digest, bytes) in &publication.sources {
-            if c600_digest::sha256_hex(bytes) != *digest {
-                self.note(Err(invalid("pinned source bytes do not match their digest")));
-            }
+        for digest in publication.sources.keys() {
+            let result = self.sources.admit_bytes(digest);
+            self.note(result);
         }
         for plan in &publication.plans {
             let result = self.plan(plan);
@@ -591,7 +591,7 @@ impl Check<'_> {
                     instance.instance.0
                 )));
             }
-            source::admit(&entry.source, &self.publication.sources)?;
+            self.sources.admit(&entry.source)?;
         }
         Ok(())
     }
@@ -862,6 +862,7 @@ pub fn validate(publication: &Publication, ctx: &Context) -> Result<Validated, E
     let mut check = Check {
         ctx,
         publication,
+        sources: Pinned::new(&publication.sources),
         invalid: Vec::new(),
         unsupported: Vec::new(),
         features: BTreeSet::new(),

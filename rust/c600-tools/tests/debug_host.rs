@@ -116,7 +116,7 @@ impl Host for Engine {
         }
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         self.writes.fetch_add(1, Ordering::SeqCst);
         self.live.lock().unwrap().commit(&[1]);
         Ok(())
@@ -277,7 +277,7 @@ impl Host for PinnedEngine {
         }
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err(meter_code::NOT_GRANTED)
     }
 }

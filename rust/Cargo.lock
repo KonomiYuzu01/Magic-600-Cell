@@ -190,6 +190,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-k2-judge"
+version = "0.0.0"
+dependencies = [
+ "c600-command",
+ "c600-digest",
+ "c600-jumble",
+ "c600-kernel",
+ "c600-session",
+]
+
+[[package]]
 name = "c600-kernel"
 version = "0.0.0"
 dependencies = [

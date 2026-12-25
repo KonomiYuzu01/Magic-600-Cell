@@ -645,6 +645,12 @@ impl Tables {
         Ok((dl, dr, self.trees.branch(&l, dl)?, self.trees.branch(&r, dr)?))
     }
 
+    /// Left and right Bruhat-Tits tree distances of an exact rotation, without computing first branches.
+    pub fn tree_distances(&self, m: &Mat4) -> Result<(i64, i64), String> {
+        let (l, r) = self.trees.factors(m)?;
+        Ok((self.trees.dist(&l)?, self.trees.dist(&r)?))
+    }
+
     /// The JI.53 domain ID of an exact rotation.
     pub fn domain_id(&self, m: &Mat4) -> String {
         domain_key(&self.trees.units, m)

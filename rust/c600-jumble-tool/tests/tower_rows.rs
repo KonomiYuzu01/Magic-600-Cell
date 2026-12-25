@@ -661,8 +661,8 @@ impl Host for Evicting<'_, '_> {
         self.evictions += self.rows.values().evict(None);
         self.rows.perform(request)
     }
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.rows.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.rows.sink(sink, value, bytes, site)
     }
 }
 
@@ -757,8 +757,8 @@ impl Host for Kept<'_, '_> {
         }
         Ok(answer)
     }
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.rows.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.rows.sink(sink, value, bytes, site)
     }
 }
 

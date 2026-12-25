@@ -543,7 +543,13 @@ impl Host for Boundary<'_> {
         self.engine.declared(request)
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(
+        &mut self,
+        sink: &Sink,
+        value: &Value,
+        bytes: &[u8],
+        site: Option<&crate::step::Operation>,
+    ) -> Result<(), &'static str> {
         let place = match sink {
             Sink::Workspace { record, .. } => Place::Workspace(record.to_string()),
             Sink::File { path } => Place::File(path.to_string()),
@@ -557,7 +563,7 @@ impl Host for Boundary<'_> {
             {
                 return Err(NOT_GRANTED);
             }
-            _ => return self.engine.sink(sink, value, bytes),
+            _ => return self.engine.sink(sink, value, bytes, site),
         };
         match sink {
             Sink::Workspace { ty, .. } => self.store.types.insert(place.clone(), QTy::clone(ty)),

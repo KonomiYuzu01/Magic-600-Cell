@@ -98,7 +98,7 @@ impl Host for Engine<'_> {
         }
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         match sink {
             Sink::View => {
                 self.views.push(bytes.to_vec());

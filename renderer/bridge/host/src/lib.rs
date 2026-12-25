@@ -126,6 +126,7 @@ mod keys;
 pub mod lifecycle;
 pub mod observation;
 pub mod overlay;
+pub mod panels;
 pub mod preload;
 pub mod preview;
 pub mod programs;
