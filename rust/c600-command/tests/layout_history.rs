@@ -755,7 +755,7 @@ fn interleaved_move_layout_undo_reopen() {
     }
     assert_eq!(g.record(OVERLAY_RECORD), f.layer.record(OVERLAY_RECORD));
     assert_eq!(g.take_overlay_step(), None, "a replayed step publishes nothing");
-    let last = g.overlay_step().expect("the last step").clone();
+    let last = g.settings_step().expect("the last step").clone();
     assert_eq!((last.back, last.from(), last.to()), (true, content("c").as_str(), content("b").as_str()));
 
     // The redo leads from b to c; the undo of the first change leads from b to a.
@@ -803,18 +803,111 @@ fn a_second_layout_step_waits_for_the_first() {
     let back = f.layer.take_overlay_step().expect("the first undo is still there");
     assert_eq!(back.parts(), &layout("solve"));
 
-    // The host could not put it in force: only its own way back is open, although the overlay is the first change's.
-    f.layer.set_overlay(Some(content("b")), true);
-    assert_eq!(code_of(&f.press("Ctrl+Alt+KeyZ").unwrap()), code::REVISION_CHANGED);
-    assert_eq!(f.durable(), before);
+    // A guarded settings step stays reachable in both directions through a layout-only action.
     for keys in ["Ctrl+Alt+KeyY", "Ctrl+Alt+KeyZ"] {
+        f.layer.set_overlay(Some(content("b")), true);
         assert!(committed(&f.press(keys).unwrap()), "{keys}");
-        f.publish("b");
+        assert!(f.layer.take_overlay_step().unwrap().change.layout_only());
     }
+    f.layer.set_overlay(Some(content("b")), true);
     assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
 }
 
+/// One answer for every step of the customisations: while they are not in use, a change of the layout alone is refused
+/// as a change of the settings is, as a new step, an undo and a redo, and nothing is written.
+#[test]
+fn a_layout_alone_is_refused_where_the_settings_are() {
+    let layout = |id: &str| [("layout".to_owned(), text(id))].into_iter().collect();
+    let shown = Change { before: layout("solve"), after: layout("learn"), ..change("a", "a", theme("x"), theme("y")) };
+    let set = change("a", "b", theme("default"), theme("compact"));
+    let kinds = [(density("compact"), set, "b"), (Operation::UseLayout { id: "learn".into() }, shown, "a")];
+    let [settings, layout] = kinds.map(|(operation, change, next)| {
+        let mut f = customised("a");
+        let staged = f.layer.stage_customisation(&[operation], change).unwrap();
+        let mut told = Vec::new();
+        // The step, its undo and its redo, each refused first and then made.
+        for (keys, row, to) in [
+            (None, staged.row, next),
+            (Some("Ctrl+Alt+KeyZ"), LAYOUT_UNDO_ROW, "a"),
+            (Some("Ctrl+Alt+KeyY"), LAYOUT_REDO_ROW, next),
+        ] {
+            let mut step = |f: &mut Fixture| match keys {
+                None => f.apply(&staged),
+                Some(keys) => f.press(keys).unwrap(),
+            };
+            let here = f.layer.settings_step().map_or_else(|| content("a"), |step| step.to().to_owned());
+            f.layer.set_overlay(None, true);
+            let before = f.durable();
+            let refused = step(&mut f);
+            assert_eq!(f.durable(), before, "{row} {next}");
+            let Status::Refused(error) = refused.status else { panic!("{row} {next}: {:?}", refused.status) };
+            told.push(error);
+            f.layer.set_overlay(Some(here), false);
+            let made = step(&mut f);
+            assert!(completed(&made) || committed(&made), "{row} {next}: {:?}", made.status);
+            f.publish(to);
+        }
+        told
+    });
+    assert_eq!(layout, settings);
+    assert!(layout.iter().all(|error| error.code == code::ROW_NOT_BUILT));
+}
+
+/// While a step is not in force its own way back is the one way out, so nothing else takes it from its history: a served
+/// row's step, which would drop the whole redo of the layout history, is refused before anything is written, also in the
+/// session opened again. Once the step is settled the row's step is made.
+#[test]
+fn no_other_action_drops_the_way_back_of_a_step_that_is_not_in_force() {
+    let served = |layer: &mut CommandLayer| {
+        layer.serve_row(THEME, Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap()
+    };
+    let other = |f: &mut Fixture| {
+        let started = f.shell.invoke(&mut f.layer, THEME, json::object([("family", text("dawn"))])).unwrap();
+        let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+        f.layer.take_program_job().unwrap();
+        let records = [("design/theme".to_owned(), record("dawn"))].into_iter().collect();
+        let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+        f.layer.finish_program_job_with(job, Ok(output)).unwrap()
+    };
+    let mut f = customised("a");
+    served(&mut f.layer);
+    let staged =
+        f.layer.stage_customisation(&[density("compact")], change("a", "b", theme("default"), theme("compact")));
+    assert!(completed(&f.apply(&staged.unwrap())));
+    f.publish("b");
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+
+    let way_back = f.layer.layout_hint(Direction::Redo).expect("the way back");
+    let before = f.durable();
+    let mut kept = |f: &mut Fixture, reason: &'static str| {
+        assert_eq!(code_of(&other(f)), reason);
+        assert_eq!((f.durable(), f.layer.layout_hint(Direction::Redo)), (before.clone(), Some(way_back.clone())));
+    };
+    kept(&mut f, code::COMMIT_IN_FLIGHT);
+    f.layer.take_overlay_step().expect("the undo waits");
+    f.layer.set_overlay(Some(content("b")), true);
+    kept(&mut f, code::REVISION_CHANGED);
+
+    let store = f.layer.store().clone();
+    let layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    let mut g = Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "again"), frames: HeadlessFrames::new() };
+    g.layer.set_provenance(Box::new(Reader));
+    served(&mut g.layer);
+    g.layer.set_overlay(None, false); // before lay, and in safe mode
+    let (log, hint) = (g.layer.store().log.len(), g.layer.layout_hint(Direction::Redo));
+    assert!(hint.is_some());
+    assert_eq!(code_of(&other(&mut g)), code::REVISION_CHANGED);
+    assert_eq!((g.layer.store().log.len(), g.layer.layout_hint(Direction::Redo)), (log, hint));
+
+    g.layer.set_overlay(Some(content("b")), true);
+    assert_eq!(code_of(&other(&mut g)), code::REVISION_CHANGED);
+    for f in [&mut f, &mut g] {
+        assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()), "the way back is open");
+        f.publish("b");
+        assert!(completed(&other(f)));
+    }
+}
 /// A session from before the customisations may hold records under `overlay/` that `workspace.set` or a job wrote, one
 /// of them with the very payload of a change. It replays whole, none of them is a step, and neither is the undo of one.
 #[test]
@@ -836,7 +929,7 @@ fn an_older_record_under_the_reserved_name_is_plain_data() {
     assert_eq!(g.revision().digest, f.layer.revision().digest);
     assert_eq!(g.record("overlay/notes"), Some(&record("mine")));
     assert_eq!(g.record(OVERLAY_RECORD).map(|record| &record.payload), Some(&payload));
-    assert_eq!((g.overlay_step().cloned(), g.take_overlay_step()), (None, None));
+    assert_eq!((g.settings_step().cloned(), g.take_overlay_step()), (None, None));
 
     // The move, then the older `overlay/change`, are undone as any record is, and publish nothing.
     let mut shell = Shell::new(Secret::fixed(SECRET), "again");
@@ -847,7 +940,7 @@ fn an_older_record_under_the_reserved_name_is_plain_data() {
     }
     assert_eq!(g.record(OVERLAY_RECORD), None);
     assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
-    assert_eq!((g.record("overlay/theme").cloned(), g.overlay_step().cloned()), (None, None));
+    assert_eq!((g.record("overlay/theme").cloned(), g.settings_step().cloned()), (None, None));
     assert_eq!(g.take_overlay_step(), None);
     let args = json::object([("payload", text("x")), ("provenance", text("block")), ("record", text("overlay/notes"))]);
     assert_eq!(
@@ -931,7 +1024,7 @@ fn only_a_confirmed_change_writes_the_record() {
         let mut plain = g.layer.store().clone();
         edit(&mut plain.log[0]);
         let plain = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), plain).unwrap();
-        assert_eq!((plain.recovery(), plain.overlay_step()), (None, None));
+        assert_eq!((plain.recovery(), plain.settings_step()), (None, None));
     }
 }
 

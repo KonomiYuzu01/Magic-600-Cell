@@ -9,6 +9,8 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+#[path = "../../../../rust/c600-overlay/tests/common/mod.rs"]
+mod sample;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -16,6 +18,7 @@ use std::ptr;
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_editor::*;
+use c600_shell_host::overlay::*;
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -562,7 +565,7 @@ fn operations(record: &Value) -> Vec<String> {
 const STUDIO: [&str; 3] = [
     r#"{"direction":"stacked","op":"pair","share_permille":600,"version":1}"#,
     r#"{"op":"density","preset":"comfortable","version":1}"#,
-    r#"{"chord":"Ctrl+F10","context":"global","op":"bind","target":"tool.customise.side_by_side","version":1}"#,
+    r#"{"chord":"Ctrl+F10","context":"global","op":"bind","target":"tool.customise.studio","version":1}"#,
 ];
 
 #[test]
@@ -628,6 +631,75 @@ fn studio_produces_one_preview_and_no_word() {
     assert_eq!(field(staged, "source"), field(&checked, "source"));
 }
 
+/// The template as it is shipped, in a clean session and over settings that nobody has changed: checked, approved,
+/// activated, run as a job, previewed and applied. The key that it binds then runs the entry that was approved, and the
+/// layout history takes the whole change back.
+#[test]
+fn the_shipped_template_goes_the_whole_way() {
+    let editor = Editor::new();
+    assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
+    let checked = activate_entry(&editor, customisation::TEMPLATE, "studio");
+    let host = Host::open("c2-template");
+    let user = fresh("c2-template-user");
+    // SAFETY: a live handle and readable bytes.
+    unsafe {
+        host.ok(m6h_overlay_open(host.host, user.as_ptr(), user.len(), 0), "open the overlay");
+        host.ok(m6h_overlay_lay(host.host, sample::PRODUCT.as_ptr(), sample::PRODUCT.len()), "lay the overlay");
+    }
+    // What an activation does: the approved entry's row, and the version that is in use.
+    assert_eq!(host.register("customise", "studio", "Studio", ""), M6H_OK, "{}", host.error());
+    let reference = field(&checked, "reference");
+    // SAFETY: a live handle, used on this thread only and between calls.
+    activated(unsafe { &mut *host.host }, "customise", field(&checked, "candidate"), reference);
+
+    let (receipt, id) = host.invoke("tool.customise.studio");
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (job, text) = host.take_job().expect("a program job");
+    assert_eq!(job, id);
+    // SAFETY: this is the host's outstanding job, before the child runs.
+    let launch = launched(unsafe { &mut *host.host }, reference).unwrap();
+    let ran = editor.run(&text);
+    assert_eq!(operations(&ran), STUDIO);
+    assert_eq!(status(&host.finish(job, &ran)), "completed");
+    // SAFETY: as above.
+    let run = completed(unsafe { &mut *host.host }, ran.get("customisation").unwrap(), launch);
+    let request = format!(r#"{{"run": {}, "layout": "solve"}}"#, run.expect("the run is taken"));
+    let mut preview = 0;
+    // SAFETY: a live handle, readable bytes and a writable id.
+    host.ok(
+        unsafe { m6h_overlay_preview(host.host, request.as_ptr(), request.len(), &mut preview) },
+        "the template's change is previewed",
+    );
+    assert_eq!(host.answer().get("dropped"), Some(&Value::Array(Vec::new())));
+    // SAFETY: a live handle.
+    host.ok(unsafe { m6h_overlay_commit(host.host, preview) }, "apply");
+    let applied = host.answer();
+    // The router has no built-in binding of a tool's row, so the key is the window's: it looks the key up in the key map
+    // of its last answer and invokes that row.
+    let row = |answer: &Value| {
+        let keys = answer.get("keymap").and_then(|keymap| keymap.get("bindings")).and_then(Value::as_array).unwrap();
+        keys.iter().find(|held| field(held, "key") == "Ctrl+F10").map(|held| field(held, "command").to_owned())
+    };
+    let state = || {
+        // SAFETY: a live handle.
+        host.ok(unsafe { m6h_overlay_state(host.host) }, "state");
+        host.answer()
+    };
+    assert_eq!(field(&state(), "recorded"), "in-use");
+    host.focus(M6H_FOCUS_PUZZLE);
+    host.press("Ctrl+F10");
+    assert!(host.take_job().is_none(), "the router leaves the key to the window");
+    let (receipt, id) = host.invoke(&row(&applied).expect("the new key is in the window's key map"));
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (job, text) = host.take_job().expect("the new key runs the approved entry");
+    assert_eq!(job, id);
+    assert_eq!(operations(&editor.run(&text)), STUDIO);
+
+    host.press("Ctrl+Alt+KeyZ");
+    let undone = state();
+    assert_eq!(field(&undone, "recorded"), "in-use");
+    assert_eq!(row(undone.get("applied").expect("the window is told")), None, "the undo takes the key back");
+}
 #[test]
 fn late_failure_discards_all_operations() {
     let editor = Editor::new();

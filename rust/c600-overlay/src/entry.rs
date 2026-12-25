@@ -1,13 +1,13 @@
 //! The entries of an overlay file, each by its field and its value (K2's package C2; draft). An entry is then the same
 //! one wherever it stands in the file, and one that is not in force is told from any other with the same reason.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use c600_command::customisation::Entry;
 use c600_kernel::json::Value;
 
 use crate::form::{Binding, Overlay};
-use crate::lay::Laid;
+use crate::lay::{Laid, DUPLICATE};
 
 /// The field of a key's binding.
 pub(crate) fn key_field(context: &str, key: &str) -> String {
@@ -52,6 +52,29 @@ fn reasoned(overlay: &Overlay, laid: &Laid) -> Vec<(Entry, Option<String>)> {
 /// The entries of `overlay` that `laid`, which was made of it, leaves out, each with the reason.
 pub(crate) fn left_out(overlay: &Overlay, laid: &Laid) -> Vec<(Entry, String)> {
     reasoned(overlay, laid).into_iter().filter_map(|(entry, why)| Some((entry, why?))).collect()
+}
+
+/// The same without the bindings of a place where another entry of the file counts.
+pub(crate) fn idle(overlay: &Overlay, laid: &Laid) -> Vec<(Entry, String)> {
+    let counts = |place: &str| laid.dropped.iter().find(|one| one.place == place && one.code != DUPLICATE);
+    let left = entries(overlay).into_iter();
+    left.filter_map(|(place, entry)| Some((entry, counts(&place)?.message.clone()))).collect()
+}
+
+/// `overlay` with one entry for each place: without the bindings that `laid`, which was made of it, leaves out because
+/// another entry of the file counts there. What is in force is the same. Every file that the program writes is one.
+pub fn one_each(overlay: &Overlay, laid: &Laid) -> Overlay {
+    let others: BTreeSet<&str> =
+        laid.dropped.iter().filter(|one| one.code == DUPLICATE).map(|one| one.place.as_str()).collect();
+    let held = overlay.keymap.iter().enumerate().filter(|(i, _)| !others.contains(format!("keymap[{i}]").as_str()));
+    Overlay { keymap: held.map(|(_, binding)| binding.clone()).collect(), ..overlay.clone() }
+}
+
+/// A key that `overlay` binds more than once in one context, as a sentence.
+pub(crate) fn twice(overlay: &Overlay) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let second = overlay.keymap.iter().find(|held| !seen.insert((&held.context, &held.key)))?;
+    Some(format!("{} is bound twice in {}", second.key, second.context))
 }
 
 /// Whether `overlay` has `entry`.

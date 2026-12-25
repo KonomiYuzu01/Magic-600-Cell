@@ -22,7 +22,8 @@ fn density(preset: Text) -> Unit effects [view] {
     return publish_view(record { op = "density", preset = preset, version = 1 });
 }
 
-# row: a command's row name, such as "filter.open", or an activated entry, such as "tool.customise.stacked".
+# row: a command's row name, such as "filter.open", or an activated entry, such as "tool.customise.studio".
+# An entry is there once it is checked and activated itself: a key to another one is refused with the whole preview.
 fn bind(context: Text, chord: Text, row: Text) -> Unit effects [view] {
     return publish_view(record { chord = chord, context = context, op = "bind", target = row, version = 1 });
 }
@@ -63,5 +64,5 @@ export command stacked() -> Unit effects [view] {
 export command studio() -> Unit effects [view] {
     let arranged = arrange("stacked", 600);
     let spaced = density("comfortable");
-    return bind("global", "Ctrl+F10", "tool.customise.side_by_side");
+    return bind("global", "Ctrl+F10", "tool.customise.studio");
 }

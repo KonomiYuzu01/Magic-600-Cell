@@ -3889,8 +3889,10 @@ impl<S: Store> CommandLayer<S> {
     /// until the adoption ends, the layer holds the action as one whose fate is unknown, in read-only recovery
     /// (CT-KN5-05, L12 of the KN5 attack leads): a panic that unwinds out of the store's write leaves the action
     /// pending for [`CommandLayer::restart`], which settles it from the store's answer as after an unknown fate, and
-    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store.
+    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store. Every live
+    /// write goes through here, so [`CommandLayer::may_write`] stands before it.
     fn transact(&mut self, mut adoption: Adoption) -> Result<(Option<u64>, Status), Error> {
+        self.may_write(&adoption)?;
         adoption.transaction.blocks = self.parts_to_keep(&adoption.transaction);
         let unfinished = Error::new(code::COMMIT_FATE, "an action's write or adoption did not finish");
         let before = self.recovery.replace(unfinished);
@@ -3898,10 +3900,10 @@ impl<S: Store> CommandLayer<S> {
         match self.store.transact(&pending.transaction) {
             Fate::Durable => {
                 let adoption = self.limbo.take().expect("the action being written");
-                let receipt = self.adopt(adoption);
+                let (receipt, step) = self.adopt(adoption);
                 self.recovery = before;
-                if self.desk.last.as_ref().is_some_and(|step| step.order == self.order) {
-                    self.desk.live = self.desk.last.clone();
+                if step.is_some() {
+                    self.desk.live = step;
                 }
                 Ok((receipt.job, receipt.status))
             }
@@ -3916,6 +3918,39 @@ impl<S: Store> CommandLayer<S> {
                 Ok((None, Status::UnknownOutcome))
             }
         }
+    }
+
+    /// The guards of every live write, whatever row or route it comes from, before anything is written (K2's package
+    /// C2; draft). A record under a reserved prefix is written by the row that owns the prefix alone
+    /// ([`reserved_name`]); an undo or a redo writes what its action wrote before. And while a change of the
+    /// customisations is not in force, no other action drops the entry of the layout history that is its way back.
+    fn may_write(&self, adoption: &Adoption) -> Result<(), Error> {
+        let transaction = &adoption.transaction;
+        let writes = || transaction.record.iter().chain(&transaction.records).map(|write| &write.name);
+        if matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
+            for name in writes().filter(|name| !owns_name(transaction, name)) {
+                reserved_name(name)?;
+            }
+        }
+        let Some(action) = self.desk.way_back() else { return Ok(()) };
+        let dropped = match adoption.tree {
+            Tree::LayoutPush(_) => self.layout_redo.contains(&action),
+            Tree::None | Tree::Push { .. } => {
+                let cut = writes().cloned().collect();
+                let stacks = [&self.layout_undo, &self.layout_redo];
+                stacks.into_iter().any(|stack| cut_stack(&self.changes, stack, &cut).contains(&action))
+            }
+            Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => false,
+        };
+        if dropped {
+            self.desk.ready(None)?;
+            // A confirmed replacement starts a new history branch. A served
+            // completion cannot supersede a protected settings step.
+            if !matches!(customisation::change_in(transaction), Ok(Some(c)) if c.base != c.next) {
+                return Err(Error::new(code::REVISION_CHANGED, customisation::BEHIND));
+            }
+        }
+        Ok(())
     }
 
     /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
@@ -3941,7 +3976,7 @@ impl<S: Store> CommandLayer<S> {
     /// Step 10: applies a durable action, stores its durable receipt and returns it. Only an action that moves the
     /// puzzle ends the pending preview (committed when it is the one committed, discarded otherwise) and cancels the
     /// jobs on the replaced revision, except file jobs (KN5.18).
-    fn adopt(&mut self, adoption: Adoption) -> Receipt {
+    fn adopt(&mut self, adoption: Adoption) -> (Receipt, Option<OverlayStep>) {
         let Adoption { transaction, state, protected, head, tree, preview, side } = adoption;
         let moved = state.is_some() || !matches!(side, Side::Stay);
         match side {
@@ -4007,7 +4042,7 @@ impl<S: Store> CommandLayer<S> {
             self.policy = policy;
         }
         // A change of the customisations, or its undo or redo ([`crate::customisation`]).
-        self.desk.follow(&transaction);
+        let step = self.desk.follow(&transaction);
         self.follow_history(&transaction, &tree);
         match tree {
             Tree::Push { node, change } => {
@@ -4069,7 +4104,7 @@ impl<S: Store> CommandLayer<S> {
             self.end_revision(preview);
         }
         self.generation += 1;
-        receipt
+        (receipt, step)
     }
 
     /// Drops the actions of `history`'s stacks that a write of `cut` reaches ([`cut_stack`]), with their changes.
@@ -4931,11 +4966,11 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
-    /// safe mode. `behind` says that the last step ([`CommandLayer::overlay_step`]) is not in force. A change is staged,
-    /// confirmed, undone and redone only over the overlay it was made for, and only while no other one is behind.
+    /// safe mode. An unavailable file cannot release a protected history entry.
     pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
-        if (&self.desk.overlay, self.desk.behind) != (&digest, behind) {
-            (self.desk.overlay, self.desk.behind) = (digest, behind);
+        let observed = digest.map(|digest| (digest, behind));
+        if self.desk.overlay != observed {
+            self.desk.overlay = observed;
             self.generation += 1;
         }
     }
@@ -4974,9 +5009,20 @@ impl<S: Store> CommandLayer<S> {
         self.desk.approve(reference)
     }
 
-    /// The last change of the customisations in the journal, or its undo or redo.
-    pub fn overlay_step(&self) -> Option<&OverlayStep> {
-        self.desk.last.as_ref()
+    /// Last event changing settings, independently of layout-only actions.
+    pub fn settings_step(&self) -> Option<&OverlayStep> {
+        self.desk.settings.as_ref()
+    }
+
+    /// Last event selecting a layout, including undo and redo.
+    pub fn selection_step(&self) -> Option<&OverlayStep> {
+        self.desk.selection.as_ref()
+    }
+
+    /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
+    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
+    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
     }
 
     /// Whether a step of this run waits for the host to take it.
@@ -5021,7 +5067,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether the next step of the layout history may be taken: always when it does not change the customisations, and
-    /// otherwise only while one of its own two overlays is in force and no earlier step waits to be.
+    /// otherwise as the desk decides for every step of them.
     fn overlay_steps(&self, direction: Direction) -> Result<(), Error> {
         self.stack(History::Layout, direction).last().map_or(Ok(()), |action| self.desk.may_step(*action))
     }
@@ -5267,8 +5313,9 @@ impl<S: Store> CommandLayer<S> {
     /// analysis (LB7.2). Refused, writing nothing, in this order: no reader (`KN5:input.row_not_built`), Jumble on
     /// (`KN5:input.retained_tool_needs_jumble_off`), a reference of another form (`KN5:input.argument_form`), a record
     /// that is missing or holds no value (`KN2:input.named_object_invalid`), a record at another version
-    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), and
-    /// a block the reader refuses (its error).
+    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), a
+    /// block the reader refuses (its error), and a name that is reserved, which a session from before that may hold
+    /// (`KN5:input.argument_form`; [`reserved_name`]).
     fn load_worksheet(
         &mut self,
         caller: &Caller,
@@ -6530,7 +6577,8 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-/// A record name `workspace.set` and `worksheet.save` refuse: a name under `set/`, which only a `set.save` completion
+/// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
+/// refuse before they read anything: a name under `set/`, which only a `set.save` completion
 /// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
 /// customisation writes ([`crate::customisation`]).
@@ -6553,6 +6601,21 @@ fn reserved_name(name: &str) -> Result<(), Error> {
             Err(Error::new(code::ARGUMENT_FORM, format!("a name under `{prefix}` is reserved; only `{row}` writes it")))
         }
         None => Ok(()),
+    }
+}
+
+/// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
+fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if filter::is_reserved_filter_record(name) {
+        return filter::filter_record_owner_allows(&transaction.row, name);
+    }
+    if solving::reserved(name) {
+        return solving::row(&transaction.row);
+    }
+    let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
+    match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
+        Some((_, row)) => transaction.row == row,
+        None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
 }
 
