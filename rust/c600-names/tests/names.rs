@@ -1426,3 +1426,36 @@ fn n1_05_nearest_first_corner_order_matches_retained_geometry() {
     assert_eq!(n.display(Object::Piece(22)).as_deref(), Some("O10.C1.ab"));
     assert_eq!(n.display(Object::Piece(162)).as_deref(), Some("O10.C1.ba"));
 }
+
+#[test]
+fn n1_06_malformed_old_shell_does_not_say_write_none() {
+    let f = fixture();
+    let n = &f.names;
+    let empty_shell_hint = FilterRefusal::OldWord("old word shell with depth 16 to 30 selects nothing; write none");
+
+    // Well-formed old shell calls with a valid 0-based cell (0..600), depth 16..=30, and closing `)`:
+    // 0.4 accepts them as selecting nothing, so the "write none" hint is true.
+    for valid in ["shell(C3, 16)", "shell(3, 30)", "shell(C000, 16)", "shell(c599, 25)", "shell(C3, 016)", "shell(C3, 16) & O30"] {
+        assert_eq!(n.read_filter(valid, None), Err(empty_shell_hint.clone()), "valid old shell `{valid}`");
+        assert!(n.translate_filter(valid).is_ok(), "0.4 translates `{valid}`");
+    }
+
+    // Malformed old shell calls (invalid/out-of-range cell, missing `)`, extra arguments, or depth outside 16..=30):
+    // 0.4 refuses these, so advising "write none" is wrong; they must get the general counts-from-zero refusal.
+    for (malformed, expected_cell) in [
+        ("shell(C600, 16)", None),
+        ("shell(C999, 20)", None),
+        ("shell(foo, 16)", None),
+        ("shell(C3, 16", Some(("C3".to_owned(), 3))),
+        ("shell(C3, 16, 1)", Some(("C3".to_owned(), 3))),
+        ("shell(C3, 16 foo)", Some(("C3".to_owned(), 3))),
+        ("shell(C3, 31)", Some(("C3".to_owned(), 3))),
+    ] {
+        assert_eq!(
+            n.read_filter(malformed, None),
+            Err(FilterRefusal::CountsFromZero { old: "shell".to_owned(), new: "layer", cell: expected_cell }),
+            "malformed old shell `{malformed}` must not suggest `write none`"
+        );
+        assert_eq!(n.translate_filter(malformed), Err(OldFilterRefusal::NotOld), "0.4 refuses `{malformed}`");
+    }
+}

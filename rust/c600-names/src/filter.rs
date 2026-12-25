@@ -274,14 +274,20 @@ fn tokens(text: &str) -> Result<Vec<Token<'_>>, FilterRefusal> {
 
 /// What 0.4 called a thing that has another spelling now.
 fn old_word(word: &str, argument: Option<&str>, depth: Option<&str>) -> Option<FilterRefusal> {
+    let cell = argument.and_then(|typed| {
+        let number = typed.strip_prefix(['c', 'C']).unwrap_or(typed);
+        let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+        number.parse().ok().filter(|&cell| digits && cell < POLES).map(|cell| (typed.to_owned(), cell))
+    });
     let small = word.to_ascii_lowercase();
     let new = match small.as_str() {
         "cap" => "cap_of",
         "shell" => {
-            if depth
-                .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|d| d.parse::<usize>().ok())
-                .is_some_and(|d| (LAST_LAYER + 1..=LAST_SHELL).contains(&d))
+            if cell.is_some()
+                && depth
+                    .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|d| d.parse::<usize>().ok())
+                    .is_some_and(|d| (LAST_LAYER + 1..=LAST_SHELL).contains(&d))
             {
                 return Some(FilterRefusal::OldWord("old word shell with depth 16 to 30 selects nothing; write none"));
             }
@@ -299,11 +305,6 @@ fn old_word(word: &str, argument: Option<&str>, depth: Option<&str>) -> Option<F
         "position" => return Some(FilterRefusal::OldWord("write the name of the place")),
         _ => return None,
     };
-    let cell = argument.and_then(|typed| {
-        let number = typed.strip_prefix(['c', 'C']).unwrap_or(typed);
-        let digits = number.bytes().all(|b| b.is_ascii_digit());
-        number.parse().ok().filter(|&cell| digits && cell < POLES).map(|cell| (typed.to_owned(), cell))
-    });
     Some(FilterRefusal::CountsFromZero { old: word.to_owned(), new, cell })
 }
 
@@ -386,7 +387,7 @@ impl<'r> Reader<'r> {
             other => return Err(FilterRefusal::Unexpected(other.text().to_owned())),
         };
         let (argument, depth) = match self.tokens.get(self.at..) {
-            Some([Token::Sign("("), argument, Token::Sign(","), depth, ..]) => {
+            Some([Token::Sign("("), argument, Token::Sign(","), depth, Token::Sign(")"), ..]) => {
                 (Some(argument.text()), Some(depth.text()))
             }
             Some([Token::Sign("("), argument, ..]) => (Some(argument.text()), None),

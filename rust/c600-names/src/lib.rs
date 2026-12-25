@@ -191,6 +191,30 @@ impl Names {
         &self.exact.model.model_id
     }
 
+    /// Approximate bytes held directly by this `Names` instance (struct plus owned table and string capacities,
+    /// excluding the shared `Kernel` and `Context` behind `Arc`). Includes the 0.4 address tables once built.
+    pub fn memory_bytes(&self) -> usize {
+        let regions_vec = self.regions.capacity() * std::mem::size_of::<Region>();
+        let regions_strings: usize = self.regions.iter().map(|r| r.letters.capacity()).sum();
+        let map_buckets = self.region_of.capacity() * (std::mem::size_of::<((usize, String), usize)>() + 1);
+        let map_strings: usize = self.region_of.keys().map(|(_, s)| s.capacity()).sum();
+        let orbits_vec = self.orbits.capacity() * std::mem::size_of::<Orbit>();
+        let orbit_groups: usize = self.orbits.iter().map(|o| o.groups.capacity() * std::mem::size_of::<usize>()).sum();
+        let old = self
+            .old_addresses
+            .get()
+            .and_then(|res| res.as_ref().ok())
+            .map_or(0, old_address::OldAddresses::heap_bytes);
+        std::mem::size_of::<Self>()
+            + regions_vec
+            + regions_strings
+            + map_buckets
+            + map_strings
+            + orbits_vec
+            + orbit_groups
+            + old
+    }
+
     /// The full form, for the inspector, a card or a first mention: `C14 (φ³, φ, 0, 1/φ)`, `O30 (2, 16)`,
     /// `O30.C3.bad`, `@O30.C3.bad`, `@O30.C3.bad:C20`. `None` for an id out of range.
     pub fn display(&self, object: Object) -> Option<String> {

@@ -64,6 +64,17 @@ pub(crate) struct OldAddresses {
     address_regions: HashMap<(String, String), usize>,
 }
 
+impl OldAddresses {
+    /// Approximate heap bytes owned by the 0.4 lookup tables (HashMap buffers and key String allocations).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let cell_buckets = self.cell_addresses.capacity() * (std::mem::size_of::<(String, usize)>() + 1);
+        let cell_strings: usize = self.cell_addresses.keys().map(String::capacity).sum();
+        let region_buckets = self.address_regions.capacity() * (std::mem::size_of::<((String, String), usize)>() + 1);
+        let region_strings: usize = self.address_regions.keys().map(|(a, b)| a.capacity() + b.capacity()).sum();
+        cell_buckets + cell_strings + region_buckets + region_strings
+    }
+}
+
 /// 0.4 pole coordinate spelling (`φ−1`, `−(φ−1)`, `−(φ+2)`, etc., matching `mathematical_names.py`).
 fn old_coordinate(x: &Q5) -> Option<String> {
     const VALUES: [(i64, i64, i64, &str); 8] = [
