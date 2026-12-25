@@ -82,6 +82,7 @@ pub struct JournalStore(Arc<Mutex<Inner>>, Option<SessionDisk>);
 pub(crate) struct Inner {
     journal: journal::Store,
     source: Option<crate::disk::BackupFiles>,
+    opening: Option<PendingOpen>,
     held: Held,
     /// An append whose fate was unknown: the journal is read again before anything relies on what it holds.
     unsettled: bool,
@@ -419,7 +420,7 @@ impl JournalStore {
         }
         opened.settle().map_err(io)?;
         let (held, synced, notes) = (Held::default(), BTreeSet::new(), notes::End::Whole);
-        let inner = Inner { journal: opened.store, source, held, unsettled: false, synced, notes };
+        let inner = Inner { opening: None, journal: opened.store, source, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -431,7 +432,7 @@ impl JournalStore {
         let disk = SessionDisk::lock_disk(fresh.disk())?;
         let journal = journal::Store::fresh(Box::new(disk));
         let (held, synced, notes) = (Held::default(), BTreeSet::new(), notes::End::Held(Vec::new()));
-        let inner = Inner { journal, source: None, held, unsettled: false, synced, notes };
+        let inner = Inner { opening: None, journal, source: None, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -445,7 +446,7 @@ impl JournalStore {
         let mut store = opened.store;
         let held = load(&mut store, opened.records, opened.damaged)?;
         let (synced, notes) = (BTreeSet::new(), notes::End::Open);
-        let inner = Inner { journal: store, source, held, unsettled: false, synced, notes };
+        let inner = Inner { opening: None, journal: store, source, held, unsettled: false, synced, notes };
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
@@ -453,7 +454,8 @@ impl JournalStore {
     /// supply another session's disk when requesting the opening undo.
     pub fn open_pending(opening: PendingOpen) -> Result<Self, Error> {
         let disk = opening.disk.clone();
-        let mut store = Self::open(Box::new(opening))?;
+        let mut store = Self::open(Box::new(opening.clone()))?;
+        store.inner().opening = Some(opening);
         store.1 = Some(disk);
         Ok(store)
     }
@@ -698,7 +700,10 @@ impl Store for JournalStore {
     }
 
     fn hand_out(&mut self, lines: &[u8], anew: bool) -> bool {
-        self.inner().hand_out(lines, anew)
+        let mut inner = self.inner();
+        // Replacement as well as append changes the evidence beside this prefix.
+        inner.held.prefix.notes_revision += 1;
+        inner.hand_out(lines, anew)
     }
 
     fn handed_out(&mut self, limit: usize) -> Vec<u8> {
@@ -709,7 +714,52 @@ impl Store for JournalStore {
 /// [`JournalStore::history_reader`]'s reader: the store's [`Reopen::history`] on the same journal, and nothing else.
 pub struct HistoryReader(Arc<Mutex<Inner>>);
 
+/// A settled opening and its exact journal, note and handed-out evidence generation.
+/// No files are opened while taking this token. It cannot keep a session locked.
+#[derive(Clone)]
+pub struct Basis {
+    opening: std::sync::Weak<Mutex<Inner>>,
+    end: u64,
+    digest: [u8; 32],
+    revision: u64,
+}
+impl Basis {
+    pub(crate) fn matches(&self, reader: &HistoryReader, prefix: &Prefix) -> bool {
+        self.opening.ptr_eq(&Arc::downgrade(&reader.0))
+            && prefix.pending_note.is_none()
+            && (self.end, self.revision) == (prefix.end, prefix.notes_revision)
+            && self.digest == prefix.digests.clone().finish()
+    }
+}
 impl HistoryReader {
+    pub fn basis(&self) -> Result<Basis, Error> {
+        let prefix = self.prefix()?;
+        if prefix.pending_note.is_some() {
+            return Err(Error::new(c600_command::code::LANE_FULL, "action note pending"));
+        }
+        Ok(Basis {
+            opening: Arc::downgrade(&self.0),
+            end: prefix.end,
+            digest: prefix.digests.finish(),
+            revision: prefix.notes_revision,
+        })
+    }
+
+    pub(crate) fn recovery_folder(&self) -> Result<std::path::PathBuf, Error> {
+        let inner = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if inner.opening.as_ref().is_some_and(|p| p.pending().is_some())
+            || inner.held.genesis.as_ref().is_none_or(|g| g.profile != Profile::Solving)
+        {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, "recovery needs an accepted solve"));
+        }
+        inner
+            .source
+            .as_ref()
+            .and_then(|s| s.root())
+            .map(std::path::Path::to_owned)
+            .ok_or_else(|| Error::new(code::PERSISTENCE_FORMAT, "no private recovery folder"))
+    }
+
     pub(crate) fn source(&self) -> Result<crate::disk::BackupFiles, Error> {
         self.0
             .lock()

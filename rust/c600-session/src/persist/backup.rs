@@ -12,9 +12,16 @@
 //! Unpack ends at staging. Command replay, accepting a fresh epoch and publishing belong
 //! to the caller, which must refuse read-only recovery.
 
+mod documents;
+mod evidence;
 use super::inventory;
 use crate::disk::BackupFiles;
 use crate::place::{self, Input};
+use crate::{command_store::Basis, HANDED};
+pub(crate) use documents::FILE as DOCUMENT_FILE;
+use documents::ROLE as DOCUMENTS;
+pub use documents::{Snapshot, Tab};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
@@ -107,7 +114,7 @@ impl Stream for File {
     }
 }
 /// A held plain folder. Recheck before giving a file its name.
-pub trait Folder {
+pub trait Folder: Send {
     fn path(&self) -> &Path;
     fn check(&self) -> io::Result<()>;
     fn naming(&self, publish: &mut dyn FnMut() -> Result<()>) -> Result<()>;
@@ -195,7 +202,7 @@ impl BackupDisk for Fs {
         place::outside(&parent, None).map_err(storage)?;
         check(!name.contains(':') && !name.ends_with(['.', ' ']), "invalid destination name")?;
         if place::temporary_name(name) {
-            return Err(bad(format!("reserved temporary file {name}")));
+            return Err(bad("reserved temporary file"));
         }
         place::external_file(&parent.join(name), self.1).map_err(storage)?;
         let files = FsFiles::new(&parent).map_err(storage)?;
@@ -266,6 +273,7 @@ pub struct Backup<'a> {
     disk: &'a dyn BackupDisk,
     chunk: usize,
     drafts: Drafts<'a>,
+    documents: Option<(&'a Snapshot, &'a Basis)>,
     workspace: Option<&'a [u8]>,
     complete: bool,
     #[cfg(feature = "test-hooks")]
@@ -279,6 +287,7 @@ impl<'a> Backup<'a> {
             disk,
             chunk: CHUNK,
             drafts: Drafts::Folder,
+            documents: None,
             workspace: None,
             complete: false,
             #[cfg(feature = "test-hooks")]
@@ -290,6 +299,18 @@ impl<'a> Backup<'a> {
         self.drafts = drafts;
         self.complete = complete;
         self
+    }
+
+    /// Supply all tabs, even when there are none. Never fall back to an exit log.
+    /// Pair with the workspace bytes pinned at the same admission.
+    pub fn documents(mut self, snapshot: &'a Snapshot, basis: &'a Basis) -> Self {
+        self.documents = Some((snapshot, basis));
+        self.complete = true;
+        self
+    }
+
+    fn piece_size(&self) -> usize {
+        self.chunk.min((self.limit("record_decoded") as usize).saturating_sub(12)).max(1)
     }
 
     /// Pin the current workspace envelope in place of the last one saved on disk.
@@ -524,6 +545,7 @@ impl Scan {
                 Record::Session { session, identity: full, epoch, start, orbits, profile } if self.frames == 0 => {
                     identity(full == b.kernel.identity(), "session model")?;
                     check(profile == Profile::Solving && object_name(&start), "session profile or start digest")?;
+                    check(inventory::leaf(&session) == Some(&session), "nonportable session identifier")?;
                     self.session = session;
                     self.start = start.clone();
                     self.end = start.clone();
@@ -678,26 +700,48 @@ impl Scan {
         }
     }
 
-    fn inventory(&self, b: &Backup<'_>, bytes: &[u8]) -> Result<()> {
+    fn inventory(&self, b: &Backup<'_>, bytes: &[u8]) -> Result<(Vec<u8>, bool)> {
         if !self.measuring {
             b.charge("json_depth", codec::depth(bytes) as u64)?;
         }
         let menu = b.menu.ok_or_else(|| Error::new(IDENTITY, "missing menu pin"))?;
-        inventory::read(
+        let stored = inventory::read(
             bytes,
             &self.session,
             &b.kernel.identity().model_id,
             menu.menu_id.as_deref().unwrap(),
             menu.menu_order.as_deref().unwrap(),
         )?;
-        Ok(())
+        let (stored, detached) = inventory::detached(stored)?;
+        Ok((stored.canonical().into_bytes(), detached))
     }
-    fn drafts(&mut self, bytes: &[u8]) -> Result<()> {
-        let docs =
-            crate::documents::read_drafts(bytes).ok_or_else(|| bad("unreadable drafts in saves/session.c600log"))?;
-        check(docs.iter().all(Option::is_some), "unknown document kind in drafts")?;
-        self.drafts = Some(docs.len() as u64);
-        Ok(())
+    // Count v1 drafts by the native reader's rule. Only a log without
+    // local references can also be retained byte for byte in a new carrier.
+    fn drafts(&mut self, log: &c600_log::Log) -> Result<bool> {
+        use c600_log::DocumentIdentity;
+        let mut portable = log.preferences.is_none()
+            && inventory::portable(&log.workspace)
+            && inventory::portable(&log.view)
+            && inventory::portable(&log.layout)
+            && log.extensions.is_empty();
+        let mut count = 0;
+        for doc in &log.documents {
+            let id = match &doc.identity {
+                DocumentIdentity::Path(s) => {
+                    portable = false;
+                    s
+                }
+                DocumentIdentity::Untitled(s) => s,
+            };
+            portable &= inventory::leaf(id) == Some(id);
+            if c600_command::DocumentKind::named(&doc.kind).is_none() {
+                let name = inventory::leaf(id).unwrap_or("untitled");
+                return Err(bad(format!("unknown kind of document {name}")));
+            }
+            count += u64::from(crate::documents::needs_draft(doc));
+        }
+        self.drafts = Some(count);
+        Ok(portable)
     }
     fn note(&mut self, line: &[u8], offset: u64, strict: bool) -> Result<()> {
         if let Some((digest, note)) = Note::read(line) {
@@ -725,6 +769,7 @@ struct Part {
     index: u64,
     blob: Option<Json>,
     offset: u64,
+    tab: usize,
     crc: u32,
     lines: Vec<(u64, usize)>,
 }
@@ -760,8 +805,14 @@ const OMIT: &[&str] = &[
 ];
 const UNSAVED: &str = "other unsaved documents in memory (not confirmed)";
 const SUPERSEDED: &str = "saves/session.c600log (replaced by supplied drafts)";
+const DETACHED: &str = "external document links detached";
+const UNKNOWN_HANDED: &str = "unknown handed evidence";
+const CRASH: &str = "possible interrupted temporary file";
+const OTHER: &str = "unrelated session entries";
 #[derive(Default)]
 struct Disclosure {
+    legacy: bool,
+    documents: bool,
     given: bool,
     complete: bool,
     omitted: BTreeSet<String>,
@@ -769,7 +820,7 @@ struct Disclosure {
 impl Disclosure {
     fn omit(&mut self, name: String) {
         let temporary = place::temporary_name(name.rsplit('/').next().unwrap());
-        self.omitted.insert(if temporary { format!("possible interrupted temporary file {name}") } else { name });
+        self.omitted.insert(if temporary { CRASH } else { OTHER }.into());
     }
     fn excluded(&self) -> Json {
         let mut items: Vec<_> = OMIT.iter().map(|s| Json::text(s)).collect();
@@ -782,15 +833,17 @@ impl Disclosure {
         items.extend(self.omitted.iter().map(|s| Json::text(s)));
         Json::List(items)
     }
-    fn read(payload: &Json) -> Result<Self> {
+    fn read(payload: &Json, legacy: bool) -> Result<Self> {
         let drafts = payload.get("drafts").ok_or_else(|| bad("missing drafts policy"))?;
         let given = match drafts.get("source").and_then(Json::as_text) {
             Some("folder") => false,
             Some("given") => true,
+            Some(DOCUMENTS) if !legacy => true,
             _ => return Err(bad("drafts source")),
         };
         let Some(Json::Bool(complete)) = drafts.get("complete") else { return Err(bad("drafts completeness")) };
-        let mut data = Self { given, complete: *complete, ..Default::default() };
+        let documents = drafts.get("source").and_then(Json::as_text) == Some(DOCUMENTS);
+        let mut data = Self { legacy, documents, given, complete: *complete, ..Default::default() };
         let Some(Json::List(excluded)) = payload.get("excluded") else { return Err(bad("missing exclusions")) };
         for item in excluded.iter().skip(OMIT.len() + usize::from(!complete) + usize::from(given)) {
             let name = item.as_text().ok_or_else(|| bad("excluded file name"))?;
@@ -798,6 +851,7 @@ impl Disclosure {
                 !name.contains(['\\', ':']) && !name.split('/').any(|s| matches!(s, "" | "." | "..")),
                 "private or invalid exclusion",
             )?;
+            check(legacy || matches!(name, DETACHED | UNKNOWN_HANDED | CRASH | OTHER), "unknown exclusion category")?;
             data.omitted.insert(name.to_owned());
         }
         Ok(data)
@@ -882,7 +936,16 @@ impl Plan {
             (
                 "drafts",
                 Json::object([
-                    ("source", Json::text(if self.disclosure.given { "given" } else { "folder" })),
+                    (
+                        "source",
+                        Json::text(if self.disclosure.documents {
+                            DOCUMENTS
+                        } else if self.disclosure.given {
+                            "given"
+                        } else {
+                            "folder"
+                        }),
+                    ),
                     ("documents", number(s.drafts.unwrap_or_default())),
                     ("complete", Json::Bool(self.disclosure.complete)),
                 ]),
@@ -891,7 +954,7 @@ impl Plan {
         ]);
         Json::object([
             ("format", Json::text(KIND)),
-            ("version", Json::Int(1)),
+            ("version", Json::Int(if self.disclosure.legacy { 1 } else { 2 })),
             ("identity", as_json(&identity_json(&b.kernel.identity()))),
             ("payload", payload),
             ("provenance", Json::Null),
@@ -902,6 +965,9 @@ struct Source<'a> {
     journal: Box<dyn Input>,
     inventory: Option<Box<dyn Input + 'a>>,
     drafts: Option<Box<dyn Input + 'a>>,
+    documents: Option<Cow<'a, Snapshot>>,
+    catalogue: Vec<u8>,
+    handed: Vec<u8>,
     notes: Option<Box<dyn Input>>,
     notes_end: u64,
     prefix: Prefix,
@@ -958,6 +1024,11 @@ impl<'a> Source<'a> {
         loop {
             job.check()?;
             let before = reader.prefix()?;
+            if let Some((_, basis)) = b.documents {
+                if !basis.matches(reader, &before) {
+                    return Err(Error::new(code::LANE_FULL, "backup admission changed"));
+                }
+            }
             if let Some(order) = before.pending_note {
                 // An invalid clock can prevent a Store::note call altogether.
                 // Never silently declare the pending write absent or wait forever.
@@ -972,6 +1043,10 @@ impl<'a> Source<'a> {
             }
             let inventory: Option<Box<dyn Input + 'a>> = match b.workspace {
                 Some(bytes) => Some(Box::new(io::Cursor::new(bytes))),
+                None if b.documents.is_some() => {
+                    check(optional(INVENTORY)?.is_none(), "pin the workspace with the open documents")?;
+                    None
+                }
                 None => optional(INVENTORY)?,
             };
             let mut notes = optional(NOTES)?;
@@ -981,11 +1056,21 @@ impl<'a> Source<'a> {
             };
             let mut disclosure =
                 Disclosure { given: matches!(b.drafts, Drafts::Given(_)), complete: b.complete, ..Default::default() };
+            let mut handed = vec![];
+            if let Some(mut file) = optional(HANDED)? {
+                let end = file.seek(SeekFrom::End(0)).map_err(storage)?;
+                let bytes = slice(&mut *file, 0, end.min(evidence::LIMIT as u64) as usize)?;
+                let (lines, unknown) = evidence::filtered(&bytes, job)?;
+                handed = lines;
+                if unknown || end > evidence::LIMIT as u64 {
+                    disclosure.omitted.insert(UNKNOWN_HANDED.into());
+                }
+            }
             let mut saves = None;
             for name in files.names("").map_err(storage)? {
                 job.check()?;
                 match name.as_str() {
-                    JOURNAL | NOTES | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
+                    JOURNAL | NOTES | HANDED | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
                     | "permissions" => (),
                     "saves" | "start" => {
                         if let Some(root) = files.root() {
@@ -1010,6 +1095,7 @@ impl<'a> Source<'a> {
                 }
             }
             let drafts: Option<Box<dyn Input + 'a>> = match b.drafts {
+                _ if b.documents.is_some() => None,
                 Drafts::Given(bytes) => Some(Box::new(io::Cursor::new(bytes))),
                 Drafts::Folder if saves.is_some() || files.root().is_none() => optional(LOG)?,
                 Drafts::Folder => None,
@@ -1021,6 +1107,9 @@ impl<'a> Source<'a> {
             {
                 held.extend(saves);
                 return Ok(Self {
+                    documents: b.documents.map(|(s, _)| Cow::Borrowed(s)),
+                    catalogue: Vec::new(),
+                    handed,
                     files,
                     root,
                     _held: held,
@@ -1047,8 +1136,45 @@ impl<'a> Source<'a> {
         codec::charge("record_decoded", n.into()).map_err(refusal)?;
         slice(&mut *file, 0, n as usize)
     }
+    // One preparation path for the live meter and the actual writer. The native
+    // reader charges *stored* bytes. Large logs contribute their documents only.
+    fn prepare(&mut self, b: &Backup<'_>, s: &mut Scan, job: &Job<'_>) -> Result<()> {
+        s.drafts = None;
+        check(!s.needs_inventory || self.inventory.is_some(), "missing session inventory")?;
+        if let Some(file) = &mut self.inventory {
+            job.check()?;
+            let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
+            inventory::size(n as usize)?;
+            let (data, detached) = s.inventory(b, &slice(&mut **file, 0, n as usize)?)?;
+            if detached {
+                self.disclosure.omitted.insert(DETACHED.into());
+            }
+            self.inventory = Some(Box::new(io::Cursor::new(data)));
+        }
+        if let Some(file) = &mut self.drafts {
+            job.check()?;
+            let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
+            codec::charge("record_stored", n.into()).map_err(refusal)?;
+            let data = slice(&mut **file, 0, n as usize)?;
+            let log = c600_log::read(&data).map_err(|_| bad("unreadable session drafts"))?;
+            if !s.drafts(&log)? || n > b.limit("record_decoded") {
+                self.documents = Some(Cow::Owned(Snapshot::from_log(log)?));
+                self.drafts = None;
+            }
+        }
+        if let Some(docs) = &self.documents {
+            self.catalogue = docs.catalogue(job, b.piece_size())?;
+            s.drafts = Some(docs.tabs.len() as u64);
+            self.disclosure.documents = true;
+            self.disclosure.given = true;
+            if docs.tabs.iter().any(|d| d.name.is_some()) {
+                self.disclosure.omitted.insert(DETACHED.into());
+            }
+        }
+        Ok(())
+    }
     fn plan(&mut self, b: &Backup<'_>, job: &mut Job<'_>) -> Result<(Plan, Json)> {
-        let mut plan = Plan { disclosure: std::mem::take(&mut self.disclosure), ..Default::default() };
+        let mut plan = Plan::default();
         let mut s = Scan::new();
         let mut at = 0;
         let mut index = 0;
@@ -1073,7 +1199,7 @@ impl<'a> Source<'a> {
         for name in self.files.names("objects").map_err(storage)? {
             job.check()?;
             if !s.objects.contains_key(&name) && !object_name(&name) {
-                plan.disclosure.omit(format!("objects/{name}"));
+                self.disclosure.omit(format!("objects/{name}"));
             }
         }
         for name in s.objects.keys() {
@@ -1082,14 +1208,24 @@ impl<'a> Source<'a> {
             s.object(b, name, &bytes)?;
             plan.capture(b, Part::new(OBJECT, 0, 0), &bytes, job)?;
         }
-        check(!s.needs_inventory || self.inventory.is_some(), "missing session inventory")?;
+        self.prepare(b, &mut s, job)?;
+        plan.disclosure = std::mem::take(&mut self.disclosure);
+        if !self.handed.is_empty() {
+            plan.capture(b, Part::new(HANDED, 0, 0), &self.handed, job)?;
+        }
+        if let Some(docs) = &self.documents {
+            docs.parts(&self.catalogue, b.piece_size(), |i, tab, offset, data| {
+                let mut p = Part::new(DOCUMENTS, i, offset as u64);
+                p.tab = tab;
+                plan.capture(b, p, &documents::part(i, data), job)
+            })?;
+        }
         if let Some(file) = &mut self.inventory {
             job.check()?;
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             b.charge("record_decoded", n)?;
             inventory::size(n as usize)?;
             let bytes = slice(&mut **file, 0, n as usize)?;
-            s.inventory(b, &bytes)?;
             plan.capture(b, Part::new(INVENTORY, 0, 0), &bytes, job)?;
         }
         if let Some(file) = &mut self.drafts {
@@ -1097,7 +1233,6 @@ impl<'a> Source<'a> {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             b.charge("record_decoded", n)?;
             let bytes = slice(&mut **file, 0, n as usize)?;
-            s.drafts(&bytes)?;
             plan.capture(b, Part::new(DRAFTS, 0, 0), &bytes, job)?;
         }
         if let Some(file) = &mut self.notes {
@@ -1191,6 +1326,16 @@ impl<'a> Source<'a> {
             let bytes = match p.role.as_str() {
                 JOURNAL => slice(self.journal.as_mut(), p.offset, size)?,
                 OBJECT => self.object(b, p.decoded())?,
+                HANDED => self.handed.clone(),
+                DOCUMENTS => {
+                    let data = if p.index == 0 {
+                        &self.catalogue[..]
+                    } else {
+                        let data = &self.documents.as_ref().unwrap().tabs[p.tab].contents;
+                        &data[p.offset as usize..][..size - 12]
+                    };
+                    documents::part(p.index, data)
+                }
                 DRAFTS => slice(self.drafts.as_mut().unwrap().as_mut(), 0, size)?,
                 INVENTORY => slice(self.inventory.as_mut().unwrap().as_mut(), 0, size)?,
                 NOTES => lines(self.notes.as_mut().unwrap().as_mut(), &p.lines)?,
@@ -1206,6 +1351,13 @@ impl<'a> Source<'a> {
     }
 }
 
+fn member_name(name: &str) -> &str {
+    if name.strip_prefix("objects/").is_some_and(object_name) || inventory::leaf(name) == Some(name) {
+        name
+    } else {
+        "[nonportable name]"
+    }
+}
 fn header(
     file: &mut dyn Stream,
     dir: &mut zip::Directory,
@@ -1222,7 +1374,9 @@ fn header(
     let name = String::from_utf8(name).map_err(|_| bad("invalid member name"))?;
     check(seen.insert(name.clone()), "duplicate ZIP member")?;
     if name != expected {
-        check(name.strip_prefix("objects/").is_some_and(object_name), "foreign ZIP member")?;
+        if !name.strip_prefix("objects/").is_some_and(object_name) {
+            return Err(bad(format!("foreign ZIP member {}", member_name(&name))));
+        }
         return Err(bad(format!("missing or reordered ZIP member {expected}")));
     }
     let canonical = dir.push(&name, size, crc);
@@ -1248,7 +1402,8 @@ impl Plan {
         let manifest = codec::read_canonical(&bytes).map_err(refusal)?;
         b.digits(&manifest)?;
         check(manifest.get("format").and_then(Json::as_text) == Some(KIND), "foreign manifest")?;
-        if manifest.get("version") != Some(&Json::Int(1)) {
+        let legacy = manifest.get("version") == Some(&Json::Int(1));
+        if !legacy && manifest.get("version") != Some(&Json::Int(2)) {
             return Err(Error::new(VERSION, "backup version"));
         }
         identity(manifest.get("identity") == Some(&as_json(&identity_json(&b.kernel.identity()))), "manifest model")?;
@@ -1257,13 +1412,17 @@ impl Plan {
         let Some(Json::List(members)) = payload.get("members") else { return Err(bad("missing manifest members")) };
         b.charge("bundle_members", members.len() as u64)?;
         job.report(phase, 1)?;
-        let mut plan = Plan { disclosure: Disclosure::read(payload)?, ..Default::default() };
+        let mut plan = Plan { disclosure: Disclosure::read(payload, legacy)?, ..Default::default() };
         for row in members {
             job.check()?;
             let field = |key| row.get(key).and_then(Json::as_text).ok_or_else(|| bad("member descriptor"));
             let name = field("name")?;
             let role = field("role")?;
-            check(matches!(role, JOURNAL | OBJECT | INVENTORY | NOTES | DRAFTS), "foreign member role")?;
+            if !(matches!(role, JOURNAL | OBJECT | INVENTORY | NOTES | DRAFTS)
+                || !legacy && matches!(role, HANDED | DOCUMENTS))
+            {
+                return Err(bad(format!("foreign member {} ({})", member_name(name), member_name(role))));
+            }
             let blob = row.get("blob").ok_or_else(|| bad("missing BlobRef"))?;
             let hash = |key| {
                 blob.get(key)
@@ -1298,7 +1457,19 @@ impl Plan {
         if len > expected {
             let mut marker = [0; 4];
             exact(file, &mut marker, "directory")?;
-            check(marker != *b"PK\x03\x04", "surplus ZIP member")?;
+            if marker == *b"PK\x03\x04" {
+                let mut header = [0; 30];
+                header[..4].copy_from_slice(&marker);
+                exact(file, &mut header[4..], "surplus ZIP member")?;
+                let (len, _, _) = zip::local_fields(&header);
+                check(len <= 72, "over-long surplus member name")?;
+                let mut name = vec![0; len];
+                exact(file, &mut name, "surplus member name")?;
+                return Err(bad(format!(
+                    "surplus ZIP member {}",
+                    member_name(std::str::from_utf8(&name).unwrap_or(""))
+                )));
+            }
             return Err(bad("trailing ZIP bytes"));
         }
         check(len == expected, "truncated ZIP directory")?;
@@ -1316,7 +1487,8 @@ impl Plan {
         mut stage: Option<&mut Stage<'_>>,
         job: &mut Job<'_>,
         phase: Phase,
-    ) -> Result<()> {
+        mut recovery: Option<&mut dyn Input>,
+    ) -> Result<Snapshot> {
         let mut s = Scan::new();
         let mut parts: Vec<_> = self.parts.values().collect();
         parts.sort_by_key(|p| {
@@ -1333,6 +1505,7 @@ impl Plan {
         let mut next: BTreeMap<&str, u64> = BTreeMap::new();
         let mut objects = BTreeSet::new();
         let mut note_bytes = 0;
+        let mut docs = documents::Decoder::default();
         for (i, p) in parts.into_iter().enumerate() {
             job.check()?;
             let index = next.entry(&p.role).or_default();
@@ -1344,10 +1517,15 @@ impl Plan {
             *index += 1;
             let stored = slice(file, p.offset, count(p.blob(), "stored_bytes")? as usize)?;
             digest(crc32(&stored) == p.crc, "member CRC")?;
-            let bytes = codec::read_blob(p.blob(), &stored).map_err(refusal)?;
+            let mut bytes = codec::read_blob(p.blob(), &stored).map_err(refusal)?;
             drop(stored);
             let name = match p.role.as_str() {
                 JOURNAL => {
+                    if let Some(input) = recovery.as_mut() {
+                        let mut live = vec![0; bytes.len()];
+                        exact(*input, &mut live, "selected journal prefix")?;
+                        digest(live == bytes, "foreign recovery journal")?;
+                    }
                     s.frames(b, &bytes, job)?;
                     JOURNAL.to_owned()
                 }
@@ -1367,14 +1545,49 @@ impl Plan {
                     )?;
                     NOTES.to_owned()
                 }
+                HANDED => {
+                    check(
+                        p.index == 0 && !bytes.is_empty() && bytes.len() <= evidence::LIMIT,
+                        "invalid handed evidence size",
+                    )?;
+                    let (lines, unknown) = evidence::filtered(&bytes, job)?;
+                    check(!unknown && lines == bytes, "unknown or nonportable handed evidence")?;
+                    HANDED.to_owned()
+                }
+                DOCUMENTS => {
+                    check(self.disclosure.documents, "unexpected document snapshot")?;
+                    docs.push(&bytes, recovery.is_some())?;
+                    DOCUMENT_FILE.to_owned()
+                }
                 DRAFTS => {
-                    check(p.index == 0, "duplicate drafts")?;
-                    s.drafts(&bytes)?;
+                    check(p.index == 0 && !self.disclosure.documents, "duplicate drafts")?;
+                    let log = c600_log::read(&bytes).map_err(|_| bad("invalid drafts"))?;
+                    if !s.drafts(&log)? {
+                        check(self.disclosure.legacy, "nonportable draft metadata")?;
+                        let snapshot = Snapshot::from_log(log)?;
+                        let catalog = snapshot.catalogue(job, b.piece_size())?;
+                        snapshot.parts(&catalog, b.piece_size(), |i, _, _, data| {
+                            job.check()?;
+                            if let Some(dest) = &mut stage {
+                                dest.member(DOCUMENT_FILE, &documents::part(i, data), &s)?;
+                            }
+                            Ok(())
+                        })?;
+                        job.report(phase, i + 2)?;
+                        continue;
+                    }
                     LOG.to_owned()
                 }
                 INVENTORY => {
                     check(p.index == 0, "duplicate inventory")?;
-                    s.inventory(b, &bytes)?;
+                    let (data, detached) = s.inventory(b, &bytes)?;
+                    if !self.disclosure.legacy {
+                        check(
+                            data == bytes && (!detached || self.disclosure.omitted.contains(DETACHED)),
+                            "nonportable inventory",
+                        )?;
+                    }
+                    bytes = data;
                     INVENTORY.to_owned()
                 }
                 _ => unreachable!(),
@@ -1387,6 +1600,14 @@ impl Plan {
         check(s.frames > 0, "missing journal")?;
         check(objects.len() == s.objects.len(), "missing record object")?;
         check(!s.needs_inventory || next.contains_key(INVENTORY), "missing session inventory")?;
+        if self.disclosure.documents {
+            docs.finish()?;
+            check(
+                !docs.snapshot.tabs.iter().any(|d| d.name.is_some()) || self.disclosure.omitted.contains(DETACHED),
+                "missing document detachment",
+            )?;
+            s.drafts = Some(docs.snapshot.tabs.len() as u64);
+        }
         check(!self.disclosure.given || s.drafts.is_some(), "missing supplied drafts")?;
         let actual = self.manifest(b, &s);
         let payload = manifest.get("payload").unwrap();
@@ -1401,7 +1622,8 @@ impl Plan {
         if let Some(dest) = stage {
             dest.finish()?
         }
-        job.check()
+        job.check()?;
+        Ok(docs.snapshot)
     }
 }
 
@@ -1414,6 +1636,7 @@ struct Stage<'a> {
     made: Vec<(PathBuf, bool)>,
     journal: Option<Box<dyn Stream>>,
     notes: Option<Box<dyn Stream>>,
+    documents: Option<Box<dyn Stream>>,
     held: Vec<Box<dyn Folder>>,
     first: Option<Vec<u8>>,
 }
@@ -1428,6 +1651,7 @@ impl<'a> Stage<'a> {
             root,
             journal: None,
             notes: None,
+            documents: None,
             held,
             first: None,
         })
@@ -1442,6 +1666,7 @@ impl<'a> Stage<'a> {
             made: vec![],
             journal: None,
             notes: None,
+            documents: None,
             held: vec![],
             first: None,
         })
@@ -1468,7 +1693,7 @@ impl<'a> Stage<'a> {
             let payload = journal::whole(bytes).ok_or_else(|| bad("missing genesis"))?;
             self.first = Some(bytes[..payload.len() + journal::FRAMING].to_vec());
         }
-        if name == LOG {
+        if name == LOG || name == DOCUMENT_FILE && bytes.starts_with(&0u64.to_le_bytes()) {
             self.directory("saves")?
         }
         if s.opening && name.strip_prefix("objects/") == Some(s.start.as_str()) {
@@ -1486,7 +1711,7 @@ impl<'a> Stage<'a> {
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         if let Some(fresh) = self.owner {
             return match name {
-                JOURNAL | NOTES => fresh.piece(name, bytes),
+                JOURNAL | NOTES | DOCUMENT_FILE => fresh.piece(name, bytes),
                 _ => fresh.file(name, bytes),
             }
             .map_err(storage);
@@ -1494,6 +1719,7 @@ impl<'a> Stage<'a> {
         let slot = match name {
             JOURNAL => Some(&mut self.journal),
             NOTES => Some(&mut self.notes),
+            DOCUMENT_FILE => Some(&mut self.documents),
             _ => None,
         };
         let path = self.root.join(name);
@@ -1516,7 +1742,7 @@ impl<'a> Stage<'a> {
         if let Some(fresh) = self.owner {
             return fresh.finish_restore().map_err(storage);
         }
-        for f in [self.journal.take(), self.notes.take()].into_iter().flatten() {
+        for f in [self.journal.take(), self.notes.take(), self.documents.take()].into_iter().flatten() {
             f.sync().map_err(storage)?
         }
         for folder in self.held.iter().rev() {
@@ -1527,6 +1753,7 @@ impl<'a> Stage<'a> {
     fn cleanup(&mut self, mut error: Error) -> Error {
         self.journal = None;
         self.notes = None;
+        self.documents = None;
         self.held.clear();
         for (path, dir) in self.made.drain(..).rev() {
             if let Err(e) = self.disk.remove(&path, dir) {
@@ -1595,8 +1822,23 @@ impl Backup<'_> {
         self.validate()?;
         let phase = if stage.is_some() { Phase::Unpack } else { Phase::Verify };
         job.report(phase, 0)?;
-        let (plan, manifest) = Plan::read(self, file, job, phase)?;
-        plan.verify(self, file, &manifest, stage, job, phase)?;
+        let (mut plan, mut manifest) = Plan::read(self, file, job, phase)?;
+        plan.verify(self, file, &manifest, stage, job, phase, None)?;
+        if plan.disclosure.legacy {
+            // Older manifests listed arbitrary local entries. Never pass those
+            // strings on to the caller, even when the old archive is valid.
+            for name in std::mem::take(&mut plan.disclosure.omitted) {
+                plan.disclosure.omit(name);
+            }
+            if plan.parts.values().any(|p| matches!(p.role.as_str(), INVENTORY | DRAFTS)) {
+                plan.disclosure.omitted.insert(DETACHED.into());
+            }
+            if let Json::Object(top) = &mut manifest {
+                if let Some(Json::Object(payload)) = top.get_mut("payload") {
+                    payload.insert("excluded".into(), plan.disclosure.excluded());
+                }
+            }
+        }
         Ok(manifest)
     }
     /// Read back a complete carrier, without creating a session.
@@ -1631,13 +1873,68 @@ impl Backup<'_> {
         decide: impl FnOnce() -> bool,
     ) -> Publication {
         let mut job = Job { progress, stop };
-        self.publish(reader, folder, destination, &mut job, decide).unwrap_or_else(Publication::NotPublished)
+        self.publish(reader, folder, destination, None, &mut job, decide).unwrap_or_else(Publication::NotPublished)
+    }
+
+    pub(crate) fn write_reserved(
+        &self,
+        reader: &HistoryReader,
+        folder: &Path,
+        reservation: (PathBuf, Box<dyn Folder>),
+        progress: &mut dyn FnMut(Progress),
+        stop: &AtomicBool,
+        decide: impl FnOnce() -> bool,
+    ) -> Publication {
+        let (path, held) = reservation;
+        self.publish(reader, folder, &path, Some(held), &mut Job { progress, stop }, decide)
+            .unwrap_or_else(Publication::NotPublished)
+    }
+
+    // Only the document service can supply the fresh stream inside its locked
+    // saves directory. No path argument can redirect a public backup there.
+    pub(crate) fn checkpoint(
+        &self,
+        reader: &HistoryReader,
+        folder: &Path,
+        out: &mut dyn Stream,
+        progress: &mut dyn FnMut(Progress),
+        stop: &AtomicBool,
+    ) -> Result<String> {
+        self.validate()?;
+        let mut job = Job { progress, stop };
+        job.report(Phase::Capture, 0)?;
+        let mut source = Source::open(self, reader, folder, &job)?;
+        let (plan, manifest) = source.plan(self, &mut job)?;
+        source.emit(self, &plan, &manifest, out, &mut job)?;
+        digest(self.read(out, None, &mut job)? == manifest, "checkpoint readback")?;
+        Ok(sha256_hex(&canonical(&manifest)))
+    }
+
+    /// A later epoch or later actions may follow this exact journal prefix.
+    /// Only the selected texts are read back. The journal is never replaced.
+    pub(crate) fn recover(
+        &self,
+        reader: &HistoryReader,
+        path: &Path,
+        commitment: &str,
+        stop: &AtomicBool,
+    ) -> Result<Snapshot> {
+        self.validate()?;
+        let mut job = Job { progress: &mut |_| {}, stop };
+        job.check()?;
+        let mut file = self.disk.open(path).map_err(storage)?;
+        let (plan, manifest) = Plan::read(self, file.as_mut(), &mut job, Phase::Verify)?;
+        digest(sha256_hex(&canonical(&manifest)) == commitment, "selected recovery digest")?;
+        check(plan.disclosure.documents && plan.disclosure.complete, "incomplete recovery generation")?;
+        let mut journal = reader.source()?.open(JOURNAL, self.disk.single()).map_err(storage)?;
+        plan.verify(self, file.as_mut(), &manifest, None, &mut job, Phase::Verify, Some(journal.as_mut()))
     }
     fn publish(
         &self,
         reader: &HistoryReader,
         folder: &Path,
         destination: &Path,
+        reserved: Option<Box<dyn Folder>>,
         job: &mut Job<'_>,
         decide: impl FnOnce() -> bool,
     ) -> Result<Publication> {
@@ -1646,7 +1943,10 @@ impl Backup<'_> {
         if !folder.as_os_str().is_empty() {
             check(!destination.starts_with(folder), "destination inside session")?;
         }
-        let held = self.disk.reserve(destination)?;
+        let held = match reserved {
+            Some(held) => held,
+            None => self.disk.reserve(destination)?,
+        };
         let parent = held.path();
         let destination = parent.join(destination.file_name().ok_or_else(|| bad("no destination name"))?);
         let mut source = Source::open(self, reader, folder, job)?;
@@ -1909,23 +2209,14 @@ impl Tail {
         }
     }
 }
+// Only a held, unchanged file can reuse measured native draft metadata.
+// A supplied slice has no filesystem stamp, even at the same address and length.
 #[derive(Default)]
 struct Sidecar {
     stamp: Option<c600_platform::legacy::EntryMetadata>,
-    value: u64,
-}
-impl Sidecar {
-    fn measure(&mut self, file: &mut dyn Input, n: u64, measure: impl FnOnce(&[u8]) -> Result<u64>) -> Result<u64> {
-        let stamp = file.stamp().map_err(storage)?;
-        if stamp.is_none() || stamp != self.stamp {
-            self.value = measure(&slice(file, 0, n as usize)?)?;
-            self.stamp = stamp;
-        }
-        Ok(self.value)
-    }
+    count: u64,
 }
 struct Index {
-    inventory: Sidecar,
     drafts: Sidecar,
     scan: Scan,
     sizes: Sizes,
@@ -1942,7 +2233,6 @@ struct Index {
 impl Index {
     fn new() -> Self {
         Self {
-            inventory: Sidecar::default(),
             drafts: Sidecar::default(),
             scan: Scan { measuring: true, ..Scan::new() },
             sizes: Sizes::default(),
@@ -2060,29 +2350,33 @@ impl Index {
         let mut depth = s.depth;
         let mut inventory_bytes = None;
         job.check()?;
-        check(!s.needs_inventory || src.inventory.is_some(), "missing session inventory")?;
+        let stamp = src.drafts.as_ref().map(|f| f.stamp()).transpose().map_err(storage)?.flatten();
+        let cached = if stamp.is_some() && stamp == self.drafts.stamp { src.drafts.take() } else { None };
+        src.prepare(b, s, job)?;
+        if cached.is_some() {
+            src.drafts = cached;
+            s.drafts = Some(self.drafts.count);
+        } else if src.drafts.is_some() {
+            self.drafts = Sidecar { stamp, count: s.drafts.unwrap() };
+        }
         if let Some(file) = &mut src.inventory {
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             inventory_bytes = Some(n);
-            if n <= inventory::MAX_BYTES as u64 {
-                depth = depth.max(self.inventory.measure(file.as_mut(), n, |bytes| {
-                    s.inventory(b, bytes)?;
-                    Ok(codec::depth(bytes) as u64)
-                })?);
-            }
+            depth = depth.max(codec::depth(&slice(&mut **file, 0, n as usize)?) as u64);
             sizes.add(INVENTORY, 0, n);
         }
-        job.check()?;
-        s.drafts = None;
         if let Some(file) = &mut src.drafts {
-            let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
-            if n <= codec::bounds("record_decoded").1 {
-                s.drafts = Some(self.drafts.measure(file.as_mut(), n, |bytes| {
-                    s.drafts(bytes)?;
-                    Ok(s.drafts.unwrap())
-                })?);
-            }
-            sizes.add(DRAFTS, 0, n);
+            sizes.add(DRAFTS, 0, file.seek(SeekFrom::End(0)).map_err(storage)?);
+        }
+        if !src.handed.is_empty() {
+            sizes.add(HANDED, 0, src.handed.len() as u64);
+        }
+        if let Some(docs) = &src.documents {
+            docs.parts(&src.catalogue, b.piece_size(), |i, _, _, data| {
+                job.check()?;
+                sizes.add(DOCUMENTS, i, (data.len() + 12) as u64);
+                Ok(())
+            })?;
         }
         let mut disclosure = std::mem::take(&mut src.disclosure);
         for extra in &self.extras {

@@ -19,7 +19,7 @@ impl Input for fs::File {
     }
 }
 // A new snapshot can replace a slice with different bytes of exactly the same length.
-impl Input for io::Cursor<&[u8]> {}
+impl<T: AsRef<[u8]>> Input for io::Cursor<T> {}
 
 pub(crate) type Single = fn(&File) -> io::Result<()>;
 
