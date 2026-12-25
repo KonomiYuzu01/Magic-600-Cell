@@ -37,7 +37,9 @@ namespace Magic600.Shell;
 /// M600_SESSION_DIR (a new folder) and M600_TWIST_MENU (the twist menu's record file) are set as well, the host opens
 /// a session there, every key with a W3C code goes through its input router (<see cref="KeyChord"/>), a committed
 /// twist is adopted and shown, <see cref="EventLog"/> writes a key row per measured press, and the close runs the
-/// session's correctness control. C9 U3 (a draft): with the event log, the run row names the core's swap chain, and
+/// session's correctness control. K2 P2: such a run sets M600_MEASURED as well and keeps that session. In any other window
+/// the solver makes and resumes solves, and M600_SESSION_DIR names at most the one that is resumed first
+/// (<see cref="SessionLifecycle"/>). C9 U3 (a draft): with the event log, the run row names the core's swap chain, and
 /// every Godot frame that follows a submitted 3D frame gets a ui_frame row (<see cref="EventLog"/> says when its times
 /// are read). C9 U8 (a draft): the run row names the window and the puzzle (M600_PUZZLE; Jumble on runs only with a
 /// session, which the host opens in the jumbled puzzle), and when M600_LX4 is 1 the shell creates LX-4's module

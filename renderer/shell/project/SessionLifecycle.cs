@@ -235,8 +235,13 @@ internal sealed class SessionLifecycle
     public SessionLifecycle(ISolveHost host, string? menu) { this.host = host; this.menu = menu; }
 
     public OpenSolve Open { get; private set; } = OpenSolve.None;
-    /// <summary>The window runs the session that its environment names, as every measured run does: it cannot switch.</summary>
-    public bool Measured { get; set; }
+    /// <summary>The folder of the session that the window runs by itself, or null. Its environment names it, as every measured
+    /// run's does, and the window cannot switch.</summary>
+    public string? Runs { get; set; }
+    public bool Measured => Runs != null;
+    /// <summary>The folder of the solve that is open, or null while none is: what the window keeps with a solve is there.
+    /// </summary>
+    public string? Folder => host == null ? null : Runs ?? Open.Folder;
     public SolveQuestion? Question { get; private set; }
     /// <summary>The newest recovery copy that the host made and named, or null when that is another solve's: the host makes a
     /// copy in the folder of the solve that it is of (lifecycle.rs).</summary>
@@ -281,10 +286,15 @@ internal sealed class SessionLifecycle
 
     public static bool Handles(string command) => command is New or Resume or Reset or Practice or Exit;
 
-    /// <summary>Whether a start with these names resumes a solve: the folder holds a journal already, and no fixture is laid
-    /// over it. A measured run names a new folder, or a fixture's copy with its fixture.</summary>
-    public static bool Names(string? folder, string? fixture) =>
-        !string.IsNullOrEmpty(folder) && string.IsNullOrEmpty(fixture) && File.Exists(Path.Combine(folder, "journal"));
+    /// <summary>What the window's start does with the folder that its environment names, if it names one. A measured run and a
+    /// window on sample data (<paramref name="measured"/>, by a switch of their own) run the session in that folder by
+    /// themselves and cannot switch. Any other window resumes the solve in it (<see cref="Start"/>), or opens none: the solver
+    /// makes one or resumes one there.</summary>
+    public void Begins(bool measured, string? folder)
+    {
+        if (measured) Runs = menu != null ? folder : null;
+        else Named = folder;
+    }
 
     /// <summary>The fixture file that a practice copy of a level of Learn is made from, or why there is none, which names it.
     /// It stands in the ladder's folder as practice/ID/fixture.json with its session/ beside it, the form that the host reads

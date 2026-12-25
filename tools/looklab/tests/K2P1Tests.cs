@@ -302,8 +302,8 @@ internal static partial class Program
         feed.Take("{\"version\":1,\"oldest\":1,\"latest\":4,\"receipts\":[" + text + "]}"); Equal(feed.Picture, PictureState.AwaitingRecovery); Equal(received, 4, "the receipt was followed twice");
         // The window draws the committed mark for a current picture alone, and feeds the frames where the core answers.
         string describe = Repo("renderer/shell/project/ShellChrome.cs").Split("private void Describe()")[1].Split("\n    }\n")[0], shell = Repo("renderer/shell/project/Shell.cs");
-        int pending = describe.IndexOf("else if (_live && Feed.Picture == PictureState.Pending)", StringComparison.Ordinal);
-        Check(pending > 0 && pending < describe.IndexOf("\"mark.committed\"", StringComparison.Ordinal), "a pending picture has the committed mark");
+        int pending = describe.IndexOf("else if (Feed.Marked == PictureState.Pending)", StringComparison.Ordinal), current = describe.IndexOf("else if (Feed.Marked == PictureState.Current)", StringComparison.Ordinal);
+        Check(pending > 0 && pending < current && current < describe.IndexOf("\"mark.committed\"", StringComparison.Ordinal), "a pending picture has the committed mark");
         Check(shell.Contains("Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);", StringComparison.Ordinal) && shell.Contains("Confirmed(_presented[i].Sequence);", StringComparison.Ordinal), "the feed does not see the frames");
     }
 

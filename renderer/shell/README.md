@@ -104,7 +104,8 @@ These window settings are the route-B probe's (`work/experiments/c9-present-prob
 - `launch.py`: the one way to start the shell. It recomputes every part of a product build (default: the newest),
   creates the run folder `--out` (never an existing one), and starts the pinned Godot (the process that presents)
   on the build's shell with `M600_CORE_DLL`, `M600_HOST_DLL`, `M600_ASSETS`, `M600_EVENTS_DIR`,
-  `M600_BUILD_IDENTITY`, `M600_RUN_ID`, `M600_SESSION_DIR` (`session` in the run folder) and `M600_TWIST_MENU`,
+  `M600_BUILD_IDENTITY`, `M600_RUN_ID`, `M600_SESSION_DIR` (`session` in the run folder), `M600_MEASURED=1` (the run
+  keeps that session) and `M600_TWIST_MENU`,
   plus `M600_INPUT_ECHO=1` with `--echo`. `--lx4 --lx4-fixtures DIR` (the two go together) adds `M600_LX4=1`,
   `M600_LX4_DLL` (the build's `lx4/c600_shell_lx4.dll`) and `M600_LX4_FIXTURES` (DIR, a folder that `c600-lx4 --out`
   wrote; it must hold `MANIFEST.json`). The fixtures are not part of the build, so `launch.json` records
@@ -112,7 +113,8 @@ These window settings are the route-B probe's (`work/experiments/c9-present-prob
   `M600_EDITOR_DLL` (the build's `editor/c600_shell_editor.dll`), the editor panel of LP4-3 (a draft; the section
   "Status of LP4, LP4-3" in `rust/README.md`), and `launch.json` records the flag. It waits for the shell to exit
   and writes `launch.json` (`magic600-c9-launch-v1`) with the build and run folders written as `<build>` and
-  `<out>`. `--dry-run` checks and prints and starts nothing. Start it from a PowerShell on the desktop: a window
+  `<out>`. `--solve` is the solver's start (K2 P2): the frame and the twist menu without a session, where a solve is made
+  or resumed; `--session DIR` resumes the solve in DIR at once. `--dry-run` checks and prints and starts nothing. Start it from a PowerShell on the desktop: a window
   started from a background process never gets the foreground.
 - `build_shell.py`: an offline build into `work/build/c9-shell/<stamp>/` (or a folder `build_product.py` names). It uses the harness's offline restore
   (`renderer/acceptance/prepare_host.py`), which takes the packages only from the pinned Godot install, and writes

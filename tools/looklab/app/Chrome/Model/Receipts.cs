@@ -214,6 +214,8 @@ public sealed class SessionFeed
     // gone, has steps that no receipt describes. They are counted here and never drawn as entries.
     private int origin;
     private string? session;
+    // The engine revision of the open session's first receipt: a picture of an older one is of the session before.
+    private ulong opened;
     private bool unread;
     public const string Unreadable = "the session's answer does not read";
 
@@ -320,6 +322,14 @@ public sealed class SessionFeed
     /// and no frame from before it confirms a picture.</summary>
     public void Lost() { frames.Clear(); drawn = null; lost = true; Settle(); }
 
+    /// <summary>What the views' marks say of the picture, or null for nothing. Committed and pending are said of an open session,
+    /// whatever frames are still confirmed without one. That a picture awaits recovery is the window's own.</summary>
+    public PictureState? Marked => Last != null || Picture == PictureState.AwaitingRecovery ? Picture : null;
+
+    /// <summary>A revision that the core showed last (0 before its first), as a fact about the open session, or null: none is open,
+    /// or the revision is of the one before it. Revisions only grow, over openings too.</summary>
+    public ulong? Shows(ulong revision) => Last != null && (revision == 0 || revision >= opened) ? revision : null;
+
     private void Settle() => Show(lost ? PictureState.AwaitingRecovery : drawn is { } shows && shows >= wanted ? PictureState.Current : PictureState.Pending);
 
     /// <summary>What the solver is told of a picture that awaits recovery: the row that recovers it.</summary>
@@ -335,7 +345,7 @@ public sealed class SessionFeed
     {
         HistoryPlace at = receipt.Moves;
         bool other = receipt.Opens || receipt.Session != session; session = receipt.Session;
-        if (other) Jobs.Reset();
+        if (other) { opened = receipt.EngineRevision; Jobs.Reset(); }
         if (receipt.Opens || at.CursorBefore is not int before || at.LengthBefore is not int length) { Begin(at.Length); return; }
         if (gap || other || length != origin + Moves.Entries.Count || Shown(before) != Moves.Cursor) Begin(length, before);
         if (receipt.Changed != HistoryChange.Mechanical) return;

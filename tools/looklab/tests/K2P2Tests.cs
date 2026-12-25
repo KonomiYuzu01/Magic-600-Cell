@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
 using Magic600.Shell;
+using Magic600.Shell.D02;
 
 // K2 wiring package P2, the shell's half: opening, resuming, closing, new, reset and practice of a solve. The rules are
 // renderer/shell/project/SessionLifecycle.cs, run here against a host that takes and refuses requests as
@@ -16,6 +17,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> K2P2Tests() => new (string, Action)[]
     {
         ("K2P2AStartResumesTheSolveInItsFolder", K2P2AStartResumesTheSolveInItsFolder),
+        ("K2P2TheFirstSolveIsMadeInTheWindow", K2P2TheFirstSolveIsMadeInTheWindow),
         ("K2P2AFolderInUseOpensNothing", K2P2AFolderInUseOpensNothing),
         ("K2P2TheNoticeOfACutStepIsSaidOnce", K2P2TheNoticeOfACutStepIsSaidOnce),
         ("K2P2TheStartsNoticeWaitsForTheFrame", K2P2TheStartsNoticeWaitsForTheFrame),
@@ -34,6 +36,7 @@ internal static partial class Program
         ("K2P2TheShellFollowsTheHostFirst", K2P2TheShellFollowsTheHostFirst),
         ("K2P2ACloseTellsOfTheSolveThatWasOpen", K2P2ACloseTellsOfTheSolveThatWasOpen),
         ("K2P2ThePictureOfTheEarlierSolveTakesNothing", K2P2ThePictureOfTheEarlierSolveTakesNothing),
+        ("K2P2CommittedNeedsAnOpenSolve", K2P2CommittedNeedsAnOpenSolve),
         ("K2P2ARowDoesNotRunInAnotherSolve", K2P2ARowDoesNotRunInAnotherSolve),
         ("K2P2ARunEndsForItsOwnSolveOnly", K2P2ARunEndsForItsOwnSolveOnly),
         ("K2P2AResetKeepsWhatTheHostKeeps", K2P2AResetKeepsWhatTheHostKeeps),
@@ -43,6 +46,7 @@ internal static partial class Program
         ("K2P2NothingOfTheEarlierSolveStays", K2P2NothingOfTheEarlierSolveStays),
         ("K2P2TheNextSolveStartsAnew", K2P2TheNextSolveStartsAnew),
         ("K2P2MarksBelongToTheirSolve", K2P2MarksBelongToTheirSolve),
+        ("K2P2TheClassMemoryIsTheOpenSolves", K2P2TheClassMemoryIsTheOpenSolves),
         ("K2P2NoPickOrGripGoesAlong", K2P2NoPickOrGripGoesAlong),
         ("K2P2WhatTheStateListFoundIsCleared", K2P2WhatTheStateListFoundIsCleared),
         ("K2P2TheWindowFollowsThePuzzleThatIsOpen", K2P2TheWindowFollowsThePuzzleThatIsOpen),
@@ -71,6 +75,8 @@ internal static partial class Program
         // a status, as the keys do that the host ends first.
         public readonly object Library = new(); public readonly IntPtr Handle = 5; public bool Ended; public Action? Before;
         public bool Is(object? library, IntPtr handle) => ReferenceEquals(library, Library) && handle == Handle;
+        // The puzzle of each solve that was made here, which a later opening of its folder has again.
+        public readonly Dictionary<string, string> Made = new();
         public string Stored = """{"active":null,"tabs":[],"preferences":{"theme":"ink"},"start_actions":["census"]}""";
 
         public static string[] Allowed(string row) =>
@@ -116,7 +122,8 @@ internal static partial class Program
                 if (row == "session.practice") Practice = Folder;
                 Folder = args.TryGetProperty("session", out JsonElement folder) ? folder.GetString() : "C:\\solves\\new";
                 Session = "s" + Rows.Count;
-                if (args.TryGetProperty("puzzle", out JsonElement puzzle)) Mode = puzzle.GetString()!;
+                if (args.TryGetProperty("puzzle", out JsonElement puzzle)) Made[Folder!] = Mode = puzzle.GetString()!;
+                else if (row == "session.resume" && Made.TryGetValue(Folder!, out string? made)) Mode = made;
             }
             bool reset = row == "session.reset";
             if (!reset) Epoch++;
@@ -167,22 +174,47 @@ internal static partial class Program
         public IEnumerable<(string, string?)> Named => Life.Question!.Texts.Select(text => (text.Id, text.Text));
     }
 
-    // Item 1: a start with a session folder resumes that solve; a new folder and a fixture's copy stay the measured run's.
+    // Item 1: a start with a session folder resumes that solve, unless the run's own switch says that it is a measured one.
     private static void K2P2AStartResumesTheSolveInItsFolder()
     {
         using var temp = new TestFolder();
         string solve = Directory.CreateDirectory(Path.Combine(temp.Path, "solve")).FullName;
-        Check(!SessionLifecycle.Names(solve, null), "an empty folder is resumed"); Check(!SessionLifecycle.Names(null, null), "no folder is resumed");
         File.WriteAllText(Path.Combine(solve, "journal"), "");
-        Check(SessionLifecycle.Names(solve, null) && SessionLifecycle.Names(solve, ""), "a solve's folder is not resumed");
-        Check(!SessionLifecycle.Names(solve, "fixture.json"), "a fixture's copy is resumed as the solver's solve");
+        // A measured run has a session in its folder as well, a fixture's copy. The window runs it and resumes nothing.
+        var measured = new SessionLifecycle(new K2P2Host(), @"C:\menu.json"); measured.Begins(true, solve);
+        Equal((measured.Runs, measured.Named, measured.Start()), (solve, null, null), "a fixture's copy is resumed as the solver's solve"); Equal(measured.Reason(SessionLifecycle.New, null), SessionLifecycle.MeasuredRun);
         var host = new K2P2Host(); var life = new SessionLifecycle(host, @"C:\menu.json");
         Equal(life.Start(), null, "a start that names no solve opens one");
-        life.Named = solve; Equal(host.Rows.Count, 0, "the solve is opened before the window can show it"); Equal(life.Start(), new SolveCall(SolveEnd.Switched)); Equal((life.Open.Folder, life.Open.EngineRevision), (solve, 8ul));
+        life.Begins(false, solve); Equal((life.Measured, host.Rows.Count), (false, 0), "the solve is opened before the window can show it"); Equal(life.Start(), new SolveCall(SolveEnd.Switched)); Equal((life.Open.Folder, life.Open.EngineRevision), (solve, 8ul));
         Equal(host.Last.GetProperty("row").GetString(), "session.resume"); Equal((host.Arg("session"), host.Arg("menu"), host.Arg("confirm")), (solve, @"C:\menu.json", null));
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), shell = Repo(K2P2Source + "Shell.cs");
-        Check(adapter.Contains("SessionLifecycle.Names(folder, Named(\"M600_SESSION_FIXTURE\"))", StringComparison.Ordinal) && adapter.Contains("lifecycle.Named = folder;", StringComparison.Ordinal), "the window's start resumes nothing");
+        Check(adapter.Contains("var measured = ShellChrome.SampleOn || Named(\"M600_MEASURED\") == \"1\";", StringComparison.Ordinal) && adapter.Contains("lifecycle.Begins(measured, folder);", StringComparison.Ordinal) && !adapter.Contains("M600_SESSION_FIXTURE", StringComparison.Ordinal), "the window's start does not go by the run's switch");
         Check(shell.Contains("if (ShellAdapters.Lifecycle.Start(hostLibrary, _host) is { } started)", StringComparison.Ordinal), "the shell does not ask the lifecycle for its session");
+    }
+
+    // P2-16: a window that was started with no session, from an empty root. The solver makes a solve of each puzzle in it, closes
+    // the window, and the next one resumes that solve from its folder.
+    private static void K2P2TheFirstSolveIsMadeInTheWindow()
+    {
+        using var temp = new TestFolder(); var host = new K2P2Host(); const string menu = @"C:\menu.json";
+        SessionLifecycle Window(string? folder) { var life = new SessionLifecycle(host, menu) { Label = row => "[" + row + "]" }; life.Begins(false, folder); return life; }
+        // What tells a measured run apart is its switch. A folder without a solve in it is the host's to refuse, and the solver can go on.
+        string empty = Directory.CreateDirectory(Path.Combine(temp.Path, "empty")).FullName; SessionLifecycle beside = Window(empty); host.Refuses = "KN4:not_found.session: no solve is there";
+        Equal((beside.Reason(SessionLifecycle.New, null), beside.Start()), ((string?)null, new SolveCall(SolveEnd.Refused, "no solve is there")), "a folder without a journal makes the window a measured one"); host.Refuses = null; host.Rows.Clear();
+        foreach (var (puzzle, words) in new[] { (SessionLifecycle.Standard, "Puzzle: Standard"), (SessionLifecycle.Jumbling, "Puzzle: Jumbling") })
+        {
+            SessionLifecycle first = Window(null); Equal((first.Start(), first.Open.IsOpen, first.Folder, first.Measured), (null, false, null, false), "the window has a solve before one was made");
+            Equal((first.Reason(SessionLifecycle.New, puzzle), first.Reason(SessionLifecycle.Resume, @"C:\solves\one")), ((string?)null, (string?)null), "the window without a solve can open none"); Equal(first.Reason(SessionLifecycle.Practice, "f"), SessionLifecycle.NeedsSolve);
+            // The puzzle is the solver's own word, and the question says it before anything is made.
+            int rows = host.Rows.Count; Equal(first.Run(SessionLifecycle.New, puzzle, UserEvent.Key("Enter")), new SolveCall(SolveEnd.Asked)); Sequence(first.Question!.Lines, new[] { words }); Equal(host.Rows.Count, rows, "a solve is made before the solver's yes");
+            Equal(first.Run(SessionLifecycle.New, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Switched)); Equal((host.Arg("puzzle"), host.Arg("menu"), host.Arg("session")), (puzzle, menu, null)); Equal((first.Open.IsOpen, first.Open.Puzzle), (true, puzzle));
+            // The close is whole, so nothing is told. The host ends with its window.
+            string made = first.Folder!; Equal(first.Closed(true, false, "", """{"whole":true}"""), null); (host.Folder, host.Session, host.Mode) = (null, null, "");
+            SessionLifecycle again = Window(made); Equal(again.Start(), new SolveCall(SolveEnd.Switched)); Equal((again.Folder, again.Open.Puzzle, host.Arg("menu")), (made, puzzle, menu), "the solve that was made is not resumed"); (host.Folder, host.Session) = (null, null);
+        }
+        // The launcher's switch reaches the shell under the same name, and the shell opens a session by itself for that alone.
+        Check(Regex.IsMatch(Repo(K2P2Source + "Shell.cs"), @"if \(ShellAdapters\.Lifecycle\.Start\(hostLibrary, _host\) is \{ \} started\)[\s\S]{0,400}?else if \(withSession\)"), "the shell opens a session of its own beside the lifecycle's");
+        string start = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("public OpenedSession? Start(HostLibrary library, IntPtr host)")[1].Split("\n    }")[0]; Check(Regex.IsMatch(start, @"if \(measured\)\s*\{\s*return null;\s*\}"), "another start than a measured one is the shell's");
     }
 
     // Item 1: a second start on a folder that is in use says so and opens nothing.
@@ -332,7 +364,7 @@ internal static partial class Program
         var idle = new SessionLifecycle(new K2P2Host(), null); Equal(idle.Follow(), null); Equal(idle.Open.Root, @"C:\solves");
         Equal(idle.Reason(SessionLifecycle.Reset, null), SessionRows.NoSession); Equal(idle.Reason(SessionLifecycle.Practice, "f"), SessionLifecycle.NeedsSolve); Equal(idle.Reason(SessionLifecycle.Resume, " "), SessionLifecycle.NeedsFolder);
         Equal(idle.Reason(SessionLifecycle.New, "hard"), SessionLifecycle.Puzzles); Equal(idle.Reason(SessionLifecycle.New, null), null); Equal(idle.Reason(SessionLifecycle.Exit, null), null);
-        var measured = new SessionLifecycle(new K2P2Host(), null) { Measured = true };
+        var measured = new SessionLifecycle(new K2P2Host(), null) { Runs = "run" };
         foreach (string row in new[] { SessionLifecycle.New, SessionLifecycle.Resume }) Equal(measured.Reason(row, null), SessionLifecycle.MeasuredRun);
         Equal(measured.Reason(SessionLifecycle.Reset, null), SessionLifecycle.NoSolve);
         (K2P2Host host, SessionLifecycle life) = K2P2Open(); Equal(life.Reason(SessionLifecycle.Practice, null), SessionLifecycle.NeedsFixture);
@@ -537,7 +569,7 @@ internal static partial class Program
         SolveOpening opening = life.Open.Opening; Sent(SessionLifecycle.Reset, null); Equal((count, life.Open.Opening), (5, opening)); host.Solved = true; Sent(SessionLifecycle.Reset, null); Equal(count, 6);
         Check(!life.Follows(host.Receipts(), out why), "the window's own switch is made again from its receipt"); Equal(count, 6);
         // A measured run never switches.
-        var measured = new SessionLifecycle(host, null) { Measured = true, Changed = () => count++ }; host.Opens(before, "sb"); Check(!measured.Follows(host.Receipts(), out why), "a measured run follows a switch"); Equal(count, 6);
+        var measured = new SessionLifecycle(host, null) { Runs = "run", Changed = () => count++ }; host.Opens(before, "sb"); Check(!measured.Follows(host.Receipts(), out why), "a measured run follows a switch"); Equal(count, 6);
         // The window makes the change where the comparison finds it, and keeps no flag to make it later.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
         Check(Regex.IsMatch(adapter, @"lifecycle\.Changed = \(\) => Switched\(seat, lifecycle\);") && adapter.IndexOf("lifecycle.Changed = ", StringComparison.Ordinal) < adapter.IndexOf("lifecycle.Start()", StringComparison.Ordinal), "a change of the solve does not change the window at once");
@@ -630,6 +662,33 @@ internal static partial class Program
         Check(!picture.Takes(left, false, 9), "a press on the earlier picture is a click on this one"); Check(!picture.Takes(right, false, 9), "a press in one solve opens a menu in the next"); Check(picture.Takes(left, true, 9) && picture.Takes(left, false, 9), "the open solve takes no click"); Check(!picture.Takes(left, false, 9), "a release without its press is a click");
         string results = Repo(K2P2Source + "Shell.Results.cs");
         Check(Regex.IsMatch(results, @"private bool OfOpenSolve\(InputEvent input\) => !ShellAdapters\.Lifecycle\.Durable \|\| input switch\s*\{\s*InputEventMouseButton button => _picture\.Takes\(\(long\)button\.ButtonIndex, button\.Pressed, _openRevision\),\s*InputEventMouse => _picture\.Of\(_openRevision\),\s*_ => true,"), "the pointer's events are not asked whose picture they are on");
+    }
+
+    // P2-15: "committed" and "pending" are said of an open solve, and so is a revision. A window without one has a picture too, and
+    // its frames are confirmed as ever.
+    private static void K2P2CommittedNeedsAnOpenSolve()
+    {
+        // A start whose solve did not open.
+        SessionFeed feed = K2P1Feed(); Equal((feed.Marked, feed.Shows(0)), ((PictureState?)null, (ulong?)null), "a window without a solve");
+        K2P1Frame(feed, 1, 0); Equal((feed.Picture, feed.Marked, feed.Shows(0)), (PictureState.Current, (PictureState?)null, (ulong?)null), "a frame of no solve");
+        // An open solve: its picture is pending until a frame of its revision was presented.
+        var session = new K2P1Session(); feed.Take(session.Open()); Equal(feed.Marked, PictureState.Pending); K2P1Frame(feed, 2, 1); Equal((feed.Marked, feed.Shows(1)), (PictureState.Current, (ulong?)1), "the open solve");
+        feed.Take(session.Twist(3, 5)); Equal((feed.Marked, feed.Shows(1)), (PictureState.Pending, (ulong?)1), "a commit whose picture is on its way");
+        // It is left, or its close did not end whole. Its last frames come after it.
+        feed.Submitted(3, 2, 2, false); feed.End(); Equal((feed.Marked, feed.Shows(1)), ((PictureState?)null, (ulong?)null), "the time between two solves");
+        feed.Presented(3); K2P1Frame(feed, 4, 2); Equal((feed.Marked, feed.Shows(2)), ((PictureState?)null, (ulong?)null), "a frame that is confirmed after the close");
+        // That a picture is lost is the window's own, and its row needs no solve.
+        feed.Lost(); Equal((feed.Marked, feed.Why("app.reconnect", null)), (PictureState.AwaitingRecovery, null), "a lost picture"); K2P1Frame(feed, 5, 2);
+        // The next solve: the revision on the screen is still the earlier one's.
+        K2P1Session next = session.Next("s2"); feed.Take(next.Open()); Equal((feed.Marked, feed.Shows(2), feed.Shows(0)), (PictureState.Pending, (ulong?)null, (ulong?)0), "the revision of the solve that was left");
+        K2P1Frame(feed, 6, next.Revision); Equal((feed.Marked, feed.Shows(next.Revision)), (PictureState.Current, (ulong?)next.Revision), "the next solve's picture");
+        // A solve that opens over the open one: the receipts say it without an end between them.
+        K2P1Session third = next.Next("s3"); feed.Take(third.Open()); Equal((feed.Marked, feed.Shows(next.Revision)), (PictureState.Pending, (ulong?)null), "a switch");
+        // The window asks these two alone, and describes itself again when a solve ends or opens.
+        string chrome = Repo("renderer/shell/project/ShellChrome.cs"), describe = chrome.Split("private void Describe()")[1].Split("\n    }\n")[0], lines = chrome.Split("private void DescribeViewLines()")[1].Split("\n    }\n")[0];
+        Check(!Regex.IsMatch(describe + lines, @"_shown\b|Feed\.Picture"), "a fact of the picture is said without the open solve");
+        Equal(Regex.Matches(describe + lines, @"\bRevision\b").Count, 3, "the places that say the revision"); Check(chrome.Contains("private ulong? Revision => Feed.Shows(_shown);", StringComparison.Ordinal), "the revision is not the open solve's");
+        Check(chrome.Contains("Feed.Closed += () => _pictureStale = true;", StringComparison.Ordinal) && chrome.Contains("Feed.Received += receipt => _pictureStale |= receipt.Opens;", StringComparison.Ordinal), "a solve that ends leaves its marks");
     }
 
     // The gate of the session's rows: a key that it ends first may open another solve, and the row was asked for in the one
@@ -864,6 +923,43 @@ internal static partial class Program
         foreach (string call in new[] { "Solve.Open(folder, practiceOf);", "(preparedHeld, sentHeld, heldKey, heldPositions) = (null, null, null, null);", "dirty = true;", "conflicts = new();" }) Check(switched.Contains(call, StringComparison.Ordinal), "the window draws the earlier marks: " + call);
     }
 
+    // P2-14: the memory of Jumble's contact classes is the open solve's. Bind is what the host does at each binding: it gives
+    // the domains of the bound state their classes from the memory and puts that into the setting (JumbleLegend.Reclass).
+    private static void K2P2TheClassMemoryIsTheOpenSolves()
+    {
+        using var temp = new TestFolder();
+        string Made(string name, string? kept = null) { string folder = Directory.CreateDirectory(Path.Combine(temp.Path, name)).FullName; if (kept != null) File.WriteAllText(Path.Combine(folder, SolveClasses.Name), kept); return folder; }
+        string? Kept(string folder) => Path.Combine(folder, SolveClasses.Name) is var file && File.Exists(file) ? File.ReadAllText(file) : null;
+        const string OfA = """{"x":4}""", OfB = """{"x":5}""";
+        string a = Made("a", OfA), b = Made("b", OfB), copy = Path.Combine(temp.Path, "practice-1");
+        var one = new ContactGraph(1, null, Array.Empty<(int, int, bool, bool)>()); var settings = new ChromeSettings(); var classes = new SolveClasses(settings);
+        var host = new K2P2Host(); var life = new SessionLifecycle(host, @"C:\menu.json"); ContactClasses memory = classes.Open(life.Folder); life.Changed = () => memory = classes.Open(life.Folder);
+        int Bind(string domain) { int found = memory.Assign(one, new[] { domain })[0]; settings.Set(JumbleTint.MemoryKey, memory.Save()); return found; }
+        // A start whose solve does not open writes nowhere.
+        host.Refuses = "KN4:busy.session_locked: the session is open elsewhere: in use"; life.Named = a; Equal(life.Start()!.End, SolveEnd.Refused); Bind("y"); Equal(Kept(a), OfA, "a refused start");
+        // Each solve has its own memory, also of the same domain, and the one that is not open keeps every byte.
+        host.Refuses = null; life.Run(SessionLifecycle.Resume, a, K2P2Press); Equal(Bind("x"), 4, "the first solve's memory"); Bind("y"); string after = Kept(a)!; Equal(after, """{"x":4,"y":1}""");
+        life.Run(SessionLifecycle.Resume, b, K2P2Press); Equal((Bind("x"), Kept(a), Kept(b)), (5, after, OfB), "the next solve");
+        // A practice copy is a solve of its own, and leaving it gives its solve's memory back.
+        life.Run(SessionLifecycle.Practice, "level.json", K2P2Press); life.Run(SessionLifecycle.Practice, SessionLifecycle.ConfirmArgument, K2P2Press); Equal(life.Folder, copy); Made("practice-1");
+        Equal((Bind("x"), Kept(copy), Kept(b)), (1, """{"x":1}""", OfB), "the practice copy");
+        life.Run(SessionLifecycle.Practice, null, K2P2Press); life.Run(SessionLifecycle.Practice, SessionLifecycle.ConfirmArgument, K2P2Press); Equal((life.Folder, Bind("x"), Kept(copy)), (b, 5, """{"x":1}"""), "back in the solve");
+        // A solve whose memory comes out as the earlier one's has it on disk too.
+        string c = Made("c"), d = Made("d"); life.Run(SessionLifecycle.Resume, c, K2P2Press); Bind("z"); life.Run(SessionLifecycle.Resume, d, K2P2Press); Bind("z"); Equal((Kept(c), Kept(d)), ("""{"z":1}""", """{"z":1}"""), "two solves with one text");
+        // The host left the solve and cannot say for which: none is open.
+        host.Opens(a, "sa"); host.RefusesStatus = "KN1:io.failed: gone"; Check(life.Follows(host.Receipts(), out _), "the window stays with the solve that was left"); Bind("w"); Equal((life.Folder, Kept(a), Kept(d)), ((string?)null, after, """{"z":1}"""), "the time without a solve");
+        // A measured run's session is the one that it runs, and a window whose host ended has none.
+        var run = new SessionLifecycle(new K2P2Host(), null) { Runs = c }; Equal(run.Folder, c); run.LetGo(); Equal(run.Folder, null);
+        // The window: a switch unbinds the earlier solve's state first, so that no domain of it gets a class in the next one's memory.
+        string tint = Repo(K2P2Source + "D02/ShellTint.cs"), switched = tint.Split("internal static void Switched(string? folder)")[^1].Split("\n    }")[0], clear = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)")[1].Split("\n    }")[0];
+        Check(Regex.IsMatch(switched, @"ShellJumble\.Unbind\(\);\s*host\.TakeClasses\(classes\.Open\(folder\)\);"), "the memory is taken over the earlier solve's binding"); Check(clear.Contains("D02.ShellTint.Switched(lifecycle.Folder);", StringComparison.Ordinal), "a switch leaves the memory");
+        Check(tint.Contains("host.TakeClasses(_classes.Open(ShellAdapters.Lifecycle.Folder));", StringComparison.Ordinal), "the window starts with another memory than the open solve's");
+        Check(Repo("tools/looklab/app/Chrome/Ui/JumbleLegend.cs").Contains("ClassMemory = memory;\n        Reclass();", StringComparison.Ordinal), "the host keeps another memory");
+        // No part of the window keeps the folder that its start names: the shell and the lifecycle read it once, to open it.
+        string[] readers = Directory.EnumerateFiles(Path.Combine(Root, K2P2Source), "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(".godot", StringComparison.Ordinal) && File.ReadAllText(file).Contains("\"M600_SESSION_DIR\"", StringComparison.Ordinal)).Select(file => Path.GetFileName(file)).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Sequence(readers, new[] { "Shell.cs", "ShellAdapters.Lifecycle.cs" });
+    }
+
     // Read 1, P2-07 and P2-09: a click or a pick on its way gives nothing in the next solve, no view is picked under the
     // question, and the grip's last marks are taken away.
     private static void K2P2NoPickOrGripGoesAlong()
@@ -1007,7 +1103,7 @@ internal static partial class Program
         // The next exit asks again, whatever was answered before.
         var window = new K2P2Window(); window.Text("let a = 1;"); window.Docs.Jumble = true; string asks = window.Docs.Leaves(); Check(asks != "", "the exit does not ask"); Equal(window.Docs.Decides(), ""); window.Life.Closed(false, true, why, ""); Equal(window.Docs.Leaves(), asks, "a refused close forgets to ask at the next one");
         // A session without a folder of its own, as an environment's is. One that ended has nothing to tell.
-        var measured = new SessionLifecycle(new K2P2Host(), null) { Measured = true }; told = measured.Closed(false, true, why, "")!;
+        var measured = new SessionLifecycle(new K2P2Host(), null) { Runs = "run" }; told = measured.Closed(false, true, why, "")!;
         Sequence(told.Lines, new[] { plain }); Sequence(told.Answers, new[] { "Close", "Cancel" }); Equal(measured.Closed(true, false, "", """{"pass":false}"""), null); Equal(measured.Closed(false, false, "a call panicked", ""), null);
         string shell = Repo(K2P2Source + "Shell.cs"), tell = shell.Split("private bool TellClose(")[1].Split("\n    }")[0], tells = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs").Split("public bool Tells(")[1].Split("\n    }")[0];
         Check(tells.Contains("if (_lifecycle is not { } lifecycle || lifecycle.Closed(answered, stays, error, check) is not { } question)", StringComparison.Ordinal), "only a solve in its own folder is told");

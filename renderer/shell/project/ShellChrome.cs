@@ -1081,6 +1081,9 @@ public sealed class ShellChrome
         Feed.Said += (line, warns) => { if (GodotObject.IsInstanceValid(frame)) frame.Say(line, warns); };
         // The marks follow at the end of the step (Shown), or with the history's own change, whichever is first.
         Feed.PictureChanged += () => _pictureStale = true;
+        // K2 P2: what they say is of the open solve, so they follow its opening and its end too.
+        Feed.Closed += () => _pictureStale = true;
+        Feed.Received += receipt => _pictureStale |= receipt.Opens;
         frame.PressMarks.Add(RecoveryGlyph);
         frame.MarkPressed += (_, mark) => { if (mark.Glyph == RecoveryGlyph) execute(SessionRows.Reconnect, null); };
         (bool Undo, bool Redo)? offered = null;
@@ -1134,7 +1137,7 @@ public sealed class ShellChrome
         bool session = _linesSaid.Session;
         if (_live)
             Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),
-                ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));
+                ViewValues.Join(Revision is { } shown ? "revision " + shown.ToString(CultureInfo.InvariantCulture) : null, ViewLines.Zoom(HostLibrary.View)));
         else
             Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);
         if (Frame.LocalDrawn)
@@ -1156,6 +1159,10 @@ public sealed class ShellChrome
         DescribeViewLines();
     }
 
+    // K2 P2: the revision on the screen, where it is one of the open solve's: a window without a solve, and one whose picture is
+    // still the earlier solve's, say none.
+    private ulong? Revision => Feed.Shows(_shown);
+
     private void Describe()
     {
         if (!GodotObject.IsInstanceValid(Frame))
@@ -1163,22 +1170,22 @@ public sealed class ShellChrome
             return;
         }
         _pictureStale = false;
-        _revision.Set("r " + _shown.ToString("0000", CultureInfo.InvariantCulture));
+        _revision.Set(Revision is { } shown ? "r " + shown.ToString("0000", CultureInfo.InvariantCulture) : "");
         _position.Show(HistoryReadouts.Position(Moves));
-        ShellSession.Describe(_live && _shown <= int.MaxValue ? (int)_shown : null);
+        ShellSession.Describe(Revision is { } known && known <= int.MaxValue ? (int)known : null);
         Frame.Global.ClearMarks();
         // K2 P1: a picture that awaits recovery is the last confirmed one, not the committed state's, and its mark says so;
-        // so does the mark of one that no presented frame has shown yet.
-        bool awaits = _live && Feed.Picture == PictureState.AwaitingRecovery;
+        // so does the mark of one that no presented frame has shown yet. K2 P2: without an open solve there is no committed state.
+        bool awaits = Feed.Marked == PictureState.AwaitingRecovery;
         if (awaits)
         {
             Frame.Global.AddMark(RecoveryGlyph, "awaiting recovery", "severity.warning", Feed.RecoveryWords);
         }
-        else if (_live && Feed.Picture == PictureState.Pending)
+        else if (Feed.Marked == PictureState.Pending)
         {
             Frame.Global.AddMark("mark.pending", "pending", "state.pending", "This view does not show the committed state yet.");
         }
-        else if (_live)
+        else if (Feed.Marked == PictureState.Current)
         {
             Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
         }

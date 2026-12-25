@@ -14,8 +14,9 @@ internal sealed record OpenedSession(ulong Revision, string? Why = null);
 internal interface ILifecycleAdapter : IShellAdapter
 {
     /// <summary>The session at the window's start, before the frame stands. Null leaves the start to the shell, which opens
-    /// the session the environment names (M600_SESSION_DIR and M600_TWIST_MENU, as every measured run does), or none.
-    /// Revision 0: the lifecycle opens the solve itself, once the frame stands and can show what the host says about it.
+    /// the session of a measured run (M600_MEASURED or sample data, with M600_SESSION_DIR and M600_TWIST_MENU).
+    /// Revision 0: the lifecycle opens the solve that M600_SESSION_DIR names itself, once the frame stands and can show what
+    /// the host says about it, or the solver makes or resumes one there.
     /// </summary>
     OpenedSession? Start(HostLibrary library, IntPtr host) => null;
 
@@ -25,6 +26,10 @@ internal interface ILifecycleAdapter : IShellAdapter
 
     /// <summary>The solve that is open.</summary>
     OpenSolve Open => OpenSolve.None;
+
+    /// <summary>The folder of the open solve, a measured run's included, or null while none is open. What the window keeps with
+    /// a solve is written there, and to no folder that was read before.</summary>
+    string? Folder => null;
 
     /// <summary>The host answered m6h_receipts with this. Where its newest receipt is of another opening than
     /// <see cref="Open"/>, the window is changed to the solve that the host has, whole and before this returns true
@@ -77,6 +82,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     public string? Missing => null;
     public bool Durable => _lifecycle?.Open.IsOpen == true;
     public OpenSolve Open => _lifecycle?.Open ?? OpenSolve.None;
+    public string? Folder => _lifecycle?.Folder;
     public string? Fixture => _lifecycle?.Fixture;
 
     public bool Handles(string command, string? argument) => SessionLifecycle.Handles(command);
@@ -90,15 +96,16 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         string? folder = Named("M600_SESSION_DIR"), menu = Named("M600_TWIST_MENU");
         LetGo();
         var lifecycle = _lifecycle = new SessionLifecycle(new SolveHost(library, host), menu) { Texts = () => _texts };
-        if (ShellChrome.SampleOn || !SessionLifecycle.Names(folder, Named("M600_SESSION_FIXTURE")))
+        // The launcher's switch for every run that brings a session of its own. Any other window is the solver's.
+        var measured = ShellChrome.SampleOn || Named("M600_MEASURED") == "1";
+        lifecycle.Begins(measured, folder);
+        if (measured)
         {
-            lifecycle.Measured = folder != null && menu != null;
             return null;
         }
         // The host forgets its notice about a cut last step once it was read, and only the frame can show it: Attach opens
         // the solve. A window without the frame leaves it closed.
-        lifecycle.Named = folder;
-        if (Named("M600_CHROME") != "1")
+        if (folder != null && Named("M600_CHROME") != "1")
         {
             GD.PushWarning("the solve stays closed: a window without the frame cannot show how it opened");
         }
@@ -328,6 +335,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
         D02.ShellSlice.Forget();
         D02.ShellExplore.State.Set(false);
         D02.ShellJumble.Host?.ForgetSolve();
+        D02.ShellTint.Switched(lifecycle.Folder);
         D02.ShellSession.Restart();
         D02.ShellSession.Practice(lifecycle.Open.Practice);
         if (!lifecycle.Open.Practice)

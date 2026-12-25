@@ -14,7 +14,13 @@ verdicts:
 
 `members` reads the C# source without a compiler. It lists, for each class of the shell's project and of the chrome, the
 fields and the properties that can change, and the collections that are filled in place. It leaves out what cannot keep a
-solve: constants and tables of plain values, delegates and events, Godot's own controls, and the members of structs.
+solve: constants, delegates and events, Godot's own controls, and the members of structs. An array can be filled in place
+whatever its declaration says, so a table of the program's words is named too.
+
+`Reader.wrong` says which entries of `cleared` are not true: a step that is not called on its class or on an object of it,
+and a member that the method only reads. It reads words and runs nothing. What a switch really leaves is run in LookLab, for
+the classes that need no Godot: K2P2NothingOfTheEarlierSolveStays, K2P2MarksBelongToTheirSolve,
+K2P2WhatTheStateListFoundIsCleared and K2P2TheClassMemoryIsTheOpenSolves.
 """
 from __future__ import annotations
 
@@ -128,6 +134,7 @@ def declared(text: str) -> tuple[set[str], str, str] | None:
     return modifiers, cut[0], cut[1]
 
 
+@functools.cache
 def types(code: str) -> dict[str, list[tuple[str, str]]]:
     """Each class and record of a file with its own members' declarations, a property's with its accessors."""
     found: dict[str, list[tuple[str, str]]] = {}
@@ -190,15 +197,14 @@ def members(codes: tuple[str, ...] | None = None) -> dict[str, set[str]]:
             name = bases[name]
         return name in CONTROLS
 
-    def keeps(kind: str, fixed: bool, table: bool) -> bool:
+    def keeps(kind: str, fixed: bool) -> bool:
         kind = kind.rstrip("?")
         if re.match(r"(System\.)?(Func|Action)\b", kind) or control(kind):
             return False
         if not fixed:
             return True
         held = split(kind[kind.index("<") + 1:-1], ",")[-1].strip() if kind.endswith(">") else ""
-        return bool(FILLED.search(kind)) and not (held and (control(held) or re.match(r"(Func|Action)\b", held))) \
-            and not (table and re.fullmatch(r"(string|int|uint|long|ulong|double|float|byte|bool|\(.*\))\[\]", kind))
+        return bool(FILLED.search(kind)) and not (held and (control(held) or re.match(r"(Func|Action)\b", held)))
 
     found: dict[str, set[str]] = {}
     for code in codes:
@@ -207,18 +213,152 @@ def members(codes: tuple[str, ...] | None = None) -> dict[str, set[str]]:
                 first, *more = split(text, ",")
                 own = declared(split(first, "=")[0])
                 changes = bool(re.search(r"\bset ?;", accessors)) if accessors else own and "readonly" not in own[0]
-                if own and (changes or accessors in ("", "{ get; }")) and keeps(own[1], not changes, "static" in own[0]):
+                if own and (changes or accessors in ("", "{ get; }")) and keeps(own[1], not changes):
                     found.setdefault(owner, set()).update([own[2], *(split(name, "=")[0].strip() for name in more)])
     return found
 
 
-def method(name: str) -> str:
-    """The code of `Class.Method`, or nothing where no source has it."""
-    owner, called = name.split(".")
-    for code in project():
-        if not re.search(rf"\bclass {owner}\b", code):
-            continue
-        if start := re.search(rf"\b(?:void|\w+\??) {called}\([^;{{]*?\)\s*(=>|{{)", code):
-            brace = start.group(1) == "{"
-            return code[start.start():close(code, start.end() - 1) if brace else code.index(";", start.end())]
-    return ""
+@functools.cache
+def method_in(owner: str, called: str, code: str) -> str:
+    if f"class {owner}" not in code or not re.search(rf"\bclass {owner}\b", code):
+        return ""
+    start = re.search(rf"\b(?:void|\w+\??) {called}\([^;{{]*?\)\s*(=>|{{)", code)
+    if not start:
+        return ""
+    return code[start.start():close(code, start.end() - 1) if start.group(1) == "{" else code.index(";", start.end())]
+
+
+def method(name: str, codes: tuple[str, ...] | None = None) -> str:
+    """The code of `Class.Method`, its head included, or nothing where no source has it."""
+    owner, called = name.rsplit(".", 1)
+    return next(filter(None, (method_in(owner.split(".")[-1], called, code) for code in (project() if codes is None else codes))), "")
+
+
+class Reader:
+    """Reads what a method does, for the entries of `cleared`: which members it empties itself, and on what it calls."""
+
+    PATH = r"(?:\w+(?:<[\w.]+>)?(?:\(\))?[?!]*\.)*"
+
+    def __init__(self, codes: tuple[str, ...] | None = None):
+        self.codes = project() if codes is None else codes
+        self.kinds: dict[str, dict[str, str]] = {}
+        self.bases: dict[str, set[str]] = {}
+        for code in self.codes:
+            for name, bases in re.findall(r"\b(?:class|interface) (\w+)[^:;{]*:\s*([^{;]+)", code):
+                self.bases.setdefault(name, set()).update(base.strip().split(".")[-1] for base in bases.split(","))
+            for owner, declarations in types(code).items():
+                held = self.kinds.setdefault(owner.split(".")[-1], {})
+                for text, _ in declarations:
+                    if own := declared(split(split(text, ",")[0].split("=>")[0], "=")[0]):
+                        held[own[2]] = own[1]
+
+    def is_a(self, kind: str, owner: str) -> bool:
+        """Whether an `owner` can stand where a `kind` is declared."""
+        return kind == owner or any(self.is_a(kind, base) for base in self.bases.get(owner, ()) if base != owner)
+
+    def named(self, kind: str) -> str:
+        return re.split(r"[?<\[]", kind)[0].split(".")[-1]
+
+    def kind(self, path: str, body: str, owner: str) -> str | None:
+        """The class of what `path` names in a method of `owner`, or None where the source does not say it."""
+        at: str | None = None
+        for i, step in enumerate(re.sub(r"[?!]", "", path).split(".")):
+            if step.endswith("()"):
+                # What a method gives: its own type, or the one it is asked for (Find<ChromeFrame>()).
+                name, _, asked = step[:-2].partition("<")
+                head = next((head for code in self.codes if re.search(rf"\bclass {at or owner}\b", code)
+                             and (head := re.search(rf"([\w.]+)\?? {name}\(\)", code))), None)
+                at = self.named(asked.rstrip(">")) if asked else self.named(head.group(1)) if head else None
+            elif step == "this" and not i:
+                at = owner
+            elif at is None:
+                at = self.local(step, body, owner) if not i else None
+                # The name of a class, with its namespaces before it.
+                if at is None:
+                    at = self.member(owner, step) if not i else None
+                if at is None and step in self.kinds:
+                    at = step
+            else:
+                at = self.member(at, step)
+        return at
+
+    def member(self, owner: str, name: str) -> str | None:
+        for one in (owner, *self.bases.get(owner, ())):
+            if kind := self.kinds.get(one, {}).get(name):
+                return self.named(kind)
+        return None
+
+    def local(self, name: str, body: str, owner: str) -> str | None:
+        head = body[:body.index(")") + 1]
+        if given := re.search(rf"[(,]\s*([\w.<>?]+) {name}\s*[,)=]", head):
+            return self.named(given.group(1))
+        if found := re.search(rf"([\w.?!]+) is (?:not )?\{{ \}} {name}\b", body) or re.search(rf"\bvar {name} = ([\w.?!]+);", body):
+            return self.kind(found.group(1), body, owner)
+        return None
+
+    def calls(self, body: str, owner: str, step: str) -> bool:
+        """Whether the method `body` of `owner` calls `step` ("Class.Method") on that class or on one of its objects."""
+        called, name = step.rsplit(".", 1)
+        called = called.split(".")[-1]
+        for call in re.finditer(rf"(?<![\w.])({self.PATH}){name}\(", body[body.index(")"):]):
+            kind = self.kind(call.group(1).rstrip("?!.") if call.group(1) else "this", body, owner)
+            if kind and self.is_a(kind, called):
+                return True
+        return False
+
+    def clears(self, body: str, owner: str, name: str) -> bool:
+        """Whether the method `body` of `owner` empties `name` itself, takes the solve's part out of it, or gives it a value
+        that is not made from it."""
+        code = body[body.index(")"):]
+
+        def own(path: str) -> bool:
+            return not path or self.kind(path.rstrip("?!."), body, owner) == owner
+
+        for call in re.finditer(rf"(?<![\w.])({self.PATH}){name}[?!]*\.Clear\(\)", code):
+            if own(call.group(1)):
+                return True
+        if re.search(rf"\bArray\.(?:Clear|Fill)\({name}\b", code):
+            return True
+        # Each item is given anew, or those that a filter names are taken out.
+        if re.search(rf"\bfor \(var i = 0; i < {name}\.Count; i\+\+\)\s*\{{\s*{name}\[i\] = ", code) \
+                or re.search(rf"(?<![\w.]){name} = {name}\.Where\(", code) \
+                or re.search(rf"\bin {name}\.Where\([^;{{]*\{{\s*{name}\.Remove\(", code):
+            return True
+        for given in re.finditer(rf"(?<![\w.])({self.PATH}){name} = ([^;]*)", code):
+            if own(given.group(1)) and not re.search(rf"\b{name}\b", given.group(2)):
+                return True
+        for given in re.finditer(r"(?<![\w.])\(([^()]*)\) = ([^;]*)", code):
+            names = [one.strip() for one in given.group(1).split(",")]
+            if name in [one.split(".")[-1] for one in names if own(one.rpartition(".")[0])] and not re.search(rf"\b{name}\b", given.group(2)):
+                return True
+        return False
+
+    def wrong(self, ledger: dict) -> list[str]:
+        """What the entries of `cleared` say that the code does not do, and what is named as kept although a switch clears it."""
+        found = []
+        roots = {root: method(root, self.codes) for root in ("LifecycleAdapter.Clear", "Shell.Switched")}
+        verdicts = {(owner, name): verdict for verdict in ("window", "sample") for owner, names in ledger[verdict].items() for name in names.split()}
+        for path, entry in ledger["cleared"].items():
+            steps, (holder, names) = path.split(" > "), entry.split(": ")
+            owner, body = "", ""
+            for i, step in enumerate(steps):
+                if not i:
+                    called = step == "Shell.Switched" or any(self.calls(code, root.split(".")[0], step) for root, code in roots.items())
+                else:
+                    called = self.calls(body, owner, step)
+                if not called:
+                    found.append(f"{path}: {steps[i - 1] if i else 'the switch'} does not call {step}")
+                owner, body = step.rsplit(".", 1)[0], method(step, self.codes)
+                if not body:
+                    found.append(f"{path}: no source has {step}")
+                    break
+            if not body:
+                continue
+            if owner != holder:
+                found.append(f"{path}: {steps[-1]} is no method of {holder}")
+            found += [f"{path}: {steps[-1]} does not clear {holder}.{name}" for name in names.split() if not self.clears(body, owner, name)]
+            # A flag that it raises asks for a redraw and forgets nothing.
+            quiet = re.sub(r"\b\w+ = true\b", "", body)
+            found += [f"{path}: {steps[-1]} clears {owner}.{name}, which is named as {verdict}" for (one, name), verdict in verdicts.items()
+                      if one == owner and self.clears(quiet, owner, name)]
+        return found

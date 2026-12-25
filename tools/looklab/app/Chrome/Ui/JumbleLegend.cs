@@ -50,10 +50,10 @@ public sealed partial class JumbleHost
         Reoverlay();
     }
 
-    // A reopen: the view state's class memory, then the bound state's classes from it.
-    public void LoadClasses(string saved)
+    // Another solve is open, or a reopened one: the class memory that is kept with it, then the bound state's classes from it.
+    public void TakeClasses(ContactClasses memory)
     {
-        ClassMemory = ContactClasses.Load(saved);
+        ClassMemory = memory;
         Reclass();
     }
 
