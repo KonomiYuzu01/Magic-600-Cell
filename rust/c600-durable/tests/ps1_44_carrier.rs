@@ -100,6 +100,8 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     let mut f = played(&disk);
     let journal = disk.durable(JOURNAL);
     let held = f.layer.store().recorder().load().unwrap();
+    let live = (f.layer.recording("r").cloned(), f.layer.playback("r").cloned());
+    assert!(live.0.is_some() && live.1.is_some());
     let reset = |confirm| {
         let args = [("session", text("s1")), ("confirm", Value::Bool(confirm))];
         json::object(args)
@@ -109,9 +111,15 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     assert_eq!(receipt.status.code(), Some(code::CONFIRMATION_REQUIRED));
     assert_eq!(disk.durable(JOURNAL), journal, "an unconfirmed reset wrote nothing");
     let receipt = press(&mut f, "session.reset", reset(true));
-    // The two writes left the puzzle at Solved, so the reset is a record of the session and no turn.
+    // The two writes left the puzzle at Solved, so the reset is a record of the session and no turn. A turned puzzle
+    // goes back to Solved by a commit.
     assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
-    assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a reset keeps the recordings and states");
+    assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a reset at Solved keeps the recordings and states");
+    f.commit(&[1]);
+    let receipt = press(&mut f, "session.reset", reset(true));
+    assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a reset of a turned puzzle keeps them too");
+    assert_eq!((f.layer.recording("r").cloned(), f.layer.playback("r").cloned()), live);
     let journal = disk.durable(JOURNAL);
     for row in ["session.checkpoint.save", "session.checkpoint.restore", "file.log.import"] {
         assert_eq!(f.layer.availability(row).unwrap_err().code, code::ROW_NOT_BUILT, "{row}");
@@ -128,6 +136,9 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     let refused = JournalStore::create(Box::new(disk.clone())).err().expect("the old session's disk is refused");
     assert_eq!(refused.code, code::PERSISTENCE_FORMAT);
     assert_eq!(disk.durable(JOURNAL), journal, "nothing written");
+    disk.crash();
+    let g = equip(Fixture::open(Box::new(disk.clone())));
+    assert_eq!((g.layer.recording("r").cloned(), g.layer.playback("r").cloned()), live, "a reopen reads them back");
 
     let fresh = MemDisk::new();
     let mut g = equip(Fixture::create(Box::new(fresh.clone())));
