@@ -1,22 +1,31 @@
 //! The start states that `c600-k2-fixtures` makes for K2's solver-agent benchmark, judged from outside: by the kernel, and
 //! by the product's host on copies of the sessions. tests/test_k2_fixtures.py checks the records made from them.
 
+#[path = "../src/bin/c600-k2-fixtures/heights.rs"]
+mod heights;
 #[path = "../src/bin/c600-k2-fixtures/host.rs"]
 mod host;
+#[path = "../src/bin/c600-k2-fixtures/mt19937.rs"]
+mod mt19937;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
 use c600_jumble::levels;
+use c600_jumble::observe;
 use c600_jumble::observe::cuts::{repair_list, rim_summary};
-use c600_jumble::state::State;
+use c600_jumble::q5::Mat4;
+use c600_jumble::state::{Pose, State, Status as Admissibility};
 use c600_jumble::twist::{Menu, Twist};
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel, Snapshot, Step};
 use c600_shell_host::preload::load_exact;
-use c600_shell_host::turns::{Head, Opening, Turns};
+use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
+use heights::{heights_json, parse_heights, LeftHeights};
 use host::Host;
+use mt19937::Mt19937;
 
 struct Temp(PathBuf);
 impl Drop for Temp {
@@ -272,4 +281,267 @@ fn the_first_entry_is_an_event_of_the_journal_with_its_recorded_state() {
     assert_eq!(at(&prepared[0], "event").as_str(), Some("e1"));
     assert_ne!(at(&prepared[0], "post"), at(&lines[0], "state_digest"));
     host.close().unwrap();
+}
+
+/// CPython MT19937 integer seeding, twist across N=624, `_randbelow`, and the `restore.py` / `heights_k.py` draw.
+#[test]
+fn mt19937_matches_cpython_reference_values() {
+    let cases: &[(u64, [u32; 6], [(usize, usize); 5])] = &[
+        (
+            0,
+            [3626764237, 1654615998, 3255389356, 3823568514, 1806341205, 173879092],
+            [(394, 26), (41, 32), (497, 19), (488, 13), (516, 8)],
+        ),
+        (
+            1,
+            [577090037, 2444712010, 3639700191, 3445702192, 3280387012, 271041745],
+            [(137, 4), (261, 28), (483, 13), (96, 24), (443, 0)],
+        ),
+        (
+            7301,
+            [1446470019, 2635040086, 1000099881, 2130190426, 1073518944, 4242862512],
+            [(344, 31), (255, 16), (189, 11), (297, 14), (384, 26)],
+        ),
+        (
+            7303,
+            [1245617136, 1851456243, 826832117, 1401092852, 266711703, 1068283183],
+            [(296, 20), (63, 2), (562, 45), (493, 32), (150, 47)],
+        ),
+        (
+            7401,
+            [1291998546, 3979449147, 1256548242, 4166475210, 3651211687, 3912270026],
+            [(308, 20), (152, 33), (523, 23), (213, 22), (380, 44)],
+        ),
+        (
+            7501,
+            [870780042, 1353809552, 3199714372, 98059168, 251857882, 1716530366],
+            [(207, 1), (60, 42), (432, 17), (256, 17), (487, 4)],
+        ),
+        (
+            (1u64 << 32) + 7,
+            [968553300, 3287823873, 1540179448, 1473205320, 3432680139, 267413182],
+            [(230, 21), (63, 41), (50, 22), (593, 42), (81, 18)],
+        ),
+    ];
+    let items: Vec<usize> = (0..48).collect();
+    for &(seed, want_u32, want_draws) in cases {
+        let mut r = Mt19937::seed_u64(seed);
+        let got_u32: [u32; 6] = std::array::from_fn(|_| r.next_u32());
+        assert_eq!(got_u32, want_u32, "u32 stream for seed {seed}");
+
+        let mut r2 = Mt19937::seed_u64(seed);
+        let got_draws: [(usize, usize); 5] = std::array::from_fn(|_| r2.draw_scramble(&items));
+        assert_eq!(got_draws, want_draws, "scramble draws for seed {seed}");
+    }
+    let mut r = Mt19937::seed_u64(7301);
+    for _ in 0..700 {
+        r.next_u32();
+    }
+    let after_twist: [u32; 4] = std::array::from_fn(|_| r.next_u32());
+    assert_eq!(after_twist, [201005713, 1580439613, 3038888869, 1701792102]);
+}
+
+/// First `count` admissible twists of `seed` using `c600_jumble` directly.
+fn scramble_prefix(
+    exact: &c600_jumble::Context,
+    pinned: &Arc<Menu>,
+    seed: u64,
+    count: usize,
+) -> (State, Vec<[usize; 2]>) {
+    let stab: Vec<&Mat4> = exact.kplus.stab0.iter().map(|&s| exact.kplus.matrix(s, &exact.model)).collect();
+    let j_items: Vec<usize> =
+        pinned.items.iter().enumerate().filter(|(_, (_, m))| !stab.contains(&m)).map(|(i, _)| i).collect();
+    assert_eq!(j_items.len(), 48);
+    let mut rng = Mt19937::seed_u64(seed);
+    let mut state = State::new(Some(pinned.clone()));
+    let mut letters = Vec::with_capacity(count);
+    while letters.len() < count {
+        let (cap, item) = rng.draw_scramble(&j_items);
+        let twists = pinned.for_cap(exact, cap).unwrap();
+        let outcome = state.apply(exact, &twists[item], None, &[]).unwrap();
+        if outcome.status == Admissibility::Admissible {
+            letters.push([cap, item]);
+        }
+    }
+    (state, letters)
+}
+
+/// The first 40 twists of seed 7301 agree between the jumbling engine alone and the command layer (`Turns::twist_letter`),
+/// and `LeftHeights` agrees with `c600_jumble::observe::Tables::tree_facts` on every pose.
+#[test]
+fn first_40_twists_of_7301_agree_between_engine_and_command_layer() {
+    let assets = repo().join("assets");
+    let exact = load_exact(&assets).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let pinned = Arc::new(Menu::from_record(&exact, at(&file, "menu")).unwrap());
+
+    let (engine_state, letters) = scramble_prefix(&exact, &pinned, 7301, 40);
+    let engine_digest = engine_state.digest(&exact);
+    let engine_off = engine_state.off_lattice_count();
+    let mut lh = LeftHeights::new().unwrap();
+    let engine_heights = lh.histogram(&engine_state).unwrap();
+
+    // Cross-check fast left heights against `c600_jumble::observe::Tables::tree_facts`.
+    let obs = observe::tables(&exact).unwrap();
+    for pose in engine_state.poses() {
+        if let Pose::M(m) = pose {
+            let (dl, dr, _, _) = obs.tree_facts(m).unwrap();
+            assert_eq!(dr, 0);
+            assert_eq!(lh.left_height(m).unwrap(), dl);
+        }
+    }
+
+    // Verify prefix matches `ej_words.json`'s EJ4 word if present.
+    let ej_words = repo().join("renderer/shell/k2_reference/ej_words.json");
+    if ej_words.is_file() {
+        let doc = json::parse(&std::fs::read(&ej_words).unwrap()).unwrap();
+        let ej4 = at(&doc, "states")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| at(row, "name").as_str() == Some("EJ4"))
+            .unwrap();
+        let prefix: Vec<[usize; 2]> = at(ej4, "word")
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(40)
+            .map(|pair| {
+                let p = pair.as_array().unwrap();
+                [p[0].as_i64().unwrap() as usize, p[1].as_i64().unwrap() as usize]
+            })
+            .collect();
+        assert_eq!(prefix, letters);
+    }
+
+    // Replay the exact same 40 twists through the command layer (`jumble.twist.menu`).
+    let folder = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej-40-{}", std::process::id())));
+    let kernel = Arc::new(Kernel::load(&assets).unwrap());
+    let exact_open = exact.clone();
+    let mut turns =
+        Turns::open_with(kernel, move || Ok(exact_open), &folder.0.join("session"), &menu(), Puzzle::JumbleOn)
+            .unwrap();
+    for &[cap, item] in &letters {
+        turns.twist_letter(cap as u32, item as u64).unwrap();
+    }
+    let Head::Jumbled(_, cmd_state) = turns.head().unwrap() else { panic!("expected JumbleOn") };
+    assert_eq!(cmd_state.digest(&exact), engine_digest);
+    assert_eq!(cmd_state.off_lattice_count(), engine_off);
+    assert_eq!(lh.histogram(&cmd_state).unwrap(), engine_heights);
+}
+
+fn write_temp_words_file(
+    path: &Path,
+    pinned: &Menu,
+    word: &[[usize; 2]],
+    off: usize,
+    heights: &BTreeMap<i64, usize>,
+    digest: &str,
+) {
+    let word_json = Value::Array(
+        word.iter().map(|&[c, i]| Value::Array(vec![Value::Int(c as i64), Value::Int(i as i64)])).collect(),
+    );
+    let entry = json::object([
+        ("name", Value::String("EJ4".to_owned())),
+        ("height", Value::Int(4)),
+        ("hidden", Value::Bool(false)),
+        ("how", json::object([("seed", Value::Int(7301)), ("base", Value::Null), ("rule", Value::String("test".to_owned()))])),
+        ("word", word_json),
+        ("off", Value::Int(off as i64)),
+        ("heights", heights_json(heights)),
+        ("state_digest", Value::String(digest.to_owned())),
+    ]);
+    let doc = json::object([
+        ("format", Value::String("m600-k2-ej-words/1".to_owned())),
+        ("menu_identity", Value::String(pinned.identity.clone())),
+        ("menu_order", Value::String(pinned.order.clone())),
+        ("order", Value::Array(vec![Value::String("EJ4".to_owned())])),
+        ("states", Value::Array(vec![entry])),
+        ("seeds_tried", Value::Array(vec![])),
+    ]);
+    std::fs::write(path, doc.canonical() + "\n").unwrap();
+}
+
+/// Snapshot of every file and its exact bytes under `dir` (sorted by relative path).
+fn snapshot_dir(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, cur: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(cur).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.insert(path.strip_prefix(root).unwrap().to_path_buf(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
+}
+
+/// A changed word in `ej_words.json` must fail generation, and a valid made session is read identically by `heights`
+/// without changing anything in the session folder.
+#[test]
+fn changed_word_fails_and_heights_reads_made_session_without_touching_it() {
+    let assets = repo().join("assets");
+    let exact = load_exact(&assets).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let pinned = Arc::new(Menu::from_record(&exact, at(&file, "menu")).unwrap());
+
+    let (state, letters) = scramble_prefix(&exact, &pinned, 7301, 10);
+    let digest = state.digest(&exact);
+    let off = state.off_lattice_count();
+    let mut lh = LeftHeights::new().unwrap();
+    let hist = lh.histogram(&state).unwrap();
+
+    let work = Temp(Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-ej-check-{}", std::process::id())));
+    std::fs::create_dir_all(&work.0).unwrap();
+    let good_words = work.0.join("good_words.json");
+    write_temp_words_file(&good_words, &pinned, &letters, off, &hist, &digest);
+
+    // 1. Intact word succeeds and produces a resumable EJ4 session.
+    let out_good = work.0.join("good");
+    let ok = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--words", good_words.to_str().unwrap(), "--out", out_good.to_str().unwrap(), "--task", "EJ4"])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let line = json::parse(ok.stdout.trim_ascii()).unwrap();
+    assert_eq!(at(&line, "state_digest").as_str(), Some(digest.as_str()));
+    assert_eq!(at(&line, "off").as_i64(), Some(off as i64));
+    assert_eq!(parse_heights(at(&line, "heights")).unwrap(), hist);
+    assert_eq!(at(&line, "history").as_i64(), Some(11));
+
+    // 2. `heights` subcommand replays a copy, matches digest/off/heights, and leaves the session folder untouched.
+    let session_dir = out_good.join("EJ4/session");
+    let before = snapshot_dir(&session_dir);
+    let h_out = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["heights", "--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--session", session_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(h_out.status.success(), "{}", String::from_utf8_lossy(&h_out.stderr));
+    let stdout_lines: Vec<&[u8]> = h_out.stdout.split(|&b| b == b'\n').filter(|l| !l.is_empty()).collect();
+    assert_eq!(stdout_lines.len(), 1);
+    let h_line = json::parse(stdout_lines[0]).unwrap();
+    assert_eq!(at(&h_line, "state_digest").as_str(), Some(digest.as_str()));
+    assert_eq!(at(&h_line, "off").as_i64(), Some(off as i64));
+    assert_eq!(parse_heights(at(&h_line, "heights")).unwrap(), hist);
+    assert_eq!(snapshot_dir(&session_dir), before, "heights must not change anything in the session folder");
+
+    // 3. A changed word (one letter altered while recorded digest/off/heights stay the same) must fail.
+    let mut altered = letters.clone();
+    let last = altered.last_mut().unwrap();
+    last[1] = if last[1] == 12 { 13 } else { 12 };
+    let bad_words = work.0.join("bad_words.json");
+    write_temp_words_file(&bad_words, &pinned, &altered, off, &hist, &digest);
+    let out_bad = work.0.join("bad");
+    let bad = Command::new(env!("CARGO_BIN_EXE_c600-k2-fixtures"))
+        .args(["--assets", assets.to_str().unwrap(), "--menu", menu().to_str().unwrap()])
+        .args(["--words", bad_words.to_str().unwrap(), "--out", out_bad.to_str().unwrap(), "--task", "EJ4"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success(), "a changed word must fail: {}", String::from_utf8_lossy(&bad.stdout));
 }

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,15 +30,18 @@ TASKS, SCRIPTS = check.load_all()
 BY_TASK = {script["task"]: script for script in SCRIPTS}
 
 
-def build() -> Path:
+def build(*, release: bool = False) -> Path:
     cargo = shutil.which("cargo")
     if cargo is None:
         raise RuntimeError("cargo is not on PATH")
-    done = subprocess.run([cargo, "build", "--locked", "--offline", "-p", "c600-shell-host", "--bin", "c600-k2-fixtures"],
-                          cwd=fixtures.BRIDGE, capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
+    command = [cargo, "build", "--locked", "--offline", "-p", "c600-shell-host", "--bin", "c600-k2-fixtures"]
+    if release:
+        command.insert(2, "--release")
+    done = subprocess.run(command, cwd=fixtures.BRIDGE, capture_output=True, encoding="utf-8", errors="replace", timeout=1800)
     if done.returncode:
         raise RuntimeError(f"cargo build exited with {done.returncode}\n{done.stderr[-4000:]}")
-    return fixtures.BRIDGE / os.environ.get("CARGO_TARGET_DIR", "target") / "debug" / fixtures.BINARY.name
+    profile = "release" if release else "debug"
+    return fixtures.BRIDGE / os.environ.get("CARGO_TARGET_DIR", "target") / profile / fixtures.BINARY.name
 
 
 class Fixtures(unittest.TestCase):
@@ -226,6 +230,103 @@ class Fixtures(unittest.TestCase):
             self.assertEqual(code, 1)
             for name, needs in self.missing.items():
                 self.assertIn(f"{name}: refused, waits for {needs[0]['package']} ({needs[0]['needs']})", said)
+
+    def test_ej_words_has_twelve_states_and_default_run_makes_none(self):
+        self.assertTrue(fixtures.EJ_WORDS.is_file(), "ej_words.json must exist")
+        raw = fixtures.EJ_WORDS.read_bytes()
+        self.assertTrue(raw.isascii())
+        self.assertNotIn(b"\r", raw)
+        doc = json.loads(raw.decode("utf-8"))
+        self.assertEqual(doc["format"], "m600-k2-ej-words/1")
+        self.assertEqual(doc["order"], list(fixtures.EJ_TASKS))
+        by_name = {row["name"]: row for row in doc["states"]}
+        self.assertEqual(list(by_name), list(fixtures.EJ_TASKS))
+        for name, row in by_name.items():
+            with self.subTest(name):
+                expected_len = 1227 if name.startswith("EJ8") else 500
+                self.assertEqual(len(row["word"]), expected_len)
+                self.assertTrue(all(
+                    isinstance(pair, list) and len(pair) == 2
+                    and 0 <= pair[0] < 600 and 0 <= pair[1] < 60
+                    for pair in row["word"]
+                ))
+                heights = {int(k): v for k, v in row["heights"].items()}
+                self.assertEqual(sum(heights.values()), 177_120)
+                self.assertEqual(row["off"], 177_120 - heights.get(0, 0))
+                if name.startswith("EJ4"):
+                    self.assertEqual(max(heights), 4)
+                elif name.startswith("EJ6"):
+                    self.assertEqual(max(heights), 6)
+                else:
+                    self.assertGreaterEqual(heights.get(8, 0), 1)
+        self.assertEqual(by_name["EJ4"]["off"], 122_499)
+        self.assertEqual(by_name["EJ4"]["heights"], {"0": 54_621, "2": 121_744, "4": 755})
+        self.assertEqual(by_name["EJ6"]["off"], 120_259)
+        self.assertEqual(by_name["EJ6"]["heights"], {"0": 56_861, "2": 119_983, "4": 189, "6": 87})
+        self.assertTrue(doc["seeds_tried"])
+        # Default run makes none of the EJ states.
+        self.assertTrue(set(fixtures.EJ_TASKS).isdisjoint(self.records))
+        self.assertTrue(set(fixtures.EJ_TASKS).isdisjoint(self.missing))
+        self.assertTrue(set(fixtures.EJ_TASKS).isdisjoint(p.name for p in (self.folder / "one").iterdir()))
+        # No hidden EJ name appears in solver-visible files.
+        hidden = [name for name in fixtures.EJ_TASKS if "-h" in name]
+        visible_files = [
+            check.HERE / "tasks.json",
+            check.HERE / "solver_prompt.md",
+            ROOT / "tools" / "tastelab" / "cards.py",
+        ]
+        for path in visible_files:
+            text = path.read_text(encoding="utf-8")
+            for name in hidden:
+                self.assertNotIn(name, text, f"{name} leaked into {path.name}")
+
+    @unittest.skipUnless(os.environ.get("C600_SLOW") == "1", "set C600_SLOW=1 to make and verify all twelve EJ sessions")
+    def test_all_twelve_ej_sessions_match_words_and_heights(self):
+        t0 = time.monotonic()
+        binary = build(release=True)
+        doc = json.loads(fixtures.EJ_WORDS.read_text(encoding="utf-8"))
+        by_name = {row["name"]: row for row in doc["states"]}
+        out = self.folder / "ej_all"
+        records, missing = fixtures.make(binary, out, fixtures.EJ_TASKS)
+        self.assertEqual(missing, {})
+        self.assertEqual(list(records), list(fixtures.EJ_TASKS))
+        for name in fixtures.EJ_TASKS:
+            with self.subTest(name):
+                entry = by_name[name]
+                record = records[name]
+                self.assertEqual(json.loads((out / f"{name}.json").read_text(encoding="utf-8")), record)
+                self.assertEqual(record["puzzle"], "jumble-on")
+                self.assertEqual(record["state_digest"], entry["state_digest"])
+                self.assertEqual(record["off"], entry["off"])
+                self.assertEqual(record["heights"], entry["heights"])
+                self.assertEqual(record["history"], 1 + len(entry["word"]))
+                self.assertEqual(len(record["prepared"]), record["history"])
+                self.assertEqual(record["prepared"][-1]["post"], record["state_digest"])
+                folder = out / name
+                before_digest = fixtures.digest(folder)
+                self.assertEqual(record["files_digest"], before_digest)
+                self.assertFalse(list(folder.rglob(f"{name}.json")), "record must not be inside session folder")
+                if "-h" in name:
+                    needle = name.encode("utf-8")
+                    for file in folder.rglob("*"):
+                        if file.is_file():
+                            self.assertNotIn(needle, file.read_bytes(), f"{name} leaked into {file}")
+                # Verify `heights` subcommand matches and changes nothing.
+                done = subprocess.run(
+                    [str(binary), "heights", "--assets", str(ROOT / "assets"), "--menu", str(check.MENU),
+                     "--session", str(out / record["session"])],
+                    capture_output=True, encoding="utf-8", check=False,
+                )
+                self.assertEqual(done.returncode, 0, done.stderr)
+                lines = [line for line in done.stdout.splitlines() if line.strip()]
+                self.assertEqual(len(lines), 1)
+                replayed = json.loads(lines[0])
+                self.assertEqual(replayed["state_digest"], entry["state_digest"])
+                self.assertEqual(replayed["off"], entry["off"])
+                self.assertEqual(replayed["heights"], entry["heights"])
+                self.assertEqual(fixtures.digest(folder), before_digest)
+        elapsed = time.monotonic() - t0
+        print(f"\nC600_SLOW=1: all 12 EJ sessions built, resumed, and height-checked in {elapsed:.1f}s", file=sys.stderr)
 
 
 if __name__ == "__main__":

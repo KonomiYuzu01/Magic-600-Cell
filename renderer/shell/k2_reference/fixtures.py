@@ -39,6 +39,13 @@ import check  # noqa: E402
 FORMAT = "m600-k2-fixture/1"
 # What a line of the generator says of a start state that it made.
 MADE = {"task", "session", "puzzle", "state_digest", "history", "prepared", "locks", "library", "documents", "operands"}
+EJ_WORDS = HERE / "ej_words.json"
+EJ_TASKS = (
+    "EJ4", "EJ4-h1", "EJ4-h2", "EJ4-h3",
+    "EJ6", "EJ6-h1", "EJ6-h2", "EJ6-h3",
+    "EJ8", "EJ8-h1", "EJ8-h2", "EJ8-h3",
+)
+MADE_EJ = MADE | {"off", "heights"}
 BRIDGE = check.ROOT / "renderer" / "bridge"
 BINARY = BRIDGE / "target" / "release" / ("c600-k2-fixtures" + (".exe" if sys.platform == "win32" else ""))
 # M11's control: it stands in the first context of every layout, has a help text of its own, and pressing it changes nothing,
@@ -128,13 +135,26 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
     return record
 
 
+def ej_record_of(made: dict, out: Path) -> dict:
+    name = made["task"]
+    if not isinstance(made["off"], int) or isinstance(made["off"], bool) or made["off"] < 0:
+        raise ValueError(f"{name}: invalid off-lattice count {made['off']!r}")
+    if not isinstance(made["heights"], dict) or not all(
+        isinstance(key, str) and key.isdigit() and isinstance(val, int) and not isinstance(val, bool) and val >= 0
+        for key, val in made["heights"].items()
+    ):
+        raise ValueError(f"{name}: invalid heights {made['heights']!r}")
+    return {"format": FORMAT, **made, "named": {}, "files_digest": digest(out / name)}
+
+
 def answers(text: str, wanted: list[str]) -> list[dict]:
     """The generator's lines, one for each wanted task in order: either a start state or what is missing for it."""
     rows = [json.loads(line) for line in text.splitlines()]
     if [row.get("task") if isinstance(row, dict) else None for row in rows] != wanted:
         raise ValueError(f"the generator does not answer once for each of {', '.join(wanted)}")
     for row in rows:
-        if set(row) != MADE and (set(row) != {"task", "missing"} or not row["missing"]):
+        expected = MADE_EJ if row["task"] in EJ_TASKS else MADE
+        if set(row) != expected and (set(row) != {"task", "missing"} or not row["missing"]):
             raise ValueError(f"the generator's answer for {row['task']} is neither a start state nor what is missing")
     return rows
 
@@ -143,6 +163,8 @@ def make(binary: Path, out: Path, wanted: tuple[str, ...] = ()) -> tuple[dict[st
     """Makes the start states in `out`; answers the records, and for each other task what is missing."""
     tasks, scripts = check.load_all()
     command = [str(binary), "--assets", str(check.ROOT / "assets"), "--menu", str(check.MENU), "--out", str(out)]
+    if any(task in EJ_TASKS for task in wanted):
+        command += ["--words", str(EJ_WORDS)]
     command += [part for task in wanted for part in ("--task", task)]
     done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8")
     if done.returncode:
@@ -150,7 +172,15 @@ def make(binary: Path, out: Path, wanted: tuple[str, ...] = ()) -> tuple[dict[st
     rows = answers(done.stdout, list(wanted) or tasks["order"])
     by_id, by_task = {task["id"]: task for task in tasks["tasks"]}, {script["task"]: script for script in scripts}
     missing = {row["task"]: row["missing"] for row in rows if "missing" in row}
-    records = {row["task"]: record_of(row, by_id[row["task"]], by_task[row["task"]], out) for row in rows if "missing" not in row}
+    records = {
+        row["task"]: (
+            ej_record_of(row, out)
+            if row["task"] in EJ_TASKS
+            else record_of(row, by_id[row["task"]], by_task[row["task"]], out)
+        )
+        for row in rows
+        if "missing" not in row
+    }
     for name, record in records.items():
         body = json.dumps(record, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
         (out / f"{name}.json").write_text(body, encoding="utf-8", newline="\n")
