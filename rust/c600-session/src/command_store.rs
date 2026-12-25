@@ -72,7 +72,7 @@ const RECORD_ROWS: [&str; 2] = ["record_stored", "record_decoded"];
 type Objects = Vec<(String, Vec<u8>)>;
 
 /// A store for one session of the command layer, on a journal. Its [`JournalStore::recorder`] shares the journal.
-pub struct JournalStore(Arc<Mutex<Inner>>);
+pub struct JournalStore(Arc<Mutex<Inner>>, Option<SessionDisk>);
 
 pub(crate) struct Inner {
     journal: journal::Store,
@@ -388,7 +388,7 @@ impl JournalStore {
         }
         opened.settle().map_err(io)?;
         let inner = Inner { journal: opened.store, held: Held::default(), unsettled: false, synced: BTreeSet::new() };
-        Ok(JournalStore(Arc::new(Mutex::new(inner))))
+        Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
     /// The store of the session a disk holds, for [`c600_command::CommandLayer::open`]. The journal is settled first: a
@@ -400,7 +400,16 @@ impl JournalStore {
         let mut store = opened.store;
         let held = load(&mut store, opened.records, opened.damaged)?;
         let inner = Inner { journal: store, held, unsettled: false, synced: BTreeSet::new() };
-        Ok(JournalStore(Arc::new(Mutex::new(inner))))
+        Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
+    }
+
+    /// Bind rollback to the very disk this store opened. No caller can
+    /// supply another session's disk when requesting the opening undo.
+    pub fn open_pending(opening: PendingOpen) -> Result<Self, Error> {
+        let disk = opening.disk.clone();
+        let mut store = Self::open(Box::new(opening))?;
+        store.1 = Some(disk);
+        Ok(store)
     }
 
     /// The session's recorder (PS1.30, PS1.44; LP4-9 draft): recordings and playback states as workspace records in
@@ -416,6 +425,48 @@ impl JournalStore {
     /// it before the layer takes the store.
     pub fn history_reader(&self) -> HistoryReader {
         HistoryReader(Arc::clone(&self.0))
+    }
+
+    /// Write a host opening undo under the same lock as the active store.
+    /// Keep the existing rollback frames for crash recovery. A live failure
+    /// rolls the whole gesture back to its original durable byte boundary.
+    pub fn undo_opening(&mut self, steps: &[Transaction]) -> Fate {
+        let Some(mut disk) = self.1.clone() else {
+            return Fate::RolledBack(Error::new(code::PERSISTENCE_FORMAT, "no locked opening to undo"));
+        };
+        let mut inner = self.inner();
+        inner.settle();
+        if inner.unsettled {
+            return Fate::Unknown;
+        }
+        let Ok(Some(bytes)) = disk.read(journal::JOURNAL) else {
+            return Fate::RolledBack(Error::new(code::DISK_FULL, "could not read the opening undo boundary"));
+        };
+        let len = bytes.len() as u64;
+        drop(bytes);
+        let start = inner.held.transactions.len();
+        for step in steps {
+            let result = match action_record(step) {
+                Ok((record, objects)) => inner.append(&record, &objects),
+                Err(error) => Fate::RolledBack(error),
+            };
+            if result != Fate::Durable {
+                if inner.held.transactions.len() == start && matches!(result, Fate::RolledBack(_)) {
+                    return result;
+                }
+                inner.unsettled = true;
+                if disk.truncate(journal::JOURNAL, len).and_then(|()| disk.sync(journal::JOURNAL)).is_err() {
+                    return Fate::Unknown;
+                }
+                inner.settle();
+                if inner.unsettled || inner.held.transactions.len() != start {
+                    return Fate::Unknown;
+                }
+                return Fate::RolledBack(Error::new(code::DISK_FULL, "the opening undo was rolled back"));
+            }
+            inner.held.transactions.push(step.clone());
+        }
+        Fate::Durable
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -652,6 +703,11 @@ impl SessionDisk {
     /// FsDisk::new normally creates missing directories. A resume must never do so.
     /// A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
     pub fn existing(folder: &Path) -> Result<Self, Error> {
+        if !folder.is_absolute() {
+            return Err(Error::new(code::PERSISTENCE_FORMAT, "use an absolute session folder"));
+        }
+        let resolved = folder.canonicalize().map_err(open_io)?;
+        let folder = resolved.as_path();
         for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
             let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
             if !(if dir { ty.is_dir() } else { ty.is_file() }) {
@@ -719,6 +775,17 @@ impl SessionDisk {
     }
 }
 
+thread_local! {
+    static JOURNAL_FAULT: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
+}
+
+/// Test hook for the real locked disk. Fail sync after the Nth journal append on
+/// this thread, optionally failing the rollback truncate too. Zero disarms it.
+#[doc(hidden)]
+pub fn fail_journal_sync(append: usize, rollback: bool) {
+    JOURNAL_FAULT.set((append, rollback));
+}
+
 impl Disk for SessionDisk {
     fn lock(&mut self) -> io::Result<()> {
         Ok(())
@@ -727,15 +794,29 @@ impl Disk for SessionDisk {
         self.disk().read(name)
     }
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        self.disk().append(name, bytes)
+        self.disk().append(name, bytes)?;
+        let (n, rollback) = JOURNAL_FAULT.get();
+        if name == journal::JOURNAL && n > 0 {
+            JOURNAL_FAULT.set((if n == 1 { usize::MAX } else { n - 1 }, rollback));
+        }
+        Ok(())
     }
     fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         self.disk().create(name, bytes)
     }
     fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        if name == journal::JOURNAL && JOURNAL_FAULT.get() == (0, true) {
+            JOURNAL_FAULT.set((0, false));
+            return Err(io::Error::other("injected rollback truncate failure"));
+        }
         self.disk().truncate(name, len)
     }
     fn sync(&mut self, name: &str) -> io::Result<()> {
+        let (n, rollback) = JOURNAL_FAULT.get();
+        if name == journal::JOURNAL && n == usize::MAX {
+            JOURNAL_FAULT.set((0, rollback));
+            return Err(io::Error::other("injected journal sync failure"));
+        }
         self.disk().sync(name)
     }
 }
@@ -751,11 +832,24 @@ pub struct PendingOpen {
 }
 
 impl PendingOpen {
+    /// The exact staged epoch suffix. A host can recognise its own extra
+    /// acceptance on retry without ignoring any third-party journal edit.
+    pub fn epoch_frame(&self) -> Option<Vec<u8>> {
+        self.pending().clone()
+    }
+
     fn pending(&self) -> MutexGuard<'_, Option<Vec<u8>>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn accept(self, epoch: u64) -> Result<(), Error> {
+        self.accept_with_cut(epoch, &mut false)
+    }
+
+    /// A completed truncate must remain observable even if its sync or the
+    /// subsequent epoch fails. Staging a replay never sets this flag.
+    pub fn accept_with_cut(self, epoch: u64, cut: &mut bool) -> Result<(), Error> {
+        *cut = false;
         let mut pending = self.pending();
         let bad = || Error::new(code::PERSISTENCE_FORMAT, "the session did not open a fresh epoch");
         let scan = crate::journal::scan(pending.as_ref().ok_or_else(bad)?);
@@ -766,19 +860,20 @@ impl PendingOpen {
             return Err(bad());
         }
         // Use the store's own sync and rollback path. The original lock has never been released.
-        // When `allow_torn` is set, settle cuts the torn append as `JournalStore::open` does.
-        let mut opened = if self.allow_torn {
-            journal::Store::open(Box::new(self.disk.clone())).map_err(open_io)?
-        } else {
-            let opened = journal::Store::read_journal(Box::new(self.disk.clone())).map_err(open_io)?;
-            let bytes = self.disk.clone().read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
-            if crate::journal::scan(&bytes).tail == crate::journal::Tail::Torn {
-                return Err(Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail"));
-            }
-            opened
-        };
+        let mut disk = self.disk.clone();
+        let mut opened = journal::Store::read_journal(Box::new(disk.clone())).map_err(open_io)?;
         if opened.damaged.is_some() {
             return Err(bad());
+        }
+        let bytes = disk.read(journal::JOURNAL).map_err(io)?.unwrap_or_default();
+        let tail = crate::journal::scan(&bytes);
+        if tail.tail == crate::journal::Tail::Torn {
+            if !self.allow_torn {
+                return Err(Error::new(c600_command::code::READ_ONLY_RECOVERY, "torn journal tail"));
+            }
+            disk.truncate(journal::JOURNAL, tail.end).map_err(io)?;
+            *cut = true;
+            disk.sync(journal::JOURNAL).map_err(io)?;
         }
         opened.store.append(frame).map_err(|fate| match fate {
             Written::RolledBack => Error::new(code::DISK_FULL, "the opening epoch was rolled back"),

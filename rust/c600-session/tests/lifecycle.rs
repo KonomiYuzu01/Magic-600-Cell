@@ -272,6 +272,18 @@ fn reopen_drops_overlay_permissions_presented_preview_and_rotates_secret() {
     layer
         .register_overlay("tool.m.go", c600_command::Kind::Query, &[], Overlay { module: "m".into(), entry: "go".into() })
         .unwrap();
+    use c600_command::{Grant, Kind, Registration};
+    let file = Overlay { module: "m".into(), entry: "save".into() };
+    layer
+        .register_overlay_with(
+            "tool.m.save",
+            Kind::File,
+            &[],
+            file.clone(),
+            Registration::default().granting(Grant::File),
+        )
+        .unwrap();
+    assert!(layer.table().row("tool.m.save").unwrap().grants.contains(&Grant::File));
     let recipe = json::parse(br#"[{"kind":"word","moves":[1,2]}]"#).unwrap();
     let job = shell.invoke(&mut layer, "operation.preview", draft_args(&recipe)).unwrap().job.unwrap();
     layer.run_jobs();
@@ -289,12 +301,27 @@ fn reopen_drops_overlay_permissions_presented_preview_and_rotates_secret() {
 
     // Old preview is gone.
     assert!(reopened.preview().is_none(), "presented preview must not survive reopen");
+    assert!(reopened.table().row("tool.m.save").is_none());
+    assert_eq!(
+        reopened.register_overlay("tool.m.save", Kind::File, &[], file).unwrap_err().code,
+        c600_command::code::OVERLAY_ROW_KIND
+    );
     // Old overlay permissions/rows are gone.
     let mut new_shell = Shell::new(Secret::fixed([99; 32]), "solver2");
     assert_eq!(
         new_shell.invoke(&mut reopened, "tool.m.go", json::object([])).unwrap_err().code,
         c600_command::code::UNKNOWN_ROW
     );
+    reopened
+        .register_overlay_with(
+            "tool.m.save",
+            Kind::Query,
+            &[],
+            Overlay { module: "m".into(), entry: "save".into() },
+            Registration::default(),
+        )
+        .unwrap();
+    assert!(reopened.table().row("tool.m.save").unwrap().grants.is_empty());
     assert_eq!(
         new_shell.invoke(&mut reopened, "theme.select", json::object([("family", text("dawn"))])).unwrap().status.code(),
         Some(c600_command::code::ROW_NOT_BUILT)
@@ -362,7 +389,14 @@ fn partial_append_without_rollback_leaves_fate_unknown_and_crash_recovers_cleanl
             disk.fail_write(w, Fault::Partial(7));
             disk.fail_from(w + 1);
             let r = shell.invoke(&mut layer, row, args(row)).unwrap();
-            assert!(!matches!(r.status, Status::Committed(_) | Status::Completed(_)), "{row} offset {offset}: {:?}", r.status);
+            if offset + 2 >= action_writes {
+                assert!(matches!(r.status, Status::UnknownOutcome), "{row} offset {offset}: {:?}", r.status);
+                assert_eq!(layer.recovery().unwrap().code, c600_command::code::COMMIT_FATE);
+            } else {
+                // The earlier writes are objects. They cannot have published a transaction.
+                assert!(matches!(r.status, Status::Failed(_)), "{row} offset {offset}: {:?}", r.status);
+                assert!(layer.recovery().is_none());
+            }
             drop(layer);
             // Crash keeping partial bytes on journal (no rollback ran).
             disk.crash_keeping("journal", 7);
@@ -385,6 +419,42 @@ fn missing_lock_file_next_to_journal_is_reported_as_locked() {
 }
 
 #[test]
+fn live_jumble_exit_preserves_document_service_refusal_for_a_dirty_draft() {
+    use c600_command::{DocumentKind, Documents};
+    use c600_session::documents::{DocumentStore, MemFiles};
+    let folder = Folder::new("jumble-docs");
+    let (mut layer, mut shell) = start(Box::new(folder.disk()));
+    let files = MemFiles::new();
+    let mut docs = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        layer.store().history_reader(),
+        Box::new(files.clone()),
+        "solve.c600log",
+    );
+    docs.set_preferences(Some(r#"{"theme":"mine"}"#.into()));
+    let draft = docs.create(DocumentKind::Script).unwrap();
+    docs.edit(draft.get("document").unwrap().as_str().unwrap(), b"// dirty draft").unwrap();
+    layer.enable_journal_exit();
+    layer.set_documents(Box::new(docs));
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ctx = Arc::new(c600_jumble::Context::load(&repo.join("assets")).unwrap());
+    let record = json::parse(&fs::read(repo.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+    let menu = c600_jumble::twist::Menu::from_record(&ctx, record.get("menu").unwrap()).unwrap();
+    layer.pin_menu(ctx, menu).unwrap();
+    for row in ["jumble.on", "jumble.off"] {
+        let rev = layer.revision().to_json();
+        let change = shell.invoke(&mut layer, row, json::object([("revision", rev)])).unwrap();
+        assert!(matches!(change.status, Status::Committed(_)));
+        let exit = shell.invoke(&mut layer, "app.exit", json::object([])).unwrap();
+        let Status::Refused(error) = exit.status else { panic!("{row}: {:?}", exit.status) };
+        assert_eq!(error.code, c600_command::code::ROW_NOT_BUILT);
+        assert!(error.detail.contains("converts to no log"), "{}", error.detail);
+        assert!(files.get("solve.c600log").is_none());
+    }
+}
+
+#[test]
 fn app_exit_works_after_live_jumble_on_without_session_resume() {
     let folder = Folder::new("jumble-exit");
     let (mut layer, mut shell) = start(Box::new(folder.disk()));
@@ -396,6 +466,9 @@ fn app_exit_works_after_live_jumble_on_without_session_resume() {
     let rev = layer.revision().to_json();
     let on = shell.invoke(&mut layer, "jumble.on", json::object([("revision", rev)])).unwrap();
     assert!(matches!(on.status, Status::Committed(_)));
+    let missing = shell.invoke(&mut layer, "app.exit", json::object([])).unwrap();
+    assert_eq!(missing.status.code(), Some(c600_command::code::ROW_NOT_BUILT));
+    layer.enable_journal_exit();
     let exit = shell.invoke(&mut layer, "app.exit", json::object([])).unwrap();
     assert!(matches!(exit.status, Status::Completed(_)), "{:?}", exit.status);
 }

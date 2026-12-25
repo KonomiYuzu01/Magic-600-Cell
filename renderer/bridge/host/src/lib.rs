@@ -924,43 +924,6 @@ impl ShellHost {
         }
     }
 
-    /// Refreshes the router's twist bindings when a live mode crossing (`jumble.on`, `jumble.off`,
-    /// or an undo/redo of one) changes `revision.mode` without reopening `Turns`.
-    pub(crate) fn sync_mode_keymap(&mut self) {
-        let Some(turns) = self.turns.as_mut() else { return };
-        let want = if turns.position().revision.mode == c600_command::layer::JUMBLE_ON_MODE {
-            Puzzle::JumbleOn
-        } else {
-            Puzzle::JumbleOff
-        };
-        let want_row = want.twist_row();
-        let other_row = match want {
-            Puzzle::JumbleOn => c600_command::TWIST_ROW,
-            Puzzle::JumbleOff => c600_command::JUMBLE_TWIST_ROW,
-        };
-        if !turns.bindings().iter().any(|b| b.command == other_row) {
-            return;
-        }
-        let mut specs = turns.bindings().to_vec();
-        for spec in specs.iter_mut().filter(|spec| spec.command == other_row) {
-            spec.command = want_row.to_owned();
-            if want == Puzzle::JumbleOn {
-                for arg in spec.args.iter_mut().filter(|arg| arg.0 == "rotation") {
-                    arg.0 = "letter".to_owned();
-                }
-                if !spec.args.iter().any(|arg| arg.0 == "revision") {
-                    spec.args.push(("revision".to_owned(), c600_input::Arg::Revision));
-                }
-            } else {
-                for arg in spec.args.iter_mut().filter(|arg| arg.0 == "letter") {
-                    arg.0 = "rotation".to_owned();
-                }
-                spec.args.retain(|arg| arg.0 != "revision");
-            }
-        }
-        let _ = turns.rebind(specs);
-    }
-
     /// Makes `turns` the handle's session after [`ShellHost::retire_session`] and adopts its head at the next engine
     /// revision, which the answer names (K2 P2). The session stays open when its picture fails, which awaits
     /// [`m6h_recover`] as a commit's does. A session still open answers [`M6H_E_SESSION`].
@@ -1012,7 +975,6 @@ impl ShellHost {
         for outcome in done {
             self.apply_key(outcome);
         }
-        self.sync_mode_keymap();
         if let Some(turns) = self.turns.as_mut() {
             for report in self.keys.reports.drain(..) {
                 let _ = turns.present(&report);
@@ -1050,7 +1012,6 @@ impl ShellHost {
             let turns = self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let outcome = keys::route(turns, posted);
             self.apply_key(outcome);
-            self.sync_mode_keymap();
             match lifecycle::after_key(self, ready) {
                 Ok(true) => {
                     if let Some(answer) = self.keys.ready.back_mut() {
@@ -2758,10 +2719,13 @@ pub unsafe extern "C" fn m6h_key_down(
             let chord = utf8(chord, chord_len, "chord")?;
             shell.drain_keys()?;
             let ready = lifecycle::before_key(shell, chord, repeat != 0)?;
-            let press = shell.turns()?.key_down(chord, repeat != 0);
+            let press = shell
+                .turns
+                .as_mut()
+                .ok_or_else(|| (M6H_E_SESSION, "no session is open".into()))?
+                .key_down(chord, repeat != 0);
             shell.reconcile();
-            shell.sync_mode_keymap();
-            let press = if lifecycle::after_key(shell, ready)? { Ok(Press::Other) } else { press };
+            let press = if lifecycle::after_key(shell, ready)? { press.map(|_| Press::Other) } else { press };
             let press = press_code(press.map_err(|e| (M6H_E_INVALID_ARGUMENT, e))?);
             // The key is answered whatever becomes of the preview: a preview that cannot be shown is the next poll's
             // failure, not the key's.
@@ -2937,14 +2901,14 @@ pub unsafe extern "C" fn m6h_invoke(
                     .filter(|value| value.as_object().is_some())
                     .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the arguments are no JSON object".to_owned()))?,
             };
+            if matches!(row, "session.undo" | "session.rollback") {
+                shell.drain_keys()?;
+            }
             if lifecycle::routed(shell, row, &args) {
-                let receipt = lifecycle::route(shell, row, &args)?;
-                shell.answer = receipt.to_json().canonical();
-                return Ok(());
+                return lifecycle::route(shell, row, &args);
             }
             let receipt = shell.turns()?.invoke(row, args);
             shell.reconcile();
-            shell.sync_mode_keymap();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
             if let c600_command::Status::Running(job) = receipt.status {
                 out_job.write(job);
@@ -3095,9 +3059,15 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
         return M6H_E_INVALID_ARGUMENT;
     }
     // SAFETY: the contract.
-    match unsafe { handle.as_ref() } {
-        // SAFETY: the contract.
-        Some(shell) => unsafe { copy_text(&shell.answer, buffer, capacity, out_size) },
+    match unsafe { handle.as_mut() } {
+        Some(shell) => {
+            // SAFETY: the contract.
+            let code = unsafe { copy_text(&shell.answer, buffer, capacity, out_size) };
+            if code == M6H_OK {
+                shell.lifecycle.delivered(&shell.answer);
+            }
+            code
+        }
         None => M6H_E_INVALID_ARGUMENT,
     }
 }

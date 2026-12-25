@@ -123,6 +123,45 @@ fn menu_twist_args(menu: &c600_jumble::twist::Menu, layer: &CommandLayer, cap: i
 }
 
 #[test]
+fn retained_reset_stops_at_the_solved_pose_before_an_exit() {
+    let (mut layer, mut shell, ctx, menu) = jumble_fixture();
+    let labels = layer.revision().digest.clone();
+    let rev = layer.revision().to_json();
+    let enter = shell.invoke(&mut layer, "jumble.on", json::object([("revision", rev)])).unwrap();
+    assert!(matches!(enter.status, Status::Committed(_)));
+    let poses = layer.revision().digest.clone();
+    let items = menu.for_cap(&ctx, 0).unwrap();
+    let inverse = c600_jumble::q5::transpose(&items[12].matrix);
+    let back = items.iter().position(|t| *t.matrix == inverse).unwrap();
+    for item in [12, back, 6] {
+        let args = menu_twist_args(&menu, &layer, 0, item as u64);
+        let twist = shell.invoke(&mut layer, "jumble.twist.menu", args).unwrap();
+        assert!(matches!(twist.status, Status::Committed(_)), "{:?}", twist.status);
+        if item == back {
+            assert_eq!(layer.revision().digest, poses);
+        }
+    }
+    let rev = layer.revision().to_json();
+    let exit = shell.invoke(&mut layer, "jumble.off", json::object([("revision", rev)])).unwrap();
+    assert!(matches!(exit.status, Status::Committed(_)), "{:?}", exit.status);
+    assert_ne!(layer.revision().digest, labels);
+    let reset = shell.invoke(&mut layer, "session.reset", action("session.reset", true)).unwrap();
+    assert!(matches!(reset.status, Status::Committed(_)), "{:?}", reset.status);
+    assert_eq!(layer.revision().digest, labels);
+    let replay = CommandLayer::open_with_menu(
+        layer.kernel().clone(),
+        Table::h08(),
+        Secret::launch(),
+        layer.store().clone(),
+        ctx,
+        menu,
+    )
+    .unwrap();
+    assert!(replay.recovery().is_none(), "{:?}", replay.recovery());
+    assert_eq!(replay.revision().digest, labels);
+}
+
+#[test]
 fn jumble_reset_at_solved_and_repeated_resets_bound_length_and_replay_witness() {
     let (mut layer, mut shell, ctx, menu) = jumble_fixture();
     let rev = layer.revision().to_json();

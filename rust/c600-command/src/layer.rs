@@ -948,6 +948,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     profile: Profile,
     /// The host saves open text independently and the journal is authoritative for exit.
     journal_exit: bool,
+    /// One input only. The durable host coordinates the two locked solves
+    /// when undoing the opening action (possibly a two-action start).
+    opening_undo: Option<lifecycle::OpeningUndo<S>>,
     protected: ProtectedSet,
     /// The protection policy in force: Net from a session's start, then what the last policy action left.
     policy: ProtectionMode,
@@ -1089,6 +1092,7 @@ impl<S: Store> CommandLayer<S> {
             store,
             profile: Profile::Solving,
             journal_exit: false,
+            opening_undo: None,
             protected,
             policy: ProtectionMode::Net,
             epochs: BTreeSet::from([revision.epoch]),
@@ -2553,6 +2557,7 @@ impl<S: Store> CommandLayer<S> {
     /// so no later action takes its place in the order; a later restart settles it. An action whose write a panic
     /// interrupted is settled the same way.
     pub fn restart(&mut self, secret: Secret) {
+        self.opening_undo = None;
         self.secret = secret;
         self.used.clear();
         self.retained.clear();
@@ -2713,7 +2718,7 @@ impl<S: Store> CommandLayer<S> {
         }
         match row.id.as_str() {
             "session.new" | "session.reset" | "session.practice" | "session.resume" => self.lifecycle_gate(row),
-            "app.exit" if self.journal_exit => self.lifecycle_gate(row),
+            "app.exit" if self.journal_only_exit(row) => self.lifecycle_gate(row),
             "operation.preview" => {
                 self.retained_mode()?;
                 self.exclusive_free()
@@ -3097,7 +3102,7 @@ impl<S: Store> CommandLayer<S> {
             "session.new" | "session.reset" | "session.practice" | "session.resume" => {
                 self.lifecycle_row(caller, invocation, request, &row)
             }
-            "app.exit" if self.journal_exit => {
+            "app.exit" if self.journal_only_exit(&row) => {
                 self.lifecycle_gate(&row)?;
                 Ok((
                     None,
@@ -3840,10 +3845,7 @@ impl<S: Store> CommandLayer<S> {
         let moved = state.is_some() || !matches!(side, Side::Stay);
         match side {
             Side::Stay => {}
-            Side::On(jumbled) => {
-                self.journal_exit = true;
-                self.jumbled = Some(jumbled);
-            }
+            Side::On(jumbled) => self.jumbled = Some(jumbled),
             Side::Off => self.jumbled = None,
         }
         if let Some(state) = state {
@@ -4453,6 +4455,11 @@ impl<S: Store> CommandLayer<S> {
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
         }
+        if matches!((history, direction), (History::Moves, Direction::Undo))
+            && self.opening_undo.as_ref().is_some_and(|gate| gate.target == hint.target)
+        {
+            return self.undo_opening(caller, invocation);
+        }
         let protected = self.protected.clone();
         let adoption = self.plan_step(Meta::of(caller, invocation, request), history, direction, &protected)?;
         self.transact(adoption)
@@ -4504,6 +4511,9 @@ impl<S: Store> CommandLayer<S> {
         };
         if binding.revision != Some((self.revision.state, self.revision.protection)) {
             return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
+        }
+        if direction == Direction::Undo && self.opening_undo.is_some() {
+            return self.undo_opening(caller, invocation);
         }
         let scope = caller.scope();
         let steps: Vec<Invocation> = (1..=of).map(|step| Self::rollback_invocation(invocation, step, of)).collect();

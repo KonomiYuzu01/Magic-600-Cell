@@ -7,9 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use c600_command::{CommandLayer, History, Profile, Receipt, Secret, Shell, Status, Table};
+use c600_command::{CommandLayer, Fate, History, Profile, Receipt, Secret, Shell, Status, Table};
 use c600_digest::sha256_hex;
 use c600_jumble::twist::Menu;
 use c600_jumble::Context as Exact;
@@ -26,6 +26,7 @@ use crate::{fixture, preload, utf8, with_host, Failure, ShellHost, M6H_E_INVALID
 const INVENTORY: &str = "workspace.json";
 const BUILDING: &str = "creating";
 const PREVIOUS: &str = "previous";
+const UNREPORTED: &str = "unfinished-step";
 const MAX_INVENTORY_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(windows)]
@@ -106,11 +107,18 @@ fn os_random_bytes() -> io::Result<[u8; 32]> {
 pub struct Lifecycle {
     active: Option<Place>,
     suspended: Option<(Place, String)>,
-    /// In-memory map from a `session.new` folder (canonicalized when possible) to the earlier solve's
-    /// own folder path, kept for the life of this process so undo returns to the original folder.
-    origins: BTreeMap<PathBuf, PathBuf>,
+    origins: BTreeMap<PathBuf, Origin>,
     exact: Option<Arc<Exact>>,
     opening: Option<(String, Receipt)>,
+    notice: Option<(PathBuf, String)>,
+}
+
+#[derive(Clone)]
+struct Origin {
+    folder: PathBuf,
+    menu: PathBuf,
+    // Only the exact epochs accepted here may follow the checkpoint on a retry.
+    epochs: Vec<u8>,
 }
 
 #[derive(Clone)]
@@ -119,14 +127,20 @@ struct Place {
     menu: PathBuf,
     disk: SessionDisk,
     workspace: Value,
-    /// Whether `folder/previous` holds a recovery copy of an earlier solve from `session.new`.
+    /// Whether this start requires an earlier solve, even if the copy is missing.
     has_previous: bool,
     /// The undo target for undoing `session.new`: `Some(2)` when created with `puzzle: "jumble-on"`
     /// (`session.new` at 1 + `jumble.on` at 2), `Some(1)` for `jumble-off`, or `None`.
     new_undo_target: Option<u64>,
 }
 
-pub(super) struct Ready {
+impl Place {
+    fn undoes_start(&self, target: u64) -> bool {
+        (self.has_previous && target == 1) || (target == 2 && self.new_undo_target == Some(2))
+    }
+}
+
+struct Ready {
     place: Place,
     turns: Turns,
     head: Head,
@@ -141,6 +155,20 @@ struct RouteOutcome {
 }
 
 impl Lifecycle {
+    /// A size probe or an overwritten answer is not delivery. Leave the
+    /// marker for the next open if the caller never read the notice.
+    pub(super) fn delivered(&mut self, answer: &str) {
+        let Some((folder, digest)) = &self.notice else { return };
+        if self.active.as_ref().is_some_and(|p| folder.parent() == Some(&p.folder))
+            && sha256_hex(answer.as_bytes()) == *digest
+        {
+            if fs::remove_file(folder.join(UNREPORTED)).is_ok() {
+                let _ = sync_directory(folder);
+            }
+        }
+        self.notice = None;
+    }
+
     pub(super) fn durable(&self) -> bool {
         self.active.is_some()
     }
@@ -192,8 +220,29 @@ fn id() -> Result<String, Failure> {
 fn path_text(path: &Path) -> Result<&str, Failure> {
     path.to_str().ok_or_else(|| fail("the session path is not UTF-8"))
 }
-fn canonical_key(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+fn resolved(path: &Path) -> Result<PathBuf, Failure> {
+    if !path.is_absolute() {
+        return Err(fail("use an absolute session folder"));
+    }
+    let folder = path.canonicalize().map_err(fail)?;
+    // Keep ordinary drive paths in the same spelling at the C boundary.
+    #[cfg(windows)]
+    if let Some(drive) = path_text(&folder)?.strip_prefix(r"\\?\") {
+        if Path::new(drive).is_absolute() {
+            return Ok(PathBuf::from(drive));
+        }
+    }
+    Ok(folder)
+}
+
+fn writable_solve(folder: &Path) -> Result<(), Failure> {
+    if folder.ancestors().any(|p| {
+        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(PREVIOUS))
+            && p.parent().is_some_and(|parent| parent.join("journal").is_file())
+    }) {
+        return Err(fail("the previous recovery copy is for inspection only"));
+    }
+    Ok(())
 }
 fn checked(receipt: Receipt) -> Result<Receipt, Failure> {
     match &receipt.status {
@@ -275,7 +324,9 @@ fn checkpoint(source: &Path, destination: &Path) -> Result<(), Failure> {
         exclusive(&objects.join(name), &bytes).map_err(fail)?;
     }
     sync_dir(&objects).map_err(fail)?;
-    exclusive(&destination.join("lock"), &[]).map_err(fail)?;
+    if destination.file_name() != Some(PREVIOUS.as_ref()) {
+        exclusive(&destination.join("lock"), &[]).map_err(fail)?;
+    }
     if source.join(INVENTORY).try_exists().map_err(fail)? {
         exclusive(&destination.join(INVENTORY), &fs::read(source.join(INVENTORY)).map_err(fail)?).map_err(fail)?;
     }
@@ -289,6 +340,7 @@ fn checkpoint(source: &Path, destination: &Path) -> Result<(), Failure> {
 fn save_torn_backup(destination: &Path, journal_bytes: &[u8]) -> Result<(), Failure> {
     let mut guard = Creating::new(destination)?;
     exclusive(&destination.join("journal"), journal_bytes).map_err(fail)?;
+    exclusive(&destination.join(UNREPORTED), &[]).map_err(fail)?;
     guard.publish()
 }
 
@@ -449,15 +501,19 @@ fn prepare(
     }
     let exact = load_exact(shell)?;
     let pending = if torn_journal.is_some() { disk.prepare_torn() } else { disk.prepare() };
-    let mut turns = Turns::resume(Opening {
-        kernel: shell.kernel.clone(),
-        exact: Box::new(move || Ok(exact)),
-        folder,
-        menu_file: menu,
-        overlay: shell.overlay.as_ref(),
-        disk: Some(Box::new(pending.clone())),
-    })
+    let mut turns = Turns::resume_from(
+        Opening {
+            kernel: shell.kernel.clone(),
+            exact: Box::new(move || Ok(exact)),
+            folder,
+            menu_file: menu,
+            overlay: shell.overlay.as_ref(),
+            disk: None,
+        },
+        Some(pending.clone()),
+    )
     .map_err(fail)?;
+    turns.layer().map_err(fail)?.enable_journal_exit();
     let receipt = checked(turns.invoke("session.resume", json::object([("session", text(session))])).map_err(fail)?)?;
     let pinned = turns.pinned_menu().map_err(fail)?;
     for t in &history.transactions {
@@ -486,7 +542,9 @@ fn prepare(
         return Err(fail("missing session inventory"));
     }
     let has_previous = history.transactions.first().is_some_and(|t| t.row == "session.new")
-        && folder.join(PREVIOUS).try_exists().map_err(fail)?;
+        && (shell.lifecycle.origins.contains_key(folder)
+            || folder.join(PREVIOUS).try_exists().map_err(fail)?
+            || !folder.join("start").join("journal").is_file());
     let new_undo_target = match history.transactions.first() {
         Some(first) if first.row == "session.new" => {
             if history.transactions.get(1).is_some_and(|second| second.row == "jumble.on" && second.command == "start/2")
@@ -505,7 +563,6 @@ fn prepare(
 fn invoke(shell: &mut ShellHost, row: &str, args: Value) -> Result<Receipt, Failure> {
     let answer = shell.turns()?.invoke(row, args);
     shell.reconcile();
-    shell.sync_mode_keymap();
     checked(answer.map_err(fail)?)
 }
 
@@ -524,19 +581,56 @@ fn open_existing(shell: &mut ShellHost, folder: &Path, menu: &Path) -> Result<Ro
     if shell.turns.is_some() && shell.lifecycle.active.is_none() {
         return Err(fail("a measured run cannot switch solves"));
     }
+    let resolved_folder = resolved(folder)?;
+    let folder = resolved_folder.as_path();
+    writable_solve(folder)?;
     if folder.join(BUILDING).try_exists().map_err(fail)? {
         return Err(fail("unfinished session creation"));
     }
     let disk = SessionDisk::existing(folder).map_err(store_error)?;
     let ready = prepare(shell, folder, menu, disk, true)?;
-    let torn_recovery = if let Some(raw_bytes) = &ready.torn_journal {
+    let mut torn_recovery = None;
+    // A process can die after the cut and before delivering the answer.
+    // Require a real recovery folder and a matching torn journal prefix.
+    for entry in fs::read_dir(folder).map_err(fail)? {
+        let entry = entry.map_err(fail)?;
+        let backup = entry.path();
+        if !entry.file_name().to_str().and_then(|s| s.strip_prefix("recovery-")).is_some_and(hex)
+            || !entry.file_type().map_err(fail)?.is_dir()
+            || !backup.join(UNREPORTED).try_exists().map_err(fail)?
+            || backup.join(BUILDING).try_exists().map_err(fail)?
+        {
+            continue;
+        }
+        let bytes = fs::read(backup.join("journal")).map_err(fail)?;
+        let scan = c600_session::journal::scan(&bytes);
+        if scan.tail == c600_session::journal::Tail::Torn
+            && ready
+                .torn_journal
+                .as_ref()
+                .map_or_else(
+                    || fs::read(folder.join("journal")).map(|live| live.starts_with(&bytes[..scan.end as usize])),
+                    |raw| Ok(raw == &bytes),
+                )
+                .map_err(fail)?
+        {
+            torn_recovery = Some(backup);
+            break;
+        }
+    }
+    if let (None, Some(raw_bytes)) = (&torn_recovery, &ready.torn_journal) {
         let recovery = folder.join(format!("recovery-{}", id()?));
         save_torn_backup(&recovery, raw_bytes)?;
-        Some(recovery)
-    } else {
-        None
-    };
-    ready.pending.clone().accept(ready.turns.position().revision.epoch).map_err(store_error)?;
+        torn_recovery = Some(recovery);
+    }
+    let mut cut = false;
+    if let Err(e) = ready.pending.clone().accept_with_cut(ready.turns.position().revision.epoch, &mut cut) {
+        let error = store_error(e);
+        if cut || ready.torn_journal.is_none() {
+            return Err(notice_error(shell, torn_recovery.as_deref(), error));
+        }
+        return Err(error);
+    }
     let receipt = install(shell, "session.resume", ready);
     Ok(RouteOutcome { receipt, torn_recovery })
 }
@@ -598,13 +692,15 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
     if !folder.is_absolute() {
         return Err(fail("use an absolute session folder"));
     }
+    let parent = resolved(folder.parent().ok_or_else(|| fail("no parent folder"))?)?;
+    let folder = parent.join(folder.file_name().ok_or_else(|| fail("no session folder name"))?);
+    writable_solve(&folder)?;
     let source = shell.lifecycle.active.clone();
     if shell.turns.is_some() && source.is_none() {
         return Err(fail("a measured run cannot switch solves"));
     }
     if let Some(place) = &source {
-        let parent = folder.parent().ok_or_else(|| fail("no parent folder"))?.canonicalize().map_err(fail)?;
-        if parent.starts_with(place.folder.canonicalize().map_err(fail)?) {
+        if parent.starts_with(&place.folder) {
             return Err(fail("choose a separate session folder"));
         }
     }
@@ -706,7 +802,10 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
     guard.publish()?;
     if row == "session.new" {
         if let Some(from) = &source {
-            shell.lifecycle.origins.insert(canonical_key(&folder), from.folder.clone());
+            shell.lifecycle.origins.insert(
+                folder.clone(),
+                Origin { folder: from.folder.clone(), menu: from.menu.clone(), epochs: Vec::new() },
+            );
         }
     }
     if let (Some(place), Some(f)) = (source, fixture) {
@@ -736,13 +835,12 @@ pub(super) fn routed(shell: &ShellHost, row: &str, args: &Value) -> bool {
         || (row == "session.undo"
             && active.is_some_and(|p| {
                 let target = args.get("hint").and_then(|h| h.get("target")).and_then(Value::as_i64);
-                (p.has_previous || p.new_undo_target == Some(2))
-                    && target.and_then(|t| u64::try_from(t).ok()) == p.new_undo_target
+                target.and_then(|t| u64::try_from(t).ok()).is_some_and(|t| p.undoes_start(t))
             }))
         || (row == "session.rollback"
             && active.is_some_and(|p| {
                 let target = args.get("hint").and_then(|h| h.get("target")).and_then(Value::as_i64);
-                (p.has_previous && target == Some(0)) || (p.new_undo_target == Some(2) && target == Some(1))
+                (p.has_previous && target == Some(0)) || (p.new_undo_target == Some(2) && matches!(target, Some(0 | 1)))
             }))
 }
 
@@ -769,90 +867,147 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, Failure> {
     }
 }
 
-/// Prepare the earlier solve in its OWN folder without writing a byte anywhere.
-/// Acceptance (`PendingOpen::accept`) is deferred until after the undo is recorded in the new session.
-fn previous(shell: &mut ShellHost) -> Result<Ready, Failure> {
-    let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no solve"))?.clone();
+/// Lock and verify the earlier folder before arming the input. A prepared
+/// epoch writes nothing until the router actually admits an opening undo.
+fn previous(shell: &mut ShellHost, place: &Place) -> Result<Ready, Failure> {
+    let backup = place.folder.join(PREVIOUS);
+    if !backup.is_dir() || backup.join(BUILDING).try_exists().map_err(fail)? || !backup.join("journal").is_file() {
+        return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
+    }
     let origin = shell
         .lifecycle
         .origins
-        .get(&canonical_key(&place.folder))
+        .get(&place.folder)
         .cloned()
         .ok_or_else(|| fail("cannot undo the new session after a restart; reopen the earlier solve directly"))?;
-    let backup = place.folder.join(PREVIOUS);
-    if !backup.is_dir() || backup.join(BUILDING).try_exists().map_err(fail)? {
-        return Err(fail("the recovery point for the earlier solve is missing or unfinished"));
-    }
-    if !origin.is_dir() || origin.join(BUILDING).try_exists().map_err(fail)? {
+    if !origin.folder.is_dir() || origin.folder.join(BUILDING).try_exists().map_err(fail)? {
         return Err(fail("the earlier session folder is missing"));
     }
-    // Lock the earlier folder before comparing so no concurrent writer can alter it between check and accept.
-    let disk = SessionDisk::existing(&origin).map_err(store_error)?;
-    // Read `previous/` strictly read-only: nothing in `previous` is ever written or locked.
-    let prev_journal = fs::read(backup.join("journal")).map_err(fail)?;
-    let orig_journal = fs::read(origin.join("journal")).map_err(fail)?;
-    let prev_ws = read_optional(&backup.join(INVENTORY))?;
-    let orig_ws = read_optional(&origin.join(INVENTORY))?;
-    if orig_journal != prev_journal || orig_ws != prev_ws {
+    let folder = resolved(&origin.folder)?;
+    writable_solve(&folder)?;
+    if folder != origin.folder {
+        return Err(fail("the earlier session folder changed"));
+    }
+    let disk = SessionDisk::existing(&folder).map_err(store_error)?;
+    let mut expected = fs::read(backup.join("journal")).map_err(fail)?;
+    expected.extend_from_slice(&origin.epochs);
+    if fs::read(folder.join("journal")).map_err(fail)? != expected
+        || read_optional(&folder.join(INVENTORY))? != read_optional(&backup.join(INVENTORY))?
+    {
         return Err(fail("the earlier session changed since the new session was created"));
     }
-    // Stage replay in memory only (`PendingOpen` writes zero bytes until `accept()`).
-    prepare(shell, &origin, &place.menu, disk, false)
+    prepare(shell, &folder, &origin.menu, disk, false)
+}
+
+pub(super) struct Switch {
+    ready: Option<Ready>,
+    epoch: Vec<u8>,
+    outcome: Arc<Mutex<Option<Fate>>>,
+}
+
+fn arm(shell: &mut ShellHost, target: u64) -> Result<Switch, Failure> {
+    let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no durable solve is open"))?;
+    let ready = place.has_previous.then(|| previous(shell, &place)).transpose()?;
+    let epoch = ready.as_ref().and_then(|r| r.pending.epoch_frame()).unwrap_or_default();
+    let opening = ready.as_ref().map(|r| (r.pending.clone(), r.turns.position().revision.epoch));
+    let outcome = Arc::new(Mutex::new(None));
+    let result = outcome.clone();
+    let turns = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?;
+    turns.layer().map_err(fail)?.arm_opening_undo(target, move |store, steps| {
+        // A crash between acceptance and the undo leaves both solves whole.
+        let fate = match opening.map(|(pending, epoch)| pending.accept(epoch)).transpose() {
+            Err(error) => Fate::RolledBack(error),
+            Ok(_) => store.undo_opening(steps),
+        };
+        *result.lock().unwrap() = Some(fate.clone());
+        fate
+    });
+    Ok(Switch { ready, epoch, outcome })
 }
 
 fn undo_available(shell: &mut ShellHost) -> bool {
-    let Some(turns) = shell.turns.as_mut() else { return false };
-    let Ok(palette) = turns.palette() else { return false };
-    palette
-        .get("entries")
-        .and_then(Value::as_array)
-        .and_then(|entries| entries.iter().find(|e| e.get("row").and_then(Value::as_str) == Some("session.undo")))
-        .is_some_and(|e| e.get("unavailable") == Some(&Value::Null))
+    shell.turns.as_mut().and_then(|t| t.layer().ok()).is_some_and(|layer| layer.availability("session.undo").is_ok())
 }
 
-pub(super) fn before_key(shell: &mut ShellHost, key: &str, repeat: bool) -> Result<Option<Ready>, Failure> {
+pub(super) fn before_key(shell: &mut ShellHost, key: &str, repeat: bool) -> Result<Option<Switch>, Failure> {
     if repeat || shell.text_focus || !may_restore(shell, key) {
         return Ok(None);
     }
     let Some(place) = shell.lifecycle.active.as_ref() else { return Ok(None) };
-    let target = place.new_undo_target;
-    let at_boundary = target.is_some()
-        && shell.turns.as_ref().is_some_and(|turns| turns.position().moves.undo_target == target);
-    if !at_boundary || !place.has_previous || !undo_available(shell) {
+    let Some(target) = shell.turns.as_ref().and_then(|t| t.position().moves.undo_target) else { return Ok(None) };
+    if !place.undoes_start(target) || !undo_available(shell) {
         return Ok(None);
     }
-    previous(shell).map(Some)
+    arm(shell, target).map(Some)
 }
 
-pub(super) fn after_key(shell: &mut ShellHost, ready: Option<Ready>) -> Result<bool, Failure> {
-    let Some(place) = shell.lifecycle.active.as_ref() else { return Ok(false) };
-    let target = place.new_undo_target;
-    if target == Some(2)
-        && shell
-            .turns
-            .as_ref()
-            .is_some_and(|t| t.position().moves.redo_target == Some(2) && t.position().moves.undo_target == Some(1))
-    {
-        // Undo of a `jumble-on` `session.new` goes back over both `jumble.on` (2) and `session.new` (1).
-        let order = shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position().order;
-        let second = json::object([
-            ("hint", json::object([("order", Value::Int(order as i64)), ("target", Value::Int(1))])),
-            ("confirm", Value::Bool(true)),
-        ]);
-        invoke(shell, "session.undo", second)?;
-    }
-    if let Some(ready) = ready {
-        if shell.turns.as_ref().is_some_and(|t| t.position().moves.redo_target == Some(1)) {
-            ready.pending.clone().accept(ready.turns.position().revision.epoch).map_err(store_error)?;
-            install(shell, "session.resume", ready);
-            return Ok(true);
+/// Only the writer for this input may complete a switch. No other input is
+/// drained here and a dropped key cannot write an epoch or undo a record.
+pub(super) fn after_key(shell: &mut ShellHost, switch: Option<Switch>) -> Result<bool, Failure> {
+    let Some(Switch { ready, epoch, outcome }) = switch else { return Ok(false) };
+    let turns = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?;
+    turns.layer().map_err(fail)?.disarm_opening_undo();
+    let result = outcome.lock().unwrap().take();
+    if let Some(earlier) = &ready {
+        let accepted = earlier.pending.epoch_frame().is_none();
+        let uncertain =
+            matches!(&result, Some(Fate::RolledBack(error)) if error.code == c600_command::code::COMMIT_FATE);
+        if accepted || uncertain {
+            let active = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no solve"))?;
+            if let Some(origin) = shell.lifecycle.origins.get_mut(&active.folder) {
+                // A failed sync may still have put this exact epoch on disk.
+                // Compare the whole prefix again under lock on every retry.
+                if accepted || fs::read(origin.folder.join("journal")).map_err(fail)?.ends_with(&epoch) {
+                    origin.epochs.extend(epoch);
+                }
+            }
         }
     }
-    Ok(false)
+    match result {
+        None => Ok(false),
+        Some(Fate::RolledBack(error)) => Err(store_error(error)),
+        Some(Fate::Unknown) => Err(fail("the opening undo has unknown_outcome and needs recovery")),
+        Some(Fate::Durable) => {
+            if let Some(error) = turns.layer().map_err(fail)?.recovery() {
+                return Err(store_error(error.clone()));
+            }
+            if let Some(earlier) = ready {
+                install(shell, "session.resume", earlier);
+            }
+            Ok(true)
+        }
+    }
 }
 
-pub(super) fn route(shell: &mut ShellHost, row: &str, args: &Value) -> Result<Receipt, Failure> {
-    route_with_outcome(shell, row, args).map(|o| o.receipt)
+fn notice(mut answer: Value, folder: &Path) -> String {
+    if let Value::Object(fields) = &mut answer {
+        fields.insert("unfinished_step_dropped".into(), Value::Bool(true));
+        fields.insert("notice".into(), text("an unfinished step was dropped"));
+        fields.insert("recovery_folder".into(), text(&folder.to_string_lossy()));
+    }
+    answer.canonical()
+}
+
+fn notice_error(shell: &mut ShellHost, recovery: Option<&Path>, error: Failure) -> Failure {
+    let Some(folder) = recovery else { return error };
+    shell.answer = notice(json::object([("error", text(&error.1))]), folder);
+    (error.0, format!("{}; an unfinished step was dropped, recovery folder {}", error.1, folder.display()))
+}
+
+fn answer(shell: &mut ShellHost, value: Value, recovery: Option<PathBuf>) {
+    shell.answer = if let Some(folder) = recovery {
+        let result = notice(value, &folder);
+        shell.lifecycle.notice = Some((folder, sha256_hex(result.as_bytes())));
+        result
+    } else {
+        value.canonical()
+    };
+}
+
+pub(super) fn route(shell: &mut ShellHost, row: &str, args: &Value) -> Result<(), Failure> {
+    let outcome = route_with_outcome(shell, row, args)?;
+    answer(shell, outcome.receipt.to_json(), outcome.torn_recovery);
+    Ok(())
 }
 
 fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<RouteOutcome, Failure> {
@@ -896,79 +1051,48 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         }
         let recovery = place.folder.join(format!("recovery-{}", id()?));
         checkpoint(&place.folder, &recovery)?;
-        return match invoke(shell, row, args.clone()) {
-            Ok(receipt) => Ok(RouteOutcome { receipt, torn_recovery: None }),
-            Err(error) => {
+        let answer = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?.invoke(row, args.clone());
+        shell.reconcile();
+        let receipt = answer.map_err(fail)?;
+        match &receipt.status {
+            Status::Failed(_) | Status::Refused(_) => {
                 let _ = fs::remove_dir_all(&recovery);
-                Err(error)
             }
-        };
-    }
-    if row == "session.undo" {
-        let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no durable solve is open"))?.clone();
-        let pos = shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position().clone();
-        let Some(expected_target) = place.new_undo_target else {
-            return Ok(RouteOutcome { receipt: invoke(shell, row, args.clone())?, torn_recovery: None });
-        };
-        if !routed(shell, row, args) || pos.moves.undo_target != Some(expected_target) {
-            return Ok(RouteOutcome { receipt: invoke(shell, row, args.clone())?, torn_recovery: None });
-        }
-        if args.get("hint").and_then(c600_command::ActionHint::from_json)
-            != Some(c600_command::ActionHint { order: pos.order, target: expected_target })
-        {
-            return Err(fail("the undo hint changed"));
-        }
-        let ready = if place.has_previous { Some(previous(shell)?) } else { None };
-        let mut undo = invoke(shell, row, args.clone())?;
-        if expected_target == 2 {
-            let order = shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position().order;
-            let second = json::object([
-                ("hint", json::object([("order", Value::Int(order as i64)), ("target", Value::Int(1))])),
-                ("confirm", Value::Bool(true)),
-            ]);
-            undo = invoke(shell, "session.undo", second)?;
-        }
-        if let Some(ready) = ready {
-            ready.pending.clone().accept(ready.turns.position().revision.epoch).map_err(store_error)?;
-            install(shell, "session.resume", ready);
-        }
-        return Ok(RouteOutcome { receipt: undo, torn_recovery: None });
-    }
-    if row == "session.rollback" {
-        let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no durable solve is open"))?.clone();
-        let target = args.get("hint").and_then(|h| h.get("target")).and_then(Value::as_i64);
-        let crosses_new =
-            (place.has_previous && target == Some(0)) || (place.new_undo_target == Some(2) && target == Some(1));
-        if !crosses_new {
-            return Ok(RouteOutcome { receipt: invoke(shell, row, args.clone())?, torn_recovery: None });
-        }
-        let ready = if place.has_previous { Some(previous(shell)?) } else { None };
-        let mut rb = invoke(shell, row, args.clone())?;
-        if place.new_undo_target == Some(2)
-            && shell
-                .turns
-                .as_ref()
-                .is_some_and(|t| t.position().moves.undo_target == Some(1) && t.position().moves.redo_target == Some(2))
-        {
-            let order = shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position().order;
-            let second = json::object([
-                ("hint", json::object([("order", Value::Int(order as i64)), ("target", Value::Int(1))])),
-                ("confirm", Value::Bool(true)),
-            ]);
-            rb = invoke(shell, "session.undo", second)?;
-        }
-        if let Some(ready) = ready {
-            if shell.turns.as_ref().is_some_and(|t| t.position().moves.undo == 0) {
-                ready.pending.clone().accept(ready.turns.position().revision.epoch).map_err(store_error)?;
-                install(shell, "session.resume", ready);
+            Status::UnknownOutcome => {
+                shell.answer =
+                    json::object([("receipt", receipt.to_json()), ("recovery_folder", text(path_text(&recovery)?))])
+                        .canonical();
+                return Err(fail(format!("reset has unknown_outcome, recovery folder {}", recovery.display())));
             }
+            _ => {}
         }
-        return Ok(RouteOutcome { receipt: rb, torn_recovery: None });
+        return Ok(RouteOutcome { receipt: checked(receipt)?, torn_recovery: None });
+    }
+    if matches!(row, "session.undo" | "session.rollback") {
+        let place = shell.lifecycle.active.as_ref().ok_or_else(|| fail("no durable solve is open"))?;
+        let pos = shell.turns.as_ref().ok_or_else(|| fail("no session is open"))?.position();
+        let hint = args.get("hint").and_then(c600_command::ActionHint::from_json);
+        let crosses = routed(shell, row, args)
+            && hint.is_some_and(|h| {
+                h.order == pos.order
+                    && if row == "session.undo" {
+                        pos.moves.undo_target == Some(h.target)
+                    } else {
+                        pos.moves.undo > h.target
+                    }
+            });
+        let target = if pos.moves.undo == 1 { 1 } else { place.new_undo_target.unwrap_or(1) };
+        let switch = crosses.then(|| arm(shell, target)).transpose()?;
+        let receipt = shell.turns.as_mut().ok_or_else(|| fail("no session is open"))?.invoke(row, args.clone());
+        shell.reconcile();
+        after_key(shell, switch)?;
+        return Ok(RouteOutcome { receipt: checked(receipt.map_err(fail)?)?, torn_recovery: None });
     }
     let menu = field(args, "menu")
         .map(PathBuf::from)
         .or_else(|| shell.lifecycle.active.as_ref().map(|p| p.menu.clone()))
         .ok_or_else(|| fail("a twist menu is required"))?;
+    let menu = menu.canonicalize().map_err(fail)?;
     if row == "session.resume" {
         let folder = field(args, "session").ok_or_else(|| fail("a session folder is required"))?;
         return open_existing(shell, Path::new(folder), &menu);
@@ -1104,6 +1228,9 @@ fn inspect(folder: &Path) -> Result<Value, Failure> {
         return Err(fail("inspection requires an existing session folder"));
     }
     let history = SessionDisk::read_only(folder).map_err(store_error)?.inspect().map_err(store_error)?;
+    if history.genesis.profile != Profile::Solving {
+        return Err(fail("the session profile is not solving"));
+    }
     let records =
         history.transactions.iter().map(|t| json::object([("row", text(&t.row)), ("post", text(&t.post))])).collect();
     Ok(json::object([
@@ -1160,16 +1287,13 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
                 shell.drain_keys()?;
                 None
             };
-            let mut answer = report(shell, value.get("files"))?;
-            if let (Value::Object(fields), Some(outcome)) = (&mut answer, outcome) {
+            let recovery = outcome.as_ref().and_then(|o| o.torn_recovery.clone());
+            let mut result =
+                report(shell, value.get("files")).map_err(|e| notice_error(shell, recovery.as_deref(), e))?;
+            if let (Value::Object(fields), Some(outcome)) = (&mut result, outcome) {
                 fields.insert("receipt".into(), outcome.receipt.to_json());
-                if let Some(recovery) = outcome.torn_recovery {
-                    fields.insert("unfinished_step_dropped".into(), Value::Bool(true));
-                    fields.insert("notice".into(), text("an unfinished step was dropped"));
-                    fields.insert("recovery_folder".into(), text(path_text(&recovery)?));
-                }
             }
-            shell.answer = answer.canonical();
+            answer(shell, result, recovery);
             Ok(())
         })
     }

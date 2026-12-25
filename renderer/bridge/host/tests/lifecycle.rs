@@ -101,6 +101,11 @@ impl Run {
     fn create(&self, folder: &Path) -> Value {
         self.row("session.new", new_args(folder))
     }
+    fn jumble(&self, folder: &Path) -> Value {
+        let Value::Object(mut args) = new_args(folder) else { unreachable!() };
+        args.insert("puzzle".into(), text("jumble-on"));
+        self.row("session.new", Value::Object(args))
+    }
     fn resume(&self, folder: &Path) -> Value {
         self.row(
             "session.resume",
@@ -435,6 +440,12 @@ fn refused_resume_keeps_every_byte_and_does_not_retire_the_live_solve() {
         if key == "format" {
             assert!(reason.contains("unsupported command session format"), "{reason}");
         }
+        if key == "profile" {
+            let unchanged = contents(&folder);
+            assert_eq!(run.send(json::object([("inspect", path(&folder))])), M6H_E_SESSION);
+            assert!(run.error().contains("profile"));
+            assert!(unchanged == contents(&folder));
+        }
     }
     fs::write(&file, bytes).unwrap();
     let inventory = folder.join("workspace.json");
@@ -479,6 +490,288 @@ fn refused_staging_removes_only_the_new_folder() {
 
 fn menu_b() -> Value {
     path(&repo().join("research/jumbling/fixtures/wj-I_b.json"))
+}
+
+#[test]
+fn reset_keeps_and_names_checkpoint_only_when_the_write_is_uncertain() {
+    let tmp = Temp::new("reset-fate");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    let start = run.create(&folder);
+    run.key();
+    let moved = run.status();
+    let reset = request(
+        "session.reset",
+        json::object([("session", at(&start, "session").clone()), ("confirm", Value::Bool(true))]),
+    );
+    let clean = contents(&folder);
+    c600_session::command_store::fail_journal_sync(1, false);
+    assert_eq!(run.send(reset.clone()), M6H_E_SESSION);
+    assert!(contents(&folder) == clean);
+    same(&moved, &run.status());
+    c600_session::command_store::fail_journal_sync(1, true);
+    assert_eq!(run.send(reset), M6H_E_SESSION);
+    let reason = run.error();
+    let backup = fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("recovery-"))
+        .expect("unknown outcome must retain the checkpoint");
+    assert!(
+        reason.contains("unknown_outcome") && reason.contains(backup.file_name().unwrap().to_str().unwrap()),
+        "{reason}"
+    );
+    assert_eq!(fs::read(backup.join("journal")).unwrap(), clean[&folder.join("journal")]);
+    drop(run);
+    let run = Run::new();
+    assert_eq!(at(&run.resume(&folder), "revision/digest"), at(&start, "revision/digest"));
+    run.close();
+    same_state(&moved, &run.resume(&backup));
+    run.close();
+}
+
+#[test]
+fn origin_epoch_and_failed_opening_undo_leave_the_new_session_retryable() {
+    use c600_session::command_store::{fail_journal_sync, SessionDisk};
+    let tmp = Temp::new("epoch");
+    let a = tmp.0.join("a");
+    let b = tmp.0.join("b");
+    let run = Run::new();
+    let earlier = run.create(&a);
+    let next = run.jumble(&b);
+    let undo = request("session.undo", step(&next, "undo"));
+    let previous = contents(&b);
+    let epoch = || SessionDisk::existing(&a).unwrap().inspect().unwrap().epochs.len();
+    let initial = epoch();
+    for fail_at in 1..=3 {
+        fail_journal_sync(fail_at, false);
+        assert_eq!(run.send(undo.clone()), M6H_E_SESSION, "append {fail_at}");
+        same(&next, &run.status());
+        assert!(previous == contents(&b), "append {fail_at} consumed B");
+        assert_eq!(epoch(), initial + fail_at - 1, "accept A before B, then release its lock");
+    }
+    fail_journal_sync(1, true);
+    assert_eq!(run.send(undo), M6H_E_SESSION);
+    assert!(run.error().contains("opening epoch needs recovery"));
+    assert_eq!(epoch(), initial + 3);
+    same(&next, &run.status());
+    assert!(previous == contents(&b));
+    run.invoke("session.undo", step(&next, "undo"));
+    same(&earlier, &run.status());
+    run.close();
+    assert_eq!(at(&run.resume(&b), "mechanical/cursor"), &Value::Int(0));
+    run.close();
+}
+
+#[test]
+fn editing_key_after_redo_of_first_action_never_undoes_it() {
+    let tmp = Temp::new("edit-redo");
+    let run = Run::new();
+    let folder = tmp.0.join("b");
+    let b = run.jumble(&folder);
+    run.invoke("session.undo", step(&b, "undo"));
+    run.invoke("session.redo", step(&run.status(), "redo"));
+    let first = run.status();
+    assert_eq!(at(&first, "mechanical/cursor"), &Value::Int(1));
+    let before = contents(&folder);
+    run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_TEXT) });
+    run.key();
+    assert!(contents(&folder) == before);
+    same(&first, &run.status());
+    run.close();
+}
+
+#[test]
+fn posted_undo_finishes_both_steps_and_switches_before_the_next_ticket() {
+    let tmp = Temp::new("posted-undo");
+    let run = Run::new();
+    let a = tmp.0.join("a");
+    let b = tmp.0.join("b");
+    let start = run.create(&a);
+    run.jumble(&b);
+    let post = |chord: &str| {
+        let mut ticket = 0;
+        run.ok(unsafe { m6h_key_post(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
+        ticket
+    };
+    // The first key holds the batch until the host lands it, leaving both later keys queued.
+    let tickets = [post("Escape"), post("Ctrl+KeyZ"), post("KeyJ")];
+    run.ok(unsafe { m6h_key_drain(run.0) });
+    let mut last = 0;
+    for (ticket, press) in tickets.into_iter().zip([M6H_PRESS_NONE, M6H_PRESS_OTHER, M6H_PRESS_COMMITTED]) {
+        let mut answer = M6hKeyAnswer::default();
+        run.ok(unsafe { m6h_key_poll(run.0, &mut answer) });
+        assert_eq!(answer.ticket, ticket);
+        run.ok(answer.code);
+        assert_eq!(answer.press, press);
+        assert!(answer.engine_revision > last);
+        last = answer.engine_revision;
+    }
+    let moved = run.status();
+    assert_eq!(at(&moved, "folder"), &path(&a));
+    assert_ne!(at(&moved, "revision/digest"), at(&start, "revision/digest"));
+    run.close();
+    assert_eq!(at(&run.resume(&b), "mechanical/cursor"), &Value::Int(0));
+    run.close();
+}
+
+#[test]
+fn previous_is_inspectable_but_never_an_independent_solve() {
+    let tmp = Temp::new("previous");
+    let run = Run::new();
+    let a = run.create(&tmp.0.join("a"));
+    let b = tmp.0.join("b");
+    run.create(&b);
+    let copy = b.join("previous");
+    let bytes = contents(&copy);
+    let second = Run::new();
+    let info = second.request(json::object([("inspect", path(&copy))]));
+    assert_eq!(at(&info, "session"), at(&a, "session"));
+    let resume = request("session.resume", json::object([("session", path(&copy)), ("menu", menu())]));
+    assert_eq!(second.send(resume), M6H_E_SESSION);
+    assert!(second.error().contains("recovery"));
+    assert!(!copy.join("lock").exists());
+    // Old copies with a lock are also protected.
+    fs::write(copy.join("lock"), []).unwrap();
+    let legacy = contents(&copy);
+    let resume = request("session.resume", json::object([("session", path(&copy)), ("menu", menu())]));
+    assert_eq!(second.send(resume), M6H_E_SESSION);
+    assert!(legacy == contents(&copy));
+    fs::remove_file(copy.join("lock")).unwrap();
+    assert!(contents(&copy) == bytes);
+    run.close();
+}
+
+#[test]
+fn missing_previous_after_restart_refuses_local_undo() {
+    let tmp = Temp::new("missing-previous");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    let b = tmp.0.join("b");
+    run.create(&b);
+    run.close();
+    drop(run);
+    fs::rename(b.join("previous"), tmp.0.join("gone")).unwrap();
+    let run = Run::new();
+    let next = run.resume(&b);
+    let before = contents(&b);
+    assert_eq!(run.send(request("session.undo", step(&next, "undo"))), M6H_E_SESSION);
+    assert!(run.error().contains("recovery point"), "{}", run.error());
+    assert!(contents(&b) == before);
+    same(&next, &run.status());
+    run.close();
+}
+
+#[test]
+fn undo_restores_the_origins_own_twist_menu() {
+    let tmp = Temp::new("origin-menu");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    let before = run.status();
+    let Value::Object(mut args) = new_args(&tmp.0.join("b")) else { unreachable!() };
+    args.insert("menu".into(), menu_b());
+    let next = run.row("session.new", Value::Object(args));
+    run.invoke("session.undo", step(&next, "undo"));
+    same(&before, &run.status());
+    run.close();
+}
+
+#[test]
+fn resume_requires_an_absolute_folder_and_resolves_it_before_use() {
+    let tmp = Temp::new("relative");
+    let run = Run::new();
+    let folder = tmp.0.join("solve");
+    run.create(&folder);
+    run.close();
+    let cwd = std::env::current_dir().unwrap();
+    let relative = cwd
+        .ancestors()
+        .enumerate()
+        .find_map(|(levels, root)| {
+            let tail = folder.strip_prefix(root).ok()?;
+            Some((0..levels).fold(PathBuf::new(), |p, _| p.join("..")).join(tail))
+        })
+        .unwrap();
+    assert_eq!(relative.canonicalize().unwrap(), folder.canonicalize().unwrap());
+    let before = contents(&folder);
+    let args = json::object([("session", path(&relative)), ("menu", menu())]);
+    assert_eq!(run.send(request("session.resume", args)), M6H_E_SESSION);
+    assert!(run.error().contains("absolute"));
+    assert!(before == contents(&folder));
+    let alias = folder.join("objects/..");
+    assert_eq!(at(&run.resume(&alias), "folder"), &path(&folder));
+    run.close();
+}
+
+#[test]
+fn generic_resume_keeps_an_unread_notice_until_a_successful_answer_copy() {
+    let tmp = Temp::new("unread");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.close();
+    let file = folder.join("journal");
+    let mut bytes = fs::read(&file).unwrap();
+    bytes.extend_from_within(..5);
+    fs::write(file, &bytes).unwrap();
+    let args = json::object([("session", path(&folder)), ("menu", menu())]);
+    let s = args.canonical();
+    run.ok(unsafe { m6h_invoke(run.0, b"session.resume".as_ptr(), 14, s.as_ptr(), s.len(), &mut 0) });
+    let mut size = 0;
+    assert_eq!(unsafe { m6h_answer(run.0, ptr::null_mut(), 0, &mut size) }, M6H_E_INVALID_ARGUMENT);
+    drop(run);
+    let retry = Run::new();
+    let answer = retry.invoke("session.resume", args);
+    assert_eq!(at(&answer, "unfinished_step_dropped"), &Value::Bool(true));
+    let backup = Path::new(at(&answer, "recovery_folder").as_str().unwrap());
+    assert_eq!(fs::read(backup.join("journal")).unwrap(), bytes);
+    retry.close();
+    assert!(retry.resume(&folder).get("unfinished_step_dropped").is_none());
+    retry.close();
+}
+
+#[test]
+fn both_resume_routes_report_a_cut_even_when_epoch_acceptance_fails() {
+    let tmp = Temp::new("cut");
+    for generic in [false, true] {
+        let run = Run::new();
+        let folder = tmp.0.join(format!("solve-{generic}"));
+        run.create(&folder);
+        run.close();
+        let file = folder.join("journal");
+        let clean = fs::read(&file).unwrap();
+        let mut torn = clean.clone();
+        torn.extend_from_slice(&clean[..5]);
+        fs::write(&file, &torn).unwrap();
+        let args = json::object([("session", path(&folder)), ("menu", menu())]);
+        let open = |run: &Run| {
+            if generic {
+                let s = args.canonical();
+                unsafe { m6h_invoke(run.0, b"session.resume".as_ptr(), 14, s.as_ptr(), s.len(), &mut 0) }
+            } else {
+                run.send(request("session.resume", args.clone()))
+            }
+        };
+        c600_session::command_store::fail_journal_sync(1, false);
+        assert_eq!(open(&run), M6H_E_SESSION);
+        assert_eq!(fs::read(&file).unwrap(), clean);
+        assert!(run.error().contains("unfinished step was dropped"), "{}", run.error());
+        let failure = run.answer();
+        assert_eq!(at(&failure, "unfinished_step_dropped"), &Value::Bool(true));
+        drop(run);
+        let retry = Run::new();
+        retry.ok(open(&retry));
+        let success = retry.answer();
+        assert_eq!(at(&success, "unfinished_step_dropped"), &Value::Bool(true));
+        assert_eq!(at(&success, "recovery_folder"), at(&failure, "recovery_folder"));
+        let backup = Path::new(at(&success, "recovery_folder").as_str().unwrap());
+        assert_eq!(fs::read(backup.join("journal")).unwrap(), torn);
+        retry.close();
+        retry.ok(open(&retry));
+        assert!(retry.answer().get("unfinished_step_dropped").is_none());
+        retry.close();
+    }
 }
 
 #[test]
@@ -780,6 +1073,12 @@ fn pane_preview_cleared_on_session_switch_even_when_core_clear_fails() {
     run.ok(unsafe { preview::m6h_preview_bind(run.0, Some(poses_fail_clear), Some(transform_ok)) });
     let start = run.create(&a);
     run.invoke("jumble.on", json::object([("revision", at(&start, "revision").clone())]));
+    for _ in 0..2 {
+        unsafe { (*run.1).fake.complete() };
+        run.ok(unsafe { m6h_pump(run.0) });
+    }
+    let letters: [[u32; 2]; 2] = [[0, 1], [0, 2]];
+    run.ok(unsafe { preview::m6h_preview_build(run.0, letters.as_ptr(), 2) });
     run.close();
     run.resume(&a);
     // Settle the fake core so revision == assigned.
@@ -787,7 +1086,6 @@ fn pane_preview_cleared_on_session_switch_even_when_core_clear_fails() {
         unsafe { (*run.1).fake.complete() };
         run.ok(unsafe { m6h_pump(run.0) });
     }
-    let letters: [[u32; 2]; 2] = [[0, 1], [0, 2]];
     run.ok(unsafe { preview::m6h_preview_build(run.0, letters.as_ptr(), 2) });
     let id = at(&run.answer(), "id").as_i64().unwrap() as u64;
 
@@ -870,9 +1168,22 @@ fn live_jumble_on_updates_twist_keymap_immediately() {
     run.invoke("jumble.on", json::object([("revision", at(&start, "revision").clone())]));
     let on = run.status();
     // Without closing and reopening, KeyJ must commit jumble.twist.menu and advance the pose digest.
-    run.key();
+    let mut key = M6hKey::default();
+    run.ok(unsafe { m6h_key_down(run.0, b"KeyJ".as_ptr(), 4, 0, &mut key) });
+    run.ok(unsafe { m6h_key_up(run.0, b"KeyJ".as_ptr(), 4) });
+    assert_eq!(key.press, M6H_PRESS_COMMITTED);
     let after = run.status();
     assert_ne!(at(&on, "revision/digest"), at(&after, "revision/digest"));
+    let transform = || {
+        let mut moving = vec![0; c600_render::abi::PIECES];
+        unsafe { m6h_twist_transform(run.0, 0, 6, [0.; 8].as_mut_ptr(), &mut 0., moving.as_mut_ptr(), &mut 0, &mut 0) }
+    };
+    run.ok(transform());
+    run.invoke("session.undo", step(&after, "undo"));
+    run.invoke("session.undo", step(&run.status(), "undo"));
+    assert_eq!(transform(), M6H_E_SESSION);
+    run.invoke("session.redo", step(&run.status(), "redo"));
+    run.ok(transform());
     run.close();
 }
 
@@ -1083,7 +1394,8 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
             }
             reset_write_fault(step);
             assert_eq!(run.send(request("session.new", args)), M6H_E_SESSION, "staging {puzzle} write {step}/{total}");
-            reset_write_fault(0);
+            assert_eq!(reset_write_fault(0), step);
+            assert!(run.error().contains(&format!("injected host write failure at step {step}")));
             assert!(!dest.exists(), "failed staging {puzzle} write {step}/{total} left destination folder");
             same(&before, &run.status());
             assert_eq!(contents(&live), before_bytes);
@@ -1113,7 +1425,8 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
             M6H_E_SESSION,
             "checkpoint write {step}/{total_ckpt}"
         );
-        reset_write_fault(0);
+        assert_eq!(reset_write_fault(0), step);
+        assert!(run.error().contains(&format!("injected host write failure at step {step}")));
         same(&before, &run.status());
         assert_eq!(contents(&live), before_bytes);
     }
@@ -1135,6 +1448,7 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
     let total_save = reset_write_fault(0);
     assert!(total_save >= 5, "expected create/write/sync/rename/sync_dir writes, got {total_save}");
     for step in 1..=total_save {
+        let rev = at(&run.status(), "revision").clone();
         let snap = make_snap(&rev, &format!("step-{step}"));
         reset_write_fault(step);
         assert_eq!(
@@ -1142,7 +1456,10 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
             M6H_E_SESSION,
             "save write {step}/{total_save}"
         );
-        reset_write_fault(0);
+        assert_eq!(reset_write_fault(0), step);
+        assert!(run.error().contains(&format!("injected host write failure at step {step}")), "{}", run.error());
+        let expected = if step == 5 { text("step-5") } else { text("probe") };
+        assert_eq!(at(&run.status(), "inventory/preferences"), &expected);
         // No temp file left behind, and `close()` must still succeed (even after post-rename sync_directory fails!).
         assert!(
             !fs::read_dir(&live)
@@ -1151,7 +1468,7 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
             "leftover temp file at save write {step}"
         );
         run.close();
-        run.resume(&live);
+        assert_eq!(at(&run.resume(&live), "inventory/preferences"), &expected);
     }
     run.close();
     let _ = live_status;
@@ -1191,7 +1508,8 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
             M6H_E_SESSION,
             "torn backup write {step}/{total_torn}"
         );
-        reset_write_fault(0);
+        assert_eq!(reset_write_fault(0), step);
+        assert!(run.error().contains(&format!("injected host write failure at step {step}")));
         // Failed backup must NEVER cut the torn journal or leave a recovery folder.
         assert_eq!(fs::read(&journal_path).unwrap(), torn, "journal mutated on failed torn backup write {step}");
         assert!(

@@ -7,7 +7,145 @@ pub(super) fn commit_row(row: &str) -> bool {
     matches!(row, "session.new" | "session.practice" | "session.reset")
 }
 
+type WriteOpening<S> = Box<dyn FnOnce(&mut S, &[Transaction]) -> Fate + Send>;
+
+pub(super) struct OpeningUndo<S> {
+    pub target: u64,
+    write: WriteOpening<S>,
+}
+
 impl<S: Store> CommandLayer<S> {
+    /// Arm one input at the host's verified opening boundary. Only a real,
+    /// token-checked undo or rollback can reach the writer. The host disarms
+    /// after dispatch, including when the key was consumed by an editor.
+    pub fn arm_opening_undo(
+        &mut self,
+        target: u64,
+        write: impl FnOnce(&mut S, &[Transaction]) -> Fate + Send + 'static,
+    ) {
+        self.opening_undo = Some(OpeningUndo { target, write: Box::new(write) });
+    }
+
+    pub fn disarm_opening_undo(&mut self) {
+        self.opening_undo = None;
+    }
+
+    /// One rollback gesture, including the workspace start. Plan against
+    /// successive heads without publishing any revision or cancelling jobs.
+    /// Keep only the journal transactions, not a full puzzle per step.
+    pub(super) fn undo_opening(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+    ) -> Result<(Option<u64>, Status), Error> {
+        let gate = self.opening_undo.take().expect("armed opening");
+        let gesture = invocation.command.clone();
+        let of = self.undo.len() as u64;
+        if !matches!(caller, Caller::Shell)
+            || !matches!(gate.target, 1 | 2)
+            || self.undo.first() != Some(&1)
+            || !matches!(self.changes.get(&1), Some(Change::Record { name, .. }) if name == "session/start")
+            || (gate.target == 2
+                && (self.undo.get(1) != Some(&2) || !matches!(self.changes.get(&2), Some(Change::Crossing { .. }))))
+            || (invocation.row == "session.undo" && of != gate.target)
+        {
+            return refused(code::UNDO_SUPERSEDED, "the session opening changed");
+        }
+        let scope = caller.scope();
+        if self.gestures.contains_key(&(scope.clone(), gesture.clone())) {
+            return refused(code::COMMAND_ID_REUSED, "the gesture ID names an earlier gesture's steps");
+        }
+        let single = of == 1 && invocation.row == "session.undo";
+        let steps = if single {
+            vec![invocation.clone()]
+        } else {
+            (1..=of).map(|i| Self::rollback_invocation(invocation, i, of)).collect::<Vec<_>>()
+        };
+        let before = (
+            self.order,
+            self.revision.clone(),
+            self.head,
+            self.current.clone(),
+            self.jumbled.clone(),
+            self.protected.clone(),
+            self.policy,
+            self.undo.clone(),
+        );
+        let planned = steps
+            .iter()
+            .map(|step| {
+                let key = (scope.clone(), step.command.clone());
+                if self.receipts.contains_key(&key) || self.lost.contains_key(&key) {
+                    return Err(Error::new(code::COMMAND_ID_REUSED, "a step of the gesture would reuse a command ID"));
+                }
+                let request = self.request(caller, step, &[]);
+                let plan =
+                    self.plan_step(Meta::of(caller, step, &request), History::Moves, Direction::Undo, &self.protected)?;
+                self.undo.pop();
+                self.order = plan.transaction.order;
+                self.head = plan.head;
+                self.revision = plan.transaction.revision.clone();
+                if let Some(state) = plan.state {
+                    self.current = state;
+                }
+                if let Some(protected) = plan.protected {
+                    self.protected = protected;
+                }
+                if let Some(policy) = plan.transaction.policy {
+                    self.policy = policy;
+                }
+                match plan.side {
+                    Side::Stay => {}
+                    Side::On(poses) => self.jumbled = Some(poses),
+                    Side::Off => self.jumbled = None,
+                }
+                Ok(plan.transaction)
+            })
+            .collect::<Result<Vec<_>, Error>>();
+        (self.order, self.revision, self.head, self.current, self.jumbled, self.protected, self.policy, self.undo) =
+            before;
+        let transactions = planned?;
+        let prior = self.recovery.replace(Error::new(code::COMMIT_FATE, "the opening undo needs recovery"));
+        let status = match (gate.write)(&mut self.store, &transactions) {
+            Fate::Durable => {
+                for t in &transactions {
+                    self.replay(t)?;
+                }
+                transactions.last().expect("opening action").receipt().status
+            }
+            Fate::RolledBack(error) => Status::Failed(error),
+            Fate::Unknown => {
+                self.generation += 1;
+                return Ok((None, Status::UnknownOutcome));
+            }
+        };
+        self.recovery = prior;
+        if single {
+            return Ok((None, status));
+        }
+        let landed = if matches!(status, Status::Committed(_)) { of } else { 0 };
+        self.rollback = Some(Rollback {
+            gesture,
+            target: 0,
+            direction: Direction::Undo,
+            of,
+            landed,
+            stop: (landed == 0).then(|| status.clone()),
+        });
+        self.generation += 1;
+        Ok((None, status))
+    }
+
+    /// The host persists its editor inventory independently. An installed
+    /// document service still owns exit, including any refusal to save.
+    pub fn enable_journal_exit(&mut self) {
+        self.journal_exit = true;
+    }
+
+    pub(super) fn journal_only_exit(&self, row: &Row) -> bool {
+        self.journal_exit && self.document_gates(row).is_err_and(|e| e.code == code::ROW_NOT_BUILT)
+    }
+
     pub(super) fn lifecycle_gate(&self, row: &Row) -> Result<(), Error> {
         if let Some(error) = &self.recovery {
             return Err(error.clone());
@@ -54,7 +192,6 @@ impl<S: Store> CommandLayer<S> {
                 return refused(code::ARGUMENT_FORM, "no job ID range remains for this opening");
             }
             self.jobs_issued = range << 32;
-            self.journal_exit = true;
             return Ok((None, Status::Accepted));
         }
         if row.id == "session.practice" && text("fixture").is_none() {
@@ -133,11 +270,12 @@ impl<S: Store> CommandLayer<S> {
     // inverse into word steps, stopping at the most recent witnessed solved head.
     fn reset_recipe(&self) -> Result<Recipe, Error> {
         let solved = self.kernel.solved();
+        let poses = self.twists.as_ref().map(|t| jumble::replay_poses(t, &[]).map(|(_, digest)| digest)).transpose()?;
         let mut moves = Vec::new();
         let mut key = self.head;
         while key != 0 {
             let node = &self.nodes[&key];
-            if node.digest == solved.digest() {
+            if node.digest == solved.digest() || poses.as_ref() == Some(&node.digest) {
                 break;
             }
             if let Some(recipe) = &node.recipe {
