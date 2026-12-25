@@ -576,6 +576,7 @@ fn a_picked_words_preview_names_the_lists_producer() {
         assert_eq!(author, Some("own"), "{record}: {source:?}");
     }
 }
+
 /// Point 3 of the boundary for a mixed word (K2 P3): a hand-entered word, a conversion's draft or a tool's word that took
 /// in other tools' words names every one of them with its author, however deep, each once; and the program that made the
 /// word itself stays the label's own.
@@ -622,4 +623,46 @@ fn a_mixed_words_preview_names_every_tool_that_had_a_part_in_it() {
     assert!(completed(&f.write("typed", &WORD, &text(&typed_with(&[])))));
     f.preview_with(record_draft("typed"));
     assert_eq!(f.layer.preview().expect("the preview").source, None, "a word no tool had a part in");
+}
+
+/// K2 P3, R2-08: a label is made over the graph that admission reads, the blocks that the host and the session keep together.
+/// Here the session keeps a part that the host has no more, and behind it lies the word of a tool that the host ran again:
+/// the preview names that tool and the class of its author. A record written now keeps that word's block too, so the session
+/// names them when it is opened again and the host has no block at all.
+#[test]
+fn a_label_reaches_through_the_blocks_of_the_host_and_the_session() {
+    for author in [Author::Own, Author::ForkedBuiltIn] {
+        let made = made(author, Profile::Solving, true, &[]);
+        let between = typed_with(&[sha256(&made)]);
+        let word = text(&typed_with(&[sha256(&between)]));
+        let reopened = |f: Fixture, shell: &str| {
+            let store = f.layer.store().clone();
+            let mut layer =
+                CommandLayer::open(kernel(), workspace::table(), secret(), store).expect("the session opens");
+            let reader = workspace::install(&mut layer);
+            Fixture { layer, reader, shell: Shell::new(secret(), shell) }
+        };
+        let labelled = |f: &mut Fixture, record: &str| {
+            f.preview_with(record_draft(record));
+            let source = f.layer.preview().expect("the preview").source.clone();
+            let source = source.unwrap_or_else(|| panic!("{record}: no source names the tool of {}", author.name()));
+            let module = sha256_hex(format!("a module of {}\n", author.name()).as_bytes());
+            let program = json::object([("entry", Json::String("search".into())), ("module", Json::String(module))]);
+            let tool = json::object([("author", Json::String(author.name().into())), ("program", program)]);
+            assert_eq!(source.get("tools"), Some(&Json::Array(vec![tool])), "{record}");
+            let classes = BTreeSet::from([author.name(), "own"]).into_iter().map(|class| Json::String(class.into()));
+            assert_eq!(source.get("classes"), Some(&Json::Array(classes.collect())), "{record}");
+        };
+        let mut f = fixture();
+        f.reader.keep(&between);
+        assert!(completed(&f.write("word", &WORD, &word)));
+
+        let mut f = reopened(f, "second");
+        f.reader.keep(&made);
+        labelled(&mut f, "word");
+        assert!(completed(&f.write("again", &WORD, &word)));
+        let mut f = reopened(f, "third");
+        labelled(&mut f, "word");
+        labelled(&mut f, "again");
+    }
 }

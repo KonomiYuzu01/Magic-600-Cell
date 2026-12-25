@@ -3351,11 +3351,11 @@ impl<S: Store> CommandLayer<S> {
     /// in it in `tools` ([`CommandLayer::tools_of`]; K2 P3). `None` for an inline recipe and for a word no program had
     /// a part in.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
-        let label = |block: &[u8]| json::parse(crate::assistance::label(block, &self.blocks).as_bytes()).ok();
+        let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
         let read = resolved?.reads.first()?;
         let record = self.records.get(&read.record);
         if RecordRead::of(&read.record, record) != *read {
-            return label(b"");
+            return label("", &BTreeMap::new());
         }
         let block = record.and_then(|r| r.value.as_ref())?.provenance.as_str();
         let parsed = json::parse(block.as_bytes()).ok()?;
@@ -3369,7 +3369,9 @@ impl<S: Store> CommandLayer<S> {
             Some(PickOrigin::Producer(text)) => text,
             _ => block,
         };
-        let (source, tools) = (label(maker.as_bytes())?, self.tools_of(block, maker));
+        let parts = self.parts_of(&[block, maker]);
+        let source = label(maker, &parts)?;
+        let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
         let made = source.get("program").is_some_and(|program| *program != Value::Null);
         let alone = tools.len() == 1 && made;
         match source {
@@ -3382,30 +3384,41 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Every program that had a part in the word of `block`: the producer of `maker` (the block itself, or its list's
-    /// producer for a picked word) and those of the block's parts, however deep, among the blocks that the host's reader
-    /// and the session keep. Each is `{author, program}` in the form of [`crate::assistance::label`], once, in the order
-    /// of its bytes.
-    fn tools_of(&self, block: &str, maker: &str) -> Vec<Value> {
-        let held = self.provenance.iter().flat_map(|reader| reader.parts(block.as_bytes()));
-        let held: BTreeMap<String, String> = held.map(|part| (sha256_hex(part.as_bytes()), part)).collect();
-        let (mut tools, mut seen) = (BTreeMap::new(), BTreeSet::new());
-        let mut pending = vec![block, maker];
-        while let Some(block) = pending.pop() {
-            let read = |text: &str| json::parse(text.as_bytes()).unwrap_or(Value::Null);
-            let label = read(&crate::assistance::label(block.as_bytes(), &BTreeMap::new()));
+    /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
+    /// order of its bytes.
+    fn tools_of<'a>(blocks: impl Iterator<Item = &'a str>) -> Vec<Value> {
+        let mut tools = BTreeMap::new();
+        for block in blocks {
+            let label = crate::assistance::label(block.as_bytes(), &BTreeMap::new());
+            let label = json::parse(label.as_bytes()).unwrap_or(Value::Null);
             if let (Some(author), Some(program @ Value::Object(_))) = (label.get("author"), label.get("program")) {
                 let tool = json::object([("author", author.clone()), ("program", program.clone())]);
                 tools.insert(tool.canonical(), tool);
             }
-            for part in read(block).get("parts").and_then(Value::as_array).unwrap_or_default() {
-                let Some(digest) = part.get("sha256").and_then(Value::as_str) else { continue };
-                if seen.insert(digest.to_owned()) {
-                    pending.extend(held.get(digest).or_else(|| self.blocks.get(digest)).map(String::as_str));
+        }
+        tools.into_values().collect()
+    }
+
+    /// The blocks of the parts of `roots`, however deep, by digest: the graph that admission reads, of the blocks that the
+    /// host's reader and the session keep together (K2 P3). The reader follows the blocks that it has itself, so it is asked
+    /// again only behind one that the session gave.
+    fn parts_of(&self, roots: &[&str]) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        let mut pending: Vec<(String, bool)> = roots.iter().map(|root| ((*root).to_owned(), true)).collect();
+        while let Some((block, ask)) = pending.pop() {
+            let reader = self.provenance.iter().filter(|_| ask);
+            let held = reader.flat_map(|reader| reader.parts(block.as_bytes())).map(|part| (part, false));
+            let listed = crate::assistance::listed(&block).into_iter();
+            let kept = listed.filter_map(|digest| Some((self.blocks.get(&digest)?.clone(), true)));
+            for (part, ask) in held.chain(kept) {
+                let digest = sha256_hex(part.as_bytes());
+                if !found.contains_key(&digest) {
+                    found.insert(digest, part.clone());
+                    pending.push((part, ask));
                 }
             }
         }
-        tools.into_values().collect()
+        found
     }
 
     /// The draft digest of `p`'s draft as its records stand now (KN0.8). A record draft reads its records again, so a
@@ -3879,22 +3892,16 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
-    /// holds for the blocks the action writes ([`Provenance::parts`]) that the session does not keep yet, in the order
-    /// of their digests. An undo or redo writes values whose parts were kept when they were first written.
+    /// holds for the blocks the action writes ([`Provenance::parts`]), behind the blocks that the session keeps too, that
+    /// the session does not keep yet, in the order of their digests. An undo or redo writes values whose parts were kept
+    /// when they were first written.
     fn parts_to_keep(&self, transaction: &Transaction) -> Vec<String> {
-        let (Some(reader), TransactionKind::Record | TransactionKind::Workspace) = (&self.provenance, transaction.kind)
-        else {
+        if !matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
             return Vec::new();
-        };
-        let mut new = BTreeMap::new();
-        for value in transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref()) {
-            for part in reader.parts(value.provenance.as_bytes()) {
-                let digest = sha256_hex(part.as_bytes());
-                if !self.blocks.contains_key(&digest) {
-                    new.insert(digest, part);
-                }
-            }
         }
+        let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
+        let mut new = self.parts_of(&written.map(|value| value.provenance.as_str()).collect::<Vec<_>>());
+        new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
 

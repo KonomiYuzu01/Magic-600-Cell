@@ -222,6 +222,25 @@ impl Run {
         (word(&receipt, "code"), word(&receipt, "message"))
     }
 
+    /// The document that the answer of `row` names. The receipt that it has at once or once it has ended names the same.
+    fn told(&self, row: &str, args: Value) -> Value {
+        let (command, _) = self.send(row, args);
+        let told = field(&self.answer(), "document");
+        assert_eq!(field(&self.ended(&command), "document"), told);
+        told
+    }
+
+    /// What a new script of the text `contents` is called.
+    fn script(&self, contents: &str) -> String {
+        let id = word(&self.told("file.document.new", args([("kind", "script")])), "document");
+        self.edit(&id, contents);
+        id
+    }
+
+    /// The open documents as [`m6h_documents`] lists them.
+    fn listed(&self) -> Vec<Value> {
+        field(&self.documents(), "documents").as_array().expect("a list").to_vec()
+    }
     /// The value a completed job of `receipt` gave.
     fn result(&self, receipt: &Value) -> Value {
         let (command, digest) = (word(receipt, "command"), word(receipt, "result/digest"));
@@ -338,6 +357,17 @@ impl Drop for Run {
 
 fn args<const N: usize>(fields: [(&'static str, &str); N]) -> Value {
     json::object(fields.map(|(name, value)| (name, string(value))))
+}
+
+fn truth(value: bool) -> Value {
+    Value::Bool(value)
+}
+
+/// `value` with `fields` in place of its own of these names.
+fn with_fields<const N: usize>(value: &Value, fields: [(&str, Value); N]) -> Value {
+    let mut all = value.as_object().expect("an object").clone();
+    all.extend(fields.map(|(name, value)| (name.to_owned(), value)));
+    Value::Object(all)
 }
 
 /// A workspace record of the solver's typed word.
@@ -524,6 +554,283 @@ fn a_session_of_a_run_ends_over_no_unsaved_document() {
     // SAFETY: a live handle and a writable flag.
     run.ok(unsafe { m6h_close_session(run.host, 0, &mut 0) });
     assert_eq!(std::fs::read(run.docs.join("a.6cs")).expect("the saved file"), b"// only here\n");
+}
+
+/// K2 P3, P3-12: the answer of `file.document.new` names the document that it made, so that nobody has to look for it in two
+/// inventories; and the inventory names the opening of the session that it is of, and the document that came last.
+#[test]
+fn a_new_documents_answer_names_it() {
+    let run = Run::open("new");
+    let empty = run.documents();
+    assert_eq!((field(&empty, "active"), field(&empty, "documents")), (Value::Null, Value::Array(vec![])));
+
+    let told = run.told("file.document.new", args([("kind", "script")]));
+    let first = json::object([
+        ("document", string("untitled-1")),
+        ("number", int(1)),
+        ("kind", string("script")),
+        ("file", Value::Null),
+        ("sha256", string(&c600_digest::sha256_hex(b""))),
+        ("edit", int(1)),
+        ("dirty", truth(true)),
+        ("readable", truth(true)),
+    ]);
+    assert_eq!(told, with_fields(&first, [("made", truth(true)), ("untitled", truth(true))]));
+    assert_eq!(run.listed(), [first]);
+    let log = run.told("file.document.new", args([("kind", "log")]));
+    assert_eq!((word(&log, "document"), word(&log, "kind")), ("untitled-2".to_owned(), "log".to_owned()));
+
+    // An edit's answer is the document as it is now, with a new number of its text.
+    run.edit("untitled-1", "// one\n");
+    let edited = run.answer();
+    assert_eq!(field(&edited, "sha256"), string(&c600_digest::sha256_hex(b"// one\n")));
+    assert_eq!((field(&edited, "number"), field(&edited, "edit")), (int(1), int(3)));
+    assert_eq!(edited, with_fields(&run.listed()[0], [("version", int(SERVICES_VERSION))]));
+
+    // The inventory is of one opening of the session, as every receipt's revisions are.
+    let opening =
+        |answer: &Value, at: &str| (field(answer, &format!("{at}session")), field(answer, &format!("{at}epoch")));
+    let (inventory, receipts) = (run.documents(), run.receipts());
+    assert_eq!(field(&inventory, "active"), string("untitled-2"));
+    assert_eq!(opening(&inventory, ""), opening(receipts.last().expect("a receipt"), "after/"));
+    for id in ["untitled-1", "untitled-2"] {
+        run.done("file.document.close", json::object([("discard", truth(true)), ("document", string(id))]));
+    }
+    assert_eq!(field(&run.documents(), "active"), Value::Null);
+    run.reopen(|| ());
+    let again = run.documents();
+    assert_eq!(field(&again, "session"), field(&inventory, "session"));
+    assert_ne!(field(&again, "epoch"), field(&inventory, "epoch"), "another opening of the session");
+}
+
+/// K2 P3, P3-12: a file that is open already, here by another name, answers the document that has it, with its unsaved text.
+#[test]
+fn an_open_files_answer_names_the_document_that_has_it() {
+    let run = Run::open("again");
+    std::fs::create_dir(run.docs.join("deep")).expect("a folder");
+    std::fs::write(run.docs.join("deep/a.6cs"), b"// one\n").expect("a file");
+    let folder = run.docs();
+    run.ok(run.open_folder(&path(run.docs.join("deep"))));
+    let deep = word(&run.answer(), "folder");
+    assert_ne!(folder, deep);
+    let (one, other) = (format!("{folder}/deep/a.6cs"), format!("{deep}/a.6cs"));
+
+    let made = run.told("file.document.open", args([("file", &one)]));
+    let digest = |text: &str| string(&c600_digest::sha256_hex(text.as_bytes()));
+    let expected = json::object([
+        ("document", string(&one)),
+        ("number", int(1)),
+        ("kind", string("script")),
+        ("file", string(&one)),
+        ("sha256", digest("// one\n")),
+        ("edit", int(1)),
+        ("dirty", truth(false)),
+        ("readable", truth(true)),
+        ("made", truth(true)),
+    ]);
+    assert_eq!(made, expected);
+    run.edit(&one, "// mine\n");
+    let new = run.script("");
+    assert_eq!(field(&run.documents(), "active"), string(&new));
+
+    let again = run.told("file.document.open", args([("file", &other)]));
+    let mine = [("sha256", digest("// mine\n")), ("edit", int(2)), ("dirty", truth(true)), ("made", truth(false))];
+    assert_eq!(again, with_fields(&expected, mine));
+    assert_eq!((run.listed().len(), field(&run.documents(), "active")), (2, string(&one)));
+
+    // A file that is not there has no document, and the answer names the file.
+    let absent = format!("{folder}/absent.6cs");
+    let refused = run.told("file.document.open", args([("file", &absent)]));
+    let nothing = ["document", "number", "sha256", "edit", "dirty", "readable"].map(|name| (name, Value::Null));
+    let named = [("file", string(&absent)), ("made", truth(false))];
+    assert_eq!(refused, with_fields(&with_fields(&expected, nothing), named));
+}
+
+/// K2 P3, P3-12: a save's answer names the document, the file and the text that the file has now, and a close's the document
+/// that is gone.
+#[test]
+fn a_saves_answer_names_the_document_its_file_and_the_text_it_wrote() {
+    let run = Run::open("save-as");
+    let folder = run.docs();
+    let id = run.script("// one\n");
+    let file = format!("{folder}/a.6cs");
+    let digest = || string(&c600_digest::sha256_hex(&std::fs::read(run.docs.join("a.6cs")).expect("the file")));
+
+    let told = run.told("file.document.save_as", args([("destination", &file), ("document", &id)]));
+    let expected = json::object([
+        ("document", string(&id)),
+        ("number", int(1)),
+        ("kind", string("script")),
+        ("file", string(&file)),
+        ("sha256", digest()),
+        ("edit", int(2)),
+        ("dirty", truth(false)),
+        ("readable", truth(true)),
+        ("made", truth(false)),
+    ]);
+    assert_eq!(told, expected);
+    run.edit(&id, "// two\n");
+    let told = run.told("file.document.save", args([("document", &id)]));
+    assert_eq!(told, with_fields(&expected, [("sha256", digest()), ("edit", int(3))]));
+
+    // The live session has no text of its own: its log is told by the file and the digest.
+    let copy = format!("{folder}/copy.c600log");
+    let told = run.told("file.document.save_as", args([("destination", &copy), ("document", "session")]));
+    let log = std::fs::read(run.docs.join("copy.c600log")).expect("the log");
+    let expected = json::object([
+        ("document", string("session")),
+        ("number", Value::Null),
+        ("kind", string("log")),
+        ("file", string(&copy)),
+        ("sha256", string(&c600_digest::sha256_hex(&log))),
+        ("edit", Value::Null),
+        ("dirty", truth(false)),
+        ("readable", Value::Null),
+        ("made", truth(false)),
+    ]);
+    assert_eq!(told, expected);
+    assert_eq!(run.told("file.document.open", args([("file", &copy)])), expected, "nothing changed since");
+
+    run.edit(&id, "// three\n");
+    let before = run.listed();
+    let told = run.told("file.document.close", json::object([("discard", truth(true)), ("document", string(&id))]));
+    assert_eq!(told, with_fields(&before[0], [("made", truth(false)), ("discarded", truth(true))]));
+    assert_eq!(run.listed(), []);
+    assert_eq!(
+        field(&run.invoke("protection.orbit.set", json::parse(br#"{"orbits":[1]}"#).unwrap()), "document"),
+        Value::Null
+    );
+}
+
+/// K2 P3, P3-12: a refused save names the document and the file that it was about, and the text that is not saved.
+#[test]
+fn a_refused_saves_answer_names_the_document_and_the_file() {
+    let run = Run::open("refused");
+    let folder = run.docs();
+    let (id, file) = (run.script("// one\n"), format!("{folder}/a.6cs"));
+    let named = |row: &str, args: Value, code: &str, expected: Value| {
+        assert_eq!(run.told(row, args), with_fields(&expected, [("made", truth(false))]));
+        let receipt = run.receipts().pop().expect("its receipt");
+        assert_eq!((word(&receipt, "outcome"), word(&receipt, "code")), ("refused".to_owned(), code.to_owned()));
+    };
+    let (form, disk) = ("KN5:input.argument_form", "KN4:resource_limit.disk_full");
+    let save = || args([("document", &id)]);
+    named("file.document.save", save(), form, run.listed()[0].clone());
+
+    // The file gives way to a folder: the save fails, and the document stays unsaved with its file.
+    run.done("file.document.save_as", args([("destination", &file), ("document", &id)]));
+    run.edit(&id, "// two\n");
+    std::fs::remove_file(run.docs.join("a.6cs")).expect("the file is gone");
+    std::fs::create_dir_all(run.docs.join("a.6cs/held")).expect("a folder in its place");
+    let document = run.listed()[0].clone();
+    assert_eq!((field(&document, "file"), field(&document, "dirty")), (string(&file), truth(true)));
+    named("file.document.save", save(), disk, document.clone());
+
+    // A save as names the file that it was to write, which another document has here.
+    let other = run.script("// other\n");
+    let of_other = run.listed()[1].clone();
+    let destination = args([("destination", &file), ("document", &other)]);
+    named("file.document.save_as", destination, form, with_fields(&of_other, [("file", string(&file))]));
+    assert_eq!(run.listed(), [document.clone(), of_other], "the documents are as they were");
+
+    // A document that is not open keeps its name, and nothing else is known of it.
+    let nothing = ["number", "kind", "file", "sha256", "edit", "dirty", "readable"].map(|name| (name, Value::Null));
+    let absent = with_fields(&with_fields(&document, nothing), [("document", string("untitled-9"))]);
+    named("file.document.save", args([("document", "untitled-9")]), form, absent);
+}
+
+/// K2 P3, P3-12: a text that is not UTF-8 is told as such and is no empty text.
+#[test]
+fn a_text_that_is_not_utf8_is_told_as_such() {
+    let run = Run::open("bytes");
+    let folder = run.docs();
+    for (name, bytes, readable) in [("a.6cs", b"\xff\xfe".as_slice(), false), ("b.6cs", b"", true)] {
+        std::fs::write(run.docs.join(name), bytes).expect("a file");
+        let file = format!("{folder}/{name}");
+        let told = run.told("file.document.open", args([("file", &file)]));
+        assert_eq!(field(&told, "readable"), truth(readable), "{name}");
+        assert_eq!(field(&told, "sha256"), string(&c600_digest::sha256_hex(bytes)));
+        let contents = if readable { string("") } else { Value::Null };
+        let document = run.document(&file);
+        assert_eq!((field(&document, "readable"), field(&document, "contents")), (truth(readable), contents));
+        run.done("file.document.save", args([("document", &file)]));
+        assert_eq!(std::fs::read(run.docs.join(name)).expect("the file"), bytes, "its bytes are its own");
+    }
+}
+
+/// K2 P3, rule 1: the files of the program have one owner among all its sessions, whichever host opened them, until that
+/// one closes the document.
+#[test]
+fn a_file_has_one_document_in_the_whole_program() {
+    let (run, other) = (Run::open("owner"), Run::open("guest"));
+    let (folder, file) = (run.docs(), run.docs.join("a.6cs"));
+    other.ok(other.open_folder(&path(run.docs.clone())));
+    assert_eq!(word(&other.answer(), "folder"), folder);
+    std::fs::write(&file, b"// one\n").expect("a file");
+    let name = format!("{folder}/a.6cs");
+    let open = || args([("file", &name)]);
+    run.done("file.document.open", open());
+    run.edit(&name, "// mine\n");
+
+    let in_use = |row: &str, args: Value| {
+        let (code, message) = other.refused(row, args);
+        assert_eq!((code.as_str(), message.contains("in use")), ("KN5:input.argument_form", true), "{message}");
+    };
+    in_use("file.document.open", open());
+    let theirs = other.script("// theirs\n");
+    let save_as = || args([("destination", &name), ("document", &theirs)]);
+    in_use("file.document.save_as", save_as());
+    assert_eq!(std::fs::read(&file).expect("the file"), b"// one\n");
+    run.done("file.document.save", args([("document", &name)]));
+    run.done("file.document.close", args([("document", &name)]));
+    other.done("file.document.save_as", save_as());
+    assert_eq!(std::fs::read(&file).expect("the file"), b"// theirs\n");
+    // What the other one has now, this one gets only when that session has ended.
+    assert_eq!(run.refused("file.document.open", open()).0, "KN5:input.argument_form");
+    drop(other);
+    run.done("file.document.open", open());
+    assert_eq!(field(&run.document(&name), "contents"), string("// theirs\n"));
+}
+
+/// K2 P3, rule 11: the inventory lists the session's recordings, with their steps and whether each plays now, or why not.
+#[test]
+fn the_inventory_lists_the_recordings_and_whether_they_play() {
+    let run = Run::open("recordings");
+    let recordings = || field(&run.documents(), "recordings");
+    assert_eq!(recordings(), Value::Array(vec![]));
+    run.tool();
+    let play = || run.invoke("recording.play", args([("recording", "r")]));
+    let version = |digest: &str| run.ok(run.activate("m", &digest.repeat(32)));
+    version("a1");
+    for name in ["r", "empty"] {
+        run.done("recording.start", args([("name", name)]));
+        if name == "r" {
+            let (command, _) = run.send("tool.m.go", json::object([]));
+            run.work("1");
+            run.ended(&command);
+            run.press();
+        }
+        run.done("recording.stop", args([("recording", name)]));
+    }
+    // What the list says is what the row does.
+    let listed = |code: Option<&str>| {
+        let rows = recordings().as_array().expect("a list").to_vec();
+        assert_eq!(rows.iter().map(|row| word(row, "name")).collect::<Vec<_>>(), ["empty", "r"]);
+        assert_eq!(rows.iter().map(|row| field(row, "steps")).collect::<Vec<_>>(), [int(0), int(2)]);
+        assert_eq!(field(&rows[1], "playable"), truth(code.is_none()), "{}", rows[1].canonical());
+        match code {
+            Some(code) => assert_eq!(word(&rows[1], "why/code"), code),
+            None => assert_eq!(field(&rows[1], "why"), Value::Null),
+        }
+    };
+    listed(None);
+    version("b2");
+    listed(Some("EV4:input.recording_identity_mismatch"));
+    assert_eq!(field(&play(), "code"), string("EV4:input.recording_identity_mismatch"));
+    version("a1");
+    listed(None);
+    assert_eq!(field(&play(), "code"), Value::Null);
+    listed(None);
 }
 
 /// An export whose file is there when its session ends is answered as completed, with its answer, though no pump saw its

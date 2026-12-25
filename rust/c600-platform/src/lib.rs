@@ -117,6 +117,26 @@ fn openable_directory(options: &mut OpenOptions) {
 #[cfg(not(windows))]
 fn openable_directory(_: &mut OpenOptions) {}
 
+/// `name` in the form in which the file system compares the names in one folder (K2 P3): two names with different forms are
+/// two files, and two with one form may be one file.
+///
+/// Windows and macOS compare names without their case. A character's form there is the small letter of its capital, each
+/// where it is one character: that joins every two characters that NTFS joins and some that it does not. macOS also joins
+/// a letter written as one character with the same letter written as several, which this does not. Elsewhere a name is its
+/// own form.
+pub fn compared_name(name: &str) -> String {
+    fn one(mut letters: impl Iterator<Item = char>, letter: char) -> char {
+        match (letters.next(), letters.next()) {
+            (Some(single), None) => single,
+            _ => letter,
+        }
+    }
+    if !cfg!(any(windows, target_os = "macos")) {
+        return name.to_owned();
+    }
+    name.chars().map(|c| one(c.to_uppercase(), c)).map(|c| one(c.to_lowercase(), c)).collect()
+}
+
 /// Makes the directory entries in the directory at `path` durable: the barrier that FP.28 requires for a new file's
 /// name before the active-pointer switch, and that the session store takes after every file it syncs (LP6-05).
 ///
@@ -192,8 +212,9 @@ mod tests {
         assert_eq!(super::resolve_xdg(Some(abs.as_os_str().to_os_string()), Some(home)), Some(abs));
     }
 
-    use super::{hold_directory, no_console_window, open_lock_file, sync_directory};
-    use std::fs;
+    use super::{compared_name, hold_directory, no_console_window, open_lock_file, sync_directory};
+    use std::fs::{self, File};
+    use std::io;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
@@ -264,6 +285,28 @@ mod tests {
         assert_eq!(kind("file"), Some(std::io::ErrorKind::NotADirectory));
         assert_eq!(kind("missing"), Some(std::io::ErrorKind::NotFound));
         fs::remove_dir_all(&root).expect("the directory is removed");
+    }
+
+    /// Every character with a case, as a file's name: when the file system of this machine takes a name for one that is
+    /// there, the two have one form.
+    #[test]
+    fn names_that_the_file_system_joins_have_one_form() {
+        let folder = directory("compared-names");
+        let cased = |c: &char| c.to_uppercase().ne([*c]) || c.to_lowercase().ne([*c]);
+        let mut forms = std::collections::BTreeSet::new();
+        for letter in ('\u{80}'..='\u{ffff}').chain('A'..='z').filter(cased) {
+            let (name, form) = (letter.to_string(), compared_name(&letter.to_string()));
+            match File::create_new(folder.join(&name)) {
+                Ok(_) => _ = forms.insert(form),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    assert!(forms.contains(&form), "`{name}` (U+{:04X}) is another file's name", u32::from(letter));
+                }
+                Err(e) => panic!("U+{:04X}: {e}", u32::from(letter)),
+            }
+        }
+        assert_eq!(compared_name("Dir-é.6CS") == compared_name("dir-É.6cs"), cfg!(any(windows, target_os = "macos")));
+        assert_ne!(compared_name("a.6cs"), compared_name("b.6cs"));
+        fs::remove_dir_all(&folder).expect("the directory is removed");
     }
 
     #[test]

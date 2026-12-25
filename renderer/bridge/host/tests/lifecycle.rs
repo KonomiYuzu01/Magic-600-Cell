@@ -6,7 +6,7 @@ use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
 use c600_shell_host::results::{m6h_job_result, m6h_jobs};
-use c600_shell_host::services::{m6h_document, m6h_edit_document, m6h_open_folder, m6h_services};
+use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document, m6h_open_folder, m6h_services, SAVES};
 use c600_shell_host::*;
 use common::{functions, support::SIZE, Shim};
 use std::{
@@ -153,6 +153,26 @@ impl Run {
     }
     fn discard(&self, id: &str) {
         self.invoke("file.document.close", json::object([("document", text(id)), ("discard", Value::Bool(true))]));
+    }
+    fn open_folder(&self, folder: &Path) {
+        let folder = folder.to_str().unwrap();
+        self.ok(unsafe { m6h_open_folder(self.0, folder.as_ptr(), folder.len()) });
+    }
+    /// Saves the live session's log at `destination`, where it is saved from then on.
+    fn choose_log(&self, destination: &str) {
+        let args = json::object([("document", text("session")), ("destination", text(destination))]);
+        self.invoke("file.document.save_as", args);
+    }
+    /// The close is refused, and why.
+    fn stays(&self) -> String {
+        assert_eq!(unsafe { m6h_close_session(self.0, 0, &mut 0) }, M6H_E_SESSION, "the session closed");
+        self.error()
+    }
+    /// The ids of the open documents.
+    fn documents(&self) -> Vec<String> {
+        self.ok(unsafe { m6h_documents(self.0) });
+        let id = |document: &Value| at(document, "document").as_str().unwrap().to_owned();
+        at(&self.answer(), "documents").as_array().unwrap().iter().map(id).collect()
     }
     fn start_job(&self) -> u64 {
         let mut job = 0;
@@ -1586,9 +1606,123 @@ fn a_failed_exit_keeps_the_session_and_its_unsaved_documents() {
             fs::remove_dir_all(&log).unwrap();
             run.close();
             assert!(fs::read_to_string(&log).unwrap().contains(DRAFT.trim_end()), "the log holds the script");
-
+            // Every opening of the solve brings the script back, byte for byte and unsaved, however often it is closed,
+            // until the solver saves or discards it.
+            for _ in 0..2 {
+                let resumed = run.resume(&folder);
+                run.drafted(&id);
+                let back = json::object([
+                    ("back", Value::Array(vec![text(&id)])),
+                    ("kept", Value::Array(vec![])),
+                    ("unread", Value::Null),
+                ]);
+                assert_eq!(at(&resumed, "drafts"), &back);
+                run.close();
+                assert!(fs::read_to_string(&log).unwrap().contains(DRAFT.trim_end()), "the log holds it still");
+            }
+            run.resume(&folder);
+            run.discard(&id);
+            run.close();
+            assert!(!fs::read_to_string(&log).unwrap().contains(DRAFT.trim_end()), "it was discarded");
+            let resumed = run.resume(&folder);
+            assert_eq!(at(&resumed, "drafts/back"), &Value::Array(vec![]));
+            assert!(run.documents().is_empty());
+            run.close();
         }
     }
+}
+
+/// K2 P3, R2-02: a log of the last exit that does not read is not written over: a copy beside it keeps it, and the answer of
+/// the resume names that. A log that cannot be looked at now stays, and so does the session with an unsaved document.
+#[test]
+fn a_log_with_unread_drafts_is_kept() {
+    let tmp = Temp::new("unread-log");
+    let folder = tmp.0.join("solve");
+    let saves = folder.join(SAVES);
+    let log = saves.join("session.c600log");
+    let run = Run::new();
+    run.create(&folder);
+    run.close();
+    fs::write(&log, b"a later version's log").unwrap();
+    let resumed = run.resume(&folder);
+    run.close();
+    assert_ne!(fs::read(&log).unwrap(), b"a later version's log", "this session's log has its place");
+    let kept = "session.unread-1.c600log";
+    assert_eq!(fs::read(saves.join(kept)).ok().as_deref(), Some(b"a later version's log".as_slice()), "it is lost");
+    assert_eq!(at(&resumed, "drafts/kept"), &Value::Array(vec![text(kept)]));
+
+    fs::remove_file(&log).unwrap();
+    fs::create_dir_all(log.join("held")).unwrap();
+    let resumed = run.resume(&folder);
+    assert_eq!(at(&resumed, "drafts/unread/code"), &text(c600_command::code::ARGUMENT_FORM));
+    let id = run.draft();
+    assert!(run.stays().contains("unsaved documents (1)"));
+    run.drafted(&id);
+    fs::remove_dir_all(&log).unwrap();
+    run.close();
+    assert_eq!(at(&run.resume(&folder), "drafts/back"), &Value::Array(vec![text(&id)]));
+    run.drafted(&id);
+    run.discard(&id);
+    run.close();
+}
+
+/// K2 P3, R2-07: a session's journal comes to lie in the folder that holds the chosen log, so that log can be written no
+/// more. The solver leaves all the same once nothing is unsaved: the session's own log takes the session, and the record of
+/// the close says so.
+#[test]
+fn a_solve_whose_chosen_log_is_refused_closes_with_its_own() {
+    let tmp = Temp::new("way-out");
+    let (folder, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    fs::create_dir(&docs).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.open_folder(&docs);
+    run.choose_log("docs/copy.c600log");
+    let before = fs::read(docs.join("copy.c600log")).unwrap();
+    run.key();
+    let id = run.draft();
+    fs::write(docs.join("journal"), b"another session's").unwrap();
+    for _ in 0..2 {
+        let reason = run.stays();
+        assert!(reason.contains(c600_command::code::NOT_GRANTED), "{reason}");
+        assert!(reason.contains("unsaved documents (1)"), "{reason}");
+        run.drafted(&id);
+    }
+    run.discard(&id);
+    run.close();
+    let check = json::parse(read(|b, n, s| unsafe { m6h_check(run.0, b, n, s) }).as_bytes()).unwrap();
+    let own = fs::read(folder.join(SAVES).join("session.c600log")).unwrap();
+    assert_eq!(at(&check, "log/file"), &text("session.c600log"));
+    assert_eq!(at(&check, "log/sha256"), &text(&c600_digest::sha256_hex(&own)));
+    assert_eq!(at(&check, "log/unwritten/file"), &text("docs/copy.c600log"));
+    assert_eq!(at(&check, "log/unwritten/code"), &text(c600_command::code::NOT_GRANTED));
+    assert_eq!(fs::read(docs.join("copy.c600log")).unwrap(), before, "nothing was written beside the journal");
+}
+
+/// K2 P3, R2-03: whether a session goes is decided by the code of its failed exit. The chosen log is named after the code
+/// that asks for a confirmation here, where the system allows such a name.
+#[test]
+fn a_file_named_after_a_code_lets_no_unsaved_document_go() {
+    let tmp = Temp::new("named");
+    let (folder, docs) = (tmp.0.join("solve"), tmp.0.join("docs"));
+    fs::create_dir(&docs).unwrap();
+    let run = Run::new();
+    run.create(&folder);
+    run.open_folder(&docs);
+    let code = c600_command::code::CONFIRMATION_REQUIRED;
+    let name = format!("{}.c600log", if cfg!(unix) { code } else { "log" });
+    run.choose_log(&format!("docs/{name}"));
+    let id = run.draft();
+    // A folder stands where the log goes.
+    fs::remove_file(docs.join(&name)).unwrap();
+    fs::create_dir_all(docs.join(&name).join("held")).unwrap();
+    for _ in 0..2 {
+        let reason = run.stays();
+        assert!(reason.contains(c600_session::code::DISK_FULL) && reason.contains(&name), "{reason}");
+        run.drafted(&id);
+    }
+    run.discard(&id);
+    run.close();
 }
 
 /// K2 P3, P3-01: a session that can only be read keeps its unsaved documents too. They can still be saved, or closed with
@@ -1600,8 +1734,7 @@ fn a_session_in_recovery_keeps_its_unsaved_documents() {
     fs::create_dir(&docs).unwrap();
     let run = Run::new();
     run.create(&folder);
-    let docs_text = docs.to_str().unwrap();
-    run.ok(unsafe { m6h_open_folder(run.0, docs_text.as_ptr(), docs_text.len()) });
+    run.open_folder(&docs);
     let id = run.draft();
     let journal = folder.join("journal");
     let mut perms = fs::metadata(&journal).unwrap().permissions();

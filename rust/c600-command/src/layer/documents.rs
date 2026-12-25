@@ -17,7 +17,6 @@
 //!   head back to the session's start and along the log's line.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -27,9 +26,9 @@ use c600_kernel::Derivation;
 
 use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    CheckedFile, DocumentKind, Documents, LogFormat, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW,
-    DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW,
-    LOG_IMPORT_ROW,
+    CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW,
+    LOG_EXPORT_ROW, LOG_IMPORT_ROW,
 };
 use crate::forms;
 use crate::receipt::{code, digest, CancelReason, Completion, CompletionKind, Error, ResultRef, Status};
@@ -61,8 +60,8 @@ type Answer = (CompletionKind, Result<Value, Error>);
 /// The host's second handle of its service and the job that runs on it, one at a time.
 struct Worker {
     service: Arc<Mutex<Box<dyn Documents>>>,
-    /// Who ends the run ([`CommandLayer::set_document_worker`]): the layer, whose job was stopped, or the handle.
-    ending: Arc<AtomicBool>,
+    /// Who ends the run, and its answer once the handle told it ([`CommandLayer::set_document_worker`]).
+    end: Arc<JobEnd>,
     run: Option<Run>,
 }
 
@@ -78,9 +77,15 @@ struct Run {
 const PATIENCE: Duration = Duration::from_millis(16);
 
 impl Worker {
-    /// The answer of job `id` once its thread has ended. A first call starts the thread, after the run of a stopped job
-    /// that is still under way has ended. Where no thread starts, the job runs here.
+    /// The answer of job `id` once its handle told it or its thread has ended. A first call starts the thread, after an
+    /// earlier run that is still under way, of a stopped job or of one that told its answer, has ended. Where no thread
+    /// starts, the job runs here.
     fn answer(&mut self, id: u64, row: &str, args: &Value) -> Option<Answer> {
+        if self.run.as_ref().is_some_and(|run| run.job == id) {
+            if let Some(answer) = self.end.told().take() {
+                return Some((kind(row), Ok(answer)));
+            }
+        }
         if let Some(run) = self.run.take_if(|run| run.thread.is_finished()) {
             let lost = |_| (CompletionKind::App, Err(Error::new(code::ENGINE_LOST, "the document job's thread ended")));
             let answer = run.thread.join().unwrap_or_else(lost);
@@ -91,7 +96,7 @@ impl Worker {
         if self.run.is_some() {
             return None;
         }
-        self.ending.store(false, Ordering::SeqCst);
+        self.end.begin();
         let (service, name, given) = (self.service.clone(), row.to_owned(), args.clone());
         let work = move || answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given);
         match std::thread::Builder::new().name("document-job".to_owned()).spawn(work) {
@@ -106,22 +111,22 @@ impl Worker {
     /// Cancels the run unless `live` holds for its job.
     fn keep(&self, live: impl Fn(u64) -> bool) {
         if self.run.as_ref().is_some_and(|run| !live(run.job)) {
-            self.ending.store(true, Ordering::SeqCst);
+            self.end.decide();
         }
     }
 
     /// Whether job `id` can still be stopped, and stops its run if so; it cannot once the handle began to write or keep
     /// what it made.
     fn stop(&self, id: u64) -> bool {
-        self.run.as_ref().is_none_or(|run| run.job != id) || !self.ending.swap(true, Ordering::SeqCst)
+        self.run.as_ref().is_none_or(|run| run.job != id) || self.end.decide()
     }
 
-    /// Waits for the run's thread, [`PATIENCE`] at most and once only.
+    /// Waits for the run's answer or its thread's end, [`PATIENCE`] at most and once only.
     fn wait(&mut self) {
         let Some(run) = self.run.as_mut().filter(|run| !run.awaited) else { return };
         run.awaited = true;
         let end = Instant::now() + PATIENCE;
-        while !run.thread.is_finished() && Instant::now() < end {
+        while !run.thread.is_finished() && self.end.told().is_none() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
@@ -129,24 +134,33 @@ impl Worker {
 
 impl Drop for Worker {
     /// Cancels the run and leaves a thread that takes longer than [`PATIENCE`] to itself: it ends at its next look at
-    /// the documents or at `ending`, or once the write that it had begun is done.
+    /// the documents or at `end`, or once the write that it had begun is done.
     fn drop(&mut self) {
         self.keep(|_| false);
         self.wait();
     }
 }
 
+/// What a document job of `row` completes.
+fn kind(row: &str) -> CompletionKind {
+    match row {
+        DOCUMENT_COMPILE_ROW | LOG_CHECK_ROW => CompletionKind::Query,
+        _ => CompletionKind::File,
+    }
+}
+
 /// What `service` answers a document job.
 fn answer(service: &mut dyn Documents, row: &str, args: &Value) -> Answer {
     let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default();
-    match row {
-        DOCUMENT_COMPILE_ROW => (CompletionKind::Query, service.compile(field("document"))),
-        LOG_CHECK_ROW => (CompletionKind::Query, service.check(field("file"))),
+    let answer = match row {
+        DOCUMENT_COMPILE_ROW => service.compile(field("document")),
+        LOG_CHECK_ROW => service.check(field("file")),
         _ => match LogFormat::named(field("format")) {
-            Some(format) => (CompletionKind::File, service.export(format, field("destination"))),
-            None => (CompletionKind::File, Err(Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat"))),
+            Some(format) => service.export(format, field("destination")),
+            None => Err(Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat")),
         },
-    }
+    };
+    (kind(row), answer)
 }
 
 fn text<'a>(args: &'a BTreeMap<String, Value>, name: &str) -> &'a str {
@@ -170,16 +184,18 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Runs the document jobs on a thread of their own, through `worker`, another handle of the service that
-    /// [`CommandLayer::set_documents`] took (K2 P3). Whoever sets `ending` first decides how the job ends, so that it is
-    /// stopped or it writes, never both: the layer sets it when the job is stopped, and `worker` before it writes a file
-    /// or keeps a check. A `worker` that finds it set does neither, so what an earlier job left stands; a stop that finds
-    /// it set comes too late, and the job completes.
-    pub fn set_document_worker(&mut self, worker: Box<dyn Documents>, ending: Arc<AtomicBool>) {
-        self.docs.worker = Some(Worker { service: Arc::new(Mutex::new(worker)), ending, run: None });
+    /// [`CommandLayer::set_documents`] took (K2 P3). Whoever asks `end` first decides how the job ends
+    /// ([`JobEnd::decide`]), so that it is stopped or it writes, never both: the layer when the job is stopped, and
+    /// `worker` before it writes a file or keeps a check. A `worker` that comes second does neither, so what an earlier
+    /// job left stands; a stop that comes second is too late, and the job completes. It completes as soon as `worker`
+    /// tells its answer, which is when its file has its name, or else when its thread ends; the next job waits for the
+    /// thread either way.
+    pub fn set_document_worker(&mut self, worker: Box<dyn Documents>, end: Arc<JobEnd>) {
+        self.docs.worker = Some(Worker { service: Arc::new(Mutex::new(worker)), end, run: None });
     }
 
     /// Ends the document jobs, because their session or epoch ends (K2 P3). The worker's own decision is the only one:
-    /// a job that has not begun to write or keep what it made is cancelled at once, one that has is answered as it
+    /// a job that has not begun to write or keep what it made is cancelled at once, one that has is answered as it told or
     /// ended, and one that is still at it after a wait of [`PATIENCE`] has an unknown outcome.
     pub fn end_document_jobs(&mut self) {
         let (documents, others) =

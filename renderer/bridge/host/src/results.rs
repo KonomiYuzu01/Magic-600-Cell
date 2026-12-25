@@ -34,6 +34,7 @@
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
+//! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
 //!
 //! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s) or `none`; `how` is `step`,
@@ -197,6 +198,8 @@ pub struct Step {
     pub job: Option<u64>,
     pub result: Option<Typed>,
     pub rollback: Option<Value>,
+    /// The document that the command was about ([`crate::services`]).
+    pub document: Option<Value>,
     pub before: Option<Position>,
     pub after: Position,
     /// The session's head, on the last step of a reconciliation that moved it: what the display adopts.
@@ -227,6 +230,7 @@ impl Step {
             job: None,
             result: None,
             rollback: None,
+            document: None,
             before,
             after,
             head: None,
@@ -404,6 +408,7 @@ impl Entry {
             ("job", count(step.job)),
             ("result", result),
             ("rollback", step.rollback.clone().unwrap_or(Value::Null)),
+            ("document", step.document.clone().unwrap_or(Value::Null)),
             (
                 "display",
                 json::object([("state", text(Some(state))), ("engine_revision", number(self.engine_revision))]),
@@ -411,13 +416,14 @@ impl Entry {
         ])
     }
 
-    /// The checker's line: the receipt without its message and arguments, the input event, the adopted revision and the
-    /// first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
+    /// The checker's line: the receipt without its message, arguments and document, the input event, the adopted revision
+    /// and the first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
     fn line(&self, state: &str, shown: Option<(&M6hPresented, u64)>) -> Value {
         let mut receipt = self.json(state);
         if let Value::Object(fields) = &mut receipt {
             fields.remove("message");
             fields.remove("args");
+            fields.remove("document");
             if self.step.row.as_deref().is_some_and(|row| row.starts_with("tool.")) {
                 fields.insert("row".to_owned(), Value::String("tool".to_owned()));
             }
@@ -569,6 +575,12 @@ impl Results {
     fn entry(&self, sequence: u64) -> Option<&Entry> {
         let first = self.entries.front()?.sequence;
         self.entries.get(usize::try_from(sequence.checked_sub(first)?).ok()?)
+    }
+
+    /// The document that `command` was about, once it has its receipt.
+    pub(crate) fn document(&self, command: &str) -> Option<&Value> {
+        let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command));
+        entry.and_then(|entry| entry.step.document.as_ref())
     }
 
     fn write(&mut self, line: Value) {

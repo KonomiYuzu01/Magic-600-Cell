@@ -900,7 +900,9 @@ impl Turns {
                     self.open.push(Open { source, input, command, request, row, args, job, state });
                 }
                 answer => {
+                    let document = self.services.concerned(layer, &row, &args, &answer);
                     let mut step = Step::of(source, row, args, &answer, at, after.clone());
+                    step.document = document;
                     step.input = input;
                     step.rollback = step.command.as_deref().and_then(|command| rollback(layer, command));
                     steps.push(step);
@@ -918,7 +920,10 @@ impl Turns {
                 self.open.push(Open { source, input: None, command, request, row, args, job, state });
             } else {
                 at = child.after.clone();
-                steps.push(Step::of(Source::Playback, child.row, child.args, &Ok(receipt), child.before, child.after));
+                let answer = Ok(receipt);
+                let document = self.services.concerned(layer, &child.row, &child.args, &answer);
+                let step = Step::of(Source::Playback, child.row, child.args, &answer, child.before, child.after);
+                steps.push(Step { document, ..step });
             }
         }
         for open in std::mem::take(&mut self.open) {
@@ -1000,6 +1005,7 @@ impl Turns {
         if let Some(layer) = self.layer.as_mut() {
             layer.end_document_jobs();
         }
+        self.services.end();
         self.reconcile(None);
         for mut step in self.take_steps() {
             if step.status == Some("cancelled") {
@@ -1444,12 +1450,17 @@ impl Turns {
     /// ([`Turns::run_jobs`]). A language row answers `running` with its program job, which the host takes
     /// ([`Turns::take_job`]).
     pub fn invoke(&mut self, row: &str, args: Value) -> Result<Receipt, String> {
+        self.send(row, args)?.map_err(|error| format!("{}: {}", error.code, error.detail))
+    }
+
+    /// [`Turns::invoke`] whose refusal keeps its code, for a caller that decides by it (K2 P3).
+    pub(crate) fn send(&mut self, row: &str, args: Value) -> Result<Result<Receipt, LayerError>, String> {
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let answer = self.shell.invoke(layer, row, args.clone());
         let row = row.to_owned();
         self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone() }));
         self.sync_mode()?;
-        answer.map_err(|error| format!("{}: {}", error.code, error.detail))
+        Ok(answer)
     }
 
     /// The fixture, a read-only preview and its explicit commit all use the same absolute menu arguments.

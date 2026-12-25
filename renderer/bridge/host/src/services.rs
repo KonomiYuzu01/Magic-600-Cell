@@ -3,25 +3,47 @@
 //!
 //! The host calls [`install`] once for every layer it opens, new or reopened, before any command reaches it, [`accept`]
 //! once the session is the host's, and [`run_jobs`] wherever it runs the layer's jobs: there is no second way in. A
-//! service that does not open leaves its rows
-//! refused with its own reason, and the session opens without it; [`m6h_services`] names it. The exports of this package
-//! live here, and their C# declarations in `HostLibrary.Services.cs`; each writes its answer for [`crate::m6h_answer`].
+//! service that does not open leaves its rows refused with its own reason, and the session opens without it;
+//! [`m6h_services`] names it. The exports of this package live here, and their C# declarations in
+//! `HostLibrary.Services.cs`; each writes its answer for [`crate::m6h_answer`].
 //!
 //! The documents lie in the folders the solver opened ([`m6h_open_folder`]) and nowhere else. The live session's log and
-//! its recovery checkpoints lie in [`SAVES`] in the session's own folder, which no document names.
+//! its recovery checkpoints lie in [`SAVES`] in the session's own folder, which no document names. All sessions of the
+//! program share one table of the files that a document, a save, an export or a session's log has ([`Places`]), and the
+//! unsaved documents that a session's last exit kept in its log are open again when the session is.
+//!
+//! ## A document in an answer
+//!
+//! Every answer names a document by the same object, `{"document", "number", "kind", "file", "sha256", "edit", "dirty",
+//! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script` or `log`; its
+//! file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its text (`edit`, new
+//! with every change of the text); whether no file holds that text; and whether the text is UTF-8. What is not known is null.
+//! [`m6h_documents`] lists one for each open document, [`m6h_document`] adds the text, and [`m6h_edit_document`] answers the
+//! new one.
+//!
+//! The receipt of `file.document.new`, `.open`, `.save`, `.save_as` and `.close` and of `app.exit` has it as `document`
+//! ([`crate::results`]), and so has [`crate::m6h_invoke`]'s answer, with `made`: whether the row made the document, and not
+//! found it open. A save tells the text that it wrote (`sha256`, `edit`), and `dirty` whether the document has another one
+//! by now. `new` adds `untitled`, `close` adds `discarded`, and an exit adds `documents`, how many were open, and
+//! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). For the live session,
+//! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
+//! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use c600_command::code::ENGINE_LOST;
-use c600_command::{CommandLayer, Error, JobOutput, ModuleVersions, Table};
+use c600_command::documents::{
+    DOCUMENT_CLOSE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW,
+    SESSION_DOCUMENT,
+};
+use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_session::code::DISK_FULL;
-use c600_session::documents::{DocumentStore, Folders, FsFiles, SharedDocuments};
+use c600_session::documents::{DocumentStore, Folders, FsFiles, Places, SharedDocuments};
 use c600_session::JournalStore;
 use c600_tools::views::{self, SessionViews};
 use c600_tools::workspace::{self, Reader};
@@ -38,6 +60,10 @@ pub const SAVES: &str = "saves";
 const SESSION_LOG: &str = "session.c600log";
 /// The services, by the names [`m6h_services`] gives them.
 const NAMES: [&str; 5] = ["documents", "modules", "provenance", "recording", "views"];
+
+/// The files that a document, a save, an export or a session's log of this program has. One table for every session of
+/// every host: the thread of an ended session keeps the file that it writes from the next session, until it has ended.
+static PLACES: LazyLock<Places> = LazyLock::new(Places::default);
 
 /// The active version of each user module, by its closure digest in hex: the editor library activates the modules, and the
 /// shell says here what is active ([`m6h_active_module`]).
@@ -80,6 +106,50 @@ impl Services {
         self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.unsaved()))
     }
 
+    /// What became of the unsaved documents that the session's last exit kept in its log: `{"back", "kept", "unread"}`, the
+    /// ids of those that are open again, the files in [`SAVES`] that keep what does not read, and null or why the log has
+    /// not been read (`{"code", "message"}`). Null when the session has no documents.
+    pub fn drafts(&self) -> Value {
+        self.documents.as_ref().map_or(Value::Null, |(_, documents)| documents.with(|store| store.drafts()))
+    }
+
+    /// The session ends, and nothing in it is unsaved. What its log still keeps of its last exit was saved or discarded
+    /// since, so it goes; where that is not written, it comes back once more, and no text is lost.
+    pub(crate) fn end(&self) {
+        if let Some((_, documents)) = &self.documents {
+            let _ = documents.forget();
+        }
+    }
+
+    /// The document that a command was about, for its receipt (see the module's documentation): the answer of a row that
+    /// runs at once, or the document and the file that a refused one named. `None` for every other row, and while there are
+    /// no documents.
+    pub(crate) fn concerned(
+        &self,
+        layer: &CommandLayer<JournalStore>,
+        row: &str,
+        args: &Value,
+        answer: &Result<Receipt, Error>,
+    ) -> Option<Value> {
+        let document = match row {
+            EXIT_ROW => Some(SESSION_DOCUMENT),
+            DOCUMENT_NEW_ROW | DOCUMENT_OPEN_ROW | DOCUMENT_SAVE_ROW | DOCUMENT_SAVE_AS_ROW | DOCUMENT_CLOSE_ROW => {
+                args.get("document").and_then(Value::as_str)
+            }
+            _ => return None,
+        };
+        let (_, documents) = self.documents.as_ref()?;
+        if let Ok(Receipt { status: Status::Completed(completion), .. }) = answer {
+            return completion.result.as_ref().and_then(|result| layer.document_result(&result.digest)).cloned();
+        }
+        let file = args.get("file").or_else(|| args.get("destination")).and_then(Value::as_str);
+        let mut told = documents.with(|store| store.told(document, file));
+        if let Value::Object(fields) = &mut told {
+            fields.insert("made".to_owned(), Value::Bool(false));
+        }
+        Some(told)
+    }
+
     fn documents(&self) -> Result<&(Folders, SharedDocuments), Failure> {
         self.documents.as_ref().ok_or_else(|| self.failure("documents"))
     }
@@ -108,9 +178,9 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     layer.set_module_versions(Box::new(services.versions.clone()));
     match documents(layer, place) {
         Ok((folders, documents)) => {
-            let ending = Arc::new(AtomicBool::new(false));
+            let end = Arc::new(JobEnd::default());
             layer.set_documents(Box::new(documents.clone()));
-            layer.set_document_worker(Box::new(documents.worker(ending.clone())), ending);
+            layer.set_document_worker(Box::new(documents.worker(end.clone())), end);
             services.documents = Some((folders, documents));
         }
         Err(reason) => {
@@ -130,11 +200,16 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
 }
 
 /// Installs the recorder of `layer`, whose session is now the host's: its journal has the epoch, so the recorder can
-/// write the end of a playback that a lost engine left running. If that is not written, recording is absent.
+/// write the end of a playback that a lost engine left running. If that is not written, recording is absent. The unsaved
+/// documents of the session's last exit are open again; while its log does not read, nothing is written over it, and
+/// [`Services::drafts`] says why.
 pub fn accept(services: &mut Services, layer: &mut CommandLayer<JournalStore>) {
     let recorder = layer.store().recorder();
     if let Err(reason) = layer.set_recorder(Box::new(recorder)) {
         services.absent.insert("recording", reason);
+    }
+    if let Some((_, documents)) = &services.documents {
+        let _ = documents.restore();
     }
 }
 
@@ -151,6 +226,7 @@ fn documents(
     let files = Box::new(folders.clone());
     let mut store = DocumentStore::new(place.kernel.clone(), Table::h08(), history, files, SESSION_LOG);
     store.set_session_files(Box::new(saves));
+    store.set_places(PLACES.clone());
     store.exit_by_journal();
     Ok((folders, SharedDocuments::new(store)))
 }
@@ -191,6 +267,24 @@ fn text(value: &str) -> Value {
     Value::String(value.to_owned())
 }
 
+fn why(error: &Error) -> Value {
+    json::object([("code", text(error.code)), ("message", text(&error.detail))])
+}
+
+/// The session's recordings, for [`m6h_documents`].
+fn recordings(layer: &CommandLayer<JournalStore>) -> Value {
+    let row = |(name, recording): (&String, &Recording)| {
+        let playable = layer.playable(name);
+        json::object([
+            ("name", text(name)),
+            ("steps", Value::Int(recording.steps.len() as i64)),
+            ("playable", Value::Bool(playable.is_ok())),
+            ("why", playable.err().as_ref().map_or(Value::Null, why)),
+        ])
+    };
+    Value::Array(layer.recordings().iter().map(row).collect())
+}
+
 /// `fields` with this module's version, as an answer.
 fn versioned(fields: Value) -> String {
     let mut fields = fields.as_object().cloned().unwrap_or_default();
@@ -210,11 +304,7 @@ pub unsafe extern "C" fn m6h_services(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             let services = open(shell)?;
-            let row = |name: &'static str| {
-                let why = |error: &Error| json::object([("code", text(error.code)), ("message", text(&error.detail))]);
-                (name, services.absent.get(name).map_or(Value::Null, why))
-            };
-            let rows = json::object(NAMES.map(row));
+            let rows = json::object(NAMES.map(|name| (name, services.absent.get(name).map_or(Value::Null, why))));
             shell.answer = versioned(json::object([("services", rows)]));
             Ok(())
         })
@@ -245,9 +335,13 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
     }
 }
 
-/// The session's documents: `{"version", "folders", "session_file", "documents"}`. `folders` are the names of the open
-/// folders; `session_file` is where the live session's log is saved, a document's name only after a save as; each document
-/// is [`m6h_document`]'s object without `contents`.
+/// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
+/// "recordings"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
+/// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
+/// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
+/// closed; each document is the module's object; `drafts` is [`Services::drafts`]. `recordings` are the session's, by name:
+/// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
+/// not (`{"code", "message"}`); null while recording is absent, which [`m6h_services`] explains.
 ///
 /// # Safety
 ///
@@ -257,32 +351,35 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let (folders, documents) = open(shell)?.documents()?;
+            let turns = shell.turns()?;
+            let revision = turns.position().revision.clone();
+            let recordings = turns.layer().map(|layer| recordings(layer));
+            let services = open(shell)?;
+            let recordings = recordings.ok().filter(|_| !services.absent.contains_key("recording"));
+            let (folders, documents) = services.documents()?;
             let names = folders.names().iter().map(|name| text(name)).collect();
             let fields = documents.with(|store| {
-                let row = |id: &str| {
-                    let mut document = store.document(id)?;
-                    if let Value::Object(fields) = &mut document {
-                        fields.remove("contents");
-                    }
-                    Ok::<_, Error>(document)
-                };
-                let rows = store.open_documents().into_iter().map(row).collect::<Result<_, _>>()?;
-                Ok(json::object([
+                let rows = store.open_documents().into_iter().map(|id| store.told(Some(id), None)).collect();
+                json::object([
+                    ("session", text(&revision.session)),
+                    ("epoch", Value::Int(revision.epoch as i64)),
                     ("folders", Value::Array(names)),
                     ("session_file", text(store.session_file())),
+                    ("active", store.active().map_or(Value::Null, text)),
                     ("documents", Value::Array(rows)),
-                ]))
+                    ("drafts", store.drafts()),
+                    ("recordings", recordings.unwrap_or(Value::Null)),
+                ])
             });
-            shell.answer = versioned(fields.map_err(failed)?);
+            shell.answer = versioned(fields);
             Ok(())
         })
     }
 }
 
-/// The open document `document` (UTF-8, `document_len` bytes): `{"version", "document", "kind", "file", "sha256",
-/// "dirty", "contents"}`. `file` is null while it is untitled; `contents` is null when the bytes are not UTF-8. The
-/// editor and the document rows read and write these same contents.
+/// The open document `document` (UTF-8, `document_len` bytes): the module's object with `version` and `contents`, its text.
+/// `contents` is null, and `readable` false, when the bytes are not UTF-8: such a text is no empty one. The editor and the
+/// document rows read and write these same contents.
 ///
 /// # Safety
 ///
@@ -301,7 +398,8 @@ pub unsafe extern "C" fn m6h_document(handle: *mut ShellHost, document: *const u
 }
 
 /// Makes `contents` (UTF-8, `contents_len` bytes, null with 0 for none) the contents of the open document `document`
-/// (UTF-8, `document_len` bytes): it is dirty until `file.document.save`. Nothing is written to a file.
+/// (UTF-8, `document_len` bytes): it is dirty until `file.document.save`. Nothing is written to a file. The answer is the
+/// module's object of the document as it is now, with `version`.
 ///
 /// # Safety
 ///
@@ -323,7 +421,12 @@ pub unsafe extern "C" fn m6h_edit_document(
                 (true, 0) => "",
                 _ => utf8(contents, contents_len, "contents")?,
             };
-            open(shell)?.documents()?.1.with(|store| store.edit(document, contents.as_bytes())).map_err(failed)
+            let edited = open(shell)?.documents()?.1.with(|store| {
+                store.edit(document, contents.as_bytes())?;
+                Ok(store.told(Some(document), None))
+            });
+            shell.answer = versioned(edited.map_err(failed)?);
+            Ok(())
         })
     }
 }

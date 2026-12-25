@@ -2574,34 +2574,41 @@ pub unsafe extern "C" fn m6h_open_session(
     }
 }
 
-/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it. This is the one
-/// function in the host that calls `Runtime::start`, covering both initial startup and restarting a dead child.
+/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it: the gate's refusal, or what
+/// the start answers. This is the one function in the host that calls `Runtime::start`, covering both initial startup and
+/// restarting a dead child.
+fn checked_start(
+    runtime: &mut Runtime,
+    program: &Path,
+    gate: &overlay::Gate,
+) -> Result<Result<(), c600_runtime::Fault>, Refusal> {
+    gate.verify_runtime(program)?;
+    runtime.config_mut().program = program.to_path_buf();
+    Ok(runtime.start())
+}
+
+/// [`checked_start`] for a view job, which a refused program ends as a fault.
 pub(crate) fn ensure_runtime(
     runtime: &mut Runtime,
     program: &Path,
     gate: &overlay::Gate,
 ) -> Result<(), c600_runtime::Fault> {
-    gate.verify_runtime(program).map_err(|refusal| c600_runtime::Fault {
-        kind: c600_runtime::FaultKind::Spawn,
-        detail: refusal.to_string(),
-        exit: None,
-        stderr: String::new(),
-    })?;
-    runtime.config_mut().program = program.to_path_buf();
-    runtime.start()
+    checked_start(runtime, program, gate).unwrap_or_else(|refusal| {
+        Err(c600_runtime::Fault {
+            kind: c600_runtime::FaultKind::Spawn,
+            detail: refusal.to_string(),
+            exit: None,
+            stderr: String::new(),
+        })
+    })
 }
 
 /// Starts the language runtime's process (route RT1) from `program` after checking its bytes through `gate`, and waits
 /// for its hello, as [`m6h_load_runtime`] does.
 pub fn start_runtime(program: &Path, gate: &overlay::Gate) -> Result<Runtime, String> {
     let mut runtime = Runtime::new(RuntimeConfig::new(PathBuf::new()));
-    ensure_runtime(&mut runtime, program, gate).map_err(|fault| {
-        if fault.detail.starts_with(overlay::KERNEL_CHANGED) {
-            fault.detail
-        } else {
-            format!("the runtime did not start: {fault}")
-        }
-    })?;
+    let started = checked_start(&mut runtime, program, gate).map_err(|refusal| refusal.to_string())?;
+    started.map_err(|fault| format!("the runtime did not start: {fault}"))?;
     Ok(runtime)
 }
 
@@ -2918,7 +2925,8 @@ pub unsafe extern "C" fn m6h_palette(handle: *mut ShellHost) -> i32 {
 /// Invokes the row `row` (UTF-8, `row_len` bytes) from the palette with the absolute arguments `args` (a JSON object,
 /// UTF-8, `args_len` bytes; empty for none) through the shell, the key route's own path (LP4-3; EV4.2). The host then
 /// builds what the layer queued and shows a fresh pending preview. `*out_job` gets the program job of a `running`
-/// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON). A row the shell
+/// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON), and for a row of the
+/// documents the `document` that it was about ([`services`]). A row the shell
 /// cannot send answers [`M6H_E_HOST`]; a refusal by the layer is a receipt. A state that the row changed, whichever row
 /// it is, gets the next engine revision as a key's does; [`m6h_receipts`](results::m6h_receipts) gives what it did.
 ///
@@ -2962,7 +2970,11 @@ pub unsafe extern "C" fn m6h_invoke(
             if let c600_command::Status::Running(job) = receipt.status {
                 out_job.write(job);
             }
-            shell.answer = receipt.to_json().canonical();
+            let mut answer = receipt.to_json();
+            if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
+                fields.insert("document".to_owned(), document.clone());
+            }
+            shell.answer = answer.canonical();
             // As for a key: a preview that cannot be shown is the next poll's failure.
             let _ = shell.sync_preview();
             Ok(())

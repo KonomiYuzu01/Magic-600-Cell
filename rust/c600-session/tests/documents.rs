@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use c600_command::{
     draft_args, CheckedFile, CommandLayer, Completion, CompletionKind, Direction, DocumentKind, Documents, Error,
-    HeadlessFrames, ImportPlan, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind,
+    HeadlessFrames, ImportPlan, JobEnd, LogFormat, Receipt, Secret, Shell, Status, Table, TransactionKind,
     DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW,
     SESSION_DOCUMENT, WHOLE_SESSION,
 };
@@ -402,6 +402,10 @@ impl Files for Unreadable {
         }
         self.files.create(file, bytes)
     }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.files.exists(file)
+    }
 }
 
 /// K2 P3, checkpoint names: only a name that nothing has is free. A checkpoint that is there and does not read is
@@ -541,19 +545,19 @@ fn a_cancelled_long_answer_writes_no_file_and_keeps_no_check() {
     let reader = f.layer.store().history_reader();
     let store = DocumentStore::new(common::kernel(), Table::h08(), reader, Box::new(files.clone()), SESSION_FILE);
     let mut shared = SharedDocuments::new(store);
-    let ending = Arc::new(AtomicBool::new(false));
-    let mut worker = shared.worker(ending.clone());
+    let end = Arc::new(JobEnd::default());
+    let mut worker = shared.worker(end.clone());
     worker.export(LogFormat::Log, LOG_FILE).unwrap();
     let good = files.get(LOG_FILE).unwrap();
     let checked = CheckedFile { file: LOG_FILE.into(), sha256: c600_digest::sha256_hex(&good) };
-    assert!(ending.load(Ordering::SeqCst), "an answer that writes sets it, so a later stop comes too late");
+    assert!(!end.decide(), "an answer that writes decides, so a later stop comes too late");
 
     f.commit(&[3]);
     assert_eq!(refusal(worker.export(LogFormat::Log, LOG_FILE)), c600_command::code::BY_USER);
     assert_eq!(files.get(LOG_FILE), Some(good), "the last valid export stands");
     assert_eq!(refusal(worker.check(LOG_FILE)), c600_command::code::BY_USER);
     assert_eq!(shared.import_plan(&checked).err().map(|e| e.code), Some(c600_command::code::RESULT_GONE));
-    ending.store(false, Ordering::SeqCst);
+    let mut worker = shared.worker(Arc::default());
     worker.check(LOG_FILE).unwrap();
     assert!(shared.import_plan(&checked).is_ok(), "the check is the shared store's");
 
@@ -874,6 +878,10 @@ impl Files for Slow {
 
     fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
         self.files.create(file, bytes)
+    }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.files.exists(file)
     }
 }
 
