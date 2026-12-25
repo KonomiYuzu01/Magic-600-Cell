@@ -1383,6 +1383,10 @@ public sealed class ShellChrome
         return true;
     }
 
+    /// <summary>The row that the window's key map gives a key press now, or null.</summary>
+    internal string? RowOf(InputEventKey key) =>
+        Frame.Keys?.Resolve(Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode)), Frame.KeyContexts())?.Command;
+
     /// <summary>A key name of the key map ("L", "Shift+L") as the router's physical chord ("KeyL", "Shift+KeyL").</summary>
     internal static string PhysicalChord(string name)
     {

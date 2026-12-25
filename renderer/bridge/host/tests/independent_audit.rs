@@ -1716,8 +1716,9 @@ fn audit_p8_every_step_of_a_solve_made_directly() {
 
 #[test]
 fn audit_p8_every_step_of_a_new_solve() {
-    // One object more than before: the solve that it copies has two.
-    walk_a_creation("session.new", "Barrier 5, Check 4, File 9, Folder 5, Open 1, Publish 1, Sync 11, Write 10");
+    // One object more than before: the solve that it copies has two. And two files of notes: the new solve's own, and the
+    // copy of the solve's before it.
+    walk_a_creation("session.new", "Barrier 5, Check 4, File 11, Folder 5, Open 1, Publish 1, Sync 13, Write 12");
 }
 
 #[test]

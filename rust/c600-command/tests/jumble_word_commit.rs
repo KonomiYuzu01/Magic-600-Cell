@@ -1,18 +1,20 @@
 //! `jumble.word.commit` in the command layer (draft; ADR-D01.12, revision 6; ADR-D02's finding D02-01): the word the
 //! solver picked with Jumble on, such as a three-twist repair from `jumble.repair.list`, committed whole as one durable
 //! transaction, `jumble_word`, which one undo takes back. Each letter is `jumble.twist.menu`'s `cap` and `letter`; the
-//! row also names the revision the word's preview was built at, the final pose digest it showed and the protected
-//! orbits it was judged under, and rechecks all of them before any write. Where the frozen text is silent, the test
-//! follows the draft rulings recorded in `src/lib.rs` and says so.
+//! row also names the revision the word's preview was built at, the final pose digest it showed, the protected
+//! orbits it was judged under and the preview's number, and rechecks all of them before any write. Where the frozen
+//! text is silent, the test follows the draft rulings recorded in `src/lib.rs` and says so. The preview itself, and
+//! the refusals of a word that no frame shows, are in `preview_word.rs`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use c600_command::layer::JUMBLE_ON_MODE;
 use c600_command::{
-    code, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate, Invocation, MemoryStore, Receipt,
-    Secret, Shell, Status, Table, Transaction, TransactionKind, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW,
-    POLICY_ROW,
+    code, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate, HeadlessFrames, Invocation,
+    MemoryStore, Receipt, Secret, Shell, Status, Table, Transaction, TransactionKind, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
+    JUMBLE_WORD_ROW, POLICY_ROW,
 };
 use c600_jumble::codes::{MENU_WORD_NEEDS_JUMBLE_ON, PIECE_WOULD_MOVE};
 use c600_jumble::levels::{self, Base};
@@ -183,7 +185,9 @@ fn unpinned(orbits: &[i64]) -> Fixture {
     let k = kernel();
     let (start, protected) = (k.solved(), k.protected_set(orbits).unwrap());
     let table = Table::h08().with_drafts();
-    let layer = CommandLayer::new(k, table, Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    let mut layer = CommandLayer::new(k, table, Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    // The settle interval of a replaced preview is `preview_word.rs`'s subject.
+    layer.set_settle(Duration::ZERO);
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell") }
 }
 
@@ -211,16 +215,29 @@ fn reopen_store(store: MemoryStore) -> Fixture {
 }
 
 impl Fixture {
-    /// The `jumble.word.commit` press for `letters`, naming the current revision, `post` and `orbits`, prepared with
-    /// its token and not sent.
+    /// Previews `letters` and shows the preview, where the session admits the draft.
+    fn show(&mut self, letters: &[Binding]) {
+        let letters = Value::Array(letters.iter().map(letter).collect());
+        let args = json::object([("draft", json::object([("letters", letters)]))]);
+        if let Some(id) = self.shell.invoke(&mut self.layer, "operation.preview", args).unwrap().job {
+            assert_eq!(self.layer.run_jobs(), 1);
+            HeadlessFrames::after(&self.layer).present(&mut self.shell, &mut self.layer, id).unwrap();
+        }
+    }
+
+    /// The `jumble.word.commit` press for `letters` once a frame shows them, naming the current revision, `post` and
+    /// `orbits`, prepared with its token and not sent.
     fn press_word(&mut self, letters: &[Binding], post: &str, orbits: &[i64]) -> Invocation {
+        self.show(letters);
         let args = word_args(letters, &self.layer.revision().to_json(), post, orbits);
         self.prepared(args)
     }
 
-    /// A `jumble.word.commit` press with `args`, prepared with its token and not sent.
+    /// A `jumble.word.commit` press with `args` and the pending preview's number, prepared with its token and not
+    /// sent.
     fn prepared(&mut self, args: Value) -> Invocation {
-        self.shell.prepare(&self.layer, JUMBLE_WORD_ROW, args).unwrap()
+        let id = self.layer.word_preview().map_or(0, |preview| preview.id as i64);
+        self.shell.prepare(&self.layer, JUMBLE_WORD_ROW, with(&args, "preview", Some(Value::Int(id)))).unwrap()
     }
 
     fn word_commit(&mut self, letters: &[Binding], post: &str, orbits: &[i64]) -> Receipt {
@@ -283,11 +300,10 @@ impl Fixture {
 /// state revision advances once and the mode, the retained state and the other revisions stay. The journal gains one
 /// entry, of the draft kind `jumble_word`, with each letter's rotation record in order (the records three
 /// `jumble.twist.menu` presses of the same letters journal one by one, which reach the same poses), the literal of the
-/// whole word and no recipe, rotation or crossing record. No preview and no job are made.
+/// whole word and no recipe, rotation or crossing record. The commit ends the word's preview and leaves no job.
 #[test]
 fn a_word_commits_whole_as_one_journal_entry() {
     let mut f = entered(&[]);
-    assert_eq!(f.layer.availability(JUMBLE_WORD_ROW), Ok(()));
     let before = f.layer.revision().clone();
     let log = f.layer.store().log.len();
     assert_eq!((log, before.head.as_str()), (1, "e1"));
@@ -312,7 +328,7 @@ fn a_word_commits_whole_as_one_journal_entry() {
     assert_eq!(done.revision, after);
     assert_eq!(pose_digest(&f.layer), post);
     assert_eq!(receipt.job, None);
-    assert!(f.layer.preview().is_none());
+    assert!(f.layer.pending_preview().is_none());
     assert_eq!(f.layer.run_jobs(), 0);
 
     let journal = f.layer.store().log.clone();
@@ -504,8 +520,9 @@ fn jumble_off_and_no_menu_refuse_and_change_nothing() {
     f.refused(press, MENU_WORD_NEEDS_JUMBLE_ON, "retained items with Jumble off");
 
     assert!(committed(&f.enter()));
-    assert_eq!(f.layer.availability(JUMBLE_WORD_ROW), Ok(()));
+    assert_eq!(f.layer.availability(JUMBLE_WORD_ROW).unwrap_err().code, code::NO_FRESH_PREVIEW);
     let mut press = f.press_word(&letters, &post, &[]);
+    assert_eq!(f.layer.availability(JUMBLE_WORD_ROW), Ok(()));
     press.token = None;
     f.refused(press, code::TOKEN_INVALID, "no token");
     assert!(committed(&f.word_commit(&letters, &post, &[])));

@@ -58,7 +58,7 @@ internal static partial class Program
             new("KeyZ", "Ctrl+KeyZ", true, false, 6),
             new("KeyZ", "KeyZ", true, true, 7),
             new("KeyZ", "KeyZ", false, false, 8),
-            new("Enter", "Ctrl+Shift+Enter", true, false, 9),
+            new("Enter", "Ctrl+Enter", true, false, 9),
             new("Enter", "Enter", false, false, 10),
             new("KeyY", "Ctrl+KeyY", true, false, 11),
             new("KeyY", "KeyY", false, false, 12),
@@ -102,6 +102,112 @@ internal static partial class Program
         Equal(queue.Count, 0);
         Check(!queue.TryQueue(live, queued), "a key queued with no running sweep");
         Equal(queue.StartSweep(regular, queued), first, "a flush kept the burst's speed");
+    }
+
+    // ADR-D03.32: Ctrl+Enter commits outside the editor; in it Ctrl+Shift+Enter does and Ctrl+Enter previews.
+    private const string OutsideCommit = "Ctrl+Enter", EditorCommit = "Ctrl+Shift+Enter", EditorPreview = "Ctrl+Enter";
+    private static readonly PressFacts AtPuzzle = new(0, 1, 7), InEditor = new(PressFacts.Editor, 1, 7);
+
+    private static void K2P4HeadKeysDependOnThePlace()
+    {
+        Check(MotionQueue.ChangesHead(OutsideCommit, false), "the commit key outside the editor changes no head");
+        Check(!MotionQueue.ChangesHead(EditorCommit, false), "a key that is not bound outside the editor changes the head");
+        Check(MotionQueue.ChangesHead(EditorCommit, true), "the editor's commit key changes no head");
+        Check(!MotionQueue.ChangesHead(EditorPreview, true), "the editor's preview key changes the head");
+        foreach (string chord in new[] { "KeyJ", "KeyK", "KeyL", "Shift+KeyJ", "Shift+KeyK", "Shift+KeyL", "Ctrl+KeyZ", "Ctrl+KeyY" })
+        {
+            Check(MotionQueue.ChangesHead(chord, false), chord + " changes no head");
+            Check(!MotionQueue.ChangesHead(chord, true), chord + " is the editor's own key and changes the head");
+        }
+    }
+
+    private static void K2P4QueuedKeysKeepTheirOrderAndFacts()
+    {
+        const double regular = .220, queued = .110;
+        foreach (var (facts, commit) in new[] { (AtPuzzle, OutsideCommit), (InEditor, EditorCommit) })
+        {
+            var queue = new MotionQueue();
+            queue.StartSweep(regular, queued);
+            // The facts of a press stay with its key: here another preview comes up between the two commit keys.
+            MotionKey[] events =
+            {
+                new("KeyK", "KeyK", true, false, 1, AtPuzzle),
+                new("Enter", commit, true, false, 2, facts),
+                new("Enter", "Enter", false, false, 3),
+                new("KeyL", "KeyL", true, false, 4, AtPuzzle),
+                new("Enter", commit, true, false, 5, facts with { Preview = 8 }),
+                new("Enter", commit, false, false, 6),
+            };
+            Check(events.All(key => queue.TryQueue(key, queued)), commit + " or a key beside it bypassed the queue");
+            Equal(queue.PendingPresses, 4);
+            var seen = new List<MotionKey>();
+            queue.EndSweep(); queue.Drain(seen.Add);
+            Sequence(seen, events, commit + " lost its place or its facts");
+        }
+
+        // The editor's preview key changes no head, so no sweep holds it back, and its release goes with it.
+        var preview = new MotionKey("Enter", EditorPreview, true, false, 7, InEditor);
+        var release = new MotionKey("Enter", EditorPreview, false, false, 8);
+        var editor = new MotionQueue();
+        editor.StartSweep(regular, queued);
+        Check(!editor.TryQueue(preview, queued) && !editor.TryQueue(release, queued), "a sweep held the preview key back");
+        // Behind a waiting commit key it waits too: it would replace the preview that the commit key saw.
+        MotionKey[] both = { new("Enter", EditorCommit, true, false, 9, InEditor), new("Enter", "Enter", false, false, 10), preview, release };
+        Check(both.All(key => editor.TryQueue(key, queued)), "the preview key overtook a commit key");
+        var sent = new List<MotionKey>();
+        editor.EndSweep(); editor.Drain(sent.Add);
+        Sequence(sent, both);
+    }
+
+    private static void K2P4PreviewKeysWaitBehindAQueuedCommit()
+    {
+        const double regular = .220, queued = .110;
+        // Every key that replaces or ends the preview: the editor's preview key, the cancel key, and a key of the
+        // solver's own for either row, in any place.
+        var presses = new MotionKey[]
+        {
+            new("Enter", EditorPreview, true, false, 3, InEditor),
+            new("Backspace", "Ctrl+Shift+Backspace", true, false, 3, AtPuzzle),
+            new("F8", "F8", true, false, 3, AtPuzzle, "operation.preview"),
+            new("F8", "F8", true, false, 3, InEditor, "operation.preview"),
+            new("F9", "Alt+F9", true, false, 3, AtPuzzle, "operation.preview.cancel"),
+        };
+        foreach (MotionKey press in presses)
+        {
+            var release = press with { Pressed = false, Qpc = 4, Facts = default, Row = null };
+            var alone = new MotionQueue();
+            alone.StartSweep(regular, queued);
+            Check(!alone.TryQueue(press, queued) && !alone.TryQueue(release, queued), "a sweep alone held " + press.Chord + " back");
+            foreach (var commit in new MotionKey[] { new("Enter", OutsideCommit, true, false, 1, AtPuzzle), new("Enter", EditorCommit, true, false, 1, InEditor) })
+            {
+                var queue = new MotionQueue();
+                queue.StartSweep(regular, queued);
+                MotionKey[] events = { commit, new("Enter", "Enter", false, false, 2), press, release };
+                Check(events.All(key => queue.TryQueue(key, queued)), press.Chord + " overtook a queued " + commit.Chord);
+                var sent = new List<MotionKey>();
+                queue.EndSweep(); queue.Drain(sent.Add);
+                Sequence(sent, events, press.Chord + " lost its place behind " + commit.Chord);
+            }
+        }
+        // The editor's own typing and a key of another row pass, a commit waiting or not.
+        var typing = new MotionQueue();
+        typing.StartSweep(regular, queued);
+        Check(typing.TryQueue(new("Enter", EditorCommit, true, false, 1, InEditor), queued), "the commit key did not wait");
+        foreach (var other in new MotionKey[] { new("KeyP", "KeyP", true, false, 2, InEditor), new("Backspace", "Ctrl+Shift+Backspace", true, false, 2, InEditor),
+            new("F9", "F9", true, false, 2, AtPuzzle, "keyboard.toggle") })
+            Check(!typing.TryQueue(other, queued), other.Chord + " waited behind the commit key");
+    }
+
+    private static void K2P4ExploreRefusesTheCommitKeyOfEachPlace()
+    {
+        var explore = new ExploreState();
+        MotionKey Key(string chord, PressFacts facts) => new(chord[(chord.LastIndexOf('+') + 1)..], chord, true, false, 1, facts);
+        var commits = new[] { Key(OutsideCommit, AtPuzzle), Key(EditorCommit, InEditor), Key("KeyJ", AtPuzzle), Key("Ctrl+KeyZ", AtPuzzle) };
+        Check(commits.All(key => explore.KeyRefusal(key) == null), "a key was refused with Explore off");
+        explore.Set(true);
+        foreach (var key in commits) Equal(explore.KeyRefusal(key), ExploreState.CommitRefusal, key.Chord);
+        Equal(explore.KeyRefusal(Key(EditorPreview, InEditor)), null, "Explore refused the editor's preview key");
+        Equal(explore.KeyRefusal(Key("KeyJ", InEditor)), null, "Explore refused typing in the editor");
     }
 
     private static void D01MotionViewRetargetsFromTheDrawnValue()

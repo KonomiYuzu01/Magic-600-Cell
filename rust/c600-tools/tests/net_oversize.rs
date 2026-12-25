@@ -73,7 +73,7 @@ fn present(layer: &mut CommandLayer, shell: &mut Shell, admitted: &Receipt, comm
 }
 
 fn commit(layer: &mut CommandLayer, shell: &mut Shell) -> Receipt {
-    shell.press(layer, "Ctrl+Shift+Enter", false).expect("the chord is sent").expect("not a repeat")
+    shell.press(layer, "Ctrl+Enter", false).expect("the chord is sent").expect("not a repeat")
 }
 
 fn text(value: &str) -> Json {

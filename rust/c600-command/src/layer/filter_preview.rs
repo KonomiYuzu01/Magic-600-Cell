@@ -371,9 +371,10 @@ impl<S: Store> CommandLayer<S> {
         Ok(positions)
     }
 
+    /// A menu word's preview is none of these: it is open with Jumble on, where no filter is evaluated.
     fn open_operation(&self) -> Option<&super::Preview> {
         let ready = |p: &&super::Preview| matches!(p.state, PreviewState::Ready | PreviewState::Presented);
-        self.slot.as_ref().filter(ready).filter(|p| p.deps == self.deps(&self.draft_now(p)))
+        self.preview().filter(ready).filter(|p| p.deps == self.deps(&self.draft_now(p)))
     }
 
     fn protected_orbits_digest(&self) -> String {

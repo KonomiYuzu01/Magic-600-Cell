@@ -9,14 +9,17 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use c600_command::{CommandLayer, Error, Fate, History, Profile, Receipt, Revision, Secret, Shell, Status, Table};
+use c600_command::{
+    CommandLayer, Error, Fate, FrameChain, FrameStamp, History, PresentedFrame, Profile, Receipt, Revision, Secret,
+    Shell, ShownPreview, Status, Table,
+};
 use c600_digest::sha256_hex;
 use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
-use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen};
+use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, NOTES};
 
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
@@ -270,7 +273,7 @@ fn keep_copy(
 }
 
 // No file name supplied by an editor or a session record becomes a write grant.
-// Copy just the journal, immutable objects and inventory, never logs or earlier backups. The copy is `name` in the
+// Copy just the journal, immutable objects, inventory and notes, never logs or earlier backups. The copy is `name` in the
 // folder that `fresh` builds, or, with no name, that whole folder.
 fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
     let inner = |file: &str| if name.is_empty() { file.to_owned() } else { format!("{name}/{file}") };
@@ -298,6 +301,11 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
         if file == "journal" || source.join(file).try_exists().map_err(fail)? {
             fresh.file(&inner(file), &fs::read(source.join(file)).map_err(fail)?).map_err(fail)?;
         }
+    }
+    // The notes decide nothing: a copy without them is still the whole solve, with times and origins not recorded. So
+    // they come last, and notes that are missing or do not read fail no copy.
+    if let Ok(notes) = fs::read(source.join(NOTES)) {
+        fresh.file(&inner(NOTES), &notes).map_err(fail)?;
     }
     intact(&fresh.view(name)).map(drop)
 }
@@ -628,13 +636,42 @@ fn practice(
         if args.contains_key("revision") {
             args.insert("revision".into(), layer.revision().to_json());
         }
-        let row = if args.contains_key("letters") { "jumble.word.commit" } else { fixture.puzzle.twist_row() };
+        let row = if let Some(letters) = args.get("letters").cloned() {
+            // The word commits only as the preview it names (K2 P4, rule 2).
+            let preview = rebuild_word(shell, layer, letters)?;
+            args.insert("preview".into(), Value::Int(preview as i64));
+            "jumble.word.commit"
+        } else {
+            fixture.puzzle.twist_row()
+        };
         press(shell, layer, row, Value::Object(args))?;
     }
     if head_digest(layer) != fixture.digest || !layer.protected().orbits().is_empty() {
         return Err(fail("the practice head or protection differs from its fixture"));
     }
     Ok(())
+}
+
+/// Prepares a word commit of a session that is rebuilt from its fixture, before any display shows it: the word's
+/// preview, and the frame of the rebuild, which comes before every frame of a device. The preview's number.
+///
+/// This is the one place in the program where no real frame stands behind a commit. It may be so because no solver
+/// decides here: `session.practice` replays the letters of a fixture file, in the file's order, into a new practice
+/// session that no window shows yet, and the session opens only if it reaches the digest that the file names. The
+/// words of a solve never come this way.
+fn rebuild_word(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>, letters: Value) -> Result<u64, Failure> {
+    let draft = json::object([("draft", json::object([("letters", letters)]))]);
+    let receipt = shell.invoke(layer, "operation.preview", draft).map_err(store_error)?;
+    layer.run_jobs();
+    let ended = layer.outcome(&receipt.command, &receipt.request).unwrap_or(receipt);
+    let job = checked(ended)?.job;
+    let pending = layer.pending_preview().filter(|preview| Some(preview.id) == job);
+    let shown = ShownPreview::of(pending.ok_or_else(|| fail("the word's preview is not pending"))?);
+    let id = shown.id;
+    let stamp = FrameStamp { device_epoch: 0, surface: 0, surface_generation: 0, sequence: id };
+    let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
+    shell.present(layer, id, &frame).map_err(store_error)?;
+    Ok(id)
 }
 
 fn press(
@@ -813,6 +850,10 @@ fn fill(
     }
     let workspace = workspace_of(layer.revision(), (&pins.0, &pins.1), initial)?;
     fresh.file(INVENTORY, workspace.canonical().as_bytes()).map_err(fail)?;
+    // The fixture's steps are no actions of the solver, so a practice copy begins without notes.
+    if fixture.is_none() {
+        fresh.file(NOTES, &layer.store().held_notes()).map_err(fail)?;
+    }
     let digest = head_digest(&layer);
     drop(layer);
     intact(&fresh.view(""))?;
@@ -947,8 +988,14 @@ fn undo_available(shell: &mut ShellHost) -> bool {
     shell.turns.as_mut().and_then(|t| t.layer().ok()).is_some_and(|layer| layer.availability("session.undo").is_ok())
 }
 
-pub(super) fn before_key(shell: &mut ShellHost, key: &str, repeat: bool) -> Result<Option<Switch>, Failure> {
-    if repeat || shell.text_focus || !may_restore(shell, key) {
+/// `text` is whether the key was pressed in a text field, which keeps its undo.
+pub(super) fn before_key(
+    shell: &mut ShellHost,
+    key: &str,
+    repeat: bool,
+    text: bool,
+) -> Result<Option<Switch>, Failure> {
+    if repeat || text || !may_restore(shell, key) {
         return Ok(None);
     }
     let Some(place) = shell.lifecycle.active.as_ref() else { return Ok(None) };

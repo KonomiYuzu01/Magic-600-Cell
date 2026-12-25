@@ -29,9 +29,9 @@ namespace Magic600.Shell.Editor;
 /// router) queues a program job in the host's command layer. Each frame the panel takes the jobs from the host, runs
 /// them through the library on its worker thread, and reports each run's end to the host as the job's result or
 /// error. A run holds no token and the panel commits nothing: a word the macro returns becomes the editor's draft,
-/// which the solver previews with operation.preview's key (Ctrl+Enter) and commits with the commit key
-/// (Ctrl+Shift+Enter, the key route's token) once a frame showed the preview, both outside the code field, whose text
-/// focus keeps a commit row's key (DT-M1 C4). Undo is session.undo's key (Ctrl+KeyZ).
+/// which the solver previews with operation.preview's key (Ctrl+Enter in the code field) and commits with the commit
+/// key (Ctrl+Shift+Enter in the code field, Ctrl+Enter outside it; the key route's token) once a frame showed the
+/// preview (ADR-D03.32). Undo is session.undo's key (Ctrl+KeyZ).
 /// </summary>
 public sealed class EditorPanel : IShellModule, IRunLane
 {
@@ -188,7 +188,7 @@ public sealed class EditorPanel : IShellModule, IRunLane
     private void Focus(bool text)
     {
         _focused = text;
-        Context.Host.SetFocus(Context.HostHandle, text ? HostLibrary.FocusText : HostLibrary.FocusPuzzle);
+        Context.Host.SetFocus(Context.HostHandle, text ? HostLibrary.FocusEditor : HostLibrary.FocusPuzzle);
         Follow();
     }
 
@@ -503,7 +503,7 @@ public sealed class EditorPanel : IShellModule, IRunLane
         }
         var text = string.Join(", ", letters.Select(l => l.ToString("+0;-0", CultureInfo.InvariantCulture)));
         Say($"the macro returned word[{text}] ({run.GetProperty("host").GetString()}); it is the draft: "
-            + "preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter outside the code field");
+            + "in the code field, preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter");
     }
 
     public bool OnWindowMessage(uint message, nuint wParam, nint lParam, long qpc) => false;
