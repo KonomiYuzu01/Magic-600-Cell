@@ -658,7 +658,14 @@ fn practice(turns: &mut Turns, fixture: &fixture::Fixture) -> Result<(), Failure
         if args.contains_key("revision") {
             args.insert("revision".into(), turns.revision_ref().map_err(fail)?);
         }
-        let row = if args.contains_key("letters") { "jumble.word.commit" } else { fixture.puzzle.twist_row() };
+        let row = if let Some(letters) = args.get("letters").cloned() {
+            // The word commits only as the preview it names (K2 P4, rule 2).
+            let preview = turns.rebuild_word(letters).map_err(fail)?;
+            args.insert("preview".into(), Value::Int(preview as i64));
+            "jumble.word.commit"
+        } else {
+            fixture.puzzle.twist_row()
+        };
         checked(turns.invoke(row, Value::Object(args)).map_err(fail)?)?;
     }
     let (digest, orbits) = turns.preview_basis().map_err(fail)?;

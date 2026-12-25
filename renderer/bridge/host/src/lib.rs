@@ -66,9 +66,9 @@
 //!   program job (the editor library, `renderer/bridge/editor`, runs it), [`m6h_set_draft_word`] sets the editor's
 //!   draft that `operation.preview`'s key reads, and [`m6h_set_focus`] tells the router whether a text field has the
 //!   keyboard. The host builds the layer's word previews on its own calls ([`m6h_pump`], [`m6h_frame`], the key and
-//!   palette calls) and shows the fresh pending one in the view as the engine's preview display row (RM.9; it names
-//!   the preview and draws no primitive of it yet), so each frame names it, and [`m6h_read_presented`] reports every
-//!   confirmed frame to the layer through the shell (RM.26, ONE.41). The commit is the solver's key press
+//!   palette calls), names the pending one in the view as the engine's preview display row (RM.9) and draws its effect
+//!   in the preview panes ([`preview`]); [`m6h_read_presented`] reports every confirmed frame to the layer through the
+//!   shell (RM.26, ONE.41), with the preview only when that frame drew it whole. The commit is the solver's key press
 //!   (`operation.execute`, whose token the shell mints); a program never commits, and the runtime gets no token.
 //!   [`m6h_answer`] gives the JSON answer of the last of these calls.
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
@@ -97,7 +97,7 @@ use c600_display::array::Array;
 use c600_display::codes;
 use c600_display::host::{Backend, Host};
 use c600_display::jumble;
-use c600_display::pick::{LabelProjection, Partial, Presented, PresentedFrame, Projection};
+use c600_display::pick::{LabelProjection, Partial, PresentedFrame, Projection};
 use c600_display::plan::*;
 use c600_display::produce::{self, full_set, GeometryInput};
 use c600_display::receipt::Receipt as HostReceipt;
@@ -447,7 +447,7 @@ pub struct ShellHost {
     views: view::Views,
     presented: VecDeque<M6hPresented>,
     /// The engine's pending preview the view shows ([`ShellHost::sync_preview`]).
-    shown: Option<Shown>,
+    shown: Option<Pending>,
     preview: preview::PreviewDrawing,
     /// The JSON answer of the last call of the write-check-run flow ([`m6h_answer`]).
     answer: String,
@@ -460,14 +460,6 @@ pub struct ShellHost {
 struct Awaiting {
     revision: u64,
     reason: String,
-}
-
-/// The engine's pending preview as the view shows it: the layer's preview and the engine revision of the publication
-/// base it is shown over, which a frame's preview row names as its base.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Shown {
-    pending: Pending,
-    display: u64,
 }
 
 /// One pane of the pane table: a view drawn into a rectangle of the surface, in surface pixels, with a style slot.
@@ -837,6 +829,7 @@ impl ShellHost {
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
+        self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
@@ -1156,8 +1149,7 @@ impl ShellHost {
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the
     /// engine's preview display row (RM.9), over the adopted publication's base, or shows none once it ended. The row
     /// names the preview by its ID, literal digest and certified effect, taken from the engine's preview object and
-    /// never from a program, and holds no primitive yet, so the frames name the preview while the view draws the
-    /// adopted state.
+    /// never from a program. The effect itself is drawn as poses in the preview panes ([`ShellHost::sync_drawing`]).
     fn sync_preview(&mut self) -> Result<(), Failure> {
         // Brief SF2: while a key batch holds the session, its landing syncs the preview.
         if self.keys.flying() {
@@ -1170,20 +1162,20 @@ impl ShellHost {
         // A preview is built on the layer's head; while the view still shows an older head (its adoption is pending,
         // or its build failed), the preview waits for that head's adoption.
         let want = want.filter(|_| self.assigned == self.revision);
-        if want.as_ref() == self.shown.as_ref().map(|shown| &shown.pending) {
-            return Ok(());
+        if want == self.shown {
+            return self.sync_drawing();
         }
         let base = self.publication.base.clone();
         let display = want.as_ref().map(|pending| PreviewDisplay {
             preview: PreviewId(pending.id),
-            base: base.clone(),
+            base,
             literal: pending.literal.clone(),
             effect: pending.effect.clone(),
             primitives: Vec::new(),
         });
         self.host.show_preview(VIEW, display).map_err(host_error)?;
-        self.shown = want.map(|pending| Shown { pending, display: base.state });
-        Ok(())
+        self.shown = want;
+        self.sync_drawing()
     }
 
     /// Today's one-view frame of the view (no pane set).
@@ -1330,21 +1322,12 @@ impl ShellHost {
         view == VIEW || (view == LOCAL && self.local_open)
     }
 
-    /// The command layer's report of a confirmed frame (RM.26): its stamp, and the preview its row names, with the
-    /// layer's state revision for the base when it is the preview the view shows over the base the row names.
+    /// The command layer's report of a confirmed frame (RM.26): its stamp, and the pending preview when the frame drew
+    /// its whole effect in a visible pane ([`preview`]). A frame that only names a preview shows none.
     fn layer_frame(&self, frame: &PresentedFrame) -> LayerFrame {
-        let preview = match &frame.presented {
-            Presented::NoPreview => None,
-            Presented::Previews(previews) => previews.first().map(|shown| {
-                let base = match &self.shown {
-                    Some(view) if view.pending.id == shown.preview.0 && view.display == shown.base => {
-                        view.pending.state
-                    }
-                    _ => shown.base,
-                };
-                ShownPreview { id: shown.preview.0, literal: shown.literal.clone(), base }
-            }),
-        };
+        let drawn = self.preview.whole(frame.stamp.sequence);
+        let shown = self.shown.as_ref().filter(|pending| Some(pending.id) == drawn);
+        let preview = shown.map(|p| ShownPreview { id: p.id, literal: p.literal.clone(), base: p.state });
         let s = &frame.stamp;
         let stamp = LayerStamp {
             device_epoch: s.device_epoch,
@@ -2326,6 +2309,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
             let picture = shell.settle(deferred::Wait::Done);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.preview.told()?;
             picture
         })
     }
@@ -2354,11 +2338,16 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             let picture = shell.settle(deferred::Wait::No);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.preview.told()?;
             picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
             let submitting = Instant::now();
             let submitted =
-                if shell.panes.iter().all(Option::is_none) { shell.frame_one() } else { shell.frame_panes() }?;
+                if shell.panes.iter().all(Option::is_none) { shell.frame_one() } else { shell.frame_panes() };
+            if submitted.is_err() {
+                shell.unpresent();
+            }
+            let submitted = submitted?;
             let after = deferred::after_submission(entered, submitting, Instant::now(), POST_SUBMIT_WAIT);
             if !out.is_null() {
                 out.write(submitted);
@@ -2426,6 +2415,9 @@ pub unsafe extern "C" fn m6h_read_presented(
                 for report in shell.keys.reports.drain(..).chain(reports) {
                     let _ = turns.present(&report);
                 }
+            }
+            if frames.is_empty() && shell.shown.is_some() {
+                shell.unpresent();
             }
             let n = shell.presented.len().min(capacity as usize);
             for (i, row) in shell.presented.drain(..n).enumerate() {

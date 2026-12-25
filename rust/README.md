@@ -2025,8 +2025,8 @@ run or not applicable is no pass (PHS.63).
   layer once replayed the jumbling journal from solved at its bound of 64 chained derivations. The crossing commits with
   no preview: the revision's mode becomes `jumble_on`, its state revision advances and its digest is the pose digest
   (`CommandLayer::jumbled` holds the poses), and like a commit it ends the pending preview and cancels the jobs that
-  read the replaced revision, except file jobs. With Jumble on, `operation.preview`, `operation.execute`, `twist.apply`
-  and `jumble.on` itself are `KN5:input.retained_tool_needs_jumble_off`, while the protection, policy, record and
+  read the replaced revision, except file jobs. With Jumble on, a retained draft of `operation.preview`,
+  `operation.execute`, `twist.apply` and `jumble.on` itself are `KN5:input.retained_tool_needs_jumble_off`, while the protection, policy, record and
   program rows stay. An undo of the entry returns to the exact Jumble off state before it (JI.29), and a redo makes the
   same entry under a menu with the same identity block (`KN1:input.identity_mismatch` otherwise), which must reach the
   entry's recorded poses and record. The journal keeps the crossing as the action kind `crossing` with its record

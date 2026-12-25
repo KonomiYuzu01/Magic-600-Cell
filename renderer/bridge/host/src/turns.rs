@@ -64,8 +64,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use c600_command::{
-    CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
-    Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
+    CommandLayer, Error as LayerError, FrameChain, FrameStamp, JobOutput, Kind, Overlay, Position, PresentedFrame,
+    PreviewState, ProgramJob, Receipt, Registration, Reopen, ResolvedDraft, Secret, Shell, ShownPreview, Status, Table,
+    JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
 use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
@@ -88,6 +89,7 @@ use c600_session::JournalStore;
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
+use crate::preview::effect::Session;
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -245,8 +247,8 @@ struct Open {
     row: String,
     args: Value,
     job: Option<u64>,
-    /// The mechanical digest of the state it was sent on.
-    state: String,
+    /// The revision it was sent at.
+    made: Revision,
 }
 
 pub struct Turns {
@@ -484,18 +486,38 @@ impl Open {
 }
 
 /// The typed result of `open`'s completed job, which its completion names by digest: a preview's summary, a comparison,
-/// a repair list, a document service's answer or the value a program returned (`reported`).
+/// a repair list, a document service's answer or the value a program returned (`reported`). A menu word that builds no
+/// preview has its typed reason instead (`preview_refused`), by the reason's own digest.
 fn typed(
     layer: &CommandLayer<JournalStore>,
     open: &Open,
     status: &Status,
     reported: Option<&(u64, Value)>,
 ) -> Option<Typed> {
-    let Status::Completed(completion) = status else { return None };
-    let (job, digest) = (open.job?, completion.result.as_ref()?.digest.clone());
-    let (kind, value) = if let Some(preview) = layer.preview().filter(|preview| preview.id == job) {
-        ("preview", preview.summary())
-    } else if let Some(value) = layer.comparison(job) {
+    let job = open.job?;
+    // A preview was built just now, at the revision and with the records it read.
+    let mut row = Typed::of("preview", String::new(), Value::Null, layer.revision().clone());
+    let completion = match status {
+        Status::Completed(completion) => completion,
+        Status::Failed(_) => {
+            let reason = layer.refused_preview(job)?.clone();
+            (row.kind, row.digest, row.value) = ("preview_refused", c600_command::digest(&reason), reason);
+            return Some(row);
+        }
+        _ => return None,
+    };
+    let digest = completion.result.as_ref()?.digest.clone();
+    row.digest = digest.clone();
+    if let Some(preview) = layer.preview().filter(|preview| preview.id == job) {
+        (row.value, row.effect) = (preview.summary(), Some(preview.effect_json()));
+        row.reads = preview.resolved.clone();
+        return Some(row);
+    }
+    if let Some(preview) = layer.word_preview().filter(|preview| preview.id == job) {
+        (row.value, row.effect) = (preview.summary(), Some(preview.effect_json()));
+        return Some(row);
+    }
+    let (kind, value) = if let Some(value) = layer.comparison(job) {
         ("comparison", value.clone())
     } else if let Some(value) = layer.repair_list(job) {
         ("repair_list", value.clone())
@@ -504,7 +526,7 @@ fn typed(
     } else {
         ("program_value", reported.filter(|(of, _)| *of == job)?.1.clone())
     };
-    Some(Typed { kind, digest, value, state: open.state.clone() })
+    Some(Typed::of(kind, digest, value, open.made.clone()))
 }
 
 /// The steps of the rollback that `command` started, if it did: how many it planned, how many landed, and the status of
@@ -890,8 +912,8 @@ impl Turns {
             match answer {
                 Ok(receipt) if goes_on(&receipt) => {
                     let Receipt { command, request, job, .. } = receipt;
-                    let state = at.revision.digest.clone();
-                    self.open.push(Open { source, input, command, request, row, args, job, state });
+                    let made = at.revision.clone();
+                    self.open.push(Open { source, input, command, request, row, args, job, made });
                 }
                 answer => {
                     let mut step = Step::of(source, row, args, &answer, at, after.clone());
@@ -907,9 +929,9 @@ impl Turns {
             let Some(receipt) = layer.outcome(&child.command, &child.request) else { continue };
             if goes_on(&receipt) {
                 let Receipt { command, request, job, .. } = receipt;
-                let (source, state) = (Source::Playback, child.before.revision.digest.clone());
+                let (source, made) = (Source::Playback, child.before.revision.clone());
                 let (row, args) = (child.row, child.args);
-                self.open.push(Open { source, input: None, command, request, row, args, job, state });
+                self.open.push(Open { source, input: None, command, request, row, args, job, made });
             } else {
                 at = child.after.clone();
                 steps.push(Step::of(Source::Playback, child.row, child.args, &Ok(receipt), child.before, child.after));
@@ -1496,14 +1518,75 @@ impl Turns {
         let layer = self.layer.as_ref()?;
         let state = layer.revision().state;
         layer
-            .preview()
+            .pending_preview()
             .filter(|p| matches!(p.state, PreviewState::Ready | PreviewState::Presented) && p.deps.state == state)
             .map(|p| Pending {
                 id: p.id,
                 literal: p.literal.clone(),
-                effect: p.effect.net_sha256.clone(),
+                effect: layer.preview().map_or_else(
+                    || layer.word_preview().map(|word| word.post.clone()).unwrap_or_default(),
+                    |preview| preview.effect.net_sha256.clone(),
+                ),
                 state: p.deps.state,
             })
+    }
+
+    /// What the pending preview's drawing is read from; `None` once the session is closed.
+    pub(crate) fn session(&self) -> Option<Session<'_>> {
+        Some(Session { kernel: &self.kernel, exact: &self.exact, layer: self.layer.as_ref()? })
+    }
+
+    /// `CommandLayer::preview_status`.
+    pub(crate) fn preview_status(&self) -> Result<Value, String> {
+        Ok(self.layer.as_ref().ok_or("the session is closed")?.preview_status())
+    }
+
+    /// Whether the records that a result read still hold what it read.
+    pub(crate) fn reads_current(&self, resolved: &ResolvedDraft) -> bool {
+        self.layer.as_ref().is_some_and(|layer| layer.reads_current(resolved))
+    }
+
+    /// Previews the menu word `letters`, a typed word's (`letters`) or a repair's (`repair`); the preview's number, or
+    /// why there is none.
+    pub(crate) fn preview_word(&mut self, kind: &str, letters: Value) -> Result<u64, String> {
+        let receipt = self.invoke("operation.preview", json::object([("draft", json::object([(kind, letters)]))]))?;
+        self.run_jobs()?;
+        let layer = self.layer()?;
+        let ended = layer.outcome(&receipt.command, &receipt.request).unwrap_or(receipt);
+        match (ended.job, ended.status) {
+            (Some(job), Status::Completed(_)) if layer.pending_preview().is_some_and(|p| p.id == job) => Ok(job),
+            (_, Status::Refused(error) | Status::Failed(error)) => Err(format!("{}: {}", error.code, error.detail)),
+            (_, status) => Err(format!("the preview ended as `{}`", status.name())),
+        }
+    }
+
+    /// The solver drops the pending preview, if there is one.
+    pub(crate) fn drop_preview(&mut self) -> Result<(), String> {
+        let Some(id) = self.layer()?.pending_preview().map(|preview| preview.id) else { return Ok(()) };
+        let receipt = self.invoke("operation.preview.cancel", json::object([("preview", Value::Int(id as i64))]))?;
+        match receipt.status {
+            Status::Refused(error) | Status::Failed(error) => Err(format!("{}: {}", error.code, error.detail)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Prepares a word commit of a session that is rebuilt from its fixture, before any display shows it: the word's
+    /// preview, and the frame of the rebuild, which comes before every frame of a device. The preview's number.
+    pub(crate) fn rebuild_word(&mut self, letters: Value) -> Result<u64, String> {
+        let id = self.preview_word("letters", letters)?;
+        let pending = self.pending().ok_or("the preview is not pending")?;
+        let shown = ShownPreview { id, literal: pending.literal, base: pending.state };
+        let stamp = FrameStamp { device_epoch: 0, surface: 0, surface_generation: 0, sequence: id };
+        let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
+        self.present(&frame).map_err(|error| format!("{}: {}", error.code, error.detail))?;
+        Ok(id)
+    }
+
+    /// RM.26's report that no presentation can be confirmed now, such as after a lost device.
+    pub(crate) fn presentation_unavailable(&mut self) {
+        if let Some(layer) = self.layer.as_mut() {
+            self.shell.presentation_unavailable(layer);
+        }
     }
 
     /// Reports one confirmed frame to the layer through the shell (RM.26, ONE.41), as `c600_tools::views` reports a
@@ -1513,7 +1596,7 @@ impl Turns {
     pub fn present(&mut self, frame: &PresentedFrame) -> Result<Option<u64>, LayerError> {
         let Some(layer) = self.layer.as_mut() else { return Ok(None) };
         let shown = frame.preview.as_ref().map(|shown| shown.id);
-        let pending = layer.preview().map(|preview| preview.id);
+        let pending = layer.pending_preview().map(|preview| preview.id);
         let bound = self.shell.presented().map(|binding| binding.id);
         match shown.or(pending).or(bound) {
             Some(id) => self.shell.present(layer, id, frame).map(|()| Some(id)),

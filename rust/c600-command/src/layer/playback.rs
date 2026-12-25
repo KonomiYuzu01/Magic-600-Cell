@@ -33,8 +33,8 @@ use c600_kernel::json::{self, Value};
 
 use super::{refused, steps_json, CommandLayer, Invocation, Key, Played, ProgramJob};
 use crate::forms;
-use crate::jumble::JUMBLE_TWIST_ROW;
-use crate::layer::{Caller, PreviewState, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
+use crate::jumble::{JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
+use crate::layer::{Caller, PreviewState, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, PREVIEW};
 use crate::receipt::{
     code, digest, ActionHint, CancelReason, Completion, CompletionKind, Error, Receipt, ResultRef, Status,
 };
@@ -130,7 +130,8 @@ fn stored_arguments(row: &Row, args: &Value) -> Value {
     let Some(fields) = args.as_object() else { return args.clone() };
     let kept = fields.iter().filter(|(name, _)| {
         let ty = row.arguments.get(*name).map(String::as_str).unwrap_or_default();
-        *name != "confirm" && ty != "UserActionToken" && ty != "PreviewId"
+        let shown = ty == "PreviewId" || (row.id == JUMBLE_WORD_ROW && *name == PREVIEW);
+        *name != "confirm" && ty != "UserActionToken" && !shown
     });
     Value::Object(kept.map(|(name, value)| (name.clone(), value.clone())).collect())
 }
@@ -209,10 +210,13 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The draft for the fresh whole-word preview of the word step that playback `name` waits at (EV4.18): the stored
-    /// word's recipe, never the recorded preview. In a solving session the word's provenance block, when it has one,
+    /// word's recipe, or a menu word's letters, never the recorded preview. In a solving session the word's provenance block, when it has one,
     /// must pass the host's reader as a record's word does (KN5.26, BND.84), or the draft is refused with its error.
     pub fn step_draft(&self, name: &str) -> Result<Value, Error> {
         let (_, _, step) = self.waiting_step(name)?;
+        if let Some(letters) = step.arguments.get("letters").filter(|_| step.row == JUMBLE_WORD_ROW) {
+            return Ok(json::object([("letters", letters.clone())]));
+        }
         let recipe = step.word.as_ref().and_then(|word| word.get("recipe")).cloned();
         let Some(recipe) = recipe.filter(|_| step.row == "operation.execute") else {
             let detail = format!("the step at the cursor is `{}`, which takes no word preview", step.row);
@@ -272,10 +276,19 @@ impl<S: Store> CommandLayer<S> {
         }
         if step.row == "operation.execute" {
             let preview = nat(invocation.args.get("preview"));
-            let shown = self.slot.as_ref().filter(|p| Some(p.id) == preview);
+            let shown = self.preview().filter(|p| Some(p.id) == preview);
             let word = step.word.as_ref().and_then(|word| word.get("recipe"));
             if !shown.is_some_and(|p| Some(&Value::Array(steps_json(&p.recipe, false))) == word) {
                 let detail = "the presented preview is not a fresh preview of the stored word";
+                return Err(Error::new(code::STALE_RECORDING_STEP, detail));
+            }
+        }
+        if step.row == JUMBLE_WORD_ROW {
+            let preview = nat(invocation.args.get(PREVIEW));
+            let shown = self.word_preview().filter(|p| Some(p.id) == preview);
+            let letters = step.arguments.get("letters").and_then(Value::as_array);
+            if !shown.is_some_and(|p| Some(&p.letters[..]) == letters.map(|letters| &letters[..])) {
+                let detail = "the presented preview is not a fresh preview of the stored letters";
                 return Err(Error::new(code::STALE_RECORDING_STEP, detail));
             }
         }
@@ -355,7 +368,7 @@ impl<S: Store> CommandLayer<S> {
         let word = match row.id.as_str() {
             "operation.execute" => {
                 let preview = nat(invocation.args.get("preview"));
-                self.slot.as_ref().filter(|p| Some(p.id) == preview).map(|p| {
+                self.preview().filter(|p| Some(p.id) == preview).map(|p| {
                     let block = p.resolved.as_ref().and_then(|resolved| {
                         let read = resolved.reads.first()?;
                         self.records.get(&read.record)?.value.as_ref().map(|value| text_value(&value.provenance))

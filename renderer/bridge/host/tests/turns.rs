@@ -19,6 +19,7 @@ use std::ptr;
 use std::sync::Arc;
 
 use c600_command::keys::{BindingSpec, ChordIntent, RoutingClass};
+use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
 use c600_display::jumble;
 use c600_display::pick::{LabelProjection, Partial, Projection};
 use c600_display::plan::{ObjectId, StateRef};
@@ -705,8 +706,9 @@ fn kernel() -> Arc<Kernel> {
     Arc::new(Kernel::load(&assets()).expect("the model"))
 }
 
-/// ADR-D02 finding D02-01: a whole word commits through `jumble.word.commit` as one engine revision. The host keeps
-/// it as one committed entry, and the control at the close replays its letters in order and passes.
+/// ADR-D02 finding D02-01: a whole word that a frame showed commits through `jumble.word.commit` as one engine
+/// revision. The host keeps it as one committed entry, and the control at the close replays its letters in order and
+/// passes.
 #[test]
 fn a_word_commit_is_one_revision_and_the_control_replays_its_letters() {
     let letters = [(0u32, 1u64), (0, 2), (0, 3)];
@@ -727,8 +729,18 @@ fn a_word_commit_is_one_revision_and_the_control_replays_its_letters() {
         .collect();
     control.check(None);
     let (mut turns, folder) = jumble_on("word-commit");
+    let word = Value::Array(word);
+    let draft = json::object([("draft", json::object([("letters", word.clone())]))]);
+    turns.invoke("operation.preview", draft).expect("the preview is sent");
+    turns.run_jobs().expect("the preview is built");
+    let pending = turns.pending().expect("the word's preview");
+    let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
+    let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: 1 };
+    let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
+    assert_eq!(turns.present(&frame).expect("the preview's frame"), Some(pending.id));
     let args = json::object([
-        ("letters", Value::Array(word)),
+        ("letters", word),
+        ("preview", Value::Int(pending.id as i64)),
         ("revision", turns.revision_ref().expect("the revision")),
         ("post", Value::String(post.clone())),
         ("orbits", Value::Array(Vec::new())),

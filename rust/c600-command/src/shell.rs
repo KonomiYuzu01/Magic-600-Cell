@@ -25,6 +25,7 @@ use c600_kernel::json::{self, Value};
 use crate::budget::Budget;
 use crate::disclosure::Disclosure;
 use crate::frame::{PresentedFrame, ShownPreview};
+use crate::jumble::JUMBLE_WORD_ROW;
 use crate::keys::{resolve_binding, Arg, BindingSpec, ChordIntent, Destination, KeyMap, Resolution, RoutingClass};
 use crate::keys::{RoutingContext, DRAFT_LAYOUT};
 use crate::layer::{Caller, CommandLayer, Invocation};
@@ -193,7 +194,9 @@ impl Shell {
         self.nonce += 1;
         let revision = layer.revision();
         let required = row.preview == PreviewRule::Required;
-        let preview = if required { self.presented.clone() } else { None };
+        // A menu word names the preview it commits, but keeps its own binding of the revision (K2 P4, rule 2).
+        let shown = required || row.id == JUMBLE_WORD_ROW;
+        let preview = if shown { self.presented.clone() } else { None };
         let hint = args.get("hint").and_then(ActionHint::from_json);
         let binding = TokenBinding {
             nonce: self.nonce,
@@ -284,7 +287,7 @@ impl Shell {
             "session.redo" => args.insert("hint".to_owned(), hint(layer.undo_hint(Direction::Redo))?),
             crate::layer::LAYOUT_UNDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Undo))?),
             crate::layer::LAYOUT_REDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Redo))?),
-            "operation.execute" => match &self.presented {
+            "operation.execute" | JUMBLE_WORD_ROW => match &self.presented {
                 Some(p) => args.insert("preview".to_owned(), Value::Int(p.id as i64)),
                 None => return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview")),
             },
