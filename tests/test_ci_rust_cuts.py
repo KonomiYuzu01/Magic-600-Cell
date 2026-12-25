@@ -1,6 +1,7 @@
-"""The two halves of every Rust test program that the Linux shards cut by its tests' names (tools/ci/run_headless.py).
+"""The recorded times of the Linux Rust tests and what the shards cut with them (tools/ci/run_headless.py).
 
-It builds the cut programs and asks each for its list of tests, so it is no light check: CI runs it in the full tier.
+Without usable times every test still runs, only out of balance, so the light checks do not ask for them. This check does,
+and it builds the cut programs and asks each for its list of tests: CI runs it in the full tier.
 """
 from __future__ import annotations
 
@@ -27,6 +28,12 @@ def listed(args: list[str]) -> list[str]:
 
 
 class CutProgramTests(unittest.TestCase):
+    def test_the_longest_shard_of_the_recorded_times_fits_into_fifteen_minutes(self):
+        timings = rh.load_linux_rust_timings()
+        self.assertTrue(timings.get("crates"), "the recorded times are missing or not usable")
+        longest = max(shard["seconds"] for shard in rh.rust_shards(None))
+        self.assertLessEqual(longest + timings.get("compile_seconds", 180) + 60, 900)
+
     def test_the_halves_of_a_cut_program_hold_every_test_once(self):
         cuts: dict[tuple[str, ...], list[list[str]]] = {}
         for shard in rh.rust_shards(None):

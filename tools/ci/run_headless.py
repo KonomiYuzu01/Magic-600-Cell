@@ -513,7 +513,7 @@ def checked_timings(data: object) -> dict:
     crates, programs = data.get("crates", {}), data.get("programs", {})
     if not isinstance(crates, dict) or not isinstance(programs, dict):
         return {}
-    tables = [crates, *programs.values()]
+    tables = [crates, *programs.values(), {"compile": data.get("compile_seconds", 0)}]
     if not all(isinstance(table, dict) and all(map(seconds, table.values())) for table in tables):
         return {}
     return data
@@ -570,6 +570,44 @@ def rust_crate_targets(package: dict) -> dict | None:
     return targets
 
 
+def _feature_groups(by_name: dict[str, dict], selected: list[str]) -> list[list[str]] | None:
+    """The selected crates in groups that one `cargo test` call must hold together. Cargo gives a crate every feature
+    that a crate of the same call asks it for, and a feature can add tests; so a crate stays with those that ask it for
+    more than its own test run turns on. Every feature that a manifest could pass on counts as asked for. None if a
+    manifest's features cannot be read."""
+    group = {name: {name} for name in selected}
+    try:
+        own: dict[str, set[str]] = {}
+        for name in selected:
+            table = by_name[name]["features"]
+            pending = ["default"] + [feature for dependency in by_name[name]["dependencies"]
+                                     if dependency["name"] == name for feature in dependency["features"]]
+            own[name] = set()
+            while pending:
+                feature = pending.pop()
+                if feature not in own[name]:
+                    own[name].add(feature)
+                    pending.extend(table.get(feature, []))
+        for name in selected:
+            called = {dependency["rename"] or dependency["name"]: dependency["name"]
+                      for dependency in by_name[name]["dependencies"]}
+            asked = [(dependency["name"], feature) for dependency in by_name[name]["dependencies"]
+                     for feature in dependency["features"]]
+            for entries in by_name[name]["features"].values():
+                for entry in entries:
+                    crate, slash, feature = entry.partition("/")
+                    if slash:
+                        asked.append((called.get(crate.rstrip("?"), ""), feature))
+            for crate, feature in asked:
+                if crate in own and feature not in own[crate] and group[crate] is not group[name]:
+                    group[name] |= group[crate]
+                    for member in group[crate]:
+                        group[member] = group[name]
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return [sorted(members) for name, members in group.items() if name == min(members)]
+
+
 def _crate_seconds(pkg: str, timings: dict) -> float:
     crates = timings.get("crates")
     if isinstance(crates, dict) and pkg in crates:
@@ -609,7 +647,7 @@ def _valid_split(pkg: str, test_name: str, seconds: float, timings: dict, budget
         or not filters
         or not all(isinstance(f, str) and _TEST_FILTER.fullmatch(f) for f in filters)
         or not isinstance(fraction, (int, float))
-        or not (0.0 < float(fraction) < 1.0)
+        or not 0 < fraction < 1
     ):
         return None
     return list(filters), float(fraction)
@@ -717,36 +755,40 @@ def rust_shards(
         cmd = [arg for pkg in selected for arg in ("-p", pkg)]
         return [{"name": name, "seconds": round(total, 2), "commands": [cmd]}]
 
-    result: list[dict] = []
-    whole_crates: list[str] = []
-    for pkg in selected:
-        if _crate_seconds(pkg, data) > budget and pkg in by_name:
-            targets = rust_crate_targets(by_name[pkg])
-            if targets is not None:
-                result.extend(_split_crate_shards(pkg, targets, data, budget))
-                continue
-        whole_crates.append(pkg)
+    together = [arg for pkg in selected for arg in ("-p", pkg)]
+    known = all(pkg in by_name for pkg in selected)
+    groups = _feature_groups(by_name, selected) if known else None
+    if groups is None:
+        return [{"name": f"{len(selected)} crates", "seconds": round(total, 2), "commands": [together]}]
 
-    if whole_crates:
-        whole_total = sum(_crate_seconds(pkg, data) for pkg in whole_crates)
-        count = max(1, min(len(whole_crates), math.ceil(whole_total / budget)))
+    result: list[dict] = []
+    whole: list[tuple[float, list[str]]] = []
+    for group in groups:
+        seconds = sum(_crate_seconds(pkg, data) for pkg in group)
+        targets = rust_crate_targets(by_name[group[0]]) if len(group) == 1 and seconds > budget else None
+        if targets is not None:
+            result.extend(_split_crate_shards(group[0], targets, data, budget))
+        else:
+            whole.append((seconds, group))
+
+    if whole:
+        count = max(1, min(len(whole), math.ceil(sum(seconds for seconds, _ in whole) / budget)))
         loads = [0.0] * count
         bins: list[list[str]] = [[] for _ in range(count)]
-        for pkg in sorted(whole_crates, key=lambda p: (-_crate_seconds(p, data), p)):
+        for seconds, group in sorted(whole, key=lambda item: (-item[0], item[1])):
             index = min(range(count), key=lambda k: (loads[k], k))
-            bins[index].append(pkg)
-            loads[index] += _crate_seconds(pkg, data)
-        non_empty = [sorted(part) for part in bins if part]
-        for idx, part in enumerate(non_empty, start=1):
+            bins[index].extend(group)
+            loads[index] += seconds
+        parts = [(sorted(part), load) for part, load in zip(bins, loads) if part]
+        for idx, (part, load) in enumerate(parts, start=1):
             if len(part) <= 2:
                 name = ", ".join(part)
-            elif len(non_empty) == 1:
+            elif len(parts) == 1:
                 name = f"{len(part)} crates"
             else:
-                name = f"crates {idx}/{len(non_empty)}"
+                name = f"crates {idx}/{len(parts)}"
             cmd = [arg for pkg in part for arg in ("-p", pkg)]
-            secs = round(sum(_crate_seconds(pkg, data) for pkg in part), 2)
-            result.append({"name": name, "seconds": secs, "commands": [cmd]})
+            result.append({"name": name, "seconds": round(load, 2), "commands": [cmd]})
     return result
 
 
@@ -766,9 +808,9 @@ def rust_packages(
         return None
     packages: set[str] = set()
     for path in paths:
-        owner = max((directory for directory in members if path.startswith(directory)), key=len, default=None)
-        if owner is not None:
-            packages.add(members[owner]["name"])
+        owners = [package["name"] for directory, package in members.items() if path.startswith(directory)]
+        if owners:
+            packages.update(owners)
         elif not path.endswith(".md"):
             return None
     return sorted(packages)

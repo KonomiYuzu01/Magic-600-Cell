@@ -636,7 +636,7 @@ def _discover_workspace_targets(root: Path) -> dict[str, set[str]]:
         manifest = tomllib.loads(file.read_text(encoding="utf-8"))
         targets: set[str] = set()
         if "lib" in manifest or (crate_dir / "src" / "lib.rs").is_file():
-            targets |= {"lib", "doc"}
+            targets |= {"lib", "doc"} if manifest.get("lib", {}).get("doctest", True) else {"lib"}
         programs = [*(crate_dir / "src" / "bin").glob("*.rs"), *(crate_dir / "src" / "bin").glob("*/main.rs")]
         if manifest.get("bin") or programs or (crate_dir / "src" / "main.rs").is_file():
             targets.add("bins")
@@ -779,11 +779,6 @@ class LinuxRustShardTests(unittest.TestCase):
                         parts = rh.rust_shards(chosen, timings=timings, budget=budget, members=members)
                         self.assert_exact_partition(parts, chosen or all_pkgs, discovered=discovered)
 
-    def test_the_longest_shard_of_the_recorded_times_fits_into_fifteen_minutes(self):
-        shards = rh.rust_shards(None)
-        compile_seconds = rh.load_linux_rust_timings().get("compile_seconds", 180)
-        self.assertLessEqual(max(shard["seconds"] for shard in shards) + compile_seconds + 60, 900)
-
     def test_a_long_crate_is_cut_by_its_targets_and_a_long_program_by_its_tests(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -815,6 +810,13 @@ class LinuxRustShardTests(unittest.TestCase):
                     parts = rh.rust_shards(None, root=root, timings=timings)
                     self.assert_exact_partition(parts, ["long", "short", "tiny"], root=root)
                     self.assertFalse([c for part in parts for c in part["commands"] if "--" in c])
+            timings["splits"]["long"]["slow"]["filters"] = ["alpha"]
+            for bad in (0, 1, -1, 10 ** 400, float("nan"), "0.5", None, [0.5]):
+                timings["splits"]["long"]["slow"]["match_fraction"] = bad
+                with self.subTest(fraction=str(bad)[:20]):
+                    parts = rh.rust_shards(None, root=root, timings=timings)
+                    self.assert_exact_partition(parts, ["long", "short", "tiny"], root=root)
+                    self.assertFalse([c for part in parts for c in part["commands"] if "--" in c])
 
     def test_a_crate_that_only_cargo_can_select_stays_whole(self):
         lib = {"big/src/lib.rs": "", "big/tests/a.rs": "", "big/tests/b.rs": ""}
@@ -831,6 +833,8 @@ class LinuxRustShardTests(unittest.TestCase):
             "an example": {"big/Cargo.toml": package, "big/examples/shown.rs": "fn main() {}"},
             "a benchmark": {"big/Cargo.toml": package, "big/benches/speed.rs": "fn main() {}"},
             "a library without tests": {"big/Cargo.toml": f"{package}[lib]\ntest = false\n"},
+            "a program without tests": {"big/Cargo.toml": f'{package}[[bin]]\nname = "p"\npath = "src/p.rs"\n'
+                                                          "test = false\n", "big/src/p.rs": "fn main() {}"},
         }
         timings = {"crates": {"big": 5000.0}, "programs": {"big": {"test:a": 2000.0, "test:b": 2000.0}}}
         for name, files in cases.items():
@@ -840,6 +844,58 @@ class LinuxRustShardTests(unittest.TestCase):
                 self.assertIsNotNone(rh.rust_workspace(root))
                 commands = [c for part in rh.rust_shards(None, root=root, timings=timings) for c in part["commands"]]
                 self.assertEqual(commands, [["-p", "big"]])
+
+    def test_a_crate_stays_in_one_call_with_those_that_turn_on_more_of_its_features(self):
+        asked = '[package]\nname = "asked"\n[features]\ndefault = ["on"]\non = []\nmore = []\n'
+        path = 'asked = { path = "../asked"'
+        cases = {
+            "nothing": (f"[dependencies]\n{path} }}\n", asked, False),
+            "a default feature": (f'[dependencies]\n{path}, features = ["on"] }}\n', asked, False),
+            "another feature": (f'[dependencies]\n{path}, features = ["more"] }}\n', asked, True),
+            "another feature for tests": (f'[dev-dependencies]\n{path}, features = ["more"] }}\n', asked, True),
+            "through a feature": (f'[dependencies]\n{path} }}\n[features]\nall = ["asked/more"]\n', asked, True),
+            "through a renamed crate": ('[dependencies]\nother = { path = "../asked", package = "asked", optional = true '
+                                        '}\n[features]\nall = ["other?/more"]\n', asked, True),
+            "a feature of its own tests": (f'[dependencies]\n{path}, features = ["more"] }}\n',
+                                           asked + '[dev-dependencies]\nasked = { path = ".", features = ["more"] }\n',
+                                           False),
+        }
+        timings = {"crates": {"asked": 900.0, "asking": 900.0, "third": 900.0}}
+        for name, (asking, asked_manifest, joined) in cases.items():
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                _write_workspace(root, {
+                    "Cargo.toml": '[workspace]\nmembers = ["asked", "asking", "third"]\n',
+                    "asked/Cargo.toml": asked_manifest, "asked/src/lib.rs": "", "asked/tests/a.rs": "",
+                    "asking/Cargo.toml": f'[package]\nname = "asking"\n{asking}', "asking/src/lib.rs": "",
+                    "third/Cargo.toml": '[package]\nname = "third"\n', "third/src/lib.rs": "",
+                })
+                self.assertIsNotNone(rh.rust_workspace(root))
+                parts = rh.rust_shards(None, root=root, timings=timings)
+                self.assert_exact_partition(parts, ["asked", "asking", "third"], root=root)
+                commands = [command for part in parts for command in part["commands"]]
+                self.assertEqual(["-p", "asked", "-p", "asking"] in commands, joined, commands)
+                # Alone, the crate has the features of its own run, as before.
+                self.assert_exact_partition(rh.rust_shards(["asked"], root=root, timings=timings), ["asked"], root=root)
+
+    def test_features_that_cannot_be_read_keep_the_selection_in_one_call(self):
+        members = {name: dict(package) for name, package in rh.rust_workspace().items()}
+        members["rust/c600-kernel/"]["dependencies"] = None
+        parts = rh.rust_shards(None, members=members)
+        self.assertEqual(len(parts), 1)
+        self.assert_exact_partition(parts, sorted(package["name"] for package in members.values()))
+
+    def test_a_change_in_a_nested_crate_tests_the_crate_around_it_too(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["outer"]\n',
+                "outer/Cargo.toml": '[package]\nname = "outer"\n[dependencies]\ninner = { path = "inner" }\n',
+                "outer/src/lib.rs": "", "outer/inner/Cargo.toml": '[package]\nname = "inner"\n',
+                "outer/inner/src/lib.rs": "",
+            })
+            self.assertEqual(rh.rust_packages(["rust/outer/inner/src/lib.rs"], root), ["inner", "outer"])
+            self.assertEqual(rh.rust_packages(["rust/outer/src/lib.rs"], root), ["outer"])
 
     def test_a_crate_that_cargo_adds_to_the_workspace_by_itself_is_tested(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -874,7 +930,8 @@ class LinuxRustShardTests(unittest.TestCase):
     def test_timings_that_are_not_numbers_are_put_aside(self):
         whole = rh.rust_shards(None, timings={})
         for bad in (None, "fast", -1, True, float("nan"), float("inf"), 10 ** 400, [], {}):
-            for data in ({"crates": {"c600-kernel": bad}}, {"programs": {"c600-kernel": {"unit": bad}}}):
+            for data in ({"crates": {"c600-kernel": bad}}, {"programs": {"c600-kernel": {"unit": bad}}},
+                         {"compile_seconds": bad}):
                 with self.subTest(data=str(data)[:60]):
                     self.assertEqual(rh.checked_timings(data), {})
         for data in ({"crates": {"c600-kernel": None}}, {"crates": []}, {"programs": {"c600-kernel": 3}}, [], None, 7):
@@ -891,7 +948,6 @@ class LinuxRustShardTests(unittest.TestCase):
                     self.assertEqual(rh.load_linux_rust_timings(file), {})
             file.write_bytes(b'{"crates": {"a": 1}}')
             self.assertEqual(rh.load_linux_rust_timings(file), {"crates": {"a": 1}})
-        self.assertNotEqual(rh.load_linux_rust_timings(), {}, "the recorded times are usable")
 
     def test_unrecorded_crate_renamed_program_and_empty_timings(self):
         with tempfile.TemporaryDirectory() as temporary:
