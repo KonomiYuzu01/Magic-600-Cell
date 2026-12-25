@@ -181,9 +181,9 @@ public partial class Shell : Control
         {
             Open(core, host, assets);
             // D02-CU-01: a close of the window runs the session's correctness control off this thread (BeginClose).
-            // K2 P2: with the session's lifecycle every close goes there, since a solve can open later and the close asks
-            // about unsaved text.
-            if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null)
+            // K2 P2 and P3: with the session's lifecycle or its services every close goes there, the one way out: a solve can open
+            // later, and what would be lost is asked about first.
+            if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null || ShellAdapters.Services.Missing is null)
             {
                 GetTree().AutoAcceptQuit = false;
             }
@@ -191,9 +191,9 @@ public partial class Shell : Control
         catch (Exception error)
         {
             GD.PushError($"the core did not open: {error.Message}");
-            // K2 P2: a session may be open already. Its unsaved text is asked about before the host goes, as at every end;
-            // the frame that opens next asks, and the answer closes the window.
-            if (ShellAdapters.Lifecycle.Holds(BeginClose))
+            // K2 P2: a session may be open already. What it would lose is asked about before the host goes, as at every end.
+            // Before the frame stands nothing was typed, and what the last exit kept is in the session's log still.
+            if (!ShellAdapters.Services.Leaves(BeginClose))
             {
                 GetTree().AutoAcceptQuit = false;
             }
@@ -579,6 +579,17 @@ public partial class Shell : Control
             }
             return;
         }
+        // K2 P3: a text that the session refused is not left behind by a key that goes back in the history, where another
+        // session may open, or by a macro's key.
+        if ((Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord) || Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)
+            || chord == Editor.EditorPanel.Key) && ShellAdapters.Services.Held() is { } held)
+        {
+            if (!key.Echo)
+            {
+                _chrome?.Frame.Say(held, true);
+            }
+            return;
+        }
         // Brief SF2: the key goes to the host's ordered key queue and the frame thread keeps drawing; its commit, the
         // journal write and the digests run on the host's key worker. A twist key arms its certified row (ADR-D02 B18
         // rest), which the worker reads just before the key, at the head the key will twist. Nothing of the key shows
@@ -723,7 +734,7 @@ public partial class Shell : Control
         }
         var qpc = EventLog.Now();
         // K2 P2: the question about a solve holds the pointer as the menu does, so its buttons pick nothing under them.
-        bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet;
+        bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet or QuestionSheet;
         bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;
         // A click that closes the menu on press belongs to the menu through release as well.
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
@@ -1855,8 +1866,8 @@ public partial class Shell : Control
         {
             if (_hostLibrary is { } durable) EndKeys(durable);
         }
-        // K2 P2: unsaved text is asked about before anything ends; the solver's answer asks for the close again.
-        if (ShellAdapters.Lifecycle.Holds(BeginClose))
+        // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
+        if (!ShellAdapters.Services.Leaves(BeginClose))
         {
             return;
         }

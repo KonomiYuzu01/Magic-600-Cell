@@ -8,7 +8,7 @@ verdicts:
 - `cleared`: the switch clears it, by the calls that the entry's name gives, from LifecycleAdapter.Clear or Shell.Switched.
 - `follows`: it is read again from the solve that is open, or holds for one engine revision, and none comes back.
 - `window`: the window's own (settings, layout, devices, input, measurements, the program's tables). It is kept.
-- `texts`: the unsaved texts. They say themselves which opening they were read from (SolveText).
+- `texts`: the unsaved texts. They say themselves which opening they were read from (HeldDocument).
 - `sample`: only the sample session, a sample file or the lab fills it.
 - `value`: a part of a value that another member holds and replaces whole.
 

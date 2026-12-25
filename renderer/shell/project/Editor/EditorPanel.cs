@@ -55,6 +55,11 @@ public sealed class EditorPanel : IShellModule, IRunLane
     private readonly SolveRows _registered = new();
     private readonly SolveRuns _runs = new();
     private readonly List<(int Line, int Column)> _places = new();
+    // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
+    // choice for a change that the session refused.
+    private string? _unavailable;
+    private readonly VBoxContainer _choice;
+    private readonly Label _refused;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string Entry, string Candidate, string Reference, string? Active);
@@ -97,10 +102,21 @@ public sealed class EditorPanel : IShellModule, IRunLane
                 + "    return word[];\n}\n",
         };
         _code.TextChanged += () => _dirty = true;
+        _code.TextChanged += ShellAdapters.Services.Typed;
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () => Focus(false);
         column.AddChild(_code);
+        _choice = new VBoxContainer { Visible = false };
+        _refused = new Label { CustomMinimumSize = new Vector2(700, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _choice.AddChild(_refused);
+        var copy = new Button { Text = ScriptField.CopyLabel };
+        copy.Pressed += ShellAdapters.Services.Copy;
+        _choice.AddChild(copy);
+        var take = new Button { Text = ScriptField.TakeLabel };
+        take.Pressed += ShellAdapters.Services.Take;
+        _choice.AddChild(take);
+        column.AddChild(_choice);
         column.AddChild(new Label { Text = "Diagnostics" });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(700, 140) };
         _diagnostics.ItemSelected += index => GoTo((int)index);
@@ -122,6 +138,7 @@ public sealed class EditorPanel : IShellModule, IRunLane
         column.AddChild(_status);
         Context.Root.AddChild(_panel);
         RefreshPalette();
+        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -191,6 +208,10 @@ public sealed class EditorPanel : IShellModule, IRunLane
 
     private void Complete()
     {
+        if (_unavailable != null)
+        {
+            return;
+        }
         Sync();
         if (_library.Complete(_editor, Caret()) != EditorLibrary.Ok)
         {
@@ -208,7 +229,7 @@ public sealed class EditorPanel : IShellModule, IRunLane
     /// <summary>Hands the code field's text to the library and diagnoses it, when it changed.</summary>
     private void Sync()
     {
-        if (!_dirty)
+        if (!_dirty || _unavailable != null)
         {
             return;
         }
@@ -295,6 +316,11 @@ public sealed class EditorPanel : IShellModule, IRunLane
                 Activate();
                 return;
         }
+        if (Held() is { } held)
+        {
+            Say($"{row}: {held}");
+            return;
+        }
         // K2 P2: the row is of the session that the list was filled in.
         var asked = Open;
         if (Settle() != asked)
@@ -302,19 +328,22 @@ public sealed class EditorPanel : IShellModule, IRunLane
             Say($"{row}: {SessionRows.OtherSession}");
             return;
         }
-        var taken = Context.Host.Invoke(Context.HostHandle, row, string.Empty, out var job) == HostLibrary.Ok;
-        var told = taken ? Context.Host.Answer(Context.HostHandle) : Context.Host.LastError(Context.HostHandle);
-        Follow();
-        if (!taken)
-        {
-            Say($"{row} was not invoked: {told}");
-            return;
-        }
-        Say(job == 0 ? $"{row}: {told}" : $"{row}: job {job} is running");
+        // K2 P3: the one way of a row to the session, for the session that the window shows.
+        var call = ShellAdapters.Services.Invoke(row);
+        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job is { } job ? $"{row}: job {job} is running"
+            : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
+
+    // K2 P3: why the panel's rows cannot run, or null: the session does not have the field's text, or the field has none of it.
+    private string? Held() => ShellAdapters.Services.Held() ?? _unavailable;
 
     private void Check()
     {
+        if (Held() is { } held)
+        {
+            Say($"not checked: {held}");
+            return;
+        }
         Sync();
         if (_entry is not { } entry)
         {
@@ -339,6 +368,11 @@ public sealed class EditorPanel : IShellModule, IRunLane
 
     private void Activate()
     {
+        if (Held() is { } held)
+        {
+            Say($"not activated: {held}");
+            return;
+        }
         if (_checked is not { } candidate)
         {
             Say("nothing to activate: Check the macro first");
@@ -352,6 +386,7 @@ public sealed class EditorPanel : IShellModule, IRunLane
             return;
         }
         _checked = candidate with { Active = candidate.Candidate };
+        ShellAdapters.Services.Activated(candidate.Module, candidate.Candidate);
         var row = $"tool.{candidate.Module}.{candidate.Entry}";
         // K2 P2: the row is registered in the session that is open once the keys on their way have ended.
         _registered.In(Settle());
@@ -438,7 +473,8 @@ public sealed class EditorPanel : IShellModule, IRunLane
     {
         if (_registered.In(Open))
         {
-            Say(string.Empty);
+            // Why the field takes no change may be of the solve that is open now.
+            Say(_unavailable ?? string.Empty);
         }
         RefreshPalette();
         Focus(_focused);
@@ -476,12 +512,44 @@ public sealed class EditorPanel : IShellModule, IRunLane
         Pump();
     }
 
+    // K2 P3: the field shows a text of the session's scripts, or none and why. The way back in the field's own history ends
+    // where another text or another script comes (ScriptView.Over), and what was found in another script goes with that one.
+    private void Show(ScriptView view)
+    {
+        var (sets, ends) = view.Over(_code.Text);
+        if (sets)
+        {
+            _code.Text = view.Text;
+            _dirty = true;
+        }
+        if (ends)
+        {
+            _code.ClearUndoHistory();
+        }
+        _code.Editable = view.Unavailable == null;
+        _unavailable = view.Unavailable;
+        _refused.Text = view.Unavailable ?? "";
+        _choice.Visible = view.Refused;
+        if (view.Other)
+        {
+            _checked = null;
+            _entry = null;
+            _diagnostics.Clear();
+            _places.Clear();
+        }
+        if (view.Unavailable is { } why)
+        {
+            Say(why);
+        }
+    }
+
     public void OnPresented(HostLibrary.Presented row)
     {
     }
 
     public void Dispose()
     {
+        ShellAdapters.Services.Edits(null);
         if (_editor != IntPtr.Zero)
         {
             _library.Destroy(_editor);

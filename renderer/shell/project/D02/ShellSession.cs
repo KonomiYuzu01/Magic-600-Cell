@@ -165,6 +165,9 @@ internal static class ShellSession
         cell.Update(facts, ShellDocuments.Recording, practice);
     }
 
+    /// <summary>K2 P3: the session's recorder started or stopped, so its lamp changes.</summary>
+    internal static void Recorded() => Refresh();
+
     public static void Dump(Utf8JsonWriter json)
     {
         if (frame is not { } host || history is not { } panel) return;

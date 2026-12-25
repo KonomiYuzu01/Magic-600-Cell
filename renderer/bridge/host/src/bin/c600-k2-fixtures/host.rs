@@ -6,10 +6,14 @@ mod common;
 
 use std::path::Path;
 use std::ptr;
+use std::time::Duration;
 
 use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::m6h_lifecycle;
+use c600_shell_host::research::{
+    m6h_research_grant_read, m6h_research_invoke, m6h_research_open, m6h_research_read, m6h_research_status,
+};
 use c600_shell_host::results::m6h_job_result;
 use c600_shell_host::{
     m6h_answer, m6h_close_session, m6h_create, m6h_destroy, m6h_invoke, m6h_last_error, m6h_set_camera,
@@ -121,6 +125,68 @@ impl Host {
         // SAFETY: a live handle and a writable flag.
         self.done(unsafe { m6h_close_session(self.handle, 0, &mut pass) })?;
         (pass == 1).then_some(()).ok_or_else(|| "the control at the close did not pass".to_owned())
+    }
+}
+
+/// The research session beside the solve.
+#[allow(dead_code)] // for host/tests/k2_fixtures.rs
+impl Host {
+    /// Makes a new one in `folder`, and answers its status once it is open or came to nothing.
+    pub fn research_open(&self, folder: &Path) -> Result<Value, String> {
+        let folder = folder.to_str().ok_or("the research folder's path is not UTF-8")?;
+        // SAFETY: a live handle and readable bytes.
+        self.done(unsafe { m6h_research_open(self.handle, folder.as_ptr(), folder.len(), 0) })?;
+        self.loaded(|| self.research_status())
+    }
+
+    /// Grants it `file` for reading under `name`, and answers what became of the grant.
+    pub fn research_grant(&self, name: &str, file: &Path) -> Result<Value, String> {
+        let file = file.to_str().ok_or("the granted file's path is not UTF-8")?;
+        // SAFETY: a live handle and readable bytes.
+        self.done(unsafe {
+            m6h_research_grant_read(self.handle, name.as_ptr(), name.len(), file.as_ptr(), file.len())
+        })?;
+        self.loaded(|| {
+            let grant = self.research_status()?.get("grants").and_then(|grants| grants.get(name)).cloned();
+            grant.ok_or_else(|| format!("no grant of {name}"))
+        })
+    }
+
+    /// Sends it `row`, and answers what its panel reads once the job has ended.
+    pub fn research_row(&self, row: &str, args: &Value) -> Result<Value, String> {
+        let (args, mut job) = (args.canonical(), 0);
+        // SAFETY: a live handle, readable bytes and a writable job.
+        self.done(unsafe {
+            m6h_research_invoke(self.handle, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job)
+        })?;
+        let receipt = self.answer()?;
+        let id = |key: &str| receipt.get(key).and_then(Value::as_str).ok_or("a receipt has its command and request");
+        let (command, request) = (id("command")?, id("request")?);
+        self.loaded(|| {
+            // SAFETY: a live handle and readable bytes.
+            self.done(unsafe {
+                m6h_research_read(self.handle, command.as_ptr(), command.len(), request.as_ptr(), request.len())
+            })?;
+            self.answer()
+        })
+    }
+
+    fn research_status(&self) -> Result<Value, String> {
+        // SAFETY: a live handle.
+        self.done(unsafe { m6h_research_status(self.handle) })?;
+        self.answer()
+    }
+
+    /// The first answer of `read` whose state is not `loading`. Ten minutes without one count as a hang.
+    fn loaded(&self, read: impl Fn() -> Result<Value, String>) -> Result<Value, String> {
+        for _ in 0..120_000 {
+            let answer = read()?;
+            if answer.get("state").and_then(Value::as_str) != Some("loading") {
+                return Ok(answer);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err("the research session's job does not end".to_owned())
     }
 }
 

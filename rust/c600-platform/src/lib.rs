@@ -28,9 +28,7 @@ use std::process::Command;
 
 #[cfg(any(not(windows), test))]
 fn resolve_xdg(xdg: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
-    xdg.map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| home.map(|home| home.join(".local/share")))
+    xdg.map(PathBuf::from).filter(|path| path.is_absolute()).or_else(|| home.map(|home| home.join(".local/share")))
 }
 
 /// Per-user storage. Resolving the default never creates or opens a session.
@@ -88,6 +86,55 @@ fn keep_name_while_open(options: &mut OpenOptions) {
 #[cfg(not(windows))]
 fn keep_name_while_open(_: &mut OpenOptions) {}
 
+/// Opens the directory at `path` and holds it until the handle is closed, for a caller that must know that the path still
+/// names the directory it opened (K2 P3). Anything but a directory is refused.
+///
+/// On Windows the handle denies delete sharing, as [`open_lock_file`]'s does, so while it is open nothing can rename or
+/// delete the directory or rename a directory above it; files in it are made, replaced and deleted as before. Elsewhere
+/// the directory can be renamed and deleted, but no other one gets its device and inode while the handle is open, so
+/// these tell it from one that takes its name ([`legacy::entry_metadata`]).
+pub fn hold_directory(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    keep_name_while_open(&mut options);
+    openable_directory(&mut options);
+    let held = options.open(path)?;
+    match held.metadata()?.is_dir() {
+        true => Ok(held),
+        false => Err(io::ErrorKind::NotADirectory.into()),
+    }
+}
+
+#[cfg(windows)]
+fn openable_directory(options: &mut OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+    // `FILE_FLAG_BACKUP_SEMANTICS`: required to open a directory at all.
+    options.custom_flags(0x0200_0000);
+}
+
+#[cfg(not(windows))]
+fn openable_directory(_: &mut OpenOptions) {}
+
+/// `name` in the form in which the file system compares the names in one folder (K2 P3): two names with different forms are
+/// two files, and two with one form may be one file.
+///
+/// Windows and macOS compare names without their case. A character's form there is the small letter of its capital, each
+/// where it is one character: that joins every two characters that NTFS joins and some that it does not. macOS also joins
+/// a letter written as one character with the same letter written as several, which this does not. Elsewhere a name is its
+/// own form.
+pub fn compared_name(name: &str) -> String {
+    fn one(mut letters: impl Iterator<Item = char>, letter: char) -> char {
+        match (letters.next(), letters.next()) {
+            (Some(single), None) => single,
+            _ => letter,
+        }
+    }
+    if !cfg!(any(windows, target_os = "macos")) {
+        return name.to_owned();
+    }
+    name.chars().map(|c| one(c.to_uppercase(), c)).map(|c| one(c.to_lowercase(), c)).collect()
+}
+
 /// Makes the directory entries in the directory at `path` durable: the barrier that FP.28 requires for a new file's
 /// name before the active-pointer switch, and that the session store takes after every file it syncs (LP6-05).
 ///
@@ -101,6 +148,14 @@ pub fn sync_directory(path: &Path) -> io::Result<()> {
     options.read(true);
     flushable_directory(&mut options);
     options.open(path)?.sync_all()
+}
+
+/// Whether `error`, an answer of [`sync_directory`], says that the file system has no such barrier, as a Windows network
+/// share has none, and not that the barrier failed. What this means for a caller's promise is the caller's to decide.
+pub fn no_directory_barrier(error: &io::Error) -> bool {
+    // `ERROR_INVALID_FUNCTION` and `ERROR_NOT_SUPPORTED`; elsewhere `EINVAL`, which `fsync` gives for it.
+    let codes: &[i32] = if cfg!(windows) { &[1, 50] } else { &[22] };
+    error.raw_os_error().is_some_and(|code| codes.contains(&code))
 }
 
 #[cfg(windows)]
@@ -141,6 +196,14 @@ fn hide_console_window(_: &mut Command) {}
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_missing_barrier_is_no_failed_one() {
+        let of = |code| super::no_directory_barrier(&std::io::Error::from_raw_os_error(code));
+        let (none, failed) = if cfg!(windows) { (vec![1, 50], [5, 19, 112]) } else { (vec![22], [5, 13, 28]) };
+        assert!(none.into_iter().all(of) && !failed.into_iter().any(of));
+        assert!(!super::no_directory_barrier(&std::io::Error::other("a test's own")));
+    }
+
+    #[test]
     fn launch_material_is_fresh_and_sessions_have_a_user_root() {
         #[cfg(windows)]
         assert!(super::random_bytes().is_err(), "the host supplies the source on Windows");
@@ -163,8 +226,9 @@ mod tests {
         assert_eq!(super::resolve_xdg(Some(abs.as_os_str().to_os_string()), Some(home)), Some(abs));
     }
 
-    use super::{no_console_window, open_lock_file, sync_directory};
-    use std::fs;
+    use super::{compared_name, hold_directory, no_console_window, open_lock_file, sync_directory};
+    use std::fs::{self, File};
+    use std::io;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
@@ -202,6 +266,61 @@ mod tests {
         let missing = sync_directory(&root.join("missing")).expect_err("a missing directory");
         assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
         fs::remove_dir_all(&root).expect("the directory is removed");
+    }
+
+    /// K2 P3, P3-03: files are made, replaced, flushed and removed in a held directory as in any other. On Windows neither
+    /// it nor a directory above it can be renamed or deleted until the handle is closed; elsewhere it can be, and the
+    /// handle stays the directory that was opened. A file or a missing directory is not held.
+    #[test]
+    fn a_held_directory_keeps_its_name_on_windows() {
+        let root = directory("hold");
+        let (above, path) = (root.join("above"), root.join("above/held"));
+        fs::create_dir_all(&path).expect("a directory");
+        let held = hold_directory(&path).expect("the directory is held");
+        let second = hold_directory(&path).expect("it is held twice");
+        fs::write(path.join("new"), b"one").expect("a new file");
+        fs::write(path.join("next"), b"two").expect("a replacement");
+        fs::rename(path.join("next"), path.join("new")).expect("the replacement takes the name");
+        sync_directory(&path).expect("its entries are flushed");
+        fs::remove_file(path.join("new")).expect("the file is deleted");
+        drop(second);
+        assert_eq!(fs::remove_dir(&path).is_err(), cfg!(windows), "a held directory is deleted");
+        if cfg!(windows) {
+            assert!(fs::rename(&path, above.join("moved")).is_err(), "a held directory was renamed");
+            assert!(fs::rename(&above, root.join("moved")).is_err(), "a directory above a held one was renamed");
+            assert!(path.is_dir());
+        }
+        assert!(held.metadata().expect("the held directory").is_dir());
+        drop(held);
+        fs::rename(&above, root.join("moved")).expect("nothing is held any more");
+
+        fs::write(root.join("file"), b"").expect("a file");
+        let kind = |name: &str| hold_directory(&root.join(name)).err().map(|e| e.kind());
+        assert_eq!(kind("file"), Some(std::io::ErrorKind::NotADirectory));
+        assert_eq!(kind("missing"), Some(std::io::ErrorKind::NotFound));
+        fs::remove_dir_all(&root).expect("the directory is removed");
+    }
+
+    /// Every character with a case, as a file's name: when the file system of this machine takes a name for one that is
+    /// there, the two have one form.
+    #[test]
+    fn names_that_the_file_system_joins_have_one_form() {
+        let folder = directory("compared-names");
+        let cased = |c: &char| c.to_uppercase().ne([*c]) || c.to_lowercase().ne([*c]);
+        let mut forms = std::collections::BTreeSet::new();
+        for letter in ('\u{80}'..='\u{ffff}').chain('A'..='z').filter(cased) {
+            let (name, form) = (letter.to_string(), compared_name(&letter.to_string()));
+            match File::create_new(folder.join(&name)) {
+                Ok(_) => _ = forms.insert(form),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    assert!(forms.contains(&form), "`{name}` (U+{:04X}) is another file's name", u32::from(letter));
+                }
+                Err(e) => panic!("U+{:04X}: {e}", u32::from(letter)),
+            }
+        }
+        assert_eq!(compared_name("Dir-é.6CS") == compared_name("dir-É.6cs"), cfg!(any(windows, target_os = "macos")));
+        assert_ne!(compared_name("a.6cs"), compared_name("b.6cs"));
+        fs::remove_dir_all(&folder).expect("the directory is removed");
     }
 
     #[test]

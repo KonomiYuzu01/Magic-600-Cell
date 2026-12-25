@@ -11,11 +11,13 @@ For a task that was made it holds then:
 - `M3/session/`: the solve that the program resumes. A unit gets a copy of its own; a resume writes into the folder.
 - `M6/practice/fixture.json`, for M6 alone: the start of the practice copy, as `session.practice` takes it; the record names
   it `practice_fixture`. The opening is an entry of the copy, so its prepared entries are read from it once it is open.
+- `M9/files/`, for M9 alone: every file that the research session is granted, at the path that is its name in the program's list.
+  The session itself is not there: the program makes a new, empty one beside `M9/session`, and the files are granted to it then.
 - `M3.json`: the record, which no solver sees. `named` (the text of each name in the brief) and `history` (the number of
   prepared actions) are what the driver puts into the prompt. `files_digest` is `digest` of the folder `M3`, `state_digest` the
   head's. `prepared` lists every entry of the move history with its order and the state after it, and with its `event`, the
   journal's name for it, where it made a new state. `operands` holds the values that the reference script waits for, and
-  `locks`, `library` and `documents` what else the session holds.
+  `locks`, `library` and `documents` what else the start state holds; a document is a file of `files/`, with its digest.
 
 `--ej` makes the twelve start states of the Jumbling expert unit instead and reads the heights of each again. The screen
 names the three visible ones; the hidden ones are only counted there. Their folders and records stand in OUT under their
@@ -79,7 +81,7 @@ def on_screen(ty: str, value: object) -> str:
     if ty == "TermOrCommandId":
         rows = {row["id"]: row["label"] for row in check.load(check.TABLE)["commands"]}
         return check.load(check.DESIGN / "command-labels.json")["labels"].get(value, rows[value])
-    return str(value)
+    return ", ".join(value) if ty == "List<Text>" else str(value)
 
 
 def complete(script: dict, operands: dict) -> dict:
@@ -114,8 +116,11 @@ def told(record: dict) -> str:
 
 def leaks(script: dict, record: dict) -> list[str]:
     """What the visible part gives away: an operand that the reference chose, a word of the library, of the prepared actions or
-    of the setup, or the chosen macro by its name. That name stands in the library beside the others, where it says nothing."""
+    of the setup, or the chosen macro or a chosen file by its name. That name stands in the library or in the list of files
+    beside the others, where it says nothing, and a file that the task names itself is no hint either."""
     script = complete(script, record["operands"])
+    named = {name for spec in script["operands"].values() if spec["given_by"] == "fixture" and spec["type"] == "List<Text>"
+             for name in spec["value"]}
     words = {f"word {n}": row["letters"] for n, row in enumerate(record["library"] + record["prepared"]) if "letters" in row}
     hidden, shown = {}, []
     for name, spec in script["operands"].items():
@@ -125,9 +130,13 @@ def leaks(script: dict, record: dict) -> list[str]:
             hidden["node"] = {"type": "Nat", "given_by": "script", "value": row["node"]}
         elif spec["type"] == "MacroRevisionRef" and spec["given_by"] == "script":
             shown.append((name, spec["value"].removeprefix("macro/")))
+        elif spec["type"] == "Map<Text,Text>" and spec["given_by"] == "script":
+            hidden[name] = spec | {"value": {}}
+            shown += [(name, file) for file in spec["value"].values() if file not in named]
     hidden |= {name: {"type": "WordRef", "given_by": "script", "value": word} for name, word in words.items()}
     text = told(record)
-    found = [f"{script['id']} {name}" for name, label in shown if re.search(rf"(?i)(?<!\w){re.escape(label)}(?!\w)", text)]
+    found = [*dict.fromkeys(f"{script['id']} {name}" for name, label in shown
+                            if re.search(rf"(?i)(?<!\w){re.escape(label)}(?!\w)", text))]
     inventory = "\n".join(row["name"] for row in record["library"] + record["documents"])
     return found + check.leaks(script | {"operands": script["operands"] | hidden}, f"{text}\n{inventory}")
 

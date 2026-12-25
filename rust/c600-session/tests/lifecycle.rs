@@ -454,6 +454,38 @@ fn live_jumble_exit_preserves_document_service_refusal_for_a_dirty_draft() {
     }
 }
 
+/// K2 P3: a host that lets the journal keep such a session exits when nothing is unsaved, and writes no log.
+#[test]
+fn live_jumble_exits_by_the_journal_once_no_document_is_unsaved() {
+    use c600_command::{DocumentKind, Documents};
+    use c600_session::documents::{DocumentStore, MemFiles, SharedDocuments};
+    let folder = Folder::new("jumble-journal-exit");
+    let (mut layer, mut shell) = start(Box::new(folder.disk()));
+    let files = MemFiles::new();
+    let history = layer.store().history_reader();
+    let mut docs = DocumentStore::new(common::kernel(), Table::h08(), history, Box::new(files.clone()), "solve.c600log");
+    docs.exit_by_journal();
+    let draft = docs.create(DocumentKind::Script).unwrap().get("document").unwrap().as_str().unwrap().to_owned();
+    docs.edit(&draft, b"// unsaved").unwrap();
+    let docs = SharedDocuments::new(docs);
+    layer.set_documents(Box::new(docs.clone()));
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ctx = Arc::new(c600_jumble::Context::load(&repo.join("assets")).unwrap());
+    let record = json::parse(&fs::read(repo.join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+    let menu = c600_jumble::twist::Menu::from_record(&ctx, record.get("menu").unwrap()).unwrap();
+    layer.pin_menu(ctx, menu).unwrap();
+    let on = json::object([("revision", layer.revision().to_json())]);
+    assert!(matches!(shell.invoke(&mut layer, "jumble.on", on).unwrap().status, Status::Committed(_)));
+    let exit = shell.invoke(&mut layer, "app.exit", json::object([])).unwrap();
+    let Status::Refused(error) = exit.status else { panic!("{:?}", exit.status) };
+    assert_eq!(error.code, c600_command::code::CONFIRMATION_REQUIRED);
+    assert!(error.detail.contains("unsaved documents (1)"), "{}", error.detail);
+    docs.with(|store| store.close(&draft, true)).unwrap();
+    let exit = shell.invoke(&mut layer, "app.exit", json::object([])).unwrap();
+    assert!(matches!(exit.status, Status::Completed(_)), "{:?}", exit.status);
+    assert!(files.get("solve.c600log").is_none());
+}
+
 #[test]
 fn app_exit_works_after_live_jumble_on_without_session_resume() {
     let folder = Folder::new("jumble-exit");

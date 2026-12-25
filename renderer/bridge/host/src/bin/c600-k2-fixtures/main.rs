@@ -198,7 +198,7 @@ fn run_fixtures(
         return Err("the output folder is not empty; a fixture is never replaced".to_owned());
     }
     let kernel = Arc::new(Kernel::load(assets).map_err(|error| format!("the model: {}", error.0))?);
-    let maker = Maker { kernel, exact, menu, words };
+    let maker = Maker { kernel, exact, menu, words, root: assets.parent().unwrap_or(assets) };
     let host = Host::new(assets)?;
     let scratch = out.join("scratch");
     for &task in tasks {
@@ -221,7 +221,7 @@ fn run_fixtures(
                 ("prepared", Value::Array(start.prepared)),
                 ("locks", Value::Array(start.locks.into_iter().map(Value::Int).collect())),
                 ("library", Value::Array(start.library)),
-                ("documents", Value::Array(vec![])), // the tasks with documents still wait for theirs
+                ("documents", Value::Array(start.documents)),
                 ("operands", object(start.operands)),
             ]);
             if let (Some(off), Some(heights)) = (start.off, start.heights) {

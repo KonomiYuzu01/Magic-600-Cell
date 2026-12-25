@@ -24,9 +24,21 @@ pub(crate) fn json_of(text: &str) -> Option<Json> {
     parse(text.as_bytes())
 }
 
-/// The command layer's revision as the panel's JSON (KN0.2's nine keys).
+/// The command layer's revision as the panel's JSON (KN0.2's nine keys). It is built field by field: a reopened session's
+/// epoch has 63 random bits (L10), which FP.5's reader refuses above 2^53, and the panel would then get no revision.
 pub(crate) fn revision_json(revision: &Revision) -> Json {
-    json_of(&revision.to_json().canonical()).unwrap_or(Json::Null)
+    let nat = |n: u64| Json::Int(n as i64);
+    object(vec![
+        ("session", Json::text(&revision.session)),
+        ("epoch", nat(revision.epoch)),
+        ("identity", Json::text(&revision.identity)),
+        ("mode", Json::text(revision.mode)),
+        ("head", Json::text(&revision.head)),
+        ("state", nat(revision.state)),
+        ("workspace", nat(revision.workspace)),
+        ("protection", nat(revision.protection)),
+        ("digest", Json::text(&revision.digest)),
+    ])
 }
 
 /// The SHA-256 of a value's FP.5 bytes.

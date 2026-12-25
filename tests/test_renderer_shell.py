@@ -2447,6 +2447,40 @@ class D02Documents(unittest.TestCase):
         self.assertIn("frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right)", documents)
         self.assertIn("ShellDocuments.Dump(json);", text(PROJECT / "D02" / "ShellJumble.cs"))
 
+    def test_the_services_exports_are_called_with_the_hosts_arguments(self):
+        # K2 P3: each export of services.rs has one call, whose form has as many arguments as the Rust function.
+        module = text(ROOT / "renderer" / "bridge" / "host" / "src" / "services.rs")
+        partial = text(PROJECT / "HostLibrary.Services.cs")
+        rust = {name: given.count(":") for name, given in
+                re.findall(r'extern "C" fn (m6h_[a-z_]+)\(\s*(.*?)\s*\) -> i32', module, re.S)}
+        self.assertEqual(set(rust), set(csharp_list("ServicesExports", "HostLibrary.Services.cs")))
+        forms = {**{name: types.count(",") + 1 for types, name in re.findall(r'<([^<>]*), int>\)_exports\["(m6h_[a-z_]+)"\]', partial)},
+                 **{name: 3 for name in re.findall(r'=> Named\(host, "(m6h_[a-z_]+)"', partial)}}
+        self.assertEqual(forms, rust)
+
+    def test_the_session_owns_the_documents_outside_sample_mode(self):
+        # K2 P3: the services' adapter answers for the rows, keeps the documents and says which are unsaved.
+        adapter = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("public string? Missing => null;", adapter)
+        self.assertIn("Solve = new SolveTexts(services);", adapter)
+        self.assertIn("if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)", adapter)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", documents)
+        # A change of the documents that no row of the solver's made leaves the panes where they are.
+        refresh = documents[documents.index("internal static void Refresh(bool forward)"):documents.index("internal static void Search(")]
+        self.assertLess(refresh.index("if (forward || PaneOf(set.Active) != shownPane)"), refresh.index("ShowActive(frame, set);"))
+        # A closed document's pane goes before the document shown is, and a switch of the tab waits for a text that the session refused.
+        self.assertLess(refresh.index("forward |= DropClosed(frame, set);"), refresh.index("if (forward || "))
+        switch = documents[documents.index("tabs.Activated += "):documents.index("tabs.TabMade = ")]
+        self.assertIn("if (sampleOn && !set.Activate(id)) return;", switch)
+        self.assertLess(switch.index("ShellAdapters.Services.Select(id) is { } why"), switch.index("ShowActive(frame, set);"))
+        self.assertIn("public string? Held() => _services?.Field.Held();", adapter)
+        # The session has each change of the field in the same event.
+        editor = text(PROJECT / "Editor" / "EditorPanel.cs")
+        self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
+        self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
+        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
+
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")
         self.assertIs(run.EXPECT["documents"], run.expect_documents)
@@ -4138,25 +4172,40 @@ class K2P2Lifecycle(unittest.TestCase):
         # The one place that writes the confirmation is the request, and a request of a row that needs one is built only
         # behind the press of the question's own button.
         self.assertEqual(self.model.count('"confirm", true'), 1)
-        run = self.model[self.model.index("public SolveCall Run("):self.model.index("public void Decline()")]
-        guard = "if (asked is not { Kind: \"click\", Input: QuestionInput }) return new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);"
-        self.assertIn(guard, run)
-        self.assertLess(run.index(guard), run.index("return Send(command, of);"))
-        self.assertEqual(run.count("Send("), 2)
-        # The question of a row that would leave unsaved texts has two such buttons, and they stand behind the same press.
-        answer = self.model[self.model.index("public SolveCall AnswerUnsaved("):self.model.index("public SolveQuestion? Closed(")]
-        self.assertLess(answer.index(guard), answer.index("Send(row, given)"))
-        self.assertLess(answer.index(guard), answer.index("texts.Save(text, asked)"))
-        self.assertEqual(answer.count("Send("), 1)
-        self.assertEqual(self.adapter.count("UserEvent.Click("), 1)
+        run = self.model[self.model.index("public SolveCall Run("):self.model.index("private SolveCall Asking(")]
+        self.assertIn('if (given == ConfirmArgument) return asked is { Kind: "click", Input: QuestionInput } ? Confirmed(command, asked) : '
+                      'new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);', run)
+        # Without that press only the row that needs none is sent: session.resume, and the solve that the start names.
+        self.assertIn("if (command is Resume or Exit)", run)
+        self.assertEqual(run.count("Send("), 1)
+        self.assertLess(run.index("Confirmed("), run.index("Send(command, given)"))
+        self.assertEqual(self.model.count(" Confirmed("), 2)
+        # A question that names unsaved texts has one such answer too, and what it gives up is given up behind the same press.
+        confirmed = self.model[self.model.index("private SolveCall Confirmed("):self.model.index("private IReadOnlyList<string> Tells(")]
+        self.assertEqual(confirmed.count("Send("), 2)
+        self.assertEqual(self.model.count("Send("), 5)
+        self.assertIn("return Send(Resume, folder);", self.model)
+        self.assertEqual(self.model.count(".Choose("), 1)
+        self.assertLess(confirmed.index("Texts()?.Choose(false, texts, asked)"), confirmed.rindex("Send(command, given)"))
+        # Each of the two sheets makes the press's event where its own yes is pressed.
+        self.assertEqual(self.adapter.count("UserEvent.Click("), 2)
+        self.assertEqual(self.adapter.count("UserEvent.Click(SessionLifecycle.QuestionInput)"), 2)
+        self.assertIn("button.Pressed += () => Answer(word, UserEvent.Click(SessionLifecycle.QuestionInput));", self.adapter)
+        self.assertIn("ShellAdapters.Services.Asks(question, () => Answered(question, (SessionLifecycle.ConfirmWord, "
+                      "UserEvent.Click(SessionLifecycle.QuestionInput))),", self.adapter)
+        asks = text(PROJECT / "ShellAdapters.Services.cs")
+        self.assertIn("new(question.Answers[0], yes), left);", asks[asks.index("public void Asks("):asks.index("public void Switched()")])
 
     def test_only_the_adapter_calls_the_lifecycle(self):
+        # The window writes no inventory of its own: the texts of a solve have one source, the host's documents, and the tabs of
+        # workspace.json could bring the same text back beside it (SessionLifecycle.cs).
         for path in sorted(PROJECT.rglob("*.cs")):
-            if ".godot" in path.parts or path.name in ("ShellAdapters.Lifecycle.cs", "HostLibrary.Lifecycle.cs"):
+            if ".godot" in path.parts or path.name == "HostLibrary.Lifecycle.cs":
                 continue
             source = text(path)
-            for call in ("ibrary.Lifecycle(", "ibrary.SessionInventory("):
-                self.assertNotIn(call, source, path.name)
+            self.assertNotIn(".SessionInventory(", source, path.name)
+            if path.name != "ShellAdapters.Lifecycle.cs":
+                self.assertNotIn("ibrary.Lifecycle(", source, path.name)
 
     def test_a_measured_run_keeps_its_start_and_its_close(self):
         start = self.shell[self.shell.index("if (ShellAdapters.Lifecycle.Start(hostLibrary, _host) is { } started)"):]
@@ -4278,7 +4327,7 @@ class K2P2Lifecycle(unittest.TestCase):
 
     def test_a_bad_close_is_told_before_the_quit(self):
         begin = self.shell[self.shell.index("private void BeginClose()"):self.shell.index("private void FinishClose(bool answered)")]
-        self.assertLess(begin.index("ShellAdapters.Lifecycle.Holds(BeginClose)"), begin.index("HideWindow();"))
+        self.assertLess(begin.index("if (!ShellAdapters.Services.Leaves(BeginClose))"), begin.index("HideWindow();"))
         finish = self.shell[self.shell.index("private void FinishClose(bool answered)"):self.shell.index("private bool TellClose(")]
         self.assertLess(finish.index("_log?.Correctness("), finish.index("if (TellClose(closed))"))
         self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit();"))

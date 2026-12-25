@@ -25,15 +25,35 @@ public sealed record HistoryPlace(int? CursorBefore, int? LengthBefore, int Curs
 // One command's receipt. Moved: the mechanical state changed; a protection step or a grip map is a step of the same
 // history and moves no piece. EngineRevision: the first frame at it or later shows the state after the command. Opens: it
 // is a session's opening and no command; what it gives as the place before is the place the retired session ended at.
+// Session and Epoch name the opening of the session that the command left: no other opening has both. Command and Request name
+// the call, whose answer has the same Command (CommandOf) and whose job's receipt has both again. Result is the type and the
+// digest of what a job gave, and Document what the host says of the document that the row was about, as JSON text.
 public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket, string? Row, string? Args, IReadOnlyList<Letter> Letters,
     CommandOutcome Outcome, string? Code, string? Message, string Session, bool Moved, HistoryChange Changed, HistoryWay? Way, int Steps,
     HistoryPlace Moves, HistoryPlace Layout, ulong? Preview, ulong? Job, PictureState Picture, ulong EngineRevision, bool Opens)
 {
     public const int Version = 1;
-    // The command's name and request, and the digest of the result that its job gave, or null: m6h_jobs lists the result by them.
+    public string Epoch { get; init; } = "";
+    // The opening of the session that the command ended in. The host gives none twice, and a call names the one it is for (Expect).
+    public string Opening { get; init; } = "";
     public string? Command { get; init; }
     public string? Request { get; init; }
-    public string? Result { get; init; }
+    public (string Type, string Digest)? Result { get; init; }
+    public string? Document { get; init; }
+
+    // The command that the answer of a call names (m6h_invoke), or null where it names none or does not read.
+    public static string? CommandOf(string answer) => Tried(() =>
+    {
+        using JsonDocument document = J.Parse(answer);
+        return document.RootElement.ValueKind == JsonValueKind.Object ? Given(document.RootElement, "command") : null;
+    });
+
+    // What an answer of the host says, or null where it does not read: nothing of it is then taken.
+    internal static T? Tried<T>(Func<T?> read) where T : class
+    {
+        try { return read(); }
+        catch (Exception wrong) when (wrong is JsonException or KeyNotFoundException or InvalidOperationException or FormatException) { return null; }
+    }
 
     // The receipts of one answer of m6h_receipts, oldest first. Another version is refused.
     public static IReadOnlyList<CommandReceipt> Read(string answer)
@@ -74,10 +94,14 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
             history.GetProperty("steps").GetInt32(), Place(history.GetProperty("mechanical")), Place(history.GetProperty("workspace")),
             Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens)
         {
-            Command = Words(r, "command"), Request = Words(r, "request"),
-            Result = r.GetProperty("result") is { ValueKind: JsonValueKind.Object } result ? Words(result, "digest") : null,
+            Epoch = after.GetProperty("epoch").GetRawText(), Opening = Given(r, "opening") ?? "", Command = Given(r, "command"), Request = Given(r, "request"),
+            Result = r.TryGetProperty("result", out JsonElement made) && made.ValueKind == JsonValueKind.Object && Given(made, "type") is { } type && Given(made, "digest") is { } digest ? (type, digest) : null,
+            Document = r.TryGetProperty("document", out JsonElement about) && about.ValueKind == JsonValueKind.Object ? about.GetRawText() : null,
         };
     }
+
+    // A field that an older answer leaves out.
+    private static string? Given(JsonElement of, string field) => of.TryGetProperty(field, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private static PictureState PictureOf(string state) =>
         state switch { "current" => PictureState.Current, "awaiting_recovery" => PictureState.AwaitingRecovery, _ => PictureState.Pending };
@@ -153,12 +177,13 @@ public static class SessionRows
     // window's. With a session open an undo or a redo by the host's own chord is the session's, whose key queue keeps the
     // order of the keys, unless the receipts say there is none to take back; by any other chord it is the window's, which
     // sends the row. A row the window cannot run is the session's, whose receipt gives the refusal. With none open the key
-    // is the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before.
+    // is the window's, which says the reason. Sample mode carries out its rows and leaves every other key alone, as before. A row
+    // of the documents is always the window's: the session's router has no key for one (K2 P3).
     public static bool ChromeTakes(string command, string? why, bool session, bool sample, string? chord)
     {
         if (sample) return why == null;
         if (session && command is Undo or Redo) return why != null || !HostBinds(command, chord);
-        return why == null || !session;
+        return why == null || !session || DocumentSet.Handles(command);
     }
 }
 
@@ -189,6 +214,8 @@ public sealed class SessionFeed
     // gone, has steps that no receipt describes. They are counted here and never drawn as entries.
     private int origin;
     private string? session;
+    private bool unread;
+    public const string Unreadable = "the session's answer does not read";
 
     public SessionFeed(CommandRegistry registry, Func<string> clock)
     {
@@ -218,11 +245,15 @@ public sealed class SessionFeed
 
     private string Label(string? row) => row != null && registry.Commands.TryGetValue(row, out ChromeCommand? command) ? command.Label : row ?? "Session";
 
-    /// <summary>Takes an answer of m6h_receipts. A receipt it has already only says where the picture is now.</summary>
+    /// <summary>Takes an answer of m6h_receipts. A receipt it has already only says where the picture is now. Of an answer that
+    /// does not read nothing is taken, which is said once.</summary>
     public IReadOnlyList<CommandReceipt> Take(string answer)
     {
         var fresh = new List<CommandReceipt>(); CommandReceipt? newest = null;
-        foreach (CommandReceipt receipt in CommandReceipt.Read(answer))
+        IReadOnlyList<CommandReceipt>? told = CommandReceipt.Tried(() => CommandReceipt.Read(answer));
+        if (told == null && !unread) Safe.Raise(Said, Unreadable, true);
+        unread = told == null;
+        foreach (CommandReceipt receipt in told ?? Array.Empty<CommandReceipt>())
         {
             newest = receipt;
             if ((ulong)receipt.Sequence <= Latest) continue;
@@ -342,6 +373,8 @@ public sealed class SessionFeed
         if (receipt.Letters.Count > 0) return CallLine.Echo(row, string.Join(" ", receipt.Letters));
         if (receipt.Args == null || !registry.Commands.TryGetValue(row, out ChromeCommand? command)) return CallLine.Echo(row, null);
         using JsonDocument args = J.Parse(receipt.Args);
+        // A recording's name and what goes with it stay two arguments.
+        if (RecordingCall.Of(row, args.RootElement) is { } call) return call.Line(row);
         var given = new List<string>();
         foreach (CommandArgument argument in command.Arguments)
             if (argument.Kind is not ("ActionHint" or "Revision" or "RevisionRef") && args.RootElement.TryGetProperty(argument.Name, out JsonElement value) && value.ValueKind != JsonValueKind.Null)
@@ -460,7 +493,7 @@ public sealed class SessionJobs
     {
         if (receipt.Job is not { } job) return;
         ends[job] = receipt.Outcome;
-        if (receipt.Result is { } digest) given.Add((job, receipt.Command ?? "", receipt.Request ?? "", digest));
+        if (receipt.Result is { } made) given.Add((job, receipt.Command ?? "", receipt.Request ?? "", made.Digest));
     }
 
     /// <summary>How a view job ended by its record: the status of m6h_view_result (0 pending, 1 published, 2 refused) and, for a
@@ -497,8 +530,8 @@ public sealed class SessionJobs
         Safe.Raise(Changed);
     }
 
-    /// <summary>Takes an answer of m6h_jobs. The receipts up to it must have been taken.</summary>
-    public void Take(string answer)
+    // The jobs and the results that an answer of m6h_jobs lists.
+    private static Tuple<SessionJob[], SessionResult[]> Read(string answer)
     {
         using JsonDocument document = J.Parse(answer);
         JsonElement root = document.RootElement; CommandReceipt.Checked(root, "jobs");
@@ -507,8 +540,16 @@ public sealed class SessionJobs
         SessionJob[] live = root.GetProperty("jobs").EnumerateArray().Select(j => new SessionJob(Text(j, "owner"), j.GetProperty("job").GetUInt64(), Text(j, "command"),
             Text(j, "request"), Row(j), Text(j, "state") == "running")).ToArray();
         SessionResult[] results = root.GetProperty("results").EnumerateArray().Select(r => new SessionResult(Text(r, "owner"), r.GetProperty("job").GetUInt64(), Text(r, "command"),
-            Text(r, "request"), Row(r), Text(r, "type"), Text(r, "digest"), r.GetProperty("stale").GetBoolean(), r.GetProperty("dropped").GetBoolean()))
-            .Where(r => r.Owner != "session" || given.Contains((r.Job, r.Command, r.Request, r.Digest))).ToArray();
+            Text(r, "request"), Row(r), Text(r, "type"), Text(r, "digest"), r.GetProperty("stale").GetBoolean(), r.GetProperty("dropped").GetBoolean())).ToArray();
+        return Tuple.Create(live, results);
+    }
+
+    /// <summary>Takes an answer of m6h_jobs. The receipts up to it must have been taken. One that does not read changes
+    /// nothing, and the next is asked for.</summary>
+    public void Take(string answer)
+    {
+        if (CommandReceipt.Tried(() => Read(answer)) is not var (live, told)) return;
+        SessionResult[] results = told.Where(r => r.Owner != "session" || given.Contains((r.Job, r.Command, r.Request, r.Digest))).ToArray();
         bool same = live.SequenceEqual(Live) && results.SequenceEqual(Results);
         Live = live; Results = results;
         foreach (var (key, id) in tasks.Where(t => live.All(j => (j.Owner, j.Job) != t.Key)).ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }

@@ -143,9 +143,6 @@
     "The finish statement gives Q's new place and whether that place is in the layer.",
     "The display change made no history entry, and each durable write made exactly one."
    ],
-   "observed": [
-    "The conflict between the draft and the lock stayed visible."
-   ],
    "covers": "flow 2 and the tool walk; H1, H8; R2, R10; step 5 adds H7 and H10 as code checks"
   },
   {
