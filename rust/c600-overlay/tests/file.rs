@@ -220,7 +220,7 @@ fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_a_save_deletes_non
     let d_c = sha256_hex(prep_c.bytes());
     std::fs::write(folder.join(VERSIONS).join(format!("{d_c}.json")), b"corrupted").unwrap();
     let err = store.commit_checked(prep_c.clone()).unwrap_err();
-    assert!(!err.published);
+    assert!(!err.published && !err.changed);
     assert!(err.message.contains("does not match its digest"), "{}", err.message);
     assert_eq!(store.overlay(), &b);
     assert_eq!(Store::open(&folder, false).overlay(), &b);
@@ -387,7 +387,7 @@ fn two_concurrent_stores_serialize_under_the_folder_lock_and_lose_no_save() {
 
     assert!(result_b.is_ok(), "first writer should succeed: {result_b:?}");
     let err_c = result_c.expect_err("second writer on stale base must fail under the lock");
-    assert!(!err_c.published);
+    assert!(!err_c.published && err_c.changed);
     assert!(err_c.message.contains("changed after this preview was made"), "{}", err_c.message);
 
     let reopened = Store::open(&folder, false);

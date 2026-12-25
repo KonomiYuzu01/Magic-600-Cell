@@ -1152,8 +1152,8 @@ fn n1_01_old_04_address_reader_sweeps_every_orbit_and_refusals() {
     // Leading/trailing spaces and tabs are dropped.
     assert_eq!(n.read_old_address(&format!(" \t{pos1000} ")), Ok(Object::Position(1000)));
 
-    // Modern reader stays unchanged: refuses genuine 0.4 address as NotPlain and ASCII edition as OtherEdition.
-    assert_eq!(n.read_address(&pos1000), Err(Refusal::NotPlain));
+    // The modern reader refuses a genuine 0.4 address by its edition, whatever its payload holds.
+    assert_eq!(n.read_address(&pos1000), Err(Refusal::OtherEdition("incidence-address-v1".to_owned())));
     assert_eq!(
         n.read_address(&format!("Magic600.Position|incidence-address-v1|{m}|@O30.C3.bad")),
         Err(Refusal::OtherEdition("incidence-address-v1".to_owned()))
@@ -1425,4 +1425,140 @@ fn n1_05_nearest_first_corner_order_matches_retained_geometry() {
     // Explicit failing case from FINDINGS2.md: O10.C1.ab is piece 22 and O10.C1.ba is piece 162.
     assert_eq!(n.display(Object::Piece(22)).as_deref(), Some("O10.C1.ab"));
     assert_eq!(n.display(Object::Piece(162)).as_deref(), Some("O10.C1.ba"));
+}
+
+#[test]
+fn n1_06_malformed_old_shell_does_not_say_write_none() {
+    let f = fixture();
+    let n = &f.names;
+    let empty_shell_hint = FilterRefusal::OldWord("old word shell with depth 16 to 30 selects nothing; write none");
+
+    // Well-formed old shell calls with a valid 0-based cell (0..600), depth 16..=30, and closing `)`:
+    // 0.4 accepts them as selecting nothing, so the "write none" hint is true.
+    for (valid, translated) in [
+        ("shell(C3, 16)", "none"),
+        ("shell(3, 30)", "none"),
+        ("shell(C000, 16)", "none"),
+        ("shell(c599, 25)", "none"),
+        ("shell(C3, 016)", "none"),
+        ("shell(C1_0, 16)", "none"),
+        ("shell(C3, 16) & O30", "none & O30"),
+    ] {
+        assert_eq!(n.read_filter(valid, None), Err(empty_shell_hint.clone()), "valid old shell `{valid}`");
+        assert_eq!(n.translate_filter(valid).unwrap().text(), translated, "0.4 translates `{valid}`");
+    }
+
+    // Malformed old shell calls (invalid/out-of-range cell, missing `)`, extra arguments, or depth outside 16..=30):
+    // 0.4 refuses these, so advising "write none" is wrong; they must get the general counts-from-zero refusal.
+    for (malformed, expected_cell) in [
+        ("shell(C600, 16)", None),
+        ("shell(C999, 20)", None),
+        ("shell(foo, 16)", None),
+        ("shell(C1__0, 16)", None),
+        ("shell(C3, 16", Some(("C3".to_owned(), 3))),
+        ("shell(C3, 16, 1)", Some(("C3".to_owned(), 3))),
+        ("shell(C3, 16 foo)", Some(("C3".to_owned(), 3))),
+        ("shell(C3, 31)", Some(("C3".to_owned(), 3))),
+    ] {
+        assert_eq!(
+            n.read_filter(malformed, None),
+            Err(FilterRefusal::CountsFromZero { old: "shell".to_owned(), new: "layer", cell: expected_cell }),
+            "malformed old shell `{malformed}` must not suggest `write none`"
+        );
+        assert_eq!(n.translate_filter(malformed), Err(OldFilterRefusal::NotOld), "0.4 refuses `{malformed}`");
+    }
+}
+
+/// N1B-02: the header of an address, its kind and its edition, is read before the rules for its payload, by both
+/// readers. An address of another edition is refused as one, whatever stands in its payload.
+#[test]
+fn n1b_02_an_address_names_its_edition_before_its_payload_is_read() {
+    // Its own tables, so that the count of their builds is this test's alone.
+    let n = &Names::new(fixture().kernel.clone(), fixture().exact.clone()).expect("names build");
+    let m = n.model_id();
+    let old = format!("Magic600.Position|incidence-address-v1|{m}|⟨φ³,0,−(φ−1),−φ⟩ / 2S·16C·1 / u1: T⁻¹ H T");
+    let other = |edition: &str| Refusal::OtherEdition(edition.to_owned());
+
+    assert_eq!(n.read_address(&old), Err(other("incidence-address-v1")));
+    for edition in ["incidence-address-v2", "corner-letters-v2"] {
+        let text = old.replace("incidence-address-v1", edition);
+        assert_eq!(n.read_address(&text), Err(other(edition)));
+        assert_eq!(n.find(&text, Some(30)), Err(other(edition)));
+        assert_eq!(n.read_piece(&text, Some(30)), Err(other(edition)));
+        assert_eq!(n.read_position(&text, Some(30)), Err(other(edition)));
+        assert_eq!(n.read_slot(&text, Some(30)), Err(other(edition)));
+        assert_eq!(read_cell(&text), Err(other(edition)));
+        assert_eq!(read_orbit(&text), Err(other(edition)));
+        // The 0.4 reader too, also when the payload holds what 0.4 never writes.
+        assert_eq!(n.read_old_address(&text), Err(OldAddressRefusal::OtherEdition(edition.to_owned())));
+        assert_eq!(n.read_old_address(&format!("{text}\n")), Err(OldAddressRefusal::OtherEdition(edition.to_owned())));
+    }
+    // The kind stands before the edition.
+    assert_eq!(n.read_address(&old.replace("Position", "Vertex")), Err(Refusal::AddressKind));
+    // In this edition the payload has this edition's rules, and an edition is plain text.
+    assert_eq!(n.read_address(&old.replace("incidence-address-v1", "corner-letters-v1")), Err(Refusal::NotPlain));
+    assert_eq!(n.read_address(&old.replace("incidence-address-v1", "incidence‑address-v1")), Err(Refusal::NotPlain));
+    assert_eq!(
+        n.read_old_address(&old.replace("incidence-address-v1", "incidence\naddress")),
+        Err(OldAddressRefusal::ControlChar)
+    );
+    // No refusal tried a witness; the genuine address computes the tables, once.
+    assert_eq!(n.old_table_builds(), 0);
+    assert_eq!(n.read_old_address(&old), Ok(Object::Position(1000)));
+    assert_eq!(n.read_old_address(&old), Ok(Object::Position(1000)));
+    assert_eq!(n.old_table_builds(), 1);
+}
+
+/// N1B-08: both readers take an edition from a text only when the `|` that ends it stands there; before that the text is
+/// an address with missing parts.
+#[test]
+fn n1b_08_a_header_without_its_last_delimiter_names_no_edition() {
+    let n = &fixture().names;
+    for text in [
+        "Magic600.Piece|",
+        "Magic600.Piece|corner-lett",
+        "Magic600.Piece|corner-letters-v1",
+        "Magic600.Piece|corner-letters-v2",
+        "Magic600.Piece|incidence-addr",
+        "Magic600.Piece|incidence-address-v1",
+    ] {
+        assert_eq!(n.read_address(text), Err(Refusal::AddressParts), "`{text}`");
+        assert_eq!(n.find(text, Some(30)), Err(Refusal::AddressParts), "`{text}`");
+        assert_eq!(n.read_old_address(text), Err(OldAddressRefusal::AddressParts), "`{text}`");
+    }
+    assert_eq!(
+        n.read_address("Magic600.Piece|corner-letters-v2|"),
+        Err(Refusal::OtherEdition("corner-letters-v2".to_owned()))
+    );
+}
+
+/// N1B-03: the hint for an old word takes the cell numbers that the translation of 0.4 texts takes, and no others: 0.4
+/// allows single underscores between digits, and before a cell of `home` and `current` also a p.
+#[test]
+fn n1b_03_the_hint_and_the_translation_take_the_same_old_cells() {
+    let n = &fixture().names;
+    let none = FilterRefusal::OldWord("old word shell with depth 16 to 30 selects nothing; write none");
+    for typed in ["C1_0", "c5_9_9", "C0_0_3", "C010", "C0"] {
+        let shell = format!("shell({typed}, 16)");
+        assert_eq!(n.translate_filter(&shell).unwrap().text(), "none", "{shell}");
+        assert_eq!(n.read_filter(&shell, None), Err(none.clone()), "{shell}");
+    }
+    let general = |old: &str, new: &'static str| FilterRefusal::CountsFromZero { old: old.to_owned(), new, cell: None };
+    for typed in ["C1__0", "C_10", "C10_", "C6_00", "C600", "P10", "Cx"] {
+        let shell = format!("shell({typed}, 16)");
+        assert_eq!(n.translate_filter(&shell), Err(OldFilterRefusal::NotOld), "{shell}");
+        assert_eq!(n.read_filter(&shell, None), Err(general("shell", "layer")), "{shell}");
+    }
+    for (old, translated, hint) in [
+        ("cap(C1_0)", "cap_of(C11)", "old cap(C1_0) is cap_of(C11)"),
+        ("shell(C1_0, 3)", "layer(C11, L3)", "old shell(C1_0, d) is layer(C11, Ld)"),
+        ("home(P013)", "home_cell(C14)", "old home(P013) is home_cell(C14)"),
+        ("current_has(C1_3)", "cell(C14)", "old current_has(C1_3) is cell(C14)"),
+    ] {
+        assert_eq!(n.translate_filter(old).unwrap().text(), translated);
+        let refusal = n.read_filter(old, None).unwrap_err().to_string();
+        assert_eq!(refusal, format!("old word that counts from 0: {hint}"));
+    }
+    assert_eq!(n.translate_filter("cap(P13)"), Err(OldFilterRefusal::NotOld));
+    assert_eq!(n.read_filter("cap(P13)", None), Err(general("cap", "cap_of")));
 }

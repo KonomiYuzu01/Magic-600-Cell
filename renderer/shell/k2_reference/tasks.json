@@ -12,7 +12,7 @@
   "sample mode": "Fixture-free demo mode; always off during scored runs.",
   "259,800 labelled slots": "The canonical piece-slot state space of the puzzle outside Jumble.",
   "Jumble": "Mode permitting off-lattice turns tracked by geometric poses rather than lattice labels.",
-  "prepared action": "A pre-existing move-history entry from the start state (the first {n} entries).",
+  "prepared action": "A pre-existing move-history entry from the start state (the first {n} entries). Saved macros, locks and the crossing into Jumble are entries too. In a practice copy it is every entry that the copy's move history holds right after its opening, the opening included.",
   "locks": "Orbits or pieces marked read-only so turns cannot change them.",
   "either history": "The two independent undo/redo stacks: move history and layout history.",
   "adopted state": "A committed puzzle state recorded in the journal; each is tied to a presented frame by launch, device epoch, surface and frame number.",
@@ -152,7 +152,7 @@
    "id": "M6",
    "name": "A tool of my own, tried in practice",
    "level": "expert",
-   "brief": "I want to write a small tool of my own that makes two turns, save it, open it again, try it on a practice copy, see what its proposal does, apply that proposal there once, and leave my real solve alone.",
+   "brief": "I want to write a small tool of my own that makes two turns, save it, open it again, try it on a practice copy, see what its proposal does, apply that proposal there once, and leave my real solve alone. In the practice copy, every move history entry that is there right after it opens stays.",
    "limits": {"decisions": 20, "actions": 140, "minutes": 35},
    "may_use": ["practice", "editor", "language help", "check", "save", "run", "preview", "commit"],
    "passed": [

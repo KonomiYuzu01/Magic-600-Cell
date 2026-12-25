@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
-use c600_command::customisation::{Change, Operation, Staged, CUSTOMISATION_ROWS, OVERLAY_RECORD};
+use c600_command::customisation::{Change, Operation, Run, Staged, CUSTOMISATION_ROWS, OVERLAY_RECORD};
 use c600_command::layer::{EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
 use c600_command::{
     code, draft_args, eligibility, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate,
@@ -466,7 +466,14 @@ fn change(base: &str, next: &str, before: Value, after: Value) -> Change {
         next: content(next),
         before: part(before),
         after: part(after),
-        source: content("program"),
+        left_out: Vec::new(),
+        run: Run {
+            module: "customise".into(),
+            entry: "studio".into(),
+            closure: content("program"),
+            source: content("text"),
+            policy: None,
+        },
     }
 }
 
@@ -477,7 +484,7 @@ fn customised(overlay: &str) -> Fixture {
     let table = Table::h08().with_drafts();
     let mut layer = CommandLayer::new(k, table, Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
     layer.set_provenance(Box::new(Reader));
-    layer.set_overlay(Some(content(overlay)));
+    layer.set_overlay(Some(content(overlay)), false);
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
 }
 
@@ -486,6 +493,12 @@ impl Fixture {
     fn apply(&mut self, staged: &Staged) -> Receipt {
         self.layer.approve_customisation(&staged.reference).unwrap();
         self.shell.invoke(&mut self.layer, staged.row, staged.args.clone()).unwrap()
+    }
+
+    /// The host puts the last step in force: the overlay is `name` then.
+    fn publish(&mut self, name: &str) {
+        self.layer.take_overlay_step().expect("a step waits");
+        self.layer.set_overlay(Some(content(name)), false);
     }
 
     /// What a refused command must leave alone.
@@ -533,12 +546,12 @@ fn compound_overlay_is_one_layout_step() {
     assert_eq!((live.from(), live.to(), live.parts()), (content("a").as_str(), content("b").as_str(), &whole.after));
     assert_eq!(f.layer.take_overlay_step(), None, "a step is published once");
 
-    f.layer.set_overlay(Some(content("b")));
+    f.layer.set_overlay(Some(content("b")), false);
     assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
     let back = f.layer.take_overlay_step().expect("the undo is a step too");
     assert_eq!((back.from(), back.to(), back.parts()), (content("b").as_str(), content("a").as_str(), &whole.before));
     assert_eq!((f.payload(OVERLAY_RECORD), f.layer.layout_hint(Direction::Undo)), (None, None));
-    f.layer.set_overlay(Some(content("a")));
+    f.layer.set_overlay(Some(content("a")), false);
     assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("b")));
     assert_eq!(f.payload(OVERLAY_RECORD), Some(whole.to_payload()));
@@ -678,12 +691,23 @@ fn stale_or_reused_approval_is_refused() {
         assert_eq!(code_of(&again), code::CONFIRMATION_REQUIRED, "{row} spent it");
     }
 
+    // So do an argument of another form, a missing one and one too many, which are refused before the change is looked at.
+    let mut extra = second.args.as_object().unwrap().clone();
+    extra.insert("more".into(), Value::Int(1));
+    for args in [json::object([("preset", Value::Int(5))]), json::object([]), Value::Object(extra)] {
+        f.layer.approve_customisation(&second.reference).unwrap();
+        assert_eq!(code_of(&f.shell.invoke(&mut f.layer, DENSITY, args.clone()).unwrap()), code::ARGUMENT_FORM);
+        let again = f.shell.invoke(&mut f.layer, second.row, second.args.clone()).unwrap();
+        assert_eq!(code_of(&again), code::CONFIRMATION_REQUIRED, "{} spent it", args.canonical());
+        assert_eq!(f.durable(), before);
+    }
+
     // The overlay in force changed, or is not in use.
     for (overlay, refused) in [(Some(content("c")), code::REVISION_CHANGED), (None, code::ROW_NOT_BUILT)] {
-        f.layer.set_overlay(overlay);
+        f.layer.set_overlay(overlay, false);
         assert_eq!(code_of(&f.apply(&second)), refused);
     }
-    f.layer.set_overlay(Some(content("a")));
+    f.layer.set_overlay(Some(content("a")), false);
     assert_eq!(f.durable(), before);
 
     // A new epoch and a dropped change.
@@ -714,11 +738,11 @@ fn interleaved_move_layout_undo_reopen() {
         let from = if base == "a" { "default" } else { "compact" };
         let staged = f.layer.stage_customisation(&[density(preset)], change(base, next, theme(from), theme(preset)));
         assert!(completed(&f.apply(&staged.unwrap())));
-        f.layer.set_overlay(Some(content(next)));
+        f.publish(next);
         assert!(committed(&f.commit(&word(&[2]))));
     }
     assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
-    f.layer.set_overlay(Some(content("b")));
+    f.publish("b");
     assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
     let log = f.layer.store().log.len();
 
@@ -737,7 +761,7 @@ fn interleaved_move_layout_undo_reopen() {
     // The redo leads from b to c; the undo of the first change leads from b to a.
     let mut shell = Shell::new(Secret::fixed(SECRET), "again");
     for (overlay, refused) in [(None, code::ROW_NOT_BUILT), (Some(content("d")), code::REVISION_CHANGED)] {
-        g.set_overlay(overlay);
+        g.set_overlay(overlay, false);
         for (row, direction) in [(LAYOUT_UNDO_ROW, Direction::Undo), (LAYOUT_REDO_ROW, Direction::Redo)] {
             assert_eq!(g.availability(row).unwrap_err().code, refused);
             let hint = json::object([("hint", g.layout_hint(direction).unwrap().to_json())]);
@@ -745,14 +769,97 @@ fn interleaved_move_layout_undo_reopen() {
         }
     }
     assert_eq!(g.store().log.len(), log, "nothing was written");
-    g.set_overlay(Some(content("b")));
+    g.set_overlay(Some(content("b")), false);
     assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
     assert_eq!(g.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
     assert_eq!(g.record(OVERLAY_RECORD), None);
 }
 
-/// Only a confirmed change writes the record: `workspace.set` and a program job may not, and a journal that gives the
-/// record to a job, to a `workspace.set`, to a run or to a change without its confirmation does not reopen intact.
+/// A step of the layout history waits until the one before it is with the host, which alone carries out what no file
+/// holds: here the layout in use, which leaves the overlay as it is. The refusal writes nothing.
+#[test]
+fn a_second_layout_step_waits_for_the_first() {
+    let mut f = customised("a");
+    let first =
+        f.layer.stage_customisation(&[density("compact")], change("a", "b", theme("default"), theme("compact")));
+    assert!(completed(&f.apply(&first.unwrap())));
+    let layout = |id: &str| [("layout".to_owned(), text(id))].into_iter().collect();
+    let shown = Change { before: layout("solve"), after: layout("learn"), ..change("b", "b", theme("x"), theme("y")) };
+    let use_layout = [Operation::UseLayout { id: "learn".into() }];
+    let early = f.layer.stage_customisation(&use_layout, shown.clone()).unwrap_err();
+    assert_eq!(early.code, code::COMMIT_IN_FLIGHT, "no change is made before the last one is in force either");
+    f.publish("b");
+    let second = f.layer.stage_customisation(&use_layout, shown).unwrap();
+    assert!(completed(&f.apply(&second)));
+    f.publish("b");
+
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    let before = f.durable();
+    assert_eq!(f.layer.availability(LAYOUT_UNDO_ROW).unwrap_err().code, code::COMMIT_IN_FLIGHT);
+    for keys in ["Ctrl+Alt+KeyZ", "Ctrl+Alt+KeyY"] {
+        assert_eq!(code_of(&f.press(keys).unwrap()), code::COMMIT_IN_FLIGHT, "{keys}");
+    }
+    assert_eq!(f.durable(), before);
+    let back = f.layer.take_overlay_step().expect("the first undo is still there");
+    assert_eq!(back.parts(), &layout("solve"));
+
+    // The host could not put it in force: only its own way back is open, although the overlay is the first change's.
+    f.layer.set_overlay(Some(content("b")), true);
+    assert_eq!(code_of(&f.press("Ctrl+Alt+KeyZ").unwrap()), code::REVISION_CHANGED);
+    assert_eq!(f.durable(), before);
+    for keys in ["Ctrl+Alt+KeyY", "Ctrl+Alt+KeyZ"] {
+        assert!(committed(&f.press(keys).unwrap()), "{keys}");
+        f.publish("b");
+    }
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
+}
+
+/// A session from before the customisations may hold records under `overlay/` that `workspace.set` or a job wrote, one
+/// of them with the very payload of a change. It replays whole, none of them is a step, and neither is the undo of one.
+#[test]
+fn an_older_record_under_the_reserved_name_is_plain_data() {
+    let mut f = fixture();
+    let payload = change("a", "b", theme("compact"), theme("default")).to_payload();
+    let args =
+        json::object([("payload", payload.clone()), ("provenance", text("block")), ("record", text("old/change"))]);
+    f.write("old/notes", "mine");
+    assert!(completed(&f.shell.invoke(&mut f.layer, RECORD_ROW, args).unwrap()));
+    f.theme("old/theme", "dawn");
+    assert!(committed(&f.commit(&word(&[1]))));
+    let mut older = f.layer.store().clone();
+    for write in older.log.iter_mut().flat_map(|t| t.record.iter_mut().chain(&mut t.records)) {
+        write.name = write.name.replace("old/", "overlay/");
+    }
+    let mut g = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), older).unwrap();
+    assert_eq!(g.recovery(), None);
+    assert_eq!(g.revision().digest, f.layer.revision().digest);
+    assert_eq!(g.record("overlay/notes"), Some(&record("mine")));
+    assert_eq!(g.record(OVERLAY_RECORD).map(|record| &record.payload), Some(&payload));
+    assert_eq!((g.overlay_step().cloned(), g.take_overlay_step()), (None, None));
+
+    // The move, then the older `overlay/change`, are undone as any record is, and publish nothing.
+    let mut shell = Shell::new(Secret::fixed(SECRET), "again");
+    g.set_provenance(Box::new(Reader));
+    g.set_overlay(Some(content("b")), false);
+    for _ in 0..2 {
+        assert!(committed(&shell.press(&mut g, "Ctrl+KeyZ", false).unwrap().unwrap()));
+    }
+    assert_eq!(g.record(OVERLAY_RECORD), None);
+    assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
+    assert_eq!((g.record("overlay/theme").cloned(), g.overlay_step().cloned()), (None, None));
+    assert_eq!(g.take_overlay_step(), None);
+    let args = json::object([("payload", text("x")), ("provenance", text("block")), ("record", text("overlay/notes"))]);
+    assert_eq!(
+        code_of(&shell.invoke(&mut g, RECORD_ROW, args).unwrap()),
+        code::ARGUMENT_FORM,
+        "a new write is refused"
+    );
+}
+
+/// Only a confirmed change writes the record: `workspace.set` and a program job may not. A journal that has a change of
+/// a customisation row without its confirmation, from a run, in another form or with another result does not reopen
+/// intact. What another row wrote is no step, and neither is what an entry wrote that served one of the nine.
 #[test]
 fn only_a_confirmed_change_writes_the_record() {
     let mut f = fixture();
@@ -764,15 +871,17 @@ fn only_a_confirmed_change_writes_the_record() {
     let output = JobOutput { value: Value::Null, views: Vec::new(), records };
     let done = f.layer.finish_program_job_with(job, Ok(output)).unwrap();
     assert_eq!(code_of(&done), code::NAMED_OBJECT_INVALID);
-    f.layer.set_overlay(Some(content("a")));
+    f.layer.set_overlay(Some(content("a")), false);
     let served =
         f.layer.stage_customisation(&[density("default")], change("a", "b", theme("compact"), theme("default")));
     assert_eq!(served.unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "an entry serves the row");
     assert!(f.layer.store().log.is_empty());
 
     let mut g = customised("a");
-    let staged =
-        g.layer.stage_customisation(&[density("default")], change("a", "b", theme("compact"), theme("default")));
+    let mut whole = change("a", "b", theme("compact"), theme("default"));
+    whole.before.insert("layout".into(), text("solve"));
+    whole.after.insert("layout".into(), text("learn"));
+    let staged = g.layer.stage_customisation(&[density("default"), stacked()], whole);
     assert!(completed(&g.apply(&staged.unwrap())));
     assert_eq!(reopen_forged(g.layer.store().clone()), None, "the journal as written replays");
     let forge = |edit: &dyn Fn(&mut c600_command::Transaction)| {
@@ -783,18 +892,47 @@ fn only_a_confirmed_change_writes_the_record() {
     let unadmitted = Some(code::UNADMITTED_JOURNAL_ACTION);
     assert_eq!(forge(&|t| t.confirm = false), unadmitted);
     assert_eq!(forge(&|t| t.caller = Caller::Runtime { run: "probe/2".into() }), unadmitted);
-    assert_eq!(forge(&|t| t.row = "filter.apply".into()), unadmitted);
     assert_eq!(forge(&|t| t.records[0].name = "overlay/other".into()), unadmitted);
-    assert_eq!(forge(&|t| t.records[0].value = Some(record("x"))), unadmitted);
+    assert_eq!(forge(&|t| t.records[0].value.as_mut().unwrap().payload = text("x")), unadmitted);
     assert_eq!(
         forge(&|t| t.records.push(c600_command::RecordWrite { name: "z".into(), value: Some(record("x")) })),
         unadmitted
     );
+
+    // The result is the digest of the payload, so neither changes alone.
+    type Payload = std::collections::BTreeMap<String, Value>;
+    let payload = |t: &mut c600_command::Transaction, edit: &dyn Fn(&mut Payload)| {
+        let value = t.records[0].value.as_mut().unwrap();
+        let mut fields = value.payload.as_object().unwrap().clone();
+        edit(&mut fields);
+        value.payload = Value::Object(fields);
+    };
+    let other_layout = json::object([("layout", text("mine")), ("theme", theme("compact"))]);
+    assert_eq!(forge(&|t| t.result = Some(content("other"))), unadmitted, "the result");
+    let other_run = Run { source: content("other"), ..change("a", "b", theme("x"), theme("y")).run };
+    let source = |f: &mut Payload| drop(f.insert("run".into(), other_run.to_json()));
+    assert_eq!(forge(&|t| payload(t, &source)), unadmitted, "the source");
+    let before = |f: &mut Payload| drop(f.insert("before".into(), other_layout.clone()));
+    assert_eq!(forge(&|t| payload(t, &before)), unadmitted, "the layout before");
+
+    // The same write by another row, or as a plain record, is that row's data. So is the completion of an entry that
+    // served `keymap.edit` before the row was the layer's own: its gate stored a confirmation, and its record has the
+    // entry's provenance.
     let as_record = |t: &mut c600_command::Transaction| {
         (t.kind, t.row, t.job, t.result) = (TransactionKind::Record, RECORD_ROW.into(), None, None);
         t.record = t.records.pop();
     };
-    assert_eq!(forge(&as_record), unadmitted);
+    let served = |t: &mut c600_command::Transaction| {
+        assert!(t.confirm);
+        (t.row, t.records[0].value) = ("keymap.edit".into(), Some(record("x")));
+    };
+    let another = |t: &mut c600_command::Transaction| t.row = "filter.apply".into();
+    for edit in [&as_record as &dyn Fn(&mut c600_command::Transaction), &another, &served] {
+        let mut plain = g.layer.store().clone();
+        edit(&mut plain.log[0]);
+        let plain = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), plain).unwrap();
+        assert_eq!((plain.recovery(), plain.overlay_step()), (None, None));
+    }
 }
 
 /// ADR-D01.39: the explore state may only pause commits, never enable them, so no run ends the pause the solver set

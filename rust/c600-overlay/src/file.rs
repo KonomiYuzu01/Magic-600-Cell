@@ -146,7 +146,20 @@ pub struct CommitError {
     /// True when the commit reached or passed [`WriteStep::PublishOverlay`] (so the new overlay is live on disk even
     /// though the final directory sync failed).
     pub published: bool,
+    /// True when [`FILE`] is no longer the one that the write was prepared over, so that it never can be published.
+    pub changed: bool,
     pub message: String,
+}
+
+impl CommitError {
+    fn not_written(message: String) -> CommitError {
+        CommitError { published: false, changed: false, message }
+    }
+
+    /// The refusal of a write that was prepared over another [`FILE`].
+    fn changed() -> CommitError {
+        CommitError { changed: true, ..CommitError::not_written(format!("{FILE} changed after this preview was made")) }
+    }
 }
 
 impl fmt::Display for CommitError {
@@ -333,14 +346,15 @@ impl Store {
 
     /// Checks that [`FILE`] still is what `prepared` was made over. It takes no lock and writes nothing: a caller that
     /// records the change elsewhere first asks before it does, and [`Store::commit`] checks again under the lock.
-    pub fn check(&self, prepared: &Prepared) -> Result<(), String> {
+    pub fn check(&self, prepared: &Prepared) -> Result<(), CommitError> {
         if self.found == Found::SafeMode {
-            return Err("safe mode does not change your customisations".to_owned());
+            return Err(CommitError::not_written("safe mode does not change your customisations".to_owned()));
         }
-        let now = read(&self.folder.join(FILE)).map_err(|fault| format!("{FILE} cannot be read: {fault}"))?;
+        let now = read(&self.folder.join(FILE))
+            .map_err(|fault| CommitError::not_written(format!("{FILE} cannot be read: {fault}")))?;
         match now.as_deref().map(sha256_hex) == prepared.base && prepared.base == self.base {
             true => Ok(()),
-            false => Err(format!("{FILE} changed after this preview was made")),
+            false => Err(CommitError::changed()),
         }
     }
 
@@ -361,7 +375,7 @@ impl Store {
         prepared: Prepared,
         hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
     ) -> Result<(), CommitError> {
-        let not_written = |message: String| CommitError { published: false, message };
+        let not_written = CommitError::not_written;
         if self.found == Found::SafeMode {
             return Err(not_written("safe mode does not change your customisations".to_owned()));
         }
@@ -387,7 +401,7 @@ impl Store {
         })?;
         if now.as_deref().map(sha256_hex) != prepared.base || prepared.base != self.base {
             self.keep_all = true;
-            return Err(not_written(format!("{FILE} changed after this preview was made")));
+            return Err(CommitError::changed());
         }
 
         let new_digest = sha256_hex(&prepared.bytes);
@@ -397,7 +411,7 @@ impl Store {
             // Re-verify that the target version file in `versions/` is still present and intact under the lock.
             read_checked_version(&self.folder, &new_digest).map_err(not_written)?;
         } else if prepared.previous.as_deref() != Some(prior_digest.as_str()) {
-            return Err(not_written(format!("{FILE} changed after this preview was made")));
+            return Err(CommitError::changed());
         }
         // The version that is left behind, which an undo may find only in `overlay.json`.
         ensure_version(
@@ -451,6 +465,7 @@ impl Store {
             Ok(()) => Ok(()),
             Err(error) => Err(CommitError {
                 published: true,
+                changed: false,
                 message: format!(
                     "your customisations were saved and are in use, but may not survive a power cut: {}",
                     error.kind()
