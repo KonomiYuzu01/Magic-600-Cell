@@ -19,7 +19,7 @@ use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_editor::*;
 use c600_shell_host::overlay::*;
-use c600_shell_host::preview::m6h_preview_bind;
+use c600_shell_host::preview::{m6h_preview_bind, m6h_preview_state};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, previews, Shim};
@@ -259,6 +259,20 @@ impl Host {
     fn set_draft(&self, word: &[i32]) {
         // SAFETY: a live handle and `word.len()` readable letters.
         self.ok(unsafe { m6h_set_draft_word(self.host, word.as_ptr(), word.len()) }, "draft");
+    }
+
+    /// Pumps until the host's worker has computed the preview of a word that is too long for the call of its key.
+    fn computed(&self) {
+        loop {
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_preview_state(self.host) }, "preview state");
+            if self.answer().get("computing") == Some(&Value::Null) {
+                return;
+            }
+            std::thread::yield_now();
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) }, "pump");
+        }
     }
 }
 
@@ -507,6 +521,7 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     host.set_draft(&word(&ran));
     host.focus(M6H_FOCUS_EDITOR);
     let previewed = host.press(PREVIEW_KEY);
+    host.computed();
     host.focus(M6H_FOCUS_PUZZLE);
     assert_eq!(previewed.press, M6H_PRESS_NONE, "a preview changes no state");
     assert_eq!(previewed.engine_revision, before.engine_revision);

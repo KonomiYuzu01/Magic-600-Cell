@@ -480,6 +480,49 @@ fn twist_at(ctx: &Context, cap: usize, matrix: Mat4) -> Result<Twist, Refusal> {
     Twist::new(ctx, cap, matrix).map_err(|e| malformed("request", format!("the exact rotation failed its check: {e}")))
 }
 
+/// The pinned menu that a menu binding names, and the item that an M request names in it, or the refusal.
+fn pinned<'a>(
+    menu: Option<&'a Menu>,
+    binding: &Binding,
+    request: &Request,
+) -> Result<(&'a Menu, Option<usize>), Refusal> {
+    if binding.operation == Operation::MenuDrag && request.kind() == FormKind::Menu {
+        return Err(malformed("operation", "a drag takes a C or H request, not M"));
+    }
+    let pin = binding.menu.as_ref().expect("checked shape");
+    let menu = menu.ok_or_else(|| {
+        let message = "free mode pins no menu";
+        binding_mismatch("binding", MenuMismatch::FreeModePinsNoMenu, None, Some(&pin.set), message)
+    })?;
+    if let Some((differs, expected, held)) = first_digest_difference(menu, &pin.set, &pin.order) {
+        let message = "the binding names another menu set or order";
+        return Err(binding_mismatch("binding", differs, Some(&expected), Some(&held), message));
+    }
+    let Form::Menu { set, order, index } = &request.form else { return Ok((menu, None)) };
+    if let Some((differs, expected, held)) = first_digest_difference(menu, set, order) {
+        let message = "the M request names another menu set or order";
+        return Err(binding_mismatch("request", differs, Some(&expected), Some(&held), message));
+    }
+    let index = usize::try_from(*index).ok().filter(|&i| i < menu.items.len());
+    let index = index.ok_or_else(|| malformed("request.index", "the M index is outside the menu"))?;
+    Ok((menu, Some(index)))
+}
+
+/// The item of `menu` that a direct M request names, with every refusal that [`resolve`] has for such a request and
+/// without the twists at its cap, which take far longer to build. `None` for a request that names no item: only
+/// [`resolve`] judges it.
+pub fn named_item(menu: &Menu, binding: &Binding) -> Result<Option<usize>, Refusal> {
+    let request = Request::decode(&binding.request)?;
+    binding.check_shape()?;
+    if binding.cap as usize >= POLES {
+        return Err(malformed("cap", "the cap is a pole index 0..599"));
+    }
+    match &binding.operation {
+        Operation::Free { .. } => Ok(None),
+        Operation::MenuDirect | Operation::MenuDrag => Ok(pinned(Some(menu), binding, &request)?.1),
+    }
+}
+
 /// Resolves a request under its binding against the state's pinned menu (`None` in free mode). Every refusal leaves
 /// nothing chosen; a resolution is the exact rotation and its record.
 pub fn resolve(ctx: &Context, menu: Option<&Menu>, binding: &Binding) -> Result<Resolution, Refusal> {
@@ -525,28 +568,11 @@ pub fn resolve(ctx: &Context, menu: Option<&Menu>, binding: &Binding) -> Result<
         }
         Operation::MenuDirect | Operation::MenuDrag => {
             let drag = binding.operation == Operation::MenuDrag;
-            if drag && request.kind() == FormKind::Menu {
-                return Err(malformed("operation", "a drag takes a C or H request, not M"));
-            }
-            let pin = binding.menu.as_ref().expect("checked shape");
-            let menu = menu.ok_or_else(|| {
-                let message = "free mode pins no menu";
-                binding_mismatch("binding", MenuMismatch::FreeModePinsNoMenu, None, Some(&pin.set), message)
-            })?;
-            if let Some((differs, expected, held)) = first_digest_difference(menu, &pin.set, &pin.order) {
-                let message = "the binding names another menu set or order";
-                return Err(binding_mismatch("binding", differs, Some(&expected), Some(&held), message));
-            }
+            let (menu, named) = pinned(menu, binding, &request)?;
             let twists =
                 menu.for_cap(ctx, cap).map_err(|e| malformed("menu", format!("the pinned menu at the cap: {e}")))?;
             count_chooser_run();
-            if let Form::Menu { set, order, index } = &request.form {
-                if let Some((differs, expected, held)) = first_digest_difference(menu, set, order) {
-                    let message = "the M request names another menu set or order";
-                    return Err(binding_mismatch("request", differs, Some(&expected), Some(&held), message));
-                }
-                let index = usize::try_from(*index).ok().filter(|&i| i < twists.len());
-                let index = index.ok_or_else(|| malformed("request.index", "the M index is outside the menu"))?;
+            if let Some(index) = named {
                 return Ok(done(Choice::MenuDirect { index }, twists[index].clone()));
             }
             let matrix = request.matrix(ctx, cap).expect("a C or H request");

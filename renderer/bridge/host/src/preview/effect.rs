@@ -12,7 +12,7 @@
 
 use std::sync::OnceLock;
 
-use c600_command::CommandLayer;
+use c600_command::{CommandLayer, Preview, WordPreview};
 use c600_display::array::Array;
 use c600_display::jumble::{self, approximate, SweptPlane};
 use c600_display::plan::PosedInput;
@@ -23,6 +23,9 @@ use c600_jumble::twist::Twist;
 use c600_jumble::Context as Exact;
 use c600_kernel::Kernel;
 use c600_session::JournalStore;
+
+/// After how many positions the search for their rotations may stop: about 3 ms of it.
+const PACE: usize = 1000;
 
 /// The rotation of every position that an effect moves, in the order of the positions.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +39,16 @@ impl Rotations {
     /// every other sticker where it is. An effect that no rotations give is refused with the first position that has
     /// none.
     pub fn of(exact: &Exact, source: &[i32], destination: &[i32]) -> Result<Rotations, String> {
+        Ok(Rotations::of_while(exact, source, destination, &mut || true)?.expect("nothing stops it"))
+    }
+
+    /// [`Rotations::of`], which asks `go_on` before every [`PACE`] positions; `None` once it says no.
+    pub(crate) fn of_while(
+        exact: &Exact,
+        source: &[i32],
+        destination: &[i32],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Rotations>, String> {
         let tables = levels::tables(exact).map_err(|error| error.to_string())?;
         let slot_piece = &exact.model.slot_piece;
         let mut to: Vec<u32> = (0..NS as u32).collect();
@@ -49,7 +62,10 @@ impl Rotations {
         }
         let mut stabilisers: Vec<Option<Vec<u16>>> = vec![None; exact.regions.reps.len()];
         let mut moved = Vec::new();
-        for p in (0..NP).filter(|&p| moves[p]) {
+        for (n, p) in (0..NP).filter(|&p| moves[p]).enumerate() {
+            if n % PACE == 0 && !go_on() {
+                return Ok(None);
+            }
             let slots = tables.slots(p);
             let q = slot_piece[to[slots[0] as usize] as usize] as usize;
             let ((orbit, from), (reached, into)) = (exact.regions.rep_of(p), exact.regions.rep_of(q));
@@ -75,7 +91,7 @@ impl Rotations {
             }
             moved.push((p as u32, found.ok_or_else(missing)?));
         }
-        Ok(Rotations { moved })
+        Ok(Some(Rotations { moved }))
     }
 
     /// (position, element of K⁺) of every position the effect moves, ascending.
@@ -171,14 +187,26 @@ pub(crate) struct Session<'a> {
     pub(crate) layer: &'a CommandLayer<JournalStore>,
 }
 
-impl Session<'_> {
+/// A preview of either kind.
+#[derive(Clone, Copy)]
+pub(crate) enum Built<'a> {
+    Retained(&'a Preview),
+    Word(&'a WordPreview),
+}
+
+impl<'a> Session<'a> {
+    /// The pending preview.
+    pub(crate) fn built(&self) -> Result<Built<'a>, String> {
+        let retained = self.layer.preview().map(Built::Retained);
+        retained.or(self.layer.word_preview().map(Built::Word)).ok_or_else(|| "no preview is pending".to_owned())
+    }
+
     /// How many letters the pending preview has.
     pub(crate) fn letters(&self) -> Result<usize, String> {
-        match (self.layer.preview(), self.layer.word_preview()) {
-            (Some(preview), _) => Ok(preview.effect.primitive_count),
-            (_, Some(preview)) => Ok(preview.word.len()),
-            _ => Err("no preview is pending".to_owned()),
-        }
+        Ok(match self.built()? {
+            Built::Retained(preview) => preview.effect.primitive_count,
+            Built::Word(preview) => preview.word.len(),
+        })
     }
 
     /// The twist of the pending preview's letter `index`.
@@ -235,16 +263,16 @@ impl At {
         }
     }
 
-    /// The pieces of the 35 orbits that end elsewhere than the preview starts, one byte each.
-    pub(crate) fn moved(&self, session: Session<'_>) -> Vec<u8> {
-        match (self, session.layer.word_preview()) {
+    /// The pieces of the 35 orbits that end elsewhere than the preview `built` starts, one byte each.
+    pub(crate) fn moved(&self, exact: &Exact, built: Built<'_>) -> Vec<u8> {
+        match (self, built) {
             (At::Turned(rotations), _) => rotations.mask(),
-            (At::Posed(state), Some(word)) => {
-                let orbit = &session.exact.model.orbit_id;
+            (At::Posed(state), Built::Word(word)) => {
+                let orbit = &exact.model.orbit_id;
                 let moves = |p: usize| orbit[p] >= 0 && state.pose_of(p) != word.start().pose_of(p);
                 (0..NP).map(|p| u8::from(moves(p))).collect()
             }
-            (At::Posed(_), None) => vec![0; NP],
+            (At::Posed(_), Built::Retained(_)) => vec![0; NP],
         }
     }
 
@@ -264,5 +292,36 @@ impl At {
             }
         };
         Ok((plane, carried))
+    }
+}
+
+/// A preview at its end as the core draws it. It reads the preview and the exact model alone, so the worker that computed
+/// a long word makes its picture too ([`crate::computing`]).
+pub(crate) struct Whole {
+    pub(crate) at: At,
+    pub(crate) moved: Vec<u8>,
+    pub(crate) pose: PosedInput,
+}
+
+impl Whole {
+    /// The picture of `built`; `None` once `go_on` says no.
+    pub(crate) fn of(
+        exact: &Exact,
+        built: Built<'_>,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Whole>, String> {
+        let at = match built {
+            Built::Retained(preview) => {
+                let (source, destination) = (preview.effect.source(), preview.effect.destination());
+                let Some(rotations) = Rotations::of_while(exact, source, destination, go_on)? else { return Ok(None) };
+                At::Turned(rotations)
+            }
+            Built::Word(word) => At::Posed(word.end().clone()),
+        };
+        if !go_on() {
+            return Ok(None);
+        }
+        let moved = at.moved(exact, built);
+        Ok(Some(Whole { pose: at.posed(exact)?, moved, at }))
     }
 }
