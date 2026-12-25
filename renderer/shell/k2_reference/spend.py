@@ -129,7 +129,10 @@ class Damaged(Refused):
 
 
 class NoReply(Exception):
-    """The connection lost the request or its reply, for certain. Only a transport or a `count` raises it, never the ledger."""
+    """The connection lost the request or its reply, for certain. Only a transport or a `count` raises it, never the ledger. `send`
+    sets `sent` where the request had left and stays reserved; a lost count has cost and reserved nothing."""
+
+    sent = False
 
 
 def price(model: str) -> dict[str, int]:
@@ -620,8 +623,9 @@ class Ledger:
                       "unit_stopped": unit_stopped,
                       "run_stopped": f"{name} used more than its reservation" if over else None}
             self._append(record, books)
-        return {"usd": nano / USD, "stop": record["run_stopped"] or record["unit_stopped"],
-                "scope": "run" if record["run_stopped"] else "unit" if record["unit_stopped"] else None}
+        # The strongest stop, one that was on the books before this reply included.
+        run, one = books.stopped or record["run_stopped"], books.units[row["unit"]]["stopped"] or unit_stopped
+        return {"usd": nano / USD, "stop": run or one, "scope": "run" if run else "unit" if one else None}
 
     def status(self, readonly: bool = False) -> dict:
         if readonly:
@@ -639,8 +643,8 @@ class Ledger:
 def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], count: Callable[[dict], int] | None = None,
          credit_left: str | int | None = None) -> tuple[dict, dict]:
     """Sends one request of `unit`, or raises `Refused`, and answers the reply and {"usd", "stop", "scope"}: `stop` says why the
-    "unit" or the whole "run" ends here, and `scope` which of the two. `transport` gets the bytes to send and answers the SHA-256
-    of what it sent and the reply as a dict. `send` cannot observe retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic
+    "unit" or the whole "run" ends here, also if another reply had stopped it before, and `scope` which of the two. `transport`
+    gets the bytes to send and answers the SHA-256 of what it sent and the reply as a dict. `send` cannot observe retries inside `transport`: `transport` MUST send the bytes at most once, with SDK automatic
     retries off and no manual retry on time-out, 429, 5xx or connection error, or real spend can exceed the ledger and cap.
     `count` gets the same body and answers its counted tokens. `credit_left` is a fresh finite non-negative reading of what
     the account still holds, in dollars, when that is less than the cap leaves (already reflecting settled spend). Whatever
@@ -650,7 +654,12 @@ def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], 
     payload, asked = authorized(body)
     counted = None
     if count is not None:
-        counted = count(json.loads(payload))
+        try:
+            counted = count(json.loads(payload))
+        except NoReply:
+            raise
+        except Exception as error:
+            raise Refused(f"the count failed, and nothing was sent: {error!r}") from error
         if not whole(counted, MAX_TOKENS) or not counted:
             raise Refused("a count is a positive whole number")
     ledger = Ledger()
@@ -658,7 +667,11 @@ def send(unit: str, body: dict, transport: Callable[[bytes], tuple[str, dict]], 
         name = ledger._reserve(unit, payload, asked, counted, credit_left)
     except OSError as error:
         raise Damaged(f"the ledger failed before the request, and nothing was sent: {error!r}") from error
-    answer = transport(payload)
+    try:
+        answer = transport(payload)
+    except NoReply as lost:
+        lost.sent = True
+        raise
     try:
         booked = ledger._settle(name, answer)
     except Refused as error:

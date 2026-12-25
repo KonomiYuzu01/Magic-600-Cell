@@ -1380,6 +1380,40 @@ class Spending(unittest.TestCase):
         booked = spend.send("run1/M3/1", body(10_000), Api(usage(written=20_000, output=10)))[1]  # no cache read, and too much
         self.assertEqual((booked["stop"], booked["scope"]), ("r2 used more than its reservation", "run"))
 
+    def test_an_open_request_gets_a_stop_that_came_before_its_reply(self):
+        miss, hit = usage(written=100, output=10), usage(written=100, read=100, output=10)
+        for unit, counts, own, stop, scope in (
+                ("run1/M6/1", usage(written=20_000, output=10), hit, "r3 used more than its reservation", "run"),
+                ("run1/M3/1", miss, hit, "no cache read from the second request on", "unit"),
+                ("run1/M6/1", miss, hit, None, None),  # what happens in another unit stays there
+                ("run1/M6/1", usage(written=20_000, output=10), miss, "r3 used more than its reservation", "run")):
+            with self.subTest(unit=unit, scope=scope):
+                self.fresh()
+                spend.send("run1/M3/1", body(10_000), Api(miss))
+
+                def transport(payload):  # the other request is sent and settled while this one is open
+                    spend.send(unit, body(10_000, unit=unit), Api(counts))
+                    return Api(own)(payload)
+                booked = spend.send("run1/M3/1", body(10_000), transport)[1]
+                self.assertEqual((booked["stop"], booked["scope"]), (stop, scope))
+                status = self.ledger.status()
+                self.assertEqual((status["open"], len(self.path.read_bytes().splitlines())), ([], 7))  # the head and three pairs
+
+    def test_a_count_that_fails_has_sent_and_reserved_nothing(self):
+        for error, kind in ((spend.NoReply("429"), spend.NoReply), (OSError(), spend.Refused), (KeyError("x"), spend.Refused)):
+            def count(asked, error=error):
+                raise error
+            api = Api()
+            with self.assertRaises(kind) as caught:
+                spend.send("run1/M3/1", body(10_000), api, count)
+            self.assertEqual((api.sent, caught.exception.sent, self.ledger.status()["open"]), ([], False, []))
+
+        def transport(payload):
+            raise spend.NoReply("reset")
+        with self.assertRaises(spend.NoReply) as caught:
+            spend.send("run1/M3/1", body(10_000), transport, lambda asked: 5_000)
+        self.assertEqual((caught.exception.sent, self.ledger.status()["open"]), (True, ["r1"]))
+
     def test_a_failure_of_the_ledgers_files_is_never_a_lost_request(self):
         def failing(real, late):
             def call(*given, **named):

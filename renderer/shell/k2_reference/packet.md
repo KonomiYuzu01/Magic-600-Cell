@@ -90,13 +90,27 @@ sends anything. `screen.py` holds the exact form.
 - A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit.
 - A cut-off reply runs nothing and costs a decision, and so does one that broke the schema. A request that the connection lost
   for certain (`NoReply`) costs no decision and keeps its reservation: the driver asks again after 30, 60 and 90 seconds, and
-  the fourth loss in a row ends the unit. A failure of the ledger is never a lost request. Each request ends with the limits
-  that hold when it is sent, as a new message and never as a change of an earlier one.
-- A private command name may be given only while it is visible at the moment when the action is sent. Earlier screens stay in
-  the conversation and give no lasting right. A unit that has used up a limit ends without an extra `finish` turn, and a valid
-  `finish` on the last decision counts.
+  the fourth loss in a row ends the unit. A lost token count has reserved nothing. A failure of the ledger is never a lost
+  request. Each request ends with the limits that hold when it is sent, as a new message and never as a change of an earlier
+  one.
+- An action is bound to the screen that the solver was shown. If its target is another one at the moment of input (the control
+  with its pane, role, text, box and state, and for a key the topmost pane and the focus), nothing is sent, the list ends and
+  the solver gets the new screen. An input is never retried by the driver.
+- Controls with the same text in one pane are numbered in reading order, as in `(2 of 3)`. The pane of a document has its kind
+  and number as label, and the name of its file only if the solver may know it.
+- A private command name may be given only while it is visible at the moment when the action is sent, in another row than the
+  field that gets it. Earlier screens stay in the conversation and give no lasting right. Pasted text counts as typed text, and
+  what the fields of a pane hold is checked again before Enter or a button submits it. A file is the solver's own once its save
+  is confirmed by a receipt; the list that the program shows gives no permission.
+- One guard looks at everything that the driver has written, on the whole conversation right before it is sent. The solver's own
+  replies are sent back unchanged and unguarded: they tell the solver nothing new.
+- A screen names its position in the journal. The driver shows it only after it has read the journal up to exactly there and
+  the two agree.
+- A unit that has used up a limit ends without an extra `finish` turn, and a valid `finish` on the last decision counts. It
+  counts only after one more look at the window.
 - Provisional until the measured unit, and then frozen: 1,000 Unicode code points in one `type`, three lost requests in a row
-  survived, and the pauses above. Every pause, request and operation of the window ends with the unit's time.
+  survived, and the pauses above. Every pause, request and operation of the window ends with the unit's time. Cleaning up has
+  60 seconds of its own, and sends nothing but key releases and the close.
 - A reply with `stop_reason: "schema_enforcement_failed"` settles its usage in `spend.py`; the driver throws such a reply away
   and runs none of its tools, and any resend is a new request with its own reservation.
 - A refusal by the model is an infrastructure failure, and no other model takes over.
@@ -113,11 +127,12 @@ rewritten. Raw logs stay private; a public table holds no paths, screenshots or 
 
 ## 6. Stop rules
 
-- A unit stops at `finish`, at a limit, on a crash, on an unclear commit (journal and UI state disagree after a timeout) or on
-  lost isolation (access outside the unit's own session).
+- A unit stops at `finish`, at a limit, on a crash (also an exit that no input of the solver brought), on an unclear commit
+  (journal and UI state disagree after a timeout or a lost input) or on lost isolation (access outside the unit's own session).
 - The run stops on a boundary breach (disallowed file/process access), sample data, a wrong identity (manifest mismatch),
-  damaged evidence (corrupt log or digest), leaked private data, a failure of the ledger or of the channel, a key that stays
-  down, a program that does not end, or a person's interruption.
+  damaged evidence (corrupt log or digest, a log that cannot be written, a malformed receipt, a screen that does not agree with
+  its journal), leaked private data, a failure of the ledger or of the channel, a key that stays down, a program that does not
+  end, or a person's interruption. What a reply cost, and what the ledger stops, counts before the reply is logged.
 - A refusal solely because the next request exceeds the unit cap ends that unit. A confirmed cache miss ends that unit. Every
   other reservation refusal, unbookable reply or exceeded reservation ends the run.
 - Every scheduled unit stays in the count; a stopped one counts as failed until its class is proven.
@@ -184,7 +199,8 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
   for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body, a `transport` and a `count`. It refuses a body
   with a field or value that has no price in `spend.BODY`, reserves the worst case, hands the bytes to the transport once and
   books the returned usage. It answers the reply, `stop`, which says why something ends here, and `scope`, which says whether
-  that is the unit or the run; the driver obeys it before it looks at the reply. `Refused` means that nothing was sent, or,
+  that is the unit or the run, the strongest stop on the books included; the driver obeys it before it looks at the reply.
+  `Refused` means that nothing was sent, or,
   when it says so, that the reply cannot be booked: then the request stays reserved and the run is over. Of all refusals only
   `UnitCap` ends no more than the unit.
 - `spend.py` cannot detect retries inside `transport`: `transport` MUST send the bytes to `POST /v1/messages` at most once,
