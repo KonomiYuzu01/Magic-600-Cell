@@ -1,10 +1,10 @@
 # The solver's messages, the same for all units
 
-The driver sends the text between the markers and nothing else of this file. The driver fills the three placeholders:
+The driver sends the text between the markers and nothing else of this file. The prompt is the system prompt in both channels,
+and the first message with a picture is that of the window with what is left of the limits. The driver fills the three placeholders:
 `{brief}` is `task["brief"]` from `check.solver_view(task)` followed by any `named` entries (`key: value` lines from the
-fixture generator); `{cards of your level}` is the public help cards and glossary entries for `task["level"]` (from the
-program's public help bundle, whose level extractor does not exist yet); and `{n}` is the number of pre-existing entries in
-the start state's move history (not the layout history).
+fixture generator); `{cards of your level}` is the public help cards and glossary entries for `task["level"]`, taken out by
+`cards.py`; and `{n}` is the number of pre-existing entries in the start state's move history (not the layout history).
 
 ## The prompt
 
@@ -20,3 +20,48 @@ may stop at any time. If something is unclear, say what you wanted, what you tri
 <!-- reminder:start -->
 Use `act` or `finish`.
 <!-- reminder:end -->
+
+## The first words of a new conversation, when a paused unit goes on
+
+Only a unit that may be paused has them. `{note}` is the solver's own last `note`, whole, or "None." if it kept none.
+
+<!-- continued:start -->
+You began this work in an earlier conversation, which you no longer have. The program is open again on the same session, with all that you
+did and saved in it. What you did last may have arrived or not: look before you go on. Your last note to yourself: {note}
+<!-- continued:end -->
+
+## The entry: the prompt of the free time before the tasks
+
+It is a conversation of its own, on a copy of the same session, and it is the same for every level but for the cards.
+
+<!-- entry:start -->
+You have just opened a desktop program for a twisty puzzle. What you know: {cards of your level}. Nobody has given you a task, and there is
+nothing that you have to reach. Do what you would do if you had come to this program by yourself. Use only the program's window, through the
+actions listed. You may stop at any time. When you have done what you wanted, use `finish` and state what you see.
+<!-- entry:end -->
+
+## The first message of the subscription's channel
+
+Its client shows its tools only when a conversation has begun. This turn comes before the first picture, and nothing of it counts.
+
+<!-- greeting:start -->
+The first picture comes with the next message. Answer this one with the word "ready", and use no tool.
+<!-- greeting:end -->
+
+## The questions about how the program feels
+
+They come after the entry or the task has ended, when nothing can be done any more: first about each of its fixed moments, with the picture of
+that moment, and then about all of it. Each is one of the first two texts with the third behind it. The answers go into the evidence and
+nowhere else.
+
+<!-- moment:start -->
+The picture shows the window at one moment of what you have just done.
+<!-- moment:end -->
+
+<!-- whole:start -->
+This is about all that you have just done.
+<!-- whole:end -->
+
+<!-- questions:start -->
+Answer in words, and use no tool. What did you expect? What happened? How was it? What would you do now?
+<!-- questions:end -->

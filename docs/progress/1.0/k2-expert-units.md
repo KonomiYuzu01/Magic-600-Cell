@@ -56,7 +56,9 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
    shown, and the decision to commit would not be the solver's.
 2. What it learned on one orbit it carries to the next inside the program, with its own scripts, keys and layouts. The report gives the
    number of inputs and the time for every orbit, so that it shows whether this grows easier.
-3. The run ends with the whole puzzle exactly solved, checked on all 259,800 stickers.
+3. The run ends with the whole puzzle exactly solved, checked on all 259,800 stickers. The time and the number of twists at which the colours alone
+   were restored, if that came earlier, are written down beside the result and count for nothing (owner, 25 December 2026:
+   [decision](../../wiki/decisions/owner-decisions-2026-12-25-solved-by-labels.md)).
 4. The total time is a person's time for every input, for reading every preview once, for the plan and for writing and correcting the
    scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person".
 
