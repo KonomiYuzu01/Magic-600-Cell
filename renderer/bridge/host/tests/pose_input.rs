@@ -38,7 +38,7 @@ use c600_shell_host::panels::record::{
     chart_token_table, decode, decode_canonical, resolve_columns, validate, ExactNumber, ObjectKind, ResolvedLink,
     RowStatus, SubjectBounds, ViewLayout,
 };
-use c600_shell_host::results::{M6H_JOB_RESEARCH, M6H_JOB_VIEW};
+use c600_shell_host::results::M6H_JOB_VIEW;
 use c600_shell_host::VIEW_LIMITS;
 
 fn repo() -> PathBuf {
@@ -1424,16 +1424,6 @@ fn free_marks_and_end_marks_are_picked_where_the_publication_puts_them() {
     assert_eq!(target(&hits[1]), SelectionTarget::ProgramRow { row: end.row });
 }
 
-/// A request whose computation takes seconds unless it is stopped.
-fn long_request(s: &Setup) -> PoseTreeRequest {
-    let cap0 = s.menu_ia.for_cap(&s.ctx, 0).unwrap();
-    let there = cap0.iter().find(|t| t.kidx.is_none()).unwrap();
-    let back = cap0.iter().find(|t| matmul(&t.matrix, &there.matrix) == identity4()).unwrap();
-    let word = (0..MAX_PREFIXES - 1).map(|i| if i % 2 == 0 { there.clone() } else { back.clone() }).collect();
-    let start = State::new(Some(s.menu_ia.clone()));
-    PoseTreeRequest { piece: 0, word, start, factor: TreeFactor::Left, eval_budget: None }
-}
-
 fn short_request(s: &Setup, piece: usize) -> PoseTreeRequest {
     let word = vec![ia_twist(s, 0, 0); 3].into();
     let start = State::new(Some(s.menu_ia.clone()));
@@ -1449,85 +1439,6 @@ fn wait_until<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
         assert!(Instant::now() < until, "{what} did not come");
         std::thread::sleep(Duration::from_millis(2));
     }
-}
-
-/// The slot answers each request once, whether it is replaced while it runs or waits, cancelled while it runs or
-/// waits, done, refused or closed, and it lists it under the number and the owner that the caller gave.
-#[test]
-fn every_request_gets_exactly_one_answer() {
-    let s = setup();
-    let jobs = PoseTreeJobs::new(Arc::clone(&s.ctx), M6H_JOB_VIEW);
-    let runs = |job| {
-        wait_until("the running job", || jobs.jobs().iter().any(|r| (r.job, r.running) == (job, true)).then_some(()))
-    };
-    let said = |answer: Option<PoseTreeAnswer>| match answer {
-        Some(PoseTreeAnswer::Ready(done)) => format!("{} ready", done.job),
-        Some(PoseTreeAnswer::Refused { job, refusal }) => format!("{job} {}", refusal.code()),
-        Some(PoseTreeAnswer::Cancelled { job }) => format!("{job} cancelled"),
-        Some(PoseTreeAnswer::Replaced { job, by }) => format!("{job} replaced by {by}"),
-        None => "none".into(),
-    };
-    let next = |job| said(Some(wait_until(&format!("the answer of {job}"), || jobs.take_answer())));
-
-    assert_eq!(said(jobs.submit(40, long_request(s)).unwrap()), "none");
-    runs(40);
-    assert_eq!(said(jobs.submit(7, long_request(s)).unwrap()), "40 replaced by 7", "a running one");
-    let rows = jobs.jobs();
-    let row = rows.last().unwrap();
-    assert_eq!((row.owner, row.job, row.command.as_str()), (M6H_JOB_VIEW, 7, "pose_tree/7"));
-    assert!(!jobs.cancel(40), "a replaced one has its answer");
-    runs(7);
-    assert!(jobs.cancel(7) && !jobs.cancel(7) && !jobs.cancel(8), "a running one is cancelled once");
-    assert_eq!(next(7), "7 cancelled");
-
-    assert_eq!(said(jobs.submit(8, long_request(s)).unwrap()), "none");
-    runs(8);
-    assert!(jobs.cancel(8));
-    assert_eq!(said(jobs.submit(9, short_request(s, 0)).unwrap()), "8 cancelled", "not replaced: it was cancelled");
-    assert_eq!(next(9), "9 ready");
-    assert!(!jobs.cancel(9) && jobs.take_answer().is_none());
-
-    assert_eq!(said(jobs.submit(10, short_request(s, NP)).unwrap()), "none");
-    assert_eq!(next(10), "10 pose_input:invalid_piece");
-    assert_eq!(said(jobs.submit(11, short_request(s, 0)).unwrap()), "none");
-    wait_until("the end of 11", || jobs.jobs().is_empty().then_some(()));
-    assert_eq!(said(jobs.submit(12, long_request(s)).unwrap()), "11 ready", "an answer nobody took is not lost");
-    runs(12);
-    assert_eq!(said(jobs.close()), "12 cancelled");
-}
-
-/// A waiting request is replaced or cancelled at once, although the one before it still winds down.
-#[test]
-fn a_waiting_request_is_answered_without_waiting() {
-    let s = setup();
-    let jobs = PoseTreeJobs::new(Arc::clone(&s.ctx), M6H_JOB_VIEW);
-    let mut answers = Vec::new();
-    for job in 1..=50 {
-        answers.extend(jobs.submit(job, long_request(s)).unwrap());
-    }
-    assert!(jobs.cancel(50));
-    answers.push(wait_until("the last answer", || jobs.take_answer()));
-    assert_eq!(answers.iter().map(PoseTreeAnswer::job).collect::<Vec<_>>(), (1..=50).collect::<Vec<_>>());
-    assert!(matches!(answers.pop(), Some(PoseTreeAnswer::Cancelled { job: 50 })));
-    assert!(answers.iter().all(|a| matches!(a, PoseTreeAnswer::Replaced { job, by } if *by == job + 1)));
-    assert!(jobs.close().is_none(), "every answer was taken");
-}
-
-/// The host's job list knows a job by its owner and number, so the slot takes both from the caller and refuses a
-/// number that it still holds. That refusal is the answer; the job that has the number goes on.
-#[test]
-fn the_caller_gives_the_number_and_the_owner() {
-    let s = setup();
-    let (views, research) =
-        (PoseTreeJobs::new(s.ctx.clone(), M6H_JOB_VIEW), PoseTreeJobs::new(s.ctx.clone(), M6H_JOB_RESEARCH));
-    views.submit(501, long_request(s)).unwrap();
-    research.submit(90, long_request(s)).unwrap();
-    let key = |jobs: &PoseTreeJobs| jobs.jobs().iter().map(|r| (r.owner, r.job)).collect::<Vec<_>>();
-    assert_eq!((key(&views), key(&research)), (vec![(M6H_JOB_VIEW, 501)], vec![(M6H_JOB_RESEARCH, 90)]));
-    let refused = views.submit(501, short_request(s, 0)).unwrap_err();
-    assert_eq!(refused, PoseInputRefusal::JobNumberInUse { job: 501 });
-    assert_eq!(key(&views), [(M6H_JOB_VIEW, 501)]);
-    assert!(matches!(views.close(), Some(PoseTreeAnswer::Cancelled { job: 501 })));
 }
 
 /// A computation that panics is a refusal of its request, and the slot goes on to the next one.
