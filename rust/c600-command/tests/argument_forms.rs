@@ -371,6 +371,54 @@ fn an_overlay_rows_forms_come_before_a_stale_revision() {
     assert_eq!(f.take_all(), [("tool.forms".to_owned(), args(599, &current, "draft"))]);
 }
 
+/// The types of the rows that change the customisations are closed (K2's C2): a reference has exactly its three fields, a
+/// density is one of the product's words, and a list of key edits has a bounded length and only known fields.
+#[test]
+fn the_customisations_arguments_have_closed_forms() {
+    let mut f = fixture(&[]);
+    let digest = "a".repeat(64);
+    let good = [
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0}}"#)),
+        ("CheckedBindingsRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0}}"#)),
+        ("KeymapRevisionRef", format!(r#"{{"digest": "{digest}", "revision": 0}}"#)),
+        ("DensityPresetId", r#""compact""#.to_owned()),
+        ("ThemeFamilyId", r#""dawn""#.to_owned()),
+        ("ThemeSeedKnobs", r#"{"chroma": 1000000}"#.to_owned()),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "global", "target": "filter.open"}]"#.to_owned()),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "global"}]"#.to_owned()),
+    ];
+    let edits = format!("[{}]", [r#"{"chord": "F8", "context": "global"}"#; 65].join(", "));
+    let bad = [
+        ("LayoutRef", r#""wide""#.to_owned()),
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": 1}}"#)),
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": -1, "revision": 0}}"#)),
+        ("LayoutRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0, "confirm": true}}"#)),
+        ("CheckedBindingsRef", r#"{"digest": "a", "id": 1, "revision": 0}"#.to_owned()),
+        ("KeymapRevisionRef", format!(r#"{{"digest": "{digest}", "id": 1, "revision": 0}}"#)),
+        ("DensityPresetId", r#""tiny""#.to_owned()),
+        ("ThemeFamilyId", r#""Dawn light""#.to_owned()),
+        ("ThemeSeedKnobs", "{}".to_owned()),
+        ("ThemeSeedKnobs", r#"{"chroma": "1"}"#.to_owned()),
+        ("BindingEdits", "[]".to_owned()),
+        ("BindingEdits", edits),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "anywhere"}]"#.to_owned()),
+        ("BindingEdits", r#"[{"chord": "F8", "context": "global", "args": {}}]"#.to_owned()),
+    ];
+    let cases = good.iter().map(|case| (case, true)).chain(bad.iter().map(|case| (case, false)));
+    for (n, ((ty, value), formed)) in cases.enumerate() {
+        let row = format!("tool.form{n}");
+        f.layer.register_overlay(&row, Kind::Query, &[("value", *ty)], overlay("forms")).unwrap();
+        let receipt = f.invoke(&row, json::object([("value", parse(value))]));
+        match formed {
+            true => assert!(running(&receipt), "{ty} {value}: {:?}", receipt.status),
+            false => assert_eq!(refusal(&receipt), code::ARGUMENT_FORM, "{ty} {value}"),
+        }
+        if let Some(job) = f.layer.take_program_job() {
+            f.layer.finish_program_job(job.job, Ok(Value::Null)).unwrap();
+        }
+    }
+}
+
 /// None of these layer rows takes an optional argument, so every argument their arms read was given. (`recording.play`,
 /// the layer's own since LP4-9, takes `from: Nat?`, which its arm reads as optional: `an_optional_argument_may_be_left_out`.)
 #[test]

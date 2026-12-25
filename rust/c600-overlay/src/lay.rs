@@ -21,9 +21,9 @@ use crate::read::number;
 pub const KEPT_ROWS: [&str; 2] = ["command.find", "settings.show"];
 
 /// The keyboard layouts that the session's router declares.
-const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
+pub(crate) const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
 
-const GLOBAL: &str = "global";
+pub(crate) const GLOBAL: &str = "global";
 
 /// An entry of the overlay that is not in force, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,7 +232,7 @@ fn route(
 
 /// The router's chord of a key as the design key map names it: `Ctrl+Shift+Z` is `Ctrl+Shift+KeyZ`. None for a key
 /// that the window does not know, for a modifier out of its order and for a name that only the router uses.
-fn chord(name: &str) -> Option<Chord> {
+pub(crate) fn chord(name: &str) -> Option<Chord> {
     let mut key = name;
     let mut held = |modifier: &str| {
         let rest = key.strip_prefix(modifier);

@@ -1,0 +1,576 @@
+//! A solver's customisation as one confirmed step of the layout history (K2's package C2; draft).
+//!
+//! A script stages a list of closed [`Operation`]s and nothing else. The host's planner (`c600-overlay`) turns the list
+//! into one [`Change`] of the customisation overlay and stages it in the layer
+//! ([`CommandLayer::stage_customisation`](crate::CommandLayer::stage_customisation)), which chooses the row and its
+//! arguments: a list with one change uses that change's own row, edits of keys use `keymap.edit`, and everything else
+//! is one `work.layout.set`. The solver's own press then does two things in the host: it approves the staged change
+//! ([`CommandLayer::approve_customisation`](crate::CommandLayer::approve_customisation)) and invokes the row.
+//!
+//! - The nine rows of [`CUSTOMISATION_ROWS`] are the layer's own while no entry serves them. No run invokes one, a
+//!   playback waits at one, and the `confirm` argument alone is no consent: the approval is held by the host, names one
+//!   staged change by its [`Reference`] and is spent by the first invocation of any of the nine rows, whatever its
+//!   answer is.
+//! - An invocation is refused, writing nothing, when nothing is staged (`KN5:input.row_not_built`), when no approval is
+//!   held (`KN5:input.confirmation_required`), and when it is not the staged row with the staged arguments, or the
+//!   epoch, the change record or the overlay in force changed since (`KN5:stale.revision_changed`).
+//! - An admitted change is one workspace transaction with `confirm: true` that writes the one record
+//!   [`OVERLAY_RECORD`]: the whole value of each part of the overlay that changes, before and after, and the content
+//!   digests of the overlay it leads from and to. Names under `overlay/` are this record's: no other row, job or stored
+//!   transaction writes one.
+//! - `layout.undo` and `layout.redo` step it like any other step of the layout history. They are refused unless the
+//!   overlay in force is one of the change's own two, so an older session never steps over a newer customisation.
+//! - The layer writes no overlay file. The host publishes a step after it is durable
+//!   ([`CommandLayer::take_overlay_step`](crate::CommandLayer::take_overlay_step)). A reopen rebuilds the history and
+//!   gives the host nothing to publish; [`CommandLayer::overlay_step`](crate::CommandLayer::overlay_step) tells it the
+//!   last step, to compare with the file.
+
+use std::collections::BTreeMap;
+
+use c600_kernel::json::{self, Value};
+
+use crate::receipt::{code, digest, Error};
+use crate::store::{Transaction, TransactionKind};
+use crate::table::Row;
+use crate::workspace::{RecordValue, RecordWrite};
+
+pub const LAYOUT_SET_ROW: &str = "work.layout.set";
+pub const LAYOUT_RESET_ROW: &str = "work.layout.reset";
+pub const DENSITY_ROW: &str = "density.preset.set";
+pub const THEME_ROW: &str = "theme.select";
+pub const THEME_TUNE_ROW: &str = "theme.tune";
+pub const KEYMAP_EDIT_ROW: &str = "keymap.edit";
+pub const KEYMAP_DEFAULTS_ROW: &str = "keymap.defaults";
+pub const KEYMAP_NAME_ROW: &str = "keymap.name";
+pub const KEYMAP_SAVE_ROW: &str = "keymap.save";
+
+/// The stored rows that the layer runs itself while no entry serves them.
+pub const CUSTOMISATION_ROWS: [&str; 9] = [
+    LAYOUT_SET_ROW,
+    LAYOUT_RESET_ROW,
+    DENSITY_ROW,
+    THEME_ROW,
+    THEME_TUNE_ROW,
+    KEYMAP_EDIT_ROW,
+    KEYMAP_DEFAULTS_ROW,
+    KEYMAP_NAME_ROW,
+    KEYMAP_SAVE_ROW,
+];
+
+/// The prefix of the record names a customisation reserves.
+pub const OVERLAY_PREFIX: &str = "overlay/";
+/// The record that holds the last customisation.
+pub const OVERLAY_RECORD: &str = "overlay/change";
+/// The provenance block of the record: the solver's own confirmation wrote it.
+pub const OVERLAY_PROVENANCE: &str = "overlay.change";
+/// The format of the record's payload.
+pub const CHANGE_FORMAT: &str = "overlay-change-1";
+/// The most operations of one change.
+pub const OPERATIONS: usize = 64;
+/// The density presets.
+pub const DENSITIES: [&str; 3] = ["compact", "default", "comfortable"];
+/// The places a key is bound in, as the design key map has them.
+pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor", "preview"];
+/// The longest text of an operation, in characters.
+const MAX_TEXT: usize = 128;
+
+/// The parts of the overlay that a change may hold, and the window's layout in use, which no file keeps.
+const KEYMAP: &str = "keymap";
+const LAYOUT: &str = "layout";
+const LAYOUTS: &str = "layouts";
+const THEME: &str = "theme";
+
+/// Whether the layer runs `row` itself: one of the nine rows that no entry serves.
+pub(crate) fn native(row: &Row) -> bool {
+    row.overlay.is_none() && CUSTOMISATION_ROWS.contains(&row.id.as_str())
+}
+
+/// One change that a script asks for, in its closed form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Operation {
+    /// The pair of main views in the layout in use: side by side or stacked, with the first view's part in thousandths.
+    Pair {
+        stacked: bool,
+        share_permille: i64,
+    },
+    UseLayout {
+        id: String,
+    },
+    ResetLayout {
+        id: String,
+    },
+    Density {
+        preset: String,
+    },
+    Bind {
+        context: String,
+        chord: String,
+        target: String,
+    },
+    Unbind {
+        context: String,
+        chord: String,
+    },
+    KeyDefaults,
+    KeyName {
+        name: String,
+    },
+    ThemeSelect {
+        family: String,
+    },
+    /// The system's own theme family.
+    ThemeSystem,
+    ThemeTune {
+        family: String,
+        knob: String,
+        millionths: i64,
+    },
+}
+
+impl Operation {
+    /// Reads an operation: exactly the fields of its `op`, with `version` 1.
+    pub fn from_json(value: &Value) -> Option<Operation> {
+        let fields = value.as_object()?;
+        (fields.get("version") == Some(&Value::Int(1))).then_some(())?;
+        let line = |name: &str| fields.get(name).and_then(line);
+        let id = |name: &str| line(name).filter(|text| is_id(text));
+        let (operation, own) = match fields.get("op")?.as_str()? {
+            "pair" => {
+                let stacked = match fields.get("direction")?.as_str()? {
+                    "side" => false,
+                    "stacked" => true,
+                    _ => return None,
+                };
+                let share_permille = fields.get("share_permille")?.as_i64().filter(|n| (200..=800).contains(n))?;
+                (Operation::Pair { stacked, share_permille }, 2)
+            }
+            "use_layout" => (Operation::UseLayout { id: id("id")? }, 1),
+            "reset_layout" => (Operation::ResetLayout { id: id("id")? }, 1),
+            "density" => (Operation::Density { preset: fields.get("preset").and_then(density)? }, 1),
+            "bind" => {
+                let target = line("target")?;
+                (
+                    Operation::Bind {
+                        context: fields.get("context").and_then(context)?,
+                        chord: line("chord")?,
+                        target,
+                    },
+                    3,
+                )
+            }
+            "unbind" => {
+                (Operation::Unbind { context: fields.get("context").and_then(context)?, chord: line("chord")? }, 2)
+            }
+            "key_defaults" => (Operation::KeyDefaults, 0),
+            "key_name" => (Operation::KeyName { name: line("name")? }, 1),
+            "theme_select" => (Operation::ThemeSelect { family: id("family")? }, 1),
+            "theme_system" => (Operation::ThemeSystem, 0),
+            "theme_tune" => {
+                let millionths = fields.get("millionths")?.as_i64()?;
+                (Operation::ThemeTune { family: id("family")?, knob: line("knob")?, millionths }, 3)
+            }
+            _ => return None,
+        };
+        (fields.len() == own + 2).then_some(operation)
+    }
+
+    /// Reads a run's operations in order: one to [`OPERATIONS`] of them, or the first one that is malformed.
+    pub fn list(value: &Value) -> Result<Vec<Operation>, String> {
+        let list = value.as_array().ok_or("the changes are not a list")?;
+        if list.is_empty() || list.len() > OPERATIONS {
+            return Err(format!("expected 1 to {OPERATIONS} changes"));
+        }
+        let one =
+            |(i, value)| Operation::from_json(value).ok_or(format!("change {} is not one of the known changes", i + 1));
+        list.iter().enumerate().map(one).collect()
+    }
+
+    /// The edit of the keys, as `keymap.edit`'s candidate lists it.
+    fn edit(&self) -> Option<Value> {
+        let text = |text: &String| Value::String(text.clone());
+        match self {
+            Operation::Bind { context, chord, target } => {
+                Some(json::object([("chord", text(chord)), ("context", text(context)), ("target", text(target))]))
+            }
+            Operation::Unbind { context, chord } => {
+                Some(json::object([("chord", text(chord)), ("context", text(context))]))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A text of one line that is not empty.
+fn line(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    let fits = !text.trim().is_empty() && text.chars().count() <= MAX_TEXT && !text.chars().any(char::is_control);
+    fits.then(|| text.to_owned())
+}
+
+fn is_id(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= MAX_TEXT
+        && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"-_".contains(&byte))
+}
+
+fn density(value: &Value) -> Option<String> {
+    value.as_str().filter(|text| DENSITIES.contains(text)).map(str::to_owned)
+}
+
+fn context(value: &Value) -> Option<String> {
+    value.as_str().filter(|text| CONTEXTS.contains(text)).map(str::to_owned)
+}
+
+fn sha256(value: Option<&Value>) -> Option<String> {
+    let text = value?.as_str()?;
+    let hex = text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    hex.then(|| text.to_owned())
+}
+
+fn nat(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_i64).and_then(|n| u64::try_from(n).ok())
+}
+
+/// Whether `value` has the form of `ty`, one of the types of the nine rows, or `None` for another type.
+///
+/// - `LayoutRef` and `CheckedBindingsRef`: a [`Reference`].
+/// - `KeymapRevisionRef`: `{"digest": 64 hexadecimal digits, "revision": Nat}`, the digest of the overlay's key part and
+///   the version of [`OVERLAY_RECORD`].
+/// - `DensityPresetId`: one of [`DENSITIES`]. `ThemeFamilyId`: lower-case letters, digits, `-` and `_`.
+/// - `ThemeSeedKnobs`: an object with one knob or more, each a whole number of millionths.
+/// - `BindingEdits`: a list of one to [`OPERATIONS`] edits, each `{"chord", "context", "target"}` or, for a key that is
+///   taken away, `{"chord", "context"}`.
+pub(crate) fn form(ty: &str, value: &Value) -> Option<bool> {
+    let edit = |value: &Value| {
+        value.as_object().is_some_and(|fields| {
+            let given = |name: &str| fields.get(name).is_some_and(|value| line(value).is_some());
+            let target = fields.contains_key("target");
+            fields.len() == 2 + usize::from(target)
+                && given("chord")
+                && fields.get("context").and_then(context).is_some()
+                && (!target || given("target"))
+        })
+    };
+    Some(match ty {
+        "LayoutRef" | "CheckedBindingsRef" => Reference::from_json(value).is_some(),
+        "KeymapRevisionRef" => value.as_object().is_some_and(|fields| {
+            fields.len() == 2 && nat(fields.get("revision")).is_some() && sha256(fields.get("digest")).is_some()
+        }),
+        "DensityPresetId" => density(value).is_some(),
+        "ThemeFamilyId" => value.as_str().is_some_and(is_id),
+        "ThemeSeedKnobs" => value.as_object().is_some_and(|knobs| {
+            let named = |name: &String| line(&Value::String(name.clone())).is_some();
+            !knobs.is_empty() && knobs.iter().all(|(name, value)| named(name) && value.as_i64().is_some())
+        }),
+        "BindingEdits" => {
+            value.as_array().is_some_and(|edits| (1..=OPERATIONS).contains(&edits.len()) && edits.iter().all(edit))
+        }
+        _ => return None,
+    })
+}
+
+/// What names one staged change: `{"digest", "id", "revision"}`. Only the layer makes one, and it is valid only while
+/// that change is staged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference {
+    pub id: u64,
+    /// The version of [`OVERLAY_RECORD`] that the change was staged at.
+    pub revision: u64,
+    /// The digest of the operations, the change, the session and the epoch.
+    pub digest: String,
+}
+
+impl Reference {
+    pub fn from_json(value: &Value) -> Option<Reference> {
+        let fields = value.as_object().filter(|fields| fields.len() == 3)?;
+        Some(Reference {
+            id: nat(fields.get("id"))?,
+            revision: nat(fields.get("revision"))?,
+            digest: sha256(fields.get("digest"))?,
+        })
+    }
+
+    pub fn to_json(&self) -> Value {
+        json::object([
+            ("digest", Value::String(self.digest.clone())),
+            ("id", Value::Int(self.id as i64)),
+            ("revision", Value::Int(self.revision as i64)),
+        ])
+    }
+}
+
+/// The parts of the overlay that a change touches, each with its whole value.
+pub type Parts = BTreeMap<String, Value>;
+
+/// A change of the overlay: the content digests of the overlay it leads from and to, and the whole value of every part
+/// that changes, before and after. A part is `keymap`, `layouts` or `theme` as the overlay file has it, or `layout`, the
+/// id of the layout in use, which the window keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub base: String,
+    pub next: String,
+    pub before: Parts,
+    pub after: Parts,
+    /// The digest of the checked program that asked for it.
+    pub source: String,
+}
+
+impl Change {
+    /// The record's payload.
+    pub fn to_payload(&self) -> Value {
+        let text = |text: &String| Value::String(text.clone());
+        json::object([
+            ("format", Value::String(CHANGE_FORMAT.to_owned())),
+            ("base", text(&self.base)),
+            ("next", text(&self.next)),
+            ("before", Value::Object(self.before.clone())),
+            ("after", Value::Object(self.after.clone())),
+            ("source", text(&self.source)),
+        ])
+    }
+
+    /// Reads a record's payload ([`Change::to_payload`]); `None` for any other value and for a change of nothing.
+    pub fn from_payload(payload: &Value) -> Option<Change> {
+        let fields = payload.as_object().filter(|fields| fields.len() == 6)?;
+        (fields.get("format")?.as_str() == Some(CHANGE_FORMAT)).then_some(())?;
+        let parts = |name: &str| fields.get(name)?.as_object().filter(|parts| parts.iter().all(part)).cloned();
+        let change = Change {
+            base: sha256(fields.get("base"))?,
+            next: sha256(fields.get("next"))?,
+            before: parts("before")?,
+            after: parts("after")?,
+            source: sha256(fields.get("source"))?,
+        };
+        change.sound().then_some(change)
+    }
+
+    /// Whether both sides hold the same parts, each of which differs.
+    fn sound(&self) -> bool {
+        !self.before.is_empty()
+            && self.before.len() == self.after.len()
+            && self.before.iter().all(|(name, before)| self.after.get(name).is_some_and(|after| after != before))
+    }
+}
+
+/// Whether `value` is of the kind of the part `name`.
+fn part((name, value): (&String, &Value)) -> bool {
+    match (name.as_str(), value) {
+        (KEYMAP | LAYOUTS, Value::Array(_)) | (THEME, Value::Object(_)) => true,
+        (LAYOUT, Value::String(id)) => is_id(id),
+        _ => false,
+    }
+}
+
+/// A change that waits for the solver's confirmation, with the row and the arguments that carry it out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Staged {
+    pub row: &'static str,
+    /// The row's arguments, with `confirm` for a row that has the gate.
+    pub args: Value,
+    pub reference: Reference,
+    pub change: Change,
+}
+
+/// The row that carries out `operations`, and its arguments. `keymap` names the keys that the change starts from.
+fn route(operations: &[Operation], reference: &Reference, keymap: Value) -> (&'static str, Value) {
+    let text = |text: &String| Value::String(text.clone());
+    if let Some(edits) = operations.iter().map(Operation::edit).collect::<Option<Vec<Value>>>() {
+        let args = [("candidate", Value::Array(edits)), ("confirm", Value::Bool(true)), ("keymap", keymap)];
+        return (KEYMAP_EDIT_ROW, json::object(args));
+    }
+    match operations {
+        [Operation::Density { preset }] => (DENSITY_ROW, json::object([("preset", text(preset))])),
+        [Operation::ThemeSelect { family }] => (THEME_ROW, json::object([("family", text(family))])),
+        [Operation::ThemeSystem] => (THEME_ROW, json::object([])),
+        [Operation::ThemeTune { family, knob, millionths }] => {
+            let knobs = json::object([(knob.as_str(), Value::Int(*millionths))]);
+            (THEME_TUNE_ROW, json::object([("family", text(family)), ("knobs", knobs)]))
+        }
+        [Operation::KeyDefaults] => (KEYMAP_DEFAULTS_ROW, json::object([("keymap", keymap)])),
+        [Operation::KeyName { name }] => (KEYMAP_NAME_ROW, json::object([("keymap", keymap), ("name", text(name))])),
+        [Operation::ResetLayout { .. }] => (LAYOUT_RESET_ROW, json::object([("layout", reference.to_json())])),
+        _ => (LAYOUT_SET_ROW, json::object([("layout", reference.to_json())])),
+    }
+}
+
+/// A step of the layout history that changed the customisations: a confirmed change, or its undo or redo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlayStep {
+    /// The action's order in the journal.
+    pub order: u64,
+    /// Whether the step takes the change back.
+    pub back: bool,
+    pub change: Change,
+}
+
+impl OverlayStep {
+    /// The content digest of the overlay that the step starts from.
+    pub fn from(&self) -> &str {
+        if self.back {
+            &self.change.next
+        } else {
+            &self.change.base
+        }
+    }
+
+    /// The content digest of the overlay that the step leads to.
+    pub fn to(&self) -> &str {
+        if self.back {
+            &self.change.base
+        } else {
+            &self.change.next
+        }
+    }
+
+    /// The whole value of each part after the step.
+    pub fn parts(&self) -> &Parts {
+        if self.back {
+            &self.change.before
+        } else {
+            &self.change.after
+        }
+    }
+}
+
+/// The change that `writes` record.
+pub(crate) fn change_of(writes: &[RecordWrite]) -> Option<Change> {
+    let write = writes.iter().find(|write| write.name == OVERLAY_RECORD)?;
+    Change::from_payload(&write.value.as_ref()?.payload)
+}
+
+/// The step that `transaction` made, if it changed the customisations. `target` holds the writes of the action that an
+/// undo or redo steps.
+pub(crate) fn step_of(transaction: &Transaction, target: Option<&[RecordWrite]>) -> Option<OverlayStep> {
+    let writes = match transaction.kind {
+        TransactionKind::Workspace => transaction.records.as_slice(),
+        _ => target?,
+    };
+    let change = change_of(writes)?;
+    Some(OverlayStep { order: transaction.order, back: transaction.kind == TransactionKind::Undo, change })
+}
+
+/// The one record of a confirmed change.
+pub(crate) fn record(change: &Change) -> RecordWrite {
+    let value = RecordValue { payload: change.to_payload(), provenance: OVERLAY_PROVENANCE.to_owned() };
+    RecordWrite { name: OVERLAY_RECORD.to_owned(), value: Some(value) }
+}
+
+/// Whether the writes of a stored workspace transaction under `row` are ones the live path makes: a transaction that
+/// writes under [`OVERLAY_PREFIX`] is one of the nine rows' with its stored confirmation, and writes the one record
+/// with its own provenance and a payload that reads.
+pub(crate) fn admitted(stored: &Transaction) -> bool {
+    if !stored.records.iter().any(|write| write.name.starts_with(OVERLAY_PREFIX)) {
+        return true;
+    }
+    let [RecordWrite { name, value: Some(value) }] = stored.records.as_slice() else { return false };
+    CUSTOMISATION_ROWS.contains(&stored.row.as_str())
+        && stored.confirm
+        && name == OVERLAY_RECORD
+        && value.provenance == OVERLAY_PROVENANCE
+        && Change::from_payload(&value.payload).is_some()
+}
+
+/// Where a change is staged and invoked: what a [`Reference`] is bound to.
+pub(crate) struct Place<'a> {
+    pub session: &'a str,
+    pub epoch: u64,
+    /// The version of [`OVERLAY_RECORD`].
+    pub revision: u64,
+}
+
+/// The layer's side of the customisations. Nothing here is durable but [`Desk::last`], which a replay rebuilds.
+#[derive(Default)]
+pub(crate) struct Desk {
+    issued: u64,
+    /// The content digest of the overlay in force, as the host says it. None: the overlay is not in use.
+    pub overlay: Option<String>,
+    staged: Option<Staged>,
+    /// The change that the solver's press approved; the next invocation spends it.
+    approved: Option<Reference>,
+    /// The last step in the journal.
+    pub last: Option<OverlayStep>,
+    /// The step of this run that the host has not taken yet.
+    pub live: Option<OverlayStep>,
+}
+
+impl Desk {
+    /// A new epoch: nothing that was staged or approved holds.
+    pub fn restart(&mut self) {
+        self.drop_staged();
+        self.live = None;
+    }
+
+    pub fn drop_staged(&mut self) {
+        (self.staged, self.approved) = (None, None);
+    }
+
+    pub fn is_staged(&self, row: &str) -> bool {
+        self.staged.as_ref().is_some_and(|staged| staged.row == row)
+    }
+
+    /// Holds `change` in the place of an earlier one.
+    pub fn stage(&mut self, operations: &[Operation], change: Change, at: &Place<'_>) -> Result<Staged, Error> {
+        if Change::from_payload(&change.to_payload()).as_ref() != Some(&change) {
+            return Err(Error::new(code::ARGUMENT_FORM, "the change of the customisations has another form"));
+        }
+        self.in_force(&[&change.base])?;
+        let keymap = change.before.get(KEYMAP).cloned().unwrap_or(Value::Array(Vec::new()));
+        let keymap =
+            json::object([("digest", Value::String(digest(&keymap))), ("revision", Value::Int(at.revision as i64))]);
+        let bound = json::object([
+            ("change", change.to_payload()),
+            ("epoch", Value::Int(at.epoch as i64)),
+            ("operations", Value::String(format!("{operations:?}"))),
+            ("session", Value::String(at.session.to_owned())),
+        ]);
+        self.issued += 1;
+        let reference = Reference { id: self.issued, revision: at.revision, digest: digest(&bound) };
+        let (row, args) = route(operations, &reference, keymap);
+        self.approved = None;
+        Ok(self.staged.insert(Staged { row, args, reference, change }).clone())
+    }
+
+    /// Takes the solver's approval of the staged change that `reference` names.
+    pub fn approve(&mut self, reference: &Reference) -> Result<(), Error> {
+        self.approved = None;
+        if self.staged.as_ref().is_none_or(|staged| staged.reference != *reference) {
+            return Err(stale());
+        }
+        self.approved = Some(reference.clone());
+        Ok(())
+    }
+
+    /// The staged change, when `row` with `args` carries it out and the solver approved it. The approval is spent
+    /// whatever the answer is.
+    pub fn admit(&mut self, row: &Row, args: &BTreeMap<String, Value>, at: &Place<'_>) -> Result<Change, Error> {
+        let approved = self.approved.take();
+        let Some(staged) = &self.staged else {
+            return Err(not_staged(&row.id));
+        };
+        if approved.as_ref() != Some(&staged.reference) {
+            return Err(Error::new(code::CONFIRMATION_REQUIRED, "a customisation needs the solver's confirmation"));
+        }
+        if staged.row != row.id || staged.args.as_object() != Some(args) || staged.reference.revision != at.revision {
+            return Err(stale());
+        }
+        self.in_force(&[&staged.change.base])?;
+        Ok(staged.change.clone())
+    }
+
+    /// Whether the overlay in force is one of `digests`.
+    pub fn in_force(&self, digests: &[&str]) -> Result<(), Error> {
+        match &self.overlay {
+            None => Err(Error::new(code::ROW_NOT_BUILT, "the customisations are not in use, so nothing changes them")),
+            Some(digest) if digests.contains(&digest.as_str()) => Ok(()),
+            Some(_) => Err(stale()),
+        }
+    }
+}
+
+fn stale() -> Error {
+    Error::new(code::REVISION_CHANGED, "the customisations changed since this change was prepared")
+}
+
+pub(crate) fn not_staged(row: &str) -> Error {
+    Error::new(code::ROW_NOT_BUILT, format!("`{row}` needs a prepared change of the customisations"))
+}

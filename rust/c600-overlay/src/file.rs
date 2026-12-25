@@ -331,6 +331,19 @@ impl Store {
         Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, is_undo: true })
     }
 
+    /// Checks that [`FILE`] still is what `prepared` was made over. It takes no lock and writes nothing: a caller that
+    /// records the change elsewhere first asks before it does, and [`Store::commit`] checks again under the lock.
+    pub fn check(&self, prepared: &Prepared) -> Result<(), String> {
+        if self.found == Found::SafeMode {
+            return Err("safe mode does not change your customisations".to_owned());
+        }
+        let now = read(&self.folder.join(FILE)).map_err(|fault| format!("{FILE} cannot be read: {fault}"))?;
+        match now.as_deref().map(sha256_hex) == prepared.base && prepared.base == self.base {
+            true => Ok(()),
+            false => Err(format!("{FILE} changed after this preview was made")),
+        }
+    }
+
     /// Publishes `prepared` once the solver has confirmed it.
     pub fn commit(&mut self, prepared: Prepared) -> Result<(), String> {
         self.commit_checked(prepared).map_err(|error| error.message)

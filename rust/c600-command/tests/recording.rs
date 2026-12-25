@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::customisation::CUSTOMISATION_ROWS;
 use c600_command::recording::{
     self, child, eligibility, historical, mapped, play_from, Advance, Historical, Start, Unattended, UserReason,
 };
@@ -322,6 +323,12 @@ impl F {
         self.recorder.put(held);
         self.layer.set_recorder(Box::new(self.recorder.clone())).unwrap();
     }
+}
+
+/// `work.layout.set`'s arguments: a reference to a prepared layout.
+fn layout_args() -> Value {
+    let digest = text(&"0".repeat(64));
+    json::object([("layout", json::object([("digest", digest), ("id", Value::Int(1)), ("revision", Value::Int(0))]))])
 }
 
 fn rotate_args() -> Value {
@@ -685,7 +692,8 @@ fn expected(kind: &str, lane: &str, job: bool, gates: &[&str]) -> bool {
 /// of the table; then every row of H-08 with the drafts. Kind `view` or `workspace` on lane `view` or `none` and kind
 /// `query` on lane `none`, with no job and no `confirm` or `file_check` gate, are unattended; every commit-lane,
 /// `confirm`, `file_check`, `file`, `app`, exclusive and job row waits. Of H-08's rows, the integrator's additions also
-/// wait: the rows whose change the layer confirms itself and the `recording.*` rows. Camera rotation, an eligible
+/// wait: the rows whose change the layer confirms itself, those that change the customisations among them while no
+/// entry serves them, and the `recording.*` rows. Camera rotation, an eligible
 /// workspace edit and a no-job query in lane none play (`tests/recording.rs`'s other tests play them); the gate
 /// `fresh_filter_preview` keeps a row eligible, and its freshness is checked when it plays.
 #[test]
@@ -737,7 +745,8 @@ fn ct_ev4_12_the_eligibility_table_enumerated_whole() {
         let added = row.id == POLICY_ROW
             || row.id == "protection.orbit.set"
             || row.action_guard.is_some()
-            || recording::recording_row(&row.id);
+            || recording::recording_row(&row.id)
+            || CUSTOMISATION_ROWS.contains(&row.id.as_str());
         let want = expected(&kind, &lane, row.job, &gates) && !added;
         assert_eq!(eligibility(row).unattended(), want, "{}: {:?}", row.id, eligibility(row));
     }
@@ -773,7 +782,7 @@ fn ct_ev4_12_playback_plays_only_the_unattended_rows() {
         vec![
             completed_write("w", &[1], 1),
             completed_rotate(),
-            step(LAYOUT, json::object([("layout", text("wide"))]), Some(completed())),
+            step(LAYOUT, layout_args(), Some(completed())),
             step(
                 "macro.save",
                 json::object([("name", text("m")), ("word", json::object([("recipe", word(&[1]))]))]),
@@ -1040,7 +1049,7 @@ fn ct_ev4_15_each_played_step_keeps_its_undo_class() {
                 json::object([("mode", text("exact")), ("positions", letters(&[3])), ("revision", revision)]),
                 Some(completed()),
             ),
-            step(LAYOUT, json::object([("layout", text("wide"))]), Some(completed())),
+            step(LAYOUT, layout_args(), Some(completed())),
             step("session.timer.start", json::object([]), Some(completed())),
         ],
     );

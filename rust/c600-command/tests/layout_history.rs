@@ -9,11 +9,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use c600_command::customisation::{Change, Operation, Staged, CUSTOMISATION_ROWS, OVERLAY_RECORD};
 use c600_command::layer::{EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW};
 use c600_command::{
-    code, draft_args, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, HeadlessFrames, Invocation,
-    JobOutput, Kind, MemoryStore, Overlay, Provenance, Receipt, RecordValue, Secret, Shell, Status, Table,
-    TransactionKind, RECORD_ROW, ROLLBACK_ROW,
+    code, draft_args, eligibility, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, Fate,
+    HeadlessFrames, Invocation, JobOutput, Kind, MemoryRecorder, MemoryStore, Overlay, PlayStatus, Provenance, Receipt,
+    RecordValue, Recorded, RecordedStep, Recording, Secret, Shell, Status, Table, TransactionKind, RECORD_ROW,
+    ROLLBACK_ROW,
 };
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
@@ -398,6 +400,401 @@ fn a_journal_that_gives_a_history_step_to_a_run_does_not_reopen_intact() {
         let row = f.layer.store().log[index].row.clone();
         assert_eq!(reopen_forged(forged), Some(code::UNADMITTED_JOURNAL_ACTION), "{row}");
     }
+}
+
+/// The two keymap rows that ask the solver's confirmation have no generic way in: no entry serves them, and an
+/// invocation without a server is refused and writes nothing.
+#[test]
+fn confirmed_keymap_rows_cannot_be_generically_served() {
+    let mut f = fixture();
+    let before = f.layer.revision().clone();
+    for row in ["keymap.edit", "keymap.save"] {
+        let overlay = Overlay { module: "tools/design".into(), entry: "keys".into() };
+        assert_eq!(f.layer.serve_row(row, overlay).unwrap_err().code, code::OVERLAY_ROW_KIND, "{row}");
+        let args = match row {
+            "keymap.edit" => json::object([("candidate", json::object([])), ("keymap", json::object([]))]),
+            _ => json::object([("candidate", json::object([]))]),
+        };
+        let receipt = f.shell.invoke(&mut f.layer, row, args).unwrap();
+        assert!(matches!(receipt.status, Status::Refused(_)), "{row}: {:?}", receipt.status);
+    }
+    assert_eq!(f.layer.revision(), &before);
+    assert!(f.layer.store().log.is_empty());
+    assert_eq!(f.layer.layout_hint(Direction::Undo), None);
+}
+
+/// `workspace.set` is a step of the move history whatever record it names, so it is no way into the layout history.
+#[test]
+fn workspace_set_does_not_enter_layout_history() {
+    let mut f = fixture();
+    let written = f.write("design/density", "compact");
+    assert!(matches!(written.status, Status::Completed(_)), "{:?}", written.status);
+    assert_eq!(f.layer.layout_hint(Direction::Undo), None);
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|h| h.target), f.last_order());
+    assert_eq!(f.press("Ctrl+Alt+KeyZ").unwrap_err().code, code::UNDO_SUPERSEDED);
+    assert_eq!(f.payload("design/density"), Some(text("compact")));
+}
+
+// ----- the customisations (K2, package C2) -----
+
+/// A digest that stands for the content of an overlay.
+fn content(name: &str) -> String {
+    c600_digest::sha256_hex(name.as_bytes())
+}
+
+fn density(preset: &str) -> Operation {
+    Operation::Density { preset: preset.into() }
+}
+
+fn stacked() -> Operation {
+    Operation::Pair { stacked: true, share_permille: 600 }
+}
+
+fn bind() -> Operation {
+    Operation::Bind { context: "global".into(), chord: "F8".into(), target: "filter.open".into() }
+}
+
+fn theme(preset: &str) -> Value {
+    json::object([("density", text(preset))])
+}
+
+/// The change from the overlay `base` to the overlay `next`, whose theme part goes from `before` to `after`.
+fn change(base: &str, next: &str, before: Value, after: Value) -> Change {
+    let part = |value: Value| [("theme".to_owned(), value)].into_iter().collect();
+    Change {
+        base: content(base),
+        next: content(next),
+        before: part(before),
+        after: part(after),
+        source: content("program"),
+    }
+}
+
+/// A session with no served row, over the overlay `overlay`.
+fn customised(overlay: &str) -> Fixture {
+    let k = kernel();
+    let (start, protected) = (k.solved(), k.protected_set(&[]).unwrap());
+    let table = Table::h08().with_drafts();
+    let mut layer = CommandLayer::new(k, table, Secret::fixed(SECRET), MemoryStore::default(), "s1", start, protected);
+    layer.set_provenance(Box::new(Reader));
+    layer.set_overlay(Some(content(overlay)));
+    Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new() }
+}
+
+impl Fixture {
+    /// The solver's press on Apply: the host approves the staged change and invokes its row.
+    fn apply(&mut self, staged: &Staged) -> Receipt {
+        self.layer.approve_customisation(&staged.reference).unwrap();
+        self.shell.invoke(&mut self.layer, staged.row, staged.args.clone()).unwrap()
+    }
+
+    /// What a refused command must leave alone.
+    fn durable(&self) -> (usize, c600_command::Revision, Option<c600_command::ActionHint>, Option<Value>) {
+        let hint = self.layer.layout_hint(Direction::Undo);
+        (self.layer.store().log.len(), self.layer.revision().clone(), hint, self.payload(OVERLAY_RECORD))
+    }
+}
+
+fn completed(receipt: &Receipt) -> bool {
+    matches!(receipt.status, Status::Completed(Completion { kind: CompletionKind::Workspace, .. }))
+}
+
+/// A change of the layout, the density and a key is one step of the layout history: one transaction with one record,
+/// the puzzle's hashes equal, and the move history as it was. One undo takes the whole change back and one redo makes
+/// it again.
+#[test]
+fn compound_overlay_is_one_layout_step() {
+    let mut f = customised("a");
+    assert!(committed(&f.commit(&word(&[1]))));
+    let (moves, state) = (f.layer.undo_hint(Direction::Undo).unwrap().target, f.layer.revision().digest.clone());
+    let mut whole = change("a", "b", theme("compact"), theme("comfortable"));
+    whole.before.extend([("keymap".to_owned(), Value::Array(vec![])), ("layouts".to_owned(), Value::Array(vec![]))]);
+    let one = |name: &str| Value::Array(vec![json::object([("id", text(name))])]);
+    whole.after.extend([("keymap".to_owned(), one("key")), ("layouts".to_owned(), one("layout"))]);
+
+    let staged = f.layer.stage_customisation(&[stacked(), density("comfortable"), bind()], whole.clone()).unwrap();
+    assert_eq!(staged.row, "work.layout.set");
+    assert_eq!(staged.args, json::object([("layout", staged.reference.to_json())]));
+    assert_eq!(f.layer.store().log.len(), 1, "a staged change writes nothing");
+    let done = f.apply(&staged);
+    assert!(completed(&done), "{:?}", done.status);
+
+    let step = f.layer.store().log.last().unwrap().clone();
+    assert_eq!(
+        (f.layer.store().log.len(), step.kind, step.row.as_str()),
+        (2, TransactionKind::Workspace, "work.layout.set")
+    );
+    assert_eq!((step.records.len(), step.confirm, &step.pre), (1, true, &step.post));
+    assert_eq!(f.payload(OVERLAY_RECORD), Some(whole.to_payload()));
+    assert_eq!(f.layer.layout_hint(Direction::Undo).map(|hint| hint.target), Some(step.order));
+    assert_eq!(f.layer.undo_hint(Direction::Undo).map(|hint| hint.target), Some(moves));
+    assert_eq!(f.layer.revision().digest, state);
+    let live = f.layer.take_overlay_step().expect("the host publishes the step");
+    assert_eq!((live.from(), live.to(), live.parts()), (content("a").as_str(), content("b").as_str(), &whole.after));
+    assert_eq!(f.layer.take_overlay_step(), None, "a step is published once");
+
+    f.layer.set_overlay(Some(content("b")));
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    let back = f.layer.take_overlay_step().expect("the undo is a step too");
+    assert_eq!((back.from(), back.to(), back.parts()), (content("b").as_str(), content("a").as_str(), &whole.before));
+    assert_eq!((f.payload(OVERLAY_RECORD), f.layer.layout_hint(Direction::Undo)), (None, None));
+    f.layer.set_overlay(Some(content("a")));
+    assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()));
+    assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("b")));
+    assert_eq!(f.payload(OVERLAY_RECORD), Some(whole.to_payload()));
+    assert_eq!(f.layer.store().log.len(), 4);
+}
+
+/// Every command that changes the customisations and is refused writes nothing and leaves both histories alone: a
+/// malformed last operation, a change that is not sound, one for another overlay, one with nothing staged, and one
+/// whose write the store rolls back, which keeps the change staged.
+#[test]
+fn invalid_last_operation_changes_nothing() {
+    let good = r#"{"op": "density", "preset": "compact", "version": 1}"#;
+    for bad in [
+        r#"{"op": "density", "preset": "tiny", "version": 1}"#,
+        r#"{"op": "density", "preset": "compact", "version": 2}"#,
+        r#"{"op": "density", "preset": "compact", "version": 1, "extra": 1}"#,
+        r#"{"op": "pair", "direction": "side", "share_permille": 900, "version": 1}"#,
+        r#"{"op": "run", "version": 1}"#,
+    ] {
+        let list = json::parse(format!("[{good}, {bad}]").as_bytes()).unwrap();
+        assert_eq!(Operation::list(&list), Err("change 2 is not one of the known changes".to_owned()), "{bad}");
+    }
+    assert!(Operation::list(&Value::Array(vec![])).is_err());
+    let one = json::parse(good.as_bytes()).unwrap();
+    assert!(Operation::list(&Value::Array(vec![one.clone(); 64])).is_ok());
+    assert!(Operation::list(&Value::Array(vec![one; 65])).is_err());
+
+    let mut f = customised("a");
+    let before = f.durable();
+    let same = change("a", "b", theme("compact"), theme("compact"));
+    assert_eq!(f.layer.stage_customisation(&[density("compact")], same).unwrap_err().code, code::ARGUMENT_FORM);
+    let other = change("c", "b", theme("compact"), theme("default"));
+    assert_eq!(f.layer.stage_customisation(&[density("default")], other).unwrap_err().code, code::REVISION_CHANGED);
+    for (row, args) in
+        [(DENSITY, json::object([("preset", text("compact"))])), (THEME, json::object([("family", text("dawn"))]))]
+    {
+        assert_eq!(f.layer.availability(row).unwrap_err().code, code::ROW_NOT_BUILT);
+        assert_eq!(code_of(&f.shell.invoke(&mut f.layer, row, args).unwrap()), code::ROW_NOT_BUILT);
+    }
+    assert_eq!(f.durable(), before);
+
+    let staged =
+        f.layer.stage_customisation(&[density("default")], change("a", "b", theme("compact"), theme("default")));
+    let staged = staged.unwrap();
+    f.layer.store_mut().inject.push_back(Fate::RolledBack(Error::new("test:disk", "full")));
+    assert!(matches!(f.apply(&staged).status, Status::Failed(_)));
+    assert_eq!((f.durable(), f.layer.take_overlay_step()), (before, None));
+    assert!(completed(&f.apply(&staged)), "the change stayed staged for another press");
+}
+
+/// Consent is the solver's own press in the host. The `confirm` argument is none, a run may not invoke the rows at all,
+/// and a playback waits at them, where even the solver's step action holds no approval.
+#[test]
+fn runtime_and_playback_cannot_supply_consent() {
+    let mut f = customised("a");
+    let staged = f.layer.stage_customisation(&[bind()], change("a", "b", theme("compact"), theme("default"))).unwrap();
+    assert_eq!((staged.row, staged.args.get("confirm")), ("keymap.edit", Some(&Value::Bool(true))));
+    let before = f.durable();
+    let direct = f.shell.invoke(&mut f.layer, staged.row, staged.args.clone()).unwrap();
+    assert_eq!(code_of(&direct), code::CONFIRMATION_REQUIRED, "an argument is no consent");
+
+    register_probe(&mut f.layer);
+    let (job, run) = f.probe();
+    f.layer.approve_customisation(&staged.reference).unwrap();
+    for (i, row) in CUSTOMISATION_ROWS.iter().enumerate() {
+        let invocation = Invocation {
+            command: format!("run/{i}"),
+            row: (*row).into(),
+            args: staged.args.clone(),
+            token: None,
+            epoch: f.layer.revision().epoch,
+            budget: None,
+        };
+        assert_eq!(code_of(&f.layer.invoke(&run, invocation)), code::NOT_GRANTED, "{row}");
+        let stored = f.layer.table().row(row).unwrap();
+        assert!(!eligibility(stored).unattended(), "{row}: a playback waits");
+    }
+    assert_eq!(f.durable(), before);
+    f.layer.drop_customisation();
+    f.layer.finish_program_job_with(job, Ok(JobOutput::of(Value::Null))).unwrap();
+
+    // A recording of the row, with the very arguments that are staged now, waits for the solver, whose step action is
+    // not the approval of a prepared change.
+    let staged = f.layer.stage_customisation(&[bind()], change("a", "b", theme("compact"), theme("default"))).unwrap();
+    let mut arguments = staged.args.as_object().unwrap().clone();
+    arguments.remove("confirm");
+    let recorder = MemoryRecorder::new();
+    let step = RecordedStep {
+        row: staged.row.into(),
+        arguments: Value::Object(arguments),
+        word: None,
+        depends: Vec::new(),
+        module: None,
+        action: None,
+        command: "shell/1".into(),
+        request: "r".into(),
+        outcome: Some(json::parse(br#"{"command": "shell/1", "job": null, "request": "r", "status": {"kind": "workspace", "name": "completed"}}"#).unwrap()),
+    };
+    let recording = Recording {
+        name: "r".into(),
+        session: "s1".into(),
+        identity: c600_command::identity_json(&kernel().identity()),
+        started: Value::Null,
+        steps: vec![step],
+    };
+    recorder.put(Recorded {
+        recordings: [("r".to_owned(), recording)].into_iter().collect(),
+        playbacks: Default::default(),
+    });
+    f.layer.set_recorder(Box::new(recorder)).unwrap();
+    let played = f.shell.invoke(&mut f.layer, "recording.play", json::object([("recording", text("r"))])).unwrap();
+    assert!(matches!(played.status, Status::Running(_)), "{:?}", played.status);
+    f.layer.run_jobs();
+    assert_eq!(f.layer.playback("r").map(|state| state.status.clone()), Some(PlayStatus::Waiting(0)));
+    let stepped = f.shell.step(&mut f.layer, "r", true).unwrap();
+    assert_eq!(code_of(&stepped), code::CONFIRMATION_REQUIRED);
+    assert_eq!(f.durable(), before);
+}
+
+/// An approval names one staged change and one press. It is spent by any of the nine rows, and it does not hold for a
+/// change that was replaced or dropped, for other arguments, in another epoch, or once the overlay in force changed.
+#[test]
+fn stale_or_reused_approval_is_refused() {
+    let mut f = customised("a");
+    let ab = || change("a", "b", theme("compact"), theme("default"));
+    let first = f.layer.stage_customisation(&[density("default")], ab()).unwrap();
+    let before = f.durable();
+    let second = f.layer.stage_customisation(&[density("default")], ab()).unwrap();
+    assert_ne!(first.reference, second.reference);
+    assert_eq!(f.layer.approve_customisation(&first.reference).unwrap_err().code, code::REVISION_CHANGED);
+
+    // Other arguments, or another of the rows, spend the approval.
+    for (row, args) in [(DENSITY, json::object([("preset", text("compact"))])), (THEME, json::object([]))] {
+        f.layer.approve_customisation(&second.reference).unwrap();
+        assert_eq!(code_of(&f.shell.invoke(&mut f.layer, row, args).unwrap()), code::REVISION_CHANGED, "{row}");
+        let again = f.shell.invoke(&mut f.layer, second.row, second.args.clone()).unwrap();
+        assert_eq!(code_of(&again), code::CONFIRMATION_REQUIRED, "{row} spent it");
+    }
+
+    // The overlay in force changed, or is not in use.
+    for (overlay, refused) in [(Some(content("c")), code::REVISION_CHANGED), (None, code::ROW_NOT_BUILT)] {
+        f.layer.set_overlay(overlay);
+        assert_eq!(code_of(&f.apply(&second)), refused);
+    }
+    f.layer.set_overlay(Some(content("a")));
+    assert_eq!(f.durable(), before);
+
+    // A new epoch and a dropped change.
+    f.layer.restart(Secret::fixed(SECRET));
+    f.shell.restart(Secret::fixed(SECRET));
+    assert_eq!(f.layer.approve_customisation(&second.reference).unwrap_err().code, code::REVISION_CHANGED);
+    let third = f.layer.stage_customisation(&[density("default")], ab()).unwrap();
+    f.layer.drop_customisation();
+    assert_eq!(f.layer.approve_customisation(&third.reference).unwrap_err().code, code::REVISION_CHANGED);
+
+    // One approval, one step.
+    let fourth = f.layer.stage_customisation(&[density("default")], ab()).unwrap();
+    assert!(completed(&f.apply(&fourth)));
+    let log = f.layer.store().log.len();
+    assert_eq!(code_of(&f.shell.invoke(&mut f.layer, fourth.row, fourth.args.clone()).unwrap()), code::ROW_NOT_BUILT);
+    assert_eq!(f.layer.approve_customisation(&fourth.reference).unwrap_err().code, code::REVISION_CHANGED);
+    assert_eq!(f.layer.store().log.len(), log);
+}
+
+/// Steps of both histories in turn, then a reopen: both histories and the record are rebuilt, nothing waits for the host
+/// to publish, and the last change is there to compare with the file. A step over an overlay that is not one of the
+/// change's own is refused before anything is written.
+#[test]
+fn interleaved_move_layout_undo_reopen() {
+    let mut f = customised("a");
+    assert!(committed(&f.commit(&word(&[1]))));
+    for (base, next, preset) in [("a", "b", "compact"), ("b", "c", "comfortable")] {
+        let from = if base == "a" { "default" } else { "compact" };
+        let staged = f.layer.stage_customisation(&[density(preset)], change(base, next, theme(from), theme(preset)));
+        assert!(completed(&f.apply(&staged.unwrap())));
+        f.layer.set_overlay(Some(content(next)));
+        assert!(committed(&f.commit(&word(&[2]))));
+    }
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+    f.layer.set_overlay(Some(content("b")));
+    assert!(committed(&f.press("Ctrl+KeyZ").unwrap()));
+    let log = f.layer.store().log.len();
+
+    let store = f.layer.store().clone();
+    let mut g = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert_eq!(g.recovery(), None);
+    for direction in [Direction::Undo, Direction::Redo] {
+        assert_eq!(g.layout_hint(direction), f.layer.layout_hint(direction), "{direction:?}");
+        assert_eq!(g.undo_hint(direction), f.layer.undo_hint(direction), "{direction:?}");
+    }
+    assert_eq!(g.record(OVERLAY_RECORD), f.layer.record(OVERLAY_RECORD));
+    assert_eq!(g.take_overlay_step(), None, "a replayed step publishes nothing");
+    let last = g.overlay_step().expect("the last step").clone();
+    assert_eq!((last.back, last.from(), last.to()), (true, content("c").as_str(), content("b").as_str()));
+
+    // The redo leads from b to c; the undo of the first change leads from b to a.
+    let mut shell = Shell::new(Secret::fixed(SECRET), "again");
+    for (overlay, refused) in [(None, code::ROW_NOT_BUILT), (Some(content("d")), code::REVISION_CHANGED)] {
+        g.set_overlay(overlay);
+        for (row, direction) in [(LAYOUT_UNDO_ROW, Direction::Undo), (LAYOUT_REDO_ROW, Direction::Redo)] {
+            assert_eq!(g.availability(row).unwrap_err().code, refused);
+            let hint = json::object([("hint", g.layout_hint(direction).unwrap().to_json())]);
+            assert_eq!(code_of(&shell.invoke(&mut g, row, hint).unwrap()), refused, "{row}");
+        }
+    }
+    assert_eq!(g.store().log.len(), log, "nothing was written");
+    g.set_overlay(Some(content("b")));
+    assert!(committed(&shell.press(&mut g, "Ctrl+Alt+KeyZ", false).unwrap().unwrap()));
+    assert_eq!(g.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
+    assert_eq!(g.record(OVERLAY_RECORD), None);
+}
+
+/// Only a confirmed change writes the record: `workspace.set` and a program job may not, and a journal that gives the
+/// record to a job, to a `workspace.set`, to a run or to a change without its confirmation does not reopen intact.
+#[test]
+fn only_a_confirmed_change_writes_the_record() {
+    let mut f = fixture();
+    assert_eq!(code_of(&f.write(OVERLAY_RECORD, "x")), code::ARGUMENT_FORM);
+    let started = f.shell.invoke(&mut f.layer, THEME, json::object([("family", text("dawn"))])).unwrap();
+    let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+    f.layer.take_program_job().unwrap();
+    let records = [(OVERLAY_RECORD.to_owned(), record("x"))].into_iter().collect();
+    let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+    let done = f.layer.finish_program_job_with(job, Ok(output)).unwrap();
+    assert_eq!(code_of(&done), code::NAMED_OBJECT_INVALID);
+    f.layer.set_overlay(Some(content("a")));
+    let served =
+        f.layer.stage_customisation(&[density("default")], change("a", "b", theme("compact"), theme("default")));
+    assert_eq!(served.unwrap_err().code, code::OVERLAY_ROW_CONFLICT, "an entry serves the row");
+    assert!(f.layer.store().log.is_empty());
+
+    let mut g = customised("a");
+    let staged =
+        g.layer.stage_customisation(&[density("default")], change("a", "b", theme("compact"), theme("default")));
+    assert!(completed(&g.apply(&staged.unwrap())));
+    assert_eq!(reopen_forged(g.layer.store().clone()), None, "the journal as written replays");
+    let forge = |edit: &dyn Fn(&mut c600_command::Transaction)| {
+        let mut forged = g.layer.store().clone();
+        edit(&mut forged.log[0]);
+        reopen_forged(forged)
+    };
+    let unadmitted = Some(code::UNADMITTED_JOURNAL_ACTION);
+    assert_eq!(forge(&|t| t.confirm = false), unadmitted);
+    assert_eq!(forge(&|t| t.caller = Caller::Runtime { run: "probe/2".into() }), unadmitted);
+    assert_eq!(forge(&|t| t.row = "filter.apply".into()), unadmitted);
+    assert_eq!(forge(&|t| t.records[0].name = "overlay/other".into()), unadmitted);
+    assert_eq!(forge(&|t| t.records[0].value = Some(record("x"))), unadmitted);
+    assert_eq!(
+        forge(&|t| t.records.push(c600_command::RecordWrite { name: "z".into(), value: Some(record("x")) })),
+        unadmitted
+    );
+    let as_record = |t: &mut c600_command::Transaction| {
+        (t.kind, t.row, t.job, t.result) = (TransactionKind::Record, RECORD_ROW.into(), None, None);
+        t.record = t.records.pop();
+    };
+    assert_eq!(forge(&as_record), unadmitted);
 }
 
 /// ADR-D01.39: the explore state may only pause commits, never enable them, so no run ends the pause the solver set

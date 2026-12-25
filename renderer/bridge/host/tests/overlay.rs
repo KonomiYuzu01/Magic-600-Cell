@@ -11,13 +11,18 @@ mod sample;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::ptr;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
 use c600_overlay::{Overlay, WriteStep, FILE, VERSIONS};
 use c600_render::FakeCore;
+use c600_session::disk::{Disk, FsDisk};
 use c600_shell_host::overlay::*;
+use c600_shell_host::preload::load_exact;
+use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
@@ -83,7 +88,11 @@ impl Run {
     }
 
     fn session(&self) -> i32 {
-        self.session_with(M6H_PUZZLE_JUMBLE_OFF, &self.folder.join("session"), &checkout().join("research/jumbling/fixtures/wj-I_a.json"))
+        self.session_with(
+            M6H_PUZZLE_JUMBLE_OFF,
+            &self.folder.join("session"),
+            &checkout().join("research/jumbling/fixtures/wj-I_a.json"),
+        )
     }
 
     fn session_with(&self, puzzle: u32, session_dir: &Path, menu: &Path) -> i32 {
@@ -295,7 +304,10 @@ fn a_session_opens_with_the_overlays_keys_and_in_safe_mode_without_them() {
         std::fs::write(run.user().join(FILE), F8).unwrap();
         let state = run.open(safe_mode);
         assert_eq!(field(&state, "safe_mode"), Value::Bool(safe_mode == 1));
-        assert_eq!((field(&state, "line"), field(&run.state(), "safe_mode")), (Value::Null, field(&state, "safe_mode")));
+        assert_eq!(
+            (field(&state, "line"), field(&run.state(), "safe_mode")),
+            (Value::Null, field(&state, "safe_mode"))
+        );
         run.lay();
         run.ok(run.session());
         assert_eq!(run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), has_f8);
@@ -665,8 +677,11 @@ fn registered_tool_conflict_drops_only_that_binding_and_stale_preview_is_refused
 fn damage_notice_is_delivered_once_and_never_repeated_by_state() {
     let run = Run::create("c1-14-once-host", &checkout().join("assets"));
     std::fs::create_dir(run.user()).unwrap();
-    std::fs::write(run.user().join(FILE), r#"{"format": "magic600-overlay", "version": 1, "/private/example.json": 1}"#)
-        .unwrap();
+    std::fs::write(
+        run.user().join(FILE),
+        r#"{"format": "magic600-overlay", "version": 1, "/private/example.json": 1}"#,
+    )
+    .unwrap();
     let opened = run.open(0);
     let notice = field(&opened, "line");
     assert!(notice.as_str().is_some(), "open delivers the notice once");
@@ -841,7 +856,10 @@ fn runtime_restart_after_child_exit_rechecks_executable_bytes() {
     let record = json::object([
         ("format", string("magic600-c9-product-build-v1")),
         ("identity", string(&id)),
-        ("parts", json::object([(LIST_PART, json::object([("path", string(LIST)), ("sha256", string(&list_digest))]))])),
+        (
+            "parts",
+            json::object([(LIST_PART, json::object([("path", string(LIST)), ("sha256", string(&list_digest))]))]),
+        ),
     ]);
     std::fs::write(build.join(LIST), new_list).unwrap();
     std::fs::write(build.join(RECORD), record.canonical()).unwrap();
@@ -887,4 +905,442 @@ fn runtime_restart_after_child_exit_rechecks_executable_bytes() {
     }
     drop(worker);
     let _ = std::fs::remove_dir_all(&build);
+}
+
+// ----- a script's change (K2, package C2): the journal first, then the file with the live keys, and every way back -----
+
+/// What a run of the customisation template answers, with `operations`, over the layout `solve`.
+fn script(operations: &str) -> String {
+    let (closure, source) = ("c".repeat(64), "5".repeat(64));
+    format!(
+        r#"{{"customisation": {{"operations": [{operations}], "module": "customise", "entry": "studio", "author": "own",
+          "closure": "{closure}", "source": "{source}", "policy": null}}, "layout": "solve"}}"#
+    )
+}
+
+/// A change of the layout, the density and a key.
+fn studio() -> String {
+    script(
+        r#"{"op": "pair", "direction": "stacked", "share_permille": 600, "version": 1},
+           {"op": "density", "preset": "comfortable", "version": 1},
+           {"op": "bind", "context": "global", "chord": "F8", "target": "display.frame.toggle", "version": 1}"#,
+    )
+}
+
+fn density(preset: &str) -> String {
+    script(&format!(r#"{{"op": "density", "preset": "{preset}", "version": 1}}"#))
+}
+
+const RETRY: &str = r#"{"retry": true}"#;
+const UNDO: &str = "Ctrl+Alt+KeyZ";
+const REDO: &str = "Ctrl+Alt+KeyY";
+
+/// The journal's name in a session's folder.
+const JOURNAL: &str = "journal";
+
+/// What the journal's disk does to the next write: nothing, an append that fails, or an append whose sync fails and
+/// that cannot be cut off again, so that its fate is not known.
+const SOUND: u8 = 0;
+const FULL_DISK: u8 = 1;
+const UNKNOWN: u8 = 2;
+
+struct Faulty {
+    inner: FsDisk,
+    fault: Arc<AtomicU8>,
+}
+
+impl Faulty {
+    fn fails(&self, name: &str, fault: u8) -> io::Result<()> {
+        match name == JOURNAL && self.fault.load(Ordering::SeqCst) == fault {
+            true => Err(io::Error::other("the disk failed")),
+            false => Ok(()),
+        }
+    }
+}
+
+impl Disk for Faulty {
+    fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.inner.read(name)
+    }
+
+    fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.fails(name, FULL_DISK)?;
+        self.inner.append(name, bytes)
+    }
+
+    fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.inner.create(name, bytes)
+    }
+
+    fn truncate(&mut self, name: &str, len: u64) -> io::Result<()> {
+        self.fails(name, UNKNOWN)?;
+        self.inner.truncate(name, len)
+    }
+
+    fn sync(&mut self, name: &str) -> io::Result<()> {
+        self.fails(name, UNKNOWN)?;
+        self.inner.sync(name)
+    }
+
+    fn lock(&mut self) -> io::Result<()> {
+        self.inner.lock()
+    }
+}
+
+impl Run {
+    /// A second start of the program over the folders of an earlier run, with the overlay open and laid.
+    fn again(folder: &Path, safe_mode: u32) -> Run {
+        let name = format!("{}-again", folder.file_name().unwrap().to_str().unwrap());
+        let mut run = Run::create(&name, &checkout().join("assets"));
+        run.folder = folder.to_owned();
+        run.open(safe_mode);
+        run.lay();
+        run
+    }
+
+    /// Makes `name` the open session in the place of the one before it: a new one, or the one that its folder holds.
+    fn enter(&self, name: &str) -> Arc<AtomicU8> {
+        let folder = self.folder.join(name);
+        let (assets, fault) = (checkout().join("assets"), Arc::new(AtomicU8::new(SOUND)));
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let host = unsafe { &mut *self.host };
+        let _ = host.retire_session();
+        let gate = host.gate().expect("the kernel check");
+        let held = folder.join(JOURNAL).is_file();
+        let opening = Opening {
+            kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
+            exact: Box::new(|| load_exact(&assets)),
+            folder: &folder,
+            menu_file: &checkout().join("research/jumbling/fixtures/wj-I_a.json"),
+            overlay: host.overlay(),
+            gate: &gate,
+            disk: Some(Box::new(Faulty { inner: FsDisk::new(&folder).expect("the folder"), fault: fault.clone() })),
+        };
+        let turns = match held {
+            true => Turns::resume(opening),
+            false => Turns::create(opening, Puzzle::JumbleOff),
+        };
+        host.start_session(turns.expect("the session"), &folder).expect("the session starts");
+        self.settle();
+        fault
+    }
+
+    /// The bytes of the session's journal.
+    fn journal(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.folder.join(name).join(JOURNAL)).unwrap()
+    }
+
+    /// The overlay file, or none.
+    fn file(&self) -> Option<Vec<u8>> {
+        std::fs::read(self.user().join(FILE)).ok()
+    }
+
+    /// Whether the session's key F8 is the script's.
+    fn f8(&self) -> bool {
+        self.palette_keys("display.frame.toggle").iter().any(|key| key == "F8")
+    }
+
+    fn recorded(&self) -> Value {
+        field(&self.state(), "recorded")
+    }
+
+    fn press(&self, chord: &str) {
+        let mut key = M6hKey::default();
+        // SAFETY: a live handle, readable bytes and a writable row.
+        unsafe {
+            self.ok(m6h_key_down(self.host, chord.as_ptr(), chord.len(), 0, &mut key));
+            self.ok(m6h_key_up(self.host, chord.as_ptr(), chord.len()));
+        }
+    }
+
+    /// Previews `request` and applies it, with `failing` as the write step that fails.
+    fn apply(&self, request: &str, failing: Option<WriteStep>) -> Result<Value, String> {
+        let (code, id) = self.preview(request);
+        self.ok(code);
+        // SAFETY: a live handle, used on this thread only and between calls.
+        let host = unsafe { &mut *self.host };
+        let hook = &mut |step| match Some(step) == failing {
+            true => Err(io::Error::other("the write failed")),
+            false => Ok(()),
+        };
+        commit_with_hook(host, id, hook).map(|()| self.answer()).map_err(|(_, message)| message)
+    }
+
+    fn refused(&self, request: &str, reason: &str) {
+        assert_eq!(self.preview(request).0, M6H_E_HOST, "{request}");
+        assert!(self.error().contains(reason), "{}", self.error());
+    }
+}
+
+/// A run with the overlay laid and the session `one` open.
+fn scripted(name: &str) -> (Run, Arc<AtomicU8>) {
+    let run = Run::create(name, &checkout().join("assets"));
+    run.open(0);
+    run.lay();
+    let fault = run.enter("one");
+    (run, fault)
+}
+
+/// The whole way: a script's preview changes nothing, one Apply puts the layout, the density and the key in force and
+/// in the file, and the layout history takes the whole change back and makes it again.
+#[test]
+fn a_scripts_change_is_previewed_applied_undone_and_redone() {
+    let (run, _) = scripted("c2-way");
+    assert_eq!(run.recorded(), Value::Null);
+    let journal = run.journal("one");
+    let mixed =
+        studio().replace(r#"{"op": "pair""#, r#"{"op": "use_layout", "id": "learn", "version": 1}, {"op": "pair""#);
+    let (code, id) = run.preview(&mixed);
+    run.ok(code);
+    let preview = run.answer();
+    let places: Vec<Value> =
+        field(&preview, "changes").as_array().unwrap().iter().map(|one| field(one, "place")).collect();
+    assert!(places.len() >= 3, "{}", preview.canonical());
+    assert_eq!(field(&preview, "layout"), string("learn"));
+    assert_eq!((run.file(), run.f8(), run.journal("one")), (None, false, journal), "a preview changes nothing");
+
+    run.ok(run.commit(id));
+    let applied = run.answer();
+    assert_eq!((field(&applied, "layout"), field(&applied, "digest")), (string("learn"), field(&preview, "digest")));
+    assert_eq!(field(&applied, "look/density"), string("comfortable"));
+    assert!(run.f8());
+    let file = Overlay::parse(&run.file().unwrap()).unwrap();
+    assert_eq!((file.layouts[0].id.as_str(), file.keymap.len()), ("learn", 1));
+    assert_eq!(run.recorded(), string("published"));
+    assert_eq!(run.commit(id), M6H_E_HOST, "one press, one change");
+
+    run.press(UNDO);
+    let undone = run.state();
+    assert_eq!((field(&undone, "recorded"), field(&undone, "fault")), (string("published"), Value::Null));
+    assert_eq!((field(&undone, "applied/layout"), field(&undone, "applied/look")), (string("solve"), json::object([])));
+    assert_eq!((Overlay::parse(&run.file().unwrap()), run.f8()), (Ok(Overlay::default()), false));
+    assert_eq!(field(&run.state(), "applied"), Value::Null, "said once");
+    run.press(REDO);
+    assert_eq!(field(&run.state(), "applied/layout"), string("learn"));
+    assert_eq!((Overlay::parse(&run.file().unwrap()), run.f8()), (Ok(file), true));
+}
+
+/// A script binds a key to an entry that a module registered for looking, and to no other entry of its kind.
+#[test]
+fn a_script_binds_a_key_to_an_activated_entry() {
+    let (run, _) = scripted("c2-tool");
+    let bind = |row: &str| {
+        script(&format!(r#"{{"op": "bind", "context": "global", "chord": "F8", "target": "{row}", "version": 1}}"#))
+    };
+    run.refused(&bind("tool.mine.see"), "there is no command tool.mine.see");
+    let (m, e, l) = ("mine", "see", "See");
+    // SAFETY: a live handle and readable bytes; no chord.
+    run.ok(unsafe {
+        m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ptr::null(), 0)
+    });
+    let applied = run.apply(&bind("tool.mine.see"), None).unwrap();
+    let keys = field(&applied, "keymap/bindings");
+    assert_eq!(field(&keys.as_array().unwrap()[0], "command"), string("tool.mine.see"));
+    run.refused(&bind("session.undo"), "session.undo");
+    let malformed = density("tiny");
+    assert_eq!(run.preview(&malformed).0, M6H_E_INVALID_ARGUMENT);
+}
+
+/// Until the journal has the change, nothing else has it: a file that changed under the preview stops it before the
+/// journal, and a journal write that is rolled back leaves the file and the keys. The change waits for another press.
+#[test]
+fn overlay_failure_before_journal() {
+    let (run, fault) = scripted("c2-before");
+    let (code, id) = run.preview(&studio());
+    run.ok(code);
+    let journal = run.journal("one");
+    fault.store(FULL_DISK, Ordering::SeqCst);
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("the change was not recorded"), "{}", run.error());
+    assert_eq!((run.file(), run.f8(), run.recorded()), (None, false, Value::Null));
+    assert_eq!(run.journal("one"), journal);
+    fault.store(SOUND, Ordering::SeqCst);
+    run.ok(run.commit(id));
+    assert!(run.f8() && run.file().is_some());
+
+    let (code, id) = run.preview(&density("compact"));
+    run.ok(code);
+    let journal = run.journal("one");
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("changed after this preview was made"), "{}", run.error());
+    assert_eq!((run.file(), run.journal("one")), (Some(FULL.as_bytes().to_vec()), journal));
+}
+
+/// A journal write whose fate is not known publishes nothing. The next start reads the fate from the journal: here the
+/// record is there, so the change waits for the solver, and opening the session wrote nothing.
+#[test]
+fn overlay_unknown_fate_never_publishes() {
+    let (run, fault) = scripted("c2-unknown");
+    let (code, id) = run.preview(&studio());
+    run.ok(code);
+    fault.store(UNKNOWN, Ordering::SeqCst);
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    assert!(run.error().contains("not known"), "{}", run.error());
+    assert_eq!((run.file(), run.f8()), (None, false));
+    assert_eq!(field(&run.state(), "applied"), Value::Null);
+    assert_eq!(run.commit(id), M6H_E_HOST, "the preview is gone");
+    assert_eq!(run.file(), None);
+    let folder = run.folder.clone();
+    drop(run);
+
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("pending"), None, false));
+    run.apply(RETRY, None).unwrap();
+    assert_eq!((run.recorded(), run.f8()), (string("published"), true));
+}
+
+/// The program stops at each step between the durable journal entry and the new file. The keys, the look and the file
+/// stay the old ones together, the change is said to wait, nothing else is written over it, and both this run and the
+/// next start can apply it, without a second journal entry.
+#[test]
+fn overlay_failure_after_durable_commit() {
+    let steps = WriteStep::SAVE;
+    let publish = steps.iter().position(|step| *step == WriteStep::PublishOverlay).unwrap();
+    for (i, step) in steps[..=publish].iter().enumerate() {
+        let (run, _) = scripted("c2-after");
+        let before = field(&run.state(), "digest");
+        let failed = run.apply(&studio(), Some(*step)).unwrap_err();
+        assert!(failed.contains("not in your customisations yet"), "{step:?}: {failed}");
+        let state = run.state();
+        assert_eq!((field(&state, "recorded"), field(&state, "digest")), (string("pending"), before), "{step:?}");
+        assert_eq!((run.file(), run.f8()), (None, false), "{step:?}");
+        run.refused(F8, "apply it again or undo it first");
+        run.refused(&density("compact"), "apply it again or undo it first");
+
+        let folder = run.folder.clone();
+        let run = match i % 2 {
+            0 => run,
+            _ => {
+                drop(run);
+                let run = Run::again(&folder, 0);
+                run.enter("one");
+                assert_eq!((run.recorded(), run.file()), (string("pending"), None), "{step:?}");
+                run
+            }
+        };
+        let journal = run.journal("one");
+        run.apply(RETRY, None).unwrap();
+        assert_eq!((run.recorded(), run.f8(), run.journal("one")), (string("published"), true, journal), "{step:?}");
+    }
+
+    // After the file is there the change is in use, whatever fails next.
+    let (run, _) = scripted("c2-after-sync");
+    let failed = run.apply(&studio(), Some(WriteStep::SyncOverlayDir)).unwrap_err();
+    assert!(failed.contains("saved and are in use"), "{failed}");
+    assert_eq!((run.recorded(), run.f8()), (string("published"), true));
+
+    // The other way out of a waiting change: its undo, which needs no file.
+    let (run, _) = scripted("c2-after-undo");
+    run.apply(&studio(), Some(WriteStep::WriteOverlayTemp)).unwrap_err();
+    run.press(UNDO);
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("published"), None, false));
+    run.apply(&density("compact"), None).unwrap();
+}
+
+/// A change is applied again once: a second retry has nothing to do, neither in this run nor after another start, and
+/// the preview of the first one is spent.
+#[test]
+fn overlay_retry_is_idempotent() {
+    let (run, _) = scripted("c2-retry");
+    run.apply(&studio(), Some(WriteStep::CreateDir)).unwrap_err();
+    let (code, id) = run.preview(RETRY);
+    run.ok(code);
+    assert_eq!((run.file(), run.f8()), (None, false), "a retry is reviewed first");
+    run.ok(run.commit(id));
+    let (file, journal) = (run.file(), run.journal("one"));
+    assert_eq!(run.commit(id), M6H_E_HOST);
+    run.refused(RETRY, "no change waits to be applied again");
+    assert_eq!((run.file(), run.journal("one")), (file.clone(), journal));
+    let folder = run.folder.clone();
+    drop(run);
+
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    run.refused(RETRY, "no change waits to be applied again");
+    assert_eq!((run.recorded(), run.file(), run.f8()), (string("published"), file, true));
+}
+
+/// Opening an older session, in this run or the next, leaves a newer customisation alone, and so do its undo and its
+/// retry. A new change of the older session starts from the newer customisation.
+#[test]
+fn older_session_never_overwrites_newer_overlay() {
+    let (run, _) = scripted("c2-older");
+    run.apply(&studio(), None).unwrap();
+    run.enter("two");
+    assert_eq!(run.recorded(), Value::Null);
+    run.apply(&density("compact"), None).unwrap();
+    let newer = run.file();
+    let folder = run.folder.clone();
+
+    let older = |run: &Run| {
+        run.enter("one");
+        assert_eq!((run.recorded(), run.file()), (string("other"), newer.clone()));
+        let journal = run.journal("one");
+        run.press(UNDO);
+        run.refused(RETRY, "no change waits to be applied again");
+        assert_eq!((run.recorded(), run.file(), run.journal("one")), (string("other"), newer.clone(), journal));
+    };
+    older(&run);
+    drop(run);
+    let run = Run::again(&folder, 0);
+    older(&run);
+    let applied = run.apply(&density("default"), None).unwrap();
+    assert_eq!(field(&applied, "look/density"), string("default"));
+    assert!(run.f8(), "the newer customisation's other parts stay");
+}
+
+/// An undo starts from the file that the change made. When another program wrote the file since, the undo is recorded
+/// but its file is not written over, and the state says so.
+#[test]
+fn overlay_inverse_uses_checked_base() {
+    let (run, _) = scripted("c2-inverse");
+    run.apply(&density("compact"), None).unwrap();
+    run.apply(&studio(), None).unwrap();
+    run.press(UNDO);
+    assert_eq!(field(&run.state(), "applied/look/density"), string("compact"));
+    assert_eq!(Overlay::parse(&run.file().unwrap()).unwrap().theme.density.as_deref(), Some("compact"));
+
+    std::fs::write(run.user().join(FILE), FULL).unwrap();
+    run.press(UNDO);
+    let state = run.state();
+    assert_eq!((field(&state, "recorded"), field(&state, "applied")), (string("pending"), Value::Null));
+    assert!(field(&state, "fault").as_str().unwrap().contains("changed after this preview was made"));
+    assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
+    assert!(run.apply(RETRY, None).unwrap_err().contains("changed after this preview was made"));
+    assert_eq!(run.file(), Some(FULL.as_bytes().to_vec()));
+    let folder = run.folder.clone();
+    drop(run);
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file()), (string("other"), Some(FULL.as_bytes().to_vec())));
+}
+
+/// Safe mode ignores the overlay: no script's change is planned, no waiting change is applied or even named, no undo or
+/// redo steps one, and the folder is not touched.
+#[test]
+fn safe_mode_never_publishes() {
+    let (run, _) = scripted("c2-safe");
+    run.apply(&density("compact"), None).unwrap();
+    run.apply(&studio(), Some(WriteStep::LockFolder)).unwrap_err();
+    let (folder, file) = (run.folder.clone(), run.file());
+    drop(run);
+
+    let run = Run::again(&folder, 1);
+    run.enter("one");
+    let journal = run.journal("one");
+    let state = run.state();
+    assert_eq!((field(&state, "file"), field(&state, "recorded")), (string("safe-mode"), Value::Null));
+    run.refused(&density("default"), "safe mode does not change your customisations");
+    run.refused(RETRY, "no change waits to be applied again");
+    run.press(UNDO);
+    run.press(REDO);
+    assert_eq!((run.state(), run.journal("one"), run.file(), run.f8()), (state, journal, file.clone(), false));
+    drop(run);
+
+    // The next ordinary start still has the waiting change.
+    let run = Run::again(&folder, 0);
+    run.enter("one");
+    assert_eq!((run.recorded(), run.file()), (string("pending"), file));
 }
