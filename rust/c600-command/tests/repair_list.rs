@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, digest, CancelReason, CommandLayer, Completion, CompletionKind, Direction, Invocation, Kind, Lane,
-    MemoryStore, Origin, Overlay, Profile, Receipt, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
-    JUMBLE_WORD_ROW, REPAIR_LIST_ROW,
+    code, digest, CancelReason, CommandLayer, Completion, CompletionKind, Direction, HeadlessFrames, Invocation, Kind,
+    Lane, MemoryStore, Origin, Overlay, Profile, Receipt, Secret, Shell, Status, Table, JUMBLE_ON_ROW,
+    JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, REPAIR_LIST_ROW,
 };
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
 use c600_jumble::levels::{self, Base};
@@ -419,8 +419,8 @@ fn in_a_solving_session_a_run_lists_only_inside_a_command_the_solver_invoked() {
     }
 }
 
-/// A word commit is a repair only when it is a row of the list that the solver asked for at this state. Any other word,
-/// the same one without a list included, has no origin that the layer knows.
+/// A menu word is a repair when it is a row of the list that the solver asked for at this state, whatever the draft
+/// calls it. The same word without a list, and a part of a row, are the solver's own.
 #[test]
 fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
     let ctx = ctx();
@@ -436,8 +436,14 @@ fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
             let cap = fields.remove("cap").unwrap();
             json::object([("cap", cap), ("letter", Value::Object(fields))])
         };
+        let letters = Value::Array(word.iter().map(letter).collect());
+        let draft = json::object([("draft", json::object([("letters", letters.clone())]))]);
+        let preview = f.shell.invoke(&mut f.layer, "operation.preview", draft).unwrap().job.expect("a preview's job");
+        assert_eq!(f.layer.run_jobs(), 1);
+        HeadlessFrames::after(&f.layer).present(&mut f.shell, &mut f.layer, preview).unwrap();
         let args = json::object([
-            ("letters", Value::Array(word.iter().map(letter).collect())),
+            ("letters", letters),
+            ("preview", Value::Int(preview as i64)),
             ("orbits", Value::Array(Vec::new())),
             ("post", Value::String(end.digest(&ctx))),
             ("revision", f.layer.revision().to_json()),
@@ -457,8 +463,8 @@ fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
     assert_eq!(commit(&mut f, &word), Some(Origin::Repair));
     f.step(Direction::Undo);
     assert_eq!(f.layer.store().notes.last_key_value().unwrap().1.origin, Some(Origin::Repair));
-    assert_eq!(commit(&mut f, &word), None, "the list ended with the state it read");
+    assert_eq!(commit(&mut f, &word), Some(Origin::Typed), "the list ended with the state it read");
     f.step(Direction::Undo);
     f.listed(57);
-    assert_eq!(commit(&mut f, &word[..1]), None, "a part of a row is another word");
+    assert_eq!(commit(&mut f, &word[..1]), Some(Origin::Turn), "a part of a row is another word");
 }

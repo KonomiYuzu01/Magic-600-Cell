@@ -531,7 +531,8 @@ impl<S: Store> CommandLayer<S> {
             return unavailable("No retained word for this entry.");
         };
         if preview {
-            if let Err(error) = self.availability("operation.preview") {
+            // The entry's word is a retained one.
+            if let Err(error) = self.retained_mode().and_then(|()| self.availability("operation.preview")) {
                 return unavailable(error.code);
             }
         }

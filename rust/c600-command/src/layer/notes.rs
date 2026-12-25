@@ -21,21 +21,21 @@ const PROPOSED: usize = 4_096;
 /// Where the word or the change of an action came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// One press of a twist row.
+    /// One turn of the solver's: a press of a twist row, or an inline word of one letter.
     Turn,
-    /// The letters that the solver entered: an inline word, or the three phases of the operation draft. A word that the
-    /// layer proposed is not one of them ([`Proposed`]).
+    /// The letters that the solver entered: an inline word, the three phases of the operation draft, or a record whose
+    /// block says so. A word that the layer proposed is not one of them ([`Proposed`]).
     Typed,
     /// One saved macro, whole, at the version its record had.
     Macro {
         record: String,
         version: u64,
     },
-    /// A script's result, by its document's name, if it has one, and the SHA-256 of its source. No row sets it before
-    /// K2's package P6.
+    /// A script's result, by its document's name, if it has one, and the SHA-256 of its source. Both are `None` until
+    /// K2's package P6 gives them.
     Script {
         document: Option<String>,
-        source: String,
+        source: Option<String>,
     },
     /// A row of the repair list at the cap that the solver named.
     Repair,
@@ -69,8 +69,8 @@ impl Origin {
                 ("macro", vec![("record", text(record)), ("version", Value::Int(*version as i64))])
             }
             Origin::Script { document, source } => {
-                let document = document.as_deref().map_or(Value::Null, text);
-                ("script", vec![("document", document), ("source", text(source))])
+                let known = |value: &Option<String>| value.as_deref().map_or(Value::Null, text);
+                ("script", vec![("document", known(document)), ("source", known(source))])
             }
             Origin::Repair => ("repair", vec![]),
             Origin::Import => ("import", vec![]),
@@ -95,11 +95,15 @@ impl Origin {
                 Origin::Macro { record: record.to_owned(), version: nat("version")? }
             }
             "script" => {
-                let document = match value.get("document")? {
-                    Value::Null => None,
-                    name => Some(name.as_str()?.to_owned()),
+                let known = |key: &str| match value.get(key)? {
+                    Value::Null => Some(None),
+                    known => Some(Some(known.as_str()?.to_owned())),
                 };
-                Origin::Script { document, source: value.get("source")?.as_str().filter(|s| sha256(s))?.to_owned() }
+                let source = known("source")?;
+                if !source.as_deref().is_none_or(sha256) {
+                    return None;
+                }
+                Origin::Script { document: known("document")?, source }
             }
             "repair" => Origin::Repair,
             "import" => Origin::Import,
@@ -221,6 +225,12 @@ impl<S: Store> CommandLayer<S> {
 
     /// Remembers the word of an inline draft that the layer hands out ([`Proposed`]).
     pub(super) fn propose(&mut self, draft: &Value) {
+        if let Some(letters) = draft.get("letters").and_then(Value::as_array) {
+            if let Ok((word, _)) = self.menu_word(letters) {
+                self.ledger.proposed.add(c600_jumble::levels::word_digest(&word));
+            }
+            return;
+        }
         let recipe = draft.get("recipe").and_then(|recipe| self.kernel.recipe(recipe).ok());
         if let Some(letters) = recipe.and_then(|recipe| self.kernel.letters(&recipe).ok()) {
             let letters: Vec<i64> = letters.into_iter().map(i64::from).collect();
@@ -229,7 +239,7 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Where the action comes from, as far as the layer knows it; it never guesses. A step back or forward comes from
-    /// where the action that it moves over came from.
+    /// where the action that it moves over came from, and a word from where the preview that it commits did.
     fn origin_of(&self, adoption: &Adoption) -> Option<Origin> {
         let t = &adoption.transaction;
         if let Some(target) = t.target {
@@ -242,34 +252,65 @@ impl<S: Store> CommandLayer<S> {
         match t.row.as_str() {
             TWIST_ROW | JUMBLE_TWIST_ROW => Some(Origin::Turn),
             LOG_IMPORT_ROW => Some(Origin::Import),
-            "operation.execute" | ONE_KEY_ROW => self.word_origin(self.slot.as_ref()?),
+            "operation.execute" | ONE_KEY_ROW | JUMBLE_WORD_ROW => {
+                self.slot.as_ref().filter(|slot| adoption.preview == Some(slot.id))?.origin.clone()
+            }
             PARTIAL_UNDO_ROW => {
                 let (entry, kept) = node?.partial?;
                 let of = self.nodes.get(&entry)?.recipe.as_ref()?.primitive_count();
                 Some(self.origin_at(entry)?.part(kept as u64, of as u64))
             }
-            // After the join with claude/k2-p4p the preview says where its word came from, and the origin is read there.
-            JUMBLE_WORD_ROW => self.is_repair(&node?.twists).then_some(Origin::Repair),
             _ => Some(Origin::Workspace),
         }
     }
 
-    /// The origin of a preview's word. A preview that cuts a longer word (K2's P4-04) must answer here with
-    /// [`Origin::part`] of what this gives for the whole word.
-    fn word_origin(&self, p: &Preview) -> Option<Origin> {
-        let origin = match &p.resolved {
-            None => Some(Origin::Typed),
-            Some(resolved) => record_origin(resolved, &self.records),
+    /// The origin of an inline word of `letters` turns with the literal digest `literal`: a run's, or the solver's one
+    /// turn or typed word. The layer does not know it of a word that it handed out itself ([`Proposed`]).
+    pub(super) fn inline_origin(&self, caller: &Caller, literal: &str, letters: usize) -> Option<Origin> {
+        match caller {
+            Caller::Runtime { .. } => Some(SCRIPT),
+            Caller::Shell if self.ledger.proposed.0.iter().any(|word| word == literal) => None,
+            Caller::Shell => Some(if letters == 1 { Origin::Turn } else { Origin::Typed }),
+        }
+    }
+
+    /// The origin of a word that a draft took from records, as far as they say it. A word that a run chose is a script's.
+    pub(super) fn record_origin(&self, caller: &Caller, resolved: &ResolvedDraft) -> Option<Origin> {
+        if matches!(caller, Caller::Runtime { .. }) {
+            return Some(SCRIPT);
+        }
+        let origin = saved_origin(resolved, &self.records).or_else(|| self.kept_origin(resolved))?;
+        let proposed = || {
+            let word = crate::macros::literal_digest(Alphabet::Full, &resolved.letters);
+            self.ledger.proposed.0.contains(&word)
         };
-        origin.filter(|origin| {
-            let entered = p.caller == Caller::Shell && p.source.is_none();
-            *origin != Origin::Typed || (entered && !self.ledger.proposed.0.contains(&p.literal))
-        })
+        (origin != Origin::Typed || (self.source_of(Some(resolved)).is_none() && !proposed())).then_some(origin)
+    }
+
+    /// The origin of the word of a record that is no macro: who made it, as its provenance block says. A word that the
+    /// solver picked from a program's list has that program's label, so it is the program's.
+    fn kept_origin(&self, resolved: &ResolvedDraft) -> Option<Origin> {
+        let [read] = resolved.reads.as_slice() else { return None };
+        if solving::reserved(&read.record) {
+            return None;
+        }
+        let block = json::parse(self.records.get(&read.record)?.value.as_ref()?.provenance.as_bytes()).ok();
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+        let producer = block.as_ref().and_then(|block| text(block.get("producer")?.get("kind")));
+        let author = block.as_ref().and_then(|block| text(block.get("author")));
+        let picked = block.as_ref().and_then(|block| block.get("pick")).is_some_and(|pick| *pick != Value::Null);
+        match producer.as_deref() {
+            Some("import") => Some(Origin::Import),
+            Some("program") => Some(SCRIPT),
+            _ if picked && self.record_source(read).is_some() => Some(SCRIPT),
+            Some("manual") if !picked && author.as_deref() == Some("own") => Some(Origin::Typed),
+            _ => None,
+        }
     }
 
     /// Whether `word` is a row of the repair list that the solver asked for at this state: x at the cap of the list, y
     /// at the row's cap d, and z at the cap of the list.
-    fn is_repair(&self, word: &[Twist]) -> bool {
+    pub(super) fn is_repair(&self, word: &[Twist]) -> bool {
         let (Some(twists), Some((_, list)), [x, y, z]) = (&self.twists, &self.repairs, word) else { return false };
         let at = |cap: usize| twists.menu.for_cap(&twists.context, cap).ok();
         let Some(meeting) = at(x.grip).filter(|_| x.grip == z.grip) else { return false };
@@ -292,10 +333,13 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-/// The origin of a word that a draft took from `records`. The operation draft is the solver's, whichever of their macros
-/// its phases name. A word that another record holds may be a program's, a picked one or an imported one, and the
-/// record does not always say which, so its origin is not known.
-fn record_origin(resolved: &ResolvedDraft, records: &BTreeMap<String, WorkspaceRecord>) -> Option<Origin> {
+/// A script's word before K2's package P6, which gives the document and the source.
+const SCRIPT: Origin = Origin::Script { document: None, source: None };
+
+/// The origin of a word that a draft took from `records`, when it is one whole macro or the solver's operation draft,
+/// whichever of their macros its phases name. A word that another record holds may be a program's, a picked one or an
+/// imported one, which only that record's block says ([`CommandLayer::kept_origin`]), and a phase does not ask it.
+fn saved_origin(resolved: &ResolvedDraft, records: &BTreeMap<String, WorkspaceRecord>) -> Option<Origin> {
     let reads: Vec<_> = resolved.reads.iter().filter(|read| !solving::reserved(&read.record)).collect();
     if !reads.iter().all(|read| read.record.starts_with(MACRO_PREFIX)) {
         return None;
@@ -387,14 +431,17 @@ mod tests {
     fn a_note_reads_back_in_its_own_form_only() {
         let digest = "0a".repeat(32);
         let saved = Origin::Macro { record: "macro/flip".into(), version: 3 };
-        let script =
-            |document: Option<&str>| Origin::Script { document: document.map(Into::into), source: digest.clone() };
+        let script = |document: Option<&str>| Origin::Script {
+            document: document.map(Into::into),
+            source: Some(digest.clone()),
+        };
         let origins = [
             Origin::Turn,
             Origin::Typed,
             saved.clone(),
             script(None),
             script(Some("a.6cs")),
+            SCRIPT,
             Origin::Repair,
             Origin::Import,
             saved.clone().part(0, 9),
@@ -425,6 +472,7 @@ mod tests {
             form(r#"{"kind":"turn","record":"macro/flip"}"#),
             form(r#"{"kind":"macro","record":"flip","version":3}"#),
             form(r#"{"document":null,"kind":"script","source":"12"}"#),
+            form(r#"{"document":null,"kind":"script"}"#),
             form(&format!(r#"{{"first":9,"from":{macro_form},"kind":"part","of":9}}"#)),
             form(&format!(r#"{{"first":1,"from":{part},"kind":"part","of":3}}"#)),
             form(r#""turn""#),
@@ -476,7 +524,7 @@ mod tests {
         records.insert("words/mine".into(), WorkspaceRecord { version: 1, value: Some(list) });
         let origin = |source: Value, letters: &[i64], names: &[&str]| {
             let reads = names.iter().map(|name| RecordRead::of(name, records.get(*name))).collect();
-            record_origin(&ResolvedDraft { source, letters: letters.to_vec(), reads }, &records)
+            saved_origin(&ResolvedDraft { source, letters: letters.to_vec(), reads }, &records)
         };
         let phases = ["solving/draft/prepare", "solving/draft/core", "solving/draft/cleanup"];
         let whole = Some(Origin::Macro { record: "macro/a".into(), version: 3 });

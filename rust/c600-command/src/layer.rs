@@ -63,9 +63,9 @@
 //! path from the session's start, which must be solved, to the head, replayed from solved. Labels alone are refused
 //! (`KN5:input.jumble_on_labels_only`). The crossing is a node of the move tree that holds no retained recipe; the
 //! revision's mode becomes [`JUMBLE_ON_MODE`] and its digest the pose digest. With Jumble on, the retained workflow's
-//! rows (`operation.preview`, `operation.execute`, `twist.apply`) and `jumble.on` itself are refused with
-//! `KN5:input.retained_tool_needs_jumble_off` (LG2.8); `jumble.twist.menu` and the protection, policy and record rows
-//! stay. An undo of the entry returns to the exact Jumble off state before it, and a redo makes the same entry again,
+//! rows (`operation.execute`, `twist.apply`), a retained draft of `operation.preview` and `jumble.on` itself are refused
+//! with `KN5:input.retained_tool_needs_jumble_off` (LG2.8); `jumble.twist.menu`, a preview of a menu word and the
+//! protection, policy and record rows stay. An undo of the entry returns to the exact Jumble off state before it, and a redo makes the same entry again,
 //! which must reach the same poses and record (ONE.81, JI.27, JI.29, FP.31).
 //!
 //! `jumble.twist.menu` ([`JUMBLE_TWIST_ROW`]) is JI.35's menu twist (FP.31, JI.27; draft), live like `twist.apply`: its
@@ -175,12 +175,16 @@ mod names;
 pub mod notes;
 mod origins;
 mod playback;
+pub mod preview;
 pub mod solving;
 
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
     ResolvedObject, FIND_LIMIT, OBJECT_COPY_ROW,
 };
+pub use notes::Origin;
+use preview::{Drafted, Ends, Slot, WordDraft};
+pub use preview::{PreviewHead, WordPreview, PREVIEW};
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
 pub const MODE: &str = "jumble_off";
@@ -321,38 +325,19 @@ pub enum PreviewState {
 /// The engine's preview object (KN5.9 to KN5.11).
 #[derive(Clone, Debug)]
 pub struct Preview {
-    pub id: u64,
-    /// The command that built it.
-    pub command: String,
-    pub caller: Caller,
-    pub deps: PreviewDeps,
+    pub head: PreviewHead,
     /// For a draft that names a workspace record, what its draft digest covers: the draft, the letters the record held
     /// and the records read, each with its content digest and version at admission (KN0.8). `None` for an inline
     /// recipe, whose draft digest is the digest of the draft.
     pub resolved: Option<ResolvedDraft>,
-    /// `Digest<literal word>`.
-    pub literal: String,
-    pub state: PreviewState,
     pub base: Snapshot,
     /// `None` when a protected orbit would move: the preview is still built, and execute refuses it (KN5.9).
     pub end: Option<Snapshot>,
     pub recipe: Recipe,
     pub effect: Effect,
     pub protection: Protection,
-    /// The preview the solver was shown that this one replaced (ADR-D01.9; draft): the preview view marks the change,
-    /// and the commit waits out the settle interval once a frame shows this one. A preview that replaces an unseen
-    /// replacement keeps its mark, since the solver has seen neither. `None` when it replaced nothing the solver saw.
-    pub replaced: Option<u64>,
-    /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
-    /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
-    /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
-    /// (BND.85), whose `classes` are those of the picked word and its parts too. A word that took in other programs'
-    /// words, a typed one too, also lists in `tools` every program that had a part in it, each `{author, program}`
-    /// (K2 P3). A draft of several records with different labels has the first program's, `sources` lists every label in
-    /// the draft's order, and `classes` and `tools` are those of all of them (K2 P4). `None` for a word that no program
-    /// had a part in: a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set or one the
-    /// host does not resolve. The solve record's `AssistanceSummary` is apart from it.
-    pub source: Option<Value>,
+    /// The protected orbits it was judged under.
+    pub protected: Vec<usize>,
 }
 
 fn rows_json(rows: &[SupportRow]) -> Value {
@@ -491,10 +476,11 @@ impl JobOutput {
 enum JobKind {
     Preview {
         recipe: Recipe,
-        draft: String,
-        resolved: Option<ResolvedDraft>,
+        drafted: Drafted,
         caller: Caller,
     },
+    /// A menu word's preview, with Jumble on ([`preview`]).
+    Word(Box<WordDraft>),
     Program(ProgramJob),
     /// `worksheet.compare`'s job: the saved sheet and the draft record it is compared with.
     Compare {
@@ -527,7 +513,7 @@ impl Job {
     /// Whether the job builds a preview: the exclusive lane also holds `worksheet.compare`'s job, which is no preview
     /// to show, cancel or discard.
     fn previews(&self) -> bool {
-        matches!(self.kind, JobKind::Preview { .. })
+        matches!(self.kind, JobKind::Preview { .. } | JobKind::Word(_))
     }
 }
 
@@ -903,10 +889,11 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
     if replaceable && args.get(REPLACE).is_some_and(|replace| !matches!(replace, Value::Bool(_))) {
         return Err(Error::new(code::ARGUMENT_FORM, "`replace` is a boolean"));
     }
-    let names = args
-        .keys()
-        .map(String::as_str)
-        .filter(|name| !(confirmable && *name == "confirm") && !(replaceable && *name == REPLACE));
+    // `jumble.word.commit` names the preview it commits beside its row's arguments (K2 P4, rule 2; draft).
+    let shown = row.id == JUMBLE_WORD_ROW;
+    let names = args.keys().map(String::as_str).filter(|name| {
+        !(confirmable && *name == "confirm") && !(replaceable && *name == REPLACE) && !(shown && *name == PREVIEW)
+    });
     if !forms::names_fit(row, names) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{}` takes {:?}", row.id, row.arguments)));
     }
@@ -1015,7 +1002,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     program_capacity: usize,
     /// The host's budget ceiling, if it set one ([`CommandLayer::set_budget_ceiling`]).
     host_ceiling: Option<Budget>,
-    slot: Option<Preview>,
+    slot: Option<Slot>,
+    /// How the last preview ended ([`CommandLayer::preview_status`]).
+    ends: Ends,
     /// The newest frame the adapter reported (RM.26).
     frame: Option<PresentedFrame>,
     /// The pending preview's presentation run: its ID, the stamp of the frame that started showing it (ONE.41) and the
@@ -1153,6 +1142,7 @@ impl<S: Store> CommandLayer<S> {
             program_capacity: 1,
             host_ceiling: None,
             slot: None,
+            ends: Ends::default(),
             frame: None,
             run: None,
             clock: Box::new(MonotonicClock::new()),
@@ -1916,14 +1906,17 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The pending preview.
+    /// The pending preview of a retained word; a menu word's is [`CommandLayer::word_preview`].
     pub fn preview(&self) -> Option<&Preview> {
-        self.slot.as_ref()
+        match self.slot.as_ref()? {
+            Slot::Retained(preview) => Some(preview),
+            Slot::Word(_) => None,
+        }
     }
 
     /// The preview the solver is shown: the pending preview while a frame presents it.
-    fn shown(&self) -> Option<&Preview> {
-        self.slot.as_ref().filter(|p| p.state == PreviewState::Presented)
+    fn shown(&self) -> Option<&PreviewHead> {
+        self.slot.as_deref().filter(|p| p.state == PreviewState::Presented)
     }
 
     /// Whether run `run` may prepare a preview now. Only inside a command the solver invoked (finding B2 of the KN5
@@ -1978,9 +1971,10 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether a press of the commit key on `p` waits out the settle interval: `p` replaced a preview the solver saw
     /// (ADR-D01.9), or a run prepared it (draft reading: a key-down never commits on its first frame a word a program
-    /// prepared, also when it replaced a preview the solver had not yet seen or filled an empty slot).
-    fn settles(p: &Preview) -> bool {
-        p.replaced.is_some() || matches!(p.caller, Caller::Runtime { .. })
+    /// prepared, also when it replaced a preview the solver had not yet seen or filled an empty slot). A part of such a
+    /// word waits as the whole does.
+    fn settles(p: &PreviewHead) -> bool {
+        p.replaced.is_some() || p.prepared
     }
 
     /// ADR-D01.9's settle interval: a preview that waits ([`Self::settles`]) commits only once the interval has passed
@@ -1988,7 +1982,7 @@ impl<S: Store> CommandLayer<S> {
     /// solver has not seen. A press inside the interval is refused before its token is spent
     /// (`KN5:busy.preview_settling`; draft), and the next press after it commits. A presentation that ends and starts
     /// again waits again. [`CommandLayer::settle_remaining`] says how long the pending preview still waits.
-    fn settled(&self, p: &Preview) -> Result<(), Error> {
+    fn settled(&self, p: &PreviewHead) -> Result<(), Error> {
         let since = match &self.run {
             Some((run, _, since)) if *run == p.id => *since,
             _ => return Err(Error::new(code::NO_FRESH_PREVIEW, format!("preview {} is not presented", p.id))),
@@ -2233,7 +2227,7 @@ impl<S: Store> CommandLayer<S> {
         };
         let waiting = self.jobs.iter().map(|job| {
             let row = match &job.kind {
-                JobKind::Preview { .. } => "operation.preview",
+                JobKind::Preview { .. } | JobKind::Word(_) => "operation.preview",
                 JobKind::Program(program) => program.row.as_str(),
                 JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
                 JobKind::Repair { .. } => REPAIR_LIST_ROW,
@@ -2381,7 +2375,7 @@ impl<S: Store> CommandLayer<S> {
     /// shows no preview, another preview, or the preview drawn through a user stage) ends the presentation, and the
     /// pending preview is ready again. The answer is the pending preview `id` when the frame presents it, and
     /// `KN5:stale.no_fresh_preview` otherwise.
-    pub fn present(&mut self, id: u64, frame: &PresentedFrame) -> Result<&Preview, Error> {
+    pub fn present(&mut self, id: u64, frame: &PresentedFrame) -> Result<&PreviewHead, Error> {
         if self.frame.as_ref() != Some(frame) {
             if self.frame.as_ref().is_some_and(|newest| frame.stamp.order() <= newest.stamp.order()) {
                 return Err(Error::new(
@@ -2392,14 +2386,14 @@ impl<S: Store> CommandLayer<S> {
             self.frame = Some(frame.clone());
             self.observe(frame);
         }
-        let shown = |p: &Preview| frame.presents(&ShownPreview::of(p));
+        let shown = |p: &PreviewHead| frame.presents(&ShownPreview::of(p));
         if self.slot.as_ref().is_some_and(|p| p.id == id && p.state == PreviewState::Presented && shown(p)) {
-            return Ok(self.slot.as_ref().expect("the slot holds the presented preview"));
+            return Ok(self.slot.as_deref().expect("the slot holds the presented preview"));
         }
         let detail = match (&frame.preview, frame.chain) {
             (_, FrameChain::UserStage) => "the frame drew a preview through a user stage (RPI.76)".to_owned(),
             (None, FrameChain::BuiltIn) => "the frame shows no preview".to_owned(),
-            (Some(_), FrameChain::BuiltIn) if self.slot.as_ref().is_some_and(shown) => {
+            (Some(_), FrameChain::BuiltIn) if self.slot.as_deref().is_some_and(shown) => {
                 format!("preview {id} is not the pending preview")
             }
             (Some(_), FrameChain::BuiltIn) => "the frame shows another preview than the pending one".to_owned(),
@@ -2415,7 +2409,7 @@ impl<S: Store> CommandLayer<S> {
     /// restores the presentation. The adapter's error is the host's to show; the layer keeps nothing of it.
     pub fn presentation_unavailable(&mut self) {
         self.run = None;
-        if let Some(p) = self.slot.as_mut().filter(|p| p.state == PreviewState::Presented) {
+        if let Some(p) = self.slot.as_deref_mut().filter(|p| p.state == PreviewState::Presented) {
             p.state = PreviewState::Ready;
             self.generation += 1;
         }
@@ -2423,7 +2417,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Applies a newer frame report to the pending preview and its presentation run.
     fn observe(&mut self, frame: &PresentedFrame) {
-        let Some(p) = self.slot.as_mut() else {
+        let Some(p) = self.slot.as_deref_mut() else {
             self.run = None;
             return;
         };
@@ -2587,9 +2581,8 @@ impl<S: Store> CommandLayer<S> {
         self.secret = secret;
         self.used.clear();
         self.retained.clear();
-        if let Some(p) = self.slot.take() {
-            self.history.insert(p.id, PreviewState::Discarded);
-        }
+        self.end_slot(PreviewState::Discarded);
+        self.ends = Ends::default();
         self.frame = None;
         self.run = None;
         self.last_seen = None;
@@ -2644,8 +2637,9 @@ impl<S: Store> CommandLayer<S> {
     /// boolean, the names fit the row's arguments, and each argument of a type whose form the layer knows has that
     /// form and, for a `RevisionRef`, names the current revision; `object.copy`'s reference has its form
     /// ([`CanonicalObjectRef::from_json`]); a `FilterRef` resolves, and a row that takes the gate
-    /// `fresh_filter_preview` names a fresh filter preview. Like every hint it grants nothing: an invocation checks its
-    /// actual arguments and the current inputs again.
+    /// `fresh_filter_preview` names a fresh filter preview; a preview's draft is one of the mode in force
+    /// ([`CommandLayer::draft_mode`]). Like every hint it grants nothing: an invocation checks its actual arguments and
+    /// the current inputs again.
     pub fn availability_for(&self, row: &str, args: &Value) -> Result<(), Error> {
         let found = self.known(row)?;
         self.binding(found, args)?;
@@ -2693,6 +2687,9 @@ impl<S: Store> CommandLayer<S> {
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
+        if let Some(draft) = named.get("draft").filter(|_| row.id == "operation.preview") {
+            self.draft_mode(draft)?;
+        }
         self.check_filter_refs(row, named)?;
         self.fresh_filter_gate(row, args)?;
         self.admit_filter_row(row, named).map(|_| ())
@@ -2708,7 +2705,8 @@ impl<S: Store> CommandLayer<S> {
     /// 4. the first failing required row in sorted row ID order, ties in stored order. A row that is not a kernel row
     ///    (absent, or language-defined) is `KN5:input.overlay_dependency_missing`; a static binding answers as
     ///    [`CommandLayer::availability_for`] does for its arguments, and a computed one as
-    ///    [`CommandLayer::availability`] does.
+    ///    [`CommandLayer::availability`] does; `operation.preview` then needs Jumble off, since a run previews no menu
+    ///    word (LG2.8).
     ///
     /// Optional rows take no part. No language code runs, no program starts and no lane is reserved. A stored row that
     /// an entry serves has no metadata, so it answers by its own gates.
@@ -2742,6 +2740,10 @@ impl<S: Store> CommandLayer<S> {
                 Binding::Static(args) => self.binding(kernel, args)?,
                 Binding::Computed => self.gates(kernel)?,
             }
+            // A run previews a retained word only.
+            if kernel.id == "operation.preview" {
+                self.retained_mode()?;
+            }
         }
         Ok(())
     }
@@ -2767,16 +2769,14 @@ impl<S: Store> CommandLayer<S> {
         match row.id.as_str() {
             "session.new" | "session.reset" | "session.practice" | "session.resume" => self.lifecycle_gate(row),
             "app.exit" if self.journal_only_exit(row) => self.lifecycle_gate(row),
-            "operation.preview" => {
-                self.retained_mode()?;
-                self.exclusive_free()
-            }
+            // Each mode has its drafts, so the mode is the draft's to meet ([`CommandLayer::draft_mode`]).
+            "operation.preview" => self.exclusive_free(),
             "operation.execute" => {
                 if self.commit_held {
                     return Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"));
                 }
                 self.retained_mode()?;
-                let Some(p) = self.slot.as_ref().filter(|p| p.state == PreviewState::Presented) else {
+                let Some(p) = self.preview().filter(|p| p.state == PreviewState::Presented) else {
                     return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview"));
                 };
                 if p.deps != self.deps(&self.draft_now(p)) {
@@ -2893,7 +2893,7 @@ impl<S: Store> CommandLayer<S> {
                 (Some(_), false, None) => {
                     Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on"))
                 }
-                (Some(_), false, Some(_)) => Ok(()),
+                (Some(_), false, Some(_)) => self.word_gate(),
             },
             REPAIR_LIST_ROW => {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
@@ -3333,17 +3333,26 @@ impl<S: Store> CommandLayer<S> {
 
     /// Admits a draft: `{"recipe": [...]}`, an inline recipe whose draft digest is the draft's digest, or
     /// `{"record": name}`, a `ResolvedDraftRef` to a workspace record that holds a word's letters, resolved now
-    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`]. A refused draft takes no
-    /// job and leaves the slot as it was (KN5.11).
+    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`]; with Jumble on a menu word, and
+    /// in either mode the first letters of the pending preview ([`preview`]). A refused draft takes no job and leaves
+    /// the slot as it was (KN5.11).
     fn admit_preview(&mut self, caller: &Caller, invocation: &Invocation) -> Result<(Option<u64>, Status), Error> {
         if let Caller::Runtime { run } = caller {
             self.run_may_preview(run)?;
         }
-        self.retained_mode()?;
         let draft = invocation.args.get("draft").expect("the form check saw the draft");
+        if let Some(kind) = self.menu_draft(caller, draft)? {
+            return self.preview_job(caller, invocation, kind);
+        }
+        self.retained_mode()?;
+        let prepared = matches!(caller, Caller::Runtime { .. });
         let only = |key: &str| draft.get(key).filter(|_| draft.as_object().is_some_and(|o| o.len() == 1));
-        let (recipe, digested, resolved) = if let Some(recipe) = only("recipe") {
-            (self.kernel.recipe(recipe)?, digest(draft), None)
+        let (recipe, drafted) = if let Some(recipe) = only("recipe") {
+            let recipe = self.kernel.recipe(recipe)?;
+            let letters: Vec<i64> = self.kernel.letters(&recipe)?.into_iter().map(i64::from).collect();
+            let literal = crate::macros::literal_digest(Alphabet::Full, &letters);
+            let origin = self.inline_origin(caller, &literal, letters.len());
+            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             let (recipe, resolved) = if name == solving::DRAFT {
                 self.resolve_solving_draft(draft)?
@@ -3351,13 +3360,23 @@ impl<S: Store> CommandLayer<S> {
                 let resolved = self.resolve_record(draft, name)?;
                 (self.kernel.word(&resolved.letters)?, resolved)
             };
-            (recipe, resolved.digest(), Some(resolved))
+            let origin = self.record_origin(caller, &resolved);
+            (recipe, Drafted { digest: resolved.digest(), resolved: Some(resolved), origin, whole: None, prepared })
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
+        self.preview_job(caller, invocation, JobKind::Preview { recipe, drafted, caller: caller.clone() })
+    }
+
+    /// Queues a preview's job on the exclusive lane.
+    fn preview_job(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        kind: JobKind,
+    ) -> Result<(Option<u64>, Status), Error> {
         self.exclusive_free()?;
         let id = self.next_job();
-        let kind = JobKind::Preview { recipe, draft: digested, resolved, caller: caller.clone() };
         let (command, scope) = (invocation.command.clone(), caller.scope());
         self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind });
         self.generation += 1;
@@ -3540,8 +3559,12 @@ impl<S: Store> CommandLayer<S> {
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
                 JobKind::Program(_) => keep.push_back(job),
-                JobKind::Preview { recipe, draft, resolved, caller } => {
-                    self.build_preview(job.id, &job.command, recipe, &draft, resolved, caller);
+                JobKind::Preview { recipe, drafted, caller } => {
+                    self.build_preview(job.id, &job.command, recipe, drafted, caller);
+                    ran += 1;
+                }
+                JobKind::Word(draft) => {
+                    self.build_word(job.id, &(job.scope, job.command), *draft);
                     ran += 1;
                 }
                 JobKind::Compare { sheet, draft } => {
@@ -3564,15 +3587,7 @@ impl<S: Store> CommandLayer<S> {
         ran + self.run_plays()
     }
 
-    fn build_preview(
-        &mut self,
-        id: u64,
-        command: &str,
-        recipe: Recipe,
-        draft: &str,
-        resolved: Option<ResolvedDraft>,
-        caller: Caller,
-    ) {
+    fn build_preview(&mut self, id: u64, command: &str, recipe: Recipe, drafted: Drafted, caller: Caller) {
         let key = (caller.scope(), command.to_owned());
         // A run's preview is checked again when it builds: the run may have ended, or a recording's run may find a
         // preview pending that was not when its job was admitted.
@@ -3591,27 +3606,30 @@ impl<S: Store> CommandLayer<S> {
                     Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
                     Derivation::Refused(r) => (None, r.effect, r.protection),
                 };
-                let source = self.source_of(resolved.as_ref());
+                let Drafted { digest: draft, resolved, origin, whole, prepared } = drafted;
                 let preview = Preview {
-                    id,
-                    command: command.to_owned(),
-                    caller,
-                    deps: self.deps(draft),
+                    head: PreviewHead {
+                        id,
+                        command: command.to_owned(),
+                        caller,
+                        prepared,
+                        deps: self.deps(&draft),
+                        literal: effect.expansion_sha256.clone(),
+                        state: PreviewState::Ready,
+                        replaced: self.replacing(),
+                        source: self.source_of(resolved.as_ref()).or(whole),
+                        origin,
+                    },
                     resolved,
-                    literal: effect.expansion_sha256.clone(),
-                    state: PreviewState::Ready,
                     base,
                     end,
                     recipe,
                     effect,
                     protection,
-                    replaced: self.replacing(),
-                    source,
+                    protected: self.protected.orbits().to_vec(),
                 };
                 let result = ResultRef { job: Some(id), digest: digest(&preview.summary()) };
-                if let Some(old) = self.slot.replace(preview) {
-                    self.history.insert(old.id, PreviewState::Replaced);
-                }
+                self.hold(Slot::Retained(Box::new(preview)));
                 let revision = self.revision.clone();
                 Status::Completed(Completion { kind: CompletionKind::PreviewReady, revision, result: Some(result) })
             }
@@ -3655,8 +3673,7 @@ impl<S: Store> CommandLayer<S> {
         // so the next preview still carries the mark of the one the solver saw (ADR-D01.9).
         let solver = matches!(caller, Caller::Shell);
         if self.slot.as_ref().is_some_and(|p| p.id == id) {
-            self.slot.take();
-            self.history.insert(id, PreviewState::Cancelled);
+            self.end_slot(PreviewState::Cancelled);
             if solver {
                 self.last_seen = None;
             }
@@ -3751,30 +3768,9 @@ impl<S: Store> CommandLayer<S> {
         let Some(bound) = binding.preview.as_ref() else {
             return refused(code::TOKEN_MISMATCH, "a word commit's token binds the presented preview");
         };
-        // The token's preview ended: an empty slot is `no_fresh_preview`, a slot holding another preview is
-        // `preview_replaced` (ruling 1).
-        match &self.slot {
-            None => return refused(code::NO_FRESH_PREVIEW, format!("preview {} is not pending", bound.id)),
-            Some(p) if p.id != bound.id => {
-                return refused(code::PREVIEW_REPLACED, format!("preview {} was replaced by {}", bound.id, p.id))
-            }
-            Some(_) => {}
-        }
-        if id != bound.id {
-            return refused(code::TOKEN_MISMATCH, "the token binds another preview");
-        }
-        let p = self.slot.as_ref().expect("the slot holds the token's preview");
-        if p.state != PreviewState::Presented {
-            return refused(code::NO_FRESH_PREVIEW, format!("preview {id} is not presented"));
-        }
-        // The token binds the frame that presented the preview: a frame before its current presentation, on another
-        // device or surface, or never reported does not show it now (ONE.41, RM.26).
-        if !self.in_run(id, &bound.frame) {
-            return refused(code::NO_FRESH_PREVIEW, format!("the token's frame does not present preview {id} now"));
-        }
-        if p.literal != bound.literal {
-            return refused(code::TOKEN_MISMATCH, "the token's literal digest differs from the preview's");
-        }
+        let Slot::Retained(p) = self.shown_slot(id, bound)? else {
+            return refused(code::TOKEN_MISMATCH, format!("preview {id} is a menu word's"));
+        };
         let end = self.recheck(p, Some(&bound.deps))?;
         let (recipe, literal) = (p.recipe.clone(), p.literal.clone());
         let adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
@@ -3856,28 +3852,30 @@ impl<S: Store> CommandLayer<S> {
             Derivation::Refused(r) => (None, r.effect, r.protection),
         };
         let id = self.next_job();
-        let source = self.source_of(Some(&resolved));
         let preview = Preview {
-            id,
-            command: invocation.command.clone(),
-            caller: caller.clone(),
-            deps: self.deps(&resolved.digest()),
+            head: PreviewHead {
+                id,
+                command: invocation.command.clone(),
+                caller: caller.clone(),
+                prepared: matches!(caller, Caller::Runtime { .. }),
+                deps: self.deps(&resolved.digest()),
+                literal: effect.expansion_sha256.clone(),
+                state: PreviewState::Ready,
+                replaced: self.replacing(),
+                source: self.source_of(Some(&resolved)),
+                origin: self.record_origin(caller, &resolved),
+            },
             resolved: Some(resolved),
-            literal: effect.expansion_sha256.clone(),
-            state: PreviewState::Ready,
             base,
             end,
             recipe,
             effect,
             protection,
-            replaced: self.replacing(),
-            source,
+            protected: self.protected.orbits().to_vec(),
         };
-        if let Some(old) = self.slot.replace(preview) {
-            self.history.insert(old.id, PreviewState::Replaced);
-        }
+        self.hold(Slot::Retained(Box::new(preview)));
         self.generation += 1;
-        let p = self.slot.as_ref().expect("the slot holds the preview just built");
+        let p = self.preview().expect("the slot holds the preview just built");
         let end = self.recheck(p, None)?;
         let (recipe, literal) = (p.recipe.clone(), p.literal.clone());
         let adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
@@ -4197,10 +4195,11 @@ impl<S: Store> CommandLayer<S> {
     /// Ends what read the state an action replaced: the pending preview, and every job but file jobs (KN5.18).
     fn end_revision(&mut self, committed: Option<u64>) {
         self.last_seen = None;
-        if let Some(p) = self.slot.take() {
-            let state = if committed == Some(p.id) { PreviewState::Committed } else { PreviewState::Discarded };
-            self.history.insert(p.id, state);
-        }
+        let state = match &self.slot {
+            Some(p) if committed == Some(p.id) => PreviewState::Committed,
+            _ => PreviewState::Discarded,
+        };
+        self.end_slot(state);
         let mut keep = VecDeque::new();
         for job in std::mem::take(&mut self.jobs) {
             // A document job reads documents and files, not the replaced state, so it finishes too (LP4-14).
@@ -6113,14 +6112,18 @@ impl<S: Store> CommandLayer<S> {
     /// Every check comes before any write, and a refusal leaves the state, the journal and the revision as they were.
     ///
     /// - Before the token is spent: the pinned menu (`KN5:input.row_not_built`); the forms of `revision`, KN0.2's
-    ///   `RevisionRef`, of `post`, a text, and of `orbits`, a list of naturals (`KN5:input.argument_form`);
+    ///   `RevisionRef`, of `post`, a text, of `orbits`, a list of naturals, and of `preview`, the number of the preview
+    ///   that shows the word (`KN5:input.argument_form`);
     ///   `letters`, a non-empty list of objects of exactly `jumble.twist.menu`'s `cap` and `letter`
     ///   (`KN5:input.argument_form`), each of which binds and resolves against the pinned menu at its cap as
     ///   `jumble.twist.menu` resolves it (`KN2:input.rotation_request_malformed`, `KN2:input.*`) and is not the menu's
-    ///   identity (`KN2:input.recipe_shape`); then Jumble on (`KN5:input.menu_word_needs_jumble_on`).
+    ///   identity (`KN2:input.recipe_shape`); then Jumble on (`KN5:input.menu_word_needs_jumble_on`) and the settle
+    ///   interval of that preview (`KN5:busy.preview_settling`).
     /// - Then the commit steps: the token, the commit lane and the token's binding; the named revision and the token's
     ///   state and protection revisions (`KN5:stale.revision_changed`); `orbits`, as a set, against the session's
-    ///   protected set (`KN5:stale.revision_changed`); the head hash (`KN5:consistency.state_hash_mismatch`); the word,
+    ///   protected set (`KN5:stale.revision_changed`); the head hash (`KN5:consistency.state_hash_mismatch`); the
+    ///   preview, which must be pending, shown by the newest frame and of this word, with the codes of
+    ///   `operation.execute` ([`CommandLayer::shown_word`]; rule 2 of K2's P4 rulings, draft); the word,
     ///   derived from the head's value under the protection in force as `jumble.twist.menu` derives a move
     ///   ([`CommandLayer::pose_word`]: `KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`); and its
     ///   final pose digest against `post` (`KN5:consistency.state_hash_mismatch`).
@@ -6137,9 +6140,9 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
         row: &Row,
     ) -> Result<(Option<u64>, Status), Error> {
-        let Some(twists) = &self.twists else {
+        if self.twists.is_none() {
             return refused(code::ROW_NOT_BUILT, format!("`{JUMBLE_WORD_ROW}` needs the host's pinned twist menu"));
-        };
+        }
         let args = invocation.args.as_object().expect("the dispatch checked that the arguments are an object");
         forms::check_forms(row, args)?;
         let Some(post) = args.get("post").and_then(Value::as_str) else {
@@ -6157,24 +6160,16 @@ impl<S: Store> CommandLayer<S> {
         let Some(letters) = args.get("letters").and_then(Value::as_array).filter(|letters| !letters.is_empty()) else {
             return refused(code::ARGUMENT_FORM, "`letters` is a non-empty list of menu letters with their caps");
         };
-        let (mut word, mut rotations) = (Vec::with_capacity(letters.len()), Vec::with_capacity(letters.len()));
-        for letter in letters {
-            let fits = letter
-                .as_object()
-                .is_some_and(|fields| fields.len() == 2 && fields.contains_key("cap") && fields.contains_key("letter"));
-            if !fits {
-                return refused(code::ARGUMENT_FORM, "a letter is exactly `jumble.twist.menu`'s `cap` and `letter`");
-            }
-            let binding = twist::binding_at(letter, "letter")?;
-            let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
-            if *resolution.twist.matrix == identity4() {
-                return refused(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece");
-            }
-            rotations.push(resolution.to_json());
-            word.push(resolution.twist);
-        }
+        let Some(id) = nat(args.get(PREVIEW)) else {
+            return refused(code::ARGUMENT_FORM, "`preview` is the number of the preview that shows the word");
+        };
+        let (word, rotations) = self.menu_word(letters)?;
         if self.jumbled.is_none() {
             return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
+        }
+        // As `operation.execute`: a press inside the settle interval leaves its token unspent.
+        if let Some(p) = self.slot.as_ref().filter(|p| p.id == id && Self::settles(p)) {
+            self.settled(p)?;
         }
         let token = self.authenticate(invocation)?;
         self.commit_lane()?;
@@ -6189,7 +6184,9 @@ impl<S: Store> CommandLayer<S> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return refused(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
         }
-        let adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
+        self.shown_word(id, token.preview.as_ref(), &word)?;
+        let mut adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
+        adoption.preview = Some(id);
         if adoption.transaction.post != post {
             return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
         }

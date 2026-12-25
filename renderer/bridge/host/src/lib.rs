@@ -66,9 +66,9 @@
 //!   program job (the editor library, `renderer/bridge/editor`, runs it), [`m6h_set_draft_word`] sets the editor's
 //!   draft that `operation.preview`'s key reads, and [`m6h_set_focus`] tells the router whether a text field has the
 //!   keyboard. The host builds the layer's word previews on its own calls ([`m6h_pump`], [`m6h_frame`], the key and
-//!   palette calls) and shows the fresh pending one in the view as the engine's preview display row (RM.9; it names
-//!   the preview and draws no primitive of it yet), so each frame names it, and [`m6h_read_presented`] reports every
-//!   confirmed frame to the layer through the shell (RM.26, ONE.41). The commit is the solver's key press
+//!   palette calls), names the pending one in the view as the engine's preview display row (RM.9) and draws its effect
+//!   in the preview panes ([`preview`]); [`m6h_read_presented`] reports every confirmed frame to the layer through the
+//!   shell (RM.26, ONE.41), with the preview only when that frame drew it whole. The commit is the solver's key press
 //!   (`operation.execute`, whose token the shell mints); a program never commits, and the runtime gets no token.
 //!   [`m6h_answer`] gives the JSON answer of the last of these calls.
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
@@ -98,7 +98,7 @@ use c600_display::array::Array;
 use c600_display::codes;
 use c600_display::host::{Backend, Host};
 use c600_display::jumble;
-use c600_display::pick::{LabelProjection, Partial, Presented, PresentedFrame, Projection};
+use c600_display::pick::{LabelProjection, Partial, PresentedFrame, Projection};
 use c600_display::plan::*;
 use c600_display::produce::{self, full_set, GeometryInput};
 use c600_display::receipt::Receipt as HostReceipt;
@@ -108,8 +108,8 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
-    StickerColours, PANES_MAX, PIECES, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS, STYLE_SLOTS,
-    TARGET_SURFACE, VIEW_PAN_MAX,
+    StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
+    STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -443,6 +443,10 @@ pub struct ShellHost {
     local_reference: Option<CommandId>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
+    /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
+    leaving_out: [bool; STYLE_SLOTS as usize],
+    /// The views whose focus leaves out the stickers far from its pole ([`m6h_set_view_focus`]).
+    cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
     last_frame: M6hFrame,
     /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
@@ -450,7 +454,7 @@ pub struct ShellHost {
     views: view::Views,
     presented: VecDeque<M6hPresented>,
     /// The engine's pending preview the view shows ([`ShellHost::sync_preview`]).
-    shown: Option<Shown>,
+    shown: Option<Pending>,
     preview: preview::PreviewDrawing,
     /// The JSON answer of the last call of the write-check-run flow ([`m6h_answer`]).
     answer: String,
@@ -463,14 +467,6 @@ pub struct ShellHost {
 struct Awaiting {
     revision: u64,
     reason: String,
-}
-
-/// The engine's pending preview as the view shows it: the layer's preview and the engine revision of the publication
-/// base it is shown over, which a frame's preview row names as its base.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Shown {
-    pending: Pending,
-    display: u64,
 }
 
 /// One pane of the pane table: a view drawn into a rectangle of the surface, in surface pixels, with a style slot.
@@ -645,6 +641,8 @@ impl ShellHost {
             local_visible: false,
             local_reference: None,
             panes: [None; M6H_PANES_MAX as usize],
+            leaving_out: [false; STYLE_SLOTS as usize],
+            cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
             picks: BTreeMap::new(),
             views: view::Views::default(),
@@ -841,6 +839,7 @@ impl ShellHost {
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
+        self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
@@ -992,6 +991,7 @@ impl ShellHost {
     /// Brief SF2: lands the key batch in flight (waiting for it when `wait`) and applies its outcomes in press order,
     /// then delivers the presentation reports made meanwhile; false while the batch still runs.
     fn settle_keys(&mut self, wait: bool) -> Result<bool, Failure> {
+        self.check_presented();
         let back = match self.keys.land(wait) {
             Ok(back) => back,
             Err(error) => {
@@ -1005,13 +1005,25 @@ impl ShellHost {
         for outcome in done {
             self.apply_key(outcome);
         }
-        if let Some(turns) = self.turns.as_mut() {
-            for report in self.keys.reports.drain(..) {
-                let _ = turns.present(&report);
-            }
-        }
+        self.deliver_reports();
         self.sync_preview()?;
         Ok(true)
+    }
+
+    /// Tells the session's layer the presentation reports that wait, in order, unless a key batch holds the session. A
+    /// frame that does not present the pending preview ends its presentation, which is no failure here.
+    fn deliver_reports(&mut self) {
+        if self.keys.flying() {
+            return;
+        }
+        let reports = std::mem::take(&mut self.keys.reports);
+        let Some(turns) = self.turns.as_mut() else { return };
+        for report in reports {
+            match report {
+                Some(frame) => _ = turns.present(&frame),
+                None => turns.presentation_unavailable(),
+            }
+        }
     }
 
     /// Brief SF2: lands the batch in flight and routes every waiting input on this thread, in order: the session then
@@ -1073,6 +1085,7 @@ impl ShellHost {
         }) {
             return self.drain_keys();
         }
+        self.check_presented();
         let turns = self.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
         if let Err(turns) = self.keys.launch(turns) {
             // No worker thread: route here, as the synchronous call does.
@@ -1165,9 +1178,9 @@ impl ShellHost {
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the
     /// engine's preview display row (RM.9), over the adopted publication's base, or shows none once it ended. The row
     /// names the preview by its ID, literal digest and certified effect, taken from the engine's preview object and
-    /// never from a program, and holds no primitive yet, so the frames name the preview while the view draws the
-    /// adopted state.
+    /// never from a program. The effect itself is drawn as poses in the preview panes ([`ShellHost::sync_drawing`]).
     fn sync_preview(&mut self) -> Result<(), Failure> {
+        self.check_presented();
         // Brief SF2: while a key batch holds the session, its landing syncs the preview.
         if self.keys.flying() {
             return Ok(());
@@ -1179,20 +1192,20 @@ impl ShellHost {
         // A preview is built on the layer's head; while the view still shows an older head (its adoption is pending,
         // or its build failed), the preview waits for that head's adoption.
         let want = want.filter(|_| self.assigned == self.revision);
-        if want.as_ref() == self.shown.as_ref().map(|shown| &shown.pending) {
-            return Ok(());
+        if want == self.shown {
+            return self.sync_drawing();
         }
         let base = self.publication.base.clone();
         let display = want.as_ref().map(|pending| PreviewDisplay {
             preview: PreviewId(pending.id),
-            base: base.clone(),
+            base,
             literal: pending.literal.clone(),
             effect: pending.effect.clone(),
             primitives: Vec::new(),
         });
         self.host.show_preview(VIEW, display).map_err(host_error)?;
-        self.shown = want.map(|pending| Shown { pending, display: base.state });
-        Ok(())
+        self.shown = want;
+        self.sync_drawing()
     }
 
     /// Today's one-view frame of the view (no pane set).
@@ -1221,8 +1234,18 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &[]);
+        self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
         Ok(frame)
+    }
+
+    /// The panes of the table that a frame draws, in pane order: not a hidden Local's, and no preview pane without a
+    /// current picture.
+    fn drawn_panes(&self) -> Vec<Pane> {
+        let preview = self.preview.current(self.revision, self.assigned);
+        let drawn = |pane: &Pane| {
+            (pane.view == VIEW || self.local_visible) && (pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview)
+        };
+        self.panes.iter().flatten().copied().filter(drawn).collect()
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
@@ -1231,12 +1254,7 @@ impl ShellHost {
     /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let local_visible = self.local_visible;
-        let preview_current = self.preview.current(self.revision, self.assigned);
-        let drawn: Vec<Pane> = self.panes.iter().flatten().copied()
-            .filter(|pane| pane.view == VIEW || local_visible)
-            .filter(|pane| pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview_current)
-            .collect();
+        let drawn = self.drawn_panes();
         if drawn.iter().any(|pane| !pane.rect().inside(viewport)) {
             return Err((
                 M6H_E_INVALID_ARGUMENT,
@@ -1293,7 +1311,7 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn);
+        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn, self.shows_preview());
         Ok(frame)
     }
 
@@ -1339,21 +1357,12 @@ impl ShellHost {
         view == VIEW || (view == LOCAL && self.local_open)
     }
 
-    /// The command layer's report of a confirmed frame (RM.26): its stamp, and the preview its row names, with the
-    /// layer's state revision for the base when it is the preview the view shows over the base the row names.
+    /// The command layer's report of a confirmed frame (RM.26): its stamp, and the pending preview when the frame drew
+    /// its whole effect in a visible pane ([`preview`]). A frame that only names a preview shows none.
     fn layer_frame(&self, frame: &PresentedFrame) -> LayerFrame {
-        let preview = match &frame.presented {
-            Presented::NoPreview => None,
-            Presented::Previews(previews) => previews.first().map(|shown| {
-                let base = match &self.shown {
-                    Some(view) if view.pending.id == shown.preview.0 && view.display == shown.base => {
-                        view.pending.state
-                    }
-                    _ => shown.base,
-                };
-                ShownPreview { id: shown.preview.0, literal: shown.literal.clone(), base }
-            }),
-        };
+        let drawn = self.preview.whole(frame.stamp.sequence);
+        let shown = self.shown.as_ref().filter(|pending| Some(pending.id) == drawn);
+        let preview = shown.map(|p| ShownPreview { id: p.id, literal: p.literal.clone(), base: p.state });
         let s = &frame.stamp;
         let stamp = LayerStamp {
             device_epoch: s.device_epoch,
@@ -1745,8 +1754,16 @@ pub unsafe extern "C" fn m6h_set_view_focus(
                     "a view focus value is not finite or out of its range".to_owned(),
                 ));
             }
+            // The core reads the clip only with a pole.
+            let crops = focus.focus_cell != u32::MAX && focus.focus_cos > -1.0;
             let focus = (focus != Sa2ViewFocus::defaults()).then_some(focus);
-            shell.host.backend.set_view_focus(id, focus).map_err(host_error)
+            shell.host.backend.set_view_focus(id, focus).map_err(host_error)?;
+            if crops {
+                shell.cropped.insert(id);
+            } else {
+                shell.cropped.remove(&id);
+            }
+            Ok(())
         })
     }
 }
@@ -2163,7 +2180,11 @@ pub unsafe extern "C" fn m6h_set_view_style(handle: *mut ShellHost, slot: u32, s
                     "a style slot is 1..4 with values inside their ranges".to_owned(),
                 ));
             }
-            shell.host.backend.set_view_style(slot, style).map_err(host_error)
+            shell.host.backend.set_view_style(slot, style).map_err(host_error)?;
+            shell.leaving_out[slot as usize - 1] = style.is_some_and(|style| {
+                style.slice_mode != SLICE_OFF || matches!(style.dim_mode, STYLE_HIDE_MARKED | STYLE_HIDE_UNMARKED)
+            });
+            Ok(())
         })
     }
 }
@@ -2335,6 +2356,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
             let picture = shell.settle(deferred::Wait::Done);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.preview.told()?;
             picture
         })
     }
@@ -2363,11 +2385,16 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             let picture = shell.settle(deferred::Wait::No);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.preview.told()?;
             picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
             let submitting = Instant::now();
             let submitted =
-                if shell.panes.iter().all(Option::is_none) { shell.frame_one() } else { shell.frame_panes() }?;
+                if shell.panes.iter().all(Option::is_none) { shell.frame_one() } else { shell.frame_panes() };
+            if submitted.is_err() {
+                shell.unpresent();
+            }
+            let submitted = submitted?;
             let after = deferred::after_submission(entered, submitting, Instant::now(), POST_SUBMIT_WAIT);
             if !out.is_null() {
                 out.write(submitted);
@@ -2425,16 +2452,14 @@ pub unsafe extern "C" fn m6h_read_presented(
             for frame in &frames {
                 shell.views.confirmed(frame.stamp.sequence);
             }
-            // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41); a
-            // frame that does not present the pending preview ends its presentation, which is no failure here.
-            let reports: Vec<LayerFrame> = frames.iter().map(|frame| shell.layer_frame(frame)).collect();
-            // Brief SF2: while a key batch holds the session, the reports wait for it, in order.
-            if shell.keys.flying() {
-                shell.keys.reports.extend(reports);
-            } else if let Some(turns) = shell.turns.as_mut() {
-                for report in shell.keys.reports.drain(..).chain(reports) {
-                    let _ = turns.present(&report);
-                }
+            // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41);
+            // while a key batch holds the session, the reports wait for it (brief SF2).
+            shell.check_presented();
+            let reports: Vec<_> = frames.iter().map(|frame| Some(shell.layer_frame(frame))).collect();
+            shell.keys.reports.extend(reports);
+            shell.deliver_reports();
+            if frames.is_empty() && shell.shown.is_some() {
+                shell.unpresent();
             }
             let n = shell.presented.len().min(capacity as usize);
             for (i, row) in shell.presented.drain(..n).enumerate() {

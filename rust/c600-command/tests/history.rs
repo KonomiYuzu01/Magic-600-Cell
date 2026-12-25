@@ -790,7 +790,7 @@ fn identity_preserves_both_redo_stacks_and_a_turn_has_a_real_witness() {
     // The turn is the solver's own, so its word stays the solver's when it is proposed again.
     let again = f.resolve(&p, 5, "preview");
     f.commit_draft(get(&again, "args").clone());
-    assert_eq!(get(entry(&page(&f.layer, "moves"), 6), "origin"), &Origin::Typed.to_json());
+    assert_eq!(get(entry(&page(&f.layer, "moves"), 6), "origin"), &Origin::Turn.to_json());
     f.ok("jumble.on", object([("revision", f.layer.revision().to_json())]));
     let p = page(&f.layer, "moves");
     assert_eq!(get(entry(&p, 7), "class"), &text("jumble_on"));
@@ -1036,7 +1036,7 @@ fn a_word_that_was_proposed_again_is_not_typed() {
         (8, Some(Origin::Typed.part(1, 3))),
         (9, None),
         (11, None),
-        (12, Some(Origin::Typed)),
+        (12, Some(Origin::Turn)),
     ] {
         f.origin("moves", order, origin);
     }

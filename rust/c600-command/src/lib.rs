@@ -210,10 +210,12 @@
 //!     ([`layer::JUMBLE_ON_MODE`]), its state revision advances and its digest is the pose digest
 //!     ([`CommandLayer::jumbled`] is the head's value). Like a commit, it answers `committed`, ends the pending preview
 //!     and cancels the jobs that read the replaced revision, except file jobs.
-//!   - With Jumble on, `operation.preview`, `operation.execute` and `twist.apply` are refused with
+//!   - With Jumble on, a retained draft of `operation.preview`, `operation.execute` and `twist.apply` are refused with
 //!     `KN5:input.retained_tool_needs_jumble_off` (LG2.8): a preview before its draft is read, a commit after its token's
-//!     binding. `jumble.twist.menu` and the protection, policy and record rows stay; their `pre` and `post` are the
-//!     pose digest. A program job's revision names the mode, so a built-in tool decides for itself.
+//!     binding. A preview of a menu word (`letters` or `repair`), `jumble.twist.menu` and the protection, policy and
+//!     record rows stay; the `pre` and `post` of these actions are the pose digest. So `operation.preview` is available
+//!     in both modes, a binding of it answers for its draft, and a tool that needs it waits for Jumble off, since a run
+//!     previews no menu word. A program job's revision names the mode, so a built-in tool decides for itself.
 //!   - An undo of the entry returns to the exact Jumble off state before it, after any retained suffix and not at the
 //!     exit's labels (JI.29), and a redo makes the same entry again from the same witness, which must reach the
 //!     entry's poses and record, under a pinned menu with the identity block the entry was made under
@@ -316,24 +318,31 @@
 //!     in the order the word applies them. `revision` is KN0.2's `RevisionRef` of the head the word's preview was built
 //!     at. `post`, a `Digest<poses>`, is the final pose digest the preview showed: the jumbling engine's digest of the
 //!     derived value, the revision's digest after the commit. `orbits` is the protected set the preview was judged
-//!     under, as a list. The token binds all four.
+//!     under, as a list. `preview` is the number of that preview (K2 P4), which the table's row does not name yet. The
+//!     token binds all five.
 //!   - Every check comes before any write, in this order: the pinned menu (`KN5:input.row_not_built`); the forms
 //!     (`KN5:input.argument_form`); each letter's binding and its resolution at its cap, exactly as `jumble.twist.menu`
 //!     resolves its `letter` (`KN2:input.rotation_request_malformed`, `KN2:input.*`), never the menu's identity
-//!     (`KN2:input.recipe_shape`); Jumble on (`KN5:input.menu_word_needs_jumble_on`); the token, the commit lane and
-//!     the token's binding; the named revision and the token's revisions (`KN5:stale.revision_changed`); `orbits`
-//!     against the protected set, as sets (`KN5:stale.revision_changed`); the head hash
-//!     (`KN5:consistency.state_hash_mismatch`); the word's derivation, one `levels::derive_flat` of the whole word
-//!     from the head's value under the policy in force with the protected orbits' pieces pose-protected, as each
-//!     `jumble.twist.menu` move is derived (`KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`); and
-//!     the final pose digest against `post` (`KN5:consistency.state_hash_mismatch`). A refusal leaves the state, the
-//!     journal and the revision unchanged.
+//!     (`KN2:input.recipe_shape`); Jumble on (`KN5:input.menu_word_needs_jumble_on`); the settle interval of the named
+//!     preview (`KN5:busy.preview_settling`, which leaves the token unspent); the token, the commit lane and the token's
+//!     binding; the named revision and the token's revisions (`KN5:stale.revision_changed`); `orbits` against the
+//!     protected set, as sets (`KN5:stale.revision_changed`); the head hash (`KN5:consistency.state_hash_mismatch`);
+//!     the named preview, as `operation.execute` checks its own: it is the pending one, holds these letters, and the
+//!     frame that the token binds shows it (`KN5:stale.no_fresh_preview`); the word's derivation, one
+//!     `levels::derive_flat` of the whole word from the head's value under the policy in force with the protected
+//!     orbits' pieces pose-protected, as each `jumble.twist.menu` move is derived (`KN2:protection.piece_would_move`,
+//!     `KN2:input.word_blocked_prefix`); and the final pose digest against `post`
+//!     (`KN5:consistency.state_hash_mismatch`). A refusal leaves the state, the journal and the revision unchanged.
 //!   - One durable transaction of the draft kind `jumble_word` ([`TransactionKind::JumbleWord`]), which carries the
 //!     letters' rotation records in order under `rotations`, a key only it has, and no `rotation`. Its literal is the
 //!     engine's `Digest<literal word>` of the whole word. Its node holds the word, so one undo applies the exact
 //!     inverses in reverse order and one redo the word again, each derived in one derivation when the menu holds
 //!     every step and replayed from solved otherwise; a reopen with [`CommandLayer::open_with_menu`] replays the
 //!     records in order and must reach the recorded poses. The journal query names the entry `pose`.
+//!   - The word's preview is `operation.preview` with the draft `{"letters": [{"cap", "letter"}]}`, or `{"repair": ...}`
+//!     with the same list for a repair (K2 P4; [`WordPreview`]). It is judged under the policy in force, names the first
+//!     refused prefix and answers `commit_args`, this row's arguments. A word with an inadmissible prefix builds no
+//!     preview: its job fails, and [`CommandLayer::refused_preview`] gives the reason with the pieces in the way.
 //!   - The row runs only on the solver's action, through a user-action token; the runtime is refused it as every
 //!     commit row (KN5.15). It never picks, ranks or completes a word: the solver names every letter.
 //!   - Drafts for the next amendment list: the row and its argument types, the journal kind `jumble_word` and its
@@ -723,9 +732,9 @@ pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm, ExpectedKind,
     FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError, NameReason, Object,
-    Played, Position, Preview, PreviewState, ProgramJob, ResolvedObject, Rollback, TowerAtHead, EXPLORE_ROW,
-    FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW,
-    ROLLBACK_ROW, SETTLE_DRAFT,
+    Played, Position, Preview, PreviewHead, PreviewState, ProgramJob, ResolvedObject, Rollback, TowerAtHead,
+    WordPreview, EXPLORE_ROW, FIND_LIMIT, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW, ONE_KEY_ROW,
+    PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -799,6 +808,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
+    ("c600-command/src/layer/preview.rs", include_bytes!("layer/preview.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
