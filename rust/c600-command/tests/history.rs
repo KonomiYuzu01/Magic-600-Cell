@@ -51,13 +51,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::session("s1")
+    }
+
+    fn session(name: &str) -> Self {
         let k = kernel();
         let layer = CommandLayer::new(
             k.clone(),
             Table::h08().with_drafts(),
             secret(),
             MemoryStore::default(),
-            "s1",
+            name,
             k.solved(),
             k.protected_set(&[]).unwrap(),
         );
@@ -288,6 +292,140 @@ fn missing_provenance_and_record_cuts() {
     assert_eq!(get(entry(&moves, 4), "class"), &text("record"));
 }
 
+fn overlay() -> Overlay {
+    Overlay { module: "tools/test".into(), entry: "run".into() }
+}
+
+impl Fixture {
+    fn complete(&mut self, row: &str, name: Option<&str>) {
+        let Status::Running(job) = self.ok(row, object([])).status else { panic!() };
+        assert_eq!(self.layer.take_program_job().unwrap().job, job);
+        let record = RecordValue { payload: text("changed"), provenance: "block".into() };
+        let records = name.into_iter().map(|n| (n.into(), record.clone())).collect();
+        let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+        let done = self.layer.finish_program_job_with(job, Ok(output)).unwrap();
+        assert!(matches!(done.status, Status::Completed(_)));
+    }
+}
+
+#[test]
+fn agh01_long_row_keeps_actions_and_the_next_page() {
+    use c600_command::layer::history::PAGE_BYTES;
+    let mut f = Fixture::new();
+    f.commit(&[1, 2]);
+    let row = format!("overlay.{}", "a".repeat(130_000));
+    f.layer.register_overlay(&row, c600_command::Kind::Workspace, &[], overlay()).unwrap();
+    f.complete(&row, Some("large"));
+    let first = f.layer.history_page(&request("moves", 1, Value::Null, Value::Null)).unwrap();
+    assert!(first.canonical().len() <= PAGE_BYTES);
+    let stub = entry(&first, 2);
+    assert_eq!(get(stub, "notice"), &text("This entry's text is too long to list."));
+    assert_eq!(get(stub, "class"), &text("workspace"));
+    let undo = f.resolve(&first, 2, "undo");
+    assert_eq!(get(stub, "actions.undo"), &undo);
+    let next = request("moves", 1, get(&first, "next").clone(), get(&first, "reading").clone());
+    let second = f.layer.history_page(&next).unwrap();
+    assert_eq!(get(entry(&second, 1), "letters"), &Value::Int(2));
+    assert_eq!(get(&second, "next"), &Value::Null);
+    assert!(matches!(f.send(&undo, false).status, Status::Committed(_)));
+}
+
+#[test]
+fn agh01_long_gesture_keeps_rollback_progress() {
+    use c600_command::layer::history::PAGE_BYTES;
+    let mut f = Fixture::new();
+    f.write("first");
+    f.write("second");
+    let p = page(&f.layer, "moves");
+    f.shell = Shell::new(secret(), &"x".repeat(PAGE_BYTES));
+    assert!(matches!(f.send(get(&p, "head.start"), false).status, Status::Committed(_)));
+    f.reopen();
+    let p = page(&f.layer, "moves");
+    assert!(p.canonical().len() <= PAGE_BYTES);
+    assert_eq!(get(&p, "rollback.landed"), &Value::Int(2));
+    assert_eq!(get(&p, "rollback.gesture"), &Value::Null);
+    assert_eq!(entries(&p).len(), 2);
+    assert!(matches!(f.send(get(&p, "head.redo"), false).status, Status::Committed(_)));
+}
+
+#[test]
+fn agh01_long_session_name_keeps_a_bound_cursor() {
+    use c600_command::layer::history::PAGE_BYTES;
+    let mut f = Fixture::session(&"x".repeat(PAGE_BYTES));
+    f.write("first");
+    f.write("second");
+    let first = f.layer.history_page(&request("moves", 1, Value::Null, Value::Null)).unwrap();
+    assert!(first.canonical().len() <= PAGE_BYTES);
+    assert_eq!(get(&first, "revision.session"), &Value::Null);
+    let at = get(&first, "reading").clone();
+    let next = request("moves", 1, get(&first, "next").clone(), at.clone());
+    assert_eq!(get(&f.layer.history_page(&next).unwrap(), "next"), &Value::Null);
+    let changed = with(at, "session_digest", text(&"0".repeat(64)));
+    assert_eq!(f.layer.history_page(&with(next, "at", changed)).unwrap_err().code, code::REVISION_CHANGED);
+}
+
+#[test]
+fn agh02_non_undoable_writes_and_empty_completions_are_listed() {
+    let mut f = Fixture::new();
+    f.write("shared");
+    f.layout("other");
+    f.step("layout.undo");
+    let timer = "session.timer.start";
+    f.layer.serve_row(timer, overlay()).unwrap();
+    f.complete(timer, Some("shared"));
+    f.complete(timer, None);
+    let check = |f: &Fixture| {
+        let moves = page(&f.layer, "moves");
+        assert_eq!(get(entry(&moves, 1), "ended_by"), &Value::Int(4));
+        let layout = page(&f.layer, "layout");
+        assert_eq!(get(&layout, "head.redo.args.hint.target"), &Value::Int(2));
+        for order in [4, 5] {
+            let step = entry(&layout, order);
+            assert_eq!(get(step, "row"), &text(timer));
+            assert_eq!(get(step, "state"), &text("not_undoable"));
+            for action in ["undo", "redo"] {
+                assert!(f.resolve(&layout, order, action).get("unavailable").is_some());
+            }
+        }
+    };
+    check(&f);
+    f.reopen();
+    check(&f);
+}
+
+#[test]
+fn agh03_explore_and_recovery_invalidate_pages_and_actions() {
+    use c600_command::{Fate, EXPLORE_ROW};
+    let mut f = Fixture::new();
+    f.commit(&[1]);
+    f.commit(&[2]);
+    let check = |f: &Fixture, p: &Value| {
+        let next = request("moves", 1, get(p, "next").clone(), get(p, "reading").clone());
+        assert_eq!(f.layer.history_page(&next).err().map(|e| e.code), Some(code::REVISION_CHANGED));
+        let action = select(p, 2, "undo");
+        assert_eq!(f.layer.history_action(&action).unwrap_err().code, code::REVISION_CHANGED);
+        let fresh = page(&f.layer, "moves");
+        assert_eq!(get(&fresh, "reading.generation"), &Value::Int(f.layer.generation() as i64));
+    };
+    let first = request("moves", 1, Value::Null, Value::Null);
+    let old = f.layer.history_page(&first).unwrap();
+    f.ok(EXPLORE_ROW, object([("on", Value::Bool(true))]));
+    check(&f, &old);
+    f.ok(EXPLORE_ROW, object([("on", Value::Bool(false))]));
+    let old = f.layer.history_page(&first).unwrap();
+    f.layer.store_mut().inject.push_back(Fate::Unknown);
+    let args = object([("record", text("note")), ("payload", text("x")), ("provenance", text("ok"))]);
+    assert_eq!(f.invoke(RECORD_ROW, args).status, Status::UnknownOutcome);
+    check(&f, &old);
+}
+
+#[test]
+fn agh04_history_is_never_an_overlay() {
+    let mut f = Fixture::new();
+    assert_eq!(f.layer.serve_row("session.history", overlay()).unwrap_err().code, code::OVERLAY_ROW_CONFLICT);
+    f.query();
+}
+
 #[test]
 fn pages_are_bounded_and_revision_bound() {
     use c600_command::layer::history::{PAGE_BYTES, PAGE_LIMIT};
@@ -513,6 +651,8 @@ fn actions_use_exact_arguments_and_require_confirmation() {
     assert_eq!(get(&preview, "args"), &draft_args(&word(&[1, 2, 3])));
     let pos = f.layer.position();
     assert!(matches!(f.send(&preview, false).status, Status::Running(_)));
+    assert_eq!(f.layer.history_action(&select(&p, 1, "preview")).unwrap_err().code, code::REVISION_CHANGED);
+    let p = page(&f.layer, "moves");
     assert_eq!(get(&f.resolve(&p, 1, "preview"), "unavailable"), &text(code::LANE_FULL));
     assert_eq!(f.layer.run_jobs(), 1);
     assert_eq!(f.layer.position(), pos);
@@ -649,16 +789,21 @@ fn identity_preserves_both_redo_stacks_and_a_turn_has_a_real_witness() {
 }
 
 #[test]
-fn explore_blocks_move_presses_but_leaves_layout_available() {
+fn agh05_explore_allows_preview_and_layout_but_pauses_commits() {
     let mut f = Fixture::new();
     f.commit(&[1, 2]);
     f.layout("theme");
     f.ok(c600_command::EXPLORE_ROW, object([("on", Value::Bool(true))]));
     let p = page(&f.layer, "moves");
-    for action in ["undo", "partial", "preview"] {
+    for action in ["undo", "partial"] {
         assert_eq!(get(&f.resolve(&p, 1, action), "unavailable"), &text(code::COMMITS_PAUSED));
     }
     assert_eq!(get(&p, "head.start.unavailable"), &text(code::COMMITS_PAUSED));
+    assert!(f.layer.availability("operation.preview").is_ok());
+    assert_eq!(get(entry(&p, 1), "actions.preview.row"), &text("operation.preview"));
+    let preview = f.resolve(&p, 1, "preview");
+    assert!(matches!(f.send(&preview, false).status, Status::Running(_)));
+    assert_eq!(f.layer.run_jobs(), 1);
     let layout = page(&f.layer, "layout");
     assert!(matches!(f.send(get(&layout, "head.undo"), false).status, Status::Committed(_)));
 }

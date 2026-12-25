@@ -183,6 +183,14 @@ impl Provenance for Reader {
         Ok(())
     }
 
+    fn pick_origin(
+        &self,
+        _: &[u8],
+        _: &std::collections::BTreeMap<String, String>,
+    ) -> Option<c600_command::PickOrigin> {
+        Some(c600_command::PickOrigin::Producer(PROGRAM.replace("imported", "own").replace("run", "list")))
+    }
+
     fn admit(&self, block: &[u8]) -> Result<(), Error> {
         if block == b"blocked" {
             return Err(Error::new(code::NOT_GRANTED, "blocked origin"));
@@ -343,7 +351,13 @@ fn record_parts_pin_version_digest_and_admission_without_copying_letters() {
     let draft = f.layer.preview().unwrap().resolved.as_ref().unwrap();
     assert!(draft.reads.contains(&pin));
     assert_eq!(draft.letters, [vec![619], retained(2)].concat());
+    let id = f.layer.preview().unwrap().id;
+    c600_command::HeadlessFrames::new().present(&mut f.shell, &mut f.layer, id).unwrap();
     f.write(RECORD_ROW, stored("source", "ok"));
+    assert_eq!(f.layer.availability("operation.execute").unwrap_err().code, code::REVISION_CHANGED);
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    f.write(RECORD_ROW, stored("source", "changed"));
     f.refused("operation.preview", preview(), code::REVISION_CHANGED);
 }
 
@@ -391,6 +405,166 @@ fn reserved_records_reject_foreign_writes_and_damaged_replay() {
         assert_eq!(opened.recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
         assert!(opened.records().is_empty());
     }
+}
+
+#[test]
+fn agt01_native_rows_cannot_be_served() {
+    let mut f = fixture();
+    for row in [TARGET, APPEND, EDIT] {
+        let overlay = c600_command::Overlay { module: "tools/test".into(), entry: "run".into() };
+        assert_eq!(f.layer.serve_row(row, overlay).unwrap_err().code, code::OVERLAY_ROW_CONFLICT);
+    }
+    f.write(EDIT, edit("Core", typed("word[1]")));
+    assert!(reopen(f.layer.store().clone()).unwrap().recovery().is_none());
+}
+
+fn recipe(lengths: &[usize]) -> Value {
+    let steps = lengths
+        .iter()
+        .map(|&n| json::object([("kind", text("word")), ("moves", Value::Array(vec![Value::Int(1); n]))]));
+    json::object([("recipe", Value::Array(steps.collect()))])
+}
+
+#[test]
+fn agt02_long_phases_preview_and_execute_in_order() {
+    let mut f = fixture();
+    for phase in ["Prepare", "Core"] {
+        f.write(EDIT, edit(phase, recipe(&[60_000])));
+    }
+    f.write(EDIT, edit("Cleanup", typed("word[-2]")));
+    let receipt = f.call("operation.preview", preview());
+    let Status::Running(id) = receipt.status else { panic!("{:?}", receipt.status) };
+    assert_eq!(f.layer.run_jobs(), 1);
+    let p = f.layer.preview().unwrap();
+    let steps = p.recipe.steps();
+    assert_eq!(steps.len(), 3);
+    assert_eq!(steps[0], c600_kernel::Step::Word(vec![1; 60_000]));
+    assert_eq!(steps[1], steps[0]);
+    assert_eq!(steps[2], c600_kernel::Step::Word(vec![-2]));
+    c600_command::HeadlessFrames::new().present(&mut f.shell, &mut f.layer, id).unwrap();
+    let done = f.call("operation.execute", json::object([("preview", Value::Int(id as i64))]));
+    assert!(matches!(done.status, Status::Committed(_)));
+    assert_eq!(f.layer.head_entry().unwrap().1, 120_001);
+}
+
+#[test]
+fn agt02_one_phase_accepts_multiple_steps_and_reopens() {
+    let mut f = fixture();
+    f.write(EDIT, edit("Core", recipe(&[100_000, 20_000])));
+    f.layer = reopen(f.layer.store().clone()).unwrap();
+    assert!(f.layer.recovery().is_none());
+    assert_eq!(f.layer.current_draft().unwrap()[1].len(), 120_000);
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.write(EDIT, edit("Core", recipe(&[1; 256])));
+    for bad in [recipe(&[1; 257]), recipe(&[100_001])] {
+        f.refused(EDIT, edit("Core", bad), c600_kernel::codes::RECIPE_SHAPE);
+    }
+}
+
+#[test]
+fn agt02_the_primitive_ceiling_covers_the_whole_draft() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    // Share one source so the phase records themselves stay small.
+    let args = json::object([
+        ("record", text("million")),
+        ("provenance", text("ok")),
+        ("payload", Value::Array(vec![Value::Int(1); 1_000_000])),
+    ]);
+    assert!(matches!(f.call(RECORD_ROW, args).status, Status::Completed(_)));
+    for phase in ["Core", "Prepare", "Cleanup"] {
+        let edit = edit(phase, reference("million"));
+        assert!(matches!(f.call(EDIT, edit).status, Status::Completed(_)));
+    }
+    let before = f.layer.revision().clone();
+    assert_eq!(f.call(APPEND, turn(2)).status.code(), Some(c600_kernel::codes::PRIMITIVE_CEILING));
+    assert_eq!(f.layer.revision(), &before);
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+}
+
+const PROGRAM: &str = r#"{"author":"imported","producer":{"kind":"program","module":{"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"entry":"run"},"profile":"solving","parts":[],"declassified":[]}"#;
+
+#[test]
+fn agt03_manual_setup_preserves_a_later_program_label() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    f.write(RECORD_ROW, stored("manual", r#"{"author":"own","producer":{"kind":"manual"}}"#));
+    f.write(RECORD_ROW, stored("script", PROGRAM));
+    f.write(EDIT, edit("Prepare", reference("manual")));
+    f.write(EDIT, edit("Core", reference("script")));
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    let source = f.layer.preview().unwrap().source.as_ref().expect("program origin");
+    assert_eq!(source.get("author"), Some(&text("imported")));
+    assert_eq!(source.get("program").unwrap().get("entry"), Some(&text("run")));
+    assert!(source.get("sources").is_none());
+
+    f.write(RECORD_ROW, stored("picked", r#"{"producer":{"kind":"manual"},"pick":{}}"#));
+    f.write(EDIT, edit("Cleanup", reference("picked")));
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    let summary = f.layer.preview().unwrap().summary();
+    let source = summary.get("source").unwrap();
+    let labels = source.get("sources").unwrap().as_array().unwrap();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[0].get("program").unwrap().get("entry"), Some(&text("run")));
+    assert_eq!(labels[1].get("program").unwrap().get("entry"), Some(&text("list")));
+    assert_eq!(source.get("classes"), Some(&Value::Array(vec![text("imported"), text("own")])));
+}
+
+#[test]
+fn agt04_target_tracks_the_restored_state() {
+    let mut f = fixture();
+    let (piece, destination, _) = picks();
+    f.write(TARGET, target(piece, destination));
+    let picked = f.layer.revision().clone();
+    let Value::Object(mut args) = turn(2) else { unreachable!() };
+    args.remove("phase");
+    assert!(matches!(f.call("twist.apply", Value::Object(args)).status, Status::Committed(_)));
+    assert!(!f.layer.current_target().unwrap().current);
+    let stale = f.shell.set_picked_target(&mut f.layer, Some((piece, &picked)), Some((destination, &picked)));
+    assert_eq!(stale.unwrap_err().code, code::REVISION_CHANGED);
+    let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+    let undo = f.call("session.undo", json::object([("hint", hint.to_json())]));
+    assert!(matches!(undo.status, Status::Committed(_)));
+    assert_eq!(f.layer.revision().head, "e0");
+    assert!(f.layer.current_target().unwrap().current);
+    f.step(Direction::Undo);
+    f.step(Direction::Redo);
+    assert!(reopen(f.layer.store().clone()).unwrap().current_target().unwrap().current);
+}
+
+#[test]
+fn agt07_empty_edit_is_one_undoable_step() {
+    let mut f = fixture();
+    for empty in [typed("word[ ]"), recipe(&[])] {
+        f.write(EDIT, edit("Core", typed("word[2]")));
+        let before = f.layer.record(CORE).cloned();
+        f.write(EDIT, edit("Core", empty));
+        f.round_trip(CORE, before);
+        assert!(f.layer.current_draft().unwrap()[1].is_empty());
+        f.refused("operation.preview", preview(), code::NAMED_OBJECT_INVALID);
+        f.write(APPEND, turn(2));
+        assert_eq!(f.layer.current_draft().unwrap()[1], retained(2));
+    }
+}
+
+#[test]
+fn agt07_redone_phase_reads_the_restored_record() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    f.write(RECORD_ROW, stored("source", "ok"));
+    f.write(EDIT, edit("Core", reference("source")));
+    for dir in [Direction::Undo, Direction::Undo, Direction::Redo, Direction::Redo] {
+        f.step(dir);
+    }
+    f.layer = reopen(f.layer.store().clone()).unwrap();
+    f.layer.set_provenance(Box::new(Reader));
+    assert_eq!(f.layer.current_draft().unwrap()[1], [619]);
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    let read = &f.layer.preview().unwrap().resolved.as_ref().unwrap().reads[0];
+    assert_eq!(read.version, 3);
 }
 
 #[test]

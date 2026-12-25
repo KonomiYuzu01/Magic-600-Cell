@@ -4,7 +4,7 @@
 //! issues a job, consults the receipt feed or opens the store.
 //!
 //! The index follows the same *admitted* adoptions on the live and reopen paths.
-//! Keep a header per push, never another recipe or a copy of a puzzle state.
+//! Keep a header per push or non-undoable workspace completion, never another recipe or puzzle state.
 //! Inverse actions advance the order and the cursor, without becoming pushes.
 
 use super::*;
@@ -32,6 +32,7 @@ struct Entry {
     row: String,
     caller: Caller,
     witness: Option<Witness>,
+    undoable: bool,
     ended: Option<(&'static str, u64)>,
 }
 
@@ -92,13 +93,16 @@ impl<S: Store> CommandLayer<S> {
     /// Called after record cuts and before changing the stacks, including during replay.
     pub(super) fn follow_history(&mut self, t: &Transaction, tree: &Tree) {
         let (history, change, redo) = match tree {
-            Tree::Push { change, .. } => (History::Moves, change, &self.redo),
-            Tree::LayoutPush(change) => (History::Layout, change, &self.layout_redo),
+            Tree::Push { change, .. } => (History::Moves, Some(change), self.redo.as_slice()),
+            Tree::LayoutPush(change) => (History::Layout, Some(change), self.layout_redo.as_slice()),
+            // A durable completion can cut earlier writes, but pushes nothing
+            // and does not replace any surviving redo branch.
+            Tree::None => (History::Layout, None, &[][..]),
             Tree::Undo | Tree::Redo => {
                 self.ledger.rollback = self.gesture(t);
                 return;
             }
-            Tree::LayoutUndo | Tree::LayoutRedo | Tree::None => return,
+            Tree::LayoutUndo | Tree::LayoutRedo => return,
         };
         if history == History::Moves {
             self.ledger.rollback = None;
@@ -106,7 +110,7 @@ impl<S: Store> CommandLayer<S> {
         for &order in redo {
             self.ledger.end(history, order, "replaced", t.order);
         }
-        if let Change::Protection { before, after } = change {
+        if let Some(Change::Protection { before, after }) = change {
             if after.iter().any(|orbit| !before.contains(orbit)) {
                 self.ledger.undo_releases.insert(t.order);
             }
@@ -119,7 +123,14 @@ impl<S: Store> CommandLayer<S> {
             pre: t.pre.clone(),
             post: t.post.clone(),
         });
-        let entry = Entry { class: class(t), row: t.row.clone(), caller: t.caller.clone(), witness, ended: None };
+        let entry = Entry {
+            class: class(t),
+            row: t.row.clone(),
+            caller: t.caller.clone(),
+            witness,
+            undoable: change.is_some(),
+            ended: None,
+        };
         self.ledger.entries_mut(history).insert(t.order, entry);
     }
 
@@ -143,16 +154,26 @@ impl<S: Store> CommandLayer<S> {
     }
 
     fn reading(&self) -> Value {
+        // Session occurs twice in the header. Keep a distinct key for an
+        // oversized ID so its digest can never alias a literal session name.
+        let session = text(&self.revision.session);
+        let key = if session.canonical().len() > PAGE_BYTES / 4 {
+            ("session_digest", text(&digest(&session)))
+        } else {
+            ("session", session)
+        };
         object([
-            ("session", text(&self.revision.session)),
+            key,
             ("epoch", number(self.revision.epoch)),
             ("order", number(self.order)),
+            ("generation", number(self.generation)),
         ])
     }
 
     fn check_reading(&self, at: &Value) -> Result<(), Error> {
-        if at.as_object().is_none_or(|fields| fields.len() != 3)
-            || at.get("session").and_then(Value::as_str).is_none()
+        if at.as_object().is_none_or(|fields| fields.len() != 4)
+            || at.get("session").or_else(|| at.get("session_digest")).and_then(Value::as_str).is_none()
+            || natural(at, "generation").is_none()
             || natural(at, "epoch").is_none()
             || natural(at, "order").is_none()
         {
@@ -166,7 +187,11 @@ impl<S: Store> CommandLayer<S> {
 
     /// Read {history: "moves" | "layout", limit, before, at}. Begin with
     /// null before and at. Continue with the previous page's next (exclusive
-    /// stable number) and reading. No cursor survives another action or epoch.
+    /// stable number) and reading. A generation change invalidates the reading.
+    /// A session name in both the revision and reading, and the rollback
+    /// gesture, each get at most a quarter of the page. An oversized session
+    /// is bound by session_digest. Omitted text is null with a plain notice.
+    /// Entry actions still resolve by stable number.
     pub fn history_page(&self, request: &Value) -> Result<Value, Error> {
         if request.as_object().is_none_or(|fields| fields.len() != 4) {
             return Err(form());
@@ -200,18 +225,23 @@ impl<S: Store> CommandLayer<S> {
             position.insert("start".into(), self.roll_action(0));
             position.insert("inside".into(), place(self.head_entry()));
         }
+        let reading = self.reading();
+        let mut revision = self.revision.to_json();
+        if reading.get("session_digest").is_some() {
+            omit_text(&mut revision, "session", "The session name is too long to list.");
+        }
         let mut page = object([
             ("version", number(1)),
             ("history", request.get("history").unwrap().clone()),
-            ("reading", self.reading()),
-            ("revision", self.revision.to_json()),
+            ("reading", reading),
+            ("revision", revision),
             ("head", Value::Object(position)),
             ("rollback", if history == History::Moves { self.gesture_json() } else { Value::Null }),
             ("entries", Value::Array(Vec::new())),
             ("next", number(i64::MAX as u64)),
         ]);
         // Reserve the longest cursor first. Account for escaping, UTF-8 and
-        // commas exactly; never truncate a field or advance past an omitted push.
+        // commas exactly. Defer a whole entry if it will fit on a fresh page.
         let mut bytes = page.canonical().len();
         let mut records = Vec::new();
         let mut last = None;
@@ -220,23 +250,35 @@ impl<S: Store> CommandLayer<S> {
             if records.len() == limit as usize {
                 break;
             }
-            let value = self.entry_json(history, head, order, entry);
-            bytes += value.canonical().len() + usize::from(!records.is_empty());
-            if bytes > PAGE_BYTES {
-                break;
+            let mut value = self.entry_json(history, head, order, entry);
+            let size = value.canonical().len() + usize::from(!records.is_empty());
+            if bytes + size > PAGE_BYTES {
+                if !records.is_empty() {
+                    break;
+                }
+                // Only row IDs and runtime names are unbounded. Keep the
+                // event, witness, counts, state and all of the action hints.
+                let notice = "This entry's text is too long to list.";
+                let (longer, shorter) = match &entry.caller {
+                    Caller::Runtime { run } if text(run).canonical().len() > text(&entry.row).canonical().len() => {
+                        ("caller", "row")
+                    }
+                    _ => ("row", "caller"),
+                };
+                omit_text(&mut value, longer, notice);
+                if bytes + value.canonical().len() > PAGE_BYTES {
+                    omit_text(&mut value, shorter, notice);
+                }
+                bytes += value.canonical().len();
+            } else {
+                bytes += size;
             }
             records.push(value);
             last = Some(order);
             iter.next();
         }
-        let next = if iter.peek().is_some() {
-            number(last.ok_or_else(too_large)?)
-        } else {
-            if bytes > PAGE_BYTES {
-                return Err(too_large());
-            }
-            Value::Null
-        };
+        debug_assert!(bytes <= PAGE_BYTES);
+        let next = if iter.peek().is_some() { number(last.expect("a page always advances")) } else { Value::Null };
         if let Value::Object(fields) = &mut page {
             fields.insert("next".into(), next);
             fields.insert("entries".into(), Value::Array(records));
@@ -247,7 +289,7 @@ impl<S: Store> CommandLayer<S> {
     fn gesture_json(&self) -> Value {
         let Some(g) = &self.ledger.rollback else { return Value::Null };
         let direction = if g.direction == Direction::Undo { "undo" } else { "redo" };
-        object([
+        let mut rollback = object([
             ("class", text("rollback")),
             ("order", number(g.order)),
             ("gesture", text(&g.name)),
@@ -262,13 +304,22 @@ impl<S: Store> CommandLayer<S> {
                     _ => Value::Null,
                 },
             ),
-        ])
+        ]);
+        if rollback.canonical().len() > PAGE_BYTES / 4 {
+            omit_text(&mut rollback, "gesture", "The gesture name is too long to list.");
+        }
+        rollback
     }
 
     fn entry_json(&self, history: History, head: u64, order: u64, entry: &Entry) -> Value {
         // Within the surviving branch pushes are strictly increasing. Cuts
         // can leave holes, so never count back from the head to make a hint.
-        let state = entry.ended.map_or(if order <= head { "applied" } else { "undone" }, |(state, _)| state);
+        let state = match entry.ended {
+            Some((state, _)) => state,
+            None if !entry.undoable => "not_undoable",
+            None if order <= head => "applied",
+            None => "undone",
+        };
         let node = self.nodes.get(&order);
         let letters = node.map_or(0, |n| n.recipe.as_ref().map_or(n.twists.len(), Recipe::primitive_count));
         let event = text(&format!("e{order}"));
@@ -436,9 +487,6 @@ impl<S: Store> CommandLayer<S> {
             return unavailable("No retained word for this entry.");
         };
         if preview {
-            if self.explore() {
-                return unavailable(code::COMMITS_PAUSED);
-            }
             if let Err(error) = self.availability("operation.preview") {
                 return unavailable(error.code);
             }
@@ -492,6 +540,9 @@ fn gone() -> Error {
     Error::new(code::REVISION_GONE, "no such entry in this history")
 }
 
-fn too_large() -> Error {
-    Error::new(code::BUDGET_CEILING, "a history header exceeds the page byte limit")
+fn omit_text(value: &mut Value, key: &str, notice: &str) {
+    if let Value::Object(fields) = value {
+        fields.insert(key.into(), Value::Null);
+        fields.insert("notice".into(), text(notice));
+    }
 }

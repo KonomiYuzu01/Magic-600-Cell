@@ -340,7 +340,9 @@ pub struct Preview {
     /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
     /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
     /// (BND.85). `None` for a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set
-    /// or one the host does not resolve. The solve record's `AssistanceSummary` is apart from it.
+    /// or one the host does not resolve. With multiple producers, `sources` lists the distinct labels in draft
+    /// order, the first program is named and `classes` covers them all. The solve record's `AssistanceSummary`
+    /// is apart from it.
     pub source: Option<Value>,
 }
 
@@ -2684,7 +2686,7 @@ impl<S: Store> CommandLayer<S> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
-        if solving::row(&row.id) && row.overlay.is_none() {
+        if solving::row(&row.id) {
             self.solving_value(&row.id, args)?;
         }
         if row.id == OBJECT_COPY_ROW {
@@ -2753,6 +2755,13 @@ impl<S: Store> CommandLayer<S> {
         if self.paused(row) {
             return Err(Error::new(code::COMMITS_PAUSED, "the explore state pauses commits (ADR-D01.39)"));
         }
+        self.native_gates(row)?
+            .ok_or_else(|| Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id)))
+    }
+
+    /// None means no native handler. A handler awaiting a host service
+    /// still owns its row, even when its gate returns ROW_NOT_BUILT.
+    fn native_gates(&self, row: &Row) -> Result<Option<()>, Error> {
         match row.id.as_str() {
             "session.new" | "session.reset" | "session.practice" | "session.resume" => self.lifecycle_gate(row),
             "app.exit" if self.journal_only_exit(row) => self.lifecycle_gate(row),
@@ -2916,8 +2925,9 @@ impl<S: Store> CommandLayer<S> {
                 true => Ok(()),
                 false => Err(customisation::not_staged(&row.id)),
             },
-            _ => Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id))),
+            _ => return Ok(None),
         }
+        .map(Some)
     }
 
     fn mutates(row: &Row) -> bool {
@@ -3177,7 +3187,7 @@ impl<S: Store> CommandLayer<S> {
             "protection.orbit.set" => self.set_orbits(caller, invocation, request),
             POLICY_ROW => self.set_policy(caller, invocation, request),
             RECORD_ROW => self.write_record(caller, invocation, request),
-            id if solving::row(id) && row.overlay.is_none() => self.write_solving(caller, invocation, request),
+            id if solving::row(id) => self.write_solving(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
             WORKSHEET_SAVE_ROW => self.save_worksheet(caller, invocation, request),
@@ -3302,7 +3312,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Admits a draft: `{"recipe": [...]}`, an inline recipe whose draft digest is the draft's digest, or
     /// `{"record": name}`, a `ResolvedDraftRef` to a workspace record that holds a word's letters, resolved now
-    /// ([`CommandLayer::resolve_record`]). A refused draft takes no job and leaves the slot as it was (KN5.11).
+    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`]. A refused draft takes no
+    /// job and leaves the slot as it was (KN5.11).
     fn admit_preview(&mut self, caller: &Caller, invocation: &Invocation) -> Result<(Option<u64>, Status), Error> {
         if let Caller::Runtime { run } = caller {
             self.run_may_preview(run)?;
@@ -3313,8 +3324,13 @@ impl<S: Store> CommandLayer<S> {
         let (recipe, digested, resolved) = if let Some(recipe) = only("recipe") {
             (self.kernel.recipe(recipe)?, digest(draft), None)
         } else if let Some(name) = only("record").and_then(Value::as_str) {
-            let resolved = self.resolve_record(draft, name)?;
-            (self.kernel.word(&resolved.letters)?, resolved.digest(), Some(resolved))
+            let (recipe, resolved) = if name == solving::DRAFT {
+                self.resolve_solving_draft(draft)?
+            } else {
+                let resolved = self.resolve_record(draft, name)?;
+                (self.kernel.word(&resolved.letters)?, resolved)
+            };
+            (recipe, resolved.digest(), Some(resolved))
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
@@ -3352,9 +3368,6 @@ impl<S: Store> CommandLayer<S> {
     /// preview there, and a commit of it, needs no admission; a record previewed later in a solving session meets its
     /// check there (BND.61; draft). The read set holds the record's content digest and version.
     fn resolve_record(&self, draft: &Value, name: &str) -> Result<ResolvedDraft, Error> {
-        if name == solving::DRAFT {
-            return self.resolve_solving_draft(draft);
-        }
         let record = self.records.get(name);
         let Some(value) = record.and_then(|record| record.value.as_ref()) else {
             return Err(Error::new(code::NAMED_OBJECT_INVALID, "no such record"));
@@ -3377,7 +3390,40 @@ impl<S: Store> CommandLayer<S> {
     /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
     /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
-        let read = resolved?.reads.first()?;
+        let mut sources = Vec::new();
+        for read in &resolved?.reads {
+            if solving::reserved(&read.record) {
+                continue;
+            }
+            if let Some(label) = self.record_source(read) {
+                if !sources.contains(&label) {
+                    sources.push(label);
+                }
+            }
+        }
+        // Keep the ordinary label when just one program contributed. For
+        // several producers, expose every distinct label in execution order.
+        let primary = sources.iter().find(|s| s.get("producer").and_then(Value::as_str) == Some("program"));
+        let mut source = primary.or_else(|| sources.first())?.clone();
+        if sources.len() > 1 {
+            let classes: BTreeSet<_> = sources
+                .iter()
+                .filter_map(|s| s.get("classes")?.as_array())
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if let Value::Object(fields) = &mut source {
+                fields.insert(
+                    "classes".into(),
+                    Value::Array(classes.into_iter().map(|s| Value::String(s.into())).collect()),
+                );
+                fields.insert("sources".into(), Value::Array(sources));
+            }
+        }
+        Some(source)
+    }
+
+    fn record_source(&self, read: &RecordRead) -> Option<Value> {
         let record = self.records.get(&read.record);
         let block = record.and_then(|r| r.value.as_ref()).map(|value| value.provenance.as_bytes());
         let label = if RecordRead::of(&read.record, record) == *read {
@@ -6567,6 +6613,20 @@ mod tests {
         layer.register_overlay(TOOL, Kind::Query, &[], overlay).unwrap();
         layer.set_program_capacity(3);
         (layer, Shell::new(Secret::fixed(SECRET), "shell"))
+    }
+
+    #[test]
+    fn every_native_handler_excludes_overlays_even_without_host_services() {
+        let (layer, _) = layer();
+        let mut table = Table::h08().with_drafts();
+        for row in layer.table().rows() {
+            // Customisation handlers are explicitly fallbacks for unserved rows.
+            if customisation::native(row) || layer.native_gates(row) == Ok(None) {
+                continue;
+            }
+            let overlay = Overlay { module: "tools/test".into(), entry: "run".into() };
+            assert!(table.serve_row(&row.id, overlay).is_err(), "native row {} accepted an overlay", row.id);
+        }
     }
 
     /// The tool's row, invoked on `caller`'s channel; the host takes the job.

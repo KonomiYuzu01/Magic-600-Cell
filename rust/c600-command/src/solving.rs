@@ -11,6 +11,8 @@
 use super::*;
 use crate::Shell;
 
+/// The frozen row carries IDs only. The window must send picks through
+/// [`Shell::set_picked_target`] so both picture revisions are checked at dispatch.
 pub const TARGET_ROW: &str = "target.current.set";
 pub const APPEND_ROW: &str = "operation.phase.append_twist";
 pub const EDIT_ROW: &str = "operation.phase.edit";
@@ -83,6 +85,9 @@ pub fn typed_word(input: &str) -> Result<(Vec<i64>, String), Error> {
         .and_then(|s| s.trim_start().strip_prefix('['))
         .and_then(|s| s.strip_suffix(']'))
         .ok_or_else(bad)?;
+    if body.trim().is_empty() {
+        return Ok((Vec::new(), String::new()));
+    }
     let letters = body.split(',').map(|s| s.trim().parse::<i32>().map_err(|_| bad())).collect::<Result<Vec<_>, _>>()?;
     let turns = c600_names::turns(&letters).map_err(|_| bad())?;
     Ok((letters.into_iter().map(i64::from).collect(), c600_names::word_text(&turns)))
@@ -111,7 +116,6 @@ impl<S: Store> CommandLayer<S> {
             destination: value.get("destination")?.as_i64()?,
             current: self.jumbled.is_none()
                 && value.get("head")?.as_str()? == self.revision.head
-                && value.get("state")?.as_i64()? == self.revision.state as i64
                 && value.get("digest")?.as_str()? == self.state_digest(),
         })
     }
@@ -150,20 +154,28 @@ impl<S: Store> CommandLayer<S> {
         Ok(())
     }
 
-    fn edit_part(&self, word: &Value) -> Result<Value, Error> {
+    fn edit_parts(&self, word: &Value) -> Result<Vec<Value>, Error> {
         let only = |key| word.get(key).filter(|_| word.as_object().is_some_and(|o| o.len() == 1));
         if let Some(input) = only("text").and_then(Value::as_str) {
-            return Ok(literal(typed_word(input)?.0));
+            let letters = typed_word(input)?.0;
+            return Ok(if letters.is_empty() { Vec::new() } else { vec![literal(letters)] });
         }
         if let Some(recipe) = only("recipe") {
+            if recipe.as_array().is_some_and(|steps| steps.is_empty()) {
+                return Ok(Vec::new());
+            }
             let recipe = self.kernel.recipe(recipe)?;
-            return Ok(literal(self.kernel.letters(&recipe)?.into_iter().map(i64::from).collect()));
+            return Ok(vec![literal(self.kernel.letters(&recipe)?.into_iter().map(i64::from).collect())]);
         }
         if let Some(name) = only("record").and_then(Value::as_str) {
             if reserved(name) {
                 return Err(invalid("a draft cannot refer to itself or its target"));
             }
-            return Ok(RecordRead::of(name, self.records.get(name)).to_json());
+            let pin = RecordRead::of(name, self.records.get(name));
+            if pin.digest.is_empty() {
+                return Err(invalid("no such record"));
+            }
+            return Ok(vec![pin.to_json()]);
         }
         Err(form("a phase word needs exactly one text, recipe or record"))
     }
@@ -190,9 +202,9 @@ impl<S: Store> CommandLayer<S> {
             items.push(literal(letters));
             items
         } else {
-            vec![self.edit_part(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?]
+            self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?
         };
-        self.read_phase(&items, Some(&mut Vec::new()))?;
+        self.phases(Some(&mut Vec::new()), Some((name, &items)))?;
         Ok((name, phase_value(id, name, items)))
     }
 
@@ -214,8 +226,17 @@ impl<S: Store> CommandLayer<S> {
         for item in items {
             if let Some(name) = item.get("record").and_then(Value::as_str) {
                 let held = self.records.get(name);
-                let pin = RecordRead::of(name, held);
-                if reserved(name) || pin.to_json() != *item {
+                // Undo and redo advance versions. Pin content (including provenance)
+                // but put the current version in each new preview's read set.
+                let current = RecordRead::of(name, held);
+                let version = item.get("version").and_then(Value::as_i64).unwrap_or(0);
+                if reserved(name)
+                    || item.as_object().is_none_or(|fields| fields.len() != 3)
+                    || version <= 0
+                    || version as u64 > current.version
+                    || current.digest.is_empty()
+                    || item.get("digest").and_then(Value::as_str) != Some(&current.digest)
+                {
                     return Err(Error::new(code::REVISION_CHANGED, "a phase's source record changed"));
                 }
                 if let Some(reads) = reads.as_deref_mut() {
@@ -224,7 +245,9 @@ impl<S: Store> CommandLayer<S> {
                     reads.extend(resolved.reads);
                 } else {
                     letters.extend(
-                        self.record(name).and_then(RecordValue::operation).ok_or_else(|| invalid("no such word"))?,
+                        held.and_then(|r| r.value.as_ref())
+                            .and_then(RecordValue::operation)
+                            .ok_or_else(|| invalid("no such word"))?,
                     );
                 }
             } else {
@@ -238,34 +261,62 @@ impl<S: Store> CommandLayer<S> {
                 }
             }
         }
-        self.kernel.word(&letters)?;
+        if letters.is_empty() && !items.is_empty() {
+            return Err(invalid("a referenced word must contain turns"));
+        }
         Ok(letters)
     }
 
-    fn phases(&self, reads: &mut Vec<RecordRead>) -> Result<[Vec<i64>; 3], Error> {
+    /// Validate one recipe for the whole draft. A replacement checks its own
+    /// admission, even when another phase has a stale source waiting for repair.
+    /// Preview checks all sources and retains the boundaries between phases.
+    fn phases(
+        &self,
+        mut reads: Option<&mut Vec<RecordRead>>,
+        replacement: Option<(&str, &[Value])>,
+    ) -> Result<([Vec<i64>; 3], Option<Recipe>), Error> {
         self.retained_mode()?;
         let mut words = [Vec::new(), Vec::new(), Vec::new()];
         for ((_, name), word) in PHASES.into_iter().zip(&mut words) {
-            if let Some(record) = self.record(name) {
-                *word = self.read_phase(parts(record).ok_or_else(|| invalid("invalid phase"))?, Some(reads))?;
+            if let Some((_, items)) = replacement.filter(|(phase, _)| *phase == name) {
+                *word = self.read_phase(items, reads.as_deref_mut())?;
+            } else if let Some(record) = self.record(name) {
+                let items = parts(record).ok_or_else(|| invalid("invalid phase"))?;
+                let editing = replacement.is_some();
+                let admission = if editing { None } else { reads.as_deref_mut() };
+                match self.read_phase(items, admission) {
+                    Err(e) if editing && e.code == code::REVISION_CHANGED => continue,
+                    result => *word = result?,
+                }
             }
         }
-        Ok(words)
+        // The journal stores literal turns and pins, so repack each phase
+        // independently. The kernel enforces the total primitive limit here
+        // and validates the original step count and word lengths at edit.
+        let steps: Vec<_> = words
+            .iter()
+            .flat_map(|word| word.chunks(WORD_CHUNK))
+            .map(|chunk| {
+                let moves = chunk.iter().copied().map(Value::Int).collect();
+                json::object([("kind", text("word")), ("moves", Value::Array(moves))])
+            })
+            .collect();
+        let recipe = if steps.is_empty() { None } else { Some(self.kernel.recipe(&Value::Array(steps))?) };
+        Ok((words, recipe))
     }
 
     /// The solver's literal Prepare, Core and Cleanup words, in execution order. Missing phases are empty.
     pub fn current_draft(&self) -> Result<[Vec<i64>; 3], Error> {
-        self.phases(&mut Vec::new())
+        Ok(self.phases(Some(&mut Vec::new()), None)?.0)
     }
 
-    pub(super) fn resolve_solving_draft(&self, draft: &Value) -> Result<ResolvedDraft, Error> {
+    pub(super) fn resolve_solving_draft(&self, draft: &Value) -> Result<(Recipe, ResolvedDraft), Error> {
         let mut reads = Vec::new();
-        let letters = self.phases(&mut reads)?.concat();
-        if letters.is_empty() {
-            return Err(invalid("the operation draft is empty"));
-        }
+        let (words, recipe) = self.phases(Some(&mut reads), None)?;
+        let recipe = recipe.ok_or_else(|| invalid("the operation draft is empty"))?;
         reads.extend(PHASES.map(|(_, name)| RecordRead::of(name, self.records.get(name))));
-        Ok(ResolvedDraft { source: draft.clone(), letters, reads })
+        let resolved = ResolvedDraft { source: draft.clone(), letters: words.concat(), reads };
+        Ok((recipe, resolved))
     }
 
     pub(super) fn replay_solving(&self, tx: &Transaction, name: &str, value: &RecordValue) -> Result<(), String> {
@@ -281,7 +332,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let items = parts(value).ok_or_else(bad)?;
         match tx.row.as_str() {
-            EDIT_ROW if items.len() == 1 => {}
+            EDIT_ROW if items.len() <= 1 => {}
             APPEND_ROW => {
                 let before = self.record(name).and_then(parts).unwrap_or_default();
                 let (last, earlier) = items.split_last().ok_or_else(bad)?;
@@ -294,6 +345,6 @@ impl<S: Store> CommandLayer<S> {
         if phase_value(&tx.row, name, items.to_vec()) != *value {
             return Err(bad());
         }
-        self.read_phase(items, None).map(|_| ()).map_err(|_| bad())
+        self.phases(None, Some((name, items))).map(|_| ()).map_err(|_| bad())
     }
 }
