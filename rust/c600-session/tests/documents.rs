@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use c600_command::{
@@ -19,12 +21,13 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_log::{CursorAction, DocumentIdentity, MoveAction};
 use c600_session::disk::MemDisk;
-use c600_session::documents::{session_log, DocumentStore, MemFiles};
+use c600_session::documents::{session_log, DocumentStore, Files, Folders, FsFiles, MemFiles, SharedDocuments};
 use c600_session::JournalStore;
 
 const SECRET: [u8; 32] = [7; 32];
 const SESSION_FILE: &str = "sessions/s1.c600log";
 const LOG_FILE: &str = "logs/a.c600log";
+const LOG_SUFFIX: &str = ".c600log";
 /// PS1.2's code for bytes that are no longer the checked ones.
 const DIGEST_MISMATCH: &str = "PS1:input.digest_mismatch";
 
@@ -371,4 +374,190 @@ fn a_redo_past_a_node_off_the_undo_stacks_converts_as_a_select() {
         .collect();
     assert_eq!(cursors, [CursorAction::Undo, CursorAction::Select]);
     assert_eq!(compiled_state(&c600_log::write(&log).unwrap()), Some(f.digest()));
+}
+
+/// A file system on which one file is there and does not read, as one that another program holds or that the user may
+/// not read.
+struct Unreadable {
+    files: MemFiles,
+    held: String,
+}
+
+impl Files for Unreadable {
+    fn read(&mut self, file: &str) -> Result<Vec<u8>, Error> {
+        if file == self.held {
+            return Err(Error::new(c600_command::code::ARGUMENT_FORM, format!("`{file}` does not read: access denied")));
+        }
+        self.files.read(file)
+    }
+
+    fn write(&mut self, file: &str, bytes: &[u8]) -> Result<(), Error> {
+        self.files.write(file, bytes)
+    }
+
+    fn create(&mut self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+        if file == self.held {
+            return Err(Error::new(c600_command::code::ARGUMENT_FORM, format!("`{file}` does not read: access denied")));
+        }
+        self.files.create(file, bytes)
+    }
+}
+
+/// K2 P3, checkpoint names: only a name that nothing has is free. A checkpoint that is there and does not read is
+/// never overwritten: the next checkpoint is refused, and the import it stands before commits nothing.
+#[test]
+fn a_checkpoint_that_does_not_read_is_never_overwritten() {
+    let files = MemFiles::new();
+    let held = SESSION_FILE.replace(LOG_SUFFIX, ".checkpoint-1.c600log");
+    files.put(&held, b"an earlier checkpoint");
+    let f = fixture(&files, "{}");
+    let reader = f.layer.store().history_reader();
+    let store = Unreadable { files: files.clone(), held: held.clone() };
+    let mut service = DocumentStore::new(common::kernel(), Table::h08(), reader, Box::new(store), SESSION_FILE);
+    let answer = service.checkpoint();
+    assert_eq!(files.get(&held).as_deref(), Some(b"an earlier checkpoint".as_slice()), "{answer:?}");
+    assert!(answer.is_err(), "an access error does not say that the name is free: {answer:?}");
+    assert!(service.checkpoint().is_err(), "nor does a second try step over it");
+}
+
+/// An empty folder of this test's own, under the build's temporary folder.
+fn empty(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("k2-p3-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("a test folder");
+    folder
+}
+
+fn refusal<T: std::fmt::Debug>(answer: Result<T, Error>) -> &'static str {
+    answer.expect_err("a refusal").code
+}
+
+/// K2 P3, checkpoint names on a file system: a free name takes the whole file, a file that is there keeps its bytes, and
+/// a name whose file does not read (a folder stands there) refuses.
+#[test]
+fn a_file_is_created_only_under_a_name_that_nothing_has() {
+    let root = empty("create");
+    let mut files = FsFiles::new(&root);
+    assert!(files.create("saves/a.c600log", b"one").unwrap());
+    assert!(!files.create("saves/a.c600log", b"two").unwrap());
+    assert_eq!(files.read("saves/a.c600log").unwrap(), b"one");
+    std::fs::create_dir(root.join("saves/b.c600log")).unwrap();
+    assert!(files.create("saves/b.c600log", b"three").is_err());
+    assert!(root.join("saves/b.c600log").is_dir());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// K2 P3, granted folders: a document lies in a folder the solver opened, under one name; no name leaves the folder; and
+/// neither this session's folder nor another's is reached, by a folder or through one.
+#[test]
+fn documents_are_reached_only_in_open_folders_and_never_in_a_session() {
+    let root = empty("folders");
+    let [session, other, logs, more] = ["s/one", "s/two", "logs", "x/logs"].map(|name| root.join(name));
+    for folder in [&session, &other, &logs, &more] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    for held in [&session, &other] {
+        std::fs::write(held.join("journal"), b"j").unwrap();
+        std::fs::write(held.join("lock"), b"").unwrap();
+    }
+    std::fs::create_dir(session.join("saves")).unwrap();
+    let outside = root.join("out.6cs");
+    std::fs::write(&outside, b"outside").unwrap();
+    let folders = Folders::new(&session).unwrap();
+    let mut files = folders.clone();
+    assert_eq!(refusal(files.read("logs/a.6cs")), c600_command::code::NOT_GRANTED, "no folder is open yet");
+    // The session's folder, a folder over it, a folder in it and another session's folder.
+    for held in [&session, &root.join("s"), &root, &session.join("saves"), &other] {
+        assert_eq!(refusal(folders.grant(held)), c600_command::code::ARGUMENT_FORM, "{held:?}");
+    }
+    assert!(folders.grant(&root.join("missing")).is_err());
+    assert!(folders.names().is_empty());
+
+    assert_eq!(folders.grant(&logs).unwrap(), "logs");
+    assert_eq!(folders.grant(&logs).unwrap(), "logs", "an open folder keeps its name");
+    assert_eq!(folders.grant(&more).unwrap(), "logs-2");
+    assert_eq!(folders.names(), ["logs", "logs-2"]);
+    files.write("logs/deep/a.6cs", b"one").unwrap();
+    assert_eq!(files.read("logs/deep/a.6cs").unwrap(), b"one");
+    assert_eq!(std::fs::read(logs.join("deep/a.6cs")).unwrap(), b"one");
+    assert!(!logs.join("deep/a.6cs.partial").exists());
+    let up = "..";
+    let names = [
+        format!("logs/{up}/out.6cs"),
+        format!("logs/deep/{up}/{up}/out.6cs"),
+        "logs".to_owned(),
+        "logs/".to_owned(),
+        "out.6cs".to_owned(),
+        "logs\\deep/a.6cs".to_owned(),
+        String::new(),
+        outside.to_str().expect("a UTF-8 path").to_owned(),
+    ];
+    for name in &names {
+        assert!(files.read(name).is_err(), "{name}");
+        assert!(files.write(name, b"two").is_err(), "{name}");
+        assert!(files.create(name, b"two").is_err(), "{name}");
+    }
+    assert_eq!(std::fs::read(&outside).unwrap(), b"outside");
+    // A file system that takes either case still gives a file one name.
+    assert!(files.read("logs/deep/A.6cs").is_err());
+    // A session that comes to lie in an open folder is still no document.
+    std::fs::create_dir(logs.join("s3")).unwrap();
+    std::fs::write(logs.join("s3/journal"), b"j").unwrap();
+    std::fs::write(logs.join("s3/lock"), b"").unwrap();
+    assert_eq!(refusal(files.read("logs/s3/journal")), c600_command::code::NOT_GRANTED);
+    assert_eq!(refusal(files.write("logs/s3/a.6cs", b"x")), c600_command::code::NOT_GRANTED);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// K2 P3: the live session's log and its checkpoints stay in the session's own files, also after the session was saved
+/// as a document.
+#[test]
+fn the_sessions_log_and_checkpoints_lie_apart_from_the_documents() {
+    let (files, own) = (MemFiles::new(), MemFiles::new());
+    let mut f = fixture(&files, "{}");
+    f.docs.with(|s| s.set_session_files(Box::new(own.clone())));
+    f.commit(&[1]);
+    f.press(EXIT_ROW, json::object([]));
+    assert!(own.get(SESSION_FILE).is_some() && files.get(SESSION_FILE).is_none());
+    let args = json::object([("document", text(SESSION_DOCUMENT)), ("destination", text("logs/mine.c600log"))]);
+    let saved = f.press("file.document.save_as", args);
+    assert_eq!(f.answer(&saved).get("file"), Some(&text("logs/mine.c600log")));
+    assert_eq!(f.docs.with(|s| s.session_file().to_owned()), "logs/mine.c600log");
+    let checkpoint = f.docs.with(|s| s.checkpoint()).unwrap();
+    assert_eq!(checkpoint, SESSION_FILE.replace(LOG_SUFFIX, ".checkpoint-1.c600log"));
+    assert!(own.get(&checkpoint).is_some() && files.get(&checkpoint).is_none());
+}
+
+/// K2 P3: the layer's job thread and the editor share one store. A cancelled long answer writes no file and keeps no
+/// check, so the last valid ones stand.
+#[test]
+fn a_cancelled_long_answer_writes_no_file_and_keeps_no_check() {
+    let files = MemFiles::new();
+    let mut f = fixture(&files, "{}");
+    f.commit(&[1, 2]);
+    let reader = f.layer.store().history_reader();
+    let store = DocumentStore::new(common::kernel(), Table::h08(), reader, Box::new(files.clone()), SESSION_FILE);
+    let mut shared = SharedDocuments::new(store);
+    let ending = Arc::new(AtomicBool::new(false));
+    let mut worker = shared.worker(ending.clone());
+    worker.export(LogFormat::Log, LOG_FILE).unwrap();
+    let good = files.get(LOG_FILE).unwrap();
+    let checked = CheckedFile { file: LOG_FILE.into(), sha256: c600_digest::sha256_hex(&good) };
+    assert!(ending.load(Ordering::SeqCst), "an answer that writes sets it, so a later stop comes too late");
+
+    f.commit(&[3]);
+    assert_eq!(refusal(worker.export(LogFormat::Log, LOG_FILE)), c600_command::code::BY_USER);
+    assert_eq!(files.get(LOG_FILE), Some(good), "the last valid export stands");
+    assert_eq!(refusal(worker.check(LOG_FILE)), c600_command::code::BY_USER);
+    assert_eq!(shared.import_plan(&checked).err().map(|e| e.code), Some(c600_command::code::RESULT_GONE));
+    ending.store(false, Ordering::SeqCst);
+    worker.check(LOG_FILE).unwrap();
+    assert!(shared.import_plan(&checked).is_ok(), "the check is the shared store's");
+
+    let created = shared.create(DocumentKind::Script).unwrap();
+    let id = created.get("document").and_then(Value::as_str).unwrap().to_owned();
+    shared.with(|s| s.edit(&id, "// é\n".as_bytes())).unwrap();
+    let seen = worker.with(|s| s.document(&id)).unwrap();
+    assert_eq!((seen.get("contents"), seen.get("dirty")), (Some(&text("// é\n")), Some(&Value::Bool(true))));
+    assert_eq!(seen.get("file"), Some(&Value::Null));
 }

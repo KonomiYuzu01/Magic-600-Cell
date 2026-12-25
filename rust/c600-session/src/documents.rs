@@ -12,6 +12,9 @@
 //! - `file.log.check` records its result by the file and the SHA-256 of the bytes it read; `file.log.import`'s plan
 //!   comes only from a passed check of the file's current bytes (ADR-D01.82). The service keeps the current
 //!   preferences: an import records the log's preferences and never applies them (ADR-D01.80).
+//! - One store serves the layer, its job thread and the host's editor ([`SharedDocuments`]). It reaches the documents only
+//!   in the folders the solver opened ([`Folders`]); the live session's log and the recovery checkpoints lie in the
+//!   session's own files, outside every such folder ([`DocumentStore::set_session_files`]; K2 P3).
 //!
 //! Not built: a session with Jumble on (a crossing, a jumble move or an exit) converts to no log
 //! (`KN5:input.row_not_built`); a partial undo and a rollback step convert as what the journal holds, a commit of the
@@ -19,7 +22,9 @@
 //! profile ([`DocumentStore::set_native_profile`]).
 
 use std::collections::BTreeMap;
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_command::documents::{CheckedFile, DocumentKind, Documents, ImportPlan, LogFormat, SESSION_DOCUMENT};
@@ -35,6 +40,8 @@ use c600_log::{
 };
 
 use crate::command_store::HistoryReader;
+use crate::disk::LOCK;
+use crate::store::JOURNAL;
 use crate::types::code;
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
@@ -79,6 +86,11 @@ fn problems_json(problems: &[Problem]) -> Value {
 pub trait Files: Send {
     fn read(&mut self, file: &str) -> Result<Vec<u8>, Error>;
     fn write(&mut self, file: &str, bytes: &[u8]) -> Result<(), Error>;
+
+    /// Writes `bytes` at `file` when nothing has that name, and answers whether it did. Only "not found" says that a name
+    /// is free: a file that is there and does not read, or any other error, refuses, and nothing that exists is written
+    /// over.
+    fn create(&mut self, file: &str, bytes: &[u8]) -> Result<bool, Error>;
 }
 
 /// Files in memory. Clones share them, so a test keeps a handle after the service took one.
@@ -114,10 +126,27 @@ impl Files for MemFiles {
         self.put(file, bytes);
         Ok(())
     }
+
+    fn create(&mut self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+        let free = self.get(file).is_none();
+        if free {
+            self.put(file, bytes);
+        }
+        Ok(free)
+    }
 }
 
-/// Files under a root folder of the file system. A name is a relative path without `..`; a write goes to a sibling
-/// file first, is synced, and is renamed over the target.
+fn unread(file: &str, error: io::Error) -> Error {
+    Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` does not read: {error}"))
+}
+
+fn unwritten(file: &str, error: io::Error) -> Error {
+    Error::new(code::DISK_FULL, format!("`{file}` was not written: {error}"))
+}
+
+/// Files under a root folder of the file system. A name is a relative path without `..`, spelled as the file system
+/// spells it, so that a file has one name; a name whose folder or file is a link is refused, so that no name leaves the
+/// root. A write goes to a sibling file first, is synced, and is renamed over the target.
 pub struct FsFiles {
     root: PathBuf,
 }
@@ -133,31 +162,171 @@ impl FsFiles {
         if file.is_empty() || !plain {
             return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a relative file name")));
         }
-        Ok(self.root.join(relative))
+        let root = match std::fs::canonicalize(&self.root) {
+            Ok(root) => root,
+            // Nothing is in a root that the first write creates.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(self.root.join(relative)),
+            Err(e) => return Err(unread(file, e)),
+        };
+        let path = root.join(relative);
+        // What exists of the path, from the file up to the root, must be where the name says.
+        for held in path.ancestors().take_while(|held| *held != root) {
+            match std::fs::symlink_metadata(held) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(unread(file, e)),
+                Ok(_) => {
+                    let real = std::fs::canonicalize(held).map_err(|e| unread(file, e))?;
+                    if real == held {
+                        break;
+                    }
+                    let detail = match real.strip_prefix(&root).ok().and_then(Path::to_str) {
+                        Some(name) => format!("`{file}` is named `{}`", name.replace('\\', "/")),
+                        None => format!("`{file}` leads out of its folder"),
+                    };
+                    return Err(Error::new(layer_code::ARGUMENT_FORM, detail));
+                }
+            }
+        }
+        Ok(path)
     }
 }
 
 impl Files for FsFiles {
     fn read(&mut self, file: &str) -> Result<Vec<u8>, Error> {
-        let path = self.path(file)?;
-        std::fs::read(&path).map_err(|e| Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` does not read: {e}")))
+        std::fs::read(self.path(file)?).map_err(|e| unread(file, e))
     }
 
     fn write(&mut self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        use std::io::Write;
         let path = self.path(file)?;
-        let failed = |e: std::io::Error| Error::new(code::DISK_FULL, format!("`{file}` was not written: {e}"));
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
         // The file's own name with `.partial` appended, so no two targets share a sibling.
-        let mut name = path.file_name().unwrap_or_default().to_owned();
-        name.push(".partial");
-        let partial = path.with_file_name(name);
-        let mut out = std::fs::File::create(&partial).map_err(failed)?;
-        out.write_all(bytes).and_then(|()| out.sync_all()).map_err(failed)?;
+        let partial = self.path(&format!("{file}.partial"))?;
+        let write = || {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::fs::File::create(&partial)?;
+            out.write_all(bytes)?;
+            out.sync_all()?;
+            drop(out);
+            std::fs::rename(&partial, &path)
+        };
+        write().map_err(|e| unwritten(file, e))
+    }
+
+    /// The new file is synced with its folder's entry. A write that fails removes what it wrote; a hard exit in between
+    /// leaves a short file, which no compile accepts and no later call writes over.
+    fn create(&mut self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+        let path = self.path(file)?;
+        match std::fs::File::open(&path).and_then(|mut held| held.read(&mut [0; 1])) {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(unwritten(file, e)),
+        }
+        let parent = path.parent().unwrap_or(&self.root);
+        std::fs::create_dir_all(parent).map_err(|e| unwritten(file, e))?;
+        let mut out =
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| unwritten(file, e))?;
+        let written = out.write_all(bytes).and_then(|()| out.sync_all());
         drop(out);
-        std::fs::rename(&partial, &path).map_err(failed)
+        if let Err(e) = written.and_then(|()| c600_platform::sync_directory(parent)) {
+            let _ = std::fs::remove_file(&path);
+            return Err(unwritten(file, e));
+        }
+        Ok(true)
+    }
+}
+
+/// The folders the solver opened to a session's documents (K2 P3). A document's name is the folder's name and the file's
+/// path in it, `<folder>/<path>`, so that no name holds where the folder is. Any other name is refused, and so is one in a
+/// session's folder: a session's journal, log and checkpoints are no documents. Clones share the folders, so the host
+/// keeps one and the store takes another.
+#[derive(Clone)]
+pub struct Folders {
+    /// The session's own folder.
+    session: PathBuf,
+    open: Arc<Mutex<BTreeMap<String, PathBuf>>>,
+}
+
+impl Folders {
+    /// No folder yet, for the session whose folder is `session`.
+    pub fn new(session: &Path) -> io::Result<Folders> {
+        Ok(Folders { session: std::fs::canonicalize(session)?, open: Arc::default() })
+    }
+
+    fn open(&self) -> MutexGuard<'_, BTreeMap<String, PathBuf>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens `folder`, which the solver picked, and answers the name its documents begin with: the folder's own name, with
+    /// a number when another open folder has it. A folder that is, holds or lies in this session's folder, or lies in
+    /// another session's, is refused.
+    pub fn grant(&self, folder: &Path) -> Result<String, Error> {
+        let refused = |detail: &str| Err(Error::new(layer_code::ARGUMENT_FORM, detail.to_owned()));
+        let folder = match std::fs::canonicalize(folder) {
+            Ok(folder) if folder.is_dir() => folder,
+            Ok(_) => return refused("documents are kept in a folder"),
+            Err(e) => return refused(&format!("the folder does not open: {e}")),
+        };
+        if self.session.starts_with(&folder) || self.of_session(&folder) {
+            return refused("a session's folder holds no documents");
+        }
+        let mut open = self.open();
+        if let Some((name, _)) = open.iter().find(|(_, held)| **held == folder) {
+            return Ok(name.clone());
+        }
+        let own = match folder.file_name().map(|name| name.to_str()) {
+            Some(Some(name)) => name.to_owned(),
+            Some(None) => return refused("the folder's name is not Unicode text"),
+            None => "root".to_owned(),
+        };
+        let numbered = (2u64..).map(|n| format!("{own}-{n}"));
+        let name = std::iter::once(own.clone()).chain(numbered).find(|name| !open.contains_key(name)).unwrap_or(own);
+        open.insert(name.clone(), folder);
+        Ok(name)
+    }
+
+    /// The names of the open folders.
+    pub fn names(&self) -> Vec<String> {
+        self.open().keys().cloned().collect()
+    }
+
+    /// Whether `path` is in this session's folder or in any folder that holds a session's journal and lock.
+    fn of_session(&self, path: &Path) -> bool {
+        path.starts_with(&self.session)
+            || path.ancestors().any(|folder| folder.join(JOURNAL).is_file() && folder.join(LOCK).is_file())
+    }
+
+    /// The files of the open folder that `file` names, and the file's name in it.
+    fn place<'a>(&self, file: &'a str) -> Result<(FsFiles, &'a str), Error> {
+        let named = file.split_once('/').filter(|(_, rest)| !rest.is_empty() && !file.contains('\\'));
+        let Some((folder, rest)) = named else {
+            return Err(Error::new(layer_code::ARGUMENT_FORM, format!("`{file}` is not a file of an open folder")));
+        };
+        let Some(root) = self.open().get(folder).cloned() else {
+            return Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{file}` is not open")));
+        };
+        let files = FsFiles::new(&root);
+        if self.of_session(&files.path(rest)?) {
+            return Err(Error::new(layer_code::NOT_GRANTED, format!("`{file}` is in a session's folder")));
+        }
+        Ok((files, rest))
+    }
+}
+
+impl Files for Folders {
+    fn read(&mut self, file: &str) -> Result<Vec<u8>, Error> {
+        let (mut files, rest) = self.place(file)?;
+        files.read(rest)
+    }
+
+    fn write(&mut self, file: &str, bytes: &[u8]) -> Result<(), Error> {
+        let (mut files, rest) = self.place(file)?;
+        files.write(rest, bytes)
+    }
+
+    fn create(&mut self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+        let (mut files, rest) = self.place(file)?;
+        files.create(rest, bytes)
     }
 }
 
@@ -380,16 +549,37 @@ struct Check {
     plan: Option<ImportPlan>,
 }
 
-/// The document service of one session (LP4-14; draft).
-pub struct DocumentStore {
+/// The rest of a long answer, which holds no store: it may run on another thread while the store serves other calls.
+type Work<T> = Box<dyn FnOnce() -> Result<T, Error> + Send>;
+
+/// What a log is converted and compiled with. Clones share it, so that a long answer runs apart from the store.
+#[derive(Clone)]
+struct Model {
     kernel: Arc<Kernel>,
     table: Table,
-    history: HistoryReader,
-    files: Box<dyn Files>,
-    /// Where the live session's log is saved.
-    session_file: String,
-    preferences: Option<String>,
+    history: Arc<HistoryReader>,
     profile: Option<NativeProfile>,
+}
+
+/// What a session's log holds beside its history, as the store held it when an answer began.
+struct Open {
+    preferences: Option<String>,
+    documents: Vec<OpenDocument>,
+}
+
+/// The document service of one session (LP4-14; draft).
+pub struct DocumentStore {
+    model: Model,
+    files: Box<dyn Files>,
+    /// The session's own files, for its log and its checkpoints; with the documents when the host set none.
+    own: Option<Box<dyn Files>>,
+    /// The name of the live session's log and the stem of its checkpoints' names.
+    session_file: String,
+    /// The document the live session was last saved as, where it is saved from then on.
+    saved_as: Option<String>,
+    /// [`DocumentStore::exit_by_journal`].
+    by_journal: bool,
+    preferences: Option<String>,
     documents: BTreeMap<String, Doc>,
     untitled: u64,
     checks: BTreeMap<(String, String), Check>,
@@ -398,7 +588,7 @@ pub struct DocumentStore {
 
 impl DocumentStore {
     /// The service of the session whose history `history` reads, saving the live session's log at `session_file`.
-    /// `table` is the layer's, which names each row's undo class.
+    /// `table` is the layer's, which names each row's undo class. The checkpoints are named after `session_file`.
     pub fn new(
         kernel: Arc<Kernel>,
         table: Table,
@@ -407,13 +597,13 @@ impl DocumentStore {
         session_file: &str,
     ) -> DocumentStore {
         DocumentStore {
-            kernel,
-            table,
-            history,
+            model: Model { kernel, table, history: Arc::new(history), profile: None },
             files,
+            own: None,
             session_file: session_file.to_owned(),
+            saved_as: None,
+            by_journal: false,
             preferences: None,
-            profile: None,
             documents: BTreeMap::new(),
             untitled: 0,
             checks: BTreeMap::new(),
@@ -432,17 +622,44 @@ impl DocumentStore {
 
     /// The native profile that MPUlt check and export need.
     pub fn set_native_profile(&mut self, profile: NativeProfile) {
-        self.profile = Some(profile);
+        self.model.profile = Some(profile);
+    }
+
+    /// Keeps the live session's log and its recovery checkpoints in `own`, apart from the documents, so that no document
+    /// names them. Only `file.document.save_as` of the live session puts its log among the documents.
+    pub fn set_session_files(&mut self, own: Box<dyn Files>) {
+        self.own = Some(own);
+    }
+
+    /// Lets a session that converts to no log, one with Jumble on, exit with its journal alone (K2 P3): for a host whose
+    /// session keeps its journal in a lasting folder. No log keeps the open documents then, so unsaved ones stop the exit.
+    pub fn exit_by_journal(&mut self) {
+        self.by_journal = true;
     }
 
     /// Where the live session's log is saved.
     pub fn session_file(&self) -> &str {
-        &self.session_file
+        self.saved_as.as_deref().unwrap_or(&self.session_file)
     }
 
     /// The open documents other than the live session, by id.
     pub fn open_documents(&self) -> Vec<&str> {
         self.documents.keys().map(String::as_str).collect()
+    }
+
+    /// An open document's kind, file, contents and digest, for the host's editor and its tabs: `file` is null while it is
+    /// untitled, and `contents` is null when the bytes are not UTF-8.
+    pub fn document(&self, document: &str) -> Result<Value, Error> {
+        let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
+        let contents = std::str::from_utf8(&doc.contents).ok();
+        Ok(json::object([
+            ("document", text(document)),
+            ("kind", text(doc.kind.name())),
+            ("file", doc.file.as_deref().map_or(Value::Null, text)),
+            ("sha256", text(&sha256_hex(&doc.contents))),
+            ("dirty", Value::Bool(doc.dirty())),
+            ("contents", contents.map_or(Value::Null, text)),
+        ]))
     }
 
     /// The host editor's change of a document's contents: it becomes dirty until it is saved.
@@ -452,17 +669,17 @@ impl DocumentStore {
     }
 
     fn doc(&mut self, document: &str) -> Result<&mut Doc, Error> {
-        self.documents
-            .get_mut(document)
-            .ok_or_else(|| Error::new(layer_code::ARGUMENT_FORM, format!("no open document `{document}`")))
+        self.documents.get_mut(document).ok_or_else(|| no_document(document))
     }
 
     /// The live session's log as the service saves it: the history's conversion, the current preferences and every
     /// open document.
     pub fn session(&self) -> Result<Log, Error> {
-        let mut log = session_log(&self.kernel, &self.table, &self.history.history()?)?;
-        log.preferences = self.preferences.clone();
-        log.documents = self
+        self.model.session(self.open_now())
+    }
+
+    fn open_now(&self) -> Open {
+        let documents = self
             .documents
             .iter()
             .map(|(id, doc)| OpenDocument {
@@ -476,38 +693,183 @@ impl DocumentStore {
                 contents: doc.contents.clone(),
             })
             .collect();
-        Ok(log)
+        Open { preferences: self.preferences.clone(), documents }
     }
 
-    fn session_bytes(&self) -> Result<Vec<u8>, Error> {
-        c600_log::write(&self.session()?).map_err(from_problem)
+    /// The session's own files: beside the documents only when the host set none.
+    fn own(&mut self) -> &mut dyn Files {
+        self.own.as_mut().unwrap_or(&mut self.files).as_mut()
     }
 
-    fn write_session(&mut self, file: &str) -> Result<Value, Error> {
-        let bytes = self.session_bytes()?;
-        self.files.write(file, &bytes)?;
+    /// Saves the live session's log at `saved_as` among the documents, or in the session's own files.
+    fn write_session(&mut self, saved_as: Option<String>) -> Result<Value, Error> {
+        let bytes = self.model.session_bytes(self.open_now())?;
+        let file = saved_as.as_ref().unwrap_or(&self.session_file).clone();
+        match &saved_as {
+            Some(_) => self.files.write(&file, &bytes)?,
+            None => self.own().write(&file, &bytes)?,
+        }
         Ok(json::object([
             ("document", text(SESSION_DOCUMENT)),
-            ("file", text(file)),
+            ("file", text(&file)),
             ("sha256", text(&sha256_hex(&bytes))),
         ]))
     }
 
-    /// A compiled log's answer: bound to its bytes' SHA-256, and bound to its saved state only when it passed.
-    fn compiled_json(&self, document: &str, compiled: &Compiled) -> Value {
-        let bound = compiled.passed();
-        let state = compiled.state().filter(|_| bound).map_or(Value::Null, |s| text(s.digest()));
-        json::object([
-            ("document", text(document)),
-            ("kind", text(DocumentKind::Log.name())),
-            ("sha256", text(compiled.bytes_sha256())),
-            ("passed", Value::Bool(bound)),
-            ("bound", Value::Bool(bound)),
-            ("state", state),
-            ("problems", problems_json(compiled.problems())),
-        ])
+    /// Begins a compile: the document's bytes are the ones it has now.
+    fn begin_compile(&mut self, document: &str) -> Result<Work<Value>, Error> {
+        let (model, name) = (self.model.clone(), document.to_owned());
+        if document == SESSION_DOCUMENT {
+            let open = self.open_now();
+            return Ok(Box::new(move || {
+                let bytes = model.session_bytes(open)?;
+                Ok(compiled_json(&name, &compile(&model.kernel, &bytes)))
+            }));
+        }
+        let doc = self.doc(document)?;
+        let (kind, contents) = (doc.kind, doc.contents.clone());
+        Ok(Box::new(move || match kind {
+            DocumentKind::Log => Ok(compiled_json(&name, &compile(&model.kernel, &contents))),
+            DocumentKind::Script => Ok(script_json(&name, contents)),
+        }))
     }
 
+    /// Begins a check of the bytes `file` has now. [`DocumentStore::keep_check`] ends it.
+    fn begin_check(&mut self, file: &str) -> Result<Work<(CheckedFile, Check, Value)>, Error> {
+        let bytes = self.files.read(file)?;
+        let (model, file) = (self.model.clone(), file.to_owned());
+        Ok(Box::new(move || model.check(&file, &bytes)))
+    }
+
+    fn keep_check(&mut self, checked: CheckedFile, check: Check) {
+        self.checks.insert((checked.file, checked.sha256), check);
+    }
+
+    /// Begins an export of the live session. [`DocumentStore::write_export`] ends it.
+    fn begin_export(&mut self, format: LogFormat, destination: &str) -> Work<Vec<u8>> {
+        let (model, open, zipped) = (self.model.clone(), self.open_now(), destination.ends_with(".gz"));
+        Box::new(move || model.export(open, format, zipped))
+    }
+
+    fn write_export(&mut self, format: LogFormat, destination: &str, written: &[u8]) -> Result<Value, Error> {
+        self.files.write(destination, written)?;
+        Ok(json::object([
+            ("format", text(format.name())),
+            ("file", text(destination)),
+            ("sha256", text(&sha256_hex(written))),
+        ]))
+    }
+}
+
+fn no_document(document: &str) -> Error {
+    Error::new(layer_code::ARGUMENT_FORM, format!("no open document `{document}`"))
+}
+
+/// A compiled log's answer: bound to its bytes' SHA-256, and bound to its saved state only when it passed.
+fn compiled_json(document: &str, compiled: &Compiled) -> Value {
+    let bound = compiled.passed();
+    let state = compiled.state().filter(|_| bound).map_or(Value::Null, |s| text(s.digest()));
+    json::object([
+        ("document", text(document)),
+        ("kind", text(DocumentKind::Log.name())),
+        ("sha256", text(compiled.bytes_sha256())),
+        ("passed", Value::Bool(bound)),
+        ("bound", Value::Bool(bound)),
+        ("state", state),
+        ("problems", problems_json(compiled.problems())),
+    ])
+}
+
+/// A script's answer: the editor services diagnose it and never run it; it binds no state.
+fn script_json(document: &str, contents: Vec<u8>) -> Value {
+    let sha256 = sha256_hex(&contents);
+    let source = c600_editor::Document::open(contents, c600_editor::Units::Utf8);
+    let context = c600_editor::ModuleContext::new();
+    let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {
+        Ok(diagnosis) => {
+            let passed =
+                diagnosis.diagnostics.is_empty() && matches!(diagnosis.verdict, c600_editor::Verdict::Checked(_));
+            let problems = diagnosis.diagnostics.iter().map(|e| (e.code, e.summary.clone())).collect::<Vec<_>>();
+            (passed, problems)
+        }
+        Err(envelope) => (false, vec![(envelope.code, envelope.summary)]),
+    };
+    let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
+    json::object([
+        ("document", text(document)),
+        ("kind", text(DocumentKind::Script.name())),
+        ("sha256", text(&sha256)),
+        ("passed", Value::Bool(passed)),
+        ("bound", Value::Bool(false)),
+        ("state", Value::Null),
+        ("problems", Value::Array(problems)),
+    ])
+}
+
+impl Model {
+    fn session(&self, open: Open) -> Result<Log, Error> {
+        let mut log = session_log(&self.kernel, &self.table, &self.history.history()?)?;
+        log.preferences = open.preferences;
+        log.documents = open.documents;
+        Ok(log)
+    }
+
+    fn session_bytes(&self, open: Open) -> Result<Vec<u8>, Error> {
+        c600_log::write(&self.session(open)?).map_err(from_problem)
+    }
+
+    /// The live session's log in `format`.
+    fn export(&self, open: Open, format: LogFormat, zipped: bool) -> Result<Vec<u8>, Error> {
+        let bytes = self.session_bytes(open)?;
+        match format {
+            LogFormat::Log => Ok(bytes),
+            LogFormat::C600 => {
+                let compression = if zipped { Compression::Gzip } else { Compression::None };
+                c600::export(&self.kernel, &compile(&self.kernel, &bytes), compression).map_err(from_problem)
+            }
+            LogFormat::Mpult => {
+                let Some(profile) = &self.profile else {
+                    return Err(Error::new(
+                        layer_code::ROW_NOT_BUILT,
+                        "an MPUlt export needs the host's native profile",
+                    ));
+                };
+                mpult::export(&self.kernel, profile, &compile(&self.kernel, &bytes), None).map_err(from_problem)
+            }
+        }
+    }
+
+    /// The check of `file`, whose bytes are `bytes`, and its answer.
+    fn check(&self, file: &str, bytes: &[u8]) -> Result<(CheckedFile, Check, Value), Error> {
+        let sha256 = sha256_hex(bytes);
+        let checked = CheckedFile { file: file.to_owned(), sha256: sha256.clone() };
+        let (format, passed, problems, state, plan) = match self.compile_file(file, bytes) {
+            Ok((format, compiled)) => {
+                let passed = compiled.passed();
+                let plan = match (passed, compiled.log(), compiled.state()) {
+                    (true, Some(log), Some(state)) => Some(self.plan(checked.clone(), log, state)?),
+                    _ => None,
+                };
+                let state = plan.as_ref().map(|plan| plan.state.clone());
+                (Some(format), passed && plan.is_some(), compiled.problems().to_vec(), state, plan)
+            }
+            Err(problem) => (format_of(file), false, vec![problem], None, None),
+        };
+        let problem = problems.first().map(|p| (p.code, format!("{}: {}", p.at, p.message)));
+        let problem = match (passed, problem) {
+            (false, None) => Some((code::PERSISTENCE_FORMAT, "the check did not pass".to_owned())),
+            (_, problem) => problem,
+        };
+        let answer = json::object([
+            ("file", text(file)),
+            ("sha256", text(&sha256)),
+            ("format", format.map_or(Value::Null, |f| text(f.name()))),
+            ("passed", Value::Bool(passed)),
+            ("state", state.map_or(Value::Null, Value::String)),
+            ("problems", problems_json(&problems)),
+        ]);
+        Ok((checked, Check { passed, problem, plan }, answer))
+    }
     /// A log in any format this service reads, as `c600-log` compiles it.
     fn compile_file(&self, file: &str, bytes: &[u8]) -> Result<(LogFormat, Compiled), Problem> {
         let format = format_of(file).ok_or_else(|| {
@@ -592,7 +954,8 @@ impl Documents for DocumentStore {
     fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> {
         let contents = match kind {
             DocumentKind::Log => {
-                let empty = Log::new(self.kernel.identity(), self.kernel.solved().digest());
+                let kernel = &self.model.kernel;
+                let empty = Log::new(kernel.identity(), kernel.solved().digest());
                 c600_log::write(&empty).map_err(from_problem)?
             }
             DocumentKind::Script => Vec::new(),
@@ -624,8 +987,7 @@ impl Documents for DocumentStore {
 
     fn save(&mut self, document: &str) -> Result<Value, Error> {
         if document == SESSION_DOCUMENT {
-            let file = self.session_file.clone();
-            return self.write_session(&file);
+            return self.write_session(self.saved_as.clone());
         }
         let doc = self.doc(document)?;
         let Some(file) = doc.file.clone() else {
@@ -643,8 +1005,8 @@ impl Documents for DocumentStore {
             if kind_of(destination) != Some(DocumentKind::Log) {
                 return Err(Error::new(layer_code::ARGUMENT_FORM, "the live session is saved as a `.c600log`"));
             }
-            let answer = self.write_session(destination)?;
-            self.session_file = destination.to_owned();
+            let answer = self.write_session(Some(destination.to_owned()))?;
+            self.saved_as = Some(destination.to_owned());
             return Ok(answer);
         }
         let doc = self.doc(document)?;
@@ -661,37 +1023,7 @@ impl Documents for DocumentStore {
     }
 
     fn compile(&mut self, document: &str) -> Result<Value, Error> {
-        if document == SESSION_DOCUMENT {
-            let bytes = self.session_bytes()?;
-            return Ok(self.compiled_json(document, &compile(&self.kernel, &bytes)));
-        }
-        let doc = self.doc(document)?;
-        let (kind, contents) = (doc.kind, doc.contents.clone());
-        if kind == DocumentKind::Log {
-            return Ok(self.compiled_json(document, &compile(&self.kernel, &contents)));
-        }
-        // A script is diagnosed by the editor services and never run; it binds no state.
-        let source = c600_editor::Document::open(contents.clone(), c600_editor::Units::Utf8);
-        let context = c600_editor::ModuleContext::new();
-        let (passed, problems) = match c600_editor::diagnose(&source, source.digest(), &context) {
-            Ok(diagnosis) => {
-                let passed =
-                    diagnosis.diagnostics.is_empty() && matches!(diagnosis.verdict, c600_editor::Verdict::Checked(_));
-                let problems = diagnosis.diagnostics.iter().map(|e| (e.code, e.summary.clone())).collect::<Vec<_>>();
-                (passed, problems)
-            }
-            Err(envelope) => (false, vec![(envelope.code, envelope.summary)]),
-        };
-        let problems = problems.iter().map(|(c, m)| json::object([("code", text(c)), ("message", text(m))])).collect();
-        Ok(json::object([
-            ("document", text(document)),
-            ("kind", text(DocumentKind::Script.name())),
-            ("sha256", text(&sha256_hex(&contents))),
-            ("passed", Value::Bool(passed)),
-            ("bound", Value::Bool(false)),
-            ("state", Value::Null),
-            ("problems", Value::Array(problems)),
-        ]))
+        self.begin_compile(document)?()
     }
 
     fn close(&mut self, document: &str, discard: bool) -> Result<Value, Error> {
@@ -710,61 +1042,14 @@ impl Documents for DocumentStore {
     }
 
     fn check(&mut self, file: &str) -> Result<Value, Error> {
-        let bytes = self.files.read(file)?;
-        let sha256 = sha256_hex(&bytes);
-        let checked = CheckedFile { file: file.to_owned(), sha256: sha256.clone() };
-        let (format, passed, problems, state, plan) = match self.compile_file(file, &bytes) {
-            Ok((format, compiled)) => {
-                let passed = compiled.passed();
-                let plan = match (passed, compiled.log(), compiled.state()) {
-                    (true, Some(log), Some(state)) => Some(self.plan(checked.clone(), log, state)?),
-                    _ => None,
-                };
-                let state = plan.as_ref().map(|plan| plan.state.clone());
-                (Some(format), passed && plan.is_some(), compiled.problems().to_vec(), state, plan)
-            }
-            Err(problem) => (format_of(file), false, vec![problem], None, None),
-        };
-        let problem = problems.first().map(|p| (p.code, format!("{}: {}", p.at, p.message)));
-        let problem = match (passed, problem) {
-            (false, None) => Some((code::PERSISTENCE_FORMAT, "the check did not pass".to_owned())),
-            (_, problem) => problem,
-        };
-        self.checks.insert((file.to_owned(), sha256.clone()), Check { passed, problem, plan });
-        Ok(json::object([
-            ("file", text(file)),
-            ("sha256", text(&sha256)),
-            ("format", format.map_or(Value::Null, |f| text(f.name()))),
-            ("passed", Value::Bool(passed)),
-            ("state", state.map_or(Value::Null, Value::String)),
-            ("problems", problems_json(&problems)),
-        ]))
+        let (checked, check, answer) = self.begin_check(file)?()?;
+        self.keep_check(checked, check);
+        Ok(answer)
     }
 
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
-        let bytes = self.session_bytes()?;
-        let written = match format {
-            LogFormat::Log => bytes,
-            LogFormat::C600 => {
-                let compression = if destination.ends_with(".gz") { Compression::Gzip } else { Compression::None };
-                c600::export(&self.kernel, &compile(&self.kernel, &bytes), compression).map_err(from_problem)?
-            }
-            LogFormat::Mpult => {
-                let Some(profile) = &self.profile else {
-                    return Err(Error::new(
-                        layer_code::ROW_NOT_BUILT,
-                        "an MPUlt export needs the host's native profile",
-                    ));
-                };
-                mpult::export(&self.kernel, profile, &compile(&self.kernel, &bytes), None).map_err(from_problem)?
-            }
-        };
-        self.files.write(destination, &written)?;
-        Ok(json::object([
-            ("format", text(format.name())),
-            ("file", text(destination)),
-            ("sha256", text(&sha256_hex(&written))),
-        ]))
+        let written = self.begin_export(format, destination)()?;
+        self.write_export(format, destination, &written)
     }
 
     fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
@@ -784,26 +1069,127 @@ impl Documents for DocumentStore {
     }
 
     fn checkpoint(&mut self) -> Result<String, Error> {
-        let bytes = self.session_bytes()?;
+        let bytes = self.model.session_bytes(self.open_now())?;
         let stem = self.session_file.strip_suffix(LOG_SUFFIX).unwrap_or(&self.session_file).to_owned();
-        // The first number no file holds, so a service started again overwrites no earlier checkpoint.
-        let name = loop {
-            self.checkpoints += 1;
-            let name = format!("{stem}.checkpoint-{}{LOG_SUFFIX}", self.checkpoints);
-            if self.files.read(&name).is_err() {
-                break name;
+        // The first number whose name is free, so a service started again overwrites no earlier checkpoint. A name that
+        // cannot be looked up is not free: the checkpoint is refused, and so is the import that asked for it.
+        loop {
+            let number = self.checkpoints + 1;
+            let name = format!("{stem}.checkpoint-{number}{LOG_SUFFIX}");
+            let written = self.own().create(&name, &bytes)?;
+            self.checkpoints = number;
+            if written {
+                return Ok(name);
             }
-        };
-        self.files.write(&name, &bytes)?;
-        Ok(name)
+        }
     }
 
     fn exit(&mut self) -> Result<Value, Error> {
-        let file = self.session_file.clone();
-        let mut answer = self.write_session(&file)?;
+        let mut answer = match self.write_session(self.saved_as.clone()) {
+            Err(error) if self.by_journal && error.code == layer_code::ROW_NOT_BUILT => {
+                let unsaved = self.documents.values().filter(|doc| doc.dirty()).count();
+                if unsaved > 0 {
+                    return Err(Error::new(
+                        layer_code::CONFIRMATION_REQUIRED,
+                        format!("this session has no log to keep unsaved documents ({unsaved}): save or close them first"),
+                    ));
+                }
+                json::object([("document", text(SESSION_DOCUMENT)), ("file", Value::Null), ("sha256", Value::Null)])
+            }
+            written => written?,
+        };
         if let Value::Object(fields) = &mut answer {
             fields.insert("documents".to_owned(), Value::Int(self.documents.len() as i64));
         }
         Ok(answer)
+    }
+}
+
+// ----- one store for the layer, its job thread and the editor -----
+
+/// One [`DocumentStore`] behind the layer's document rows, the layer's job thread and the host's editor, so that all of
+/// them see the same documents (K2 P3). A compile, a check and an export hold the store only while they begin and end, so
+/// it serves other calls in between: each answers for the bytes it began with, by their digest.
+#[derive(Clone)]
+pub struct SharedDocuments {
+    store: Arc<Mutex<DocumentStore>>,
+    /// The job thread's: set by whoever ends its job first.
+    ending: Option<Arc<AtomicBool>>,
+}
+
+impl SharedDocuments {
+    pub fn new(store: DocumentStore) -> SharedDocuments {
+        SharedDocuments { store: Arc::new(Mutex::new(store)), ending: None }
+    }
+
+    /// Another handle of the same store, for the thread that runs the layer's document jobs
+    /// (`CommandLayer::set_document_worker`): a long answer sets `ending` before it keeps a check or writes a file, and does
+    /// neither when it finds it set.
+    pub fn worker(&self, ending: Arc<AtomicBool>) -> SharedDocuments {
+        SharedDocuments { store: self.store.clone(), ending: Some(ending) }
+    }
+
+    /// Calls `f` with the store.
+    pub fn with<T>(&self, f: impl FnOnce(&mut DocumentStore) -> T) -> T {
+        f(&mut self.store.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Ends a long answer with the store, unless its job was cancelled.
+    fn end<T>(&self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error> {
+        self.with(|store| match self.ending.as_ref().is_some_and(|ending| ending.swap(true, Ordering::SeqCst)) {
+            true => Err(Error::new(layer_code::BY_USER, "the job was cancelled")),
+            false => f(store),
+        })
+    }
+}
+
+impl Documents for SharedDocuments {
+    fn create(&mut self, kind: DocumentKind) -> Result<Value, Error> {
+        self.with(|store| store.create(kind))
+    }
+
+    fn open(&mut self, file: &str) -> Result<Value, Error> {
+        self.with(|store| store.open(file))
+    }
+
+    fn save(&mut self, document: &str) -> Result<Value, Error> {
+        self.with(|store| store.save(document))
+    }
+
+    fn save_as(&mut self, document: &str, destination: &str) -> Result<Value, Error> {
+        self.with(|store| store.save_as(document, destination))
+    }
+
+    fn compile(&mut self, document: &str) -> Result<Value, Error> {
+        self.with(|store| store.begin_compile(document))?()
+    }
+
+    fn close(&mut self, document: &str, discard: bool) -> Result<Value, Error> {
+        self.with(|store| store.close(document, discard))
+    }
+
+    fn check(&mut self, file: &str) -> Result<Value, Error> {
+        let (checked, check, answer) = self.with(|store| store.begin_check(file))?()?;
+        self.end(|store| {
+            store.keep_check(checked, check);
+            Ok(answer)
+        })
+    }
+
+    fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error> {
+        let written = self.with(|store| store.begin_export(format, destination))()?;
+        self.end(|store| store.write_export(format, destination, &written))
+    }
+
+    fn import_plan(&mut self, checked: &CheckedFile) -> Result<ImportPlan, Error> {
+        self.with(|store| store.import_plan(checked))
+    }
+
+    fn checkpoint(&mut self) -> Result<String, Error> {
+        self.with(|store| store.checkpoint())
+    }
+
+    fn exit(&mut self) -> Result<Value, Error> {
+        self.with(|store| store.exit())
     }
 }

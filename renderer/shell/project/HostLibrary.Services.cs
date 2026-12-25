@@ -10,5 +10,12 @@ public sealed unsafe partial class HostLibrary
 {
     private static readonly IReadOnlyList<string> ServicesExports = new string[]
     {
+        "m6h_services",
+        "m6h_open_folder",
+        "m6h_documents",
+        "m6h_document",
+        "m6h_edit_document",
+        "m6h_active_module",
+        "m6h_views",
     };
 }

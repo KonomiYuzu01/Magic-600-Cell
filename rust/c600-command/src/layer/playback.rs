@@ -75,6 +75,8 @@ pub(super) struct Child {
 #[derive(Default)]
 pub(super) struct Rec {
     recorder: Option<Box<dyn Recorder>>,
+    /// Why the host's recorder did not read, while there is none.
+    absent: Option<Error>,
     versions: Option<Box<dyn ModuleVersions>>,
     capture: Option<Capture>,
     recordings: BTreeMap<String, Recording>,
@@ -142,13 +144,21 @@ impl<S: Store> CommandLayer<S> {
     /// first ([`CommandLayer::kernel_outcome`], KN5.23) and reconciled at most once; an unknown outcome stops its
     /// playback without a retry; a state still `running` with no live job stops with `KN5:resource_limit.engine_lost`
     /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows, and `job.stop`
-    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its error and not
-    /// installed.
+    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its
+    /// error and not installed, and that error is then what these rows are refused with (K2 P3).
     pub fn set_recorder(&mut self, mut recorder: Box<dyn Recorder>) -> Result<(), Error> {
-        let held = recorder.load()?;
+        let held = match recorder.load() {
+            Ok(held) => held,
+            Err(error) => {
+                self.rec.absent = Some(error.clone());
+                self.generation += 1;
+                return Err(error);
+            }
+        };
         self.rec.recordings = held.recordings;
         self.rec.playbacks = held.playbacks;
         self.rec.recorder = Some(recorder);
+        self.rec.absent = None;
         self.rec.unsettled = false;
         self.rec.plays.clear();
         self.rec.awaiting.clear();
@@ -301,7 +311,8 @@ impl<S: Store> CommandLayer<S> {
     /// `recording.convert` the provenance reader.
     pub(super) fn recording_gates(&self, row: &Row) -> Result<(), Error> {
         if self.rec.recorder.is_none() {
-            return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's recorder", row.id)));
+            let unbuilt = || Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's recorder", row.id));
+            return Err(self.rec.absent.clone().unwrap_or_else(unbuilt));
         }
         if row.id == recording::RECORDING_CONVERT_ROW && self.provenance.is_none() {
             return Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's provenance reader", row.id)));
@@ -429,6 +440,7 @@ impl<S: Store> CommandLayer<S> {
     /// Runs every live playback job until it waits for a child or ends, or until [`PLAYED`] children were dispatched: the
     /// next call goes on from there. The number that moved.
     pub(super) fn run_plays(&mut self) -> usize {
+        self.keep_document_job();
         if self.rec.advancing {
             return 0;
         }
@@ -773,10 +785,15 @@ impl<S: Store> CommandLayer<S> {
         Ok((None, answer))
     }
 
-    /// Ends job `id` when it still waits, as the solver's cancel of a preview does (`operation.preview.cancel`).
+    /// Ends job `id` when it still waits, as the solver's cancel of a preview does (`operation.preview.cancel`). A
+    /// document job that already writes has ended for a stop.
     fn stop_waiting(&mut self, id: u64) -> bool {
         let Some(position) = self.jobs.iter().position(|job| job.id == id) else { return false };
+        if !self.stop_document_job(id) {
+            return false;
+        }
         let job = self.jobs.remove(position).expect("the position is in range");
+        self.keep_document_job();
         if job.previews() {
             self.history.insert(id, PreviewState::Cancelled);
             self.last_seen = None;
