@@ -324,7 +324,7 @@ internal static partial class Program
         public int Called(string call) => Host.Calls.Count(c => c.Split(' ')[0] == call);
         public int Cursor => Tracker.Layout.Cursor;
         public string[] Steps => Tracker.Layout.Steps.Select(step => step.Name).ToArray();
-        public string[] Lines => Previews!.Current!.Changes.Select(LayoutPreviews.ChangeLine).ToArray();
+        public string[] Lines => Previews!.Changes.Select(LayoutPreviews.ChangeLine).ToArray();
 
         /// <summary>ShellChrome.ExecuteAt: the overlay's row, its reason first, else the window's own. Whether it was the overlay's.</summary>
         public bool Press(string row, string? argument = null, bool solver = true)
@@ -458,7 +458,7 @@ internal static partial class Program
         var host = new K2C1Host(); var window = new K2C1Window(host);
         string line = window.Script(K2C1Studio); LayoutPreview held = window.Previews!.Current!;
         Equal(host.Request, "{\"customisation\":" + K2C1Run + ",\"layout\":\"solve\"}", "the host does not get the run's whole record with the layout in use");
-        Equal((held.Id, held.Name, held.Source, held.Overlay), ("customise.studio", "studio", "script", (ulong?)1), "the preview's names and the host's number");
+        Equal((held.Id, held.Name, held.Source, window.Previews.Overlay), ("customise.studio", "studio", "script", (ulong?)1), "the preview's names and the host's number");
         Sequence(window.Lines, new[] { "Layout: Solve → Learn", "Key F8: unbound → Show or hide 600-cell frame", "Layout Learn: views stacked", "Density: Compact → Comfortable", "Theme: Graphite → Paper" }, "the lines of the preview: " + string.Join("; ", window.Lines));
         Check(K2C1Same(held.Value, K2C1Stacked), "the schematic does not show the layout that Apply shows");
         Equal((line, false), (LayoutPreviews.PreparedLine(held), false)); Sequence(window.Said, new[] { (line, false) }, "a prepared change is not said once");
@@ -558,7 +558,7 @@ internal static partial class Program
     {
         var host = new K2C1Host(); var window = new K2C1Window(host); LayoutPreviews previews = window.Previews!;
         void Local() => previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5));
-        window.Script(K2C1Studio); window.Script(K2C1Dense); Equal(previews.Current!.Overlay, 2ul); window.Apply(); Equal(host.Calls[^1], "commit 2", "a replaced preview is committed");
+        window.Script(K2C1Studio); window.Script(K2C1Dense); Equal(previews.Overlay, 2ul); window.Apply(); Equal(host.Calls[^1], "commit 2", "a replaced preview is committed");
         // Dismissed, or in the place of another program's layout: the host's preview is out of reach.
         window.Script(K2C1Studio); previews.Dismiss(); Check(!window.Overlay.Handles(LayoutPreviews.ApplyRow, "preview:customise.studio"), "a dismissed preview can be applied");
         window.Script(K2C1Studio); Local(); Check(!window.Apply() && !window.Overlay.Handles(LayoutPreviews.ApplyRow, "preview:customise.studio") && window.Called("commit") == 1, "a layout of the frame's own is applied as a customisation");

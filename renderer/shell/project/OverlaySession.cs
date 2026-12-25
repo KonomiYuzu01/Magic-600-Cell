@@ -272,7 +272,7 @@ public sealed class OverlaySession
         _window.SettleKeys();
         if (_host!.Preview(request, out ulong number) != Ok) return Plain(_host.LastError());
         // The host holds one preview, so the one that this window showed is over.
-        if (previews.Current is { Overlay: not null }) previews.Dismiss();
+        if (previews.Overlay != null) previews.Dismiss();
         string? why = null;
         bool read = Read(root =>
         {
@@ -296,11 +296,11 @@ public sealed class OverlaySession
     private string? Apply(UserEvent? asked)
     {
         if (asked == null) return SessionGate.SolverOnly;
-        LayoutPreviews previews = _window!.Previews!; LayoutPreview preview = previews.Current!;
+        LayoutPreviews previews = _window!.Previews!; LayoutPreview preview = previews.Current!; ulong number = previews.Overlay!.Value;
         _window.SettleKeys();
         // A key that was on its way may have changed the layout or the session.
         if (previews.ApplyReason(preview.Id) is { } late) return late;
-        OverlayOutcome outcome = Outcome(_host!.Commit(preview.Overlay!.Value));
+        OverlayOutcome outcome = Outcome(_host!.Commit(number));
         _window.TakeReceipts();
         if (outcome.Code != NotRecorded) previews.Dismiss();
         if (outcome.Laid is { } laid)
@@ -323,7 +323,7 @@ public sealed class OverlaySession
     public bool Handles(string command, string? argument) => Off == null && _window != null && command switch
     {
         RetryRow => true,
-        LayoutPreviews.ApplyRow => _window.Previews?.Current is { Overlay: not null } preview && LayoutPreviews.IdOf(argument) == preview.Id,
+        LayoutPreviews.ApplyRow => _window.Previews is { Overlay: not null, Current: { } preview } && LayoutPreviews.IdOf(argument) == preview.Id,
         UndoRow or RedoRow => Waiting != null || (Beyond(command) is { } mark ? mark != _mark : Hint(command) != null),
         RollRow => Crosses(argument),
         _ => false,
@@ -416,7 +416,7 @@ public sealed class OverlaySession
     /// <summary>The host runs another session, or none: a preview ends with the session it was made in.</summary>
     public void SessionChanged()
     {
-        if (_window?.Previews is { Current.Overlay: not null } previews) previews.Dismiss();
+        if (_window?.Previews is { Overlay: not null } previews) previews.Dismiss();
         Follow(null);
     }
 

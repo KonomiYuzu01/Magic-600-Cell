@@ -18,12 +18,7 @@ namespace Magic600.Chrome;
 // No layout value is stored before its payload packet exists (K2): previews live on sample data, in memory.
 // - A customisation that a script prepares (K2 C2) is one preview too: beside the arrangement it lists what the same Apply
 //   changes in the layouts, the keys and the appearance, and the host holds and commits it, by its number.
-public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision)
-{
-    public IReadOnlyList<PreviewChange> Changes { get; init; } = Array.Empty<PreviewChange>();
-    // The host's number of a customisation's preview; null for a layout that only this frame holds.
-    public ulong? Overlay { get; init; }
-}
+public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision);
 
 // One thing that a customisation changes beside the arrangement: what it is, what stands now where that is said, and what
 // will stand.
@@ -50,6 +45,11 @@ public sealed class LayoutPreviews : IDisposable
     private int revision;
 
     public LayoutPreview? Current { get; private set; }
+    // What the held preview changes beside the arrangement, and the host's number of a customisation's preview: null for a
+    // layout that only this frame holds.
+    private (IReadOnlyList<PreviewChange> Changes, ulong? Overlay) beside = (Array.Empty<PreviewChange>(), null);
+    public IReadOnlyList<PreviewChange> Changes => Current == null ? Array.Empty<PreviewChange>() : beside.Changes;
+    public ulong? Overlay => Current == null ? null : beside.Overlay;
     // The layout revision: it moves with every layout change. It is read at each change of the frame model and each
     // time it is asked for, so a change of the host's part is seen whoever asks.
     public int Revision { get { Look(); return revision; } }
@@ -116,7 +116,7 @@ public sealed class LayoutPreviews : IDisposable
         FrameModel probe = Copy();
         if (!probe.Apply(value)) return probe.Refusal;
         if (probe.Store() == model.Store() && changes.Count == 0 && layout == null) return Same;
-        Current = new LayoutPreview(id, name, source, value, Revision) { Changes = changes.ToArray(), Overlay = overlay };
+        (Current, beside) = (new LayoutPreview(id, name, source, value, Revision), (changes.ToArray(), overlay));
         Safe.Raise(Changed);
         return null;
     }

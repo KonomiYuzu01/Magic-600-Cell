@@ -4208,12 +4208,12 @@ class OverlayShellTests(unittest.TestCase):
     def test_the_sheet_draws_what_a_customisation_changes(self):
         ui = ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui"
         sheet = text(ui / "LayoutPreviewSheet.cs")
-        block = sheet[sheet.index("if (preview.Changes.Count > 0)"):sheet.index("if (stale != null)")]
+        block = sheet[sheet.index("if (Changes.Count > 0)"):sheet.index("if (stale != null)")]
         self.assertIn('ChromeWidgets.Text(LayoutPreviews.ChangeLine(change), "", true)', block)
         # With the text style that stands: no colour, font or icon of its own.
         self.assertNotRegex(block, r"Override|Color|Icon|Glyph")
         frame = text(ui / "ChromeFrame.cs")
-        self.assertIn("previews.Changed += PreviewChanged;", frame)
+        self.assertIn("PreviewSheet.Changes = previews.Changes;", frame)
         self.assertIn("!ReferenceEquals(sheet.Preview, previews?.Current)) sheet.Close();", frame)
         # A new layout's name and arrangement reach the frame without a restart.
         self.assertIn("public WorkspaceSet Workspaces { get; private set; }", frame)

@@ -531,7 +531,13 @@ public sealed partial class ChromeFrame : Control
         get => keeps;
         set { if (keeps != null) keeps.Changed -= KeepsChanged; keeps = value; if (keeps != null) keeps.Changed += KeepsChanged; dirty = true; }
     }
-    private void KeepsChanged() => dirty = true;
+    // The saved layouts changed, or the prepared one. A sheet shows the preview that is held and no other: whoever ends or
+    // replaces it, its sheet closes.
+    private void KeepsChanged()
+    {
+        dirty = true;
+        if (PreviewSheet is { IsOpen: true } sheet && !ReferenceEquals(sheet.Preview, previews?.Current)) sheet.Close();
+    }
     // Whether the frame stands in a layout yet (it is made with the first preset's name and no arrangement), and
     // whether the bar shows the name field of "Save as".
     private bool entered, naming;
@@ -555,17 +561,11 @@ public sealed partial class ChromeFrame : Control
         {
             if (ReferenceEquals(previews, value)) return;
             // The frame lets go of the one it held, and that one listens to the frame model no more.
-            if (previews != null) { previews.Changed -= PreviewChanged; previews.Rest = null; previews.Dispose(); }
+            if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; previews.Dispose(); }
             previews = value;
-            if (previews != null) { previews.Changed += PreviewChanged; previews.Rest = LayoutRest; }
+            if (previews != null) { previews.Changed += KeepsChanged; previews.Rest = LayoutRest; }
             dirty = true;
         }
-    }
-    // A sheet shows the preview that is held and no other: whoever ends or replaces it, its sheet closes.
-    private void PreviewChanged()
-    {
-        dirty = true;
-        if (PreviewSheet is { IsOpen: true } sheet && !ReferenceEquals(sheet.Preview, previews?.Current)) sheet.Close();
     }
     // The parts of the layout that the frame model does not hold: a change of any makes a prepared layout stale.
     private string LayoutRest() => Workspace + "\n" + Tokens.Density + "\n" + (Labels ? "labels" : "");
@@ -635,6 +635,7 @@ public sealed partial class ChromeFrame : Control
             };
             PreviewSheet.Dismissed += _ => DismissLayoutPreview();
         }
+        PreviewSheet.Changes = previews.Changes;
         PreviewSheet.Show(preview, previews.Boxes(preview.Value), previews.Closes(preview.Value), previews.Opens(preview.Value), previews.Stale ? LayoutPreviews.StaleReason(preview) : null, LayoutTitle);
         return true;
     }

@@ -18,6 +18,8 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
     public const string ApplyName = "LayoutPreviewApply", DismissName = "LayoutPreviewDismiss";
 
     public LayoutPreview? Preview { get; private set; }
+    // What the preview that is shown next changes beside the arrangement.
+    public IReadOnlyList<PreviewChange> Changes { get; set; } = Array.Empty<PreviewChange>();
     public Button ApplyButton { get; private set; } = null!;
     public Button DismissButton { get; private set; } = null!;
     public event Action<LayoutPreview>? Applied;
@@ -56,12 +58,12 @@ public sealed partial class LayoutPreviewSheet : ChromeOverlay
             closing.AddChild(cross);
         }
         closing.AddChild(ChromeWidgets.Text(LayoutPreviews.ClosesLine(closes.Select(title).ToArray()), closes.Count > 0 ? "" : "DimLabel", true));
-        if (preview.Changes.Count > 0)
+        if (Changes.Count > 0)
         {
             // The list scrolls past six lines, so Apply stays in reach whatever a script changes.
             var lines = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            foreach (PreviewChange change in preview.Changes) lines.AddChild(ChromeWidgets.Text(LayoutPreviews.ChangeLine(change), "", true));
-            var scroll = new ScrollContainer { Name = ChangesName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, t.Px("control.height") * Math.Min(preview.Changes.Count, 6)) };
+            foreach (PreviewChange change in Changes) lines.AddChild(ChromeWidgets.Text(LayoutPreviews.ChangeLine(change), "", true));
+            var scroll = new ScrollContainer { Name = ChangesName, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, CustomMinimumSize = new Vector2(0, t.Px("control.height") * Math.Min(Changes.Count, 6)) };
             scroll.AddChild(lines); column.AddChild(scroll);
         }
         if (stale != null)
