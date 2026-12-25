@@ -381,6 +381,67 @@ pub fn functions() -> CoreFunctions {
     }
 }
 
+/// What a test needs for a preview that counts as shown. The core draws nothing of it.
+pub mod previews {
+    use super::*;
+
+    /// The core's call for a preview's poses.
+    ///
+    /// # Safety
+    ///
+    /// None: no argument is read.
+    pub unsafe extern "C" fn poses(
+        _: *mut c_void,
+        _: u64,
+        _: *const i32,
+        _: u32,
+        _: *const f32,
+        _: *const i32,
+        _: u32,
+        _: *const u8,
+    ) -> i32 {
+        0
+    }
+
+    /// The core's call for a step's motion.
+    ///
+    /// # Safety
+    ///
+    /// None: no argument is read.
+    pub unsafe extern "C" fn transform(
+        _: *mut c_void,
+        _: u64,
+        _: *const f32,
+        _: *const f32,
+        _: f32,
+        _: *const u8,
+        _: u32,
+        _: f32,
+    ) -> i32 {
+        0
+    }
+
+    /// The core's composite frame ([`CoreFunctions::frame_submit_panes`]): the fake refuses the preview flags, so the panes
+    /// go on without them.
+    ///
+    /// # Safety
+    ///
+    /// As the shim's own function: `ctx` is a live [`Shim`], and `panes` points to `count` readable panes.
+    pub unsafe extern "C" fn submit_panes(
+        ctx: *mut c_void,
+        input: *const Sa2FrameInput,
+        panes: *const Sa2Pane,
+        count: u32,
+        out: *mut u64,
+    ) -> i32 {
+        // SAFETY: the contract.
+        let mut panes = unsafe { slice::from_raw_parts(panes, count as usize) }.to_vec();
+        panes.iter_mut().for_each(|pane| pane.flags = 0);
+        // SAFETY: the contract; the panes are the copy's.
+        unsafe { frame_submit_panes(ctx, input, panes.as_ptr(), count, out) }
+    }
+}
+
 /// A [`DllCore`] over the shim, owning the shim.
 pub struct Shimmed {
     pub dll: DllCore,

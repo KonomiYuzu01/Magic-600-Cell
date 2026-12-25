@@ -12,18 +12,26 @@
 #[cfg(feature = "mem-disk")]
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "mem-disk")]
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::store::JOURNAL;
 
-/// The operations a store needs. Every call but [`Disk::read`] and [`Disk::lock`] is a write and counts toward the
-/// write index of a `MemDisk`.
+/// The operations a store needs. Every call but [`Disk::read`], [`Disk::read_start`] and [`Disk::lock`] is a write and
+/// counts toward the write index of a `MemDisk`.
 pub trait Disk: Send {
     /// The whole file, or `None` if it does not exist.
     fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>>;
+    /// The first `limit` bytes of the file, or all of a shorter one, or `None` if it does not exist. This default reads
+    /// the whole file. A disk over real files reads no more than the limit, and a disk over another disk passes the
+    /// call on.
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let mut bytes = self.read(name)?;
+        bytes.iter_mut().for_each(|bytes| bytes.truncate(limit));
+        Ok(bytes)
+    }
     /// Appends bytes at the end of the file, creating it if needed.
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()>;
     /// Writes the file whole, replacing any earlier contents.
@@ -36,6 +44,18 @@ pub trait Disk: Send {
     /// (KN4.1). A lock that another opener holds is refused with `io::ErrorKind::WouldBlock`. Every disk implements
     /// it; there is no default that takes no lock (finding E2).
     fn lock(&mut self) -> io::Result<()>;
+}
+
+/// [`Disk::read_start`] of the file at `path`.
+pub(crate) fn file_start(path: &Path, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 /// The name of a directory's lock file, which [`FsDisk`] creates empty and never removes.
@@ -76,6 +96,8 @@ pub struct FsDisk {
     root: PathBuf,
     lock: Option<fs::File>,
     missing: Missing,
+    /// Whether an open file has one name only, asked of a file beside the journal before each append.
+    single: fn(&fs::File) -> io::Result<()>,
 }
 
 /// What a missing name is to an [`FsDisk`].
@@ -105,10 +127,15 @@ impl FsDisk {
         FsDisk::with(root, Missing::PutBack)
     }
 
-    /// The store of the session that is in `root`: neither this nor its [`Disk::lock`] and [`Disk::append`] create
-    /// anything. A missing lock file next to a journal is refused as [`FsDisk::new`]'s is.
+    /// The store of the session that is in `root`: neither this nor its [`Disk::lock`] creates anything, and its
+    /// [`Disk::append`] never makes a journal. A missing lock file next to a journal is refused as [`FsDisk::new`]'s is.
     pub fn existing(root: &Path) -> FsDisk {
-        FsDisk { root: root.to_path_buf(), lock: None, missing: Missing::Refused }
+        FsDisk::existing_with(root, crate::fresh::one_name)
+    }
+
+    /// [`FsDisk::existing`] with the host's own look at the names of a file.
+    pub(crate) fn existing_with(root: &Path, single: fn(&fs::File) -> io::Result<()>) -> FsDisk {
+        FsDisk { root: root.to_path_buf(), lock: None, missing: Missing::Refused, single }
     }
 
     /// Lets the lock go and leaves the folder as it is.
@@ -131,7 +158,7 @@ impl FsDisk {
             let parent = folder.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
             c600_platform::sync_directory(parent)?;
         }
-        Ok(FsDisk { root: root.to_path_buf(), lock: None, missing })
+        Ok(FsDisk { root: root.to_path_buf(), lock: None, missing, single: crate::fresh::one_name })
     }
 
     fn path(&self, name: &str) -> PathBuf {
@@ -148,9 +175,23 @@ impl Disk for FsDisk {
         }
     }
 
+    fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        file_start(&self.path(name), limit)
+    }
+
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
-        let create = self.missing != Missing::Refused;
-        OpenOptions::new().create(create).append(true).open(self.path(name))?.write_all(bytes)
+        let path = self.path(name);
+        let create = name != JOURNAL || self.missing != Missing::Refused;
+        // The journal was looked at when the session was opened. Another file is written in place too, so it is written
+        // only while this folder alone has it.
+        if name != JOURNAL && path.symlink_metadata().is_ok_and(|entry| !entry.is_file()) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a file of this folder"));
+        }
+        let mut file = OpenOptions::new().create(create).append(true).open(path)?;
+        if name != JOURNAL {
+            (self.single)(&file)?;
+        }
+        file.write_all(bytes)
     }
 
     fn create(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {

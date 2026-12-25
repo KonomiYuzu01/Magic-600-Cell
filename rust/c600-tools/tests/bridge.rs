@@ -311,7 +311,7 @@ fn only_a_token_the_shell_mints_commits_the_pending_preview() {
     report(&mut layer, command);
     let before = fingerprint(&layer);
 
-    let unpresented = shell.press(&mut layer, "Ctrl+Shift+Enter", false);
+    let unpresented = shell.press(&mut layer, "Ctrl+Enter", false);
     assert_eq!(unpresented.err().map(|error| error.code), Some(code::NO_FRESH_PREVIEW));
     HeadlessFrames::after(&layer).present(&mut shell, &mut layer, id).unwrap();
     let preview = layer.preview().cloned().expect("the pending preview");
@@ -342,7 +342,7 @@ fn only_a_token_the_shell_mints_commits_the_pending_preview() {
     assert_eq!(fingerprint(&layer), before);
     assert_eq!(layer.preview_state(id), Some(PreviewState::Presented));
 
-    let receipt = shell.press(&mut layer, "Ctrl+Shift+Enter", false).unwrap().expect("not a repeat");
+    let receipt = shell.press(&mut layer, "Ctrl+Enter", false).unwrap().expect("not a repeat");
     let Status::Committed(record) = receipt.status else { panic!("{receipt:?}") };
     assert_eq!(record.pre, preview.base.digest());
     assert_eq!(Some(record.post.as_str()), preview.end.as_ref().map(|end| end.digest()));

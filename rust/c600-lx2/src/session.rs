@@ -61,7 +61,7 @@ const JOURNAL: &str = "journal";
 /// The per-launch secret of the layer and the shell (a fixed test value).
 const SECRET: [u8; 32] = [6; 32];
 /// The commit chord.
-const COMMIT: &str = "Ctrl+Shift+Enter";
+const COMMIT: &str = "Ctrl+Enter";
 
 /// One trial's session-level record.
 #[derive(Clone, Debug, PartialEq, Eq)]
