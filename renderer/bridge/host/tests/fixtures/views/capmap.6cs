@@ -1,0 +1,7 @@
+edition "6cs-1";
+module capmap requires [];
+
+export view draw() -> Unit effects [snapshot, view] {
+    let t = read_snapshot<record { complete: Bool, rows: List<record { N_c: List<Nat>, cap: Nat, status: Text }> }>("rim_summary");
+    return publish_view(record { cuts = list<Nat>(1, 4), edges = list<List<Nat>>(), ink = list<Text>("text.dim", "border.strong", "accent.strong"), kind = "cap", label = "N_c", layout = "caps", link = "cap", radii = list<Nat>(), rows = t.rows, size = "", status = "status", v = 1, value = "N_c", x = "", y = "" });
+}

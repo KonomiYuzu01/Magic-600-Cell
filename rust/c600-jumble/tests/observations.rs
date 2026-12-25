@@ -669,3 +669,636 @@ fn repair_list_stops_at_a_cancellation_the_pair_budget_or_the_classification_bud
     assert_no_pairs(&run(None, None, Some(0)), "cut_off", Some(&message), Some("KN7:budget.kernel_cost"), &[]);
     assert_eq!(state.record(&s.ctx), r.before);
 }
+
+// ----------------------------------------------------------------------------- V1-04 tree-distance experiment
+
+mod exact_tree {
+    use c600_jumble::q5::{Mat4, Vec4, Q5};
+    use num_bigint::BigInt;
+    use num_traits::ToPrimitive;
+
+    const BITS: u32 = 48;
+    const MASK: u64 = (1u64 << BITS) - 1;
+
+    /// Element x + y*phi in Z[phi] / 2^BITS.
+    type R = (u64, u64);
+    type Mat2 = [[R; 2]; 2];
+
+    fn r_add(u: R, v: R) -> R {
+        ((u.0.wrapping_add(v.0)) & MASK, (u.1.wrapping_add(v.1)) & MASK)
+    }
+
+    fn r_sub(u: R, v: R) -> R {
+        ((u.0.wrapping_sub(v.0)) & MASK, (u.1.wrapping_sub(v.1)) & MASK)
+    }
+
+    fn r_mul(u: R, v: R) -> R {
+        let (x1, y1, x2, y2) = (u.0 as u128, u.1 as u128, v.0 as u128, v.1 as u128);
+        let m = MASK as u128;
+        let x = (x1 * x2 + y1 * y2) & m;
+        let y = (x1 * y2 + y1 * x2 + y1 * y2) & m;
+        (x as u64, y as u64)
+    }
+
+    fn r_is_unit(u: R) -> bool {
+        ((u.0 | u.1) & 1) == 1
+    }
+
+    fn r_v2(u: R) -> u32 {
+        (u.0 | u.1).trailing_zeros().min(BITS)
+    }
+
+    fn inv_odd(n: u64) -> u64 {
+        assert_eq!(n & 1, 1, "expected odd integer");
+        let n = n as u128;
+        let mut inv: u128 = 1;
+        for _ in 0..6 {
+            inv = inv.wrapping_mul(2u128.wrapping_sub(n.wrapping_mul(inv)));
+        }
+        (inv as u64) & MASK
+    }
+
+    fn r_inv(u: R) -> R {
+        assert!(r_is_unit(u), "expected unit in Z[phi]/2^k");
+        let (x, y) = (u.0 as u128, u.1 as u128);
+        let m = MASK as u128;
+        let norm = (x * x + x * y).wrapping_sub(y * y) & m;
+        let ni = inv_odd(norm as u64);
+        let conj = ((u.0.wrapping_add(u.1)) & MASK, (0u64.wrapping_sub(u.1)) & MASK);
+        r_mul(conj, (ni, 0))
+    }
+
+    fn mat2_mul(a: &Mat2, b: &Mat2) -> Mat2 {
+        [
+            [
+                r_add(r_mul(a[0][0], b[0][0]), r_mul(a[0][1], b[1][0])),
+                r_add(r_mul(a[0][0], b[0][1]), r_mul(a[0][1], b[1][1])),
+            ],
+            [
+                r_add(r_mul(a[1][0], b[0][0]), r_mul(a[1][1], b[1][0])),
+                r_add(r_mul(a[1][0], b[0][1]), r_mul(a[1][1], b[1][1])),
+            ],
+        ]
+    }
+
+    fn big_mod(n: &BigInt) -> u64 {
+        let m = BigInt::from(1u64 << BITS);
+        let r = ((n % &m) + &m) % &m;
+        r.to_u64().expect("fits in u64")
+    }
+
+    fn q5_v2(x: &Q5) -> Option<i64> {
+        if x.is_zero() {
+            return None;
+        }
+        let u = x.a() - x.b();
+        let t = x.b() * BigInt::from(2);
+        let low = [u.trailing_zeros(), t.trailing_zeros()].into_iter().flatten().min()? as i64;
+        let den = x.d().trailing_zeros()? as i64;
+        Some(low - den)
+    }
+
+    /// One vertex along the Bruhat-Tits geodesic from v0 in PGL_2(Q_4): a canonical point of P^1(Z_4 / 2^k Z_4).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Step {
+        /// [1 : c] with c in Z_4 / 2^k Z_4.
+        Finite(u64, u64),
+        /// [c : 1] with c in 2 Z_4 / 2^k Z_4.
+        Inf(u64, u64),
+    }
+
+    /// Independent exact splitting Psi: O tensor Z_4 -> M_2(Z_4 / 2^BITS) and exact quaternion factorization.
+    pub struct Splitting {
+        basis: [Mat2; 4],
+        p: Mat2,
+        pinv2: Mat2,
+        em: [[[[i8; 4]; 4]; 4]; 4],
+    }
+
+    fn iqmul(p: [i64; 4], r: [i64; 4]) -> [i64; 4] {
+        [
+            p[0] * r[0] - p[1] * r[1] - p[2] * r[2] - p[3] * r[3],
+            p[0] * r[1] + p[1] * r[0] + p[2] * r[3] - p[3] * r[2],
+            p[0] * r[2] - p[1] * r[3] + p[2] * r[0] + p[3] * r[1],
+            p[0] * r[3] + p[1] * r[2] - p[2] * r[1] + p[3] * r[0],
+        ]
+    }
+
+    fn qmul(p: &Vec4, r: &Vec4) -> Vec4 {
+        let m = |i: usize, j: usize| p[i].mul(&r[j]);
+        [
+            m(0, 0).sub(&m(1, 1)).sub(&m(2, 2)).sub(&m(3, 3)),
+            m(0, 1).add(&m(1, 0)).add(&m(2, 3)).sub(&m(3, 2)),
+            m(0, 2).sub(&m(1, 3)).add(&m(2, 0)).add(&m(3, 1)),
+            m(0, 3).add(&m(1, 2)).sub(&m(2, 1)).add(&m(3, 0)),
+        ]
+    }
+
+    fn qconj(p: &Vec4) -> Vec4 {
+        [p[0].clone(), p[1].neg(), p[2].neg(), p[3].neg()]
+    }
+
+    impl Splitting {
+        pub fn build() -> Splitting {
+            let b: R = (2, 1);
+            let mut a: R = (1, 1);
+            for m in 2..(BITS - 1) {
+                let res = r_add(r_add(r_mul(a, a), r_mul(b, b)), (1, 0));
+                let shift = m + 1;
+                let low_mask = (1u64 << shift) - 1;
+                assert_eq!(res.0 & low_mask, 0);
+                assert_eq!(res.1 & low_mask, 0);
+                let q = ((res.0 >> shift) & 1, (res.1 >> shift) & 1);
+                let c = r_mul(r_inv(a), q);
+                let c = (c.0 & 1, c.1 & 1);
+                a = r_add(a, ((c.0 << m) & MASK, (c.1 << m) & MASK));
+            }
+            assert_eq!(r_add(r_add(r_mul(a, a), r_mul(b, b)), (1, 0)), (0, 0));
+            let zero = (0, 0);
+            let one = (1, 0);
+            let neg_one = (MASK, 0);
+            let m1: Mat2 = [[one, zero], [zero, one]];
+            let mi: Mat2 = [[a, b], [b, r_sub(zero, a)]];
+            let mj: Mat2 = [[zero, neg_one], [one, zero]];
+            let mk = mat2_mul(&mi, &mj);
+            let p: Mat2 = [[one, zero], [one, (2, 0)]];
+            let pinv2: Mat2 = [[(2, 0), zero], [neg_one, one]];
+            // Verify algebra relations: i^2 = j^2 = -1, ij = -ji = k.
+            let neg_i: Mat2 = [[neg_one, zero], [zero, neg_one]];
+            assert_eq!(mat2_mul(&mi, &mi), neg_i);
+            assert_eq!(mat2_mul(&mj, &mj), neg_i);
+            assert_eq!(mat2_mul(&mk, &mk), neg_i);
+            assert_eq!(mat2_mul(&mj, &mi), [[r_sub(zero, mk[0][0]), r_sub(zero, mk[0][1])], [r_sub(zero, mk[1][0]), r_sub(zero, mk[1][1])]]);
+
+            let e = |i: usize| -> [i64; 4] { std::array::from_fn(|k| (k == i) as i64) };
+            let mut em = [[[[0i8; 4]; 4]; 4]; 4];
+            for (i, row) in em.iter_mut().enumerate() {
+                for (j, m) in row.iter_mut().enumerate() {
+                    let v = e(j);
+                    let conj = [v[0], -v[1], -v[2], -v[3]];
+                    for b_idx in 0..4 {
+                        let col = iqmul(iqmul(e(i), e(b_idx)), conj);
+                        for a_idx in 0..4 {
+                            m[a_idx][b_idx] = col[a_idx] as i8;
+                        }
+                    }
+                }
+            }
+            let s = Splitting { basis: [m1, mi, mj, mk], p, pinv2, em };
+            s.verify_icosian_order();
+            s
+        }
+
+        /// Verifies that Psi maps every unit icosian into GL_2(Z_4 / 2^BITS) (distance 0, empty path).
+        fn verify_icosian_order(&self) {
+            let z = Q5::zero();
+            let mut units: Vec<Vec4> = Vec::new();
+            for i in 0..4 {
+                for sign in [1, -1] {
+                    let mut v = [z.clone(), z.clone(), z.clone(), z.clone()];
+                    v[i] = Q5::int(sign);
+                    units.push(v);
+                }
+            }
+            for mask in 0..16 {
+                let h = |k: usize| Q5::of(if mask >> k & 1 == 1 { -1 } else { 1 }, 0, 2);
+                units.push([h(0), h(1), h(2), h(3)]);
+            }
+            let (a, b, c) = (Q5::of(1, 1, 4), Q5::of(1, 0, 2), Q5::of(-1, 1, 4));
+            for p0 in 0..4 {
+                for p1 in 0..4 {
+                    for p2 in 0..4 {
+                        for p3 in 0..4 {
+                            let p = [p0, p1, p2, p3];
+                            if !(0..4).all(|x| p.contains(&x)) {
+                                continue;
+                            }
+                            let inv = (0..4).flat_map(|x| (x + 1..4).map(move |y| (x, y))).filter(|&(x, y)| p[x] > p[y]).count();
+                            if inv % 2 != 0 {
+                                continue;
+                            }
+                            for signs in 0..8 {
+                                let s = |k: usize, v: &Q5| if signs >> k & 1 == 1 { v.neg() } else { v.clone() };
+                                let base = [s(0, &a), s(1, &b), s(2, &c), z.clone()];
+                                units.push([base[p[0]].clone(), base[p[1]].clone(), base[p[2]].clone(), base[p[3]].clone()]);
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(units.len(), 120);
+            for u in &units {
+                assert!(self.path(u).is_empty(), "every unit icosian must fix v0");
+            }
+        }
+
+        /// Extracts exact quaternion factors (l, r) with M x proportional to l x conj(r).
+        pub fn factors(&self, m: &Mat4) -> (Vec4, Vec4) {
+            let quarter = Q5::of(1, 0, 4);
+            let mut a: [[Q5; 4]; 4] = std::array::from_fn(|_| std::array::from_fn(|_| Q5::zero()));
+            for (i, row) in a.iter_mut().enumerate() {
+                for (j, cell) in row.iter_mut().enumerate() {
+                    let mut s = Q5::zero();
+                    for (r, mrow) in m.iter().enumerate() {
+                        for (c, x) in mrow.iter().enumerate() {
+                            match self.em[i][j][r][c] {
+                                1 => s = s.add(x),
+                                -1 => s = s.sub(x),
+                                _ => {}
+                            }
+                        }
+                    }
+                    *cell = s.mul(&quarter);
+                }
+            }
+            let j = (0..4).find(|&j| (0..4).any(|i| !a[i][j].is_zero())).expect("nonzero factor matrix");
+            let i = (0..4).find(|&i| (0..4).any(|j| !a[i][j].is_zero())).expect("nonzero factor matrix");
+            let l: Vec4 = std::array::from_fn(|k| a[k][j].clone());
+            let r: Vec4 = std::array::from_fn(|k| a[i][k].clone());
+            let rc = qconj(&r);
+            let mut ratio: Option<Q5> = None;
+            for b in 0..4 {
+                let eb: Vec4 = std::array::from_fn(|k| if k == b { Q5::one() } else { Q5::zero() });
+                let y = qmul(&qmul(&l, &eb), &rc);
+                for (row, yv) in m.iter().zip(&y) {
+                    let mv = &row[b];
+                    if mv.is_zero() {
+                        assert!(yv.is_zero(), "factor check failed");
+                        continue;
+                    }
+                    let q = yv.div(mv).expect("nonzero");
+                    match &ratio {
+                        None => ratio = Some(q),
+                        Some(r0) => assert_eq!(*r0, q, "factor check failed"),
+                    }
+                }
+            }
+            assert!(ratio.is_some_and(|r0| !r0.is_zero()));
+            (l, r)
+        }
+
+        /// Exact Bruhat-Tits geodesic from v0 to q*v0 via the local M_2(Z_4) splitting.
+        pub fn path(&self, q: &Vec4) -> Vec<Step> {
+            let min_v = q.iter().filter_map(q5_v2).min().expect("nonzero quaternion");
+            let mut coords: [R; 4] = [(0, 0); 4];
+            for (k, x) in q.iter().enumerate() {
+                if x.is_zero() {
+                    continue;
+                }
+                let u = x.a() - x.b();
+                let t = x.b() * BigInt::from(2);
+                let vd = x.d().trailing_zeros().expect("nonzero denom") as i64;
+                let d_odd = x.d() >> (vd as usize);
+                let d_inv = inv_odd(big_mod(&d_odd));
+                let shift = -min_v - vd;
+                let (ux, tx) = if shift >= 0 {
+                    let s = shift as u32;
+                    if s >= BITS {
+                        (0, 0)
+                    } else {
+                        ((big_mod(&u) << s) & MASK, (big_mod(&t) << s) & MASK)
+                    }
+                } else {
+                    let s = (-shift) as usize;
+                    assert_eq!(&u & ((BigInt::from(1) << s) - 1), BigInt::from(0));
+                    assert_eq!(&t & ((BigInt::from(1) << s) - 1), BigInt::from(0));
+                    (big_mod(&(u >> s)), big_mod(&(t >> s)))
+                };
+                coords[k] = r_mul((ux, tx), (d_inv, 0));
+            }
+            let mut psi: Mat2 = [[(0, 0); 2]; 2];
+            for k in 0..4 {
+                for r in 0..2 {
+                    for c in 0..2 {
+                        psi[r][c] = r_add(psi[r][c], r_mul(coords[k], self.basis[k][r][c]));
+                    }
+                }
+            }
+            // raw = 2 * P^{-1} * psi(2^{-min_v} q) * P
+            let raw = mat2_mul(&self.pinv2, &mat2_mul(&psi, &self.p));
+            let content = raw.iter().flatten().map(|&e| r_v2(e)).min().expect("4 entries");
+            assert!(content <= 4, "unexpected 2-adic content {content}");
+            let mat: Mat2 = std::array::from_fn(|r| {
+                std::array::from_fn(|c| (raw[r][c].0 >> content, raw[r][c].1 >> content))
+            });
+            let det = r_sub(r_mul(mat[0][0], mat[1][1]), r_mul(mat[0][1], mat[1][0]));
+            let d = r_v2(det);
+            let avail = BITS - content;
+            assert!(d + 2 < avail, "height {d} exceeds local splitting precision {avail}");
+            if d == 0 {
+                return Vec::new();
+            }
+            let col_step = |u: R, v: R, depth: u32| -> Vec<Step> {
+                if r_is_unit(u) {
+                    let ratio = r_mul(v, r_inv(u));
+                    (1..=depth)
+                        .map(|k| {
+                            let m = (1u64 << k) - 1;
+                            Step::Finite(ratio.0 & m, ratio.1 & m)
+                        })
+                        .collect()
+                } else {
+                    assert!(r_is_unit(v), "column is not primitive");
+                    let ratio = r_mul(u, r_inv(v));
+                    (1..=depth)
+                        .map(|k| {
+                            let m = (1u64 << k) - 1;
+                            Step::Inf(ratio.0 & m, ratio.1 & m)
+                        })
+                        .collect()
+                }
+            };
+            let c0_prim = r_is_unit(mat[0][0]) || r_is_unit(mat[1][0]);
+            let c1_prim = r_is_unit(mat[0][1]) || r_is_unit(mat[1][1]);
+            assert!(c0_prim || c1_prim, "primitive matrix must have a primitive column");
+            let path = if c0_prim {
+                col_step(mat[0][0], mat[1][0], d)
+            } else {
+                col_step(mat[0][1], mat[1][1], d)
+            };
+            if c0_prim && c1_prim {
+                assert_eq!(path, col_step(mat[0][1], mat[1][1], d), "both primitive columns must agree mod 2^d");
+            }
+            path
+        }
+
+        pub fn lca_depth(a: &[Step], b: &[Step]) -> i64 {
+            a.iter().zip(b).take_while(|(x, y)| x == y).count() as i64
+        }
+
+        pub fn distance(a: &[Step], b: &[Step]) -> i64 {
+            (a.len() + b.len()) as i64 - 2 * Self::lca_depth(a, b)
+        }
+    }
+}
+
+#[test]
+fn first_branch_and_height_do_not_identify_parent() {
+    use c600_jumble::q5::{matmul, transpose, Mat4};
+
+    let s = setup();
+    let tables = observe::tables(&s.ctx).expect("observation tables");
+    let split = exact_tree::Splitting::build();
+
+    // Helper: check every pair in `poses` on both left and right trees against the independent splitting.
+    // Returns (pairs_checked, direction_disagreements).
+    let check_all_pairs = |label: &str, poses: &[Mat4]| -> (usize, usize) {
+        let mut facts = Vec::with_capacity(poses.len());
+        let mut paths_l = Vec::with_capacity(poses.len());
+        let mut paths_r = Vec::with_capacity(poses.len());
+        for m in poses {
+            let (dl, dr, bl, br) = tables.tree_facts(m).expect("tree_facts");
+            let (l, r) = split.factors(m);
+            let pl = split.path(&l);
+            let pr = split.path(&r);
+            assert_eq!(pl.len() as i64, dl, "{label}: independent left height disagrees");
+            assert_eq!(pr.len() as i64, dr, "{label}: independent right height disagrees");
+            facts.push((dl, dr, bl, br));
+            paths_l.push(pl);
+            paths_r.push(pr);
+        }
+        let mut pairs = 0usize;
+        let mut wrong_dir_diffs = 0usize;
+        for i in 0..poses.len() {
+            let ti = transpose(&poses[i]);
+            for j in i..poses.len() {
+                let rel = matmul(&ti, &poses[j]);
+                let (dl_ij, dr_ij, _, _) = tables.tree_facts(&rel).expect("tree_facts(M_i^T M_j)");
+                let exact_dl = exact_tree::Splitting::distance(&paths_l[i], &paths_l[j]);
+                let exact_dr = exact_tree::Splitting::distance(&paths_r[i], &paths_r[j]);
+                assert_eq!(dl_ij, exact_dl, "{label}: left distance disagrees for pair ({i}, {j})");
+                assert_eq!(dr_ij, exact_dr, "{label}: right distance disagrees for pair ({i}, {j})");
+
+                let (hi_l, hi_r, _, _) = facts[i];
+                let (hj_l, hj_r, _, _) = facts[j];
+                assert_eq!((hi_l + hj_l - dl_ij) % 2, 0, "{label}: left parity for ({i}, {j})");
+                assert_eq!((hi_r + hj_r - dr_ij) % 2, 0, "{label}: right parity for ({i}, {j})");
+                let lca_l = (hi_l + hj_l - dl_ij) / 2;
+                let lca_r = (hi_r + hj_r - dr_ij) / 2;
+                assert_eq!(lca_l, exact_tree::Splitting::lca_depth(&paths_l[i], &paths_l[j]), "{label}: left LCA ({i}, {j})");
+                assert_eq!(lca_r, exact_tree::Splitting::lca_depth(&paths_r[i], &paths_r[j]), "{label}: right LCA ({i}, {j})");
+
+                // Check wrong direction M_i * M_j^T on a sample to prove factor direction matters.
+                if i < j && j < 20 {
+                    let wrong = matmul(&poses[i], &transpose(&poses[j]));
+                    let (wdl, wdr, _, _) = tables.tree_facts(&wrong).expect("tree_facts(M_i M_j^T)");
+                    if wdl != exact_dl || wdr != exact_dr {
+                        wrong_dir_diffs += 1;
+                    }
+                }
+                pairs += 1;
+            }
+        }
+        (pairs, wrong_dir_diffs)
+    };
+
+    // 1. Short witnessed word with equal first branch and different deeper ancestry, plus identity, revisit,
+    //    coincident vertices (distinct poses on the same tree vertex), missing intermediate vertex, and a refused step.
+    //    Use I_a menu at cap 0: pick two non-retained items producing distinct height-2 vertices on the SAME first branch,
+    //    plus a retained item k != I to create coincident vertices (M and M*k on the same left vertex).
+    let cap0 = s.menu.for_cap(&s.ctx, 0).expect("cap 0 twists");
+    let retained_item = (1..cap0.len()).find(|&i| cap0[i].kidx.is_some() && *cap0[i].matrix != identity4()).expect("retained");
+    let jumble_items: Vec<usize> = (0..cap0.len()).filter(|&i| cap0[i].kidx.is_none()).collect();
+    let j1 = jumble_items[0];
+    let (dl1, _, bl1, _) = tables.tree_facts(&cap0[j1].matrix).unwrap();
+    assert_eq!(dl1, 2);
+    // Find a second jumble item at cap 0 with the SAME first branch and height 2, but distance 2 from j1 (not 0).
+    let j2 = *jumble_items
+        .iter()
+        .find(|&&k| {
+            let (dlk, _, blk, _) = tables.tree_facts(&cap0[k].matrix).unwrap();
+            let (d12, _, _, _) = tables.tree_facts(&matmul(&transpose(&cap0[j1].matrix), &cap0[k].matrix)).unwrap();
+            dlk == 2 && blk == bl1 && d12 == 2
+        })
+        .expect("two distinct height-2 vertices on the same first branch");
+    // Find the inverse of j1 in cap 0's menu (for revisit).
+    let j1_inv = (0..cap0.len())
+        .find(|&k| matmul(&cap0[k].matrix, &cap0[j1].matrix) == identity4())
+        .expect("inverse of j1 in I_a");
+    let j2_inv = (0..cap0.len())
+        .find(|&k| matmul(&cap0[k].matrix, &cap0[j2].matrix) == identity4())
+        .expect("inverse of j2 in I_a");
+
+    // Pick a piece inside cap 0 and walk a short witnessed word:
+    //   (0, j1) -> height 2, branch bl1, vertex u1
+    //   (0, j1_inv) -> revisit identity (height 0)
+    //   (0, j2) -> height 2, branch bl1, vertex u2 != u1 (same first branch & height, LCA at missing depth 1!)
+    //   (0, j2_inv) -> revisit identity
+    //   (0, retained_item) -> height 0, distinct lattice pose k != I (coincident with I at v0)
+    //   (0, j1) -> pose g1*k: distinct matrix from g1, SAME left vertex u1 (coincident off-lattice vertex!)
+    let mut state = State::new(Some(s.menu.clone()));
+    let piece0 = (0..c600_jumble::model::NP)
+        .find(|&p| s.ctx.model.in_sig(p, 0))
+        .expect("a piece in cap 0");
+    let short_word = [(0, j1), (0, j1_inv), (0, j2), (0, j2_inv), (0, retained_item), (0, j1)];
+    let mut short_poses: Vec<Mat4> = vec![identity4()];
+    for &(cap, item) in &short_word {
+        let out = state.apply(&s.ctx, &s.letter(cap, item).1, None, &[]).expect("no engine error");
+        assert_eq!(out.status, Status::Admissible);
+        let m = state.pose_matrix(&s.ctx, state.pose_ids()[piece0]).clone();
+        short_poses.push(m);
+    }
+    // Verify the exact witness properties on this 6-twist word:
+    // - Revisits: poses[0] == poses[2] == poses[4] == I
+    assert_eq!(short_poses[0], short_poses[2]);
+    assert_eq!(short_poses[0], short_poses[4]);
+    // - Coincident vertices at v0: poses[0] != poses[5], both at height 0 (distance 0)
+    assert_ne!(short_poses[0], short_poses[5]);
+    assert_eq!(tables.tree_facts(&matmul(&transpose(&short_poses[0]), &short_poses[5])).unwrap().0, 0);
+    // - Coincident off-lattice vertices at u1: poses[1] != poses[6], both at height 2, distance 0!
+    assert_ne!(short_poses[1], short_poses[6]);
+    assert_eq!(tables.tree_facts(&matmul(&transpose(&short_poses[1]), &short_poses[6])).unwrap().0, 0);
+    // - Same first branch & height 2, different vertices (LCA at missing depth 1): poses[1] vs poses[3]
+    let f1 = tables.tree_facts(&short_poses[1]).unwrap();
+    let f3 = tables.tree_facts(&short_poses[3]).unwrap();
+    assert_eq!((f1.0, f1.2), (2, bl1));
+    assert_eq!((f3.0, f3.2), (2, bl1));
+    assert_eq!(tables.tree_facts(&matmul(&transpose(&short_poses[1]), &short_poses[3])).unwrap().0, 2);
+
+    let (mut total_pairs, mut total_wrong_dir) = check_all_pairs("short_word", &short_poses);
+
+    // 2. Also witness a height-4 pose sharing (first_branch, height=2) with TWO distinct height-2 vertices,
+    //    where one is its true height-2 ancestor (d=2, LCA=2) and the other is NOT (d=4, LCA=1):
+    //    EJ height-4 start: census scramble ia-k100-s7102 (100 twists -> 81 pieces at height 4).
+    let k100_bytes = std::fs::read(
+        repository().join("research/jumbling/restoration/11-scramble-census/runs/round1/ia-k100-s7102.json"),
+    )
+    .expect("ia-k100-s7102.json");
+    let k100_json = json::parse(&k100_bytes).expect("json");
+    let k100_hist = k100_json.get("history").and_then(Value::as_array).expect("history");
+    let mut st4 = State::new(Some(s.menu.clone()));
+    for (step, entry) in k100_hist.iter().enumerate() {
+        let pair = entry.as_array().expect("[cap, item]");
+        let cap = pair[0].as_i64().unwrap() as usize;
+        let item = pair[1].as_i64().unwrap() as usize;
+        let out = st4.apply(&s.ctx, &s.letter(cap, item).1, None, &[]).expect("engine");
+        assert_eq!(out.status, Status::Admissible, "ia-k100-s7102 step {step}");
+    }
+    let st4_poses: Vec<Mat4> = (0..st4.poses().len()).map(|pid| st4.pose_matrix(&s.ctx, pid as u32).clone()).collect();
+    let st4_h4: Vec<usize> = (0..st4_poses.len())
+        .filter(|&i| tables.tree_facts(&st4_poses[i]).unwrap().0 == 4)
+        .collect();
+    assert!(!st4_h4.is_empty(), "ia-k100-s7102 must reach height 4");
+    // Find a height-4 pose and two height-2 poses with the SAME first branch: one ancestor (d=2), one non-ancestor (d=4).
+    let mut found_ambiguous_parent = false;
+    'outer: for &h4 in &st4_h4 {
+        let (_, _, b4, _) = tables.tree_facts(&st4_poses[h4]).unwrap();
+        let h2_same_branch: Vec<usize> = (0..st4_poses.len())
+            .filter(|&i| {
+                let (d, _, b, _) = tables.tree_facts(&st4_poses[i]).unwrap();
+                d == 2 && b == b4
+            })
+            .collect();
+        let parent_cand = h2_same_branch.iter().copied().find(|&p| {
+            tables.tree_facts(&matmul(&transpose(&st4_poses[p]), &st4_poses[h4])).unwrap().0 == 2
+        });
+        let non_parent_cand = h2_same_branch.iter().copied().find(|&p| {
+            tables.tree_facts(&matmul(&transpose(&st4_poses[p]), &st4_poses[h4])).unwrap().0 == 4
+        });
+        if let (Some(p_yes), Some(p_no)) = (parent_cand, non_parent_cand) {
+            let l_yes = split.path(&split.factors(&st4_poses[p_yes]).0);
+            let l_no = split.path(&split.factors(&st4_poses[p_no]).0);
+            let l_h4 = split.path(&split.factors(&st4_poses[h4]).0);
+            assert_eq!(exact_tree::Splitting::lca_depth(&l_yes, &l_h4), 2);
+            assert_eq!(exact_tree::Splitting::lca_depth(&l_no, &l_h4), 1);
+            assert_eq!(exact_tree::Splitting::lca_depth(&l_yes, &l_no), 1);
+            found_ambiguous_parent = true;
+            break 'outer;
+        }
+    }
+    assert!(found_ambiguous_parent, "must witness equal (first_branch, height=2) with different parent relation to height 4");
+
+    // Check a rich sample of poses from ia-k100-s7102 (all height-4 poses + first 30 poses).
+    let mut k100_sample: Vec<Mat4> = st4_poses.iter().take(30).cloned().collect();
+    for &i in &st4_h4 {
+        if i >= 30 {
+            k100_sample.push(st4_poses[i].clone());
+        }
+    }
+    let (p, wd) = check_all_pairs("ia-k100-s7102_height4", &k100_sample);
+    total_pairs += p;
+    total_wrong_dir += wd;
+
+    // 3. Refused prefix check: take st4, find a blocked cap, confirm apply refuses and preserves state.
+    let grips: Vec<usize> = (0..POLES).collect();
+    let statuses = st4.survey(&s.ctx, &grips, None).expect("survey");
+    let blocked_cap = statuses.iter().position(|&st| st == Status::Blocked).expect("a blocked cap");
+    let before_refusal = st4.digest(&s.ctx);
+    let refused_out = st4.apply(&s.ctx, &s.letter(blocked_cap, 1).1, None, &[]).expect("engine");
+    assert_eq!(refused_out.status, Status::Blocked);
+    assert_eq!(st4.digest(&s.ctx), before_refusal);
+
+    // 4. Both factors: wj-I_b (right factor moves, left stays 0) and wj-S4 (both left and right move, odd & even heights).
+    for (name, file, steps) in [
+        ("wj-I_b", "research/jumbling/fixtures/wj-I_b.json", 40usize),
+        ("wj-S4", "research/jumbling/fixtures/wj-S4.json", 60usize),
+    ] {
+        let bytes = std::fs::read(repository().join(file)).expect(file);
+        let doc = json::parse(&bytes).expect("fixture json");
+        let menu = Arc::new(Menu::from_record(&s.ctx, doc.get("menu").expect("menu")).expect("menu"));
+        let recs = doc.get("journal").and_then(|j| j.get("records")).and_then(Value::as_array).expect("records");
+        let mut st = State::new(Some(menu));
+        for rec in recs.iter().take(steps) {
+            let tw = Twist::from_record(&s.ctx, rec).expect("twist");
+            let out = st.apply(&s.ctx, &tw, None, &[]).expect("engine");
+            assert_eq!(out.status, Status::Admissible);
+        }
+        let sample: Vec<Mat4> = (0..st.poses().len().min(30)).map(|pid| st.pose_matrix(&s.ctx, pid as u32).clone()).collect();
+        let (p, wd) = check_all_pairs(name, &sample);
+        total_pairs += p;
+        total_wrong_dir += wd;
+    }
+
+    // 5. EJ height-6 start: census scramble ia-k1000-s7103 (replay until height 6 is reached).
+    let k1000_bytes = std::fs::read(
+        repository().join("research/jumbling/restoration/11-scramble-census/runs/round1/ia-k1000-s7103.json"),
+    )
+    .expect("ia-k1000-s7103.json");
+    let k1000_json = json::parse(&k1000_bytes).expect("json");
+    let k1000_hist = k1000_json.get("history").and_then(Value::as_array).expect("history");
+    let mut st6 = State::new(Some(s.menu.clone()));
+    let mut reached_h6_at = None;
+    for (step, entry) in k1000_hist.iter().enumerate() {
+        let pair = entry.as_array().expect("[cap, item]");
+        let cap = pair[0].as_i64().unwrap() as usize;
+        let item = pair[1].as_i64().unwrap() as usize;
+        let out = st6.apply(&s.ctx, &s.letter(cap, item).1, None, &[]).expect("engine");
+        assert_eq!(out.status, Status::Admissible, "ia-k1000-s7103 step {step}");
+        if (step + 1) % 50 == 0 || step + 1 == k1000_hist.len() {
+            let max_h = (0..st6.poses().len())
+                .map(|pid| tables.tree_facts(st6.pose_matrix(&s.ctx, pid as u32)).unwrap().0)
+                .max()
+                .unwrap_or(0);
+            if max_h >= 6 {
+                reached_h6_at = Some(step + 1);
+                break;
+            }
+        }
+    }
+    let h6_step = reached_h6_at.expect("ia-k1000-s7103 must reach height 6");
+    let mut h6_sample: Vec<Mat4> = Vec::new();
+    let (mut c0, mut c2, mut c4, mut c6) = (0, 0, 0, 0);
+    for pid in 0..st6.poses().len() {
+        let m = st6.pose_matrix(&s.ctx, pid as u32).clone();
+        let d = tables.tree_facts(&m).unwrap().0;
+        let keep = match d {
+            0 if c0 < 4 => { c0 += 1; true }
+            2 if c2 < 10 => { c2 += 1; true }
+            4 if c4 < 10 => { c4 += 1; true }
+            6 if c6 < 10 => { c6 += 1; true }
+            _ => false,
+        };
+        if keep {
+            h6_sample.push(m);
+        }
+    }
+    assert!(c6 > 0 && c4 > 0 && c2 > 0 && c0 > 0);
+    let (p, wd) = check_all_pairs("ia-k1000-s7103_height6", &h6_sample);
+    total_pairs += p;
+    total_wrong_dir += wd;
+
+    assert!(total_wrong_dir > 0, "wrong direction M_i * M_j^T must disagree on at least one pair");
+    eprintln!(
+        "V1-04 experiment passed: {total_pairs} exact pairs checked across short_word, ia-k100-s7102 (h=4), wj-I_b, wj-S4, ia-k1000-s7103 (h=6 at step {h6_step}); wrong-direction M_i*M_j^T disagreements observed: {total_wrong_dir}"
+    );
+}

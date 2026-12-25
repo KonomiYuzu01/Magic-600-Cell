@@ -122,6 +122,7 @@ mod grip;
 mod keys;
 pub mod lifecycle;
 pub mod overlay;
+pub mod panels;
 pub mod preload;
 pub mod preview;
 pub mod research;
