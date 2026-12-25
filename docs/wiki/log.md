@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-25] decision | The picks for K2
+Recorded in [owner-decisions-2026-12-25-k2-picks](decisions/owner-decisions-2026-12-25-k2-picks.md): the owner's 217 picks, with four contradictions settled as recommended. Their content is in `docs/progress/1.0/k2-picks.md`.
+
 ## [2026-12-25] decision | How the program feels in the hands, at every level
 Recorded in [owner-decisions-2026-12-25-solver-run-first-feel](decisions/owner-decisions-2026-12-25-solver-run-first-feel.md): every level of the solver runs judges the feel for a real person who has just entered the program. The working form is `docs/progress/1.0/k2-first-feel.md`.
 

@@ -110,7 +110,8 @@ moves behind 1.0 to meet a date ([24 December](../../wiki/decisions/owner-decisi
 ## Left out of this round
 
 `macro.compose`, real branches, notebook cells, `structure.find`, logs with
-Jumble on, new lessons and any new draft command. A control that is not built says so in plain words.
+Jumble on, new lessons and any new draft command. A control that is not built is not shown (owner, 25 December 2026:
+[k2-picks.md](k2-picks.md)); one that is built and cannot act now says why.
 
 ## Not verified
 
