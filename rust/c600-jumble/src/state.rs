@@ -41,6 +41,59 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// The question whether to stop, which a read of a state asks between two of its items (K2 P7-03): often enough to end
+/// within a few milliseconds of a yes, after which it asks nothing more and does nothing more. [`Cancel::NEVER`] has no
+/// question and lets the read run to its end.
+#[derive(Clone, Copy)]
+pub struct Cancel<'a>(pub Option<&'a dyn Fn() -> bool>);
+
+impl Cancel<'_> {
+    pub const NEVER: Cancel<'static> = Cancel(None);
+
+    /// [`Halt::Cancelled`] when the read is to stop.
+    pub fn check(self) -> Result<(), Halt> {
+        match self.0 {
+            Some(stopped) if stopped() => Err(Halt::Cancelled),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Why a read of a state has no answer: it was to stop ([`Cancel`]), or the engine failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halt {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for Halt {
+    fn from(error: String) -> Halt {
+        Halt::Failed(error)
+    }
+}
+
+impl From<&str> for Halt {
+    fn from(error: &str) -> Halt {
+        Halt::Failed(error.to_owned())
+    }
+}
+
+impl From<EngineError> for Halt {
+    fn from(error: EngineError) -> Halt {
+        Halt::Failed(error.0)
+    }
+}
+
+/// The words of a read that was given no question, so that it can only fail.
+impl From<Halt> for String {
+    fn from(halt: Halt) -> String {
+        match halt {
+            Halt::Cancelled => "the read was cancelled".to_owned(),
+            Halt::Failed(error) => error,
+        }
+    }
+}
+
 /// An exact pose: a K⁺ index or a matrix outside K⁺.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Pose {
@@ -429,6 +482,20 @@ impl State {
         stop_at_straddle: bool,
         budget: Option<u64>,
     ) -> Result<Classification, EngineError> {
+        self.classify_until(ctx, e, need_inside, stop_at_straddle, budget, Cancel::NEVER)
+            .map_err(|halt| EngineError(halt.into()))
+    }
+
+    /// [`State::classify`], which `cancel` ends between two pose groups.
+    pub fn classify_until(
+        &mut self,
+        ctx: &Context,
+        e: usize,
+        need_inside: bool,
+        stop_at_straddle: bool,
+        budget: Option<u64>,
+        cancel: Cancel,
+    ) -> Result<Classification, Halt> {
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(e);
         let mut inside: Vec<u32> = Vec::new();
@@ -445,6 +512,7 @@ impl State {
         }
         let groups = self.groups();
         for (pid, members) in groups.iter() {
+            cancel.check()?;
             let anchors = self.anchors(ctx, *pid, members)?;
             let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[e]));
             for (anchor, sub) in anchors.iter() {

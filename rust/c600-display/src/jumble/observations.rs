@@ -14,7 +14,7 @@ use c600_jumble::levels::{Base, Partial as Exact, ReachKind};
 use c600_jumble::model::{NP, POLES};
 use c600_jumble::nu;
 use c600_jumble::observe::{self, cuts, Batch, Rows, Scope};
-use c600_jumble::state::{Pose, State};
+use c600_jumble::state::{Cancel, Halt, Pose, State};
 use c600_jumble::twist::Twist;
 use c600_jumble::Context as Engine;
 use c600_kernel::json::{self, Value};
@@ -237,7 +237,8 @@ pub fn rim_map(engine: &Engine, state: &mut State, batch: &Batch, eval_budget: O
         return Err(Missing::Malformed { row: ROW, field: "chunk" });
     }
     let input = state.digest(engine);
-    let (caps, _rim_complete, _uncertain, grip_n) = read_rim_summary(engine, state, &input, eval_budget)?;
+    let (caps, _rim_complete, _uncertain, grip_n) =
+        read_rim_summary(engine, state, &input, eval_budget, Cancel::NEVER)?;
     let facts =
         observe::seam_facts(engine, state, Scope::All, batch, Rows::None, eval_budget).map_err(Missing::Engine)?;
     let total_n = match parse_seams(&facts)? {
@@ -621,14 +622,23 @@ fn bool_field(answer: &Value, name: &'static str) -> Result<bool, Missing> {
     }
 }
 
+/// J07's answer to a read that ended without one: a cancelled read is incomplete, a failed one is the engine's error.
+fn halted(halt: Halt) -> Missing {
+    match halt {
+        Halt::Cancelled => Missing::Incomplete { row: "J07", status: "cancelled".to_owned() },
+        Halt::Failed(error) => Missing::Engine(error),
+    }
+}
+
 fn read_rim_summary(
     engine: &Engine,
     state: &mut State,
     input: &str,
     eval_budget: Option<u64>,
+    cancel: Cancel,
 ) -> Result<(Vec<CapRim>, bool, u64, Partial<i64>), Missing> {
     const ROW: &str = "J07";
-    let summary = cuts::rim_summary(engine, state, None, eval_budget).map_err(Missing::Engine)?;
+    let summary = cuts::rim_summary_until(engine, state, None, eval_budget, cancel).map_err(halted)?;
     completed(&summary, ROW, "ok")?;
     if text(&summary, ROW, "digest")? != input {
         return Err(Missing::Malformed { row: ROW, field: "digest" });
@@ -754,24 +764,74 @@ fn height_step(h: i64) -> u8 {
     }
 }
 
+fn opt_string(value: &Option<String>) -> Value {
+    value.clone().map_or(Value::Null, Value::String)
+}
+
+fn rim_json(rim: Option<RimCounts>) -> Value {
+    rim.map_or(Value::Null, |r| {
+        json::object([
+            ("n", Value::Int(r.n)),
+            ("inside", Value::Int(r.inside)),
+            ("outside", Value::Int(r.outside)),
+            ("aligned", Value::Int(r.aligned)),
+            ("floor", Value::Int(r.floor)),
+            ("at_floor", Value::Bool(r.at_floor)),
+        ])
+    })
+}
+
+impl NamedCapSummary {
+    /// The metadata's `named_cap_summary` ([`LiveObservation::canonical_metadata`]).
+    pub fn to_json(&self) -> Value {
+        let count = |v: Option<u64>| v.map_or(Value::Null, |n| Value::Int(n as i64));
+        json::object([
+            ("cap", Value::Int(i64::from(self.cap))),
+            ("status", Value::String(self.status.clone())),
+            ("blocked", self.blocked.map_or(Value::Null, Value::Bool)),
+            ("rim", rim_json(self.rim)),
+            ("on_cap", count(self.on_cap)),
+            ("off_cap", count(self.off_cap)),
+            ("undefined", opt_string(&self.undefined)),
+        ])
+    }
+}
+
+/// The exact reading of `cap` from the rims and the seam totals of its state: it needs no other read, so naming another
+/// cap leaves everything else as it is.
+fn named_cap_summary(caps: &[CapRim], seams: &SeamSummary, cap: u32) -> Result<NamedCapSummary, Missing> {
+    const BAD: Missing = Missing::Malformed { row: "J07", field: "N_c" };
+    let row = caps.get(cap as usize).ok_or(Missing::NoSuchCap { cap })?;
+    let on_cap = row.rim.map(|r| u64::try_from(r.n).map_err(|_| BAD)).transpose()?;
+    let off_cap = match (on_cap, seams.totals) {
+        (Some(on), Some(t)) => Some(t.total_n.checked_sub(on).ok_or(BAD)?),
+        _ => None,
+    };
+    Ok(NamedCapSummary {
+        cap,
+        status: row.status.clone(),
+        blocked: row.blocked,
+        rim: row.rim,
+        on_cap,
+        off_cap,
+        undefined: row.undefined.clone(),
+    })
+}
+
 impl LiveObservation {
-    /// Canonical JSON metadata (`pose_ids` carried by digest and encoding, matching `canonical.rs`).
+    /// The exact reading of `cap` on this observation's state, as [`live_observation`] gives it when `cap` is named.
+    pub fn named(&self, cap: u32) -> Result<NamedCapSummary, Missing> {
+        named_cap_summary(&self.caps, &self.seams, cap)
+    }
+
+    /// Canonical JSON metadata (`pose_ids` carried by digest and encoding, matching `canonical.rs`). A cap whose status
+    /// is `uncertain` is pending: the exact arithmetic did not decide it under its budget, and its counts are null.
+    /// `contacts.use` is `display`: its edges, and so its classes, come from binary64 with the relative tolerance
+    /// `contacts.tolerance`, and decide nothing exact.
     pub fn canonical_metadata(&self) -> Value {
         let s = |v: &str| Value::String(v.to_owned());
-        let opt_s = |v: &Option<String>| v.as_deref().map_or(Value::Null, s);
-        let opt_u = |v: Option<u64>| v.map_or(Value::Null, |n| Value::Int(n as i64));
-        let rim = |r: Option<RimCounts>| {
-            r.map_or(Value::Null, |r| {
-                json::object([
-                    ("n", Value::Int(r.n)),
-                    ("inside", Value::Int(r.inside)),
-                    ("outside", Value::Int(r.outside)),
-                    ("aligned", Value::Int(r.aligned)),
-                    ("floor", Value::Int(r.floor)),
-                    ("at_floor", Value::Bool(r.at_floor)),
-                ])
-            })
-        };
+        let opt_s = opt_string;
+        let rim = rim_json;
         let (grip_n, grip_n_undef) = match &self.grip_n {
             Partial::Total(n) => (Value::Int(*n), Value::Null),
             Partial::Undefined(r) => (Value::Null, s(r)),
@@ -831,20 +891,7 @@ impl LiveObservation {
                     ),
                 ]),
             ),
-            (
-                "named_cap_summary",
-                self.named_cap_summary.as_ref().map_or(Value::Null, |nc| {
-                    json::object([
-                        ("cap", Value::Int(i64::from(nc.cap))),
-                        ("status", s(&nc.status)),
-                        ("blocked", nc.blocked.map_or(Value::Null, Value::Bool)),
-                        ("rim", rim(nc.rim)),
-                        ("on_cap", opt_u(nc.on_cap)),
-                        ("off_cap", opt_u(nc.off_cap)),
-                        ("undefined", opt_s(&nc.undefined)),
-                    ])
-                }),
-            ),
+            ("named_cap_summary", self.named_cap_summary.as_ref().map_or(Value::Null, NamedCapSummary::to_json)),
             ("rim_complete", Value::Bool(self.rim_complete)),
             ("uncertain_caps", Value::Int(self.uncertain_caps as i64)),
             ("grip_n", grip_n),
@@ -914,6 +961,9 @@ impl LiveObservation {
                         ("seam_faces", Value::Int(c.seam_faces as i64)),
                         ("planes", Value::Int(c.planes as i64)),
                         ("tests", Value::Int(c.tests as i64)),
+                        ("use", s("display")),
+                        ("arithmetic", s("binary64")),
+                        ("tolerance", s(&format!("{:e}", contacts::TOLERANCE))),
                     ])
                 }),
             ),
@@ -951,6 +1001,19 @@ pub fn live_observation(
     batch: &Batch,
     eval_budget: Option<u64>,
 ) -> Result<LiveObservation, Missing> {
+    live_observation_until(engine, state, named_cap, batch, eval_budget, Cancel::NEVER)
+}
+
+/// [`live_observation`], which `cancel` ends between two items of any of its parts: it then answers
+/// [`Missing::Incomplete`] with the status `cancelled` and no part.
+pub fn live_observation_until(
+    engine: &Engine,
+    state: &mut State,
+    named_cap: Option<u32>,
+    batch: &Batch,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<LiveObservation, Missing> {
     const ROW: &str = "J07";
     if let Some(cap) = named_cap.filter(|&c| (c as usize) >= POLES) {
         return Err(Missing::NoSuchCap { cap });
@@ -967,7 +1030,7 @@ pub fn live_observation(
         return Err(Missing::Malformed { row: ROW, field: "pose_ids" });
     }
     let facts =
-        observe::seam_facts(engine, state, Scope::All, batch, Rows::None, eval_budget).map_err(Missing::Engine)?;
+        observe::seam_facts_until(engine, state, Scope::All, batch, Rows::None, eval_budget, cancel).map_err(halted)?;
     let Some(seams) = parse_seams(&facts)? else {
         return Err(Missing::Incomplete { row: ROW, status: "cancelled".to_owned() });
     };
@@ -976,32 +1039,9 @@ pub fn live_observation(
     if off_lattice != state.off_lattice_count() as u64 {
         return Err(Missing::Malformed { row: ROW, field: "off" });
     }
-    let (caps, rim_complete, uncertain_caps, grip_n) = read_rim_summary(engine, state, &state_digest, eval_budget)?;
-    let named_cap_summary = match named_cap {
-        None => None,
-        Some(cap) => {
-            let row = &caps[cap as usize];
-            let on_cap = row
-                .rim
-                .map(|r| u64::try_from(r.n).map_err(|_| Missing::Malformed { row: ROW, field: "N_c" }))
-                .transpose()?;
-            let off_cap = match (on_cap, seams.totals) {
-                (Some(on), Some(t)) => {
-                    Some(t.total_n.checked_sub(on).ok_or(Missing::Malformed { row: ROW, field: "N_c" })?)
-                }
-                _ => None,
-            };
-            Some(NamedCapSummary {
-                cap,
-                status: row.status.clone(),
-                blocked: row.blocked,
-                rim: row.rim,
-                on_cap,
-                off_cap,
-                undefined: row.undefined.clone(),
-            })
-        }
-    };
+    let (caps, rim_complete, uncertain_caps, grip_n) =
+        read_rim_summary(engine, state, &state_digest, eval_budget, cancel)?;
+    let named_cap_summary = named_cap.map(|cap| named_cap_summary(&caps, &seams, cap)).transpose()?;
     let (rows_key, raw_rows) = observe::pose_rows(engine, state).map_err(Missing::Engine)?;
     if rows_key != lattice_key || raw_rows.len() != pose_count || raw_rows[0].kidx != Some(0) {
         return Err(Missing::Malformed { row: ROW, field: "poses" });
@@ -1012,7 +1052,7 @@ pub fn live_observation(
     let lattice_domain =
         domains.binary_search(&lattice_key).map_err(|_| Missing::Malformed { row: ROW, field: "lattice_key" })? as u32;
     let contacts = if seams.status == ReadStatus::Complete {
-        let graph = contacts::contact_graph(engine, state).map_err(Missing::Engine)?;
+        let graph = contacts::contact_graph_until(engine, state, cancel).map_err(halted)?;
         let idx: Vec<u32> = graph
             .keys
             .iter()

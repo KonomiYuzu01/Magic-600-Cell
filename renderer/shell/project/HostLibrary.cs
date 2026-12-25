@@ -30,7 +30,7 @@ namespace Magic600.Shell;
 /// <see cref="CancelJob"/>, <see cref="Record"/> and <see cref="RecordLines"/>, and (K2 P4) the facts of a press,
 /// <see cref="KeyFacts"/>, with the <see cref="KeyPost(IntPtr, string, bool, bool, uint, ulong, PressFacts, out ulong)"/>
 /// that takes them. A later K2 package declares its own calls in its partial file (HostLibrary.Services.cs,
-/// .Lifecycle.cs, .Research.cs, .Overlay.cs).
+/// .Lifecycle.cs, .Research.cs, .Overlay.cs, .Observation.cs).
 /// </summary>
 public sealed unsafe partial class HostLibrary : IDisposable
 {
@@ -310,7 +310,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var names in new[] { Exports, ServicesExports, LifecycleExports, ResearchExports, OverlayExports })
+            foreach (var names in new[] { Exports, ServicesExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports })
             {
                 foreach (var name in names)
                 {
