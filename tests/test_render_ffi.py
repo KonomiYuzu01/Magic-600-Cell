@@ -1,7 +1,7 @@
 """Run the tests of C9's foreign bridge half and the shell's native host library: `cargo test --locked --offline
 --workspace` in renderer/bridge (c600-render-ffi, and its member host/, c600-shell-host).
 
-`--part NAME` runs one of the long test programs in PARTS alone, and `--part rest` everything else: the libraries, the
+`--part NAME` runs the long test programs that PARTS names for it, and `--part rest` everything else: the libraries, the
 programs, every other test program that `cargo metadata` lists, and the documentation tests. Together the parts are the
 whole run, which is what the script does without the option. CI runs each part as a check of its own, on another runner.
 
@@ -28,8 +28,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CRATE = ROOT / "renderer" / "bridge"
 TIME_LIMIT_SECONDS = 1100
-# The test programs that are a part of their own. They open and copy whole sessions once per step that can fail.
-PARTS = ("independent_audit", "lifecycle")
+# The parts with their long test programs, which open and copy whole sessions once per step that can fail.
+PARTS = {"independent_audit": ("independent_audit",), "lifecycle": ("lifecycle",), "writes": ("overlay", "preview_commit")}
 REST = "rest"
 
 
@@ -51,12 +51,13 @@ def commands(part: str | None, programs: list[str]) -> list[list[str]]:
     """What `cargo test --workspace` gets for `part`, one list per run; no part is the whole run."""
     if part is None:
         return [[]]
-    missing = [name for name in PARTS if name not in programs]
+    long = [name for names in PARTS.values() for name in names]
+    missing = [name for name in long if name not in programs]
     if missing:
         raise ValueError(f"no test program {', '.join(missing)} in renderer/bridge")
     if part != REST:
-        return [["--test", part]]
-    others = [word for name in programs if name not in PARTS for word in ("--test", name)]
+        return [[word for name in PARTS[part] for word in ("--test", name)]]
+    others = [word for name in programs if name not in long for word in ("--test", name)]
     return [["--lib", "--bins", "--examples", *others], ["--doc"]]
 
 
