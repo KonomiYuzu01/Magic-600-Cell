@@ -168,12 +168,18 @@ impl Host {
     /// command layer. The frame draws the state after the preview, if there is a preview.
     fn present(&self) -> Vec<M6hPresented> {
         let mut submitted = M6hFrame::default();
+        // A frame of panes is held until every pane shows the adopted head, whose picture a thread builds: the first pump
+        // waits for that build, the core then makes its set ready, and the second pump takes it in.
         // SAFETY: a live handle and a writable row. The flag (2, after) is refused, and stays off, with no preview.
         unsafe {
+            self.ok(m6h_pump(self.host), "pump");
+            self.fake().complete();
+            self.ok(m6h_pump(self.host), "pump");
             self.ok(m6h_set_pane(self.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0), "pane");
             let _ = m6h_set_pane_flags(self.host, 0, 2);
             self.ok(m6h_frame(self.host, &mut submitted), "frame");
         }
+        assert_eq!(submitted.held, 0, "the frame was held");
         self.fake().complete();
         let last = self.fake().submitted.len() as u64;
         assert!(self.fake().show(last));
