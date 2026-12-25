@@ -25,6 +25,9 @@ pub(crate) const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
 
 pub(crate) const GLOBAL: &str = "global";
 
+/// The code of a binding whose place another entry of the file has. A place holds one entry.
+pub(crate) const DUPLICATE: &str = "duplicate";
+
 /// An entry of the overlay that is not in force, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dropped {
@@ -75,22 +78,40 @@ pub fn lay(product: &Product, overlay: &Overlay) -> Laid {
     let kept = kept(product, &commits);
     let mut keymap: Vec<Binding> = Vec::new();
     let mut router = product.router.clone();
+    let place = |binding: &Binding| (binding.context.clone(), binding.key.clone());
+    // The entry that counts for each place of the file: the one that holds, or the first when none does.
+    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    let mut out: BTreeMap<usize, Refused> = BTreeMap::new();
     for (i, binding) in overlay.keymap.iter().enumerate() {
-        let taken = keymap.iter().any(|held| (&held.key, &held.context) == (&binding.key, &binding.context));
-        let routed = if taken {
-            Err(("conflict", format!("{} is bound twice in {}; the first binding holds", binding.key, binding.context)))
-        } else {
-            bind(product, &commits, &kept, &router, binding)
-        };
-        match routed {
+        let first = counts.get(&place(binding)).copied();
+        if first.is_some_and(|first| !out.contains_key(&first)) {
+            let message = format!("{} is bound twice in {}; the first binding holds", binding.key, binding.context);
+            out.insert(i, (DUPLICATE, message));
+            continue;
+        }
+        let twice = format!("{} is bound twice in {}", binding.key, binding.context);
+        match bind(product, &commits, &kept, &router, binding) {
             Ok(routed) => {
                 router = routed;
                 keymap.push(binding.clone());
+                if let Some((_, why)) = first.and_then(|first| out.remove(&first)) {
+                    let message = format!("{twice}; this binding does not hold: {why}");
+                    out.insert(first.unwrap_or(i), (DUPLICATE, message));
+                }
+                counts.insert(place(binding), i);
             }
-            Err((code, message)) => drop(format!("keymap[{i}]"), code, message),
+            Err(_) if first.is_some() => {
+                out.insert(i, (DUPLICATE, format!("{twice}; the first binding counts")));
+            }
+            Err(refused) => {
+                counts.insert(place(binding), i);
+                out.insert(i, refused);
+            }
         }
     }
-    let place = |binding: &Binding| (binding.context.clone(), binding.key.clone());
+    for (i, (code, message)) in out {
+        drop(format!("keymap[{i}]"), code, message);
+    }
     let mut keys: BTreeMap<_, _> = product.keymap.iter().map(|binding| (place(binding), binding.clone())).collect();
     for binding in &keymap {
         match binding.command.is_empty() {

@@ -16,9 +16,11 @@
 //!    once the solver has confirmed it, and answers what [`m6h_overlay_lay`] does, or in fields what became of the change
 //!    when it does not simply succeed.
 //!
-//! A script's changes (K2's package C2; draft) take the same way. [`m6h_overlay_preview`] plans what a run staged as one
-//! change of the open session, and [`m6h_overlay_commit`] is the solver's Apply:
+//! A script's changes (K2's package C2; draft) take the same way. [`m6h_overlay_preview`] plans what a completed run
+//! staged as one change of the open session, and [`m6h_overlay_commit`] is the solver's Apply:
 //!
+//! - The run is the host's own: [`completed`] keeps what a job of the open session answered, with the check that its
+//!   module passed ([`activated`]), and the window names it by its number. No caller says what a run asked for.
 //! - The session's journal comes first ([`c600_command::customisation`]). Only once the change is durable there is the
 //!   overlay file replaced, if it is still the one that the change was made over, and the keys and the look put in force
 //!   with it. A journal write that failed publishes nothing.
@@ -35,6 +37,15 @@
 //!   Opening a session publishes nothing.
 //! - A preview, a retry's included, belongs to the session that was open when it was made, and ends with it.
 //! - A file that is neither the change's start nor its end belongs to a later change. It is never written over.
+//! - A change is `published` only while the file has it and every entry of it is in force. When a part of it is not,
+//!   because a tool or a layout is not there any more, the state says `incomplete`, which entries have no effect, and
+//!   why; that holds nothing else up.
+//! - What decides this outlasts the program. A file that takes a change's place is written with a note of it
+//!   ([`c600_overlay::Noted`]); a file that came to be as it is without one leaves the change `unknown`, which holds
+//!   nothing else up. The layout in use is in no file: after a restart the change that shows one is `unconfirmed`, and the
+//!   answers show its layout again, until the window says with [`m6h_overlay_shown`] that it does.
+//! - A key has one entry in one context. Of two in a file by hand one counts; the other one is among the dropped entries
+//!   with the code `duplicate`, and the next write leaves it out.
 //!
 //! The answers are JSON ([`crate::m6h_answer`]) with `version` [`OVERLAY_VERSION`]. A fault of the overlay's own is in an
 //! answer or in a refusal's message, which name files and never a folder. The exports' C# declarations belong in
@@ -54,8 +65,8 @@ use c600_kernel::parallel::Background;
 use c600_kernel::Kernel;
 use c600_overlay::kernel::{check, Changed, Verified};
 use c600_overlay::{
-    changes, content, lay, plan, step, stored_changes, with_parts, Binding, CommitError, Dropped, Found, Laid, Layout,
-    Overlay as File, Prepared, Product, Store, WriteStep, LAYOUT_IN_USE,
+    changes, content, lay, one_each, plan, step, stored_changes, with_parts, without_effect, Binding, CommitError,
+    Dropped, Found, Laid, Layout, Noted, Overlay as File, Prepared, Product, Store, WriteStep, LAYOUT_IN_USE,
 };
 use c600_session::JournalStore;
 
@@ -83,6 +94,15 @@ const UNKNOWN: &str = "it is not known whether the last change in this session w
 /// Why no change is applied again in a session whose journal is not read to its end.
 const UNREAD: &str = "this session's history cannot be read to its end, so it is not known which change is its last";
 
+/// Why the last change is not said to be in use as a whole after a restart, although everything else of it is.
+const UNCONFIRMED: &str = "this change is recorded, but it is not confirmed that its layout is shown";
+/// Why no one but the host says what a run asked for.
+const NO_RUN: &str =
+    "a change of your customisations comes from a run that this program made itself, and this version does not run \
+     your programs yet";
+/// How many completed runs of a session wait for their preview.
+const RUNS: usize = 16;
+
 /// The code of a commit whose change the session's journal did not take. It alone keeps the preview.
 const NOT_RECORDED: &str = "not-recorded";
 
@@ -94,9 +114,25 @@ struct LiveTools {
     keys: Vec<BindingSpec>,
     /// The registered rows that only show something and take no argument, with their kinds: a key may go to one.
     rows: BTreeMap<String, String>,
-    /// The language modules that the session uses, each with the digest of its checked version, once the host was told
-    /// of it ([`activated`]).
-    modules: BTreeMap<String, Option<String>>,
+    /// The language modules that the session uses, each with its checked version, once the host was told of it
+    /// ([`activated`]).
+    modules: BTreeMap<String, Option<Active>>,
+}
+
+/// The version of a module that the session uses: the digest of its closure, and the reference of the check that it
+/// passed, which covers its entries, its grants and the policy. One closure may be approved again with others.
+#[derive(Clone, Debug, PartialEq)]
+struct Active {
+    closure: String,
+    reference: String,
+}
+
+/// What a completed run of the solver's own program staged, as the host's record of the job has it.
+struct Completed {
+    operations: Vec<Operation>,
+    run: Run,
+    /// The version of the module that ran.
+    version: Active,
 }
 
 /// The session that something belongs to: this one opening of it, and its epoch. The session's name does not tell two
@@ -136,12 +172,18 @@ enum Way {
 
 /// Where the session's last change of the customisations stands against the settings in force.
 enum Recorded {
-    /// The settings have it.
+    /// The settings have it, and all of it is in force.
     Published,
+    /// The settings have it, but these entries of it have no effect, each with the reason.
+    Incomplete(Box<OverlayStep>, Vec<(String, String)>),
+    /// The settings have it, and it shows a layout that the window has not said to show, in this run or an earlier one.
+    Unconfirmed(Box<OverlayStep>),
     /// The settings are still the ones before it. With the reason, once this run failed to put it in force.
     Pending(Box<OverlayStep>, Option<String>),
     /// A later change took its place.
     Other,
+    /// The settings are the ones before it, and nothing says how that came to be, for this reason.
+    Unclear(Box<OverlayStep>, String),
     /// The journal cannot say which change is the last one. With `fate`, the fate of a write of this run is not known,
     /// and nothing of the overlay is prepared or published until it is.
     Unknown { fate: bool },
@@ -149,13 +191,34 @@ enum Recorded {
 
 impl Recorded {
     /// The word of [`m6h_overlay_state`], and its reason.
-    fn told(&self) -> (&'static str, Option<&str>) {
+    fn told(&self) -> (&'static str, Option<String>) {
         match self {
             Recorded::Published => ("published", None),
-            Recorded::Pending(_, reason) => ("pending", reason.as_deref()),
+            Recorded::Incomplete(_, left) => {
+                let reasons: Vec<&str> = left.iter().map(|(_, reason)| reason.as_str()).collect();
+                ("incomplete", Some(reasons.join("; ")))
+            }
+            Recorded::Unconfirmed(_) => ("unconfirmed", Some(UNCONFIRMED.to_owned())),
+            Recorded::Pending(_, reason) => ("pending", reason.clone()),
             Recorded::Other => ("other", None),
-            Recorded::Unknown { fate } => ("unknown", Some(if *fate { UNKNOWN } else { UNREAD })),
+            Recorded::Unclear(_, reason) => ("unknown", Some(reason.clone())),
+            Recorded::Unknown { fate } => ("unknown", Some(if *fate { UNKNOWN } else { UNREAD }.to_owned())),
         }
+    }
+
+    /// The change, when it may be put in force again.
+    fn again(self) -> Option<Box<OverlayStep>> {
+        match self {
+            Recorded::Pending(step, _) | Recorded::Incomplete(step, _) | Recorded::Unclear(step, _) => Some(step),
+            _ => None,
+        }
+    }
+
+    /// The entries that have no effect, as [`m6h_overlay_state`] lists them.
+    fn no_effect(&self) -> Value {
+        let Recorded::Incomplete(_, left) = self else { return Value::Array(Vec::new()) };
+        let one = |(place, reason): &(String, String)| json::object([("place", text(place)), ("reason", text(reason))]);
+        Value::Array(left.iter().map(one).collect())
     }
 }
 
@@ -269,12 +332,16 @@ pub struct Overlay {
     laid: Option<Laid>,
     prepared: Option<Shown>,
     previews: u64,
-    /// The session and its last change that this run has published, or has seen replaced by a later one.
-    settled: Option<(Arc<()>, OverlayStep)>,
+    /// The session and its last change that this run put in force, so that the window gets its layout from this run.
+    delivered: Option<(Arc<()>, OverlayStep)>,
     /// The session, its last change that this run could not put in force, and the reason.
     behind: Option<(Arc<()>, OverlayStep, String)>,
-    /// The session, and the digest of the checked version of each module that it uses ([`activated`]).
-    modules: Option<(Arc<()>, BTreeMap<String, String>)>,
+    /// The session, and the checked version of each module that it uses ([`activated`]).
+    modules: Option<(Arc<()>, BTreeMap<String, Active>)>,
+    /// The session, and what its completed runs staged, by their numbers ([`completed`]).
+    runs: Option<(Place, BTreeMap<u64, Completed>)>,
+    /// The number of the last completed run. No number is used twice, whatever the session.
+    last_run: u64,
     /// What was put in force since the window was last told ([`Overlay::keep`]).
     unseen: Option<Value>,
 }
@@ -355,30 +422,78 @@ fn place(shell: &mut ShellHost) -> Option<Place> {
     Some(Place { instance: Arc::clone(layer.instance()), epoch: layer.revision().epoch })
 }
 
-/// Tells the overlay which checked version of the language module `module` the open session uses from now on, by its
-/// closure's digest. A preview that was made with another version of any module is refused at its commit, and so is the
-/// run of another version of `module` at its preview.
+/// Tells the overlay which checked version of the language module `module` the open session uses from now on: the digest
+/// of its closure and the reference of its check (`c600_module`'s `Binding::digest` and `Binding::reference`, in
+/// lower-case hexadecimal). A preview that was made with another version of any module is refused at its commit, and so
+/// is the run of another version of `module` at its preview. The same closure with another approval is another version.
 ///
 /// Nothing in the host activates a module yet, so no export reaches this: the runs' package (K2's P6) calls it where it
-/// activates one. Until then a registered module has no digest here. It cannot fail, since the module is active by then;
-/// without an open session there is nothing to tell.
-pub fn activated(shell: &mut ShellHost, module: &str, digest: &str) {
+/// activates one, and again wherever that approval is replaced. Until then a registered module has no version here. It
+/// cannot fail, since the module is active by then; without an open session there is nothing to tell.
+pub fn activated(shell: &mut ShellHost, module: &str, closure: &str, reference: &str) {
     // A session that is lost on the way has no module either.
     let _ = shell.drain_keys();
     let Some(Place { instance, .. }) = place(shell) else { return };
     let Some(overlay) = shell.overlay.as_mut() else { return };
     let mut modules = overlay.modules.take().filter(|(at, _)| Arc::ptr_eq(at, &instance)).unwrap_or_default().1;
-    modules.insert(module.to_owned(), digest.to_owned());
+    modules.insert(module.to_owned(), Active { closure: closure.to_owned(), reference: reference.to_owned() });
     overlay.modules = Some((instance, modules));
+}
+
+/// Keeps what a run of the solver's own program staged, once its job has completed in the open session, and answers the
+/// number by which [`m6h_overlay_preview`] is asked for it. This is the one way in for a script's change.
+///
+/// `answer` is what the job answered, whole: `{"operations", "module", "entry", "author", "closure", "source",
+/// "policy"}`, with the solver as its author. `reference` is the reference of the check of the version that ran, from
+/// the host's own record of the job. The run is refused when that is not the version of the module that the session uses
+/// ([`activated`]). It belongs to this opening of the session and its epoch, and ends with them.
+///
+/// Nothing in the host runs a program yet, so no export reaches this, and until the runs' package (K2's P6) calls it
+/// where such a job ends, only the tests do. P6 puts the number in what it tells the window of the job.
+pub fn completed(shell: &mut ShellHost, answer: &Value, reference: &str) -> Result<u64, Failure> {
+    shell.drain_keys()?;
+    let malformed = |message: &str| (M6H_E_INVALID_ARGUMENT, format!("the script's changes: {message}"));
+    let mut run = answer.as_object().ok_or_else(|| malformed("not what a run answers"))?.clone();
+    let operations = run.remove("operations").ok_or_else(|| malformed("not what a run answers"))?;
+    let operations = Operation::list(&operations).map_err(|message| malformed(&message))?;
+    let run = Run::from_json(&Value::Object(run));
+    let run = run.ok_or_else(|| malformed("the run of your own program that asks for them is not named whole"))?;
+    let at = place(shell).ok_or_else(|| refuse("no session is open"))?;
+    let done = Completed {
+        version: Active { closure: run.closure.clone(), reference: reference.to_owned() },
+        operations,
+        run,
+    };
+    in_use(&live_tools(shell), &done)?;
+    let overlay = held(shell)?;
+    overlay.last_run += 1;
+    let mut runs = overlay.runs.take().filter(|(of, _)| *of == at).map(|(_, runs)| runs).unwrap_or_default();
+    runs.insert(overlay.last_run, done);
+    while runs.len() > RUNS {
+        runs.pop_first();
+    }
+    overlay.runs = Some((at, runs));
+    Ok(overlay.last_run)
+}
+
+/// Refuses the run `done` when the session uses another version of its module, or none that the host knows.
+fn in_use(tools: &LiveTools, done: &Completed) -> Result<(), Failure> {
+    match tools.modules.get(&done.run.module).is_some_and(|now| now.as_ref() == Some(&done.version)) {
+        true => Ok(()),
+        false => {
+            let module = &done.run.module;
+            Err(refuse(format!("another version of {module} is in use since this run; run it again")))
+        }
+    }
 }
 
 /// What the open session's language modules have registered.
 fn live_tools(shell: &mut ShellHost) -> LiveTools {
     let told = shell.overlay.as_ref().and_then(|overlay| overlay.modules.clone());
     let instance = place(shell).map(|place| place.instance);
-    let digests = told.filter(|(at, _)| instance.is_some_and(|instance| Arc::ptr_eq(at, &instance)));
-    let mut modules: BTreeMap<String, Option<String>> =
-        digests.into_iter().flat_map(|(_, digests)| digests).map(|(module, digest)| (module, Some(digest))).collect();
+    let versions = told.filter(|(at, _)| instance.is_some_and(|instance| Arc::ptr_eq(at, &instance)));
+    let mut modules: BTreeMap<String, Option<Active>> =
+        versions.into_iter().flat_map(|(_, versions)| versions).map(|(module, now)| (module, Some(now))).collect();
     let Some(turns) = shell.turns.as_mut() else { return LiveTools::default() };
     if let Ok(layer) = turns.layer() {
         let table = layer.table();
@@ -435,21 +550,27 @@ impl Overlay {
             .ok_or_else(|| refuse("the overlay is not laid yet"))
     }
 
-    /// The digest of the settings in force, or none while they are not in use: before they are opened and laid, and in
-    /// safe mode.
-    fn content(&self) -> Option<String> {
-        let store = self.store.as_ref().filter(|store| *store.found() != Found::SafeMode)?;
-        self.laid.as_ref().map(|_| content(store.overlay()))
+    /// The settings in force, with one entry for each place over the program with `tools`, or none while they are not in
+    /// use: before they are opened and laid, and in safe mode.
+    fn settings(&self, tools: impl FnOnce() -> LiveTools) -> Option<File> {
+        let file = self.store.as_ref().filter(|store| *store.found() != Found::SafeMode)?.overlay();
+        let one = one_each(file, self.laid.as_ref()?);
+        match one == *file {
+            true => Some(one),
+            false => Some(one_each(file, &self.over(file, &tools()).ok()?)),
+        }
     }
 
     /// Keeps `prepared` as the one preview (pinned to `tools` and `place`) and answers what it changes against the state
-    /// that was really applied (`self.laid`), never recomputing the baseline from today's tools.
+    /// that was really applied (`self.laid`), never recomputing the baseline from today's tools. `left` is what is left
+    /// out of the file that was asked for, when `prepared` has not all of its entries.
     fn preview(
         &mut self,
         prepared: Prepared,
         tools: LiveTools,
         place: Option<Place>,
         way: Way,
+        left: Option<Vec<Dropped>>,
     ) -> Result<(u64, Value), Failure> {
         let then = self.over(prepared.overlay(), &tools)?;
         let [changes, stored] = self.lists(prepared.overlay(), &then)?;
@@ -462,7 +583,7 @@ impl Overlay {
             changes,
             stored,
             ("look", look(&then)),
-            ("dropped", dropped(&then.dropped)),
+            ("dropped", dropped(left.as_ref().unwrap_or(&then.dropped))),
         ]);
         Ok((self.previews, answer))
     }
@@ -494,9 +615,32 @@ impl Overlay {
         self.unseen = Some(answer);
     }
 
+    /// What the window takes over now, as it leaves: a layout that it shows is one of its own layouts. When a later write
+    /// took that layout away, none is shown, and `dropped` says so.
+    fn take(&mut self) -> Option<Value> {
+        let mut answer = self.unseen.take()?;
+        let Some(id) = answer.get(LAYOUT_IN_USE).and_then(Value::as_str).map(str::to_owned) else {
+            return Some(answer);
+        };
+        let layouts = answer.get("layouts").and_then(|layouts| layouts.get("workspaces")).and_then(Value::as_array);
+        let is = |one: &Value| one.get("id").and_then(Value::as_str) == Some(id.as_str());
+        if !layouts.is_some_and(|layouts| layouts.iter().any(is)) {
+            if let Value::Object(fields) = &mut answer {
+                fields.remove(LAYOUT_IN_USE);
+                let (place, message) = (LAYOUT_IN_USE.to_owned(), format!("there is no layout {id}"));
+                let gone = dropped(&[Dropped { place, code: "unknown-layout", message }]);
+                if let (Some(Value::Array(all)), Value::Array(gone)) = (fields.get_mut("dropped"), gone) {
+                    all.extend(gone);
+                }
+            }
+        }
+        Some(answer)
+    }
+
     /// `recorded` is [`recorded`]'s, `pending` what [`waiting`] tells of it, and `fault` why [`settle`] could not publish
     /// a step just now. The window takes over what it was not told of yet.
     fn state(&mut self, recorded: Option<&Recorded>, pending: Value, fault: Option<&Failure>) -> Value {
+        let no_effect = recorded.map_or(Value::Array(Vec::new()), Recorded::no_effect);
         let (recorded, waits) = recorded.map(Recorded::told).map_or((None, None), |(word, why)| (Some(word), why));
         let line = self.store.as_mut().and_then(Store::take_notice);
         let found = self.store.as_ref().map(Store::found);
@@ -523,10 +667,11 @@ impl Overlay {
             ("digest", or_null(self.laid.as_ref().map(|laid| laid.digest.as_str()))),
             ("kernel", json::object([("state", text(kernel)), ("part", or_null(part))])),
             ("recorded", or_null(recorded)),
-            ("reason", or_null(waits)),
+            ("reason", or_null(waits.as_deref())),
+            ("no_effect", no_effect),
             ("pending", pending),
             ("fault", or_null(fault.map(reason))),
-            ("applied", self.unseen.take().unwrap_or(Value::Null)),
+            ("applied", self.take().unwrap_or(Value::Null)),
         ])
     }
 }
@@ -627,8 +772,9 @@ fn rebind(shell: &mut ShellHost, laid: &Laid) -> Result<(), Failure> {
     }
 }
 
-/// Puts `laid` in force and writes `prepared`, if there is anything to write, and keeps the answer for the window with
-/// `layout`, the one to show, if any. When the write fails before it is published, the keys and the look go back.
+/// Puts `laid` in force and writes `prepared`, if there is anything to write, with the note that the session's last
+/// change has had its turn, and keeps the answer for the window with `layout`, the one to show, if any. When the write
+/// fails before it is published, the keys and the look go back.
 fn write(
     shell: &mut ShellHost,
     prepared: Option<Prepared>,
@@ -640,6 +786,11 @@ fn write(
     // The session's keys first: when the router refuses them, nothing is written.
     rebind(shell, &laid).map_err(not_written)?;
     let answer = showing(answer(&laid), layout);
+    let last = last(shell);
+    let prepared = prepared.map(|prepared| match &last {
+        Some((session, step)) => prepared.after(session, &step.digest()),
+        None => prepared,
+    });
     let overlay = held(shell)?;
     let before = overlay.laid.replace(laid);
     let store = overlay.store.as_mut().zip(prepared);
@@ -661,33 +812,66 @@ fn in_force(written: &Result<(), CommitFault>) -> bool {
 
 /// Answers what the window takes over now.
 fn hand_over(shell: &mut ShellHost) -> Result<(), Failure> {
-    if let Some(answer) = held(shell)?.unseen.take() {
+    if let Some(answer) = held(shell)?.take() {
         shell.answer = answer.canonical();
     }
     Ok(())
 }
 
-/// Where the open session's last change of the customisations stands; none for a session without one, and while the
-/// customisations are not in use.
-fn recorded(shell: &mut ShellHost) -> Option<Recorded> {
-    let overlay = shell.overlay.as_ref()?;
-    let (now, settled, behind) = (overlay.content()?, overlay.settled.clone(), overlay.behind.clone());
+/// The open session, by its name, and its last change of the customisations.
+fn last(shell: &mut ShellHost) -> Option<(String, OverlayStep)> {
     let layer = layer(shell)?;
-    let step = layer.overlay_step().cloned();
-    if let Some(error) = layer.recovery() {
-        let fate = error.code == code::COMMIT_FATE;
-        return (fate || step.is_some()).then_some(Recorded::Unknown { fate });
+    Some((layer.revision().session.clone(), layer.overlay_step()?.clone()))
+}
+
+/// The settings in force, with one entry for each place; none while they are not in use ([`Overlay::settings`]).
+fn settings(shell: &mut ShellHost) -> Option<File> {
+    let twice =
+        |overlay: &Overlay| overlay.laid.as_ref()?.dropped.iter().any(|one| one.code == "duplicate").then_some(());
+    let tools = shell.overlay.as_ref().and_then(twice).map(|()| live_tools(shell)).unwrap_or_default();
+    shell.overlay.as_ref()?.settings(|| tools)
+}
+
+/// Where the open session's last change of the customisations stands; none for a session without one, and while the
+/// customisations are not in use. Every fact that this rests on is in the journal, in the file and its notes, or in how
+/// the settings are laid now, but for what this very run did.
+fn recorded(shell: &mut ShellHost) -> Option<Recorded> {
+    let now = content(&settings(shell)?);
+    let opened = layer(shell)?;
+    if let Some(error) = opened.recovery() {
+        return Some(Recorded::Unknown { fate: error.code == code::COMMIT_FATE });
     }
-    let step = step?;
-    let is_last = |at: &Arc<()>, one: &OverlayStep| Arc::ptr_eq(at, layer.instance()) && *one == step;
-    let failed = behind.filter(|(at, one, _)| is_last(at, one)).map(|(_, _, reason)| reason);
-    let settled = settled.is_some_and(|(at, one)| is_last(&at, &one));
-    Some(if failed.is_none() && step.to() == now {
-        Recorded::Published
-    } else if failed.is_some() || (step.from() == now && !settled) {
-        Recorded::Pending(Box::new(step), failed)
-    } else {
-        Recorded::Other
+    let instance = Arc::clone(opened.instance());
+    let (session, step) = last(shell)?;
+    let overlay = shell.overlay.as_ref()?;
+    let is_last = |at: &Arc<()>, one: &OverlayStep| Arc::ptr_eq(at, &instance) && *one == step;
+    let failed = overlay.behind.as_ref().filter(|(at, one, _)| is_last(at, one)).map(|(_, _, reason)| reason.clone());
+    let delivered = overlay.delivered.as_ref().is_some_and(|(at, one)| is_last(at, one));
+    let (store, laid) = (overlay.store.as_ref()?, overlay.laid.as_ref()?);
+    let one = Box::new(step.clone());
+    if step.to() == now {
+        let left = without_effect(laid, store.overlay(), &step).into_iter();
+        let mut left: Vec<(String, String)> = left.map(|(entry, reason)| (entry.field, reason)).collect();
+        // This run could not put it in force, although the file has it.
+        if let Some(reason) = failed.filter(|_| left.is_empty()) {
+            left.extend(step.parts().keys().map(|part| (part.clone(), reason.clone())));
+        }
+        let shows = step.parts().contains_key(LAYOUT_IN_USE);
+        return Some(if !left.is_empty() {
+            Recorded::Incomplete(one, left)
+        } else if shows && !delivered && !store.shown(&session, &step.digest()) {
+            Recorded::Unconfirmed(one)
+        } else {
+            Recorded::Published
+        });
+    }
+    if step.from() != now {
+        return Some(failed.map_or(Recorded::Other, |reason| Recorded::Pending(one, Some(reason))));
+    }
+    Some(match store.noted(&session, &step.digest()) {
+        Noted::Settled if failed.is_none() => Recorded::Other,
+        Noted::Unclear(reason) => Recorded::Unclear(one, failed.unwrap_or_else(|| reason.to_owned())),
+        _ => Recorded::Pending(one, failed),
     })
 }
 
@@ -700,14 +884,15 @@ fn nothing_pending(shell: &mut ShellHost) -> Result<(), CommitFault> {
     }
 }
 
-/// The recorded change that waits to be put in force.
+/// The recorded change that is not in force, or not as a whole, and may be put in force again.
 fn pending(shell: &mut ShellHost) -> Result<Box<OverlayStep>, CommitFault> {
     match recorded(shell) {
-        Some(Recorded::Pending(step, _)) => Ok(step),
         Some(Recorded::Unknown { fate }) => {
             Err(CommitFault::new("unknown", "unknown", refuse(if fate { UNKNOWN } else { UNREAD })))
         }
-        _ => Err(CommitFault::new("stale", "no", refuse("no change waits to be applied again"))),
+        recorded => recorded
+            .and_then(Recorded::again)
+            .ok_or_else(|| CommitFault::new("stale", "no", refuse("no change waits to be applied again"))),
     }
 }
 
@@ -715,8 +900,9 @@ fn pending(shell: &mut ShellHost) -> Result<Box<OverlayStep>, CommitFault> {
 /// cannot be applied again now.
 fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
     let tools = live_tools(shell);
-    let lists = shell.overlay.as_ref().and_then(|overlay| {
-        let next = with_parts(overlay.store.as_ref()?.overlay(), one.parts()).ok()?;
+    let now = settings(shell);
+    let lists = shell.overlay.as_ref().zip(now).and_then(|(overlay, now)| {
+        let next = with_parts(&now, one.parts()).ok()?;
         overlay.lists(&next, &overlay.over(&next, &tools).ok()?).ok()
     });
     let [changes, stored] = lists.unwrap_or([("changes", Value::Null), ("stored", Value::Null)]);
@@ -732,23 +918,24 @@ fn waiting(shell: &mut ShellHost, one: &OverlayStep) -> Value {
 
 /// Tells the open session which settings are in force, and whether its last change is missing there.
 fn tell(shell: &mut ShellHost) {
-    let now = shell.overlay.as_ref().and_then(Overlay::content);
+    let now = settings(shell).as_ref().map(content);
     let behind = matches!(recorded(shell), Some(Recorded::Pending(..)));
     if let Some(layer) = layer(shell) {
         layer.set_overlay(now, behind);
     }
 }
 
-/// Marks the session's last change as dealt with, and tells the session which settings are in force.
-fn settled(shell: &mut ShellHost) {
-    let last = layer(shell).and_then(|layer| Some((Arc::clone(layer.instance()), layer.overlay_step()?.clone())));
+/// Tells the session which settings are in force, once some were put in force: the session's last change, when
+/// `delivered`, or a file that takes its place.
+fn settled(shell: &mut ShellHost, delivered: Option<&OverlayStep>) {
+    let last = place(shell).zip(delivered).map(|(at, one)| (at.instance, one.clone()));
     if let Some(overlay) = shell.overlay.as_mut() {
-        (overlay.settled, overlay.behind) = (last, None);
+        (overlay.delivered, overlay.behind) = (last, None);
     }
     tell(shell);
 }
 
-/// Keeps why `step`, the session's last change, is not in force, and tells the session that it is behind.
+/// Keeps why `step`, the session's last change, is not in force, and tells the session of it.
 fn failed(shell: &mut ShellHost, step: &OverlayStep, reason: &str) {
     let at = place(shell).map(|place| (place.instance, step.clone(), reason.to_owned()));
     if let Some(overlay) = shell.overlay.as_mut() {
@@ -775,10 +962,11 @@ fn publish(
     reviewed: Option<Prepared>,
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), CommitFault> {
+    let now = settings(shell).as_ref().map(content);
     let ready = following(shell, one).and_then(|(next, laid)| {
         let store = held(shell)?.store()?;
         let prepared = match reviewed {
-            _ if one.to() == content(store.overlay()) => None,
+            _ if now.as_deref() == Some(one.to()) => None,
             Some(reviewed) if *reviewed.overlay() == next => Some(reviewed),
             Some(_) => return Err(refuse("the change is not the one that you reviewed any more; prepare it again")),
             None => Some(store.prepare(next).map_err(refuse)?),
@@ -789,14 +977,15 @@ fn publish(
     let written = ready.map_err(CommitFault::from);
     let written = written.and_then(|(prepared, laid)| write(shell, prepared, laid, layout, hook));
     if in_force(&written) {
-        settled(shell);
+        settled(shell, Some(one));
         return written.map_err(|fault| CommitFault { recorded: "yes", ..fault });
     }
     written.map_err(|CommitFault { failure, .. }| {
         let reason = reason(&failure);
         failed(shell, one, reason);
+        let stands = recorded(shell).map_or("pending", |recorded| recorded.told().0);
         let detail = format!("the change is in this session's history, but not in your customisations yet: {reason}");
-        CommitFault::new("not-written", "pending", refuse(detail))
+        CommitFault::new("not-written", stands, refuse(detail))
     })
 }
 
@@ -806,15 +995,27 @@ fn publish(
 fn settle(shell: &mut ShellHost) -> Result<(), CommitFault> {
     tell(shell);
     if !layer(shell).is_some_and(|layer| layer.overlay_waits()) {
+        remind(shell);
         return Ok(());
     }
     // The posted keys come first, so that none comes between the step and its settings.
     shell.drain_keys()?;
-    let used = shell.overlay.as_ref().and_then(Overlay::content).is_some();
+    let used = settings(shell).is_some();
     let settled = layer(shell).filter(|layer| layer.recovery().is_none());
     match settled.and_then(CommandLayer::take_overlay_step).filter(|_| used) {
         Some(one) => publish(shell, &one, None, &mut |_| Ok(())),
         None => Ok(()),
+    }
+}
+
+/// Shows the window the layout of the last change again, while the window has not said that it shows it
+/// ([`Recorded::Unconfirmed`]).
+fn remind(shell: &mut ShellHost) {
+    let Some(Recorded::Unconfirmed(step)) = recorded(shell) else { return };
+    let Some(overlay) = shell.overlay.as_mut() else { return };
+    if let Some(laid) = &overlay.laid {
+        let answer = showing(answer(laid), step.parts().get(LAYOUT_IN_USE));
+        overlay.unseen = Some(answer);
     }
 }
 
@@ -852,7 +1053,7 @@ pub fn commit_with_hook(
     hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
 ) -> Result<(), Failure> {
     let Err(fault) = carry_out(shell, id, hook) else { return hand_over(shell) };
-    let in_force = if fault.published { held(shell)?.unseen.take() } else { None };
+    let in_force = if fault.published { held(shell)?.take() } else { None };
     shell.answer = fault.told(in_force).canonical();
     Err(fault.failure)
 }
@@ -869,7 +1070,13 @@ fn carry_out(
     let (current_tools, current_place) = (live_tools(shell), place(shell));
     // Only the change of a retry is in the history already, if it is still the one that waits there.
     let stands = match (shown.as_ref().map(|shown| &shown.way), recorded(shell)) {
-        (Some(Way::Retry(one)), Some(Recorded::Pending(step, _))) if *one == step => "pending",
+        (Some(Way::Retry(one)), Some(recorded)) => {
+            let word = recorded.told().0;
+            match recorded.again().as_ref() == Some(one) {
+                true => word,
+                false => "no",
+            }
+        }
         _ => "no",
     };
     let stale = |message: &str| CommitFault::new("stale", stands, refuse(message));
@@ -890,7 +1097,7 @@ fn carry_out(
             let laid = held(shell)?.over(shown.prepared.overlay(), &current_tools)?;
             let written = write(shell, Some(shown.prepared), laid, None, hook);
             if in_force(&written) {
-                settled(shell);
+                settled(shell, None);
             }
             return written;
         }
@@ -944,7 +1151,7 @@ pub unsafe extern "C" fn m6h_overlay_open(
 }
 
 /// What the handle knows now ([`crate::m6h_answer`]): `{"version", "safe_mode", "file", "line", "overlay", "digest",
-/// "kernel", "recorded", "reason", "pending", "applied", "fault"}`.
+/// "kernel", "recorded", "reason", "no_effect", "pending", "applied", "fault"}`.
 /// `file` is `not-open`, `safe-mode`, `none`, `used` or `set-aside`; `line` is the sentence to say once, or null after it
 /// has been delivered; `overlay` is the overlay in force as its file has it; `digest` is the laid result's, null before
 /// [`m6h_overlay_lay`]; `kernel` is `{"state", "part"}` with the state `checking`, `checked`, `unlisted` (a development
@@ -954,11 +1161,23 @@ pub unsafe extern "C" fn m6h_overlay_open(
 /// The call also publishes the step that a layout undo or redo made since the last one. `applied` is what the window
 /// takes over, as the answer of [`m6h_overlay_commit`]: what this call, or another one that could not say so, put in
 /// force since the window was last told; otherwise null. `recorded` tells of the last change of the customisations in the
-/// open session's history: null for none, `published`, `pending` when it is not in force, `other` when the file has a
-/// later change, and `unknown` when the journal cannot say which change is the last. `reason` says why the change is
-/// `pending` or `unknown` for as long as it is, and is null for a pending one that this run did not try yet. `fault` is
-/// the sentence for what went wrong when this call published a step: the change is then `pending`, or `published` when
-/// only the final folder sync failed.
+/// open session's history, and `reason` says why it is as it is, or is null:
+///
+/// | recorded | what it says |
+/// |---|---|
+/// | null | there is no change, or the customisations are not in use |
+/// | `published` | the file has the change, and all of it is in force |
+/// | `incomplete` | the file has it, but the entries in `no_effect` are not in force, as `dropped` says too |
+/// | `unconfirmed` | the program was started again since the change, and the window has not said that it shows its layout; `applied` has everything with that layout each time, until [`m6h_overlay_shown`] |
+/// | `pending` | the change is not in force; `reason` is null when this run did not try it yet |
+/// | `other` | a later change took its place in the file |
+/// | `unknown` | the journal cannot say which change is the last, or the file is as before the change and nothing says why |
+///
+/// `no_effect` lists `{"place", "reason"}` by the file's own fields, and `layout` for the layout that the change shows; it
+/// is empty for every other word than `incomplete`. Only `pending`, and `unknown` while the fate of a journal write of
+/// this run is open, hold other changes back. A retry takes a change that is `pending`, `incomplete` or, when the journal
+/// is read to its end, `unknown`. `fault` is the sentence for what went wrong when this call published a step: the change
+/// is then `pending` or `incomplete`, or `published` when only the final folder sync failed.
 ///
 /// `pending` tells of the change that waits for as long as it does, and is null otherwise:
 /// `{"name", "source", "step", "changes", "stored"}`. `name` is the entry that asked for the change and `source` its
@@ -975,14 +1194,45 @@ pub unsafe extern "C" fn m6h_overlay_state(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             shell.settle_keys(true)?;
-            let fault = settle(shell).err().map(Failure::from);
-            let recorded = recorded(shell);
-            let pending = match &recorded {
-                Some(Recorded::Pending(one, _)) => waiting(shell, one),
-                _ => Value::Null,
-            };
-            shell.answer = held(shell)?.state(recorded.as_ref(), pending, fault.as_ref()).canonical();
-            Ok(())
+            tell_state(shell)
+        })
+    }
+}
+
+fn tell_state(shell: &mut ShellHost) -> Result<(), Failure> {
+    let fault = settle(shell).err().map(Failure::from);
+    let recorded = recorded(shell);
+    let pending = match &recorded {
+        Some(Recorded::Pending(one, _)) => waiting(shell, one),
+        _ => Value::Null,
+    };
+    shell.answer = held(shell)?.state(recorded.as_ref(), pending, fault.as_ref()).canonical();
+    Ok(())
+}
+
+/// The window says that it shows the layout `layout` (UTF-8, `layout_len` bytes: its id) now, after an answer that has a
+/// `layout`. When the open session's last change shows that one and is in force, this is noted beside the overlay file,
+/// so that no later start shows it again; another layout confirms nothing. Answers as [`m6h_overlay_state`].
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `layout` points to `layout_len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_overlay_shown(handle: *mut ShellHost, layout: *const u8, layout_len: usize) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            shell.settle_keys(true)?;
+            let layout = utf8(layout, layout_len, "layout")?;
+            let now = settings(shell).as_ref().map(content);
+            let step = last(shell).filter(|(_, step)| {
+                step.parts().get(LAYOUT_IN_USE).and_then(Value::as_str) == Some(layout)
+                    && now.as_deref() == Some(step.to())
+            });
+            if let Some((session, step)) = step {
+                held(shell)?.store()?.confirm_shown(&session, &step.digest()).map_err(refuse)?;
+            }
+            tell_state(shell)
         })
     }
 }
@@ -1015,6 +1265,9 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
             let overlay = held(shell)?;
             overlay.keep(answer(&laid));
             (overlay.product, overlay.laid, overlay.prepared) = (Some(product), Some(laid), None);
+            // What the file has is judged by how it is laid now, not by why it could not be put in force before.
+            let now = settings(shell).as_ref().map(content);
+            held(shell)?.behind.take_if(|(_, step, _)| now.as_deref() == Some(step.to()));
             // A step that cannot be published now stays pending, as the state says, with the reason.
             let _ = settle(shell);
             hand_over(shell)
@@ -1034,12 +1287,13 @@ pub unsafe extern "C" fn m6h_overlay_lay(handle: *mut ShellHost, product: *const
 ///
 /// Two other requests take the place of the overlay file (K2's package C2):
 ///
-/// - `{"customisation": <what a run staged>, "layout": <the id of the layout in use>}` plans a script's changes as one
-///   change of the open session, or refuses them all. What a run staged is
-///   `{"operations", "module", "entry", "author", "closure", "source", "policy"}`, whole, and its author is the solver.
-///   The preview is the way in; [`m6h_overlay_commit`] is the solver's Apply.
-/// - `{"retry": true}` prepares the recorded change that [`m6h_overlay_state`] calls `pending`, or refuses it with the
-///   reason why it still cannot be put in force.
+/// - `{"run": <the number of a completed run>, "layout": <the id of the layout in use>}` plans what that run staged
+///   ([`completed`]) as one change of the open session, or refuses it all. A run of another session or of another opening
+///   of this one, or of a version of its module that the session does not use any more, is refused. The preview is the way
+///   in; [`m6h_overlay_commit`] is the solver's Apply. A request that says itself what a run asked for, in a field
+///   `customisation`, is refused.
+/// - `{"retry": true}` prepares the recorded change that [`m6h_overlay_state`] calls `pending`, `incomplete` or, when the
+///   journal is read to its end, `unknown`, or refuses it with the reason why it still cannot be put in force.
 ///
 /// # Safety
 ///
@@ -1058,17 +1312,21 @@ pub unsafe extern "C" fn m6h_overlay_preview(
             shell.drain_keys()?;
             settle(shell)?;
             let bytes = utf8(overlay, overlay_len, "overlay")?.as_bytes();
+            let mut left = None;
             let (prepared, way) = match json::parse(bytes).ok().as_ref().and_then(Value::as_object) {
-                Some(request) if request.contains_key("customisation") => script(shell, request)?,
+                Some(request) if request.contains_key("customisation") => return Err(refuse(NO_RUN)),
+                Some(request) if request.contains_key("run") => script(shell, request)?,
                 Some(request) if request.contains_key("retry") => retry(shell, request)?,
                 _ => {
                     let file = File::parse(bytes);
                     let file = file.map_err(|fault| (M6H_E_INVALID_ARGUMENT, format!("the overlay: {fault}")))?;
                     nothing_pending(shell)?;
-                    (held(shell)?.store()?.prepare(file).map_err(refuse)?, Way::File)
+                    let (one, twice) = single(shell, &file)?;
+                    left = twice;
+                    (held(shell)?.store()?.prepare(one).map_err(refuse)?, Way::File)
                 }
             };
-            show(shell, prepared, way, out_id)
+            show(shell, prepared, way, left, out_id)
         })
     }
 }
@@ -1087,51 +1345,49 @@ pub unsafe extern "C" fn m6h_overlay_undo(handle: *mut ShellHost, out_id: *mut u
             settle(shell)?;
             nothing_pending(shell)?;
             let prepared = held(shell)?.store()?.undo().map_err(refuse)?;
-            show(shell, prepared, Way::File, out_id)
+            let (one, left) = single(shell, prepared.overlay())?;
+            show(shell, prepared.with(one), Way::File, left, out_id)
         })
     }
 }
 
-/// What a run staged, and the layout in use, as [`m6h_overlay_preview`]'s request names them.
-///
-/// The one thing that is missing here is the host's own reference to a run that completed. The request carries the run's
-/// answer as the window got it, so its form is checked, its module's version where the host knows it ([`activated`]) and
-/// everything that it asks for, but not that this run happened, in this session and epoch. When the host runs the
-/// programs itself (K2's package P6), the number of a completed job takes the place of the JSON in `customisation`, and
-/// this function looks up the run's operations and provenance by it. No caller changes with it.
-fn asked<'a>(request: &'a BTreeMap<String, Value>) -> Result<(Vec<Operation>, Run, &'a str), Failure> {
-    let malformed = |message: &str| (M6H_E_INVALID_ARGUMENT, format!("the script's changes: {message}"));
-    let answer = request.get("customisation").and_then(Value::as_object);
-    let mut run = answer.filter(|_| request.len() == 2).ok_or_else(|| malformed("not what a run answers"))?.clone();
-    let layout = request.get(LAYOUT_IN_USE).and_then(Value::as_str);
-    let layout = layout.ok_or_else(|| malformed("the layout in use is missing"))?;
-    let operations = run.remove("operations").ok_or_else(|| malformed("not what a run answers"))?;
-    let operations = Operation::list(&operations).map_err(|message| malformed(&message))?;
-    let run = Run::from_json(&Value::Object(run));
-    let run = run.ok_or_else(|| malformed("the run of your own program that asks for them is not named whole"))?;
-    Ok((operations, run, layout))
+/// `file` with one entry for each place, as every file is written, and what is left out of `file`, when that is not all
+/// of it. A file cannot be told apart so before the overlay is laid; nothing is previewed then either.
+fn single(shell: &mut ShellHost, file: &File) -> Result<(File, Option<Vec<Dropped>>), Failure> {
+    let tools = live_tools(shell);
+    let Ok(laid) = held(shell)?.over(file, &tools) else { return Ok((file.clone(), None)) };
+    let one = one_each(file, &laid);
+    let left = (one != *file).then_some(laid.dropped);
+    Ok((one, left))
 }
 
-/// Plans what a run staged as one change, and stages it in the open session.
+/// Plans what the run that `request` names staged as one change, and stages it in the open session. The operations and
+/// their origin are the host's own record of the run ([`completed`]).
 fn script(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(Prepared, Way), Failure> {
-    let (operations, run, layout) = asked(request)?;
+    let malformed = |message: &str| (M6H_E_INVALID_ARGUMENT, format!("the script's changes: {message}"));
+    let number = request.get("run").and_then(Value::as_i64).and_then(|number| u64::try_from(number).ok());
+    let number = number.filter(|_| request.len() == 2).ok_or_else(|| malformed("expected the number of a run"))?;
+    let layout = request.get(LAYOUT_IN_USE).and_then(Value::as_str);
+    let layout = layout.ok_or_else(|| malformed("the layout in use is missing"))?;
     nothing_pending(shell)?;
 
-    let tools = live_tools(shell);
-    if tools.modules.get(&run.module).is_some_and(|now| now.as_ref().is_some_and(|now| *now != run.closure)) {
-        return Err(refuse(format!("another version of {} is in use since this run; run it again", run.module)));
-    }
+    let (tools, at) = (live_tools(shell), place(shell).ok_or_else(|| refuse("no session is open"))?);
     let overlay = held(shell)?;
+    let runs = overlay.runs.as_ref().filter(|(of, _)| *of == at);
+    let done = runs.and_then(|(_, runs)| runs.get(&number));
+    let done = done.ok_or_else(|| refuse("this run is not one of the open session; run it again"))?;
+    in_use(&tools, done)?;
     let product = overlay.product.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
     let store = overlay.store()?;
-    let plan = plan(&with_tools(product, &tools), store.overlay(), layout, &operations, &run).map_err(refuse)?;
+    let plan = plan(&with_tools(product, &tools), store.overlay(), layout, &done.operations, &done.run);
+    let (plan, operations) = (plan.map_err(refuse)?, done.operations.clone());
     let prepared = store.prepare(plan.overlay).map_err(refuse)?;
     let layer = layer(shell).ok_or_else(|| refuse("no session is open"))?;
     let staged = layer.stage_customisation(&operations, plan.change).map_err(|error| refuse(error.detail))?;
     Ok((prepared, Way::Script(Box::new(staged))))
 }
 
-/// Prepares the recorded change that is not in force yet.
+/// Prepares the recorded change that is not in force yet, or not as a whole.
 fn retry(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(Prepared, Way), Failure> {
     if request.len() != 1 || request.get("retry") != Some(&Value::Bool(true)) {
         return Err((M6H_E_INVALID_ARGUMENT, "expected {\"retry\": true}".to_owned()));
@@ -1141,12 +1397,19 @@ fn retry(shell: &mut ShellHost, request: &BTreeMap<String, Value>) -> Result<(Pr
     Ok((held(shell)?.store()?.prepare(next).map_err(refuse)?, Way::Retry(one)))
 }
 
-/// Answers the preview of `prepared`, with the layout to show when the change names one.
+/// Answers the preview of `prepared`, with the layout to show when the change names one, and with `left`
+/// ([`Overlay::preview`]).
 ///
 /// # Safety
 ///
 /// `out_id` is null or writable.
-unsafe fn show(shell: &mut ShellHost, prepared: Prepared, way: Way, out_id: *mut u64) -> Result<(), Failure> {
+unsafe fn show(
+    shell: &mut ShellHost,
+    prepared: Prepared,
+    way: Way,
+    left: Option<Vec<Dropped>>,
+    out_id: *mut u64,
+) -> Result<(), Failure> {
     if out_id.is_null() {
         return Err((M6H_E_INVALID_ARGUMENT, "a null preview id".to_owned()));
     }
@@ -1161,7 +1424,7 @@ unsafe fn show(shell: &mut ShellHost, prepared: Prepared, way: Way, out_id: *mut
         }
     }
     let (tools, place) = (live_tools(shell), place(shell));
-    let (id, answer) = held(shell)?.preview(prepared, tools, place, way)?;
+    let (id, answer) = held(shell)?.preview(prepared, tools, place, way, left)?;
     shell.answer = showing(answer, layout.as_ref()).canonical();
     // SAFETY: the contract.
     unsafe { out_id.write(id) };

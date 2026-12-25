@@ -13,6 +13,7 @@
 //!   ([`stored_changes()`]).
 //! - [`file`](mod@file): the file on the disk ([`Store`]): a damaged one is set aside and never stops the start, safe
 //!   mode reads and writes nothing, and a write is a preview first, atomic, with earlier versions kept.
+//! - [`note`](mod@note): what the folder knows of the steps of the sessions' histories ([`Noted`]; K2's package C2).
 //! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
 //!
 //! Two kinds of fault are kept apart. A file that breaks the format is set aside whole. An entry that is well formed
@@ -32,12 +33,14 @@ pub mod file;
 pub mod form;
 pub mod kernel;
 pub mod lay;
+pub mod note;
 pub mod plan;
 pub mod read;
 
-pub use entry::{stored_changes, StoredChange};
+pub use entry::{one_each, stored_changes, StoredChange};
 pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
 pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
-pub use plan::{content, plan, step, with_parts, Plan, LAYOUT_IN_USE};
+pub use note::{Noted, NOTES};
+pub use plan::{content, plan, step, with_parts, without_effect, Plan, LAYOUT_IN_USE};
 pub use read::{Fault, Reason};

@@ -815,6 +815,58 @@ fn a_second_layout_step_waits_for_the_first() {
     assert_eq!(f.layer.take_overlay_step().map(|step| step.to().to_owned()), Some(content("a")));
 }
 
+/// While a step is not in force its own way back is the one way out, so nothing else takes it from its history: a served
+/// row's step, which would drop the whole redo of the layout history, is refused before anything is written, also in the
+/// session opened again. Once the step is settled the row's step is made.
+#[test]
+fn no_other_action_drops_the_way_back_of_a_step_that_is_not_in_force() {
+    let served = |layer: &mut CommandLayer| {
+        layer.serve_row(THEME, Overlay { module: "tools/design".into(), entry: "theme".into() }).unwrap()
+    };
+    let other = |f: &mut Fixture| {
+        let started = f.shell.invoke(&mut f.layer, THEME, json::object([("family", text("dawn"))])).unwrap();
+        let Status::Running(job) = started.status else { panic!("{:?}", started.status) };
+        f.layer.take_program_job().unwrap();
+        let records = [("design/theme".to_owned(), record("dawn"))].into_iter().collect();
+        let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+        f.layer.finish_program_job_with(job, Ok(output)).unwrap()
+    };
+    let mut f = customised("a");
+    served(&mut f.layer);
+    let staged =
+        f.layer.stage_customisation(&[density("compact")], change("a", "b", theme("default"), theme("compact")));
+    assert!(completed(&f.apply(&staged.unwrap())));
+    f.publish("b");
+    assert!(committed(&f.press("Ctrl+Alt+KeyZ").unwrap()));
+
+    let way_back = f.layer.layout_hint(Direction::Redo).expect("the way back");
+    let before = f.durable();
+    let mut kept = |f: &mut Fixture, reason: &'static str| {
+        assert_eq!(code_of(&other(f)), reason);
+        assert_eq!((f.durable(), f.layer.layout_hint(Direction::Redo)), (before.clone(), Some(way_back.clone())));
+    };
+    kept(&mut f, code::COMMIT_IN_FLIGHT);
+    f.layer.take_overlay_step().expect("the undo waits");
+    f.layer.set_overlay(Some(content("b")), true);
+    kept(&mut f, code::REVISION_CHANGED);
+
+    let store = f.layer.store().clone();
+    let layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    let mut g = Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "again"), frames: HeadlessFrames::new() };
+    g.layer.set_provenance(Box::new(Reader));
+    served(&mut g.layer);
+    g.layer.set_overlay(Some(content("b")), true);
+    let (log, hint) = (g.layer.store().log.len(), g.layer.layout_hint(Direction::Redo));
+    assert!(hint.is_some());
+    assert_eq!(code_of(&other(&mut g)), code::REVISION_CHANGED);
+    assert_eq!((g.layer.store().log.len(), g.layer.layout_hint(Direction::Redo)), (log, hint));
+
+    for f in [&mut f, &mut g] {
+        assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()), "the way back is open");
+        f.publish("b");
+        assert!(completed(&other(f)));
+    }
+}
 /// A session from before the customisations may hold records under `overlay/` that `workspace.set` or a job wrote, one
 /// of them with the very payload of a change. It replays whole, none of them is a step, and neither is the undo of one.
 #[test]

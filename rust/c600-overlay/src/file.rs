@@ -13,7 +13,9 @@
 //!   stays where it is and the program still starts on the built-in values with the notice.
 //! - An undo takes the exact bytes of `versions/<previous>.json`, verifies their digest, and publishes them as they
 //!   are without re-serializing.
-//! - A write that is not published removes the version files that it created.
+//! - What a file says of the sessions' steps is in its note ([`crate::note`]), written before the file is published.
+//! - A write that is not published removes the version files that it created, and puts back the note that it replaced.
+//! - No file is written that binds a key twice in one context ([`crate::one_each`]).
 //! - Versions stay. Only when there are more than [`KEPT`] files of our own `<64-hex>.json` form are the oldest removed,
 //!   after a publication whose directory sync succeeded: never the current version or the [`UNDO_KEPT`] before it on
 //!   the chain of `previous` links, and never in a run that found the file damaged or changed. A failure there is not
@@ -29,7 +31,9 @@ use std::time::SystemTime;
 use c600_digest::sha256_hex;
 use c600_platform::{open_lock_file, sync_directory};
 
+use crate::entry::twice;
 use crate::form::{is_sha256_hex, Overlay};
+use crate::note::{add, names, Note, Noted, NOTES};
 use crate::read::{Fault, Reason};
 
 /// The overlay in force.
@@ -84,6 +88,10 @@ pub enum WriteStep {
     WriteNewVersionTemp,
     RenameNewVersion,
     SyncNewVersionDir,
+    /// The three steps of the note of the new version, for a write that has something to note.
+    WriteNoteTemp,
+    RenameNote,
+    SyncNoteDir,
     WriteOverlayTemp,
     /// The single publication point: once this rename succeeds, the new `overlay.json` is live.
     PublishOverlay,
@@ -107,6 +115,9 @@ impl WriteStep {
         WriteStep::SyncOverlayDir,
         WriteStep::PruneOldVersions,
     ];
+
+    /// The steps between a new version and the publication when the write notes a session's step ([`Prepared::after`]).
+    pub const NOTE: [WriteStep; 3] = [WriteStep::WriteNoteTemp, WriteStep::RenameNote, WriteStep::SyncNoteDir];
 
     /// Every write step of an undo publication, in order.
     pub const UNDO: [WriteStep; 6] = [
@@ -178,8 +189,11 @@ pub struct Prepared {
     base: Option<String>,
     /// The `previous` digest carried inside `bytes`, if any.
     previous: Option<String>,
-    /// True when this preview came from [`Store::undo`] and publishes exact bytes from `versions/`.
-    is_undo: bool,
+    /// For a preview that came from [`Store::undo`], the digest of the version that it goes back to, whose exact bytes
+    /// it publishes.
+    source: Option<String>,
+    /// The session and its last step, which has had its turn once this is published.
+    after: Option<(String, String)>,
 }
 
 impl Prepared {
@@ -189,6 +203,24 @@ impl Prepared {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Notes with the write that the step `step` of the session `session`, its last one, has had its turn: the file has
+    /// it, or takes its place.
+    pub fn after(self, session: &str, step: &str) -> Prepared {
+        Prepared { after: Some((session.to_owned(), step.to_owned())), ..self }
+    }
+
+    /// The way back with `overlay` in the place of the version's own settings, for a version that binds a key twice
+    /// ([`crate::one_each`]). It keeps the version's link, so the next way back is the same.
+    pub fn with(self, overlay: Overlay) -> Prepared {
+        match overlay == self.overlay {
+            true => self,
+            false => {
+                let bytes = overlay.text_with_previous(self.previous.as_deref()).into_bytes();
+                Prepared { overlay, bytes, ..self }
+            }
+        }
     }
 }
 
@@ -315,15 +347,20 @@ impl Store {
         if self.found == Found::SafeMode {
             return Err("safe mode does not change your customisations".to_owned());
         }
-        let previous = match &self.base {
-            Some(digest) => digest.clone(),
-            None => sha256_hex(Overlay::default().text_with_previous(None).as_bytes()),
-        };
+        if let Some(twice) = twice(&overlay) {
+            return Err(twice);
+        }
+        let previous = self.version();
         let bytes = overlay.text_with_previous(Some(&previous)).into_bytes();
         if bytes.len() as u64 > MAX_BYTES {
             return Err(format!("your customisations are larger than {MAX_BYTES} bytes once written"));
         }
-        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: Some(previous), is_undo: false })
+        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: Some(previous), source: None, after: None })
+    }
+
+    /// The digest of the version in force; without a file, of the one that an undo of the first write goes back to.
+    fn version(&self) -> String {
+        self.base.clone().unwrap_or_else(|| sha256_hex(Overlay::default().text_with_previous(None).as_bytes()))
     }
 
     /// Prepares the way back to the version named by `previous`: reads the exact bytes from `versions/<previous>.json`,
@@ -341,7 +378,71 @@ impl Store {
         let bytes = read_checked_version(&self.folder, prev_digest)?;
         let (overlay, prev_prev) = Overlay::parse_file(&bytes)
             .map_err(|fault| format!("the earlier version of your customisations cannot be used: {fault}"))?;
-        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, is_undo: true })
+        let source = Some(prev_digest.to_owned());
+        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, source, after: None })
+    }
+
+    /// What the notes say of the step `step`, the last one of the session `session`, when the file in force does not
+    /// have it. This only reads.
+    pub fn noted(&self, session: &str, step: &str) -> Noted {
+        if self.found == Found::SafeMode {
+            return Noted::Never;
+        }
+        let names = |note: &Note| names(&note.steps, session, step);
+        let damaged = Noted::Unclear("the notes on your customisations cannot be read");
+        match read_note(&self.folder, &self.version()) {
+            Ok(Some(note)) if names(&note) => return Noted::Settled,
+            Ok(_) => {}
+            Err(()) => return damaged,
+        }
+        let entries = match fs::read_dir(self.folder.join(NOTES)) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Noted::Never,
+            Err(_) => return damaged,
+        };
+        let mut noted = Noted::Never;
+        for entry in entries {
+            let Ok(entry) = entry else { return damaged };
+            let name = entry.file_name();
+            let Some(digest) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+            match read_note(&self.folder, digest) {
+                Ok(Some(note)) if names(&note) => {
+                    let elsewhere = "this change was in use, and the file of your customisations was replaced since";
+                    return Noted::Unclear(elsewhere);
+                }
+                Ok(_) => {}
+                Err(()) => noted = damaged.clone(),
+            }
+        }
+        noted
+    }
+
+    /// Whether the window has said that it shows the layout of the step `step` of the session `session`
+    /// ([`Store::confirm_shown`]). This only reads.
+    pub fn shown(&self, session: &str, step: &str) -> bool {
+        let note = match self.found {
+            Found::SafeMode => None,
+            _ => read_note(&self.folder, &self.version()).ok().flatten(),
+        };
+        note.is_some_and(|note| names(&note.shown, session, step))
+    }
+
+    /// Notes, for this and every later run, that the window shows the layout of the step `step`, the last one of the
+    /// session `session`. The file in force stays as it is.
+    pub fn confirm_shown(&self, session: &str, step: &str) -> Result<(), String> {
+        if self.found == Found::SafeMode {
+            return Err("safe mode does not change your customisations".to_owned());
+        }
+        if self.shown(session, step) {
+            return Ok(());
+        }
+        let failed = |error: io::Error| format!("your customisations were not saved: {}", error.kind());
+        fs::create_dir_all(&self.folder).map_err(failed)?;
+        let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
+        let version = self.version();
+        let mut note = read_note(&self.folder, &version).ok().flatten().unwrap_or_default();
+        add(&mut note.shown, session, step);
+        write_note(&self.folder, &version, &note, &mut |_| Ok(())).map_err(failed)
     }
 
     /// Checks that [`FILE`] still is what `prepared` was made over. It takes no lock and writes nothing: a caller that
@@ -382,6 +483,9 @@ impl Store {
         if prepared.bytes.len() as u64 > MAX_BYTES {
             return Err(not_written(format!("your customisations are larger than {MAX_BYTES} bytes once written")));
         }
+        if let Some(twice) = twice(&prepared.overlay) {
+            return Err(not_written(twice));
+        }
         let failed = |error: io::Error| not_written(format!("your customisations were not saved: {}", error.kind()));
 
         let versions_dir = self.folder.join(VERSIONS);
@@ -393,7 +497,7 @@ impl Store {
         let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
 
         // Declared after the lock, so that its removals happen while the lock is still held.
-        let mut unpublished = Unpublished(Vec::new());
+        let mut unpublished = Unpublished { versions: Vec::new(), note: None };
 
         let now = read(&self.folder.join(FILE)).map_err(|fault| {
             self.keep_all = true;
@@ -407,9 +511,9 @@ impl Store {
         let new_digest = sha256_hex(&prepared.bytes);
         let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());
         let prior_digest = sha256_hex(&prior_bytes);
-        if prepared.is_undo {
+        if let Some(source) = &prepared.source {
             // Re-verify that the target version file in `versions/` is still present and intact under the lock.
-            read_checked_version(&self.folder, &new_digest).map_err(not_written)?;
+            read_checked_version(&self.folder, source).map_err(not_written)?;
         } else if prepared.previous.as_deref() != Some(prior_digest.as_str()) {
             return Err(CommitError::changed());
         }
@@ -425,18 +529,30 @@ impl Store {
             hook,
         )
         .map_err(not_written)?;
-        if !prepared.is_undo {
-            ensure_version(
-                &versions_dir,
-                &new_digest,
-                &prepared.bytes,
-                WriteStep::WriteNewVersionTemp,
-                WriteStep::RenameNewVersion,
-                WriteStep::SyncNewVersionDir,
-                &mut unpublished,
-                hook,
-            )
-            .map_err(not_written)?;
+        // An undo publishes a version that is there already.
+        ensure_version(
+            &versions_dir,
+            &new_digest,
+            &prepared.bytes,
+            WriteStep::WriteNewVersionTemp,
+            WriteStep::RenameNewVersion,
+            WriteStep::SyncNewVersionDir,
+            &mut unpublished,
+            hook,
+        )
+        .map_err(not_written)?;
+
+        // The note of the version, which holds from the publication on. One that cannot be read says nothing.
+        let held = read_note(&self.folder, &new_digest).ok().flatten();
+        let mut note = held.clone().unwrap_or_default();
+        note.extend(read_note(&self.folder, &prior_digest).ok().flatten().unwrap_or_default());
+        if let Some((session, step)) = &prepared.after {
+            add(&mut note.steps, session, step);
+        }
+        if note != held.unwrap_or_default() {
+            let path = note_path(&self.folder, &new_digest);
+            unpublished.note = Some((path.clone(), read(&path).ok().flatten()));
+            write_note(&self.folder, &new_digest, &note, hook).map_err(failed)?;
         }
 
         // Stage `overlay.json` under its own exclusive temporary name, sync it, then publish by one rename.
@@ -448,7 +564,7 @@ impl Store {
         overlay_temp.persist_as(&self.folder.join(FILE)).map_err(failed)?;
 
         // Single publication point passed: the new version is now live on disk.
-        unpublished.0.clear();
+        unpublished.published();
         self.base = Some(new_digest.clone());
         self.previous = prepared.previous;
         self.overlay = prepared.overlay;
@@ -519,20 +635,73 @@ fn ensure_version(
     write_and_sync(&mut temp, bytes).map_err(failed)?;
     hook(rename_step).map_err(failed)?;
     temp.persist_as(&dest).map_err(failed)?;
-    unpublished.0.push(dest);
+    unpublished.versions.push(dest);
     hook(sync_step).map_err(failed)?;
     sync_directory(versions_dir).map_err(failed)?;
     Ok(())
 }
 
-/// The version files that one write created and has not published yet; they are removed on drop, and a failure to
-/// remove one is ignored.
-struct Unpublished(Vec<PathBuf>);
+fn note_path(folder: &Path, version: &str) -> PathBuf {
+    folder.join(NOTES).join(format!("{version}.json"))
+}
+
+/// The note of the version `version` of the file, or none when it has none; an error when it cannot be read.
+fn read_note(folder: &Path, version: &str) -> Result<Option<Note>, ()> {
+    match read(&note_path(folder, version)) {
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => Note::parse(&bytes).map(Some).ok_or(()),
+        Err(_) => Err(()),
+    }
+}
+
+/// Writes the note of the version `version`, called while holding [`FolderLock`].
+fn write_note(
+    folder: &Path,
+    version: &str,
+    note: &Note,
+    hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
+) -> io::Result<()> {
+    let notes = folder.join(NOTES);
+    fs::create_dir_all(&notes)?;
+    let mut temp = create_temp(&notes, "note")?;
+    hook(WriteStep::WriteNoteTemp)?;
+    write_and_sync(&mut temp, note.text().as_bytes())?;
+    hook(WriteStep::RenameNote)?;
+    temp.persist_as(&note_path(folder, version))?;
+    hook(WriteStep::SyncNoteDir)?;
+    sync_directory(&notes)?;
+    sync_directory(folder)
+}
+
+/// What one write made and has not published yet: the version files that it created, which are removed on drop, and the
+/// note that it wrote, in whose place the earlier one comes back. A failure is ignored.
+struct Unpublished {
+    versions: Vec<PathBuf>,
+    note: Option<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl Unpublished {
+    fn published(&mut self) {
+        self.versions.clear();
+        self.note = None;
+    }
+}
 
 impl Drop for Unpublished {
     fn drop(&mut self) {
-        for path in &self.0 {
+        for path in &self.versions {
             let _ = fs::remove_file(path);
+        }
+        match self.note.take() {
+            Some((path, Some(earlier))) if read(&path).ok().flatten().as_ref() != Some(&earlier) => {
+                let folder = path.parent().unwrap_or(Path::new(""));
+                let _ = create_temp(folder, "note").and_then(|mut temp| {
+                    write_and_sync(&mut temp, &earlier)?;
+                    temp.persist_as(&path)
+                });
+            }
+            Some((path, None)) => drop(fs::remove_file(path)),
+            _ => {}
         }
     }
 }
@@ -564,8 +733,9 @@ fn prune_old_versions(folder: &Path, current: &str, previous: Option<&str>) -> O
     }
     files.retain(|(_, stem, _)| !kept.contains(stem));
     files.sort();
-    for (_, _, path) in files.into_iter().take(excess) {
+    for (_, stem, path) in files.into_iter().take(excess) {
         let _ = fs::remove_file(path);
+        let _ = fs::remove_file(note_path(folder, &stem));
     }
     let _ = sync_directory(&versions_dir);
     Some(())

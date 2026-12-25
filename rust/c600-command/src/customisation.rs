@@ -498,6 +498,16 @@ impl OverlayStep {
         }
     }
 
+    /// What tells this step from every other one of its session, for what is kept of it elsewhere.
+    pub fn digest(&self) -> String {
+        digest(&json::object([
+            ("action", Value::Int(self.action as i64)),
+            ("back", Value::Bool(self.back)),
+            ("change", self.change.to_payload()),
+            ("order", Value::Int(self.order as i64)),
+        ]))
+    }
+
     /// The whole value of each part after the step.
     pub fn parts(&self) -> &Parts {
         if self.back {
@@ -592,7 +602,7 @@ impl Desk {
 
     /// Whether the change of `action` may be taken back or made again, or, without one, whether a new change may be
     /// made: not before the last step is with the host, and while it is not in force only that step's own way back.
-    fn ready(&self, action: Option<u64>) -> Result<(), Error> {
+    pub fn ready(&self, action: Option<u64>) -> Result<(), Error> {
         if self.live.is_some() {
             let detail = "the last change of your customisations is still being put in force; try again";
             return Err(Error::new(code::COMMIT_IN_FLIGHT, detail));
@@ -601,6 +611,12 @@ impl Desk {
             true => Err(Error::new(code::REVISION_CHANGED, BEHIND)),
             false => Ok(()),
         }
+    }
+
+    /// The action of the last step while that step is not in force: its entry in the layout history is the one way out
+    /// ([`Desk::ready`]).
+    pub fn way_back(&self) -> Option<u64> {
+        self.last.as_ref().filter(|_| self.behind || self.live.is_some()).map(|step| step.action)
     }
 
     /// Whether the change of `action` may be taken back or made again. An action that is no change of the

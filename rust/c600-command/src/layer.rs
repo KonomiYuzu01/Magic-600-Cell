@@ -3829,8 +3829,10 @@ impl<S: Store> CommandLayer<S> {
     /// until the adoption ends, the layer holds the action as one whose fate is unknown, in read-only recovery
     /// (CT-KN5-05, L12 of the KN5 attack leads): a panic that unwinds out of the store's write leaves the action
     /// pending for [`CommandLayer::restart`], which settles it from the store's answer as after an unknown fate, and
-    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store.
+    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store. Every live
+    /// write goes through here, so [`CommandLayer::may_write`] stands before it.
     fn transact(&mut self, mut adoption: Adoption) -> Result<(Option<u64>, Status), Error> {
+        self.may_write(&adoption)?;
         adoption.transaction.blocks = self.parts_to_keep(&adoption.transaction);
         let unfinished = Error::new(code::COMMIT_FATE, "an action's write or adoption did not finish");
         let before = self.recovery.replace(unfinished);
@@ -3855,6 +3857,34 @@ impl<S: Store> CommandLayer<S> {
                 self.generation += 1;
                 Ok((None, Status::UnknownOutcome))
             }
+        }
+    }
+
+    /// The guards of every live write, whatever row or route it comes from, before anything is written (K2's package
+    /// C2; draft). A record under a reserved prefix is written by the row that owns the prefix alone
+    /// ([`reserved_name`]); an undo or a redo writes what its action wrote before. And while a change of the
+    /// customisations is not in force, no other action drops the entry of the layout history that is its way back.
+    fn may_write(&self, adoption: &Adoption) -> Result<(), Error> {
+        let transaction = &adoption.transaction;
+        let writes = || transaction.record.iter().chain(&transaction.records).map(|write| &write.name);
+        if matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
+            for name in writes().filter(|name| !owns_name(transaction, name)) {
+                reserved_name(name)?;
+            }
+        }
+        let Some(action) = self.desk.way_back() else { return Ok(()) };
+        let dropped = match adoption.tree {
+            Tree::LayoutPush(_) => self.layout_redo.contains(&action),
+            Tree::None | Tree::Push { .. } => {
+                let cut = writes().cloned().collect();
+                let stacks = [&self.layout_undo, &self.layout_redo];
+                stacks.into_iter().any(|stack| cut_stack(&self.changes, stack, &cut).contains(&action))
+            }
+            Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => false,
+        };
+        match dropped {
+            true => self.desk.ready(None),
+            false => Ok(()),
         }
     }
 
@@ -5211,8 +5241,9 @@ impl<S: Store> CommandLayer<S> {
     /// analysis (LB7.2). Refused, writing nothing, in this order: no reader (`KN5:input.row_not_built`), Jumble on
     /// (`KN5:input.retained_tool_needs_jumble_off`), a reference of another form (`KN5:input.argument_form`), a record
     /// that is missing or holds no value (`KN2:input.named_object_invalid`), a record at another version
-    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), and
-    /// a block the reader refuses (its error).
+    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), a
+    /// block the reader refuses (its error), and a name that is reserved, which a session from before that may hold
+    /// (`KN5:input.argument_form`; [`reserved_name`]).
     fn load_worksheet(
         &mut self,
         caller: &Caller,
@@ -6443,7 +6474,8 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-/// A record name `workspace.set` and `worksheet.save` refuse: a name under `set/`, which only a `set.save` completion
+/// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
+/// refuse before they read anything: a name under `set/`, which only a `set.save` completion
 /// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
 /// customisation writes ([`crate::customisation`]).
@@ -6460,6 +6492,15 @@ fn reserved_name(name: &str) -> Result<(), Error> {
             Err(Error::new(code::ARGUMENT_FORM, format!("a name under `{prefix}` is reserved; only `{row}` writes it")))
         }
         None => Ok(()),
+    }
+}
+
+/// Whether `transaction` is a write of the row that owns the reserved prefix of record `name` ([`reserved_name`]).
+fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
+    match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
+        Some((_, row)) => transaction.row == row,
+        None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
     }
 }
 
