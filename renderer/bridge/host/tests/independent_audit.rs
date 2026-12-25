@@ -494,6 +494,31 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
             assert!(refused.contains("LG3:capability.grant_mismatch"), "{refused}");
         }
     }
+    // Nor does a new solving session start inside the research folder, by either way in.
+    let before = contents(&res_folder);
+    let inside = res_folder.join("objects/deeper/new");
+    let created = Turns::create(
+        Opening {
+            kernel: kernel.clone(),
+            exact: Box::new(|| c600_shell_host::preload::load_exact(&assets)),
+            folder: &inside,
+            menu_file: &menu_path,
+            overlay: None,
+            disk: None,
+        },
+        c600_shell_host::turns::Puzzle::JumbleOff,
+    );
+    assert!(created.err().expect("refused").contains("LG3:capability.grant_mismatch"));
+    let args = json::object([
+        ("session", s(inside.to_str().unwrap())),
+        ("menu", s(menu_path.to_str().unwrap())),
+        ("confirm", Value::Bool(true)),
+    ]);
+    let request = json::object([("row", s("session.new")), ("args", args)]).canonical();
+    // SAFETY: a live handle and readable bytes.
+    let code = unsafe { c600_shell_host::lifecycle::m6h_lifecycle(run.host, request.as_ptr(), request.len()) };
+    assert_ne!(code, M6H_OK);
+    assert!(contents(&res_folder) == before, "a refused new session changed the research folder");
     // The solving session was not harmed: outside the research folder it opens.
     let free = fresh("p801-free");
     std::fs::rename(&nested, &free).unwrap();

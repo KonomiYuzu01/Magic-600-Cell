@@ -41,7 +41,7 @@ use c600_session::persist::codec::Json as Fp5;
 use c600_session::JournalStore;
 
 use crate::results::{JobRow, Refusal, ResultRow, M6H_JOB_RESEARCH, RESULTS, RESULTS_VERSION, VALUES};
-use crate::{utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
+use crate::{lifecycle, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 const RESEARCH_SUBDIR: &str = "research";
 /// The research folder's file that names the session; no other session has one.
@@ -58,10 +58,9 @@ type Shared = Arc<Mutex<Layer>>;
 // Each opening gets a new block, disjoint from the small solve IDs and exact in JSON.
 static NEXT_OPEN: AtomicU64 = AtomicU64::new(1 << 16);
 
-/// P2's operating-system source replaces the draft source here. This is an ID, never a launch secret.
-fn new_identity() -> String {
-    let draw = || c600_command::token::fresh_epoch(&Default::default());
-    format!("research-{:016x}{:016x}", draw(), draw())
+/// An ID from the operating system's random source, never a launch secret.
+fn new_identity() -> Result<String, Failure> {
+    Ok(format!("research-{}", &lifecycle::id()?[..32]))
 }
 
 /// Check the checksum and profile of the very first frame while holding the lock
@@ -370,7 +369,7 @@ fn load(
         }
         (Held::new(Some(Box::new(FsDisk::new(folder).map_err(|e| (M6H_E_SESSION, e.to_string()))?))), None)
     } else {
-        (Held::new(None), Some(new_identity()))
+        (Held::new(None), Some(new_identity()?))
     };
     let id = match &fresh {
         Some(id) => id.clone(),

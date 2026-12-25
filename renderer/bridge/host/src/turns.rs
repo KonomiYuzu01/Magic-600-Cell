@@ -627,6 +627,7 @@ impl Turns {
         if disk.is_none() && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
             return Err("the session folder is not empty; a run never reuses a session".to_owned());
         }
+        crate::research::outside_research(folder)?;
         let pinned = Pinned::read(exact, menu_file)?;
         let specs = session_specs(overlay, puzzle)?;
         let secret = secret(folder)?;
@@ -696,16 +697,29 @@ impl Turns {
     /// The session whose journal `opening`'s folder holds, at its newest head and in the puzzle that head is in. Its
     /// twists before now are not known here, so its close is checked in the journal form.
     pub fn resume(opening: Opening<'_>) -> Result<Turns, String> {
+        Self::resume_from(opening, None)
+    }
+
+    pub(super) fn resume_from(
+        opening: Opening<'_>,
+        pending: Option<c600_session::command_store::PendingOpen>,
+    ) -> Result<Turns, String> {
         let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
         if !folder.is_dir() {
             return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
         }
         crate::research::outside_research(folder)?;
-        let mut disk = disk_of(disk, folder)?;
-        crate::research::check_solving(disk.as_mut())?;
         let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file)?;
         let secret = secret(folder)?;
-        let store = JournalStore::open(disk).map_err(|error| format!("the journal: {error:?}"))?;
+        let store = match pending {
+            Some(pending) => JournalStore::open_pending(pending),
+            None => {
+                let mut disk = disk_of(disk, folder)?;
+                crate::research::check_solving(disk.as_mut())?;
+                JournalStore::open(disk)
+            }
+        }
+        .map_err(|error| format!("the journal: {error:?}"))?;
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
@@ -777,7 +791,7 @@ impl Turns {
         }
     }
 
-    fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {
+    pub(super) fn layer(&mut self) -> Result<&mut CommandLayer<JournalStore>, String> {
         self.layer.as_mut().ok_or_else(|| "the session is closed".to_owned())
     }
 
@@ -793,6 +807,7 @@ impl Turns {
 
     /// [`Turns::key_down`] of the posted key `ticket`.
     pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
+        self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
@@ -804,6 +819,7 @@ impl Turns {
                 Routed::Refused { row, error } => (row, Value::Null, Err(error)),
                 _ => {
                     let moved = self.reconcile(None);
+                    self.sync_mode()?;
                     return Ok(if moved { Press::Other } else { Press::None });
                 }
             };
@@ -811,6 +827,7 @@ impl Turns {
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
         let input = Some(KeyInput { chord: text.to_owned(), repeat, ticket });
         let moved = self.reconcile(Some(Sent { source: Source::Key, input, row, args, answer }));
+        self.sync_mode()?;
         Ok(match (twist, committed) {
             (true, true) => {
                 self.read_ahead(&previous);
@@ -950,6 +967,35 @@ impl Turns {
             steps.push(step);
         }
         steps
+    }
+
+    /// Publish the mode and bindings together before the next input, including
+    /// the next key in the same worker batch. Preserve custom chords and grips.
+    fn sync_mode(&mut self) -> Result<(), String> {
+        let puzzle = if self.at.revision.mode == c600_command::layer::JUMBLE_ON_MODE {
+            Puzzle::JumbleOn
+        } else {
+            Puzzle::JumbleOff
+        };
+        if puzzle == self.puzzle {
+            return Ok(());
+        }
+        let mut specs = self.specs.clone();
+        for spec in specs.iter_mut().filter(|s| s.command == self.puzzle.twist_row()) {
+            spec.command = puzzle.twist_row().to_owned();
+            for (name, _) in &mut spec.args {
+                if name == self.puzzle.binding_field() {
+                    *name = puzzle.binding_field().to_owned();
+                }
+            }
+            spec.args.retain(|(name, _)| name != "revision");
+            if puzzle == Puzzle::JumbleOn {
+                spec.args.push(("revision".to_owned(), Arg::Revision));
+            }
+        }
+        self.rebind(specs)?;
+        self.puzzle = puzzle;
+        Ok(())
     }
 
     /// Binds the keys of `specs` in the one key map that the router and the shell share. A map that is refused changes
@@ -1350,6 +1396,7 @@ impl Turns {
         let answer = self.shell.invoke(layer, row, args.clone());
         let row = row.to_owned();
         self.reconcile(Some(Sent { source: Source::Invoke, input: None, row, args, answer: answer.clone() }));
+        self.sync_mode()?;
         answer.map_err(|error| format!("{}: {}", error.code, error.detail))
     }
 
@@ -1408,7 +1455,7 @@ impl Turns {
             layer.run_jobs();
         }
         self.reconcile(None);
-        Ok(())
+        self.sync_mode()
     }
 
     /// The pending preview while it is fresh, built and not yet ended (`ready` or `presented`) at the layer's state
@@ -1594,3 +1641,31 @@ impl Turns {
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn refused_mode_rebind_keeps_the_puzzle_and_router_together() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let assets = repo.join("assets");
+    let folder = std::env::current_exe().unwrap().with_file_name(format!("mode-bind-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let mut turns = Turns::open(
+        Arc::new(Kernel::load(&assets).unwrap()),
+        &assets,
+        &folder,
+        &repo.join("research/jumbling/fixtures/wj-I_a.json"),
+        Puzzle::JumbleOff,
+    )
+    .unwrap();
+    // Force the candidate map to fail validation with a duplicated chord.
+    let original = turns.router.keymap().specs().to_vec();
+    turns.specs.push(original[0].clone());
+    let source = turns.specs.clone();
+    let revision = turns.revision_ref().unwrap();
+    let error = turns.invoke("jumble.on", json::object([("revision", revision)])).unwrap_err();
+    assert!(error.contains("key map"), "{error}");
+    assert_eq!(turns.puzzle(), Puzzle::JumbleOff);
+    assert_eq!(turns.bindings(), source);
+    assert_eq!(turns.router.keymap().specs(), original);
+    drop(turns);
+    std::fs::remove_dir_all(folder).unwrap();
+}
