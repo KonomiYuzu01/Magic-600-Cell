@@ -1207,7 +1207,8 @@ fn a_repair_is_the_layers_preview_and_commits_only_whole() {
     assert!(repair > before, "{repair} follows {before}");
     let state = run.state();
     assert_eq!(number(&state, &["preview"]) as u64, repair);
-    assert_eq!(member(&state, &["origin", "kind"]).as_str(), Some("repair"));
+    // Three turns of one cap are no row of a repair list, so their origin is the solver's own word.
+    assert_eq!(member(&state, &["origin", "kind"]).as_str(), Some("typed"));
     let cut = json::object([("preview", Value::Int(repair as i64)), ("first", Value::Int(2))]);
     let refusal = run.invoke("operation.preview", &json::object([("draft", json::object([("part", cut)]))]));
     let refused_cut = match &refusal {
