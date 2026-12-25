@@ -392,7 +392,7 @@ class RustPackagesTests(unittest.TestCase):
         # A member whose name starts like another's is told apart, and each package is named once.
         self.assertEqual(rh.rust_packages(["rust/c600-jumble-tool/src/a.rs", "rust/c600-jumble/src/b.rs",
                                            "rust/c600-jumble/tests/c.rs", "server.py"]),
-                         ["c600-jumble", "c600-jumble-tool"])
+                         ["c600-docs", "c600-jumble", "c600-jumble-tool"])  # c600-docs reads jumble-tool's sources
         self.assertEqual(rh.rust_packages(["rust/c600-ir/README.md"]), ["c600-ir"])
 
     def test_a_workspace_file_runs_the_whole_workspace(self):
@@ -536,9 +536,105 @@ class OutsideInputTests(unittest.TestCase):
         linked = rh.linked_crates()
         self.assertIn("rust/c600-command/", linked)
         self.assertNotIn("rust/c600-migrate/", linked)
-        # c600-migrate alone compiles core.py in, and renderer/bridge does not build it.
-        self.assertEqual(self.packages("core.py"), ["c600-migrate"])
+        # c600-migrate compiles core.py in, and renderer/bridge does not build it.
+        self.assertIn("c600-migrate", self.packages("core.py"))
         self.assertFalse(self.bridge("core.py"))
+
+    def test_paths_named_in_compiled_in_data_count(self):
+        for path in ("docs/architecture/1.0/language/claim-matrix/matrix.json", "research/jumbling/sim/kernel.py",
+                     "research/jumbling/restoration/18-tail-completion/results/d1-tail/steps.json"):
+            with self.subTest(path=path):
+                self.assertLessEqual({"c600-archive", "c600-research"}, set(self.packages(path)))
+
+    def test_what_python_started_by_a_rust_test_imports_counts(self):
+        for path in ("renderer/shell/build_product.py", "renderer/shell/build_shell.py",
+                     "renderer/acceptance/prepare_host.py"):
+            with self.subTest(path=path):
+                self.assertIn("c600-overlay", self.packages(path))
+
+    def test_the_snippet_table_holds_every_rust_source_that_starts_python(self):
+        starts = re.compile(r'Command::new\(\s*&?\s*"?[\w.]*python')
+        found = {source.relative_to(ROOT).as_posix()
+                 for tree in ("rust", "renderer/bridge") for source in (ROOT / tree).rglob("*.rs")
+                 if not {"vendor", "target"} & set(source.parts) and starts.search(source.read_text(encoding="utf-8"))}
+        self.assertEqual(found, set(rh._PYTHON_SNIPPETS))
+        for source, scripts in rh._PYTHON_SNIPPETS.items():
+            for path in (source, *scripts):
+                self.assertTrue((ROOT / path).is_file(), path)
+
+    def test_a_file_that_another_crate_takes_in_selects_that_crate_too(self):
+        for path, crates in (("rust/c600-check/tests/support/json.rs", {"c600-check", "c600-run"}),
+                             ("rust/c600-session/tests/walk/mod.rs", {"c600-session"})):
+            with self.subTest(path=path):
+                self.assertLessEqual(crates, set(self.packages(path)))
+        self.assertTrue(self.bridge("renderer/bridge/tests/common/mod.rs"))
+
+    def test_each_form_of_a_read(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            _write_workspace(root, {
+                "Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+                "a/Cargo.toml": '[package]\nname = "a"\n', "b/Cargo.toml": '[package]\nname = "b"\n',
+                "a/src/lib.rs": 'fn f() { format!("data/formatted/x-{n}.json"); "data/m/MANIFEST.json"; }\n'
+                                'const R: &str = r#"data/raw.json"#;\ninclude!("../../../data/code.rs");\n',
+                "a/support/s.rs": 'const B: &str = include_str!("beside.txt");\n',
+                "b/src/lib.rs": '#[path = "../../a/support/s.rs"]\nmod s;\n',
+            })
+            (root / "data").mkdir()
+            (root / "data" / "code.rs").write_text("", encoding="utf-8")
+            for path in ("data/formatted/x-1.json", "data/m/listed.bin", "data/raw.json", "data/code.rs"):
+                with self.subTest(path=path):
+                    self.assertEqual(rh.rust_packages([path], root), ["a"])
+            self.assertEqual(rh.rust_packages(["rust/a/support/beside.txt"], root), ["a", "b"])
+
+    def test_the_bridge_reaches_a_crate_through_another(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, text in {
+                    "renderer/bridge/Cargo.toml": '[dependencies]\na = { path = "../../rust/a" }\n',
+                    "renderer/bridge/src/lib.rs": "", "rust/a/Cargo.toml": '[dependencies]\nb = { path = "../b" }\n',
+                    "rust/a/src/lib.rs": "", "rust/b/Cargo.toml": "",
+                    "rust/b/src/lib.rs": 'const P: &str = "data/b.json";\n'}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text, encoding="utf-8")
+            self.assertTrue(rh.bridge_reads(["data/b.json"], root))
+            self.assertFalse(rh.bridge_reads(["data/other.json"], root))
+
+    def test_what_cannot_be_read_selects_everything_and_says_why(self):
+        member = {"rust/a/": {"name": "a", "dependencies": []}}
+        good = {"rust/a/Cargo.toml": b"", "rust/a/src/lib.rs": b"", "renderer/bridge/Cargo.toml": b"",
+                "renderer/bridge/src/lib.rs": b""}
+        for case, files, why in (
+                ("not UTF-8", good | {"rust/a/src/lib.rs": b"\xff"}, "cannot be read"),
+                ("a source that is taken in and missing", good | {"rust/a/src/lib.rs": b'#[path = "no.rs"] mod no;'},
+                 "cannot be read"),
+                ("no tree", {}, "is missing"),
+                ("a reader outside every member", good | {"rust/stray/x.rs": b'const P: &str = "data/a.json";'},
+                 "in no member")):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name, data in files.items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_bytes(data)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertIsNone(rh.rust_packages(["data/a.json"], root, member))
+                self.assertEqual(len(said.getvalue().splitlines()), 1)
+                self.assertIn(why, said.getvalue())
+        for case, manifest in (("an unreadable manifest", b"\xff"), ("a missing manifest", None)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name, data in (good | {"rust/a/src/lib.rs": b'const P: &str = "data/a.json";'}).items():
+                    (root / name).parent.mkdir(parents=True, exist_ok=True)
+                    (root / name).write_bytes(data)
+                (root / "renderer/bridge/Cargo.toml").write_bytes(b'[dependencies]\nz = { path = "../../rust/z" }\n')
+                if manifest is not None:
+                    (root / "rust/z").mkdir()
+                    (root / "rust/z/Cargo.toml").write_bytes(manifest)
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertTrue(rh.bridge_reads(["data/a.json"], root))
+                    # Cargo cannot list such a workspace either.
+                    self.assertIsNone(rh.rust_packages(["data/a.json"], root))
+                self.assertEqual(len(said.getvalue().splitlines()), 2)
 
     def test_the_folder_of_one_segment_that_counts_whole_is_there(self):
         for folder in rh._WHOLE_FOLDERS:

@@ -22,11 +22,12 @@
 # - The fast tier runs on every pull request and should finish in about 10 to 15 minutes.
 #   `cargo test` runs only for the workspace members that hold a changed file, or the whole
 #   workspace when a file of the workspace itself changes (rust/Cargo.toml, rust/Cargo.lock,
-#   rust/.cargo/, rust/vendor/ and the like). A changed file outside rust/ that a member
-#   compiles in or reads when it runs selects that member and, unless only its own tests read
-#   it, its dependents; these reads are derived from the Rust sources. A change outside rust/
-#   that no member reads runs no cargo test, and neither does a pull request of only Markdown
-#   in the documentation trees. The selected crates are cut into time-balanced parallel shards
+#   rust/.cargo/, rust/vendor/ and the like). A changed file that a member is seen to read, and
+#   that is not its own, selects that member and, unless only its own tests read it, its
+#   dependents. The reads are derived from the sources (tools/ci/run_headless.py says which
+#   forms); a path put together from variables is not seen, and the full tier on main catches
+#   that after the merge. A change outside rust/ with no such reader runs no cargo test, and
+#   neither does a pull request of only Markdown in the documentation trees. The selected crates are cut into time-balanced parallel shards
 #   from tools/ci/linux_rust_timings.json (one runner for one or two small crates; five runners
 #   for the whole workspace, splitting long crates by their targets and cutting `kn6_s14` with a
 #   test-name filter and its exact `--skip` complement so unit tests, doc tests and every
