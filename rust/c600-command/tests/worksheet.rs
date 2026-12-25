@@ -587,6 +587,29 @@ fn a_reopened_layer_replays_work_sheet_saves_and_reuses() {
     assert!(completed(&reopened.load("sheet")));
 }
 
+/// A session from before a prefix was reserved may hold a saved sheet under it. The sheet stays there to be read, and a
+/// reuse, which would write the name again, is refused before anything is written, as a save under the name is.
+#[test]
+fn a_sheet_under_a_reserved_name_is_not_written_again() {
+    let mut old = fixture();
+    let drafted = sheet([&[1], &[2], &[3]], vec![piece("piece", 9)]);
+    assert!(completed(&old.write("draft", drafted.to_payload(), "block")));
+    assert!(completed(&old.save("draft", "old/sheet")));
+    for name in ["overlay/change", "overlay/sheet", "set/sheet"] {
+        let mut store = old.layer.store().clone();
+        for write in store.log.iter_mut().filter_map(|t| t.record.as_mut()).filter(|write| write.name == "old/sheet") {
+            write.name = name.into();
+        }
+        let layer = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        assert_eq!(layer.recovery(), None, "{name}");
+        let mut f = with_reader(layer, true);
+        let version = f.layer.records()[name].version;
+        f.refused(WORKSHEET_LOAD_ROW, load_args(name, version), code::ARGUMENT_FORM, name);
+        f.refused(WORKSHEET_SAVE_ROW, save_args(record("draft"), text(name)), code::ARGUMENT_FORM, name);
+        assert_eq!(f.sheet(name).phases, drafted.phases);
+        assert!(committed(&f.step(Direction::Undo)), "the older write is undone as any other");
+    }
+}
 /// LB7.2, LB2 and U2-065, U3-102, U5-055, U6-040 (draft): `worksheet.compare` analyses the saved sheet's complete
 /// operation afresh from the head, as one job on the exclusive lane whose completion is a query: the analysis reports
 /// what a fresh preview of the same word reports, with LB2's exact gains and losses, the positions whose home piece the
