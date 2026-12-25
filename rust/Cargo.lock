@@ -59,6 +59,7 @@ dependencies = [
  "c600-digest",
  "c600-jumble",
  "c600-kernel",
+ "c600-names",
  "c600-run",
 ]
 
