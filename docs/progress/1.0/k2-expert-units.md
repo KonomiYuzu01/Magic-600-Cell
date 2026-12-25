@@ -49,13 +49,17 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
 
 **How the whole solve is measured (draft).**
 
-1. The agent itself plays one orbit of each frame group from scrambled to exactly solved, and the longest one: for instance O33 (no frame),
-   O25 (two), O17 (five), O06 (ten), O34 (sixty) and O10.
-2. For the other orbits the driver repeats the inputs that the agent has shown, with the agent's own scripts. Every start and every commit
-   stays an input of its own. When anything differs from what was shown, it stops and the agent takes over.
+1. The agent plays the whole solve itself. Every start of a script and every commit is an input of its own, made after the agent has seen the
+   preview that the commit applies. The driver never repeats an input for it: a repeated input could no longer mean what it meant when it was
+   shown, and the decision to commit would not be the solver's.
+2. What it learned on one orbit it carries to the next inside the program, with its own scripts, keys and layouts. The report gives the
+   number of inputs and the time for every orbit, so that it shows whether this grows easier.
 3. The run ends with the whole puzzle exactly solved, checked on all 259,800 stickers.
 4. The total time is a person's time for every input, for reading every preview once, for the plan and for writing and correcting the
    scripts, plus the measured waits. It is labelled "played by an agent, timed by a model of a person".
+
+If the measured number of turns turns out to be more than a run can carry, the owner is asked together with the one estimate. Until then
+nothing is shortened. (An earlier draft let the driver repeat shown inputs on the other orbits. It was dropped on 24 December 2026.)
 
 **Pass (owner, 24 December 2026).** All three, on one played solve:
 
@@ -67,6 +71,26 @@ corrections. The stage 03 checker replayed both to the identity on all 259,800 s
 
 The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a milder one (90%, 4,500 commits, 300 hours).
 
+**How the three numbers are counted (draft).** The integrator's reading, after the design of the checker. Where two readings were possible, the
+stricter one stands.
+
+1. A factor is what the reference counts: one conjugated three-cycle, also one that sets its frames, or one frame correction (a pair, a triple
+   or the end of the buffers). A correction that is built from several cycles is one factor. The kinds are fixed in writing before the run.
+2. The checker finds the factors in the words that were applied, each with its whole effect on all stickers. It takes no count from the solver.
+   Where a word can be divided in more than one way, the 95% must hold for every one of them. If that cannot be shown, the answer is "not
+   provable", which is not a pass.
+3. A script prepared a factor when the whole factor lies in the output of a program of the solver's own, and the record ties that run, its
+   output, the preview and the commit together. A fork of a built-in tool counts within the first point of the boundary and is listed apart. A
+   word that was typed, recorded or imported, or whose origin is not known, is handwork.
+4. The 95% must hold twice: over everything that was applied, given-up branches included, and over the branch that ends at the solved puzzle.
+   So neither discarded script work nor discarded handwork improves the number.
+5. A commit is every new step that the history of moves stores after the start: a batch, a correction, a direct twist, a partial undo, and also
+   one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
+6. A direct twist has no preview before it: the input itself names the grip and the turn, and the window shows the state after it. The same holds
+   for the key that applies a saved macro at once. Both are commits by hand, and twists by hand that make up a factor are a factor by hand.
+7. The time is a range and not one number. Its upper end counts against the 100 hours, and only if the model also met the part of the owner's
+   stretch that it was not fitted to. Time that the evidence cannot bound makes the answer "not provable".
+
 - For comparison: factor by factor, the owner's upper bound of 3,000 hours leaves 122 seconds for each of 88,352 factors.
 - How the 100 hours are made up, as a calculation and not a measurement: 900 commits at 90 seconds are 22.5 hours; plan, scripts and the ends
   of 35 orbits at one hour each on average are 35 hours; the rest is reserve for waits, wrong turns and reading.
@@ -74,8 +98,25 @@ The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a mil
 
 **Needed first.** A test on the real host that one script can prepare a preview with 100 and with 500 factors inside the step, memory and
 recipe limits, with its time; and that a session with a whole solve can be saved, resumed and exported. The legacy log form ends at 2,000,000
-twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists. Until that test, the thresholds
-are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes a threshold.
+twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists.
+
+- **100 factors a preview are not enough.** Packed orbit by orbit, the reference then needs 917 commits, before any correction or direct turn.
+  A script has to prepare about 150 or more at a time. Calculated from `restore-summary.json` of the round 11 schedule, with the average
+  length of each orbit's factors (the second state differs by at most one commit):
+
+  | Factors in one preview, at most | Commits, if a preview is one typed word (at most 100,000 turns) | Commits, if it is a recipe |
+  | --- | --- | --- |
+  | 100 | 917 | 913 |
+  | 150 | 630 | 618 |
+  | 200 | 495 | 471 |
+  | 300 | 364 | 325 |
+  | 500 | 254 | 200 |
+
+- The lengths differ much: a factor of O28 has 1,595 turns on average, one of O20 has 61. On O28 not even 100 factors fit into one word. The
+  test therefore uses the real lengths of the longest and the shortest orbits, and not an average of the whole.
+
+Until that test, the thresholds are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes
+a threshold.
 
 ## 3. EJ: the jumbling puzzle
 
@@ -114,6 +155,15 @@ into mathematics with 600 Cell Script and views drawn from it, and reach a resul
 5. came out of the program: the chain from view to conjecture to check can be repeated in the window;
 6. is judged by two models that did not find it, each on its own first. A computation settles a difference.
 
+How points 1 to 3 are checked (draft):
+
+- The result is handed in as one sealed record: the text, the conditions and the statement as a program in 600 Cell Script, with the views, the
+  question and the report that belong to it. After the hidden states are opened nothing in it changes, and there is no second try on them.
+- The program answers two things for a state: whether the conditions hold, and whether the statement does. The checker finds the height and the
+  class of the state itself. Fewer than three hidden states that meet the conditions is "not covered", which is not a pass.
+- A counterexample need not occur in a hidden state. For this form, the rule that it ends was written down first and held on at least three
+  states that the agent had seen, and the checker verifies the counterexample exactly.
+
 A result that is already in the repository's research record is reported as found again and passes only with something added to it. The unit
 also reports how far the program carried the work: which step the program did, which the person did, and which was not possible.
 
@@ -124,10 +174,13 @@ This is research inside the solver runs only. The owner stopped the research lin
 - **Views drawn by scripts become a requirement.** Package C4 as designed lets a script show one whole number in a panel. EJ needs points,
   lines, labels, colour by an exact quantity, and a link from a mark to its piece or cap. This is a new package, **V1**, designed next and
   built before run 1. It adds to C4 and does not replace it.
-- **The driver gets long units**: a planning phase, many hours, a pause and a continuation, and the repeating of shown inputs. Its present
-  limits of 15 to 60 minutes fit M1 to M11 only.
-- **Three small tests come before more is built on them**: how many factors one preview can hold, a script that draws points and lines on
-  the canvas, and the driver on the real window for one short task.
+- **The driver gets long units**: a planning phase, many hours, a pause and a continuation. Its present limits of 15 to 60 minutes fit M1 to
+  M11 only. The solver sees the window as pictures and acts with keyboard and pointer, as a person does.
+- **Four small tests come before more is built on them**: how many factors one preview can hold; a session with a whole solve that is closed,
+  resumed, exported and replayed; a script that draws points and lines on the canvas; and the driver on the real window for one short task.
 - **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
 - **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes.
 - The checker needs the hidden states, the height 8 start and the time model.
+- **The program records a run for the checker.** The history alone cannot tell which program made a word, which input led to a commit, or what
+  the window showed at that moment. A switch that is off in ordinary use writes these down: inputs, runs and their outputs, previews, commits and
+  what was visible. Nothing of it reaches the solver.

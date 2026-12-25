@@ -57,29 +57,32 @@ class SelectChecksTests(unittest.TestCase):
             return {c[0] for c in self.mode(changed)[2] if c[0] in rh.HEAVY_AREAS}
         ffi, core, looklab = "tests/test_render_ffi.py", "renderer/core/check_core.py", "tools/looklab/check.py"
         path_b, build = "tests/test_path_b_import.py", "tests/test_language_package_build.py"
-        rust = {"tests/test_language_rust.py", ffi, path_b, build}
+        k2 = "tests/test_k2_fixtures.py"
+        rust = {"tests/test_language_rust.py", ffi, path_b, build, k2}
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
         j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab, path_b, build}
+                                    looklab, path_b, build, k2}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
         self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
-        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b})
+        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b, k2})
         # The path B driver also follows the 0.4 engine's session modules and the frozen reader.
         self.assertEqual(heavy(["session.py"]), {path_b})
         self.assertEqual(heavy(["docs/architecture/1.0/language/format-packet/check_vectors.py"]), {path_b})
-        self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core})
+        self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core, k2})
         self.assertEqual(heavy(["tests/test_jumbling_x1_witness.py"]), {"tests/test_jumbling_x1_witness.py"})
         self.assertEqual(heavy(["docs/progress/1.0/jumbling-midstage.md"]), {"tests/test_jumbling_word_check.py"})
         self.assertEqual(heavy(["rusty/a.rs", "core.pyx"]), set())
         # The renderer's two native halves and LookLab follow their own trees and the inputs they read.
-        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi})
+        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi, k2})
         self.assertEqual(heavy(["renderer/core/include/sa2_interop.h"]), {ffi, core})
         self.assertEqual(heavy(["renderer/core/src/interop.cpp"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-wj/ref_x.json"]), {core})
         self.assertEqual(heavy(["work/experiments/renderer-sb/cameras.json"]), {core, looklab})
         self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
-        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab})
+        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab, k2})
+        self.assertEqual(heavy(["renderer/shell/k2_reference/fixtures.py"]), {k2})
+        self.assertEqual(heavy(["tools/looklab/data/design/command-labels.json"]), {looklab, k2})
         self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
 
     def test_heavy_checks_are_listed_and_not_light(self):
