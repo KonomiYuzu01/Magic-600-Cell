@@ -608,6 +608,8 @@ class OutsideInputTests(unittest.TestCase):
                 ("not UTF-8", good | {"rust/a/src/lib.rs": b"\xff"}, "cannot be read"),
                 ("a source that is taken in and missing", good | {"rust/a/src/lib.rs": b'#[path = "no.rs"] mod no;'},
                  "cannot be read"),
+                ("Python that cannot be parsed", good | {"rust/a/src/lib.rs": b'const P: &str = "tools/x.py";',
+                                                         "tools/x.py": b"def (\n"}, "not Python"),
                 ("no tree", {}, "is missing"),
                 ("a reader outside every member", good | {"rust/stray/x.rs": b'const P: &str = "data/a.json";'},
                  "in no member")):
@@ -620,7 +622,8 @@ class OutsideInputTests(unittest.TestCase):
                     self.assertIsNone(rh.rust_packages(["data/a.json"], root, member))
                 self.assertEqual(len(said.getvalue().splitlines()), 1)
                 self.assertIn(why, said.getvalue())
-        for case, manifest in (("an unreadable manifest", b"\xff"), ("a missing manifest", None)):
+        for case, manifest in (("an unreadable manifest", b"\xff"), ("a manifest that is not TOML", b"[x"),
+                               ("a missing manifest", None)):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 for name, data in (good | {"rust/a/src/lib.rs": b'const P: &str = "data/a.json";'}).items():
@@ -635,6 +638,22 @@ class OutsideInputTests(unittest.TestCase):
                     # Cargo cannot list such a workspace either.
                     self.assertIsNone(rh.rust_packages(["data/a.json"], root))
                 self.assertEqual(len(said.getvalue().splitlines()), 2)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, data in good.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            listing = os.scandir
+
+            def scandir(path="."):
+                if Path(path).name == "src":
+                    raise PermissionError(13, "no access", str(path))
+                return listing(path)
+
+            with (mock.patch.object(os, "scandir", scandir),
+                  contextlib.redirect_stderr(io.StringIO()) as said):
+                self.assertIsNone(rh.rust_packages(["data/a.json"], root, member))
+            self.assertEqual(len(said.getvalue().splitlines()), 1)
 
     def test_the_folder_of_one_segment_that_counts_whole_is_there(self):
         for folder in rh._WHOLE_FOLDERS:
