@@ -8,17 +8,20 @@
 
 use std::collections::BTreeMap;
 
+use c600_digest::sha256_hex;
 use c600_jumble::corrections;
 use c600_jumble::levels::{Base, Partial as Exact, ReachKind};
-use c600_jumble::model::NP;
+use c600_jumble::model::{NP, POLES};
 use c600_jumble::nu;
 use c600_jumble::observe::{self, cuts, Batch, Rows, Scope};
-use c600_jumble::state::State;
+use c600_jumble::state::{Pose, State};
 use c600_jumble::twist::Twist;
 use c600_jumble::Context as Engine;
-use c600_kernel::json::Value;
+use c600_kernel::json::{self, Value};
+use c600_kernel::{IdentityBlock, Puzzle};
 
-use super::{seam_table, Missing};
+use super::contacts::{self, Contact};
+use super::Missing;
 use crate::crosswalk::{self, Catalogue, Correction, CoverTable, NuObservation, ReleaseLog, RepairList};
 use crate::error::Error;
 use crate::pick::Partial;
@@ -224,68 +227,28 @@ pub struct RimMap {
     pub heights: HeightCounts,
 }
 
-/// J07's rim map of `state`: `rim_summary` over all 600 caps, `seam_facts` of scope `all` run as `batch` for total N,
-/// and `heights` for X5's counts. Caps keep the engine's cap-ID order; there is no sort, cap rank or helpful-twist
-/// field. Total N is undefined unless the seam batch completed (J08's [`seam_table`]), and `grip_n` unless every cap
-/// was classified. `eval_budget` bounds each classification. The state is read, never changed.
+/// J07's rim map of `state`: `rim_summary` over all 600 caps, `seam_facts` of scope `all` with `Rows::None` run as
+/// `batch` for total N, and `heights` for X5's counts. Caps keep the engine's cap-ID order; there is no sort, cap rank
+/// or helpful-twist field. Total N is undefined unless the seam batch completed, and `grip_n` unless every cap was
+/// classified. `eval_budget` bounds each classification. The state is read, never changed.
 pub fn rim_map(engine: &Engine, state: &mut State, batch: &Batch, eval_budget: Option<u64>) -> Result<RimMap, Missing> {
     const ROW: &str = "J07";
+    if batch.chunk == 0 {
+        return Err(Missing::Malformed { row: ROW, field: "chunk" });
+    }
     let input = state.digest(engine);
-    let summary = cuts::rim_summary(engine, state, None, eval_budget).map_err(Missing::Engine)?;
-    completed(&summary, ROW, "ok")?;
-    if text(&summary, ROW, "digest")? != input {
-        return Err(Missing::Malformed { row: ROW, field: "digest" });
-    }
-    let mut caps = Vec::new();
-    for row in array(&summary, ROW, "rows")? {
-        let blocked = match field(row, ROW, "blocked")? {
-            Value::Null => None,
-            Value::Bool(b) => Some(*b),
-            _ => return Err(Missing::Malformed { row: ROW, field: "blocked" }),
-        };
-        let rim = match opt_int(row, ROW, "N_c")? {
-            None => None,
-            Some(n) => Some(RimCounts {
-                n,
-                inside: int(row, ROW, "In_c")?,
-                outside: int(row, ROW, "Out_c")?,
-                aligned: int(row, ROW, "A_c")?,
-                floor: int(row, ROW, "F_c")?,
-                at_floor: match field(row, ROW, "at_floor")? {
-                    Value::Bool(b) => *b,
-                    _ => return Err(Missing::Malformed { row: ROW, field: "at_floor" }),
-                },
-            }),
-        };
-        caps.push(CapRim {
-            cap: id(field(row, ROW, "cap")?, ROW, "cap", c600_jumble::model::POLES)?,
-            status: text(row, ROW, "status")?.to_owned(),
-            blocked,
-            rim,
-            undefined: opt_text(row, ROW, "undefined")?,
-        });
-    }
-    if caps.len() != c600_jumble::model::POLES || caps.iter().zip(0u32..).any(|(cap, c)| cap.cap != c) {
-        return Err(Missing::Malformed { row: ROW, field: "rows" });
-    }
-    let grip_n = match (opt_int(&summary, ROW, "grip_n")?, opt_text(&summary, ROW, "grip_n_undefined")?) {
-        (Some(n), None) => Partial::Total(n),
-        (None, Some(reason)) => Partial::Undefined(reason),
-        _ => return Err(Missing::Malformed { row: ROW, field: "grip_n" }),
+    let (caps, _rim_complete, _uncertain, grip_n) = read_rim_summary(engine, state, &input, eval_budget)?;
+    let facts =
+        observe::seam_facts(engine, state, Scope::All, batch, Rows::None, eval_budget).map_err(Missing::Engine)?;
+    let total_n = match parse_seams(&facts)? {
+        Some(seams) => match seams.totals {
+            Some(totals) => Partial::Total(totals.total_n),
+            None => Partial::Undefined("the enumeration stopped before full coverage".to_owned()),
+        },
+        None => Partial::Undefined("the enumeration stopped before full coverage".to_owned()),
     };
-    let facts = observe::seam_facts(engine, state, Scope::All, batch, Rows::Mismatched, eval_budget)
-        .map_err(Missing::Engine)?;
-    let total_n = seam_table(&facts).ok_or(Missing::Malformed { row: ROW, field: "seam_facts" })?.total();
-    let heights = observe::heights(engine, state).map_err(Missing::Engine)?;
-    let counts = field(&heights, ROW, "height_counts")?
-        .as_object()
-        .ok_or(Missing::Malformed { row: ROW, field: "height_counts" })?;
-    let mut bins = Vec::new();
-    for (key, value) in counts.iter().filter(|(key, _)| key.as_str() != "max_above_6") {
-        bins.push((key.clone(), value.as_i64().ok_or(Missing::Malformed { row: ROW, field: "height_counts" })?));
-    }
-    let max_above_6 = opt_int(field(&heights, ROW, "height_counts")?, ROW, "max_above_6")?;
-    Ok(RimMap { input, caps, grip_n, total_n, heights: HeightCounts { bins, max_above_6 } })
+    let (heights, _off, _phi, _max_left, _lattice_key) = read_heights(engine, state)?;
+    Ok(RimMap { input, caps, grip_n, total_n, heights })
 }
 
 // --------------------------------------------------------------------------------------- J09: covers, repair
@@ -541,5 +504,598 @@ pub fn predicted(
             Partial::Total(sums.map(|((&v, d), &m)| (v + d).rem_euclid(m)).collect())
         }
         other => other,
+    })
+}
+
+// --------------------------------------------------------------------------------------- live observations (P7-02)
+
+/// The form version of [`LiveObservation`].
+pub const LIVE_FORM: &str = "magic600-jumble-observation/1";
+
+/// Whether `seam_facts(Scope::All, Rows::None)` completed or stopped under its budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadStatus {
+    Complete,
+    CutOff,
+}
+
+/// Complete seam totals from `seam_facts(Scope::All, Rows::None)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeamTotals {
+    pub total_n: u64,
+    pub on_grip: u64,
+    pub off_grip: u64,
+    pub aligned: u64,
+}
+
+/// Seam-facts summary: `totals` is `Some` only when `status == ReadStatus::Complete`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeamSummary {
+    pub status: ReadStatus,
+    pub processed: u64,
+    pub cells: u64,
+    pub domains: u64,
+    pub chunks: u64,
+    pub totals: Option<SeamTotals>,
+}
+
+/// Named cap's exact reading, present only when the caller supplied a cap (`0..600`); never defaulted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedCapSummary {
+    pub cap: u32,
+    pub status: String,
+    pub blocked: Option<bool>,
+    pub rim: Option<RimCounts>,
+    pub on_cap: Option<u64>,
+    pub off_cap: Option<u64>,
+    pub undefined: Option<String>,
+}
+
+/// Per-pose style row in engine pose-index order (`0..state.poses().len()`), identity at index 0 included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PoseStyleRow {
+    pub kidx: Option<u16>,
+    pub domain: u32,
+    pub heights: [i64; 2],
+    pub branches: [i64; 2],
+    pub count: u64,
+    pub height_step: u8,
+    pub contact_class: Option<u8>,
+}
+
+impl PoseStyleRow {
+    pub fn on_lattice(&self) -> bool {
+        self.kidx.is_some()
+    }
+}
+
+/// Domain contact graph and DSatur contact classes (ADR-D02.21), indexed into [`LiveObservation::domains`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContactSummary {
+    pub edges: Vec<Contact>,
+    pub classes: Vec<u8>,
+    pub class_count: u8,
+    pub overflow: u32,
+    pub seam_faces: u64,
+    pub planes: u64,
+    pub tests: u64,
+}
+
+/// One compact, canonical observation payload of a live `c600_jumble::state::State` (P7-02).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveObservation {
+    pub form: String,
+    pub identity: IdentityBlock,
+    pub state_digest: String,
+    pub pose_ids_digest: String,
+    pub pose_lattice_digest: String,
+    pub named_cap: Option<u32>,
+    pub complete: bool,
+    pub on_lattice: bool,
+    pub off_lattice: u64,
+    pub heights: HeightCounts,
+    pub max_left_height: i64,
+    pub phi: i64,
+    pub seams: SeamSummary,
+    pub named_cap_summary: Option<NamedCapSummary>,
+    pub caps: Vec<CapRim>,
+    pub rim_complete: bool,
+    pub uncertain_caps: u64,
+    pub grip_n: Partial<i64>,
+    pub lattice_key: String,
+    pub domains: Vec<String>,
+    pub lattice_domain: u32,
+    pub poses: Vec<PoseStyleRow>,
+    pub pose_ids: Vec<u32>,
+    pub contacts: Option<ContactSummary>,
+}
+
+fn nonneg(answer: &Value, name: &'static str) -> Result<u64, Missing> {
+    u64::try_from(int(answer, "J07", name)?).map_err(|_| Missing::Malformed { row: "J07", field: name })
+}
+
+fn bool_field(answer: &Value, name: &'static str) -> Result<bool, Missing> {
+    match field(answer, "J07", name)? {
+        Value::Bool(b) => Ok(*b),
+        _ => Err(Missing::Malformed { row: "J07", field: name }),
+    }
+}
+
+fn read_rim_summary(
+    engine: &Engine,
+    state: &mut State,
+    input: &str,
+    eval_budget: Option<u64>,
+) -> Result<(Vec<CapRim>, bool, u64, Partial<i64>), Missing> {
+    const ROW: &str = "J07";
+    let summary = cuts::rim_summary(engine, state, None, eval_budget).map_err(Missing::Engine)?;
+    completed(&summary, ROW, "ok")?;
+    if text(&summary, ROW, "digest")? != input {
+        return Err(Missing::Malformed { row: ROW, field: "digest" });
+    }
+    let mut caps = Vec::with_capacity(POLES);
+    for row in array(&summary, ROW, "rows")? {
+        let status = text(row, ROW, "status")?.to_owned();
+        let blocked = match field(row, ROW, "blocked")? {
+            Value::Null => None,
+            Value::Bool(b) => Some(*b),
+            _ => return Err(Missing::Malformed { row: ROW, field: "blocked" }),
+        };
+        let rim = match opt_int(row, ROW, "N_c")? {
+            None => None,
+            Some(n) => Some(RimCounts {
+                n,
+                inside: int(row, ROW, "In_c")?,
+                outside: int(row, ROW, "Out_c")?,
+                aligned: int(row, ROW, "A_c")?,
+                floor: int(row, ROW, "F_c")?,
+                at_floor: bool_field(row, "at_floor")?,
+            }),
+        };
+        let ok = match status.as_str() {
+            "admissible" => blocked == Some(false) && rim.is_some(),
+            "blocked" => blocked == Some(true) && rim.is_none(),
+            "uncertain" => blocked.is_none() && rim.is_none(),
+            _ => false,
+        };
+        if !ok {
+            return Err(Missing::Malformed { row: ROW, field: "status" });
+        }
+        caps.push(CapRim {
+            cap: id(field(row, ROW, "cap")?, ROW, "cap", POLES)?,
+            status,
+            blocked,
+            rim,
+            undefined: opt_text(row, ROW, "undefined")?,
+        });
+    }
+    if caps.len() != POLES || caps.iter().zip(0u32..).any(|(cap, c)| cap.cap != c) {
+        return Err(Missing::Malformed { row: ROW, field: "rows" });
+    }
+    let grip_n = match (opt_int(&summary, ROW, "grip_n")?, opt_text(&summary, ROW, "grip_n_undefined")?) {
+        (Some(n), None) => Partial::Total(n),
+        (None, Some(reason)) => Partial::Undefined(reason),
+        _ => return Err(Missing::Malformed { row: ROW, field: "grip_n" }),
+    };
+    Ok((caps, bool_field(&summary, "complete")?, nonneg(&summary, "uncertain_caps")?, grip_n))
+}
+
+/// Parses `seam_facts(Scope::All, Rows::None)`. Returns `Ok(None)` when the batch was cancelled.
+fn parse_seams(facts: &Value) -> Result<Option<SeamSummary>, Missing> {
+    const ROW: &str = "J07";
+    if text(facts, ROW, "scope")? != "all" {
+        return Err(Missing::Malformed { row: ROW, field: "scope" });
+    }
+    if bool_field(facts, "cancelled")? {
+        return Ok(None);
+    }
+    let (complete, cut_off) = (bool_field(facts, "complete")?, bool_field(facts, "cut_off")?);
+    let processed = match array(facts, ROW, "coverage")? {
+        [s, e] if s.as_i64() == Some(0) => {
+            e.as_i64().and_then(|v| u64::try_from(v).ok()).ok_or(Missing::Malformed { row: ROW, field: "coverage" })?
+        }
+        _ => return Err(Missing::Malformed { row: ROW, field: "coverage" }),
+    };
+    let (status, totals) = match (complete, cut_off, field(facts, ROW, "totals")?) {
+        (true, false, obj @ Value::Object(_)) => {
+            let (total_n, on_grip, off_grip, aligned) = (
+                nonneg(obj, "total_N")?,
+                nonneg(obj, "on_grip_mismatches")?,
+                nonneg(obj, "off_grip_mismatches")?,
+                nonneg(obj, "aligned")?,
+            );
+            if on_grip.checked_add(off_grip) != Some(total_n) {
+                return Err(Missing::Malformed { row: ROW, field: "totals" });
+            }
+            (ReadStatus::Complete, Some(SeamTotals { total_n, on_grip, off_grip, aligned }))
+        }
+        (false, true, Value::Null) => (ReadStatus::CutOff, None),
+        _ => return Err(Missing::Malformed { row: ROW, field: "totals" }),
+    };
+    Ok(Some(SeamSummary {
+        status,
+        processed,
+        cells: nonneg(facts, "cells")?,
+        domains: nonneg(facts, "domains")?,
+        chunks: nonneg(facts, "chunks")?,
+        totals,
+    }))
+}
+
+fn read_heights(engine: &Engine, state: &State) -> Result<(HeightCounts, u64, i64, i64, String), Missing> {
+    const ROW: &str = "J07";
+    let h = observe::heights(engine, state).map_err(Missing::Engine)?;
+    let counts_val = field(&h, ROW, "height_counts")?;
+    let counts = counts_val.as_object().ok_or(Missing::Malformed { row: ROW, field: "height_counts" })?;
+    let mut bins = Vec::with_capacity(counts.len());
+    for (k, v) in counts.iter().filter(|(k, _)| k.as_str() != "max_above_6") {
+        bins.push((k.clone(), v.as_i64().ok_or(Missing::Malformed { row: ROW, field: "height_counts" })?));
+    }
+    let heights = HeightCounts { bins, max_above_6: opt_int(counts_val, ROW, "max_above_6")? };
+    if heights.max_above_6.is_some() != (heights.bin("n_above_6") > 0) {
+        return Err(Missing::Malformed { row: ROW, field: "max_above_6" });
+    }
+    Ok((
+        heights,
+        nonneg(&h, "off")?,
+        int(&h, ROW, "phi")?,
+        int(&h, ROW, "max_left_height")?,
+        text(&h, ROW, "lattice_key")?.to_owned(),
+    ))
+}
+
+fn height_step(h: i64) -> u8 {
+    match h {
+        ..=0 => 0,
+        1..=2 => 1,
+        3..=4 => 2,
+        5..=6 => 3,
+        _ => 4,
+    }
+}
+
+impl LiveObservation {
+    /// Canonical JSON metadata (`pose_ids` carried by digest and encoding, matching `canonical.rs`).
+    pub fn canonical_metadata(&self) -> Value {
+        let s = |v: &str| Value::String(v.to_owned());
+        let opt_s = |v: &Option<String>| v.as_deref().map_or(Value::Null, s);
+        let opt_u = |v: Option<u64>| v.map_or(Value::Null, |n| Value::Int(n as i64));
+        let rim = |r: Option<RimCounts>| {
+            r.map_or(Value::Null, |r| {
+                json::object([
+                    ("n", Value::Int(r.n)),
+                    ("inside", Value::Int(r.inside)),
+                    ("outside", Value::Int(r.outside)),
+                    ("aligned", Value::Int(r.aligned)),
+                    ("floor", Value::Int(r.floor)),
+                    ("at_floor", Value::Bool(r.at_floor)),
+                ])
+            })
+        };
+        let (grip_n, grip_n_undef) = match &self.grip_n {
+            Partial::Total(n) => (Value::Int(*n), Value::Null),
+            Partial::Undefined(r) => (Value::Null, s(r)),
+            Partial::Partial { .. } => (Value::Null, s("partial")),
+        };
+        json::object([
+            ("form", s(&self.form)),
+            (
+                "identity",
+                json::object([
+                    ("puzzle", s(if self.identity.puzzle == Puzzle::Full { "full" } else { "jumbling" })),
+                    ("model_id", s(&self.identity.model_id)),
+                    ("menu_id", opt_s(&self.identity.menu_id)),
+                    ("menu_order", opt_s(&self.identity.menu_order)),
+                    ("contract_rev", opt_s(&self.identity.contract_rev)),
+                ]),
+            ),
+            ("state_digest", s(&self.state_digest)),
+            ("pose_ids_digest", s(&self.pose_ids_digest)),
+            ("pose_ids_encoding", s("u32le")),
+            ("pose_ids_count", Value::Int(self.pose_ids.len() as i64)),
+            ("pose_lattice_digest", s(&self.pose_lattice_digest)),
+            ("named_cap", self.named_cap.map_or(Value::Null, |c| Value::Int(i64::from(c)))),
+            ("complete", Value::Bool(self.complete)),
+            ("on_lattice", Value::Bool(self.on_lattice)),
+            ("off_lattice", Value::Int(self.off_lattice as i64)),
+            (
+                "heights",
+                json::object([
+                    (
+                        "bins",
+                        Value::Object(self.heights.bins.iter().map(|(k, v)| (k.clone(), Value::Int(*v))).collect()),
+                    ),
+                    ("max_above_6", self.heights.max_above_6.map_or(Value::Null, Value::Int)),
+                    ("max_left_height", Value::Int(self.max_left_height)),
+                    ("phi", Value::Int(self.phi)),
+                ]),
+            ),
+            (
+                "seams",
+                json::object([
+                    ("status", s(if self.seams.status == ReadStatus::Complete { "complete" } else { "cut_off" })),
+                    ("processed", Value::Int(self.seams.processed as i64)),
+                    ("cells", Value::Int(self.seams.cells as i64)),
+                    ("domains", Value::Int(self.seams.domains as i64)),
+                    ("chunks", Value::Int(self.seams.chunks as i64)),
+                    (
+                        "totals",
+                        self.seams.totals.map_or(Value::Null, |t| {
+                            json::object([
+                                ("total_n", Value::Int(t.total_n as i64)),
+                                ("on_grip", Value::Int(t.on_grip as i64)),
+                                ("off_grip", Value::Int(t.off_grip as i64)),
+                                ("aligned", Value::Int(t.aligned as i64)),
+                            ])
+                        }),
+                    ),
+                ]),
+            ),
+            (
+                "named_cap_summary",
+                self.named_cap_summary.as_ref().map_or(Value::Null, |nc| {
+                    json::object([
+                        ("cap", Value::Int(i64::from(nc.cap))),
+                        ("status", s(&nc.status)),
+                        ("blocked", nc.blocked.map_or(Value::Null, Value::Bool)),
+                        ("rim", rim(nc.rim)),
+                        ("on_cap", opt_u(nc.on_cap)),
+                        ("off_cap", opt_u(nc.off_cap)),
+                        ("undefined", opt_s(&nc.undefined)),
+                    ])
+                }),
+            ),
+            ("rim_complete", Value::Bool(self.rim_complete)),
+            ("uncertain_caps", Value::Int(self.uncertain_caps as i64)),
+            ("grip_n", grip_n),
+            ("grip_n_undefined", grip_n_undef),
+            (
+                "caps",
+                Value::Array(
+                    self.caps
+                        .iter()
+                        .map(|c| {
+                            json::object([
+                                ("cap", Value::Int(i64::from(c.cap))),
+                                ("status", s(&c.status)),
+                                ("blocked", c.blocked.map_or(Value::Null, Value::Bool)),
+                                ("rim", rim(c.rim)),
+                                ("undefined", opt_s(&c.undefined)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("lattice_key", s(&self.lattice_key)),
+            ("domains", Value::Array(self.domains.iter().map(|d| s(d)).collect())),
+            ("lattice_domain", Value::Int(i64::from(self.lattice_domain))),
+            (
+                "poses",
+                Value::Array(
+                    self.poses
+                        .iter()
+                        .map(|r| {
+                            json::object([
+                                ("k", r.kidx.map_or(Value::Null, |k| Value::Int(i64::from(k)))),
+                                ("domain", Value::Int(i64::from(r.domain))),
+                                ("heights", Value::Array(vec![Value::Int(r.heights[0]), Value::Int(r.heights[1])])),
+                                ("branches", Value::Array(vec![Value::Int(r.branches[0]), Value::Int(r.branches[1])])),
+                                ("count", Value::Int(r.count as i64)),
+                                ("height_step", Value::Int(i64::from(r.height_step))),
+                                ("contact_class", r.contact_class.map_or(Value::Null, |c| Value::Int(i64::from(c)))),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "contacts",
+                self.contacts.as_ref().map_or(Value::Null, |c| {
+                    json::object([
+                        (
+                            "edges",
+                            Value::Array(
+                                c.edges
+                                    .iter()
+                                    .map(|e| {
+                                        Value::Array(vec![
+                                            Value::Int(i64::from(e.a)),
+                                            Value::Int(i64::from(e.b)),
+                                            Value::Bool(e.on_grip),
+                                            Value::Bool(e.off_grip),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                        ("classes", Value::Array(c.classes.iter().map(|&x| Value::Int(i64::from(x))).collect())),
+                        ("class_count", Value::Int(i64::from(c.class_count))),
+                        ("overflow", Value::Int(i64::from(c.overflow))),
+                        ("seam_faces", Value::Int(c.seam_faces as i64)),
+                        ("planes", Value::Int(c.planes as i64)),
+                        ("tests", Value::Int(c.tests as i64)),
+                    ])
+                }),
+            ),
+        ])
+    }
+
+    /// Compact canonical payload bytes: `u32le` metadata length, canonical metadata UTF-8, and `NP` `u32le` pose IDs.
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let meta = self.canonical_metadata().canonical();
+        let mut out = Vec::with_capacity(4 + meta.len() + self.pose_ids.len() * 4);
+        out.extend_from_slice(&(meta.len() as u32).to_le_bytes());
+        out.extend_from_slice(meta.as_bytes());
+        for &pid in &self.pose_ids {
+            out.extend_from_slice(&pid.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn byte_len(&self) -> u64 {
+        self.canonical_bytes().len() as u64
+    }
+    pub fn digest(&self) -> String {
+        sha256_hex(&self.canonical_bytes())
+    }
+}
+
+/// Exact live observation payload of `state` (P7-02): lattice flag, heights with `n_above_6`/`max_above_6`,
+/// `seam_facts(Scope::All, Rows::None)` totals (with on-grip/off-grip and optional named-cap parts), `rim_summary`
+/// across all 600 caps, `contact_graph`, and per-piece pose indices with engine-ordered pose styles (identity included).
+/// Bounds are checked before allocating; a cancelled seam batch stops early and returns [`Missing::Incomplete`].
+pub fn live_observation(
+    engine: &Engine,
+    state: &mut State,
+    named_cap: Option<u32>,
+    batch: &Batch,
+    eval_budget: Option<u64>,
+) -> Result<LiveObservation, Missing> {
+    const ROW: &str = "J07";
+    if let Some(cap) = named_cap.filter(|&c| (c as usize) >= POLES) {
+        return Err(Missing::NoSuchCap { cap });
+    }
+    if batch.chunk == 0 {
+        return Err(Missing::Malformed { row: ROW, field: "chunk" });
+    }
+    let pose_count = state.poses().len();
+    if state.pose_ids().len() != NP
+        || pose_count == 0
+        || state.poses()[0] != Pose::K(0)
+        || state.pose_ids().iter().any(|&pid| (pid as usize) >= pose_count)
+    {
+        return Err(Missing::Malformed { row: ROW, field: "pose_ids" });
+    }
+    let facts =
+        observe::seam_facts(engine, state, Scope::All, batch, Rows::None, eval_budget).map_err(Missing::Engine)?;
+    let Some(seams) = parse_seams(&facts)? else {
+        return Err(Missing::Incomplete { row: ROW, status: "cancelled".to_owned() });
+    };
+    let state_digest = state.digest(engine);
+    let (heights, off_lattice, phi, max_left_height, lattice_key) = read_heights(engine, state)?;
+    if off_lattice != state.off_lattice_count() as u64 {
+        return Err(Missing::Malformed { row: ROW, field: "off" });
+    }
+    let (caps, rim_complete, uncertain_caps, grip_n) = read_rim_summary(engine, state, &state_digest, eval_budget)?;
+    let named_cap_summary = match named_cap {
+        None => None,
+        Some(cap) => {
+            let row = &caps[cap as usize];
+            let on_cap = row
+                .rim
+                .map(|r| u64::try_from(r.n).map_err(|_| Missing::Malformed { row: ROW, field: "N_c" }))
+                .transpose()?;
+            let off_cap = match (on_cap, seams.totals) {
+                (Some(on), Some(t)) => {
+                    Some(t.total_n.checked_sub(on).ok_or(Missing::Malformed { row: ROW, field: "N_c" })?)
+                }
+                _ => None,
+            };
+            Some(NamedCapSummary {
+                cap,
+                status: row.status.clone(),
+                blocked: row.blocked,
+                rim: row.rim,
+                on_cap,
+                off_cap,
+                undefined: row.undefined.clone(),
+            })
+        }
+    };
+    let (rows_key, raw_rows) = observe::pose_rows(engine, state).map_err(Missing::Engine)?;
+    if rows_key != lattice_key || raw_rows.len() != pose_count || raw_rows[0].kidx != Some(0) {
+        return Err(Missing::Malformed { row: ROW, field: "poses" });
+    }
+    let mut domains: Vec<String> = raw_rows.iter().map(|r| r.domain.clone()).collect();
+    domains.sort_unstable();
+    domains.dedup();
+    let lattice_domain =
+        domains.binary_search(&lattice_key).map_err(|_| Missing::Malformed { row: ROW, field: "lattice_key" })? as u32;
+    let contacts = if seams.status == ReadStatus::Complete {
+        let graph = contacts::contact_graph(engine, state).map_err(Missing::Engine)?;
+        let idx: Vec<u32> = graph
+            .keys
+            .iter()
+            .map(|k| {
+                domains
+                    .binary_search(k)
+                    .map(|i| i as u32)
+                    .map_err(|_| Missing::Malformed { row: ROW, field: "domains" })
+            })
+            .collect::<Result<_, _>>()?;
+        let mut edges: Vec<Contact> = graph
+            .edges
+            .into_iter()
+            .map(|e| {
+                let (a, b) = (
+                    *idx.get(e.a as usize).ok_or(Missing::Malformed { row: ROW, field: "edges" })?,
+                    *idx.get(e.b as usize).ok_or(Missing::Malformed { row: ROW, field: "edges" })?,
+                );
+                Ok(Contact { a: a.min(b), b: a.max(b), on_grip: e.on_grip, off_grip: e.off_grip })
+            })
+            .collect::<Result<_, Missing>>()?;
+        edges.sort_by_key(|e| (e.a, e.b));
+        let classes =
+            contacts::contact_classes(domains.len(), Some(lattice_domain as usize), &edges).map_err(Missing::Engine)?;
+        let used = classes.iter().fold(0u8, |m, &c| if (1..=6).contains(&c) { m | (1 << (c - 1)) } else { m });
+        let overflow = classes.iter().filter(|&&c| c == 7).count() as u32;
+        Some(ContactSummary {
+            edges,
+            classes,
+            class_count: used.count_ones() as u8,
+            overflow,
+            seam_faces: graph.seam_faces,
+            planes: graph.planes,
+            tests: graph.tests,
+        })
+    } else {
+        None
+    };
+    let mut poses = Vec::with_capacity(raw_rows.len());
+    for row in raw_rows {
+        let domain =
+            domains.binary_search(&row.domain).map_err(|_| Missing::Malformed { row: ROW, field: "domains" })? as u32;
+        let count = u64::try_from(row.count).map_err(|_| Missing::Malformed { row: ROW, field: "count" })?;
+        poses.push(PoseStyleRow {
+            kidx: row.kidx,
+            domain,
+            heights: row.heights,
+            branches: row.branches,
+            count,
+            height_step: height_step(row.heights[0]),
+            contact_class: contacts.as_ref().map(|c| c.classes[domain as usize]),
+        });
+    }
+    let pose_ids = state.pose_ids().to_vec();
+    let mut raw_ids = Vec::with_capacity(NP * 4);
+    for &pid in &pose_ids {
+        raw_ids.extend_from_slice(&pid.to_le_bytes());
+    }
+    let complete = seams.status == ReadStatus::Complete && rim_complete && contacts.is_some();
+    Ok(LiveObservation {
+        form: LIVE_FORM.to_owned(),
+        identity: engine.identity(state.menu()),
+        state_digest,
+        pose_ids_digest: sha256_hex(&raw_ids),
+        pose_lattice_digest: state.lattice_digest(),
+        named_cap,
+        complete,
+        on_lattice: off_lattice == 0,
+        off_lattice,
+        heights,
+        max_left_height,
+        phi,
+        seams,
+        named_cap_summary,
+        caps,
+        rim_complete,
+        uncertain_caps,
+        grip_n,
+        lattice_key,
+        domains,
+        lattice_domain,
+        poses,
+        pose_ids,
+        contacts,
     })
 }
