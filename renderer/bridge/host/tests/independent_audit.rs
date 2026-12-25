@@ -1,0 +1,954 @@
+//! Independent audit tests for P8-01..P8-15 and adversarial attacks on the C bridge (c600-shell-host).
+//! Uses a synthetic PS1.38 manifest from files in `research/` so all tests run offline without `work/`.
+
+#[path = "../../tests/common/mod.rs"]
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use c600_digest::sha256_hex;
+use c600_kernel::json::{self, Value};
+use c600_kernel::Kernel;
+use c600_render::FakeCore;
+use c600_research::panel;
+use c600_shell_host::research::*;
+use c600_shell_host::results::*;
+use c600_shell_host::turns::{Opening, Turns};
+use c600_shell_host::*;
+use common::support::SIZE;
+use common::{functions, Shim};
+
+const CORPUS_MANIFEST_FORMAT: &str = "ps1.38-git-manifest/1";
+const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+const MANIFEST: &str = "synthetic/MANIFEST.json";
+const R01: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json";
+const R01_CHECK: &str = "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json";
+const STOP: &str = "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json";
+const JAMS: &str = "research/jumbling/restoration/16-six-jams/jams.json";
+const TABLE: &str =
+    "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json";
+const R01_TABLE_DIGEST: &str = "2430f4cc99ea121a6d3476ec21b66fc401e277d13809ad5e1c979e6e0abe1472";
+const R01_GROUP: &str = "15/macro:research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json#";
+const MENU: &str = "fixtures/wj-I_a.menu.json";
+const SUPPORTED: &str = "obligations/supported-statement.json";
+const BUNDLE_OUT: &str = "out/bundle.zip";
+const LEAN_OUT: &str = "out/obligation.lean";
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn path_str(p: &Path) -> String {
+    p.to_str().expect("UTF-8").to_owned()
+}
+
+fn fresh(tag: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("p8-audit-bridge").join(format!(
+        "{tag}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&folder);
+    folder
+}
+
+fn s(v: &str) -> Value {
+    Value::String(v.to_owned())
+}
+
+fn field(value: &Value, at: &str) -> Value {
+    at.split('/').fold(value.clone(), |v, k| {
+        v.get(k).cloned().unwrap_or_else(|| panic!("no `{k}` of `{at}` in {}", v.canonical()))
+    })
+}
+
+fn array(value: &Value, at: &str) -> Vec<Value> {
+    field(value, at).as_array().unwrap().to_vec()
+}
+
+fn read_text(call: impl Fn(*mut u8, u32, &mut u32) -> i32) -> String {
+    let mut size = 0u32;
+    assert_eq!(call(ptr::null_mut(), 0, &mut size), M6H_E_INVALID_ARGUMENT);
+    let mut buf = vec![0u8; size as usize];
+    assert_eq!(call(buf.as_mut_ptr(), size, &mut size), M6H_OK);
+    assert_eq!(buf.pop(), Some(0));
+    String::from_utf8(buf).unwrap()
+}
+
+fn synthetic_manifest(paths: &[&str]) -> Vec<u8> {
+    let mut records = Vec::new();
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for &p in paths {
+        let bytes = std::fs::read(checkout().join(p)).unwrap();
+        let stored_sha = sha256_hex(&bytes);
+        let val = json::parse(&bytes).unwrap();
+        let canon = val.canonical();
+        let canon_sha = sha256_hex(canon.as_bytes());
+        let blob = format!("blob-{}", &stored_sha[..16]);
+        entries.push((p.to_owned(), blob.clone()));
+        records.push(Value::Object(BTreeMap::from([
+            ("path".into(), s(p)),
+            ("git_blob".into(), s(&blob)),
+            ("stored_sha256".into(), s(&stored_sha)),
+            ("stored_bytes".into(), Value::Int(bytes.len() as i64)),
+            ("decoded_sha256".into(), s(&stored_sha)),
+            ("decoded_bytes".into(), Value::Int(bytes.len() as i64)),
+            ("canonical_sha256".into(), s(&canon_sha)),
+            ("canonical_bytes".into(), Value::Int(canon.len() as i64)),
+        ])));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut full = String::new();
+    for (p, b) in &entries {
+        full.push_str(p);
+        full.push('\0');
+        full.push_str(b);
+        full.push('\n');
+    }
+    let rec_sha = sha256_hex(Value::Array(records.clone()).canonical().as_bytes());
+    let full_sha = sha256_hex(full.as_bytes());
+    Value::Object(BTreeMap::from([
+        ("format".into(), s(CORPUS_MANIFEST_FORMAT)),
+        ("records".into(), Value::Array(records)),
+        ("auxiliary_corpus".into(), Value::Array(Vec::new())),
+        ("record_manifest_sha256".into(), s(&rec_sha)),
+        ("full_corpus_manifest_sha256".into(), s(&full_sha)),
+        ("full_corpus_entries".into(), Value::Int(entries.len() as i64)),
+    ]))
+    .canonical()
+    .into_bytes()
+}
+
+fn supported_vector() -> (Vec<u8>, String) {
+    let bytes = std::fs::read(checkout().join("docs/architecture/1.0/language/format-packet/vectors.json")).unwrap();
+    let vectors = json::parse(&bytes).unwrap();
+    let vector = vectors
+        .get("obligations")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .find(|v| v.get("id").and_then(Value::as_str) == Some("supported-statement"))
+        .unwrap();
+    let given = vector.get("given").unwrap();
+    let body = format!("{}\n", given.get("body").unwrap().canonical()).into_bytes();
+    let id = field(given, "statement/id/content/sha256").as_str().unwrap().to_owned();
+    (body, id)
+}
+
+fn four_members_args() -> Value {
+    json::object([("manifest", s(MANIFEST)), ("members", Value::Array(vec![s(R01), s(R01_CHECK), s(STOP), s(JAMS)]))])
+}
+
+fn r01_check_args(with_group: bool) -> Value {
+    let mut fields = BTreeMap::from([
+        ("checker".into(), s("s15.macro")),
+        ("certificate".into(), s(R01)),
+        ("inputs".into(), json::object([("table", s(TABLE)), ("menu", s(MENU)), ("jams", s(JAMS))])),
+        ("level".into(), s("poses")),
+        ("digest".into(), s(R01_TABLE_DIGEST)),
+        ("puzzle".into(), s("jumbling")),
+    ]);
+    if with_group {
+        fields.insert("group".into(), s(R01_GROUP));
+    }
+    Value::Object(fields)
+}
+
+struct Run {
+    shim: *mut Shim,
+    host: *mut ShellHost,
+    temp_dirs: Vec<PathBuf>,
+}
+
+impl Run {
+    fn new() -> Self {
+        let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+        let assets = path_str(&checkout().join("assets"));
+        let mut host = ptr::null_mut();
+        let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+        assert_eq!(code, M6H_OK);
+        let run = Self { shim, host, temp_dirs: Vec::new() };
+        unsafe {
+            run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
+            run.ok(m6h_set_camera(host, CAMERA.as_ptr()));
+        }
+        run
+    }
+
+    fn error(&self) -> String {
+        read_text(|b, n, o| unsafe { m6h_last_error(self.host, b, n, o) })
+    }
+
+    fn answer(&self) -> Value {
+        json::parse(read_text(|b, n, o| unsafe { m6h_answer(self.host, b, n, o) }).as_bytes()).unwrap()
+    }
+
+    fn ok(&self, code: i32) {
+        assert_eq!(code, M6H_OK, "{}", self.error());
+    }
+
+    #[allow(clippy::mut_from_ref)]
+    fn fake(&self) -> &mut FakeCore {
+        unsafe { &mut (*self.shim).fake }
+    }
+
+    fn pump(&self) -> i32 {
+        unsafe { m6h_pump(self.host) }
+    }
+
+    fn frame(&self) -> M6hFrame {
+        let mut out = M6hFrame::default();
+        self.ok(unsafe { m6h_frame(self.host, &mut out) });
+        out
+    }
+
+    fn settle(&self) {
+        for _ in 0..2 {
+            self.fake().complete();
+            self.ok(self.pump());
+        }
+    }
+
+    fn open_solving(&mut self, tag: &str) -> PathBuf {
+        let folder = fresh(tag);
+        let fs = path_str(&folder);
+        let menu = path_str(&checkout().join("research/jumbling/fixtures/wj-I_a.json"));
+        unsafe {
+            self.ok(m6h_open_session(
+                self.host,
+                M6H_PUZZLE_JUMBLE_OFF,
+                fs.as_ptr(),
+                fs.len(),
+                menu.as_ptr(),
+                menu.len(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+            ));
+        }
+        self.settle();
+        self.temp_dirs.push(folder.clone());
+        folder
+    }
+
+    fn research_open_raw(&self, folder: &Path, reopen: u32) -> i32 {
+        let fs = path_str(folder);
+        unsafe { m6h_research_open(self.host, fs.as_ptr(), fs.len(), reopen) }
+    }
+
+    fn research_open(&mut self, folder: &Path, reopen: bool) -> Value {
+        self.ok(self.research_open_raw(folder, u32::from(reopen)));
+        if !reopen {
+            self.temp_dirs.push(folder.to_path_buf());
+        }
+        let st = self.await_open();
+        assert_eq!(field(&st, "state"), s("open"), "{}", st.canonical());
+        st
+    }
+
+    fn await_open(&self) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            let st = self.research_status();
+            if field(&st, "state") != s("loading") {
+                return st;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn research_close(&self) {
+        self.ok(unsafe { m6h_research_close(self.host) });
+    }
+
+    fn research_status(&self) -> Value {
+        self.ok(unsafe { m6h_research_status(self.host) });
+        self.answer()
+    }
+
+    fn jobs(&self) -> Value {
+        self.ok(unsafe { m6h_jobs(self.host) });
+        self.answer()
+    }
+
+    fn cancel(&self, owner: u32, job: u64) -> (u32, Value) {
+        let mut c = u32::MAX;
+        self.ok(unsafe { m6h_job_cancel(self.host, owner, job, &mut c) });
+        (c, self.answer())
+    }
+
+    fn research_grant_read_async(&self, name: &str, path: &Path) -> Value {
+        let ps = path_str(path);
+        self.ok(unsafe { m6h_research_grant_read(self.host, name.as_ptr(), name.len(), ps.as_ptr(), ps.len()) });
+        self.answer()
+    }
+
+    fn research_grant_read(&self, name: &str, path: &Path) -> Value {
+        let accepted = self.research_grant_read_async(name, path);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let st = self.research_status();
+            let entry = st.get("grants").unwrap().get(name).unwrap();
+            if field(entry, "state") != s("loading") {
+                assert_eq!(field(entry, "job"), field(&accepted, "job"));
+                return entry.clone();
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn research_grant_write_raw(&self, name: &str, path: &Path) -> i32 {
+        let ps = path_str(path);
+        unsafe { m6h_research_grant_write(self.host, name.as_ptr(), name.len(), ps.as_ptr(), ps.len()) }
+    }
+
+    fn research_grant_write(&self, name: &str, path: &Path) -> Value {
+        self.ok(self.research_grant_write_raw(name, path));
+        self.answer()
+    }
+
+    fn grant_all(&mut self, tag: &str, with_conventions: bool) -> PathBuf {
+        let dir = fresh(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest_path = dir.join("MANIFEST.json");
+        std::fs::write(&manifest_path, synthetic_manifest(&[R01, R01_CHECK, STOP, JAMS])).unwrap();
+        let fixture = std::fs::read(checkout().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let menu_bytes = json::parse(&fixture).unwrap().get("menu").unwrap().canonical().into_bytes();
+        let menu_path = dir.join("menu.json");
+        std::fs::write(&menu_path, menu_bytes).unwrap();
+        let sup_path = dir.join("supported.json");
+        std::fs::write(&sup_path, supported_vector().0).unwrap();
+
+        assert_eq!(field(&self.research_grant_read(MANIFEST, &manifest_path), "state"), s("ready"));
+        assert_eq!(field(&self.research_grant_read(MENU, &menu_path), "state"), s("ready"));
+        assert_eq!(field(&self.research_grant_read(SUPPORTED, &sup_path), "state"), s("ready"));
+        for name in [R01, R01_CHECK, STOP, JAMS, TABLE] {
+            assert_eq!(field(&self.research_grant_read(name, &checkout().join(name)), "state"), s("ready"));
+        }
+        if with_conventions {
+            let (_, claims) = self.research_run(panel::rows::CLAIMS, json::object([("group", s(R01_GROUP))]));
+            let deps = array(&claims, "answer/answer/rows")[0]
+                .get("preflight")
+                .and_then(|p| p.get("dependencies"))
+                .and_then(Value::as_array)
+                .map(<[Value]>::to_vec)
+                .unwrap_or_default();
+            for dep in deps {
+                if let Some(p) = dep.get("path").and_then(Value::as_str) {
+                    assert_eq!(field(&self.research_grant_read(p, &checkout().join(p)), "state"), s("ready"));
+                }
+            }
+        }
+        self.research_grant_write(BUNDLE_OUT, &dir.join("bundle.zip"));
+        self.research_grant_write(LEAN_OUT, &dir.join("obligation.lean"));
+        self.temp_dirs.push(dir.clone());
+        dir
+    }
+
+    fn research_invoke_raw(&self, row: &str, args: Value) -> (i32, u64) {
+        let a = args.canonical();
+        let mut job = 0;
+        let c = unsafe { m6h_research_invoke(self.host, row.as_ptr(), row.len(), a.as_ptr(), a.len(), &mut job) };
+        (c, job)
+    }
+
+    fn research_invoke(&self, row: &str, args: Value) -> (Value, u64) {
+        let (c, j) = self.research_invoke_raw(row, args);
+        self.ok(c);
+        (self.answer(), j)
+    }
+
+    fn research_read_raw(&self, cmd: &str, req: &str) -> i32 {
+        unsafe { m6h_research_read(self.host, cmd.as_ptr(), cmd.len(), req.as_ptr(), req.len()) }
+    }
+
+    fn research_read(&self, receipt: &Value) -> Value {
+        let cmd = field(receipt, "command").as_str().unwrap().to_owned();
+        let req = field(receipt, "request").as_str().unwrap().to_owned();
+        self.ok(self.research_read_raw(&cmd, &req));
+        self.answer()
+    }
+
+    fn settled_row(&self, receipt: &Value) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.ok(self.pump());
+            let r = self.research_read(receipt);
+            if field(&r, "state") != s("loading") {
+                return r;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn research_run(&self, row: &str, args: Value) -> (Value, Value) {
+        let (receipt, _) = self.research_invoke(row, args);
+        let read = self.settled_row(&receipt);
+        (receipt, read)
+    }
+
+    fn shared(&self, receipt: &Value) -> Value {
+        let cmd = field(receipt, "command").as_str().unwrap().to_owned();
+        let req = field(receipt, "request").as_str().unwrap().to_owned();
+        self.ok(unsafe { m6h_job_result(self.host, cmd.as_ptr(), cmd.len(), req.as_ptr(), req.len(), ptr::null(), 0) });
+        self.answer()
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        unsafe {
+            m6h_destroy(self.host);
+            drop(Box::from_raw(self.shim));
+        }
+        for d in &self.temp_dirs {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// Every file below `dir` with its bytes, but the lock file, which nobody but its holder may read.
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![dir.to_owned()];
+    while let Some(at) = open.pop() {
+        for entry in std::fs::read_dir(at).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                open.push(path);
+            } else if path.file_name().unwrap() != "lock" {
+                let bytes = std::fs::read(&path).unwrap();
+                found.insert(path, bytes);
+            }
+        }
+    }
+    found
+}
+
+/// P8-01: neither kind of session opens the other's folder, and the refused journal keeps every byte, a torn tail
+/// included.
+#[test]
+fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
+    let mut run = Run::new();
+    let solve = run.open_solving("p801-solve");
+    let mut pass = 0u32;
+    run.ok(unsafe { m6h_close_session(run.host, 1, &mut pass) });
+
+    // Direction 1: m6h_research_open on solving folder (clean + torn tail) -> refused without mutating journal.
+    let solve_journal = solve.join("journal");
+    let mut bytes = std::fs::read(&solve_journal).unwrap();
+    for tail in [&[][..], &[42, 0][..]] {
+        bytes.extend_from_slice(tail);
+        std::fs::write(&solve_journal, &bytes).unwrap();
+        run.ok(run.research_open_raw(&solve, 1));
+        let st = run.await_open();
+        assert_eq!(field(&st, "state"), s("error"));
+        assert_eq!(field(&st, "code"), s("LG3:capability.grant_mismatch"));
+        assert_eq!(std::fs::read(&solve_journal).unwrap(), bytes);
+        run.research_close();
+    }
+
+    // Direction 2: Turns::resume on a research journal, and on a solving session that lies in a research folder.
+    let res_folder = fresh("p801-res");
+    run.research_open(&res_folder, false);
+    run.research_close();
+    let nested = res_folder.join("objects/deeper/solve");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::rename(&solve, &nested).unwrap();
+
+    let kernel = Arc::new(Kernel::load(&checkout().join("assets")).unwrap());
+    let assets = checkout().join("assets");
+    let menu_path = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+    let resume = |folder: &Path| {
+        let assets = assets.clone();
+        Turns::resume(Opening {
+            kernel: kernel.clone(),
+            exact: Box::new(move || c600_shell_host::preload::load_exact(&assets)),
+            folder,
+            menu_file: &menu_path,
+            overlay: None,
+            disk: None,
+        })
+        .err()
+    };
+    let journal = res_folder.join("journal");
+    let mut bytes = std::fs::read(&journal).unwrap();
+    for tail in [&[][..], &[42, 0][..]] {
+        bytes.extend_from_slice(tail);
+        std::fs::write(&journal, &bytes).unwrap();
+        let before = contents(&res_folder);
+        for folder in [&res_folder, &nested] {
+            let refused = resume(folder);
+            assert!(contents(&res_folder) == before, "{folder:?}: {refused:?} after a change on disk");
+            let refused = refused.expect("a solving session here is refused");
+            assert!(refused.contains("LG3:capability.grant_mismatch"), "{refused}");
+        }
+    }
+    // The solving session was not harmed: outside the research folder it opens.
+    let free = fresh("p801-free");
+    std::fs::rename(&nested, &free).unwrap();
+    assert_eq!(resume(&free), None);
+    let _ = std::fs::remove_dir_all(&free);
+    let _ = std::fs::remove_dir_all(&res_folder);
+}
+
+/// P8-02 bridge attacks: path forms, folder becoming solving session after grant_write,
+/// a failed replacement of a grant, and m6h_research_open below an active solving folder.
+#[test]
+fn audit_p8_02_bridge_paths_post_grant_session_and_nested_open() {
+    let mut run = Run::new();
+    let solve = run.open_solving("p802-solve");
+    let res = fresh("p802-res");
+    run.research_open(&res, false);
+    let _scratch = run.grant_all("p802-files", false);
+    run.research_run(panel::rows::IMPORT, four_members_args());
+
+    // 1. Path variants to solving journal rejected by grant_write and grant_read
+    let canon = solve.canonicalize().unwrap();
+    let verbatim = format!(r"\\?\{}\journal", canon.to_str().unwrap().trim_start_matches(r"\\?\"));
+    for bad in [
+        solve.join("journal"),
+        solve.join("JOURNAL"),
+        solve.join("journal."),
+        solve.join("journal "),
+        solve.join("journal:stream"),
+        solve.join("objects/../journal"),
+        PathBuf::from(&verbatim),
+    ] {
+        assert_eq!(run.research_grant_write_raw("bad", &bad), M6H_E_HOST, "write must reject {bad:?}");
+        assert_eq!(field(&run.research_grant_read("bad", &bad), "state"), s("error"), "read must reject {bad:?}");
+    }
+
+    // 2. Folder becomes a solving session AFTER grant_write -> export refused, solving journal intact!
+    let later = fresh("p802-later");
+    std::fs::create_dir_all(&later).unwrap();
+    run.temp_dirs.push(later.clone());
+    run.research_grant_write("later_j", &later.join("journal"));
+    // Now open a solving session in `later` on a second handle!
+    let run2 = Run::new();
+    let later_s = path_str(&later);
+    let menu = path_str(&checkout().join("research/jumbling/fixtures/wj-I_a.json"));
+    unsafe {
+        run2.ok(m6h_open_session(
+            run2.host,
+            M6H_PUZZLE_JUMBLE_OFF,
+            later_s.as_ptr(),
+            later_s.len(),
+            menu.as_ptr(),
+            menu.len(),
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+        ));
+    }
+    let orig_journal = std::fs::read(later.join("journal")).unwrap();
+    let (_, exp) = run.research_run(
+        panel::rows::BUNDLE,
+        json::object([("records", Value::Array(vec![s(R01)])), ("destination", s("later_j"))]),
+    );
+    assert_eq!(field(&exp, "state"), s("error"));
+    assert_eq!(field(&exp, "code"), s("LG3:capability.not_granted"));
+    assert_eq!(std::fs::read(later.join("journal")).unwrap(), orig_journal);
+
+    // 3. NEW-6: a failed replacement keeps the old file, and the status names that file beside the error.
+    let old_file = _scratch.join("old.txt");
+    std::fs::write(&old_file, b"kept-bytes").unwrap();
+    assert_eq!(field(&run.research_grant_read(R01, &checkout().join(R01)), "state"), s("ready"));
+    let err_grant = run.research_grant_read(R01, &_scratch.join("does-not-exist.json"));
+    let old = s(&sha256_hex(&std::fs::read(checkout().join(R01)).unwrap()));
+    assert_eq!((field(&err_grant, "state"), field(&err_grant, "sha256")), (s("error"), old));
+    // A name that never held a file has none to name.
+    let never = run.research_grant_read("never", &_scratch.join("does-not-exist.json"));
+    assert_eq!((field(&never, "state"), field(&never, "sha256")), (s("error"), Value::Null));
+    // The old file is the one the next check reads.
+    let (_, check_read) = run.research_run(panel::rows::CHECK, r01_check_args(false));
+    assert_eq!(field(&check_read, "state"), s("current"));
+
+    // 4. NEW-3: no research session opens below the solving session, at any depth or by another spelling, whether its
+    // folder exists or not, and nothing appears there. No refusal needs a close before the next opening.
+    run.research_close();
+    let before = contents(&solve);
+    let empty = solve.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let verbatim = PathBuf::from(format!(r"\\?\{}\deep", canon.to_str().unwrap().trim_start_matches(r"\\?\")));
+    for nested in [
+        solve.join("objects/nested-research"),
+        solve.join("a/b/c/d"),
+        solve.join("objects/../again"),
+        empty.clone(),
+        verbatim,
+    ] {
+        run.ok(run.research_open_raw(&nested, 0));
+        let st = run.await_open();
+        assert_eq!((field(&st, "open"), field(&st, "state")), (Value::Bool(false), s("error")), "{nested:?}");
+        assert!(contents(&solve) == before, "{nested:?}");
+        assert!(nested == empty || !nested.exists(), "{nested:?}");
+    }
+    assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+    run.research_open(&fresh("p802-beside"), false);
+    run.research_close();
+}
+
+/// NEW-4 and NEW-2: only a published job is too late to cancel, a cancelled or failed one is not live; a cancelled row
+/// job is listed until its lane is free; and a cancelled opening leaves nothing and needs no close.
+#[test]
+fn audit_cancel_edge_cases_and_half_written_open() {
+    let mut run = Run::new();
+    let folder = fresh("cancel-open");
+    run.temp_dirs.push(folder.clone());
+    run.ok(run.research_open_raw(&folder, 0));
+    let open_job = field(&run.answer(), "job").as_i64().unwrap() as u64;
+    let (won, _) = run.cancel(M6H_JOB_RESEARCH, open_job);
+    assert_eq!(won, 1);
+    let st = run.research_status();
+    assert_eq!(field(&st, "state"), s("cancelled"));
+    assert_eq!(field(&st, "open"), Value::Bool(false));
+    assert_eq!(field(&st, "live_jobs"), Value::Int(0));
+
+    let not_live = (0, s("m6h:job.not_live"));
+    let too_late = (0, s("m6h:job.too_late"));
+    let again = |run: &Run, job: u64| {
+        let (won, answer) = run.cancel(M6H_JOB_RESEARCH, job);
+        (won, field(&answer, "code"))
+    };
+    assert_eq!(again(&run, open_job), not_live);
+
+    // The next opening needs no close, and the cancelled one left nothing.
+    let folder2 = fresh("cancel-open-2");
+    let opened = run.research_open(&folder2, false);
+    assert!(!folder.exists());
+    assert_eq!(again(&run, open_job), not_live);
+    // This one was published, and so is a grant that is ready.
+    assert_eq!(again(&run, field(&opened, "job").as_i64().unwrap() as u64), too_late);
+    let _scratch = run.grant_all("cancel-rows", false);
+    let ready = run.research_grant_read("ready", &_scratch.join("menu.json"));
+    assert_eq!(again(&run, field(&ready, "job").as_i64().unwrap() as u64), too_late);
+    let failed = run.research_grant_read("ready", &_scratch.join("missing.json"));
+    assert_eq!(again(&run, field(&failed, "job").as_i64().unwrap() as u64), not_live);
+
+    // A check that fails publishes nothing.
+    let bad = json::object([
+        ("checker", s("no.such")),
+        ("certificate", s(R01)),
+        ("inputs", json::object([])),
+        ("level", s("poses")),
+        ("digest", s(R01_TABLE_DIGEST)),
+        ("puzzle", s("jumbling")),
+    ]);
+    let (bad_rcpt, bad_job) = run.research_invoke(panel::rows::CHECK, bad);
+    assert_eq!(field(&run.settled_row(&bad_rcpt), "state"), s("error"));
+    assert_eq!(again(&run, bad_job), not_live);
+
+    // A cancelled check stays in the list until its lane is free, and from then on another check is accepted.
+    let mut cancelled = 0;
+    for _ in 0..20 {
+        let (chk_rcpt, chk_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+        assert_ne!(chk_job, 0, "{}", run.answer().canonical());
+        if run.cancel(M6H_JOB_RESEARCH, chk_job).0 == 0 {
+            run.settled_row(&chk_rcpt);
+            continue;
+        }
+        cancelled += 1;
+        assert_eq!(again(&run, chk_job), not_live);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while field(&run.research_status(), "live_jobs") != Value::Int(0) {
+            assert!(Instant::now() < deadline);
+        }
+        let (next, next_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+        assert_ne!(next_job, 0, "the lane is not free: {}", next.canonical());
+        assert_eq!(field(&run.settled_row(&next), "state"), s("current"));
+        assert_eq!(again(&run, next_job), too_late);
+        assert_eq!(field(&run.research_read(&chk_rcpt), "code"), s("KN7:cancelled.by_user"));
+        assert_eq!(again(&run, chk_job), not_live);
+    }
+    assert!(cancelled > 0, "no cancel came in time");
+
+    // A grant that waits behind a check can be cancelled once.
+    let (_, _) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+    let g = run.research_grant_read_async("extra", &_scratch.join("menu.json"));
+    let gjob = field(&g, "job").as_i64().unwrap() as u64;
+    let (gw, _) = run.cancel(M6H_JOB_RESEARCH, gjob);
+    if gw == 1 {
+        assert_eq!(again(&run, gjob), not_live);
+    }
+}
+
+/// NEW-2: an opening that is cancelled at any moment leaves an empty folder empty and an existing journal byte for byte
+/// as it was, and the next opening needs no close.
+#[test]
+fn audit_a_cancelled_opening_changes_nothing_at_any_moment() {
+    let mut run = Run::new();
+    let folder = fresh("cancel-existing");
+    run.research_open(&folder, false);
+    run.grant_all("cancel-existing-files", false);
+    run.research_run(panel::rows::IMPORT, four_members_args());
+    run.research_run(panel::rows::CHECK, r01_check_args(false));
+    run.research_close();
+    let empty = fresh("cancel-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    run.temp_dirs.push(empty.clone());
+
+    let mut cancelled = 0;
+    for (target, reopen) in [(&folder, 1), (&empty, 0)] {
+        let before = contents(target);
+        for step in 0..60 {
+            run.ok(run.research_open_raw(target, reopen));
+            let job = field(&run.answer(), "job").as_i64().unwrap() as u64;
+            thread::sleep(Duration::from_micros(500 * step));
+            if run.cancel(M6H_JOB_RESEARCH, job).0 == 0 {
+                break;
+            }
+            cancelled += 1;
+            // Every other time the worker is waited for by a close, and else by the next opening itself.
+            if step % 2 == 0 {
+                run.research_close();
+                assert!(contents(target) == before, "{target:?} changed by a cancel after step {step}");
+                assert!(reopen == 1 || std::fs::read_dir(target).unwrap().count() == 0, "step {step}");
+            }
+        }
+        // Whoever won the last round, the folder opens and holds what it held.
+        if [s("cancelled"), s("closed")].contains(&field(&run.research_status(), "state")) {
+            run.ok(run.research_open_raw(target, reopen));
+        }
+        let st = run.await_open();
+        assert_eq!(field(&st, "state"), s("open"), "{}", st.canonical());
+        if reopen == 1 {
+            assert_eq!(field(&array(&st, "restored/imports")[0], "state"), s("restored"));
+            assert_eq!(field(&array(&st, "restored/runs")[0], "state"), s("recorded"));
+        }
+        run.research_close();
+    }
+    assert!(cancelled > 2, "no cancel came in time");
+}
+
+/// NEW-2: an opening that fails after everything is prepared puts everything back, and the next one needs no close.
+#[test]
+fn audit_a_failed_opening_changes_nothing() {
+    let mut run = Run::new();
+    // The new folder's parent is a file, which only the first write finds out.
+    let scratch = fresh("failed-open");
+    std::fs::create_dir_all(&scratch).unwrap();
+    run.temp_dirs.push(scratch.clone());
+    std::fs::write(scratch.join("file"), b"a file").unwrap();
+    let before = contents(&scratch);
+    for _ in 0..2 {
+        run.ok(run.research_open_raw(&scratch.join("file/session"), 0));
+        let st = run.await_open();
+        assert_eq!((field(&st, "state"), field(&st, "code")), (s("error"), s("m6h:research.open_failed")));
+        assert!(contents(&scratch) == before);
+    }
+    // An existing journal that takes no write.
+    let folder = scratch.join("session");
+    run.research_open(&folder, false);
+    run.research_close();
+    let journal = folder.join("journal");
+    let before = contents(&folder);
+    let locked = |on: bool| {
+        let mut access = std::fs::metadata(&journal).unwrap().permissions();
+        access.set_readonly(on);
+        std::fs::set_permissions(&journal, access).unwrap();
+    };
+    locked(true);
+    run.ok(run.research_open_raw(&folder, 1));
+    let st = run.await_open();
+    locked(false);
+    assert_eq!((field(&st, "state"), field(&st, "open")), (s("error"), Value::Bool(false)));
+    assert!(contents(&folder) == before);
+    let job = field(&st, "job").as_i64().unwrap() as u64;
+    assert_eq!(field(&run.cancel(M6H_JOB_RESEARCH, job).1, "code"), s("m6h:job.not_live"));
+    run.research_open(&folder, true);
+    run.research_close();
+}
+
+/// P8-05, P8-06, P8-14, frame-thread polling, closing while active, and same handle after reopen!
+#[test]
+fn audit_p8_05_06_14_polling_close_and_same_handle_reopen() {
+    let mut run = Run::new();
+    let folder = fresh("reopen-same");
+    run.research_open(&folder, false);
+    run.temp_dirs.retain(|d| d != &folder);
+    let scratch = run.grant_all("reopen-same-files", true);
+    let (imp_r, imp_read) = run.research_run(panel::rows::IMPORT, four_members_args());
+    assert_eq!(field(&imp_read, "state"), s("current"));
+
+    // P8-05: concurrent check + claims -> shared results report stale=true on revision mismatch alone
+    let (chk1, chk1_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(true));
+    let (clm, _) = run.research_invoke(panel::rows::CLAIMS, json::object([("group", s(R01_GROUP))]));
+
+    // Frame-thread polling while worker is busy: pump, frame, status, read, jobs must return promptly!
+    let t0 = Instant::now();
+    run.ok(run.pump());
+    let _ = run.frame();
+    let _ = run.research_status();
+    let _ = run.research_read(&chk1);
+    let _ = run.jobs();
+    assert!(t0.elapsed() < Duration::from_secs(2), "frame-thread polling stalled: {:?}", t0.elapsed());
+
+    assert_eq!(field(&run.settled_row(&chk1), "state"), s("current"));
+    let clm_read = run.settled_row(&clm);
+    assert_eq!(field(&clm_read, "state"), s("stale"));
+    assert_eq!(field(&clm_read, "research_moved"), Value::Bool(false));
+    assert_eq!(field(&run.shared(&clm), "stale"), Value::Bool(true));
+
+    // P8-06: queued bundle export + regrant -> writes old file, not new file; import staled immediately
+    let (q, _) = run.research_invoke(panel::rows::CLAIMS, json::object([]));
+    let (exp, _) = run.research_invoke(
+        panel::rows::BUNDLE,
+        json::object([("destination", s(BUNDLE_OUT)), ("records", Value::Array(vec![s(R01)]))]),
+    );
+    let other = scratch.join("redirected.zip");
+    run.research_grant_write(BUNDLE_OUT, &other);
+    assert_eq!(field(&run.research_read(&imp_r), "state"), s("stale"));
+    run.settled_row(&q);
+    let exp_read = run.settled_row(&exp);
+    assert!(!other.exists());
+    assert!(std::fs::read(scratch.join("bundle.zip")).unwrap().starts_with(b"PK"));
+    assert_eq!(field(&exp_read, "state"), s("stale"));
+
+    // P8-14: pin last_valid across VALUES (64) inventory runs
+    let (chk2, chk2_read) = run.research_run(panel::rows::CHECK, r01_check_args(false));
+    let sha = field(&chk2_read, "answer/answer/run").as_str().unwrap().to_owned();
+    for _ in 0..VALUES {
+        run.research_run(panel::rows::INVENTORY, json::object([]));
+    }
+    assert_eq!(field(&run.research_read(&chk2), "state"), s("current"));
+    assert_eq!(field(&run.shared(&chk2), "dropped"), Value::Bool(false));
+    assert_eq!(field(&run.research_status(), "last_valid/research.check.run/stale"), Value::Bool(false));
+
+    // Close and REOPEN SAME FOLDER on SAME HANDLE!
+    run.research_close();
+    let reopened = run.research_open(&folder, true);
+    assert_eq!(field(&array(&reopened, "restored/imports")[0], "state"), s("restored"));
+    assert_eq!(array(&reopened, "restored/runs").len(), 2);
+
+    // Old job handle and old receipt from launch 1 rejected on reopened session!
+    let (cw, cans) = run.cancel(M6H_JOB_RESEARCH, chk1_job);
+    assert_eq!((cw, field(&cans, "code")), (0, s("m6h:job.not_live")));
+    assert_eq!(
+        run.research_read_raw(field(&chk1, "command").as_str().unwrap(), field(&chk1, "request").as_str().unwrap()),
+        M6H_E_HOST
+    );
+    assert_eq!(run.shared(&chk1), Value::Null);
+
+    // Two runs of one check restored in order (grouped then standalone), reproduce revives both!
+    let (_, runs_before) = run.research_run(panel::rows::RUNS, json::object([]));
+    let rows = array(&runs_before, "answer/answer/rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(field(&rows[0], "group"), s(R01_GROUP));
+    assert_eq!(field(&rows[1], "group"), Value::Null);
+    let (_, repro) = run.research_run(panel::rows::REPRODUCE, json::object([("run", s(&sha))]));
+    assert_eq!(field(&repro, "answer/answer/answer/kind"), s("same"));
+    let (_, word) = run.research_run(panel::rows::WORD, json::object([("group", s(R01_GROUP))]));
+    assert_eq!(array(&word, "answer/answer/rows").len(), 2);
+
+    // Close while worker is actively running a check -> no hang, lock released so fresh handle reopens!
+    let (_, _) = run.research_invoke(panel::rows::REPRODUCE, json::object([("run", s(&sha))]));
+    run.research_close();
+
+    // Corrupt imports.json and reopen on SAME handle -> not_available, refuses overwrite!
+    let idx = folder.join("research/imports.json");
+    std::fs::write(&idx, b"corrupt").unwrap();
+    let damaged = run.research_open(&folder, true);
+    assert_eq!(field(&array(&damaged, "restored/imports")[0], "state"), s("not_available"));
+    let _s2 = run.grant_all("reopen-damaged-files", false);
+    let (_, bad_imp) = run.research_run(panel::rows::IMPORT, four_members_args());
+    assert_eq!(field(&bad_imp, "code"), s(c600_command::code::PERSISTENCE_FORMAT));
+    assert_eq!(std::fs::read(&idx).unwrap(), b"corrupt");
+
+    // Destroy handle while worker is running -> lock released so a new Run can reopen immediately!
+    let (_, _) = run.research_invoke(panel::rows::REPRODUCE, json::object([("run", s(&sha))]));
+    drop(run);
+
+    let mut run_after = Run::new();
+    run_after.temp_dirs.push(folder.clone());
+    let st = run_after.research_open(&folder, true);
+    assert_eq!(field(&st, "open"), Value::Bool(true));
+    run_after.research_close();
+}
+
+/// P8-15: verify solving/research isolation in both directions with synthetic manifest (draft, preview, live job, receipts).
+#[test]
+fn audit_p8_15_isolation_both_directions() {
+    let mut run = Run::new();
+    let _solve = run.open_solving("p815-solve");
+    let word = [1i32, 2i32];
+    run.ok(unsafe { m6h_set_draft_word(run.host, word.as_ptr(), word.len()) });
+    let preview_args = json::object([(
+        "draft",
+        json::object([(
+            "recipe",
+            Value::Array(vec![json::object([
+                ("kind", s("word")),
+                ("moves", Value::Array(vec![Value::Int(1), Value::Int(2)])),
+            ])]),
+        )]),
+    )]);
+    let mut preview_job = 0u64;
+    let pa = preview_args.canonical();
+    run.ok(unsafe { m6h_invoke(run.host, "operation.preview".as_ptr(), 17, pa.as_ptr(), pa.len(), &mut preview_job) });
+    let preview_rcpt = run.answer();
+    assert_ne!(preview_job, 0);
+    run.settle();
+
+    // Register solving tool and start a live solving job
+    run.ok(unsafe {
+        m6h_register_row(run.host, b"m".as_ptr(), 1, b"go".as_ptr(), 2, b"Go".as_ptr(), 2, ptr::null(), 0)
+    });
+    let mut solve_job = 0u64;
+    run.ok(unsafe { m6h_invoke(run.host, "tool.m.go".as_ptr(), 9, b"{}".as_ptr(), 2, &mut solve_job) });
+    assert_ne!(solve_job, 0);
+
+    let res_folder = fresh("p815-res");
+    run.research_open(&res_folder, false);
+    let _scratch = run.grant_all("p815-files", false);
+    run.research_run(panel::rows::IMPORT, four_members_args());
+    let (chk_rcpt, chk_job) = run.research_invoke(panel::rows::CHECK, r01_check_args(false));
+
+    // Solving m6h_finish_job with research job ID does nothing; cross-owner cancels refused
+    run.ok(unsafe { m6h_finish_job(run.host, chk_job, b"1".as_ptr(), 1, ptr::null(), 0, ptr::null(), 0) });
+    assert_eq!(run.answer(), Value::Null);
+    assert_eq!(run.cancel(M6H_JOB_RESEARCH, solve_job).0, 0);
+    assert_eq!(run.cancel(M6H_JOB_SESSION, chk_job).0, 0);
+
+    // Research refuses solving rows with preview ID; solving refuses research rows
+    let (rc, rj) =
+        run.research_invoke_raw("operation.execute", json::object([("preview", Value::Int(preview_job as i64))]));
+    assert_eq!((rc, rj), (M6H_E_HOST, 0));
+    assert!(run.error().contains("LG3:capability.grant_mismatch"));
+
+    let mut sj = 0u64;
+    let sc = unsafe {
+        m6h_invoke(run.host, panel::rows::INVENTORY.as_ptr(), panel::rows::INVENTORY.len(), b"{}".as_ptr(), 2, &mut sj)
+    };
+    assert_eq!(sj, 0);
+    if sc == M6H_OK {
+        assert_eq!(field(&run.answer(), "status/name"), s("refused"));
+    }
+
+    assert_eq!(field(&run.settled_row(&chk_rcpt), "state"), s("current"));
+
+    // Cross-reading receipts refused / null
+    assert_eq!(
+        run.research_read_raw(
+            field(&preview_rcpt, "command").as_str().unwrap(),
+            field(&preview_rcpt, "request").as_str().unwrap()
+        ),
+        M6H_E_HOST
+    );
+    // Solving preview and job still alive and finish cleanly
+    run.ok(unsafe { m6h_finish_job(run.host, solve_job, b"99".as_ptr(), 2, ptr::null(), 0, ptr::null(), 0) });
+    let mut cj = 0u64;
+    let ca = json::object([("preview", Value::Int(preview_job as i64))]).canonical();
+    run.ok(unsafe { m6h_invoke(run.host, "operation.preview.cancel".as_ptr(), 24, ca.as_ptr(), ca.len(), &mut cj) });
+    assert_eq!(field(&run.answer(), "status/name"), s("completed"));
+}

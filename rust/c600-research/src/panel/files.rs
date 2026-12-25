@@ -16,6 +16,41 @@ fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "file is in session storage, linked or changed since the grant")
 }
 
+/// Whether `dir` is a session's folder: it holds a journal, or a lock beside its objects.
+fn session_storage(dir: &Path) -> io::Result<bool> {
+    Ok(dir.join("journal").try_exists()?
+        || (dir.join(c600_session::disk::LOCK).try_exists()? && dir.join("objects").try_exists()?))
+}
+
+/// The session folders that `folder` lies in, itself left out. Its path is resolved first; what does not exist yet
+/// stands below its nearest existing ancestor.
+pub fn enclosing_sessions(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut missing = Vec::new();
+    let mut at = folder;
+    let mut resolved = loop {
+        match at.canonicalize() {
+            Ok(found) => break found,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                missing.push(at.file_name().ok_or_else(denied)?);
+                at = at.parent().ok_or(e)?;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    resolved.extend(missing.iter().rev());
+    let mut found = Vec::new();
+    for dir in resolved.ancestors().skip(1) {
+        match session_storage(dir) {
+            Ok(true) => found.push(dir.to_owned()),
+            Ok(false) => {}
+            // A folder above that this user may not look into holds no session of this user.
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(found)
+}
+
 /// Resolve the enclosing directory once. Never follow a final link or allow an alternate stream.
 fn destination(path: &Path) -> io::Result<PathBuf> {
     let leaf = path.file_name().and_then(|s| s.to_str()).ok_or_else(denied)?;
@@ -24,9 +59,7 @@ fn destination(path: &Path) -> io::Result<PathBuf> {
     }
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
     for dir in parent.ancestors() {
-        if dir.join("journal").try_exists()?
-            || (dir.join(c600_session::disk::LOCK).try_exists()? && dir.join("objects").try_exists()?)
-        {
+        if session_storage(dir)? {
             return Err(denied());
         }
     }
@@ -283,15 +316,16 @@ impl Grant {
 /// | `published.json` | Independent published list. A mismatch disables replacement until recovery. |
 /// | `occurrences/<sha256>` | Ordered occurrences of a run, selected by its journal wrapper. |
 ///
-/// Each file is synced before rename. A crash between index renames leaves both copies for recovery.
+/// Each file is written and synced under a temporary name and named only when its job is published. The empty indexes
+/// come before the first saved file, so saved files without an index always mean a loss. A crash between index renames
+/// leaves both copies for recovery.
 pub(super) mod saved {
     use super::{capture, checkpoint, Cancel, File};
-    use std::io::Write;
+    use std::io::{ErrorKind, Write};
     use std::path::{Path, PathBuf};
 
     use c600_archive::import::{GrantedFile, GrantedFiles};
     use c600_command::{code, Error};
-    use c600_session::documents::{Files, FsFiles};
     use c600_session::persist::codec::{canonical, read_canonical, Json};
 
     use super::super::wire::{list, object};
@@ -302,12 +336,44 @@ pub(super) mod saved {
 
     /// A research session's saved files.
     pub(crate) struct Saved {
-        files: FsFiles,
         folder: PathBuf,
         writable: bool,
         cancel: Cancel,
         /// The listed imports, those that did not restore among them: their bytes may come back.
         imports: Vec<Json>,
+    }
+
+    /// A file that its job wrote, first under a temporary name. Unless it is kept, dropping it removes it again.
+    pub(crate) struct Part {
+        at: Option<PathBuf>,
+        target: PathBuf,
+    }
+
+    impl Part {
+        fn place(&mut self) -> Result<(), Error> {
+            if let Some(at) = &self.at {
+                let folder = self.target.parent().unwrap_or(&self.target);
+                std::fs::create_dir_all(folder).and_then(|()| std::fs::rename(at, &self.target)).map_err(unsaved)?;
+                self.at = Some(self.target.clone());
+            }
+            Ok(())
+        }
+
+        pub(crate) fn keep(&mut self) {
+            self.at = None;
+        }
+    }
+
+    impl Drop for Part {
+        fn drop(&mut self) {
+            if let Some(at) = &self.at {
+                let _ = std::fs::remove_file(at);
+            }
+        }
+    }
+
+    fn unsaved(e: std::io::Error) -> Error {
+        Error::new(c600_session::code::DISK_FULL, format!("research data was not saved: {e}"))
     }
 
     /// Why a listed import was not restored: the names whose bytes are gone or changed, or the code of its refusal.
@@ -361,19 +427,46 @@ pub(super) mod saved {
     }
 
     impl Saved {
+        /// The two index copies as they are, `None` for one that is not there.
+        fn copies(&self) -> Result<[Option<Vec<u8>>; 2], Error> {
+            let copy = |name: &str| {
+                let path = self.folder.join(name);
+                match path.symlink_metadata() {
+                    Ok(m) if m.is_file() => std::fs::read(path).map(Some).map_err(|_| unread()),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                    _ => Err(unread()),
+                }
+            };
+            Ok([copy(IMPORTS)?, copy(PUBLISHED)?])
+        }
+
+        /// Whether a saved file is there, whole or not.
+        fn holds_files(&self) -> Result<bool, Error> {
+            for name in ["files", "occurrences"] {
+                match std::fs::read_dir(self.folder.join(name)) {
+                    Ok(mut entries) => {
+                        if entries.next().is_some() {
+                            return Ok(true);
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(_) => return Err(unread()),
+                }
+            }
+            Ok(false)
+        }
+
         // Keep two independent copies. A crash between renames leaves both generations
         // available for recovery. Never repair either copy by guessing which won.
-        fn load(&mut self) -> Result<Vec<Json>, Error> {
-            let exists = |name: &str| match self.folder.join(name).symlink_metadata() {
-                Ok(m) if m.is_file() => Ok(true),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-                _ => Err(unread()),
+        fn load(&self) -> Result<Vec<Json>, Error> {
+            let (a, b) = match self.copies()? {
+                [Some(a), Some(b)] => (a, b),
+                // Nothing was saved yet, or the first save ended before its first file.
+                copies if copies.iter().flatten().all(|copy| *copy == index(&[])) && !self.holds_files()? => {
+                    return Ok(Vec::new());
+                }
+                _ => return Err(unread()),
             };
-            if !exists(IMPORTS)? && !exists(PUBLISHED)? {
-                return Ok(Vec::new());
-            }
-            let a = self.files.read(IMPORTS).map_err(|_| unread())?;
-            let b = self.files.read(PUBLISHED).map_err(|_| unread())?;
             if a != b {
                 return Err(unread());
             }
@@ -386,13 +479,8 @@ pub(super) mod saved {
         }
 
         pub(crate) fn open(folder: &Path, cancel: &Cancel) -> (Saved, Option<Error>) {
-            let mut saved = Saved {
-                files: FsFiles::new(folder),
-                folder: folder.to_owned(),
-                imports: Vec::new(),
-                writable: false,
-                cancel: cancel.clone(),
-            };
+            let mut saved =
+                Saved { folder: folder.to_owned(), imports: Vec::new(), writable: false, cancel: cancel.clone() };
             match saved.load() {
                 Ok(imports) => {
                     saved.imports = imports;
@@ -411,93 +499,105 @@ pub(super) mod saved {
             &self.imports
         }
 
-        /// Keeps `bytes` by its SHA-256.
-        pub(crate) fn keep(&mut self, bytes: &[u8]) -> Result<(), Error> {
-            checkpoint(&self.cancel)?;
+        /// Writes and syncs `bytes` under a temporary name for `target`.
+        fn write(&self, target: PathBuf, bytes: &[u8]) -> Result<Part, Error> {
+            std::fs::create_dir_all(&self.folder).map_err(unsaved)?;
+            let at = self.folder.join(format!(".{:x}.partial", c600_command::token::fresh_epoch(&Default::default())));
+            let mut out = File::create_new(&at).map_err(unsaved)?;
+            let part = Part { at: Some(at), target };
+            for block in bytes.chunks(65536) {
+                checkpoint(&self.cancel)?;
+                out.write_all(block).map_err(unsaved)?;
+            }
+            out.sync_all().map_err(unsaved)?;
+            Ok(part)
+        }
+
+        /// Adds `bytes` to `parts` as `folder`'s file of their SHA-256, unless that file is there already, whole.
+        fn stage(&self, parts: &mut Vec<Part>, folder: &str, bytes: &[u8]) -> Result<String, Error> {
             let mut hash = c600_digest::Sha256::new();
             for block in bytes.chunks(65536) {
                 checkpoint(&self.cancel)?;
                 hash.update(block);
             }
             let sha256 = c600_digest::hex(&hash.finish());
-            if self.bytes(&sha256).is_some() {
-                return Ok(());
+            let target = self.folder.join(folder).join(&sha256);
+            if parts.iter().all(|part| part.target != target) && self.whole(folder, &sha256).is_none() {
+                parts.push(self.write(target, bytes)?);
             }
-            checkpoint(&self.cancel)?;
-            let folder = self.folder.join("files");
-            let failure = |e: std::io::Error| {
-                Error::new(c600_session::code::DISK_FULL, format!("research input was not saved: {e}"))
-            };
-            std::fs::create_dir_all(&folder).map_err(failure)?;
-            let partial =
-                folder.join(format!(".{sha256}-{}.partial", c600_command::token::fresh_epoch(&Default::default())));
-            let mut out = File::create_new(&partial).map_err(failure)?;
-            let result = (|| {
-                for block in bytes.chunks(65536) {
-                    checkpoint(&self.cancel)?;
-                    out.write_all(block).map_err(failure)?;
-                }
-                checkpoint(&self.cancel)?;
-                out.sync_all().map_err(failure)?;
-                drop(out);
-                checkpoint(&self.cancel)?;
-                std::fs::rename(&partial, folder.join(sha256)).map_err(failure)
-            })();
-            if result.is_err() {
-                let _ = std::fs::remove_file(&partial);
-            }
-            result
+            Ok(sha256)
         }
 
-        pub(crate) fn bytes(&mut self, sha256: &str) -> Option<Vec<u8>> {
+        /// Prepares `bytes`, an input to keep.
+        pub(crate) fn input(&self, parts: &mut Vec<Part>, bytes: &[u8]) -> Result<(), Error> {
+            self.stage(parts, "files", bytes).map(drop)
+        }
+
+        /// Gives the prepared files their names, and lists `import`, whose bytes are among them, as the newest one.
+        pub(crate) fn publish(&mut self, parts: &mut [Part], import: Option<&Json>) -> Result<(), Error> {
+            if self.writable && !parts.is_empty() && self.copies()?.contains(&None) {
+                self.load()?;
+                self.list(&[])?;
+            }
+            if import.is_some() && (!self.writable || self.load()? != self.imports) {
+                return Err(unread());
+            }
+            for part in parts {
+                part.place()?;
+            }
+            if let Some(entry) = import {
+                let mut imports: Vec<Json> = self.imports.iter().filter(|listed| *listed != entry).cloned().collect();
+                imports.push(entry.clone());
+                self.list(&imports)?;
+                self.imports = imports;
+            }
+            Ok(())
+        }
+
+        /// Replaces both index copies, or neither.
+        fn list(&mut self, imports: &[Json]) -> Result<(), Error> {
+            let copy = |name: &str, imports: &[Json]| self.write(self.folder.join(name), &index(imports));
+            let mut first = copy(IMPORTS, imports)?;
+            let mut second = copy(PUBLISHED, imports)?;
+            first.place()?;
+            first.keep();
+            if let Err(error) = second.place() {
+                // The first says again what the second still does. If that fails too, the record is damaged.
+                let back = copy(IMPORTS, &self.imports).and_then(|mut old| old.place().map(|()| old.keep()));
+                self.writable = back.is_ok();
+                return Err(error);
+            }
+            second.keep();
+            Ok(())
+        }
+
+        /// The bytes of a saved file, if they are the ones its name states.
+        fn whole(&self, folder: &str, sha256: &str) -> Option<Vec<u8>> {
             if !valid_hash(sha256) || self.cancel.is_cancelled() {
                 return None;
             }
-            let file = File::open(self.folder.join("files").join(sha256)).ok()?;
+            let file = File::open(self.folder.join(folder).join(sha256)).ok()?;
             let held = capture(file, &self.cancel).ok()?;
             (held.sha256 == sha256).then_some(held.bytes)
         }
 
-        /// Only a journal wrapper referencing this immutable list publishes its occurrences.
-        pub(crate) fn occurrences(&mut self, entries: &Json) -> Result<String, Error> {
-            checkpoint(&self.cancel)?;
-            let bytes = canonical(entries);
-            let sha = c600_digest::sha256_hex(&bytes);
-            checkpoint(&self.cancel)?;
-            self.files.write(&format!("occurrences/{sha}"), &bytes)?;
-            Ok(sha)
+        /// The bytes of a kept input, whole and unchanged.
+        pub(crate) fn bytes(&self, sha256: &str) -> Option<Vec<u8>> {
+            self.whole("files", sha256)
         }
 
-        pub(crate) fn history(&mut self, sha: &str) -> Option<Vec<Json>> {
-            if !valid_hash(sha) {
-                return None;
-            }
-            let bytes = self.files.read(&format!("occurrences/{sha}")).ok()?;
-            if c600_digest::sha256_hex(&bytes) != sha {
-                return None;
-            }
-            let Json::List(entries) = read_canonical(&bytes).ok()? else { return None };
+        /// Prepares a run's list of occurrences. Only a journal wrapper that names it publishes it.
+        pub(crate) fn occurrences(&self, parts: &mut Vec<Part>, entries: &Json) -> Result<String, Error> {
+            self.stage(parts, "occurrences", &canonical(entries))
+        }
+
+        pub(crate) fn history(&self, sha: &str) -> Option<Vec<Json>> {
+            let Json::List(entries) = read_canonical(&self.whole("occurrences", sha)?).ok()? else { return None };
             Some(entries)
         }
 
-        /// Lists the import `entry`, whose bytes are kept, as the newest one.
-        pub(crate) fn list(&mut self, entry: &Json) -> Result<(), Error> {
-            let mut imports: Vec<Json> = self.imports.iter().filter(|listed| *listed != entry).cloned().collect();
-            imports.push(entry.clone());
-            if !self.writable || self.load()? != self.imports {
-                return Err(unread());
-            }
-            let bytes = index(&imports);
-            self.writable = false;
-            self.files.write(IMPORTS, &bytes)?;
-            self.files.write(PUBLISHED, &bytes)?;
-            self.writable = true;
-            self.imports = imports;
-            Ok(())
-        }
-
         /// The files of the listed import `entry`, whole and unchanged.
-        pub(crate) fn files(&mut self, entry: &Json) -> Result<GrantedFiles, Lost> {
+        pub(crate) fn files(&self, entry: &Json) -> Result<GrantedFiles, Lost> {
             let malformed = || Lost { code: code::PERSISTENCE_FORMAT, missing: Vec::new() };
             let mut missing = Vec::new();
             let mut file = |value: &Json| {

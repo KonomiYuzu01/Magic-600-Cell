@@ -8,7 +8,7 @@ use c600_archive::bindings::{
     Availability as Preflight, Binding, Bindings, CheckedAs, FilePin, Host as PreflightHost, InputState, Reason,
 };
 use c600_archive::bundle::export_check_bundle;
-use c600_archive::import::{import_archive, GrantedFile, GrantedFiles, ImportReport};
+use c600_archive::import::{import_archive_until, GrantedFile, GrantedFiles, ImportReport};
 use c600_archive::{Discriminator, ImportTable, ImportTableRef, Limits, LimitsRef};
 use c600_checkers::engines::Loaded;
 use c600_command::{
@@ -21,7 +21,7 @@ use c600_session::persist::codec::{canonical, Json};
 use c600_session::persist::record::identity_json;
 use c600_session::persist::run::{codes as run_codes, Record, Reproduction};
 
-use super::files::saved::{self, Lost, Saved};
+use super::files::saved::{self, Lost, Part, Saved};
 use super::files::{checkpoint, Grant};
 use super::rows::{self, MODULE, ROWS};
 use super::wire::{
@@ -48,6 +48,9 @@ pub(super) struct RunEntry {
     /// The SHA-256 of the run record's bytes, the run's name on the panel.
     pub(super) sha: String,
     pub(super) group: Option<String>,
+    /// The claim group it was recorded with, when a reopen could not confirm that claim. `group` is then none, and the
+    /// record keeps the name, so a later reopen that has the files again confirms it.
+    lost: Option<String>,
     order: i64,
     pub(super) run: Evidence,
 }
@@ -381,16 +384,17 @@ impl<'a> Host<'a> {
     }
 
     pub fn finish<S: Store>(&mut self, layer: &mut CommandLayer<S>, computed: Computed) -> Option<Receipt> {
-        self.finish_if(layer, computed, || true)
+        self.finish_if(layer, computed, |_| true)
     }
 
     /// The worker arbitrates cancellation once, after all reversible preparation, before
-    /// publishing a file, import index or workspace completion. A losing job publishes nothing.
+    /// publishing a file, import index or workspace completion. `publish` is told whether there is anything to publish:
+    /// not when the job failed. A losing job publishes nothing, and no job that did not complete leaves a file.
     pub fn finish_if<S: Store>(
         &mut self,
         layer: &mut CommandLayer<S>,
         computed: Computed,
-        publish: impl FnOnce() -> bool,
+        publish: impl FnOnce(bool) -> bool,
     ) -> Option<Receipt> {
         let Computed { owner, job, grant, pending, mut done } = computed;
         if !Arc::ptr_eq(&owner, &self.owner)
@@ -416,12 +420,13 @@ impl<'a> Host<'a> {
             done = Err(Error::new(code::NOT_GRANTED, "research grant changed before publication"));
         }
         let mut staged = None;
+        let mut parts = Vec::new();
         if let Ok(result) = &mut done {
             let prepare = (|| {
                 checkpoint(&self.cancel)?;
-                if let Some(saved) = &mut self.saved {
+                if let Some(saved) = &self.saved {
                     for bytes in &pending.files {
-                        saved.keep(bytes)?;
+                        saved.input(&mut parts, bytes)?;
                     }
                     if let Some(entry) = &pending.run {
                         let history = list(
@@ -430,12 +435,12 @@ impl<'a> Host<'a> {
                                     object(vec![
                                         ("run", Json::text(&e.sha)),
                                         ("order", Json::Int(e.order)),
-                                        ("group", super::wire::opt_text(e.group.as_deref())),
+                                        ("group", super::wire::opt_text(e.group.as_deref().or(e.lost.as_deref()))),
                                     ])
                                 },
                             ),
                         );
-                        let key = saved.occurrences(&history)?;
+                        let key = saved.occurrences(&mut parts, &history)?;
                         if let Json::Object(fields) = &mut result.records[0].1 {
                             fields.insert("occurrences".into(), Json::text(&key));
                         }
@@ -450,8 +455,7 @@ impl<'a> Host<'a> {
                 done = Err(error);
             }
         }
-        let won = publish();
-        if !won {
+        if !publish(done.is_ok()) {
             self.set_stopper(Cancel::new());
             return None;
         }
@@ -494,12 +498,16 @@ impl<'a> Host<'a> {
             if let Some(file) = staged {
                 file.publish()?;
             }
-            if let (Some(saved), Some(import)) = (&mut self.saved, self.imports.get(marks.0)) {
-                saved.list(&import.entry)?;
+            if let Some(saved) = &mut self.saved {
+                saved.publish(&mut parts, self.imports.get(marks.0).map(|import| &import.entry))?;
             }
             Ok(output)
         });
         let receipt = layer.finish_program_job_with(job.job, output);
+        // A record whose fate is unknown may be in the journal, and then it names these files.
+        if matches!(receipt.as_ref().map(|r| &r.status), Some(Status::Completed(_) | Status::UnknownOutcome)) {
+            parts.iter_mut().for_each(Part::keep);
+        }
         if let (Some(Status::Completed(_)), Some((value, digest))) = (receipt.as_ref().map(|r| &r.status), kept) {
             if self.runs.len() > marks.1 {
                 self.next_run = self.next_run.saturating_add(1);
@@ -623,7 +631,7 @@ impl<'a> Host<'a> {
         if layer.profile() != Profile::Research || !self.belongs(layer.revision()) || self.saved.is_some() {
             return;
         }
-        let (mut saved, error) = Saved::open(folder, &self.cancel);
+        let (saved, error) = Saved::open(folder, &self.cancel);
         let import = |manifest: Json, lost: Option<Lost>| {
             let Lost { code, missing } = match lost {
                 None => return object(vec![("manifest", manifest), ("state", Json::text("restored"))]),
@@ -663,7 +671,7 @@ impl<'a> Host<'a> {
                 return;
             }
             let (Some(sha), Some(value)) = (name.strip_prefix(RUN_RECORD), &held.value) else { continue };
-            match self.recorded(&mut saved, sha, value) {
+            match self.recorded(&saved, sha, value) {
                 Ok(entries) => recorded.extend(entries),
                 Err(code) => runs.push(object(vec![
                     ("run", Json::text(sha)),
@@ -677,11 +685,10 @@ impl<'a> Host<'a> {
         for entry in recorded {
             let Evidence::Recorded { code, .. } = &entry.run else { unreachable!() };
             let state = if *code == code::RESULT_GONE { "recorded" } else { "not_available" };
-            runs.push(object(vec![
-                ("run", Json::text(&entry.sha)),
-                ("state", Json::text(state)),
-                ("code", Json::text(code)),
-            ]));
+            let mut run =
+                vec![("run", Json::text(&entry.sha)), ("state", Json::text(state)), ("code", Json::text(code))];
+            run.extend(entry.lost.as_deref().map(|group| ("lost_claim", Json::text(group))));
+            runs.push(object(run));
             self.runs.push(entry);
         }
         self.saved = Some(saved);
@@ -690,15 +697,17 @@ impl<'a> Host<'a> {
 
     /// What [`Host::restore`] found: `{imports, runs}`, each import `{manifest, state}` with `restored`, or
     /// `not_available` with `code` and the `missing` files, and each run `{run, state, code}` with `recorded` or
-    /// `not_available`. Null before it.
+    /// `not_available`, and with `lost_claim`, a group, when the run stays but no longer counts for that group's claim.
+    /// Null before it.
     pub fn restored(&self) -> &Json {
         &self.restored
     }
 
     /// The run that a workspace record of an earlier launch holds, with the number it was recorded under and what is not
-    /// there ([`Evidence::Recorded`]). The record must be this host's (its provenance block), its bytes the ones its name
-    /// and its outputs state, and its claim group one that its checker and certificate are for (LB5.14).
-    fn recorded(&self, saved: &mut Saved, sha: &str, value: &RecordValue) -> Result<Vec<RunEntry>, &'static str> {
+    /// there ([`Evidence::Recorded`]). The record must be this host's (its provenance block) and its bytes the ones its
+    /// name and its outputs state. An occurrence whose claim group does not stand ([`Host::claim_stands`]) loses that
+    /// claim and nothing else.
+    fn recorded(&self, saved: &Saved, sha: &str, value: &RecordValue) -> Result<Vec<RunEntry>, &'static str> {
         if value.provenance.as_bytes() != canonical(&provenance()) {
             return Err(code::PROVENANCE_INCOMPATIBLE);
         }
@@ -715,12 +724,6 @@ impl<'a> Host<'a> {
         if c600_digest::sha256_hex(&bytes) != sha || reports != record.outputs() {
             return Err(c600_archive::DIGEST_MISMATCH);
         }
-        let parameters = &record.key.parameters;
-        let group = match field("group") {
-            Json::Null => None,
-            Json::Text(text) => Some(text.clone()),
-            _ => return Err(code::PERSISTENCE_FORMAT),
-        };
         let Json::Int(order) = field("order") else { return Err(code::PERSISTENCE_FORMAT) };
         let history = match field("occurrences") {
             Json::Text(key) => saved.history(key).ok_or(code::PERSISTENCE_FORMAT)?,
@@ -731,54 +734,51 @@ impl<'a> Host<'a> {
             ])],
             _ => return Err(code::PERSISTENCE_FORMAT),
         };
-        let whole = parameters.captured.iter().all(|captured| saved.bytes(&captured.sha256).is_some());
+        let whole = record.key.parameters.captured.iter().all(|captured| saved.bytes(&captured.sha256).is_some());
         let code = if whole { code::RESULT_GONE } else { run_codes::INPUT_MISSING };
         let mut entries = Vec::new();
         let mut previous = 0;
-        for item in history {
+        for item in &history {
             checkpoint(&self.cancel).map_err(|e| e.code)?;
             let Some(Json::Int(n)) = item.get("order") else { return Err(code::PERSISTENCE_FORMAT) };
             if *n <= previous || item.get("run").and_then(Json::as_text) != Some(sha) {
                 return Err(code::PERSISTENCE_FORMAT);
             }
             previous = *n;
-            let association = match item.get("group") {
-                Some(Json::Null) => None,
-                Some(Json::Text(group)) => {
-                    let [arg] = parameters.args.as_slice() else { return Err(code::PERSISTENCE_FORMAT) };
-                    let text = |key: &str| arg.get(key).and_then(Json::as_text);
-                    let checker = text("archive").or_else(|| text("kind")).unwrap_or_default();
-                    let certificate = parameters
-                        .captured
-                        .iter()
-                        .find(|v| v.name == certificate_name(0))
-                        .ok_or(code::PERSISTENCE_FORMAT)?;
-                    let row = self.bindings.find(group).ok_or(code::PERSISTENCE_FORMAT)?;
-                    self.names_claim(row, checker, &certificate.sha256).map_err(|e| e.code)?;
-                    let mut verified = BTreeSet::new();
-                    for (id, _) in self.bindings.stored(row) {
-                        let pin = self.bindings.file(id);
-                        if saved.bytes(&pin.sha256).is_some() {
-                            verified.insert(pin.sha256.clone());
-                        }
-                    }
-                    let preflight = RestoredInputs { host: self, verified };
-                    // Keep the missing-input placeholder for a recorded run. It cannot be
-                    // reproduced or promoted in this launch, even if files reappear.
-                    if !matches!(self.bindings.availability(row, &preflight), Preflight::Ready { .. }) && whole {
-                        return Err(code::NOT_GRANTED);
-                    }
-                    Some(group.clone())
-                }
+            let (group, lost) = match item.get("group") {
+                Some(Json::Null) => (None, None),
+                Some(Json::Text(group)) if self.claim_stands(saved, group, &record) => (Some(group.clone()), None),
+                Some(Json::Text(group)) => (None, Some(group.clone())),
                 _ => return Err(code::PERSISTENCE_FORMAT),
             };
             let run = Evidence::Recorded { record: Box::new(record.clone()), bytes: bytes.clone(), code };
-            entries.push(RunEntry { sha: sha.to_owned(), group: association, run, order: *n });
+            entries.push(RunEntry { sha: sha.to_owned(), group, lost, run, order: *n });
         }
-        if previous != *order || entries.last().is_none_or(|entry| entry.group != group) {
+        if previous != *order || history.last().and_then(|item| item.get("group")) != Some(field("group")) {
             return Err(code::PERSISTENCE_FORMAT);
         }
         Ok(entries)
+    }
+
+    /// LB5.14 for a recorded run: its checker and certificate are `group`'s, and the group's preflight is ready from the
+    /// files the session kept.
+    fn claim_stands(&self, saved: &Saved, group: &str, record: &Record) -> bool {
+        let parameters = &record.key.parameters;
+        let (Some(row), [arg]) = (self.bindings.find(group), parameters.args.as_slice()) else { return false };
+        let text = |key: &str| arg.get(key).and_then(Json::as_text);
+        let checker = text("archive").or_else(|| text("kind")).unwrap_or_default();
+        let certificate = parameters.captured.iter().find(|v| v.name == certificate_name(0));
+        if !certificate.is_some_and(|certificate| self.names_claim(row, checker, &certificate.sha256).is_ok()) {
+            return false;
+        }
+        let mut verified = BTreeSet::new();
+        for (id, _) in self.bindings.stored(row) {
+            let pin = self.bindings.file(id);
+            if saved.bytes(&pin.sha256).is_some() {
+                verified.insert(pin.sha256.clone());
+            }
+        }
+        matches!(self.bindings.availability(row, &RestoredInputs { host: self, verified }), Preflight::Ready { .. })
     }
 
     /// Every occurrence retains its original place and claim association.
@@ -909,10 +909,11 @@ impl<'a> Host<'a> {
     fn archive(&self, files: GrantedFiles) -> Result<ImportReport, Error> {
         checkpoint(&self.cancel)?;
         let discriminator = Discriminator::edition_1();
-        let report = import_archive(
+        let report = import_archive_until(
             files,
             ImportTableRef { table: &self.table, discriminator: &discriminator },
             LimitsRef(&Limits::research_archive()),
+            &|| self.cancel.is_cancelled(),
         )
         .map_err(|error| Error::new(error.code, error.detail))?;
         checkpoint(&self.cancel)?;
@@ -995,7 +996,7 @@ impl<'a> Host<'a> {
             ("group", super::wire::opt_text(group.as_deref())),
             ("order", Json::Int(self.next_run)),
         ]);
-        let entry = RunEntry { order: self.next_run, sha, group, run: Evidence::Live(Box::new(run)) };
+        let entry = RunEntry { order: self.next_run, sha, group, lost: None, run: Evidence::Live(Box::new(run)) };
         let answer = super::answers::run_json(self, &entry);
         self.pending.run = Some(entry);
         Ok(Done { answer, records: vec![(record, payload)] })
@@ -1022,7 +1023,7 @@ impl<'a> Host<'a> {
                 let mut available = sources();
                 for captured in &record.key.parameters.captured {
                     checkpoint(&self.cancel)?;
-                    if let Some(bytes) = self.saved.as_mut().and_then(|saved| saved.bytes(&captured.sha256)) {
+                    if let Some(bytes) = self.saved.as_ref().and_then(|saved| saved.bytes(&captured.sha256)) {
                         available.insert(captured.sha256.clone(), bytes);
                     }
                 }

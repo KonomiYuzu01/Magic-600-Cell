@@ -23,7 +23,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_digest::sha256_hex;
+use c600_digest::Sha256;
 use c600_kernel::archive::gunzip;
 use c600_kernel::json::{parse, Value};
 
@@ -286,6 +286,18 @@ pub fn import_archive(
     table: ImportTableRef<'_>,
     limits: LimitsRef<'_>,
 ) -> Result<ImportReport, ArchiveError> {
+    import_archive_until(input, table, limits, &|| false)
+}
+
+/// [`import_archive`] that asks `stop` as it works, and ends with [`crate::CANCELLED`] once that answers true. It asks
+/// at every block of a digest, every leaf and every row, and between the steps of a member; one member's decoding,
+/// parsing, canonical text or enumeration is a single step.
+pub fn import_archive_until(
+    input: GrantedFiles,
+    table: ImportTableRef<'_>,
+    limits: LimitsRef<'_>,
+    stop: Stop<'_>,
+) -> Result<ImportReport, ArchiveError> {
     let limits = limits.0;
     if input.manifest.bytes.len() > limits.max_manifest_bytes {
         return Err(ArchiveError::limit("manifest_stored", limits.max_manifest_bytes, input.manifest.bytes.len()));
@@ -296,6 +308,7 @@ pub fn import_archive(
     let mut granted: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut stored_total = 0usize;
     for file in input.members {
+        ask(stop)?;
         if file.bytes.len() > limits.max_member_stored_bytes {
             return Err(ArchiveError::limit("member_stored", limits.max_member_stored_bytes, file.bytes.len()));
         }
@@ -308,7 +321,7 @@ pub fn import_archive(
         }
     }
 
-    let manifest_sha256 = sha256_hex(&input.manifest.bytes);
+    let manifest_sha256 = digest(&input.manifest.bytes, stop)?;
     let manifest =
         parse(&input.manifest.bytes).map_err(|_| ArchiveError::format("the corpus manifest is not strict JSON"))?;
     if manifest.get("format").and_then(Value::as_str) != Some(CORPUS_MANIFEST_FORMAT) {
@@ -322,6 +335,7 @@ pub fn import_archive(
     let mut entries: Vec<(String, Role, Listed)> = Vec::new();
     for (list, role) in [(records, Role::Record), (auxiliary, Role::Auxiliary)] {
         for e in list {
+            ask(stop)?;
             entries.push((need_text(e, "path")?, role, listed(e, role)?));
         }
     }
@@ -332,7 +346,7 @@ pub fn import_archive(
     if entries.len() > limits.max_members {
         return Err(ArchiveError::limit("members", limits.max_members, entries.len()));
     }
-    let manifest_checks = corpus_manifest_checks(&manifest, records, &entries);
+    let manifest_checks = corpus_manifest_checks(&manifest, records, &entries, stop)?;
 
     let mut report = ImportReport {
         table_edition: table.table.edition.clone(),
@@ -354,13 +368,15 @@ pub fn import_archive(
         stored: Vec::new(),
     };
     let listed_names: BTreeSet<String> = entries.iter().map(|e| e.0.clone()).collect();
-    report.unlisted =
-        granted.iter().filter(|(n, _)| !listed_names.contains(*n)).map(|(n, b)| (n.clone(), sha256_hex(b))).collect();
+    for (name, bytes) in granted.iter().filter(|(name, _)| !listed_names.contains(*name)) {
+        report.unlisted.push((name.clone(), digest(bytes, stop)?));
+    }
 
     let mut decoded_total = 0usize;
     let mut values: Vec<Option<Value>> = Vec::new();
     let mut pending: Vec<Pending> = Vec::new();
     for (name, role, listed) in entries {
+        ask(stop)?;
         let index = report.members.len();
         let bytes = granted.remove(&name);
         let mut m = MemberReport {
@@ -368,7 +384,7 @@ pub fn import_archive(
             role,
             listed: listed.clone(),
             present: bytes.is_some(),
-            stored_sha256: bytes.as_deref().map(sha256_hex),
+            stored_sha256: bytes.as_deref().map(|bytes| digest(bytes, stop)).transpose()?,
             decoded_sha256: None,
             checks: Vec::new(),
             recognition: if bytes.is_some() { Recognition::Unrecognised } else { Recognition::NotAvailable },
@@ -398,9 +414,9 @@ pub fn import_archive(
                     Some(stored.clone())
                 };
                 if let Some(decoded) = decoded {
-                    let digest = sha256_hex(&decoded);
-                    m.decoded_sha256 = Some(digest.clone());
-                    m.checks.push(compare("decoded_sha256", &against, opt(&listed.decoded_sha256), &digest));
+                    let sha256 = digest(&decoded, stop)?;
+                    m.checks.push(compare("decoded_sha256", &against, opt(&listed.decoded_sha256), &sha256));
+                    m.decoded_sha256 = Some(sha256);
                     m.checks.push(compare(
                         "decoded_bytes",
                         &against,
@@ -409,12 +425,13 @@ pub fn import_archive(
                     ));
                     match parse(&decoded) {
                         Ok(v) => {
+                            ask(stop)?;
                             let canonical = v.canonical();
                             m.checks.push(compare(
                                 "canonical_sha256",
                                 &against,
                                 opt(&listed.canonical_sha256),
-                                &sha256_hex(canonical.as_bytes()),
+                                &digest(canonical.as_bytes(), stop)?,
                             ));
                             value = Some(v);
                         }
@@ -434,6 +451,7 @@ pub fn import_archive(
                 )),
             };
             let invalid = matches!(m.recognition, Recognition::InvalidFormat(_));
+            ask(stop)?;
             pending.push(Pending { member: index, leaves: leaves(v), invalid_format: invalid });
         }
         report.members.push(m);
@@ -441,11 +459,33 @@ pub fn import_archive(
         report.stored.push(bytes);
     }
 
-    interpret(&mut report, table, pending, limits)?;
-    stage_manifests(&mut report, &values, limits, &mut decoded_total)?;
-    run_records(&mut report, &values, limits, &mut decoded_total)?;
+    interpret(&mut report, table, pending, limits, stop)?;
+    stage_manifests(&mut report, &values, limits, &mut decoded_total, stop)?;
+    run_records(&mut report, &values, limits, &mut decoded_total, stop)?;
     report.case_only_names = case_groups(&report);
+    ask(stop)?;
     Ok(report)
+}
+
+/// Whether the caller wants the import to end.
+pub type Stop<'a> = &'a dyn Fn() -> bool;
+
+fn ask(stop: Stop<'_>) -> Result<(), ArchiveError> {
+    if stop() {
+        return Err(ArchiveError { code: crate::CANCELLED, detail: "the import was stopped".to_string() });
+    }
+    Ok(())
+}
+
+/// The SHA-256 of `bytes`, asking `stop` before each block.
+fn digest(bytes: &[u8], stop: Stop<'_>) -> Result<String, ArchiveError> {
+    let mut hash = Sha256::new();
+    ask(stop)?;
+    for block in bytes.chunks(64 * 1024) {
+        ask(stop)?;
+        hash.update(block);
+    }
+    Ok(c600_digest::hex(&hash.finish()))
 }
 
 /// One parsed record's leaves, waiting for interpretation.
@@ -461,11 +501,13 @@ fn interpret(
     table: ImportTableRef<'_>,
     pending: Vec<Pending>,
     limits: &Limits,
+    stop: Stop<'_>,
 ) -> Result<(), ArchiveError> {
     // EVD.48's distinct-value limit per declared (format, field), counted over the whole import.
     let mut distinct: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for p in &pending {
         for l in p.leaves.iter().filter(|l| l.class == Class::S) {
+            ask(stop)?;
             if let Some(f) = &l.format {
                 distinct.entry((f.clone(), l.field.clone())).or_default().insert(l.value.canonical());
             }
@@ -479,6 +521,7 @@ fn interpret(
         let mut counts = Interpretation::default();
         let mut groups: BTreeMap<(Option<String>, String, String), usize> = BTreeMap::new();
         for l in ls {
+            ask(stop)?;
             match l.class {
                 Class::T => {
                     counts.prose += 1;
@@ -561,14 +604,15 @@ fn corpus_manifest_checks(
     manifest: &Value,
     records: &[Value],
     entries: &[(String, Role, Listed)],
-) -> Vec<IntegrityCheck> {
+    stop: Stop<'_>,
+) -> Result<Vec<IntegrityCheck>, ArchiveError> {
     let mut checks = Vec::new();
     let records_canonical = Value::Array(records.to_vec()).canonical();
     checks.push(compare(
         "record_manifest_sha256",
         "corpus manifest record_manifest_sha256",
         manifest.get("record_manifest_sha256").and_then(Value::as_str).unwrap_or(""),
-        &sha256_hex(records_canonical.as_bytes()),
+        &digest(records_canonical.as_bytes(), stop)?,
     ));
     let mut full = String::new();
     for (path, _, l) in entries {
@@ -581,7 +625,7 @@ fn corpus_manifest_checks(
         "full_corpus_manifest_sha256",
         "corpus manifest full_corpus_manifest_sha256",
         manifest.get("full_corpus_manifest_sha256").and_then(Value::as_str).unwrap_or(""),
-        &sha256_hex(full.as_bytes()),
+        &digest(full.as_bytes(), stop)?,
     ));
     checks.push(compare(
         "full_corpus_entries",
@@ -589,7 +633,7 @@ fn corpus_manifest_checks(
         &manifest.get("full_corpus_entries").and_then(Value::as_i64).map(|n| n.to_string()).unwrap_or_default(),
         &entries.len().to_string(),
     ));
-    checks
+    Ok(checks)
 }
 
 /// PS3.14: each `sanitized-research-archive/1` manifest's rows against the members they name.
@@ -598,10 +642,12 @@ fn stage_manifests(
     values: &[Option<Value>],
     limits: &Limits,
     decoded_total: &mut usize,
+    stop: Stop<'_>,
 ) -> Result<(), ArchiveError> {
     let by_name: BTreeMap<String, usize> =
         report.members.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
     for (at, value) in values.iter().enumerate() {
+        ask(stop)?;
         let Some(v) = value else { continue };
         if v.get("format").and_then(Value::as_str) != Some(STAGE_MANIFEST_FORMAT) {
             continue;
@@ -618,6 +664,7 @@ fn stage_manifests(
         let mut rows = Vec::new();
         let mut listed_here = BTreeSet::new();
         for (n, row) in v.get("files").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+            ask(stop)?;
             let path = row.get("path").and_then(Value::as_str).unwrap_or("").to_string();
             let name = format!("{base}{path}");
             listed_here.insert(name.clone());
@@ -642,8 +689,9 @@ fn stage_manifests(
             };
             let against = format!("{manifest_name} files[{n}]");
             let num = |k: &str| row.get(k).and_then(Value::as_i64).map(|x| x.to_string()).unwrap_or_default();
+            let stored_sha256 = digest(&stored, stop)?;
             let checks = &mut report.members[i].checks;
-            checks.push(compare("stored_sha256", &against, &text("sha256").unwrap_or_default(), &sha256_hex(&stored)));
+            checks.push(compare("stored_sha256", &against, &text("sha256").unwrap_or_default(), &stored_sha256));
             checks.push(compare("stored_bytes", &against, &num("stored_bytes"), &stored.len().to_string()));
             let expected_decoded = text("uncompressed_sha256").unwrap_or_default();
             let decoded = if !declared_gzip(&name) {
@@ -654,8 +702,9 @@ fn stage_manifests(
                 d
             };
             if let Some(decoded) = decoded {
+                let decoded_sha256 = digest(&decoded, stop)?;
                 let checks = &mut report.members[i].checks;
-                checks.push(compare("decoded_sha256", &against, &expected_decoded, &sha256_hex(&decoded)));
+                checks.push(compare("decoded_sha256", &against, &expected_decoded, &decoded_sha256));
                 checks.push(compare("decoded_bytes", &against, &num("uncompressed_bytes"), &decoded.len().to_string()));
             }
             rows.push(r);
@@ -678,10 +727,12 @@ fn run_records(
     values: &[Option<Value>],
     limits: &Limits,
     decoded_total: &mut usize,
+    stop: Stop<'_>,
 ) -> Result<(), ArchiveError> {
     let by_name: BTreeMap<String, usize> =
         report.members.iter().enumerate().map(|(i, m)| (m.name.clone(), i)).collect();
     for (at, value) in values.iter().enumerate() {
+        ask(stop)?;
         let Some(v) = value else { continue };
         if v.get("format").and_then(Value::as_str) != Some(RUN_RECORD_FORMAT) {
             continue;
@@ -689,6 +740,7 @@ fn run_records(
         let run_name = report.members[at].name.clone();
         let base = run_name.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
         for (n, step) in v.get("steps").and_then(Value::as_array).unwrap_or(&[]).iter().enumerate() {
+            ask(stop)?;
             let (Some(word), Some(encoding)) =
                 (step.get("word").and_then(Value::as_str), step.get("encoding").and_then(Value::as_str))
             else {
@@ -714,8 +766,7 @@ fn run_records(
                 Some(stored)
             };
             if let Some(decoded) = decoded {
-                let digest = sha256_hex(&decoded);
-                report.members[i].decoded_sha256 = Some(digest.clone());
+                let sha256 = digest(&decoded, stop)?;
                 let expected = step.get("word_sha256").and_then(Value::as_str).unwrap_or("");
                 // Two bytes per ia16 letter; a count from the record whose double overflows refuses the import.
                 let letters = match step.get("letters").and_then(Value::as_i64) {
@@ -726,8 +777,9 @@ fn run_records(
                     None => String::new(),
                 };
                 let checks = &mut report.members[i].checks;
-                checks.push(compare("decoded_sha256", &against, expected, &digest));
+                checks.push(compare("decoded_sha256", &against, expected, &sha256));
                 checks.push(compare("decoded_bytes", &against, &letters, &decoded.len().to_string()));
+                report.members[i].decoded_sha256 = Some(sha256);
             }
         }
     }

@@ -694,8 +694,8 @@ fn a_reopened_session_has_its_imports_and_its_recorded_runs() {
     assert_eq!(r01_words(&mut p), 2);
 }
 
-/// Kept bytes that are gone or changed are never used: the import is not restored and names the file, the run says which
-/// evidence is not there, and its reproduction does not run.
+/// Kept bytes that are gone or changed are never used: the import is not restored and names the file, the run loses its
+/// claim, says which evidence is not there, and its reproduction does not run.
 #[test]
 fn a_reopened_session_marks_changed_evidence_as_not_available() {
     let folder = scratch("changed");
@@ -714,10 +714,20 @@ fn a_reopened_session_marks_changed_evidence_as_not_available() {
     assert_eq!((text_at(&import, &["state"]), at(&import, &["missing"])), ("not_available", &texts(&[R01])));
     let (_, read) = p.press(panel::rows::INVENTORY, obj(&[]));
     assert_eq!(read.state, D2::Empty, "no import is published");
-    assert_eq!(text_at(&r01_run(&mut p), &["reading", "code"]), "LG4:input.repro_input_missing");
+    let lone_run = |p: &mut Panel<JournalStore>| {
+        let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+        let rows = items(at(&runs, &["rows"]));
+        assert_eq!((rows.len(), text_at(&rows[0], &["run"]), at(&rows[0], &["group"])), (1, sha.as_str(), &Json::Null));
+        rows[0].clone()
+    };
+    assert_eq!(text_at(&lone_run(&mut p), &["reading", "code"]), "LG4:input.repro_input_missing");
+    let restored = &items(at(p.host.restored(), &["runs"]))[0];
+    assert_eq!((text_at(restored, &["state"]), text_at(restored, &["lost_claim"])), ("not_available", R01_GROUP));
+    let (_, claims) = p.answer(panel::rows::CLAIMS, obj(&[("group", t(R01_GROUP))]));
+    assert_eq!(at(&items(at(&claims, &["rows"]))[0], &["latest_check"]), &Json::Null);
     let (_, again) = p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
     assert_eq!(text_at(&again, &["answer", "kind"]), "not_run");
-    assert_eq!(text_at(&r01_run(&mut p), &["reading", "kind"]), "open");
+    assert_eq!(text_at(&lone_run(&mut p), &["reading", "kind"]), "open");
     assert_eq!(r01_words(&mut p), 1);
 }
 
@@ -1165,9 +1175,14 @@ fn p8_07_missing_saved_convention_prevents_reproduction_as_claim_evidence() {
     drop(p);
     std::fs::remove_file(folder.join("session/research/files").join(&pin.sha256)).unwrap();
     let mut p = Panel::on_disk(&folder, true);
+    // The run lost its claim, not its own evidence: every input of the check itself is there, so it runs again, and even
+    // then it counts for no group.
     let restored = &items(at(p.host.restored(), &["runs"]))[0];
-    assert_eq!(text_at(restored, &["state"]), "not_available");
-    assert_eq!(p.failed(panel::rows::REPRODUCE, obj(&[("run", t(&sha))])), code::NAMED_OBJECT_INVALID);
+    assert_eq!((text_at(restored, &["state"]), text_at(restored, &["lost_claim"])), ("recorded", R01_GROUP));
+    let (_, again) = p.answer(panel::rows::REPRODUCE, obj(&[("run", t(&sha))]));
+    assert_eq!(text_at(&again, &["answer", "kind"]), "same");
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[("group", t(R01_GROUP))]));
+    assert!(items(at(&runs, &["rows"])).is_empty());
     assert_eq!(r01_words(&mut p), 1);
 }
 

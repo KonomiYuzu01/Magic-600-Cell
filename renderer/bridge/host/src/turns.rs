@@ -700,9 +700,12 @@ impl Turns {
         if !folder.is_dir() {
             return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
         }
+        crate::research::outside_research(folder)?;
+        let mut disk = disk_of(disk, folder)?;
+        crate::research::check_solving(disk.as_mut())?;
         let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file)?;
         let secret = secret(folder)?;
-        let store = JournalStore::open(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
+        let store = JournalStore::open(disk).map_err(|error| format!("the journal: {error:?}"))?;
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
