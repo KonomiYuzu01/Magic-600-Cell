@@ -179,7 +179,12 @@ impl Solve {
         assert_eq!(before, after, "genesis, epochs and every transaction, target, witness and digest");
         let notes = store.notes();
         assert_eq!(notes.len(), before.transactions.len());
-        for line in fs::read_to_string(self.path.join("notes")).unwrap().lines().filter(|l| !l.is_empty()) {
+        let lines = if before.transactions.is_empty() {
+            String::new()
+        } else {
+            fs::read_to_string(self.path.join("notes")).unwrap()
+        };
+        for line in lines.lines().filter(|l| !l.is_empty()) {
             let (_, note) = c600_command::Note::read(line.as_bytes()).unwrap();
             assert_eq!(notes.get(&note.order), Some(&note));
         }
@@ -463,7 +468,10 @@ fn fp9_inclusive_and_one_over_read_and_write_including_revisited_paths() {
         ("json_depth", 6),
         ("integer_digits", 7),
     ];
+    let reader = s.layer.store().history_reader();
+    let report = inclusive.meter(&reader, &s.path).room().unwrap();
     for (row, n) in rows {
+        assert_eq!(report[row].used, n as u64, "{row}");
         inclusive = inclusive.limited(row, n as u64);
         let b = Backup::new(&k, None, &disk).limited(row, n as u64 - 1);
         let out = tmp.file("must-not-exist.zip");
@@ -584,6 +592,9 @@ enum Fault {
     Write,
     Sync,
     ReadBack,
+    Swap,
+    Collision,
+    Redirect,
     Replace,
     Barrier,
 }
@@ -626,10 +637,17 @@ impl Stream for Broken {
     }
 }
 impl BackupDisk for Failing {
+    fn single(&self) -> fn(&fs::File) -> io::Result<()> {
+        self.0.single()
+    }
     fn hold(&self, p: &Path, empty: bool) -> io::Result<Box<dyn Folder>> {
         self.0.hold(p, empty)
     }
     fn reserve(&self, p: &Path) -> Result<Box<dyn Folder>, Error> {
+        // Resolve an innocent-looking choice to the live folder without a real link.
+        if self.1 == Fault::Redirect {
+            return Ok(self.0.hold(&p.with_file_name("source"), false).unwrap());
+        }
         self.0.reserve(p)
     }
     fn open(&self, p: &Path) -> io::Result<Box<dyn Stream>> {
@@ -644,6 +662,14 @@ impl BackupDisk for Failing {
     fn create(&self, p: &Path) -> io::Result<Box<dyn Stream>> {
         if self.1 == Fault::Create {
             return Err(fail());
+        }
+        if self.1 == Fault::Swap {
+            let out = self.0.create(p)?;
+            return Ok(Box::new(Swap(out, self.0.open(&p.with_file_name("other.zip"))?)));
+        }
+        if self.1 == Fault::Collision && !p.with_file_name("collision").exists() {
+            fs::write(p.with_file_name("collision"), p.file_name().unwrap().to_str().unwrap())?;
+            fs::write(p, b"old crash file")?;
         }
         Ok(Box::new(Broken(self.0.create(p)?, self.1)))
     }
@@ -714,9 +740,570 @@ fn missing_doubled_and_foreign_notes_remain_unknown() {
     let b = Backup::new(&k, None, &disk);
     let file = tmp.file("notes.zip");
     let m = s.save(&b, &file);
-    println!("MANIFEST {}", String::from_utf8(codec::canonical(&m)).unwrap());
+    assert_eq!(
+        m.get("payload").unwrap().get("missing_notes"),
+        Some(&Json::List(vec![Json::text("1"), Json::text("2")]))
+    );
     assert_eq!(m.get("payload").unwrap().get("notes"), Some(&Json::text("1")));
     let stage = tmp.empty("restore");
     b.unpack(&file, &stage, &mut |_| {}, &run()).unwrap();
     assert_eq!(fs::read_to_string(stage.join("notes")).unwrap(), format!("{}\n", lines[2]));
+}
+
+use c600_command::{DocumentKind, Documents};
+use c600_session::documents::{DocumentStore, Folders, FsFiles, SharedDocuments};
+
+fn documents(s: &Solve) -> SharedDocuments {
+    let mut store = DocumentStore::new(
+        common::kernel(),
+        Table::h08(),
+        s.layer.store().history_reader(),
+        Box::new(Folders::new(&s.path).unwrap()),
+        "session.c600log",
+    );
+    store.set_session_files(Box::new(FsFiles::inside(&s.path, "saves").unwrap()));
+    store.exit_by_journal();
+    let docs = SharedDocuments::new(store);
+    docs.restore().unwrap();
+    docs
+}
+
+#[test]
+fn exit_drafts() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[1]));
+    let mut docs = documents(&s);
+    let doc = docs.create(DocumentKind::Script).unwrap();
+    let id = doc.get("document").unwrap().as_str().unwrap();
+    docs.with(|s| s.edit(id, b"// never saved")).unwrap();
+    docs.exit().unwrap();
+    let after = s.cycle(&tmp, "copy", false);
+    let back = documents(&after);
+    assert_eq!(back.with(|s| s.unsaved()), 1);
+    assert_eq!(back.with(|s| s.document(id)).unwrap().get("contents"), Some(&text("// never saved")));
+    let log = "saves/session.c600log";
+    assert_eq!(fs::read(after.path.join(log)).unwrap(), fs::read(s.path.join(log)).unwrap());
+}
+
+fn workspace(s: &Solve, reference: Option<&str>) {
+    let k = common::kernel();
+    let m = ctx().identity(Some(&menu()));
+    let inventory = object([
+        ("active", text("one")),
+        (
+            "tabs",
+            Value::Array(vec![object([
+                ("id", text("one")),
+                ("text", text("mine")),
+                ("dirty", Value::Bool(true)),
+                ("file", reference.map_or(Value::Null, text)),
+                ("saved", reference.map_or(Value::Null, |_| text(&"a".repeat(64)))),
+            ])]),
+        ),
+        ("preferences", Value::Null),
+        ("start_actions", Value::Array(vec![])),
+    ]);
+    let value = object([
+        ("session", text("s1")),
+        ("identity", text(&k.identity().model_id)),
+        ("set", text(m.menu_id.as_ref().unwrap())),
+        ("order", text(m.menu_order.as_ref().unwrap())),
+        ("version", Value::Int(1)),
+        ("sha256", text(&c600_digest::sha256_hex(inventory.canonical().as_bytes()))),
+        ("inventory", inventory),
+    ]);
+    fs::write(s.path.join("workspace.json"), value.canonical()).unwrap();
+}
+
+#[test]
+fn opening_undo() {
+    for earlier in [false, true] {
+        let tmp = Temp::new();
+        let mut s = Solve::new(&tmp);
+        let genesis = fs::read(s.path.join("journal")).unwrap();
+        let start = s.path.join(if earlier { "previous" } else { "start" });
+        fs::create_dir(&start).unwrap();
+        fs::write(start.join("journal"), &genesis).unwrap();
+        s.act("session.new", object([("session", text("s1")), ("confirm", Value::Bool(true))]));
+        workspace(&s, None);
+        let mut copy = s.cycle(&tmp, "copy", true);
+        // lifecycle::prepare on a new path has no origin mapping.
+        let has_previous = copy.path.join("previous").exists() || !copy.path.join("start/journal").is_file();
+        assert!(!has_previous, "opening undo would look for another solve");
+        assert_eq!(fs::read(copy.path.join("start/journal")).unwrap(), genesis);
+        let history = SessionDisk::existing(&copy.path.join("start")).unwrap().inspect().unwrap();
+        assert!(history.transactions.is_empty() && history.damaged.is_none());
+        copy.layer.arm_opening_undo(1, |store, steps| store.undo_opening(steps));
+        copy.step("session.undo");
+        assert_eq!(copy.layer.position().moves.undo, 0);
+    }
+}
+
+#[test]
+fn other_solve() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let root = tmp.empty("closed");
+    fs::create_dir(root.join("nested")).unwrap();
+    for name in ["journal", "notes", "workspace.json", "nested/file"] {
+        let dest = root.join(name);
+        fs::write(&dest, b"precious").unwrap();
+        let error = b.write(&s.layer.store().history_reader(), &s.path, &dest, &mut |_| {}, &run()).err();
+        assert!(fs::read(&dest).unwrap() == b"precious", "{name} replaced");
+        assert!(error.unwrap().detail.contains("session"));
+    }
+}
+
+#[test]
+fn stage_in_solve() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let zip = tmp.file("out");
+    s.save(&b, &zip);
+    let stage = tmp.empty("source/stage");
+    let error = b.unpack(&zip, &stage, &mut |_| {}, &run()).err();
+    assert_eq!(fs::read_dir(stage).unwrap().count(), 0);
+    assert!(error.unwrap().detail.contains("session"));
+}
+
+#[test]
+fn saved_tab() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let opened = Folders::new(&s.path).unwrap().grant(&tmp.empty("scripts")).unwrap();
+    workspace(&s, Some(&format!("{opened}/puzzle/main.6cs")));
+    let copy = s.cycle(&tmp, "copy", true);
+    let name = "workspace.json";
+    assert_eq!(fs::read(copy.path.join(name)).unwrap(), fs::read(s.path.join(name)).unwrap());
+    let v = fs::read(s.path.join(name)).unwrap();
+    fs::write(s.path.join(name), [b" \n".as_slice(), &v].concat()).unwrap();
+    s.cycle(&tmp, "spaced", true);
+}
+
+#[test]
+fn room_at_commit() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk).limited("archive_replay", 5).limited("archive_events", 1);
+    let reader = s.layer.store().history_reader();
+    let folder = s.path.clone();
+    let mut meter = b.meter(&reader, &folder);
+    assert_eq!(meter.room().unwrap()["archive_events"].used, 0);
+    s.commit(word(&[1, 2, 3]));
+    let first = meter.room().unwrap();
+    assert_eq!(first["archive_replay"].used, 3);
+    assert_eq!(first["archive_events"].used, 1);
+    s.step("session.undo");
+    let used = meter.room().unwrap();
+    assert_eq!((used["archive_replay"].used, used["archive_replay"].allowed), (6, 5));
+    assert_eq!((used["archive_events"].used, used["archive_events"].allowed), (2, 1));
+    s.step("session.redo");
+    let usage = meter.room().unwrap();
+    assert_eq!(usage["archive_replay"].used, 9);
+    assert_eq!(meter.room().unwrap(), usage);
+    assert!(!tmp.file("out").exists());
+    let full = Backup::new(&k, None, &disk);
+    let manifest = s.save(&full, &tmp.file("out"));
+    let wire = fs::read(tmp.file("out")).unwrap();
+    let archive = zip::read(&wire).unwrap();
+    assert_eq!(usage["manifest_bytes"].used, codec::canonical(&manifest).len() as u64);
+    assert_eq!(usage["bundle_members"].used, archive.len() as u64 - 1);
+    assert_eq!(usage["bundle_stored"].used, wire.len() as u64);
+    assert_eq!(
+        usage["bundle_decoded"].used,
+        archive
+            .iter()
+            .map(|(_, b)| if b.starts_with(&codec::GZIP_HEADER) {
+                codec::unpack_gzip(b).unwrap().len() as u64
+            } else {
+                b.len() as u64
+            })
+            .sum::<u64>()
+    );
+    assert_eq!(usage["record_stored"].used, archive.iter().map(|(_, b)| b.len() as u64).max().unwrap());
+    assert_eq!(usage["record_decoded"].used, 4 * c600_kernel::SLOTS as u64);
+    assert_eq!(usage["json_depth"].used, 6);
+    assert_eq!(usage["integer_digits"].used, 7);
+    assert_eq!(usage.len(), 10);
+}
+
+#[test]
+fn manifest_first_charge() {
+    let tmp = Temp::new();
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let file = tmp.file("bomb");
+    let mut bytes = zip::write(&[("manifest.json", b"!")]).unwrap();
+    for at in [18, 22] {
+        bytes[at..at + 4].copy_from_slice(&67_108_864u32.to_le_bytes());
+    }
+    fs::write(&file, bytes).unwrap();
+    let e = b.verify(&file, &mut |_| {}, &run()).unwrap_err();
+    assert!(e.code == codes::SIZE && e.detail.contains("manifest"), "{e:?}");
+    let s = Solve::new(&tmp);
+    let reader = s.layer.store().history_reader();
+    let small = Backup::new(&k, None, &disk).limited("bundle_members", 2).limited("archive_events", 1);
+    let bound = small.meter(&reader, &s.path).room().unwrap()["manifest_bytes"].allowed as u32;
+    assert_eq!(bound, 65_536 + 512 * 2 + 10);
+    for n in [bound, bound + 1] {
+        let mut bytes = zip::write(&[("manifest.json", b"!")]).unwrap();
+        for at in [18, 22] {
+            bytes[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        fs::write(&file, bytes).unwrap();
+        let err = small.verify(&file, &mut |_| {}, &run()).unwrap_err();
+        if n == bound {
+            assert_eq!(err.detail, "truncated manifest")
+        } else {
+            assert_eq!(err.code, codes::SIZE)
+        }
+    }
+}
+
+#[test]
+fn memory_source() {
+    use c600_session::disk::MemDisk;
+    let tmp = Temp::new();
+    let k = common::kernel();
+    let mem = MemDisk::new();
+    let store = JournalStore::create(Box::new(mem.clone())).unwrap();
+    let layer = CommandLayer::new(k.clone(), Table::h08(), secret(), store, "mem", k.solved(), ProtectedSet::none());
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let zip = tmp.file("out");
+    let mut s = Solve::serve(layer, PathBuf::new(), "memory");
+    s.commit(word(&[2, 3]));
+    let reader = s.layer.store().history_reader();
+    b.write(&reader, Path::new(""), &zip, &mut |_| {}, &run()).unwrap();
+    let copy = tmp.empty("copy");
+    b.unpack(&zip, &copy, &mut |_| {}, &run()).unwrap();
+    assert_eq!(fs::read(copy.join("journal")).unwrap(), mem.durable("journal").unwrap());
+    assert_eq!(SessionDisk::existing(&copy).unwrap().inspect().unwrap(), reader.history().unwrap());
+}
+
+#[test]
+fn naming_turn() {
+    use c600_session::documents::{on_points, Point};
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let named = Arc::new(AtomicBool::new(false));
+    let flag = named.clone();
+    on_points(Some(Box::new(move |p| {
+        if p == Point::Names {
+            flag.store(true, Ordering::Release);
+        }
+        true
+    })));
+    s.save(&b, &tmp.file("ok"));
+    on_points(None);
+    assert!(named.load(Ordering::Acquire), "missed shared naming turn");
+}
+
+#[test]
+fn unknown_and_crash_files() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    fs::create_dir(s.path.join("saves")).unwrap();
+    let names = [
+        ".workspace-22-0",
+        "saves/c600-0123456789abcdef.tmp",
+        "saves/session.unread-1.c600log",
+        "other.mine",
+        "objects/extra",
+    ];
+    for name in names {
+        fs::write(s.path.join(name), b"unique").unwrap();
+    }
+    let m = s.save(&b, &tmp.file("zip"));
+    let exclusions = String::from_utf8(codec::canonical(m.get("payload").unwrap().get("excluded").unwrap())).unwrap();
+    assert!(exclusions.contains("possible interrupted temporary file saves/c600-"));
+    let crash = tmp.file("c600-0123456789abcdef.tmp");
+    fs::write(&crash, b"prior attempt").unwrap();
+    let e = b.write(&s.layer.store().history_reader(), &s.path, &crash, &mut |_| {}, &run()).unwrap_err();
+    assert!(e.detail.contains("c600-0123456789abcdef.tmp"));
+    assert_eq!(fs::read(crash).unwrap(), b"prior attempt");
+    for name in names {
+        assert_eq!(fs::read(s.path.join(name)).unwrap(), b"unique");
+        assert!(exclusions.contains(name), "silently skipped {name}");
+    }
+}
+
+#[test]
+fn between_commit_and_note() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let root = tmp.file("active");
+    let mut store = JournalStore::create(Box::new(FsDisk::new(&root).unwrap())).unwrap();
+    s.commit(word(&[1, 2]));
+    let h = s.layer.store().history_reader().history().unwrap();
+    let line = fs::read_to_string(s.path.join("notes")).unwrap();
+    let note = c600_command::Note::read(line.trim().as_bytes()).unwrap().1;
+    assert_eq!(store.begin(&h.genesis), Fate::Durable);
+    assert_eq!(store.transact(&h.transactions[0]), Fate::Durable);
+    let reader = store.history_reader();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(75));
+        assert!(store.note(&note));
+    });
+    let manifest = b
+        .write(
+            &reader,
+            &root,
+            &tmp.file("out"),
+            &mut |p| {
+                if p.phase == Phase::Capture && p.members == 0 {
+                    tx.send(()).unwrap();
+                }
+            },
+            &run(),
+        )
+        .unwrap();
+    worker.join().unwrap();
+    assert_eq!(manifest.get("payload").unwrap().get("notes"), Some(&Json::text("1")));
+}
+
+#[test]
+fn settled_digest() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let path = s.path.join("journal");
+    let frames = journal::scan(&fs::read(&path).unwrap());
+    let payload = String::from_utf8(frames.payloads[0].clone()).unwrap().replace("\"s1\"", "\"s2\"");
+    assert_ne!(payload.as_bytes(), frames.payloads[0]);
+    fs::write(path, journal::frame(payload.as_bytes())).unwrap();
+    let k = common::kernel();
+    let disk = Fs::default();
+    let b = Backup::new(&k, None, &disk);
+    let err = b.write(&s.layer.store().history_reader(), &s.path, &tmp.file("out"), &mut |_| {}, &run()).unwrap_err();
+    assert_eq!(err.detail, "source differs from settled journal");
+}
+
+struct Swap(Box<dyn Stream>, Box<dyn Stream>);
+impl io::Read for Swap {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1.read(buf)
+    }
+}
+impl io::Seek for Swap {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.1.seek(pos)
+    }
+}
+impl io::Write for Swap {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+impl Stream for Swap {
+    fn sync(&self) -> io::Result<()> {
+        self.0.sync()
+    }
+}
+
+#[test]
+fn valid_but_different_readback() {
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::default();
+    s.save(&Backup::new(&k, None, &disk), &tmp.file("other.zip"));
+    s.commit(word(&[12]));
+    let out = tmp.file("out");
+    fs::write(&out, b"prior").unwrap();
+    let disk = Failing(disk, Fault::Swap);
+    let e = Backup::new(&k, None, &disk)
+        .write(&s.layer.store().history_reader(), &s.path, &out, &mut |_| {}, &run())
+        .unwrap_err();
+    assert_eq!(e.detail, "backup readback");
+    assert_eq!(fs::read(out).unwrap(), b"prior");
+}
+
+#[test]
+fn temporary_collision() {
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Failing(Fs::default(), Fault::Collision);
+    s.save(&Backup::new(&k, None, &disk), &tmp.file("out"));
+    let name = fs::read_to_string(tmp.file("collision")).unwrap();
+    assert_eq!(fs::read(tmp.file(&name)).unwrap(), b"old crash file");
+}
+
+#[test]
+fn live_drafts_and_disclosure() {
+    use c600_session::persist::backup::Drafts;
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    s.commit(word(&[3]));
+    let mut docs = documents(&s);
+    let reply = docs.create(DocumentKind::Script).unwrap();
+    let id = reply.get("document").unwrap().as_str().unwrap();
+    docs.with(|d| d.edit(id, b"at exit")).unwrap();
+    docs.exit().unwrap();
+    let log = "saves/session.c600log";
+    let old = fs::read(s.path.join(log)).unwrap();
+    docs.with(|d| d.edit(id, b"newer")).unwrap();
+    let live = c600_log::write(&docs.session().unwrap()).unwrap();
+    let disk = Fs::default();
+    let k = common::kernel();
+    for (source, complete, bytes, label) in
+        [(Drafts::Folder, false, &old, "folder"), (Drafts::Given(&live), true, &live, "given")]
+    {
+        let zip = tmp.file("out");
+        let b = Backup::new(&k, None, &disk).drafts(source, complete);
+        let m = s.save(&b, &zip);
+        let p = m.get("payload").unwrap();
+        let d = p.get("drafts").unwrap();
+        assert_eq!(d.get("source"), Some(&Json::text(label)));
+        assert_eq!(d.get("complete"), Some(&Json::Bool(complete)));
+        assert_eq!(d.get("documents"), Some(&Json::text("1")));
+        let omitted = String::from_utf8(codec::canonical(p.get("excluded").unwrap())).unwrap();
+        assert_eq!(omitted.contains("unsaved documents in memory"), !complete);
+        let Json::List(items) = p.get("members").unwrap() else { panic!() };
+        let member = items.iter().find(|row| row.get("role") == Some(&Json::text("drafts"))).unwrap();
+        assert_eq!(member.get("blob"), Some(&codec::store_blob(bytes).0));
+        let stage = tmp.empty(label);
+        b.unpack(&zip, &stage, &mut |_| {}, &run()).unwrap();
+        assert_eq!(&fs::read(stage.join(log)).unwrap(), bytes);
+        let room = b.meter(&s.layer.store().history_reader(), &s.path).room().unwrap();
+        assert_eq!(room["bundle_stored"].used, zip.metadata().unwrap().len());
+        let mut wrong = m.clone();
+        *field(field(field(&mut wrong, "payload"), "drafts"), "documents") = Json::text("2");
+        let wire = fs::read(&zip).unwrap();
+        let mut parts = zip::read(&wire).unwrap();
+        let raw = codec::canonical(&wrong);
+        parts[0].1 = &raw;
+        fs::write(&zip, zip::write(&parts).unwrap()).unwrap();
+        assert!(b.unpack(&zip, &tmp.empty("bad"), &mut |_| {}, &run()).unwrap_err().detail.contains("drafts"));
+        assert!(!tmp.file("bad").exists());
+    }
+    assert_eq!(fs::read(s.path.join(log)).unwrap(), old);
+    let b = Backup::new(&k, None, &disk).drafts(Drafts::Given(b"broken"), true);
+    let file = tmp.file("old");
+    fs::write(&file, b"intact").unwrap();
+    let e = b.write(&s.layer.store().history_reader(), &s.path, &file, &mut |_| {}, &run()).unwrap_err();
+    assert!(e.detail.contains("drafts"));
+    assert_eq!(fs::read(file).unwrap(), b"intact");
+}
+
+#[test]
+fn destination_refusals_before_output() {
+    use c600_session::documents::Places;
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let places = Places::default();
+    let disk = Fs::new(places.clone(), c600_session::fresh::one_name);
+    let b = Backup::new(&k, None, &disk);
+    let reader = s.layer.store().history_reader();
+    let files = FsFiles::new(&tmp.0).unwrap();
+    let _reserved = places.acquire(&files, "busy").unwrap().unwrap();
+    let _stage = places.acquire(&files, "reserved").unwrap().unwrap();
+    let out = tmp.file("out");
+    s.save(&b, &out);
+    fs::write(tmp.file("busy"), b"held").unwrap();
+    let stage = tmp.empty("reserved");
+    let wrong = tmp.empty("directory");
+    let file = tmp.file("busy");
+    let live = s.path.join("notes");
+    for (path, why) in [(&wrong, "plain file"), (&file, "in use"), (&live, "inside session")] {
+        let mut writing = false;
+        let e = b.write(&reader, &s.path, path, &mut |p| writing |= p.phase == Phase::Write, &run()).unwrap_err();
+        assert!(e.detail.contains(why) && !writing, "{why} {e:?}");
+    }
+    let redirect = Failing(Fs::default(), Fault::Redirect);
+    let mut writing = false;
+    let error = Backup::new(&k, None, &redirect)
+        .write(&reader, &s.path, &tmp.file("apparently-outside"), &mut |p| writing |= p.phase == Phase::Write, &run())
+        .unwrap_err();
+    assert!(error.detail.contains("inside session") && !writing, "{error:?}");
+    assert_eq!(fs::read(file).unwrap(), b"held");
+    for (path, why) in [(&stage, "in use"), (&out, "plain folder")] {
+        let e = b.unpack(&out, path, &mut |_| {}, &run()).unwrap_err();
+        assert!(e.detail.contains(why), "{e:?}");
+    }
+    assert_eq!(fs::read_dir(&stage).unwrap().count(), 0);
+    assert!(!live.exists());
+}
+
+#[test]
+fn second_link_guard() {
+    // The host supplies its by-handle check on Windows. This safe fixture
+    // identifies an alias by the lock already held under its other name.
+    fn single(f: &fs::File) -> io::Result<()> {
+        f.try_lock().map_err(|_| io::Error::other("second link"))?;
+        f.unlock()
+    }
+    let tmp = Temp::new();
+    let s = Solve::new(&tmp);
+    let k = common::kernel();
+    let disk = Fs::new(Default::default(), single);
+    let b = Backup::new(&k, None, &disk);
+    let reader = s.layer.store().history_reader();
+    let dst = tmp.file("out");
+    fs::write(&dst, b"untouched").unwrap();
+    for (path, alias) in [(&dst, "alias"), (&s.path.join("journal"), "second")] {
+        let other = tmp.file(alias);
+        fs::hard_link(path, &other).unwrap();
+        let held = fs::File::open(&other).unwrap();
+        held.try_lock().unwrap();
+        let mut writing = false;
+        let e = b.write(&reader, &s.path, &dst, &mut |p| writing |= p.phase == Phase::Write, &run()).unwrap_err();
+        assert!(e.detail.contains("link") && !writing, "{e:?}");
+        drop(held);
+        fs::remove_file(other).unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), b"untouched");
+    }
+}
+
+#[test]
+fn inventory_has_no_file_authority() {
+    use c600_session::persist::inventory;
+    let tab = |id: &str, saved: &str| {
+        object([
+            ("id", text(id)),
+            ("dirty", Value::Bool(false)),
+            ("text", text("here")),
+            ("file", text("../../never-open-this")),
+            ("saved", text(saved)),
+        ])
+    };
+    let good = tab("x", &"b".repeat(64));
+    let build = |tabs: Vec<Value>| {
+        object([("active", text("x")), ("tabs", Value::Array(tabs)), ("start_actions", Value::Array(vec![]))])
+    };
+    inventory::validate(&build(vec![good.clone()])).unwrap();
+    for tabs in
+        [vec![], vec![good.clone(), good.clone()], vec![tab("x", "abc")], vec![good.clone(), tab("", &"b".repeat(64))]]
+    {
+        assert!(inventory::validate(&build(tabs)).is_err());
+    }
+    let tmp = Temp::new();
+    let mut s = Solve::new(&tmp);
+    workspace(&s, Some("../../never-open-this"));
+    s.cycle(&tmp, "opaque", true);
 }

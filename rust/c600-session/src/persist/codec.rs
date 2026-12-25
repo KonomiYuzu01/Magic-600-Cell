@@ -46,6 +46,15 @@ pub const GZIP_PROFILE: &str = "c600-gzip-stored-1";
 pub const RAW_MEMBER_MAX: usize = 250_000;
 const BLOCK: usize = 65_535;
 
+/// The stored-block profile has no content-dependent compression ratio.
+pub(super) fn stored_size(n: u64) -> u64 {
+    if n <= RAW_MEMBER_MAX as u64 {
+        n
+    } else {
+        n + 18 + 5 * n.div_ceil(BLOCK as u64)
+    }
+}
+
 /// A row's bounds. Panics on a row FP.9 does not have: rows are named by this crate's code, never by input.
 pub fn bounds(row: &str) -> (u64, u64) {
     LIMITS.iter().find(|(name, _, _)| *name == row).map(|(_, low, high)| (*low, *high)).expect("an FP.9 row")

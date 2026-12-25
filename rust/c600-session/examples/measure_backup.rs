@@ -63,20 +63,36 @@ impl LegalTurns {
         Value::Array(vec![json::object([("kind", text("word")), ("moves", Value::Array(moves))])])
     }
 }
-fn phase_journal(kernel: Arc<Kernel>, turns: usize, commits: usize, work_dir: &Path) {
+// Synthetic fixture provenance. Only the command path and its stored recipe are measured.
+struct Fixture;
+impl c600_command::Provenance for Fixture {
+    fn check(&self, _: &[u8]) -> Result<(), c600_command::Error> {
+        Ok(())
+    }
+    fn admit(&self, _: &[u8]) -> Result<(), c600_command::Error> {
+        Ok(())
+    }
+    fn assemble(&self, _: &str, _: Option<&str>, _: &[String]) -> Result<String, c600_command::Error> {
+        Ok("fixture".into())
+    }
+}
+fn phase_journal(kernel: Arc<Kernel>, turns: usize, commits: usize, work_dir: &Path, macros: bool) {
     fs::create_dir(work_dir).expect("make needs an unused folder");
     let session_dir = work_dir.join("session");
     let store =
         JournalStore::create(Box::new(FsDisk::new(&session_dir).expect("create FsDisk"))).expect("create JournalStore");
     let mut layer = CommandLayer::new(
         kernel.clone(),
-        Table::h08(),
+        Table::h08().with_drafts(),
         Secret::fixed(SECRET),
         store,
         "measure",
         kernel.solved(),
         ProtectedSet::none(),
     );
+    if macros {
+        layer.set_provenance(Box::new(Fixture));
+    }
     let mut shell = Shell::new(Secret::fixed(SECRET), "shell");
     let mut frames = HeadlessFrames::new();
     let mut gen = LegalTurns::new(0xC600_600_C311u64 ^ (turns as u64) ^ ((commits as u64) << 20));
@@ -88,7 +104,37 @@ fn phase_journal(kernel: Arc<Kernel>, turns: usize, commits: usize, work_dir: &P
     for i in 0..commits {
         let len = base + usize::from(i < rem);
         let recipe = gen.word_recipe(len);
-        let preview = shell.invoke(&mut layer, "operation.preview", draft_args(&recipe)).expect("preview");
+        let mut args = draft_args(&recipe);
+        if macros && i % 10 == 0 {
+            let name = format!("block{i}");
+            let saved = shell
+                .invoke(
+                    &mut layer,
+                    c600_command::MACRO_SAVE_ROW,
+                    json::object([
+                        ("name", text(&name)),
+                        ("confirm", Value::Bool(true)),
+                        ("word", json::object([("recipe", recipe)])),
+                    ]),
+                )
+                .unwrap();
+            assert_eq!(saved.status.code(), None, "{:?}", saved.status);
+            if i == 0 {
+                let added = shell
+                    .invoke(
+                        &mut layer,
+                        "macro.add",
+                        json::object([
+                            ("phase", text("Core")),
+                            ("macro", json::object([("record", text("macro/block0")), ("version", Value::Int(1))])),
+                        ]),
+                    )
+                    .unwrap();
+                assert_eq!(added.status.code(), None, "{:?}", added.status);
+                args = json::object([("draft", c600_command::solving::draft_ref())]);
+            }
+        }
+        let preview = shell.invoke(&mut layer, "operation.preview", args).expect("preview");
         let Status::Running(id) = preview.status else {
             panic!("preview refused: {:?}", preview.status);
         };
@@ -110,22 +156,23 @@ fn main() {
     let path = Path::new(&args[2]);
     match args[1].as_str() {
         "make" => {
-            let n = args[3].parse().unwrap();
+            let macros = args[3] == "macros";
+            let n = if macros { 200 } else { args[3].parse().unwrap() };
             let turns = match n {
                 200 => 5_000_000,
                 900 => 15_800_000,
                 _ => panic!("use 200 or 900"),
             };
-            phase_journal(kernel, turns, n, path);
+            phase_journal(kernel, turns, n, path, macros);
         }
-        "measure" => measure(&kernel, path),
-        _ => panic!("use make <folder> <200|900> or measure <folder>"),
+        "measure" | "baseline" => measure(&kernel, path, args[1] == "baseline"),
+        _ => panic!("use make <folder> <200|900|macros> or baseline|measure <folder>"),
     }
 }
 
 // Run in a separate process for each size. Peak working set includes loading the
 // live store, which already owns the decoded transactions before capture starts.
-fn measure(kernel: &Kernel, path: &Path) {
+fn measure(kernel: &Kernel, path: &Path, baseline: bool) {
     use c600_session::persist::backup::{Backup, Fs, Phase};
     use std::sync::atomic::{AtomicBool, Ordering};
     let source = path.join("session");
@@ -133,6 +180,11 @@ fn measure(kernel: &Kernel, path: &Path) {
     let stage = path.join(format!("stage-{}", std::process::id()));
     let store = JournalStore::open(Box::new(FsDisk::existing(&source))).unwrap();
     let reader = store.history_reader();
+    if baseline {
+        std::hint::black_box(&reader);
+        println!("store opened");
+        return;
+    }
     let disk = Fs::default();
     let backup = Backup::new(kernel, None, &disk);
     let stop = AtomicBool::new(false);

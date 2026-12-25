@@ -12,9 +12,11 @@
 //! Unpack ends at staging. Command replay, accepting a fresh epoch and publishing belong
 //! to the caller, which must refuse read-only recovery.
 
+use super::inventory;
+use crate::disk::BackupFiles;
+use crate::place::{self, Input};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::hash::{BuildHasher, RandomState};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +44,16 @@ const MANIFEST: &str = "manifest.json";
 const JOURNAL: &str = "journal";
 const INVENTORY: &str = "workspace.json";
 const OBJECT: &str = "object";
+const DRAFTS: &str = "drafts";
+const LOG: &str = "saves/session.c600log";
+
+/// Given is the complete replacement log, including all drafts the caller wants restored.
+#[derive(Clone, Copy, Default)]
+pub enum Drafts<'a> {
+    #[default]
+    Folder,
+    Given(&'a [u8]),
+}
 const CHUNK: usize = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -72,9 +84,6 @@ fn identity(ok: bool, why: &str) -> Result<()> {
 fn number(n: u64) -> Json {
     nat_text(n.into())
 }
-fn text(v: &Value, key: &str) -> Result<String> {
-    v.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| bad(format!("missing {key}")))
-}
 fn count(v: &Json, key: &str) -> Result<u64> {
     let n = v.get(key).ok_or_else(|| bad(format!("missing {key}")))?;
     codec::nat(n).map_err(refusal)?.try_into().map_err(|_| bad(format!("invalid {key}")))
@@ -86,8 +95,8 @@ fn refusal(e: super::Refusal) -> Error {
     Error::new(e.code, e.to_string())
 }
 
-/// Backup I/O extends the append-only session disk operations with seekable streams,
-/// exclusive creation, staging and sibling replacement. All effects are behind this seam.
+/// External carrier and staging I/O only. The locked session supplies its own read
+/// capability. Its append-only Disk cannot publish or remove external files.
 pub trait Stream: Read + Write + Seek {
     fn sync(&self) -> io::Result<()>;
 }
@@ -100,8 +109,10 @@ impl Stream for File {
 pub trait Folder {
     fn path(&self) -> &Path;
     fn check(&self) -> io::Result<()>;
+    fn naming(&self, publish: &mut dyn FnMut() -> Result<()>) -> Result<()>;
 }
 pub trait BackupDisk {
+    fn single(&self) -> fn(&File) -> io::Result<()>;
     fn hold(&self, path: &Path, empty: bool) -> io::Result<Box<dyn Folder>>;
     fn reserve(&self, path: &Path) -> Result<Box<dyn Folder>>;
     fn open(&self, path: &Path) -> io::Result<Box<dyn Stream>>;
@@ -113,60 +124,86 @@ pub trait BackupDisk {
 }
 
 /// Use the document service's shared Places table for simultaneous saves.
-#[derive(Default)]
-pub struct Fs(pub Places);
+pub struct Fs(Places, place::Single);
+impl Fs {
+    /// Pass the host's shared Places and solve Rules::single (including the
+    /// Windows by-handle link and reparse check).
+    pub fn new(places: Places, single: fn(&File) -> io::Result<()>) -> Self {
+        Self(places, single)
+    }
+}
+#[cfg(any(not(windows), feature = "test-hooks"))]
+impl Default for Fs {
+    fn default() -> Self {
+        Self::new(Places::default(), crate::fresh::one_name)
+    }
+}
 
 struct Held {
     path: PathBuf,
     files: FsFiles,
     name: Option<(String, crate::documents::Place)>,
+    _stage: Option<crate::documents::Place>,
+    single: place::Single,
 }
 impl Folder for Held {
     fn path(&self) -> &Path {
         &self.path
     }
+    fn naming(&self, publish: &mut dyn FnMut() -> Result<()>) -> Result<()> {
+        let (_, held) = self.name.as_ref().ok_or_else(|| bad("no destination reservation"))?;
+        held.naming(|| Ok(publish())).map_err(storage)?
+    }
     fn check(&self) -> io::Result<()> {
-        let name = self.name.as_ref().map_or("journal", |(name, _)| name.as_str());
+        let Some((name, _)) = &self.name else { return Ok(()) };
+        place::outside(&self.path, None)?;
+        place::external_file(&self.path.join(name), self.single)?;
         self.files.place(name, false).map_err(|e| io::Error::other(e.detail))?;
-        if let Some((name, _)) = &self.name {
-            let target = self.path.join(name);
-            match target.symlink_metadata() {
-                Ok(m) if !m.is_file() || fs::canonicalize(&target)? != target => {
-                    return Err(io::Error::other("redirected destination"))
-                }
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
         Ok(())
     }
 }
 impl BackupDisk for Fs {
+    fn single(&self) -> place::Single {
+        self.1
+    }
     fn hold(&self, path: &Path, empty: bool) -> io::Result<Box<dyn Folder>> {
-        if !path.symlink_metadata()?.is_dir() || !c600_platform::legacy::entry_metadata(path)?.directory {
-            return Err(io::Error::other("expected a plain folder"));
+        let path = place::folder(path)?;
+        let files = FsFiles::new(&path)?;
+        let mut stage = None;
+        if empty {
+            place::outside(&path, None)?;
+            let parent = path.parent().ok_or_else(|| io::Error::other("no staging parent"))?;
+            let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| io::Error::other("no staging name"))?;
+            stage = Some(
+                self.0
+                    .acquire(&FsFiles::new(parent)?, name)
+                    .map_err(|e| io::Error::other(e.detail))?
+                    .ok_or_else(|| io::Error::other("staging place in use"))?,
+            );
+            if fs::read_dir(&path)?.next().is_some() {
+                return Err(io::Error::other("staging folder is not empty"));
+            }
         }
-        let files = FsFiles::new(path)?;
-        if empty && fs::read_dir(path)?.next().is_some() {
-            return Err(io::Error::other("staging folder is not empty"));
-        }
-        Ok(Box::new(Held { path: fs::canonicalize(path)?, files, name: None }))
+        Ok(Box::new(Held { path, files, name: None, _stage: stage, single: self.1 }))
     }
     fn reserve(&self, path: &Path) -> Result<Box<dyn Folder>> {
         let parent = path.parent().ok_or_else(|| bad("destination folder"))?;
         let name = path.file_name().and_then(|x| x.to_str()).ok_or_else(|| bad("destination name"))?;
-        let files = FsFiles::new(parent).map_err(storage)?;
+        let parent = place::folder(parent).map_err(storage)?;
+        place::outside(&parent, None).map_err(storage)?;
+        check(!name.contains(':') && !name.ends_with(['.', ' ']), "invalid destination name")?;
+        if place::temporary_name(name) {
+            return Err(bad(format!("reserved temporary file {name}")));
+        }
+        place::external_file(&parent.join(name), self.1).map_err(storage)?;
+        let files = FsFiles::new(&parent).map_err(storage)?;
         let place = self.0.acquire(&files, name)?.ok_or_else(|| Error::new(code::LANE_FULL, "destination in use"))?;
-        let held =
-            Held { path: fs::canonicalize(parent).map_err(storage)?, files, name: Some((name.to_owned(), place)) };
+        let held = Held { path: parent, files, name: Some((name.to_owned(), place)), _stage: None, single: self.1 };
         held.check().map_err(storage)?;
         Ok(Box::new(held))
     }
     fn open(&self, p: &Path) -> io::Result<Box<dyn Stream>> {
-        if !p.symlink_metadata()?.is_file() {
-            return Err(io::Error::other("expected a plain file"));
-        }
-        Ok(Box::new(File::open(p)?))
+        Ok(Box::new(place::open(p, self.1)?))
     }
     fn create(&self, p: &Path) -> io::Result<Box<dyn Stream>> {
         Ok(Box::new(OpenOptions::new().read(true).write(true).create_new(true).open(p)?))
@@ -229,6 +266,8 @@ pub struct Backup<'a> {
     menu: Option<&'a IdentityBlock>,
     disk: &'a dyn BackupDisk,
     chunk: usize,
+    drafts: Drafts<'a>,
+    complete: bool,
     #[cfg(feature = "test-hooks")]
     limits: BTreeMap<&'static str, u64>,
 }
@@ -239,10 +278,19 @@ impl<'a> Backup<'a> {
             menu,
             disk,
             chunk: CHUNK,
+            drafts: Drafts::Folder,
+            complete: false,
             #[cfg(feature = "test-hooks")]
             limits: BTreeMap::new(),
         }
     }
+    /// Set complete only after checking that no other unsaved documents exist.
+    pub fn drafts(mut self, drafts: Drafts<'a>, complete: bool) -> Self {
+        self.drafts = drafts;
+        self.complete = complete;
+        self
+    }
+
     /// Only ever lowers an FP.9 maximum.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
@@ -277,6 +325,10 @@ impl<'a> Backup<'a> {
     }
     // FP.11 uses Nat strings here. A digest or a numeric session name is still text.
     fn digits(&self, value: &Json) -> Result<()> {
+        self.charge("integer_digits", Self::digits_used(value))
+    }
+    fn digits_used(value: &Json) -> u64 {
+        let mut used = 0;
         match value {
             Json::Object(fields) => {
                 for (key, v) in fields {
@@ -287,6 +339,8 @@ impl<'a> Backup<'a> {
                             | "index"
                             | "replay"
                             | "notes"
+                            | "missing_notes"
+                            | "documents"
                             | "order"
                             | "epoch"
                             | "undo"
@@ -298,34 +352,39 @@ impl<'a> Backup<'a> {
                     {
                         let mut charge = |n: &Json| {
                             if let Json::Text(s) = n {
-                                self.charge("integer_digits", s.len() as u64)?;
+                                used = used.max(s.len() as u64);
                             }
-                            Ok::<_, Error>(())
                         };
                         if let Json::List(items) = v {
-                            items.iter().try_for_each(&mut charge)?
+                            items.iter().for_each(&mut charge)
                         } else {
-                            charge(v)?
+                            charge(v)
                         }
                     } else {
-                        self.digits(v)?
+                        used = used.max(Self::digits_used(v))
                     }
                 }
             }
             Json::List(items) => {
                 for item in items {
-                    self.digits(item)?
+                    used = used.max(Self::digits_used(item))
                 }
             }
             _ => {}
         }
-        Ok(())
+        used
     }
-    fn optional(&self, path: &Path) -> Result<Option<Box<dyn Stream>>> {
-        match self.disk.open(path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            r => r.map(Some).map_err(storage),
+    fn manifest_limit(&self) -> u64 {
+        // One descriptor (including its comma) fits in 512 bytes. One missing
+        // order fits in ten. Leave 64 KiB for identities, cursor and exclusions.
+        65_536 + 512 * self.limit("bundle_members") + 10 * self.limit("archive_events")
+    }
+    fn manifest_charge(&self, n: u64) -> Result<()> {
+        let max = self.manifest_limit();
+        if n > max {
+            return Err(Error::new(SIZE, format!("manifest_bytes: {n} above {max}")));
         }
+        Ok(())
     }
 }
 
@@ -394,7 +453,13 @@ struct Scan {
     layout: Cursor,
     events: Vec<Event>,
     needs_inventory: bool,
+    opening: bool,
+    drafts: Option<u64>,
     objects: BTreeMap<String, Use>,
+    measuring: bool,
+    earliest_note: u64,
+    new_objects: Vec<String>,
+    depth: u64,
     prefix: Prefix,
     table: Table,
 }
@@ -414,7 +479,13 @@ impl Scan {
             layout: Cursor::default(),
             events: vec![],
             needs_inventory: false,
+            opening: false,
+            drafts: None,
             objects: BTreeMap::new(),
+            measuring: false,
+            earliest_note: u64::MAX,
+            new_objects: vec![],
+            depth: 0,
             prefix: Prefix::default(),
             table: Table::h08(),
         }
@@ -425,6 +496,9 @@ impl Scan {
             return Ok(false);
         };
         check(object_name(name), "invalid record object digest")?;
+        if self.measuring && !self.objects.contains_key(name) {
+            self.new_objects.push(name.to_owned());
+        }
         let held = self.objects.entry(name.to_owned()).or_insert_with(|| kind.clone());
         check(*held == kind, "conflicting record object roles")?;
         Ok(true)
@@ -434,7 +508,10 @@ impl Scan {
         while !bytes.is_empty() {
             job.check()?;
             let payload = journal::whole(bytes).ok_or_else(|| bad("incomplete or damaged journal frame"))?;
-            b.charge("json_depth", codec::depth(payload) as u64)?;
+            self.depth = self.depth.max(codec::depth(payload) as u64);
+            if !self.measuring {
+                b.charge("json_depth", self.depth)?;
+            }
             let record = read_record(payload).ok_or_else(|| bad("invalid journal record"))?;
             match record {
                 Record::Session { session, identity: full, epoch, start, orbits, profile } if self.frames == 0 => {
@@ -445,6 +522,9 @@ impl Scan {
                     self.end = start.clone();
                     self.epoch = epoch;
                     self.orbits = orbits;
+                    if self.measuring {
+                        self.new_objects.push(start.clone());
+                    }
                     self.objects.insert(start, Use::Labels);
                 }
                 Record::Session { .. } => return Err(bad("duplicate session frame")),
@@ -456,7 +536,9 @@ impl Scan {
                     }
                 }
                 Record::Action(mut form) => {
-                    b.charge("archive_events", self.events.len() as u64 + 1)?;
+                    if !self.measuring {
+                        b.charge("archive_events", self.events.len() as u64 + 1)?;
+                    }
                     for v in record_values(&mut form) {
                         if self.reference(v, Use::Value)? {
                             // Parse the transaction's structure without materialising all its values at once.
@@ -492,6 +574,7 @@ impl Scan {
         )?;
         digest(t.pre == self.end && t.post == t.revision.digest, "action pre/post digest")?;
         if order == 1 {
+            self.opening = t.row == "session.new";
             self.needs_inventory = matches!(t.row.as_str(), "session.new" | "session.practice");
         }
         for rotation in t.rotation.iter().chain(&t.rotations) {
@@ -558,7 +641,9 @@ impl Scan {
             }
         };
         self.replay = self.replay.saturating_add(letters);
-        b.charge("archive_replay", self.replay)?;
+        if !self.measuring {
+            b.charge("archive_replay", self.replay)?;
+        }
         self.events.push(Event { digest: hash, letters, writes, note: None, duplicate: false });
         self.head = t.revision.head;
         self.mode = t.revision.mode.into();
@@ -588,50 +673,28 @@ impl Scan {
 
     fn inventory(&self, b: &Backup<'_>, bytes: &[u8]) -> Result<()> {
         b.charge("json_depth", codec::depth(bytes) as u64)?;
-        let v = json::parse(bytes).map_err(|_| bad("workspace JSON"))?;
-        check(
-            bytes.len() <= 16 * 1024 * 1024
-                && v.canonical().as_bytes() == bytes
-                && v.as_object().is_some_and(|m| m.len() == 7)
-                && v.get("version") == Some(&Value::Int(1)),
-            "workspace format",
+        let menu = b.menu.ok_or_else(|| Error::new(IDENTITY, "missing menu pin"))?;
+        inventory::read(
+            bytes,
+            &self.session,
+            &b.kernel.identity().model_id,
+            menu.menu_id.as_deref().unwrap(),
+            menu.menu_order.as_deref().unwrap(),
         )?;
-        identity(
-            text(&v, "session")? == self.session && text(&v, "identity")? == b.kernel.identity().model_id,
-            "workspace identity",
-        )?;
-        self.pin(b, &v)?;
-        let inventory = v.get("inventory").ok_or_else(|| bad("missing inventory"))?;
-        digest(text(&v, "sha256")? == sha256_hex(inventory.canonical().as_bytes()), "inventory digest")?;
-        check(inventory.get("start_actions").and_then(Value::as_array).is_some(), "inventory start actions")?;
-        let mut ids = BTreeSet::new();
-        for tab in inventory.get("tabs").and_then(Value::as_array).ok_or_else(|| bad("inventory tabs"))? {
-            check(
-                ids.insert(text(tab, "id")?)
-                    && tab.get("text").and_then(Value::as_str).is_some()
-                    && matches!(tab.get("dirty"), Some(Value::Bool(_))),
-                "invalid inventory tab",
-            )?;
-            match (tab.get("file"), tab.get("saved")) {
-                (Some(Value::Null), Some(Value::Null)) => {}
-                (Some(Value::String(id)), Some(Value::String(saved)))
-                    if object_name(saved) && !id.contains(['\\', '/', ':']) => {}
-                _ => return Err(bad("invalid or private inventory file reference")),
-            }
-        }
-        check(
-            match inventory.get("active") {
-                Some(Value::Null) => true,
-                Some(Value::String(id)) => ids.contains(id),
-                _ => false,
-            },
-            "inventory active tab",
-        )
+        Ok(())
+    }
+    fn drafts(&mut self, bytes: &[u8]) -> Result<()> {
+        let docs =
+            crate::documents::read_drafts(bytes).ok_or_else(|| bad("unreadable drafts in saves/session.c600log"))?;
+        check(docs.iter().all(Option::is_some), "unknown document kind in drafts")?;
+        self.drafts = Some(docs.len() as u64);
+        Ok(())
     }
     fn note(&mut self, line: &[u8], offset: u64, strict: bool) -> Result<()> {
         if let Some((digest, note)) = Note::read(line) {
             if let Some(event) = note.order.checked_sub(1).and_then(|i| self.events.get_mut(i as usize)) {
                 if digest == hex(&event.digest) {
+                    self.earliest_note = self.earliest_note.min(note.order);
                     if event.note.is_some() {
                         event.duplicate = true;
                     }
@@ -675,8 +738,65 @@ impl Part {
         ])
     }
 }
+const OMIT: &[&str] = &[
+    "permissions",
+    "launch secrets",
+    "private paths",
+    "unrelated files",
+    "earlier backups",
+    "previous/ (earlier solve)",
+    "start/ (remade from genesis for session.new)",
+    "unreferenced objects",
+    "unmatched or ambiguous notes",
+];
+const UNSAVED: &str = "other unsaved documents in memory (not confirmed)";
+const SUPERSEDED: &str = "saves/session.c600log (replaced by supplied drafts)";
+#[derive(Default)]
+struct Disclosure {
+    given: bool,
+    complete: bool,
+    omitted: BTreeSet<String>,
+}
+impl Disclosure {
+    fn omit(&mut self, name: String) {
+        let temporary = place::temporary_name(name.rsplit('/').next().unwrap());
+        self.omitted.insert(if temporary { format!("possible interrupted temporary file {name}") } else { name });
+    }
+    fn excluded(&self) -> Json {
+        let mut items: Vec<_> = OMIT.iter().map(|s| Json::text(s)).collect();
+        if !self.complete {
+            items.push(Json::text(UNSAVED))
+        }
+        if self.given {
+            items.push(Json::text(SUPERSEDED))
+        }
+        items.extend(self.omitted.iter().map(|s| Json::text(s)));
+        Json::List(items)
+    }
+    fn read(payload: &Json) -> Result<Self> {
+        let drafts = payload.get("drafts").ok_or_else(|| bad("missing drafts policy"))?;
+        let given = match drafts.get("source").and_then(Json::as_text) {
+            Some("folder") => false,
+            Some("given") => true,
+            _ => return Err(bad("drafts source")),
+        };
+        let Some(Json::Bool(complete)) = drafts.get("complete") else { return Err(bad("drafts completeness")) };
+        let mut data = Self { given, complete: *complete, ..Default::default() };
+        let Some(Json::List(excluded)) = payload.get("excluded") else { return Err(bad("missing exclusions")) };
+        for item in excluded.iter().skip(OMIT.len() + usize::from(!complete) + usize::from(given)) {
+            let name = item.as_text().ok_or_else(|| bad("excluded file name"))?;
+            check(
+                !name.contains(['\\', ':']) && !name.split('/').any(|s| matches!(s, "" | "." | "..")),
+                "private or invalid exclusion",
+            )?;
+            data.omitted.insert(name.to_owned());
+        }
+        Ok(data)
+    }
+}
 #[derive(Default)]
 struct Plan {
+    disclosure: Disclosure,
     parts: BTreeMap<String, Part>,
     stored: u64,
     decoded: u64,
@@ -705,6 +825,7 @@ impl Plan {
         job.report(Phase::Capture, self.parts.len())
     }
     fn totals(&self, b: &Backup<'_>, manifest: u64) -> Result<u64> {
+        b.manifest_charge(manifest)?;
         b.charge("record_decoded", manifest)?;
         b.charge("record_stored", manifest)?;
         b.charge("bundle_decoded", self.decoded + manifest)?;
@@ -713,6 +834,16 @@ impl Plan {
         Ok(len)
     }
     fn manifest(&self, b: &Backup<'_>, s: &Scan) -> Json {
+        let missing: Vec<_> = s
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.note.is_none() || e.duplicate)
+            .map(|(i, _)| number(i as u64 + 1))
+            .collect();
+        self.envelope(b, s, (s.events.len() - missing.len()) as u64, Json::List(missing))
+    }
+    fn envelope(&self, b: &Backup<'_>, s: &Scan, notes: u64, missing: Json) -> Json {
         let place = Json::object([
             ("order", number(s.events.len() as u64)),
             ("epoch", number(s.epoch)),
@@ -736,16 +867,18 @@ impl Plan {
             ("journal_bytes", number(s.prefix.end)),
             ("member_stored_bytes", number(self.stored)),
             ("member_decoded_bytes", number(self.decoded)),
-            ("notes", number(s.events.iter().filter(|e| e.note.is_some() && !e.duplicate).count() as u64)),
+            ("notes", number(notes)),
             ("members", Json::List(self.parts.iter().map(|(name, p)| p.row(name)).collect())),
+            ("missing_notes", missing),
             (
-                "excluded",
-                Json::List(
-                    ["permissions", "launch secrets", "private paths", "unrelated files", "earlier backups"]
-                        .map(Json::text)
-                        .into(),
-                ),
+                "drafts",
+                Json::object([
+                    ("source", Json::text(if self.disclosure.given { "given" } else { "folder" })),
+                    ("documents", number(s.drafts.unwrap_or_default())),
+                    ("complete", Json::Bool(self.disclosure.complete)),
+                ]),
             ),
+            ("excluded", self.disclosure.excluded()),
         ]);
         Json::object([
             ("format", Json::text(KIND)),
@@ -756,22 +889,25 @@ impl Plan {
         ])
     }
 }
-struct Source {
-    journal: Box<dyn Stream>,
-    inventory: Option<Box<dyn Stream>>,
-    notes: Option<Box<dyn Stream>>,
+struct Source<'a> {
+    journal: Box<dyn Input>,
+    inventory: Option<Box<dyn Input>>,
+    drafts: Option<Box<dyn Input + 'a>>,
+    notes: Option<Box<dyn Input>>,
     notes_end: u64,
     prefix: Prefix,
-    root: Box<dyn Folder>,
-    objects: Box<dyn Folder>,
+    files: BackupFiles,
+    root: Option<Box<dyn Folder>>,
+    _held: Vec<Box<dyn Folder>>,
+    disclosure: Disclosure,
 }
-fn slice(file: &mut dyn Stream, at: u64, size: usize) -> Result<Vec<u8>> {
+fn slice(file: &mut (impl Read + Seek + ?Sized), at: u64, size: usize) -> Result<Vec<u8>> {
     file.seek(SeekFrom::Start(at)).map_err(storage)?;
     let mut bytes = vec![0; size];
     exact(file, &mut bytes, "member")?;
     Ok(bytes)
 }
-fn exact(file: &mut dyn Stream, bytes: &mut [u8], what: &str) -> Result<()> {
+fn exact(file: &mut (impl Read + ?Sized), bytes: &mut [u8], what: &str) -> Result<()> {
     file.read_exact(bytes).map_err(|e| {
         if e.kind() == io::ErrorKind::UnexpectedEof {
             bad(format!("truncated {what}"))
@@ -780,7 +916,7 @@ fn exact(file: &mut dyn Stream, bytes: &mut [u8], what: &str) -> Result<()> {
         }
     })
 }
-fn lines(file: &mut dyn Stream, spans: &[(u64, usize)]) -> Result<Vec<u8>> {
+fn lines(file: &mut dyn Input, spans: &[(u64, usize)]) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     for &(offset, len) in spans {
         file.seek(SeekFrom::Start(offset)).map_err(storage)?;
@@ -791,38 +927,115 @@ fn lines(file: &mut dyn Stream, spans: &[(u64, usize)]) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
-impl Source {
-    fn open(b: &Backup<'_>, reader: &HistoryReader, folder: &Path, job: &Job<'_>) -> Result<Self> {
-        let root = b.disk.hold(folder, false).map_err(storage)?;
-        let folder = root.path();
-        let objects = b.disk.hold(&folder.join("objects"), false).map_err(storage)?;
-        let journal = b.disk.open(&folder.join(JOURNAL)).map_err(storage)?;
-        // Bracket the inventory handle and notes offset with cheap revision reads.
-        // A concurrent change retries only those opens. No disk operation holds the mutex.
+impl<'a> Source<'a> {
+    fn open(b: &Backup<'a>, reader: &HistoryReader, folder: &Path, job: &Job<'_>) -> Result<Self> {
+        let files = reader.source()?;
+        let mut held = vec![];
+        let root = if let Some(root) = files.root() {
+            let root = b.disk.hold(root, false).map_err(storage)?;
+            check(root.path() == place::folder(folder).map_err(storage)?, "wrong session folder")?;
+            held.push(b.disk.hold(&root.path().join("objects"), false).map_err(storage)?);
+            Some(root)
+        } else {
+            None
+        };
+        let optional = |name: &str| match files.open(name, b.disk.single()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            r => r.map(Some).map_err(|e| storage(io::Error::new(e.kind(), format!("{name}: {e}")))),
+        };
+        let journal = optional(JOURNAL)?.ok_or_else(|| bad("missing journal"))?;
+        let waiting = std::time::Instant::now();
         loop {
             job.check()?;
             let before = reader.prefix()?;
-            let inventory = b.optional(&folder.join(INVENTORY))?;
-            let mut notes = b.optional(&folder.join(NOTES))?;
+            if let Some(order) = before.pending_note {
+                // An invalid clock can prevent a Store::note call altogether.
+                // Never silently declare the pending write absent or wait forever.
+                if waiting.elapsed() >= std::time::Duration::from_secs(2) {
+                    return Err(Error::new(
+                        code::LANE_FULL,
+                        format!("waiting for note of action {order}, retry backup"),
+                    ));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            }
+            let inventory = optional(INVENTORY)?;
+            let mut notes = optional(NOTES)?;
             let notes_end = match &mut notes {
                 Some(f) => f.seek(SeekFrom::End(0)).map_err(storage)?,
                 None => 0,
             };
+            let mut disclosure =
+                Disclosure { given: matches!(b.drafts, Drafts::Given(_)), complete: b.complete, ..Default::default() };
+            let mut saves = None;
+            for name in files.names("").map_err(storage)? {
+                job.check()?;
+                match name.as_str() {
+                    JOURNAL | NOTES | INVENTORY | "lock" | "objects" | "previous" | "secret" | "private"
+                    | "permissions" => (),
+                    "saves" | "start" => {
+                        if let Some(root) = files.root() {
+                            let dir = b.disk.hold(&root.join(&name), false).map_err(storage)?;
+                            if name == "saves" {
+                                saves = Some(dir);
+                            }
+                        }
+                        for item in files.names(&name).map_err(storage)? {
+                            if name == "saves" && item == "session.c600log" {
+                                continue;
+                            }
+                            if name == "start" && matches!(item.as_str(), "journal" | "lock" | "objects") {
+                                continue;
+                            }
+                            disclosure.omit(format!("{name}/{item}"));
+                        }
+                    }
+                    _ => {
+                        disclosure.omit(name);
+                    }
+                }
+            }
+            let drafts: Option<Box<dyn Input + 'a>> = match b.drafts {
+                Drafts::Given(bytes) => Some(Box::new(io::Cursor::new(bytes))),
+                Drafts::Folder if saves.is_some() || files.root().is_none() => optional(LOG)?,
+                Drafts::Folder => None,
+            };
             let prefix = reader.prefix()?;
-            if before.end == prefix.end && before.notes_revision == prefix.notes_revision {
-                return Ok(Self { journal, inventory, notes, notes_end, prefix, root, objects });
+            if before.end == prefix.end
+                && before.notes_revision == prefix.notes_revision
+                && prefix.pending_note.is_none()
+            {
+                held.extend(saves);
+                return Ok(Self {
+                    files,
+                    root,
+                    _held: held,
+                    journal,
+                    inventory,
+                    notes,
+                    notes_end,
+                    prefix,
+                    drafts,
+                    disclosure,
+                });
             }
         }
     }
     fn object(&self, b: &Backup<'_>, name: &str) -> Result<Vec<u8>> {
-        let mut file =
-            b.optional(&self.objects.path().join(name))?.ok_or_else(|| bad(format!("missing record object {name}")))?;
+        let mut file = self.files.open(&format!("objects/{name}"), b.disk.single()).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                bad(format!("missing record object {name}"))
+            } else {
+                storage(e)
+            }
+        })?;
         let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
-        b.charge("record_decoded", n)?;
+        codec::charge("record_decoded", n.into()).map_err(refusal)?;
         slice(&mut *file, 0, n as usize)
     }
     fn plan(&mut self, b: &Backup<'_>, job: &mut Job<'_>) -> Result<(Plan, Json)> {
-        let mut plan = Plan::default();
+        let mut plan = Plan { disclosure: std::mem::take(&mut self.disclosure), ..Default::default() };
         let mut s = Scan::new();
         let mut at = 0;
         let mut index = 0;
@@ -844,6 +1057,12 @@ impl Source {
             s.prefix.digests.clone().finish() == self.prefix.digests.clone().finish(),
             "source differs from settled journal",
         )?;
+        for name in self.files.names("objects").map_err(storage)? {
+            job.check()?;
+            if !s.objects.contains_key(&name) && !object_name(&name) {
+                plan.disclosure.omit(format!("objects/{name}"));
+            }
+        }
         for name in s.objects.keys() {
             job.check()?;
             let bytes = self.object(b, name)?;
@@ -855,9 +1074,18 @@ impl Source {
             job.check()?;
             let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
             b.charge("record_decoded", n)?;
+            inventory::size(n as usize)?;
             let bytes = slice(&mut **file, 0, n as usize)?;
             s.inventory(b, &bytes)?;
             plan.capture(b, Part::new(INVENTORY, 0, 0), &bytes, job)?;
+        }
+        if let Some(file) = &mut self.drafts {
+            job.check()?;
+            let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
+            b.charge("record_decoded", n)?;
+            let bytes = slice(&mut **file, 0, n as usize)?;
+            s.drafts(&bytes)?;
+            plan.capture(b, Part::new(DRAFTS, 0, 0), &bytes, job)?;
         }
         if let Some(file) = &mut self.notes {
             Self::notes(file.as_mut(), self.notes_end, &mut s, &mut plan, b, job)?;
@@ -869,20 +1097,12 @@ impl Source {
         plan.totals(b, wire.len() as u64)?;
         Ok((plan, manifest))
     }
-    fn notes(
-        file: &mut dyn Stream,
-        end: u64,
-        s: &mut Scan,
-        plan: &mut Plan,
-        b: &Backup<'_>,
-        job: &mut Job<'_>,
-    ) -> Result<()> {
+    fn read_notes(file: &mut dyn Input, start: u64, end: u64, s: &mut Scan, job: &Job<'_>) -> Result<u64> {
         // Ignore malformed, oversized, foreign and ambiguous lines just as Inner::notes does.
-        // Store only offsets, even for a multi-member sidecar.
-        file.rewind().map_err(storage)?;
+        file.seek(SeekFrom::Start(start)).map_err(storage)?;
         let limit = end.min((NOTE_BYTES * (s.events.len() + 1)) as u64);
-        let mut input = BufReader::new(file.take(limit));
-        let mut at = 0;
+        let mut input = BufReader::new(file.take(limit - start));
+        let mut at = start;
         let mut buf = Vec::new();
         while at < limit {
             job.check()?;
@@ -907,7 +1127,17 @@ impl Source {
             }
             at += n as u64;
         }
-        drop(input);
+        Ok(at)
+    }
+    fn notes(
+        file: &mut dyn Input,
+        end: u64,
+        s: &mut Scan,
+        plan: &mut Plan,
+        b: &Backup<'_>,
+        job: &mut Job<'_>,
+    ) -> Result<()> {
+        Self::read_notes(file, 0, end, s, job)?;
         let mut p = Part::new(NOTES, 0, 0);
         let mut size = 0;
         for span in s.events.iter().filter(|e| !e.duplicate).filter_map(|e| e.note) {
@@ -948,6 +1178,7 @@ impl Source {
             let bytes = match p.role.as_str() {
                 JOURNAL => slice(self.journal.as_mut(), p.offset, size)?,
                 OBJECT => self.object(b, p.decoded())?,
+                DRAFTS => slice(self.drafts.as_mut().unwrap().as_mut(), 0, size)?,
                 INVENTORY => slice(self.inventory.as_mut().unwrap().as_mut(), 0, size)?,
                 NOTES => lines(self.notes.as_mut().unwrap().as_mut(), &p.lines)?,
                 _ => unreachable!(),
@@ -993,6 +1224,7 @@ impl Plan {
         let mut dir = zip::Directory::default();
         let mut seen = BTreeSet::new();
         let (n, crc) = header(file, &mut dir, MANIFEST, &mut seen)?;
+        b.manifest_charge(n.into())?;
         b.charge("record_stored", n.into())?;
         b.charge("record_decoded", n.into())?;
         b.charge("bundle_decoded", n.into())?;
@@ -1012,13 +1244,13 @@ impl Plan {
         let Some(Json::List(members)) = payload.get("members") else { return Err(bad("missing manifest members")) };
         b.charge("bundle_members", members.len() as u64)?;
         job.report(phase, 1)?;
-        let mut plan = Plan::default();
+        let mut plan = Plan { disclosure: Disclosure::read(payload)?, ..Default::default() };
         for row in members {
             job.check()?;
             let field = |key| row.get(key).and_then(Json::as_text).ok_or_else(|| bad("member descriptor"));
             let name = field("name")?;
             let role = field("role")?;
-            check(matches!(role, JOURNAL | OBJECT | INVENTORY | NOTES), "foreign member role")?;
+            check(matches!(role, JOURNAL | OBJECT | INVENTORY | NOTES | DRAFTS), "foreign member role")?;
             let blob = row.get("blob").ok_or_else(|| bad("missing BlobRef"))?;
             let hash = |key| {
                 blob.get(key)
@@ -1122,6 +1354,11 @@ impl Plan {
                     )?;
                     NOTES.to_owned()
                 }
+                DRAFTS => {
+                    check(p.index == 0, "duplicate drafts")?;
+                    s.drafts(&bytes)?;
+                    LOG.to_owned()
+                }
                 INVENTORY => {
                     check(p.index == 0, "duplicate inventory")?;
                     s.inventory(b, &bytes)?;
@@ -1130,13 +1367,14 @@ impl Plan {
                 _ => unreachable!(),
             };
             if let Some(dest) = &mut stage {
-                dest.write(&name, &bytes)?
+                dest.member(&name, &bytes, &s)?
             }
             job.report(phase, i + 2)?;
         }
         check(s.frames > 0, "missing journal")?;
         check(objects.len() == s.objects.len(), "missing record object")?;
         check(!s.needs_inventory || next.contains_key(INVENTORY), "missing session inventory")?;
+        check(!self.disclosure.given || s.drafts.is_some(), "missing supplied drafts")?;
         let actual = self.manifest(b, &s);
         let payload = manifest.get("payload").unwrap();
         if let Some(Json::Object(fields)) = actual.get("payload") {
@@ -1163,19 +1401,44 @@ struct Stage<'a> {
     journal: Option<Box<dyn Stream>>,
     notes: Option<Box<dyn Stream>>,
     held: Vec<Box<dyn Folder>>,
+    first: Option<Vec<u8>>,
 }
 impl<'a> Stage<'a> {
     fn start(disk: &'a dyn BackupDisk, root: &Path) -> Result<Self> {
         let held = vec![disk.hold(root, true).map_err(|e| bad(format!("staging folder: {e}")))?];
         let root = held[0].path().to_owned();
-        Ok(Self { disk, made: vec![(root.clone(), true)], root, journal: None, notes: None, held })
+        Ok(Self { disk, made: vec![(root.clone(), true)], root, journal: None, notes: None, held, first: None })
     }
     fn setup(&mut self) -> Result<()> {
-        let objects = self.root.join("objects");
-        self.disk.mkdir(&objects).map_err(storage)?;
-        self.made.push((objects.clone(), true));
-        self.held.push(self.disk.hold(&objects, true).map_err(storage)?);
+        self.directory("objects")?;
         self.write(crate::disk::LOCK, &[])
+    }
+    fn directory(&mut self, name: &str) -> Result<()> {
+        let path = self.root.join(name);
+        self.disk.mkdir(&path).map_err(storage)?;
+        self.made.push((path.clone(), true));
+        self.held.push(self.disk.hold(&path, false).map_err(storage)?);
+        Ok(())
+    }
+    fn member(&mut self, name: &str, bytes: &[u8], s: &Scan) -> Result<()> {
+        if name == JOURNAL && self.journal.is_none() {
+            let payload = journal::whole(bytes).ok_or_else(|| bad("missing genesis"))?;
+            self.first = Some(bytes[..payload.len() + journal::FRAMING].to_vec());
+        }
+        if name == LOG {
+            self.directory("saves")?
+        }
+        if s.opening && name.strip_prefix("objects/") == Some(s.start.as_str()) {
+            // A standalone session.new always has its own genesis checkpoint.
+            // Never use a previous solve (or an unverified start) as input.
+            self.directory("start")?;
+            self.directory("start/objects")?;
+            self.write("start/lock", &[])?;
+            let first = self.first.take().ok_or_else(|| bad("missing genesis frame"))?;
+            self.write("start/journal", &first)?;
+            self.write(&format!("start/{name}"), bytes)?;
+        }
+        self.write(name, bytes)
     }
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<()> {
         let slot = match name {
@@ -1203,8 +1466,10 @@ impl<'a> Stage<'a> {
         for f in [self.journal.take(), self.notes.take()].into_iter().flatten() {
             f.sync().map_err(storage)?
         }
-        self.disk.barrier(&self.root.join("objects")).map_err(storage)?;
-        self.disk.barrier(&self.root).map_err(storage)
+        for folder in self.held.iter().rev() {
+            self.disk.barrier(folder.path()).map_err(storage)?;
+        }
+        Ok(())
     }
     fn cleanup(&mut self, mut error: Error) -> Error {
         self.journal = None;
@@ -1260,16 +1525,28 @@ impl Backup<'_> {
         let mut job = Job { progress, stop };
         self.validate()?;
         job.report(Phase::Capture, 0)?;
-        check(!destination.starts_with(folder), "destination inside session")?;
+        if !folder.as_os_str().is_empty() {
+            check(!destination.starts_with(folder), "destination inside session")?;
+        }
         let held = self.disk.reserve(destination)?;
         let parent = held.path();
         let destination = parent.join(destination.file_name().ok_or_else(|| bad("no destination name"))?);
         let mut source = Source::open(self, reader, folder, &job)?;
-        check(!parent.starts_with(source.root.path()), "destination inside session")?;
+        // Compare the two held, resolved names. A Windows disk's input path
+        // need not use the verbatim prefix of the reserved parent.
+        if let Some(root) = &source.root {
+            check(!parent.starts_with(root.path()), "destination inside session")?;
+        }
         let (plan, manifest) = source.plan(self, &mut job)?;
         job.check()?;
-        let tmp = parent.join(format!("c600-{:016x}.tmp", RandomState::new().hash_one(plan.stored)));
-        let mut out = self.disk.create(&tmp).map_err(storage)?;
+        held.check().map_err(storage)?;
+        let (tmp, mut out) = place::temporary(parent, |p| {
+            if job.stop.load(Ordering::Acquire) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            self.disk.create(p)
+        })
+        .map_err(|e| job.check().err().unwrap_or_else(|| storage(e)))?;
         let write = (|| {
             source.emit(self, &plan, &manifest, out.as_mut(), &mut job)?;
             self.read(out.as_mut(), None, &mut job).and_then(|read| digest(read == manifest, "backup readback"))?;
@@ -1277,9 +1554,11 @@ impl Backup<'_> {
         })();
         drop(out);
         let done = write.and_then(|()| {
-            held.check().map_err(storage)?;
-            job.check()?;
-            self.disk.replace(&tmp, &destination).map_err(storage)
+            held.naming(&mut || {
+                held.check().map_err(storage)?;
+                job.check()?;
+                self.disk.replace(&tmp, &destination).map_err(storage)
+            })
         });
         if let Err(mut e) = done {
             if let Err(reason) = self.disk.remove(&tmp, false) {
@@ -1312,5 +1591,249 @@ impl Backup<'_> {
             self.read(file.as_mut(), Some(&mut stage), &mut job)
         })();
         result.map_err(|e| stage.cleanup(e))
+    }
+}
+
+/// A live warning is advisory. Write and readback always charge the actual archive again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub used: u64,
+    pub allowed: u64,
+}
+
+/// Keep one per live store. First poll indexes the settled prefix, subsequent polls
+/// read only appended frames and notes, new objects and the replaceable sidecars.
+/// No output, compression, whole-history clone or lock across I/O.
+pub struct Meter<'m, 'a> {
+    backup: &'m Backup<'a>,
+    reader: &'m HistoryReader,
+    folder: &'m Path,
+    cache: Option<Index>,
+}
+impl<'a> Backup<'a> {
+    pub fn meter<'m>(&'m self, reader: &'m HistoryReader, folder: &'m Path) -> Meter<'m, 'a> {
+        Meter { backup: self, reader, folder, cache: None }
+    }
+}
+impl Meter<'_, '_> {
+    pub fn room(&mut self) -> Result<BTreeMap<&'static str, Usage>> {
+        self.backup.validate()?;
+        let stop = AtomicBool::new(false);
+        let mut job = Job { stop: &stop, progress: &mut |_| {} };
+        let mut source = Source::open(self.backup, self.reader, self.folder, &job)?;
+        let mut index = self.cache.take().unwrap_or_else(Index::new);
+        if index.scan.prefix.end > source.prefix.end || index.notes_end > source.notes_end {
+            index = Index::new();
+        }
+        let report = index.advance(self.backup, &mut source, &mut job)?;
+        self.cache = Some(index);
+        Ok(report)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sizes {
+    count: u64,
+    stored: u64,
+    decoded: u64,
+    max_stored: u64,
+    max_decoded: u64,
+    rows: u64,
+    digits: u64,
+}
+impl Sizes {
+    fn add(&mut self, role: &str, index: u64, bytes: u64) {
+        let packed = codec::stored_size(bytes);
+        self.count += 1;
+        self.stored += packed;
+        self.decoded += bytes;
+        self.max_stored = self.max_stored.max(packed);
+        self.max_decoded = self.max_decoded.max(bytes);
+        // Hashes are fixed-width hex. The length of the actual descriptor is
+        // independent of their contents. The terminal LF pays for a comma.
+        let mut part = Part::new(role, index, 0);
+        let hash = codec::digest_ref("bytes", &[]);
+        part.blob = Some(Json::object([
+            ("stored", hash.clone()),
+            ("decoded", hash),
+            ("stored_bytes", number(packed)),
+            ("decoded_bytes", number(bytes)),
+            ("encoding", Json::text(if bytes > codec::RAW_MEMBER_MAX as u64 { codec::GZIP_PROFILE } else { "raw" })),
+        ]));
+        let row = part.row(&format!("objects/{}", "0".repeat(64)));
+        self.rows += canonical(&row).len() as u64;
+        self.digits = self.digits.max(Backup::digits_used(&row));
+    }
+}
+#[derive(Default)]
+struct Tail {
+    index: u64,
+    len: u64,
+}
+impl Tail {
+    fn push(&mut self, sizes: &mut Sizes, role: &str, n: u64, target: u64) {
+        if self.len != 0 && self.len + n > target {
+            self.flush(sizes, role);
+            self.len = 0;
+            self.index += 1;
+        }
+        self.len += n;
+    }
+    fn flush(&self, sizes: &mut Sizes, role: &str) {
+        if self.len > 0 {
+            sizes.add(role, self.index, self.len)
+        }
+    }
+}
+#[derive(Default)]
+struct Sidecar {
+    stamp: Option<c600_platform::legacy::EntryMetadata>,
+    value: u64,
+}
+impl Sidecar {
+    fn measure(&mut self, file: &mut dyn Input, n: u64, measure: impl FnOnce(&[u8]) -> Result<u64>) -> Result<u64> {
+        let stamp = file.stamp().map_err(storage)?;
+        if stamp.is_none() || stamp != self.stamp {
+            self.value = measure(&slice(file, 0, n as usize)?)?;
+            self.stamp = stamp;
+        }
+        Ok(self.value)
+    }
+}
+struct Index {
+    inventory: Sidecar,
+    drafts: Sidecar,
+    scan: Scan,
+    sizes: Sizes,
+    journal: Tail,
+    notes: Tail,
+    notes_end: u64,
+    noted: u64,
+    missing_bytes: u64,
+    extras: BTreeSet<String>,
+}
+impl Index {
+    fn new() -> Self {
+        Self {
+            inventory: Sidecar::default(),
+            drafts: Sidecar::default(),
+            scan: Scan { measuring: true, ..Scan::new() },
+            sizes: Sizes::default(),
+            journal: Tail::default(),
+            notes: Tail::default(),
+            notes_end: 0,
+            noted: 0,
+            missing_bytes: 0,
+            extras: BTreeSet::new(),
+        }
+    }
+    fn advance(
+        &mut self,
+        b: &Backup<'_>,
+        src: &mut Source<'_>,
+        job: &mut Job<'_>,
+    ) -> Result<BTreeMap<&'static str, Usage>> {
+        let s = &mut self.scan;
+        let old = s.events.len();
+        if s.frames == 0 {
+            for name in src.files.names("objects").map_err(storage)? {
+                if !object_name(&name) {
+                    self.extras.insert(format!("objects/{name}"));
+                }
+            }
+        }
+        src.journal.seek(SeekFrom::Start(s.prefix.end)).map_err(storage)?;
+        while s.prefix.end < src.prefix.end {
+            let bytes = journal::member(src.journal.as_mut(), src.prefix.end - s.prefix.end, 1).map_err(storage)?;
+            s.frames(b, &bytes, job)?;
+            self.journal.push(
+                &mut self.sizes,
+                JOURNAL,
+                bytes.len() as u64,
+                b.chunk.min(b.limit("record_decoded") as usize) as u64,
+            );
+        }
+        digest(
+            s.prefix.digests.clone().finish() == src.prefix.digests.clone().finish(),
+            "source differs from settled journal",
+        )?;
+        for name in s.new_objects.drain(..) {
+            let bytes = src.object(b, &name)?;
+            self.sizes.add(OBJECT, 0, bytes.len() as u64);
+            if name != s.start {
+                s.depth = s.depth.max(codec::depth(&bytes) as u64)
+            }
+        }
+        if let Some(file) = &mut src.notes {
+            s.earliest_note = u64::MAX;
+            self.notes_end = Source::read_notes(file.as_mut(), self.notes_end, src.notes_end, s, job)?;
+            // A late or duplicate line for an already counted action invalidates
+            // the previous grouping. Rebuild once from the actual notes.
+            if s.earliest_note <= old as u64 {
+                *self = Self::new();
+                return self.advance(b, src, job);
+            }
+        }
+        for (i, event) in s.events.iter().enumerate().skip(old) {
+            if let Some((_, len)) = event.note.filter(|_| !event.duplicate) {
+                self.noted += 1;
+                self.notes.push(&mut self.sizes, NOTES, (len + 1) as u64, CHUNK as u64);
+            } else {
+                self.missing_bytes += canonical(&number(i as u64 + 1)).len() as u64;
+            }
+        }
+        let mut sizes = self.sizes;
+        self.journal.flush(&mut sizes, JOURNAL);
+        self.notes.flush(&mut sizes, NOTES);
+        let mut depth = s.depth;
+        if let Some(file) = &mut src.inventory {
+            let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
+            inventory::size(n as usize)?;
+            depth = depth.max(self.inventory.measure(file.as_mut(), n, |bytes| Ok(codec::depth(bytes) as u64))?);
+            sizes.add(INVENTORY, 0, n);
+        }
+        s.drafts = None;
+        if let Some(file) = &mut src.drafts {
+            let n = file.seek(SeekFrom::End(0)).map_err(storage)?;
+            if n <= codec::bounds("record_decoded").1 {
+                s.drafts = Some(self.drafts.measure(file.as_mut(), n, |bytes| {
+                    s.drafts(bytes)?;
+                    Ok(s.drafts.unwrap())
+                })?);
+            }
+            sizes.add(DRAFTS, 0, n);
+        }
+        let mut disclosure = std::mem::take(&mut src.disclosure);
+        for extra in &self.extras {
+            disclosure.omit(extra.clone());
+        }
+        let plan = Plan { disclosure, stored: sizes.stored, decoded: sizes.decoded, ..Default::default() };
+        let envelope = plan.envelope(b, s, self.noted, Json::List(vec![]));
+        let header = canonical(&envelope);
+        let manifest = header.len() as u64 + sizes.rows.saturating_sub(1) + self.missing_bytes.saturating_sub(1);
+        let stored = sizes.stored
+            + sizes.count * zip::overhead(&"x".repeat(72))
+            + manifest
+            + zip::overhead(MANIFEST)
+            + zip::FOOTER;
+        let usage = [
+            ("archive_events", s.events.len() as u64),
+            ("archive_replay", s.replay),
+            ("bundle_members", sizes.count),
+            ("bundle_stored", stored),
+            ("bundle_decoded", sizes.decoded + manifest),
+            ("record_stored", sizes.max_stored.max(manifest)),
+            ("record_decoded", sizes.max_decoded.max(manifest)),
+            ("integer_digits", sizes.digits.max(Backup::digits_used(&envelope))),
+            ("json_depth", depth.max(codec::depth(&header) as u64).max(6)),
+            ("manifest_bytes", manifest),
+        ];
+        Ok(usage
+            .into_iter()
+            .map(|(row, used)| {
+                let allowed = if row == "manifest_bytes" { b.manifest_limit() } else { b.limit(row) };
+                (row, Usage { used, allowed })
+            })
+            .collect())
     }
 }
