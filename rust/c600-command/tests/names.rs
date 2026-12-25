@@ -2,13 +2,19 @@
 //! - `object.copy` in both forms for every kind of object (Cell, Orbit, Piece, Position, Slot, Sticker), and the end of
 //!   its answers with their revision and their epoch
 //! - round trips of more than 2,000 objects over all 35 orbits and the fixed centres, with more slots of shared places
-//! - 0.4 (`incidence-address-v1`) addresses accepted and answered in the present form, and refused in another edition
+//! - 0.4 (`incidence-address-v1`) addresses accepted and answered in the present form, and refused in another edition;
+//!   an address cut in its header
 //! - `find_names`: neutral order, `FIND_LIMIT` and `beyond`
 //! - every refusal that a layer over the genuine model can give, as `refused` and with its code and its typed reason,
 //!   through `read_object` and, where the kind asked for plays no part, through `find_names`
-//! - before and after each call the same live state (its digest computed from the state itself), the same two histories
-//!   with their redo steps, the same whole records and the same journal; also in Jumbling with pieces off the lattice
+//! - before and after each of these copies and queries, answered or refused, the same live state (its digest computed
+//!   from the state itself), the same two histories with their redo steps, the same whole records and the same journal;
+//!   also in Jumbling with pieces off the lattice. The two sweeps compare the live labels after each call and their
+//!   digest at the end
 //! - the tables of names: computed once and only when first needed, counted where they are computed, and their figures
+//!
+//! The tests of the limit, of the counts and of the figures make the same calls again and do not compare the layer
+//! around each of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -17,10 +23,10 @@ use std::time::Instant;
 
 use c600_command::layer::JUMBLE_ON_MODE;
 use c600_command::{
-    code, draft_args, object_copy_args, Caller, CanonicalObjectRef, CommandLayer, CompletionKind, CopyForm, Direction,
-    Error, ExpectedKind, FindResult, HeadlessFrames, Invocation, JobOutput, MemoryStore, NameReadError, NameReason,
-    Object, Overlay, Position, Provenance, Receipt, RecordValue, ResolvedObject, Secret, Shell, Status, Table,
-    Transaction, WorkspaceRecord, FIND_LIMIT, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW,
+    code, digest, draft_args, object_copy_args, Caller, CanonicalObjectRef, CommandLayer, CompletionKind, CopyForm,
+    Direction, Error, ExpectedKind, FindResult, HeadlessFrames, Invocation, JobOutput, MemoryStore, NameReadError,
+    NameReason, Object, Overlay, Position, Provenance, Receipt, RecordValue, ResolvedObject, Secret, Shell, Status,
+    Table, Transaction, WorkspaceRecord, FIND_LIMIT, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, LAYOUT_UNDO_ROW, OBJECT_COPY_ROW,
     RECORD_ROW,
 };
 use c600_jumble::model::{CELL_SLOTS, NP, NS, POLES};
@@ -280,8 +286,8 @@ fn populated_layer() -> (CommandLayer, Shell) {
 
 // ----- `object.copy` -----
 
-/// `object.copy` by the shell, completed: the receipt and the digest that its result names.
-fn copy(layer: &mut CommandLayer, shell: &mut Shell, object: &CanonicalObjectRef, form: CopyForm) -> (Receipt, String) {
+/// `object.copy` by the shell, completed: its receipt, whose result digests the text that the layer answers for it.
+fn copy(layer: &mut CommandLayer, shell: &mut Shell, object: &CanonicalObjectRef, form: CopyForm) -> Receipt {
     let receipt = shell.invoke(layer, OBJECT_COPY_ROW, object_copy_args(object, form)).unwrap();
     let Status::Completed(completion) = &receipt.status else {
         panic!("expected Completed for object.copy, got {:?}", receipt.status);
@@ -290,14 +296,21 @@ fn copy(layer: &mut CommandLayer, shell: &mut Shell, object: &CanonicalObjectRef
     assert_eq!(completion.revision, *layer.revision());
     let result = completion.result.as_ref().expect("object.copy returns a ResultRef");
     assert_eq!(result.job, None);
-    let digest = result.digest.clone();
-    (receipt, digest)
+    let answer = layer.copied_text(&receipt).expect("the copied text");
+    assert_eq!(result.digest, digest(&text(answer)));
+    receipt
+}
+
+/// [`copy`] in the typed form, shown to change nothing.
+fn copy_typed(layer: &mut CommandLayer, shell: &mut Shell, object: Object) -> Receipt {
+    let object = CanonicalObjectRef::of(object);
+    unchanged(layer, "object.copy", |layer| copy(layer, shell, &object, CopyForm::Typed))
 }
 
 /// [`copy`]'s text, shown to change nothing.
 fn copy_via_row(layer: &mut CommandLayer, shell: &mut Shell, object: CanonicalObjectRef, form: CopyForm) -> String {
-    let (_, digest) = unchanged(layer, "object.copy", |layer| copy(layer, shell, &object, form));
-    layer.copied_text(&digest).expect("copied text stored under result digest").to_owned()
+    let receipt = unchanged(layer, "object.copy", |layer| copy(layer, shell, &object, form));
+    layer.copied_text(&receipt).expect("the copied text").to_owned()
 }
 
 /// The error of a receipt that is `refused`. A `failed` one carries a code too and is not a refusal.
@@ -363,30 +376,33 @@ fn object_copy_both_forms_for_every_kind_and_invariance() {
 }
 
 /// N1B-01: an answer of `object.copy` belongs to the revision it was read at. Any new revision ends it, a workspace
-/// write's too; the command's receipt stays as it was (LI.29), and a new copy answers again.
+/// write's too; the command's receipt stays as it was (LI.29). A new copy, also of the same object in the same form,
+/// answers for its own receipt alone.
 #[test]
 fn a_copied_answer_ends_with_its_revision() {
     let (mut layer, mut shell) = populated_layer();
-    let piece = CanonicalObjectRef::of(Object::Piece(1000));
-    let (first, old) = copy(&mut layer, &mut shell, &piece, CopyForm::Typed);
-    let (_, stands) = copy(&mut layer, &mut shell, &CanonicalObjectRef::of(Object::Cell(13)), CopyForm::Typed);
-    let answer = layer.copied_text(&old).expect("the revision stands").to_owned();
-    assert_eq!(layer.copied_text(&stands), Some("C14"), "answers of one revision stand together");
+    let first = copy_typed(&mut layer, &mut shell, Object::Piece(1000));
+    let cell = copy_typed(&mut layer, &mut shell, Object::Cell(13));
+    let answer = layer.copied_text(&first).expect("the revision stands").to_owned();
+    assert_eq!(layer.copied_text(&cell), Some("C14"), "answers of one revision stand together");
 
     let at = layer.revision().clone();
     write_record(&mut layer, &mut shell, "note/later");
     assert_ne!(*layer.revision(), at);
-    assert_eq!(layer.copied_text(&old), None, "the answer outlives its revision");
-    assert_eq!(layer.copied_text(&stands), None);
-    assert_eq!(layer.outcome(&first.command, &first.request), Some(first), "the receipt stays");
+    assert_eq!(layer.copied_text(&first), None, "the answer outlives its revision");
+    assert_eq!(layer.copied_text(&cell), None);
+    assert_eq!(layer.outcome(&first.command, &first.request).as_ref(), Some(&first), "the receipt stays");
 
-    let (_, new) = copy(&mut layer, &mut shell, &piece, CopyForm::Typed);
-    assert_eq!(layer.copied_text(&new), Some(answer.as_str()));
-    assert_eq!(layer.copied_text(&stands), None, "a new answer does not bring an old one back");
+    let second = copy_typed(&mut layer, &mut shell, Object::Piece(1000));
+    assert_eq!(layer.copied_text(&second), Some(answer.as_str()));
+    assert_eq!(layer.copied_text(&first), None, "an identical copy brings the first answer back");
+    assert_eq!(layer.copied_text(&cell), None);
 
     // An undo makes a new revision too, although it goes back to an earlier head.
     undo(&mut layer, &mut shell);
-    assert_eq!(layer.copied_text(&new), None);
+    let third = copy_typed(&mut layer, &mut shell, Object::Piece(1000));
+    assert_eq!(layer.copied_text(&third), Some(answer.as_str()));
+    assert_eq!([layer.copied_text(&first), layer.copied_text(&second)], [None, None]);
 }
 
 /// N1B-01: a restart ends the epoch, and with it every answer of `object.copy`; its command then answers
@@ -394,20 +410,20 @@ fn a_copied_answer_ends_with_its_revision() {
 #[test]
 fn a_restart_ends_every_copied_answer_and_keeps_the_tables() {
     let (mut layer, mut shell) = new_layer(true);
-    let reference = CanonicalObjectRef::of(Object::Piece(1000));
-    let (receipt, piece) = copy(&mut layer, &mut shell, &reference, CopyForm::Typed);
-    let (_, cell) = copy(&mut layer, &mut shell, &CanonicalObjectRef::of(Object::Cell(13)), CopyForm::Typed);
-    assert!(layer.copied_text(&piece).is_some() && layer.copied_text(&cell).is_some());
+    let first = copy_typed(&mut layer, &mut shell, Object::Piece(1000));
+    let cell = copy_typed(&mut layer, &mut shell, Object::Cell(13));
+    assert!(layer.copied_text(&first).is_some() && layer.copied_text(&cell).is_some());
 
     layer.restart(Secret::fixed([12; 32]));
-    let lost = layer.outcome(&receipt.command, &receipt.request).expect("the command is known");
+    let lost = layer.outcome(&first.command, &first.request).expect("the command is known");
     assert_eq!(lost.status, Status::UnknownOutcome);
-    assert_eq!(layer.copied_text(&piece), None, "the answer outlives its epoch");
+    assert_eq!(layer.copied_text(&first), None, "the answer outlives its epoch");
     assert_eq!(layer.copied_text(&cell), None);
 
-    let (_, again) = copy(&mut layer, &mut shell, &reference, CopyForm::Typed);
+    let again = copy_typed(&mut layer, &mut shell, Object::Piece(1000));
     assert!(layer.copied_text(&again).is_some());
-    assert_eq!(layer.copied_text(&cell), None, "a new answer does not bring an old one back");
+    assert_eq!(layer.copied_text(&first), None, "an identical copy brings the first answer back");
+    assert_eq!([layer.copied_text(&lost), layer.copied_text(&cell)], [None, None]);
     assert_eq!(layer.names_table_builds(), (1, 0), "the tables of names stay");
     let store = layer.store().clone();
     let opened = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
@@ -467,9 +483,9 @@ fn round_trip_over_2000_objects_spread_across_all_orbits() {
 
     // Copies the object, reads its address and its full name back and finds it; every call leaves the layer as it was.
     let mut round_trip = |object: Object, kind: ExpectedKind| {
-        let (_, digest) = copy(&mut layer, &mut shell, &CanonicalObjectRef::of(object), CopyForm::Typed);
+        let receipt = copy(&mut layer, &mut shell, &CanonicalObjectRef::of(object), CopyForm::Typed);
         fixed.check(&layer);
-        let address = layer.copied_text(&digest).expect("the copied text").to_owned();
+        let address = layer.copied_text(&receipt).expect("the copied text").to_owned();
         let read = layer.read_object(&address, kind).unwrap();
         fixed.check(&layer);
         assert_eq!((read.object, &read.address, read.from_old_edition), (object, &address, false));
@@ -677,6 +693,36 @@ fn a_04_address_of_another_edition_is_an_identity_mismatch() {
         assert!(read(&layer, text, ExpectedKind::Any).is_ok());
     }
     assert_eq!(layer.names_table_builds(), (1, 1));
+}
+
+/// N1B-08: a text that ends before the `|` after its edition has no edition to disagree with: it is an address with
+/// missing parts, in either edition, through both queries. With that `|` the edition is read as it stands.
+#[test]
+fn a_header_without_its_last_delimiter_is_an_address_with_missing_parts() {
+    let (layer, _shell) = new_layer(true);
+    let parts = NameReason::Name(NameRefusal::AddressParts);
+    let old_parts = NameReason::OldAddress(OldAddressRefusal::AddressParts);
+    for (text, reason) in [
+        ("Magic600.Piece|corner-lett", &parts),
+        ("Magic600.Piece|corner-letters-v1", &parts),
+        ("Magic600.Piece|", &parts),
+        ("Magic600.Position|incidence-addr", &parts),
+        ("Magic600.Position|incidence-address-v1", &old_parts),
+    ] {
+        for answer in [read(&layer, text, ExpectedKind::Any).map(|_| ()), find(&layer, text).map(|_| ())] {
+            let refused = answer.unwrap_err();
+            assert_eq!((refused.error.code, &refused.reason), (code::ARGUMENT_FORM, reason), "`{text}`");
+        }
+    }
+    for edition in ["corner-lett", "incidence-addr", ""] {
+        let text = format!("Magic600.Piece|{edition}|");
+        for answer in [read(&layer, &text, ExpectedKind::Any).map(|_| ()), find(&layer, &text).map(|_| ())] {
+            let refused = answer.unwrap_err();
+            let other = NameReason::Name(NameRefusal::OtherEdition(edition.to_owned()));
+            assert_eq!((refused.error.code, refused.reason), (IDENTITY_MISMATCH, other), "`{text}`");
+        }
+    }
+    assert_eq!(layer.names_table_builds(), (1, 0), "no witness was tried");
 }
 
 // ----- refusals -----
@@ -1057,9 +1103,11 @@ fn figures_of_the_tables() {
     let with_old = names.estimated_capacity_bytes();
 
     copy(&mut layer, &mut shell, &piece, CopyForm::Typed);
+    let args = object_copy_args(&piece, CopyForm::Canonical);
     let start = Instant::now();
-    copy(&mut layer, &mut shell, &piece, CopyForm::Canonical);
+    let receipt = shell.invoke(&mut layer, OBJECT_COPY_ROW, args).unwrap();
     let dispatch = ms(start);
+    assert_eq!(layer.copied_text(&receipt), Some("piece 1000"));
     assert_eq!(layer.names_table_builds(), (1, 0));
 
     eprintln!(

@@ -131,11 +131,13 @@ impl fmt::Display for Refusal {
 impl std::error::Error for Refusal {}
 
 /// The header of an address in any edition, `Magic600.<kind>|<edition>|`: the kind, `None` when it is unknown, and the
-/// edition. `None` for a text without one. The rest is the payload, which each edition writes by its own rules.
+/// edition. `None` for a text without one, also when the `|` after the edition is missing: what stands there may be a
+/// part of an edition only. The rest is the payload, which each edition writes by its own rules.
 pub(crate) fn header(text: &str) -> Option<(Option<Kind>, &str)> {
     let mut parts = text.split('|');
     let kind = parts.next()?.strip_prefix("Magic600.")?;
     let edition = parts.next()?;
+    parts.next()?;
     let kinds = [Kind::Piece, Kind::Position, Kind::Slot];
     Some((kinds.into_iter().find(|k| k.in_address() == kind), edition))
 }

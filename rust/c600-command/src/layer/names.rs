@@ -21,7 +21,7 @@ pub use c600_names::{CopyForm, Object};
 
 use super::{refused, CommandLayer};
 use crate::forms;
-use crate::receipt::{code, digest, Completion, CompletionKind, Error, ResultRef, Revision, Status};
+use crate::receipt::{code, digest, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::store::Store;
 use crate::table::Row;
 
@@ -373,13 +373,20 @@ impl<S: Store> CommandLayer<S> {
         self.names.table.get().and_then(|res| res.as_ref().ok()).map_or(0, Names::estimated_capacity_bytes)
     }
 
-    /// The clipboard text answered by an [`OBJECT_COPY_ROW`] invocation whose receipt carries `digest`, while the
-    /// revision it was read at stands (every field equal, EV4.14). Any action that makes a new revision ends it, a
-    /// workspace write too, and so does the end of the epoch. Then the answer is `None`, as an ended comparison's is
+    /// The clipboard text that the [`OBJECT_COPY_ROW`] invocation of `receipt` answered, while the revision it was read
+    /// at stands (every field equal, EV4.14). Any action that makes a new revision ends it, a workspace write too, and
+    /// so does the end of the epoch. Then the answer is `None`, as an ended comparison's is
     /// ([`CommandLayer::comparison`]), which a host reports as `KN5:stale.result_gone` (LI.29).
-    pub fn copied_text(&self, digest: &str) -> Option<&str> {
+    ///
+    /// The receipt's result digests the text alone, as every result digests its answer, so an identical copy at a later
+    /// revision has the same digest. The receipt's own revision tells the two apart.
+    pub fn copied_text(&self, receipt: &Receipt) -> Option<&str> {
+        let Status::Completed(Completion { revision, result: Some(result), .. }) = &receipt.status else {
+            return None;
+        };
         let (at, texts) = self.names.copied.as_ref()?;
-        texts.get(digest).filter(|_| *at == self.revision).map(String::as_str)
+        let stands = *revision == self.revision && *at == self.revision;
+        texts.get(&result.digest).filter(|_| stands).map(String::as_str)
     }
 
     /// Reads a copied or typed name or address (1.0 or 0.4) back to its canonical object in the present 1.0 form.

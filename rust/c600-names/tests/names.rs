@@ -1509,6 +1509,29 @@ fn n1b_02_an_address_names_its_edition_before_its_payload_is_read() {
     assert_eq!(n.old_table_builds(), 1);
 }
 
+/// N1B-08: both readers take an edition from a text only when the `|` that ends it stands there; before that the text is
+/// an address with missing parts.
+#[test]
+fn n1b_08_a_header_without_its_last_delimiter_names_no_edition() {
+    let n = &fixture().names;
+    for text in [
+        "Magic600.Piece|",
+        "Magic600.Piece|corner-lett",
+        "Magic600.Piece|corner-letters-v1",
+        "Magic600.Piece|corner-letters-v2",
+        "Magic600.Piece|incidence-addr",
+        "Magic600.Piece|incidence-address-v1",
+    ] {
+        assert_eq!(n.read_address(text), Err(Refusal::AddressParts), "`{text}`");
+        assert_eq!(n.find(text, Some(30)), Err(Refusal::AddressParts), "`{text}`");
+        assert_eq!(n.read_old_address(text), Err(OldAddressRefusal::AddressParts), "`{text}`");
+    }
+    assert_eq!(
+        n.read_address("Magic600.Piece|corner-letters-v2|"),
+        Err(Refusal::OtherEdition("corner-letters-v2".to_owned()))
+    );
+}
+
 /// N1B-03: the hint for an old word takes the cell numbers that the translation of 0.4 texts takes, and no others: 0.4
 /// allows single underscores between digits, and before a cell of `home` and `current` also a p.
 #[test]
