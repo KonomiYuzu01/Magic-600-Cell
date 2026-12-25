@@ -1,24 +1,47 @@
-//! Hit testing and selection resolution for script-drawn 2D views (V1-05):
+//! Exact hit testing and selection resolution for script-drawn 2D views (V1-05):
 //!
 //! - [`PickStamp`] binds plan, map, publication digest, device epoch, surface, surface generation, view, view
-//!   generation, publication generation, viewport, camera, visibility, interaction and declared dependencies.
-//! - [`hit_test`] rejects stale stamps before inspecting geometry and returns ALL coincident/overlapping marks in
-//!   deterministic order (closest first, ties by ascending row index) so every row stays reachable.
-//! - [`resolve_selection`] checks every generation and dependency before resolving through the installed source map;
-//!   a stale pick selects nothing and names the changed field. No pick or selection carries a command.
+//!   generation, publication generation, viewport, camera, visibility, interaction and LIVE declared dependencies
+//!   from `PickBinding`.
+//! - [`hit_test`] rejects stale stamps before inspecting geometry, decides every hit and distance ordering using exact
+//!   pixel-space arithmetic over `c600_run::value::Value` (zero floating-point thresholds or ordering), uses
+//!   deterministic half-open shared-boundary rules for `Caps` and `Table` (zero boundary holes), enforces panel and
+//!   horizontal bounds, shares one immutable `Arc<PickStamp>` across all candidates, and returns ALL coincident marks
+//!   in deterministic order (closest first, ties by ascending row index).
+//! - [`resolve_selection`] checks every generation, target view, and dependency before resolving through the installed
+//!   source map; a stale pick selects nothing and names the changed field. No pick or selection carries a command.
 
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use c600_display::pick::PickBinding;
 use c600_display::plan::{InstanceId, MapId, NodeId, ObjectId, PlanId, SourceLink, ViewId};
 use c600_display::source;
+use c600_run::value::{add, compare, mul, Value};
 
-use super::layout::EncodedRadius;
+use super::layout::{exact_sub, EncodedRadius, CAP_COLS, CAP_ROWS};
 use super::publication::{RowInspection, ViewPublication};
-use super::record::{ResolvedLink, ViewLayout, MAX_CAPS, MAX_PIECES};
+use super::record::{ExactNumber, ResolvedLink, ViewLayout, MAX_CAPS, MAX_PIECES};
+
+/// Exact pointer location in pixel coordinates (`[0, width] × [0, height]`, y upwards).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PixelPoint {
+    pub x: ExactNumber,
+    pub y: ExactNumber,
+}
+
+impl PixelPoint {
+    pub fn new(x: ExactNumber, y: ExactNumber) -> PixelPoint {
+        PixelPoint { x, y }
+    }
+
+    pub fn from_px(x: i64, y: i64) -> PixelPoint {
+        PixelPoint { x: ExactNumber::from_i64(x), y: ExactNumber::from_i64(y) }
+    }
+}
 
 /// Complete pick-binding stamp checked at dispatch and reply (V1-05, RPI.24).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,7 +63,8 @@ pub struct PickStamp {
 }
 
 impl PickStamp {
-    /// Builds a [`PickStamp`] from a [`ViewPublication`] and an active `c600_display::pick::PickBinding`.
+    /// Builds a [`PickStamp`] from an installed [`ViewPublication`] and a live `c600_display::pick::PickBinding`,
+    /// capturing the LIVE `binding.dependencies` rather than stale publication dependencies (V1A-01).
     pub fn from_binding(view: &ViewPublication, binding: &PickBinding) -> PickStamp {
         let plan = view.publication.plans.first().map_or(PlanId(0), |p| p.plan);
         let map = view.publication.maps.first().map_or(MapId(0), |m| m.map);
@@ -58,7 +82,7 @@ impl PickStamp {
             camera: binding.camera,
             visibility: binding.visibility,
             interaction: binding.interaction,
-            dependencies: view.validated.dependencies.clone(),
+            dependencies: binding.dependencies.clone(),
         }
     }
 
@@ -83,39 +107,46 @@ impl PickStamp {
         if let Some((name, _)) = checks.into_iter().find(|(_, diff)| *diff) {
             return Some(name.to_owned());
         }
-        if self.dependencies != current.dependencies {
-            for (k, v) in &self.dependencies {
-                if current.dependencies.get(k) != Some(v) {
-                    return Some(format!("dependency:{k}"));
-                }
-            }
-            for k in current.dependencies.keys() {
-                if !self.dependencies.contains_key(k) {
-                    return Some(format!("dependency:{k}"));
-                }
-            }
-        }
-        None
+        diff_dependencies(&self.dependencies, &current.dependencies)
     }
 }
 
-/// One hit candidate returned by [`hit_test`]. Carries no command.
+fn diff_dependencies(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> Option<String> {
+    if a == b {
+        return None;
+    }
+    for (k, v) in a {
+        if b.get(k) != Some(v) {
+            return Some(format!("dependency:{k}"));
+        }
+    }
+    for k in b.keys() {
+        if !a.contains_key(k) {
+            return Some(format!("dependency:{k}"));
+        }
+    }
+    None
+}
+
+/// One hit candidate returned by [`hit_test`]. Carries no command and shares one immutable [`PickStamp`] across all
+/// overlapping candidates (V1A-05).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HitCandidate {
     pub row: usize,
     pub instance: Option<InstanceId>,
     pub node: Option<NodeId>,
-    pub stamp: PickStamp,
+    pub stamp: Arc<PickStamp>,
 }
 
 /// Result of [`hit_test`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HitResult {
-    /// One or more marks matched the point, ordered closest-first with ascending row index tie-break.
+    /// One or more marks matched the point, ordered closest-first (exact pixel distance) with ascending row index
+    /// tie-break.
     Hits(Vec<HitCandidate>),
-    /// Nothing was under the point (or the view is empty).
+    /// Nothing was under the point (or the view is empty or point is outside the panel).
     Miss,
-    /// The drawn stamp no longer matches the current state; no hit is returned.
+    /// The drawn stamp no longer matches the current state or installed publication; no hit is returned.
     Stale { field: String, reason: String },
 }
 
@@ -151,7 +182,7 @@ pub struct Selection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SelectionOutcome {
     Selected(Selection),
-    /// The pick was stale or mismatched the installed plan/map/publication; nothing is selected.
+    /// The pick was stale or mismatched the installed plan/map/view/dependencies/publication; nothing is selected.
     Stale {
         field: String,
         reason: String,
@@ -177,23 +208,42 @@ fn check_publication_stamp(view: &ViewPublication, stamp: &PickStamp) -> Option<
             "installed publication digest differs from pick stamp".to_owned(),
         ));
     }
+    if view.publication.target != stamp.view {
+        return Some(("view".to_owned(), "installed target ViewId differs from pick stamp".to_owned()));
+    }
     let vp = (view.layout.viewport.width, view.layout.viewport.height);
     if vp != stamp.viewport {
         return Some(("viewport".to_owned(), "drawn layout viewport differs from pick stamp".to_owned()));
     }
+    if let Some(dep_field) = diff_dependencies(&view.validated.dependencies, &stamp.dependencies) {
+        return Some((dep_field, "installed publication dependencies differ from pick stamp".to_owned()));
+    }
     None
 }
 
-/// Hit-tests normalized viewport point `point` (in `[0, 1] × [0, 1]`, y upwards) with normalized hit radius `radius`.
+fn exact_cmp_val(a: &Value, b: &Value) -> Ordering {
+    compare(a, b).expect("exact pixel values are always comparable")
+}
+
+fn exact_sq_dist(px: &Value, py: &Value, mx: &Value, my: &Value) -> Option<Value> {
+    let dx = exact_sub(px, mx)?;
+    let dy = exact_sub(py, my)?;
+    add(&mul(&dx, &dx)?, &mul(&dy, &dy)?)
+}
+
+/// Hit-tests exact pixel point `point` (in `[0, width] × [0, height]`, y upwards) with exact pixel pick radius
+/// `radius_px` (`>= 0`).
 ///
-/// Refuses immediately when `drawn` differs from `current` or from `view`. Returns ALL marks overlapping `point` so
-/// coincident marks are all reachable, ordered closest-first with ascending row index breaking ties.
+/// Refuses immediately when `drawn` differs from `current` or from `view`. Rejects points outside the panel. Decides
+/// every hit boundary and distance order using exact arithmetic over `c600_run::value::Value` (zero floats). Returns
+/// ALL marks overlapping `point` so coincident marks are all reachable, ordered closest-first with ascending row index
+/// breaking ties.
 pub fn hit_test(
     view: &ViewPublication,
     drawn: &PickStamp,
     current: &PickStamp,
-    point: (f32, f32),
-    radius: f32,
+    point: &PixelPoint,
+    radius_px: &ExactNumber,
 ) -> HitResult {
     if let Some(field) = drawn.differs(current) {
         return HitResult::Stale { reason: format!("pick rejected: `{field}` changed since draw"), field };
@@ -201,58 +251,158 @@ pub fn hit_test(
     if let Some((field, reason)) = check_publication_stamp(view, drawn) {
         return HitResult::Stale { field, reason };
     }
-    if !point.0.is_finite() || !point.1.is_finite() || !radius.is_finite() || radius < 0.0 {
+    let zero = Value::int(0);
+    let r = radius_px.as_value();
+    if exact_cmp_val(r, &zero) == Ordering::Less {
         return HitResult::Miss;
     }
     if view.layout.empty || view.layout.marks.is_empty() {
         return HitResult::Miss;
     }
 
-    let (px, py) = (f64::from(point.0), f64::from(point.1));
-    let base_r = f64::from(radius);
-    let min_dim = f64::from(view.layout.viewport.width.min(view.layout.viewport.height)).max(1.0);
-    let mut matches: Vec<(f64, usize)> = Vec::new();
+    let vp = view.layout.viewport;
+    let w = Value::int(i64::from(vp.width));
+    let h = Value::int(i64::from(vp.height));
+    let px = point.x.as_value();
+    let py = point.y.as_value();
+
+    // Reject points strictly outside the panel `[0, width] × [0, height]`.
+    if exact_cmp_val(px, &zero) == Ordering::Less
+        || exact_cmp_val(px, &w) == Ordering::Greater
+        || exact_cmp_val(py, &zero) == Ordering::Less
+        || exact_cmp_val(py, &h) == Ordering::Greater
+    {
+        return HitResult::Miss;
+    }
+
+    let zero_radius = exact_cmp_val(r, &zero) == Ordering::Equal;
+    let mut matches: Vec<(Value, usize)> = Vec::new();
 
     match view.layout.layout {
         ViewLayout::Caps => {
-            let [cw, ch] = view.layout.cap_cell_size.unwrap_or([1.0 / 30.0, 1.0 / 20.0]);
-            let hw = f64::from(cw) * 0.5 + base_r;
-            let hh = f64::from(ch) * 0.5 + base_r;
-            for mark in &view.layout.marks {
-                let Some([mx, my]) = mark.position else { continue };
-                let dx = (px - f64::from(mx)).abs();
-                let dy = (py - f64::from(my)).abs();
-                if dx <= hw && dy <= hh {
-                    matches.push((dx * dx + dy * dy, mark.row));
+            let Some(grid) = &view.layout.exact_cap_grid else {
+                return HitResult::Miss;
+            };
+            for (idx, mark) in view.layout.marks.iter().enumerate() {
+                let (Some((ring_row, ring_col)), Some([mx, my])) =
+                    (mark.cap_cell, view.layout.exact_marks.get(idx).and_then(Option::as_ref))
+                else {
+                    continue;
+                };
+                let (Some(x_lo), Some(x_hi), Some(y_lo), Some(y_hi)) = (
+                    mul(&Value::int(ring_col as i64), &grid.scale).and_then(|v| add(&grid.x_origin, &v)),
+                    mul(&Value::int((ring_col + 1) as i64), &grid.scale).and_then(|v| add(&grid.x_origin, &v)),
+                    mul(&Value::int((CAP_ROWS - 1 - ring_row) as i64), &grid.scale).and_then(|v| add(&grid.y_origin, &v)),
+                    mul(&Value::int((CAP_ROWS - ring_row) as i64), &grid.scale).and_then(|v| add(&grid.y_origin, &v)),
+                ) else {
+                    continue;
+                };
+                let inside = if zero_radius {
+                    // Deterministic half-open shared-boundary partition: zero gaps, zero ambiguous boundaries.
+                    // Columns 0..29 own [x_lo, x_hi); last column 29 owns [x_lo, x_hi].
+                    // Rows 0..19 (top to second-bottom) own (y_lo, y_hi]; bottom row 19 owns [y_lo, y_hi].
+                    let x_ok = exact_cmp_val(px, &x_lo) != Ordering::Less
+                        && if ring_col + 1 == CAP_COLS {
+                            exact_cmp_val(px, &x_hi) != Ordering::Greater
+                        } else {
+                            exact_cmp_val(px, &x_hi) == Ordering::Less
+                        };
+                    let y_ok = exact_cmp_val(py, &y_hi) != Ordering::Greater
+                        && if ring_row + 1 == CAP_ROWS {
+                            exact_cmp_val(py, &y_lo) != Ordering::Less
+                        } else {
+                            exact_cmp_val(py, &y_lo) == Ordering::Greater
+                        };
+                    x_ok && y_ok
+                } else {
+                    let (Some(xl), Some(xh), Some(yl), Some(yh)) =
+                        (exact_sub(&x_lo, r), add(&x_hi, r), exact_sub(&y_lo, r), add(&y_hi, r))
+                    else {
+                        continue;
+                    };
+                    exact_cmp_val(px, &xl) != Ordering::Less
+                        && exact_cmp_val(px, &xh) != Ordering::Greater
+                        && exact_cmp_val(py, &yl) != Ordering::Less
+                        && exact_cmp_val(py, &yh) != Ordering::Greater
+                };
+                if inside {
+                    if let Some(d2) = exact_sq_dist(px, py, mx, my) {
+                        matches.push((d2, mark.row));
+                    }
                 }
             }
         }
         ViewLayout::Table => {
+            let Some(row_step) = &view.layout.exact_table_step else {
+                return HitResult::Miss;
+            };
+            let pad = Value::int(i64::from(vp.padding));
+            let Some(right_edge) = exact_sub(&w, &pad) else {
+                return HitResult::Miss;
+            };
+            // Enforce horizontal table bounds `[padding - r, width - padding + r]`.
+            let (Some(x_min), Some(x_max)) = (exact_sub(&pad, r), add(&right_edge, r)) else {
+                return HitResult::Miss;
+            };
+            if exact_cmp_val(px, &x_min) == Ordering::Less || exact_cmp_val(px, &x_max) == Ordering::Greater {
+                return HitResult::Miss;
+            }
+            let Some(top) = exact_sub(&h, &pad) else {
+                return HitResult::Miss;
+            };
             let n = view.layout.marks.len();
-            let h = f64::from(view.layout.viewport.height);
-            let pad = f64::from(view.layout.viewport.padding);
-            let half_band = ((h - 2.0 * pad) / (2.0 * n as f64) / h) + base_r;
-            for mark in &view.layout.marks {
-                let Some([_, my]) = mark.position else { continue };
-                let dy = (py - f64::from(my)).abs();
-                if dy <= half_band {
-                    matches.push((dy * dy, mark.row));
+            for (i, mark) in view.layout.marks.iter().enumerate() {
+                let Some([_, my]) = view.layout.exact_marks.get(i).and_then(Option::as_ref) else {
+                    continue;
+                };
+                let (Some(y_hi), Some(y_lo)) = (
+                    mul(&Value::int(i as i64), row_step).and_then(|off| exact_sub(&top, &off)),
+                    mul(&Value::int((i + 1) as i64), row_step).and_then(|off| exact_sub(&top, &off)),
+                ) else {
+                    continue;
+                };
+                let y_ok = if zero_radius {
+                    // Deterministic half-open partition: rows 0..n-1 own (y_lo, y_hi]; last row n-1 owns [y_lo, y_hi].
+                    exact_cmp_val(py, &y_hi) != Ordering::Greater
+                        && if i + 1 == n {
+                            exact_cmp_val(py, &y_lo) != Ordering::Less
+                        } else {
+                            exact_cmp_val(py, &y_lo) == Ordering::Greater
+                        }
+                } else {
+                    let (Some(yl), Some(yh)) = (exact_sub(&y_lo, r), add(&y_hi, r)) else {
+                        continue;
+                    };
+                    exact_cmp_val(py, &yl) != Ordering::Less && exact_cmp_val(py, &yh) != Ordering::Greater
+                };
+                if y_ok {
+                    if let Some(dy) = exact_sub(py, my).and_then(|d| mul(&d, &d)) {
+                        matches.push((dy, mark.row));
+                    }
                 }
             }
         }
         ViewLayout::Xy => {
-            for mark in &view.layout.marks {
-                let Some([mx, my]) = mark.position else { continue };
-                let units = match mark.encoding.radius {
-                    EncodedRadius::Units(u) => f64::from(u),
-                    EncodedRadius::Missing => 1.0,
+            for (idx, mark) in view.layout.marks.iter().enumerate() {
+                let Some([mx, my]) = view.layout.exact_marks.get(idx).and_then(Option::as_ref) else {
+                    continue;
                 };
-                // Chart-dot radius: 2 px per unit converted to normalized viewport space, plus caller pick radius.
-                let mark_r = (units * 2.0) / min_dim + base_r;
-                let dx = px - f64::from(mx);
-                let dy = py - f64::from(my);
-                let d2 = dx * dx + dy * dy;
-                if d2 <= mark_r * mark_r {
+                let units = match mark.encoding.radius {
+                    EncodedRadius::Units(u) => i64::from(u),
+                    EncodedRadius::Missing => 1,
+                };
+                // Exact circular hit area in pixel space: mark radius = 2 * units px, plus caller radius_px.
+                let mark_r = Value::int(units * 2);
+                let Some(total_r) = add(&mark_r, r) else {
+                    continue;
+                };
+                let Some(r2) = mul(&total_r, &total_r) else {
+                    continue;
+                };
+                let Some(d2) = exact_sq_dist(px, py, mx, my) else {
+                    continue;
+                };
+                if exact_cmp_val(&d2, &r2) != Ordering::Greater {
                     matches.push((d2, mark.row));
                 }
             }
@@ -263,12 +413,13 @@ pub fn hit_test(
         return HitResult::Miss;
     }
 
-    matches.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    matches.sort_by(|a, b| exact_cmp_val(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
+    let shared_stamp = Arc::new(drawn.clone());
     let candidates = matches
         .into_iter()
         .filter_map(|(_, row)| {
             let insp = view.inspections.get(row)?;
-            Some(HitCandidate { row, instance: insp.instance, node: insp.node, stamp: drawn.clone() })
+            Some(HitCandidate { row, instance: insp.instance, node: insp.node, stamp: Arc::clone(&shared_stamp) })
         })
         .collect();
     HitResult::Hits(candidates)
@@ -354,9 +505,6 @@ pub fn resolve_selection(
         Some(bytes) => source::apply(&source_link, bytes).is_err(),
         None => false,
     };
-
-    // Deterministic tie-check sanity: ensure ordering helper is used cleanly.
-    let _ = Ordering::Equal;
 
     SelectionOutcome::Selected(Selection {
         row: hit.row,

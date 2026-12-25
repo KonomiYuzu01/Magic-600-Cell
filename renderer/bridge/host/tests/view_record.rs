@@ -1,6 +1,6 @@
-//! V1-03 test suite: decoding, validation, column resolution, all record limits at and one above boundary, exact value
-//! kinds, missing-value preservation, status rules, and real `c600-check` + child-process execution of `capmap.6cs`
-//! and `heightmap.6cs`.
+//! V1-03 test suite: bounded pre-allocation decoding, schema-positional canonical decoding, host `TokenTable`
+//! validation, blocked-measurement suppression across labels/tables/picks, all record limits at and one above
+//! boundary, exact value kinds, and real `c600-check` + child-process execution of `capmap.6cs` and `heightmap.6cs`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,11 +19,12 @@ use c600_run::meter::Outcome;
 use c600_run::value::{parse_integer, parse_ratio, q5_of, Ratio, Value};
 use c600_runtime::parent::{Config, Runtime};
 use c600_runtime::{run_in_process, Ended, Job, JobOptions};
+use c600_shell_host::panels::layout::{encode_scale, EncodedInk};
 use c600_shell_host::panels::record::{
-    decode, decode_canonical, resolve_columns, validate, CellValue, ExactNumber, ObjectKind, RefusalKind, ResolvedLink,
-    RowStatus, SubjectBounds, ViewLayout, MAX_CANONICAL_OUTPUT_BYTES, MAX_CAPS, MAX_COLOUR_BUCKETS, MAX_EDGES,
-    MAX_EXACT_DIGITS, MAX_LABELS, MAX_LABEL_BYTES, MAX_PIECES, MAX_RADII_THRESHOLDS, MAX_ROWS, MAX_ROW_FIELDS,
-    MAX_TEXT_BYTES, MAX_TOTAL_LABEL_BYTES,
+    chart_token_table, decode, decode_canonical, decode_sink, make_token_table, record_value, resolve_columns,
+    validate, CellValue, ExactNumber, ObjectKind, RefusalKind, ResolvedLink, RowStatus, SubjectBounds, ViewLayout,
+    MAX_CANONICAL_OUTPUT_BYTES, MAX_CAPS, MAX_COLOUR_BUCKETS, MAX_EDGES, MAX_EXACT_DIGITS, MAX_LABEL_BYTES,
+    MAX_PIECES, MAX_RADII_THRESHOLDS, MAX_ROWS, MAX_ROW_FIELDS, MAX_TEXT_BYTES, MAX_TOTAL_LABEL_BYTES,
 };
 use c600_shell_host::preload::load_exact;
 use c600_shell_host::VIEW_LIMITS;
@@ -37,9 +38,6 @@ fn fixture_bytes(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
 
-/// Converts a `rim_summary` JSON object (as produced by `c600_jumble::observe::cuts::rim_summary` or Look Lab's
-/// `rim.json`) into the `c600_run::value::Value` declared by `capmap.6cs`:
-/// `record { complete: Bool, rows: List<record { N_c: List<Nat>, cap: Nat, status: Text }> }`.
 fn rim_json_to_run_value(rim: &JsonValue) -> Value {
     let complete = matches!(rim.get("complete"), Some(JsonValue::Bool(true)));
     let rows = rim.get("rows").and_then(JsonValue::as_array).expect("rim_summary has rows");
@@ -58,9 +56,6 @@ fn rim_json_to_run_value(rim: &JsonValue) -> Value {
     Value::record(vec![("complete", Value::Bool(complete)), ("rows", Value::list(run_rows))])
 }
 
-/// Converts a `c600_jumble::observe::heights` JSON object into the `c600_run::value::Value` declared by
-/// `heightmap.6cs`:
-/// `record { lattice_key: Text, poses: Map<Text, record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> }`.
 fn heights_json_to_run_value(heights: &JsonValue) -> Value {
     let lattice_key = heights.get("lattice_key").and_then(JsonValue::as_str).expect("lattice_key");
     let poses_obj = heights.get("poses").and_then(JsonValue::as_object).expect("poses");
@@ -95,7 +90,6 @@ fn heights_json_to_run_value(heights: &JsonValue) -> Value {
     Value::record(vec![("lattice_key", Value::text(lattice_key)), ("poses", Value::map(entries))])
 }
 
-/// Minimal `c600_run::interp::Host` serving named snapshot queries and capturing `publish_view` outputs.
 struct ViewScriptHost {
     snapshots: BTreeMap<String, Value>,
     published: Vec<(Value, Vec<u8>)>,
@@ -140,44 +134,6 @@ impl Host for ViewScriptHost {
     }
 }
 
-/// Helper to build a valid closed V1-03 view record `Value`.
-#[allow(clippy::too_many_arguments)]
-fn make_record(
-    v: Value,
-    layout: &str,
-    kind: &str,
-    x: &str,
-    y: &str,
-    value: &str,
-    size: &str,
-    label: &str,
-    link: &str,
-    status: &str,
-    cuts: Vec<Value>,
-    ink: Vec<&str>,
-    radii: Vec<Value>,
-    rows: Vec<Value>,
-    edges: Vec<Value>,
-) -> Value {
-    Value::record(vec![
-        ("cuts", Value::list(cuts)),
-        ("edges", Value::list(edges)),
-        ("ink", Value::list(ink.into_iter().map(Value::text).collect())),
-        ("kind", Value::text(kind)),
-        ("label", Value::text(label)),
-        ("layout", Value::text(layout)),
-        ("link", Value::text(link)),
-        ("radii", Value::list(radii)),
-        ("rows", Value::list(rows)),
-        ("size", Value::text(size)),
-        ("status", Value::text(status)),
-        ("v", v),
-        ("value", Value::text(value)),
-        ("x", Value::text(x)),
-        ("y", Value::text(y)),
-    ])
-}
-
 fn edge(a: i64, b: i64) -> Value {
     Value::list(vec![Value::int(a), Value::int(b)])
 }
@@ -196,6 +152,7 @@ fn q5(a: i64, b: i64, d: i64) -> Value {
 /// exact canonical bytes.
 #[test]
 fn solved_caps_publish_all_600_canonical_rows() {
+    let tokens = chart_token_table();
     let exact = load_exact(&repo().join("assets")).expect("shipped jumble model loads");
     let mut solved = JumbleState::new(None);
     let summary = rim_summary(&exact, &mut solved, None, None).expect("rim_summary on solved");
@@ -245,7 +202,7 @@ fn solved_caps_publish_all_600_canonical_rows() {
             ])
         })
         .collect();
-    let expected = make_record(
+    let expected = record_value(
         Value::int(1),
         "caps",
         "cap",
@@ -266,27 +223,31 @@ fn solved_caps_publish_all_600_canonical_rows() {
     encode(&expected, &mut expected_bytes).expect("encode expected");
     assert_eq!(*published_bytes, expected_bytes, "exact canonical bytes match rim_summary on all 600 caps");
 
-    // 4. Decode (both Value and canonical bytes), validate, resolve columns.
+    // 4. Decode via Value, typed sink, and schema-positional canonical bytes.
     let raw = decode(published_val).expect("decode published Value");
+    let raw_sink = decode_sink(published_val, published_bytes).expect("decode_sink");
     let raw_from_bytes = decode_canonical(published_bytes).expect("decode canonical bytes");
-    assert_eq!(raw.record_digest, raw_from_bytes.record_digest);
-    assert_eq!(raw.record_digest, sha256_hex(&expected_bytes));
-    let validated = validate(raw, &SubjectBounds::default()).expect("validate 600 solved caps");
+    assert_eq!(raw.record_digest(), raw_sink.record_digest());
+    assert_eq!(raw.record_digest(), raw_from_bytes.record_digest());
+    assert_eq!(raw.record_digest(), sha256_hex(&expected_bytes));
+    let validated = validate(raw, &SubjectBounds::default(), &tokens).expect("validate 600 solved caps");
     let resolved = resolve_columns(&validated).expect("resolve 600 solved caps");
-    assert_eq!(resolved.layout, ViewLayout::Caps);
-    assert_eq!(resolved.kind, ObjectKind::Cap);
-    assert_eq!(resolved.rows.len(), 600);
-    for (i, row) in resolved.rows.iter().enumerate() {
-        assert_eq!(row.link, Some(ResolvedLink::Cap(i as u32)));
-        assert_eq!(row.value, Some(ExactNumber::from_i64(0)));
-        assert_eq!(row.status, Some(RowStatus::Admissible));
-        assert_eq!(row.label.as_deref(), Some("0"));
+    assert_eq!(resolved.layout(), ViewLayout::Caps);
+    assert_eq!(resolved.kind(), ObjectKind::Cap);
+    assert_eq!(resolved.rows().len(), 600);
+    for (i, row) in resolved.rows().iter().enumerate() {
+        assert_eq!(row.link(), Some(ResolvedLink::Cap(i as u32)));
+        assert_eq!(row.value(), Some(&ExactNumber::from_i64(0)));
+        assert_eq!(row.status(), Some(RowStatus::Admissible));
+        assert_eq!(row.label(), Some("0"));
     }
 }
 
-/// Second fixture: `heightmap.6cs` checked with the real `c600-check` and executed against `c600_jumble::observe::heights`.
+/// V1A-13: `heightmap.6cs` encodes 0 -> neutral (`text.dim`), 2 -> `tint.jumble.height.2`, 4 -> `height.4`,
+/// 6 -> `height.6`, and 7/8 -> `height.above` without changing the exact `bucket_index` threshold rule.
 #[test]
-fn heightmap_fixture_typechecks_and_publishes() {
+fn heightmap_fixture_typechecks_and_encodes_all_named_heights() {
+    let tokens = chart_token_table();
     let exact = load_exact(&repo().join("assets")).expect("shipped jumble model loads");
     let solved = JumbleState::new(None);
     let h = jumble_heights(&exact, &solved).expect("heights on solved");
@@ -294,33 +255,80 @@ fn heightmap_fixture_typechecks_and_publishes() {
     let source = fixture_bytes("heightmap.6cs");
 
     let job = Job {
-        sources: vec![source],
+        sources: vec![source.clone()],
         module: "heightmap".into(),
         entry: "draw".into(),
         args: Vec::new(),
         options: JobOptions { record: false, ..JobOptions::new(VIEW_LIMITS) },
     };
     let mut host = ViewScriptHost::new("heights", heights_val);
-    let ended = run_in_process(&job, &mut host, None);
-    let Ended::Ran(ran) = ended else {
-        panic!("heightmap.6cs failed real c600-check: {ended:?}");
+    let Ended::Ran(ran) = run_in_process(&job, &mut host, None) else {
+        panic!("heightmap.6cs failed real c600-check");
     };
     assert_eq!(ran.summary.outcome, Outcome::Completed, "{:?}", ran.summary);
     assert_eq!(host.published.len(), 1);
     let raw = decode(&host.published[0].0).expect("decode heightmap");
-    let validated = validate(raw, &SubjectBounds::default()).expect("validate heightmap");
+    let validated = validate(raw, &SubjectBounds::default(), &tokens).expect("validate heightmap");
     let resolved = resolve_columns(&validated).expect("resolve heightmap");
-    assert_eq!(resolved.layout, ViewLayout::Xy);
-    assert_eq!(resolved.kind, ObjectKind::None);
-    assert_eq!(resolved.rows.len(), 1);
-    assert_eq!(resolved.rows[0].x, Some(ExactNumber::from_i64(0)));
-    assert_eq!(resolved.rows[0].y, Some(ExactNumber::from_i64(0)));
-    assert_eq!(resolved.rows[0].size, Some(ExactNumber::from_i64(177_120)));
+    assert_eq!(resolved.layout(), ViewLayout::Xy);
+    assert_eq!(resolved.kind(), ObjectKind::None);
+    assert_eq!(resolved.rows().len(), 1);
+    assert_eq!(resolved.rows()[0].x(), Some(&ExactNumber::from_i64(0)));
+    assert_eq!(resolved.rows()[0].y(), Some(&ExactNumber::from_i64(0)));
+    assert_eq!(resolved.rows()[0].size(), Some(&ExactNumber::from_i64(177_120)));
+    let enc_solved = encode_scale(&resolved).expect("encode_scale");
+    assert_eq!(enc_solved[0].ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
+
+    // Run heightmap.6cs on synthetic snapshot containing heights 0, 2, 4, 6, 7, 8 and verify every named token.
+    let synth_entries: Vec<(Value, Value)> = [0i64, 2, 4, 6, 7, 8]
+        .into_iter()
+        .map(|height| {
+            let key = format!("pose_h{height}");
+            let val = Value::record(vec![
+                ("branches", Value::list(vec![Value::int(0), Value::int(-1)])),
+                ("count", Value::int(10)),
+                ("domain", Value::text("d")),
+                ("heights", Value::list(vec![Value::int(height), Value::int(0)])),
+            ]);
+            (Value::text(&key), val)
+        })
+        .collect();
+    let synth_heights = Value::record(vec![
+        ("lattice_key", Value::text("lk")),
+        ("poses", Value::map(synth_entries)),
+    ]);
+    let mut host2 = ViewScriptHost::new("heights", synth_heights);
+    let Ended::Ran(ran2) = run_in_process(&job, &mut host2, None) else {
+        panic!("heightmap.6cs failed on multi-height snapshot");
+    };
+    assert_eq!(ran2.summary.outcome, Outcome::Completed);
+    let resolved2 = resolve_columns(
+        &validate(decode(&host2.published[0].0).unwrap(), &SubjectBounds::default(), &tokens).unwrap(),
+    )
+    .unwrap();
+    let enc2 = encode_scale(&resolved2).unwrap();
+    let expected_tokens = [
+        (0i64, "text.dim"),
+        (2, "tint.jumble.height.2"),
+        (4, "tint.jumble.height.4"),
+        (6, "tint.jumble.height.6"),
+        (7, "tint.jumble.height.above"),
+        (8, "tint.jumble.height.above"),
+    ];
+    for ((row, enc), (exp_h, exp_tok)) in resolved2.rows().iter().zip(&enc2).zip(expected_tokens) {
+        assert_eq!(row.value(), Some(&ExactNumber::from_i64(exp_h)));
+        match &enc.ink {
+            EncodedInk::Bucket { token, .. } => assert_eq!(token, exp_tok, "height {exp_h}"),
+            other => panic!("expected bucket ink for height {exp_h}, got {other:?}"),
+        }
+    }
 }
 
+/// V1A-07: blocked, uncertain and incomplete rows suppress ALL non-link numeric measurements (value, size, separate
+/// numeric label column, and extra numeric table columns) while retaining legitimate identity `link` fields.
 #[test]
 fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_reject_conflicts() {
-    // 1. Run capmap.6cs on real Look Lab wj-ia-300 rim.json (admissible + blocked mixture).
+    let tokens = chart_token_table();
     let rim_bytes = std::fs::read(repo().join("tools/looklab/data/samples/jumble/wj-ia-300/rim.json")).unwrap();
     let rim_json = json::parse(&rim_bytes).unwrap();
     let rim_val = rim_json_to_run_value(&rim_json);
@@ -335,17 +343,17 @@ fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_rejec
     let mut host = ViewScriptHost::new("rim_summary", rim_val);
     let Ended::Ran(ran) = run_in_process(&job, &mut host, None) else { panic!("capmap failed") };
     assert_eq!(ran.summary.outcome, Outcome::Completed);
-    let validated = validate(decode(&host.published[0].0).unwrap(), &SubjectBounds::default()).unwrap();
+    let validated = validate(decode(&host.published[0].0).unwrap(), &SubjectBounds::default(), &tokens).unwrap();
     let resolved = resolve_columns(&validated).unwrap();
-    assert_eq!(resolved.rows.len(), 600);
-    // Cap 0 is blocked with missing N_c; cap 91 is admissible with N_c = 957.
-    assert_eq!(resolved.rows[0].status, Some(RowStatus::Blocked));
-    assert_eq!(resolved.rows[0].value, None, "blocked cap keeps missing measurement");
-    assert_eq!(resolved.rows[0].label, None, "blocked cap keeps missing label");
-    assert_eq!(resolved.rows[91].status, Some(RowStatus::Admissible));
-    assert_eq!(resolved.rows[91].value, Some(ExactNumber::from_i64(957)));
+    assert_eq!(resolved.rows().len(), 600);
+    assert_eq!(resolved.rows()[0].status(), Some(RowStatus::Blocked));
+    assert_eq!(resolved.rows()[0].value(), None, "blocked cap keeps missing measurement");
+    assert_eq!(resolved.rows()[0].label(), None, "blocked cap keeps missing label");
+    assert_eq!(resolved.rows()[91].status(), Some(RowStatus::Admissible));
+    assert_eq!(resolved.rows()[91].value(), Some(&ExactNumber::from_i64(957)));
 
-    // 2. All four statuses admitted when blocked/uncertain/incomplete have missing measurements.
+    // 2. All four statuses admitted when blocked/uncertain/incomplete have missing measurements; identity `cap` label
+    //    is allowed!
     let rows = vec![
         Value::record(vec![
             ("N_c", Value::list(vec![Value::int(2)])),
@@ -360,7 +368,7 @@ fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_rejec
             ("status", Value::text("incomplete")),
         ]),
     ];
-    let rec = make_record(
+    let rec = record_value(
         Value::int(1),
         "caps",
         "cap",
@@ -368,7 +376,7 @@ fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_rejec
         "",
         "N_c",
         "",
-        "N_c",
+        "cap",
         "cap",
         "status",
         vec![Value::int(1), Value::int(4)],
@@ -377,15 +385,18 @@ fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_rejec
         rows,
         vec![],
     );
-    let res = resolve_columns(&validate(decode(&rec).unwrap(), &SubjectBounds::default()).unwrap()).unwrap();
-    assert_eq!(res.rows[0].value, Some(ExactNumber::from_i64(2)));
-    assert_eq!(res.rows[1].value, None);
-    assert_eq!(res.rows[2].value, None);
-    assert_eq!(res.rows[3].value, None);
+    let res = resolve_columns(&validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens).unwrap()).unwrap();
+    assert_eq!(res.rows()[0].value(), Some(&ExactNumber::from_i64(2)));
+    assert_eq!(res.rows()[1].value(), None);
+    assert_eq!(res.rows()[1].label(), Some("1"), "identity link column may still label a blocked cap");
+    assert_eq!(res.rows()[2].value(), None);
+    assert_eq!(res.rows()[3].value(), None);
 
-    // 3. Blocked, uncertain or incomplete carrying a numeric measurement is refused.
+    // 3. Blocked, uncertain or incomplete carrying a numeric measurement in value, separate numeric label, OR extra
+    //    table column is refused with StatusValueConflict.
     for bad_status in ["blocked", "uncertain", "incomplete"] {
-        let bad = make_record(
+        // 3a. In `value`.
+        let bad_val = record_value(
             Value::int(1),
             "caps",
             "cap",
@@ -406,14 +417,70 @@ fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_rejec
             ])],
             vec![],
         );
-        let err = validate(decode(&bad).unwrap(), &SubjectBounds::default()).unwrap_err();
-        assert_eq!(err.kind, RefusalKind::StatusValueConflict, "{bad_status}");
+        let err = validate(decode(&bad_val).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+        assert_eq!(err.kind, RefusalKind::StatusValueConflict, "value/{bad_status}");
         assert_eq!(err.field.as_deref(), Some("N_c"));
+        assert_eq!(err.row, Some(0));
+
+        // 3b. V1A-07: In a separate numeric `label` column while `value` is `[]`!
+        let bad_lbl = record_value(
+            Value::int(1),
+            "caps",
+            "cap",
+            "",
+            "",
+            "N_c",
+            "",
+            "leaked_lbl",
+            "cap",
+            "status",
+            vec![Value::int(1)],
+            vec!["text.dim", "accent.strong"],
+            vec![],
+            vec![Value::record(vec![
+                ("N_c", Value::list(vec![])),
+                ("cap", Value::int(7)),
+                ("leaked_lbl", Value::int(99)),
+                ("status", Value::text(bad_status)),
+            ])],
+            vec![],
+        );
+        let err = validate(decode(&bad_lbl).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+        assert_eq!(err.kind, RefusalKind::StatusValueConflict, "label/{bad_status}");
+        assert_eq!(err.field.as_deref(), Some("leaked_lbl"));
+        assert_eq!(err.row, Some(0));
+
+        // 3c. V1A-07: In an extra numeric `table` column (neither value nor size nor label)!
+        let bad_tbl = record_value(
+            Value::int(1),
+            "table",
+            "cap",
+            "",
+            "",
+            "N_c",
+            "",
+            "",
+            "cap",
+            "status",
+            vec![Value::int(1)],
+            vec!["text.dim", "accent.strong"],
+            vec![],
+            vec![Value::record(vec![
+                ("N_c", Value::list(vec![])),
+                ("cap", Value::int(7)),
+                ("extra_metric", Value::list(vec![Value::int(42)])),
+                ("status", Value::text(bad_status)),
+            ])],
+            vec![],
+        );
+        let err = validate(decode(&bad_tbl).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
+        assert_eq!(err.kind, RefusalKind::StatusValueConflict, "table/{bad_status}");
+        assert_eq!(err.field.as_deref(), Some("extra_metric"));
         assert_eq!(err.row, Some(0));
     }
 
     // 4. Unknown status is refused.
-    let bad_status = make_record(
+    let bad_status = record_value(
         Value::int(1),
         "caps",
         "cap",
@@ -434,14 +501,212 @@ fn mixed_admissible_blocked_uncertain_incomplete_caps_preserve_missing_and_rejec
         ])],
         vec![],
     );
-    let err = validate(decode(&bad_status).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&bad_status).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::InvalidStatus);
     assert_eq!(err.row, Some(0));
 }
 
+/// V1A-11: singleton rows whose sole field is named `int`, `rat`, `q5` or `f64` round-trip identically through BOTH
+/// `decode` (runtime Value) and `decode_canonical` (canonical bytes) because canonical decoding is schema-positional.
+#[test]
+fn canonical_roundtrip_handles_singleton_rows_named_int_rat_q5_f64() {
+    let tokens = chart_token_table();
+    let cases: Vec<(&str, Value)> = vec![
+        ("int", Value::int(42)),
+        ("rat", rat("3", "5")),
+        ("q5", q5(1, 2, 3)),
+        ("f64", Value::text("not-a-float-wrapper")),
+        ("int", Value::text("123")),
+    ];
+    for (col_name, cell_val) in cases {
+        let rec = record_value(
+            Value::int(1),
+            "table",
+            "none",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            vec![],
+            vec![],
+            vec![],
+            vec![Value::record(vec![(col_name, cell_val)])],
+            vec![],
+        );
+        let raw_val = decode(&rec).unwrap_or_else(|e| panic!("decode failed for `{col_name}`: {e}"));
+        let raw_bytes = decode_canonical(raw_val.canonical_bytes())
+            .unwrap_or_else(|e| panic!("decode_canonical failed for singleton row `{col_name}`: {e}"));
+        assert_eq!(raw_val.record_digest(), raw_bytes.record_digest(), "digest mismatch for `{col_name}`");
+        assert_eq!(raw_val.column_order(), raw_bytes.column_order());
+        assert_eq!(raw_val.rows(), raw_bytes.rows());
+        assert!(validate(raw_bytes, &SubjectBounds::default(), &tokens).is_ok());
+    }
+}
+
+/// V1A-04: shape and collection lengths are checked BEFORE reserving/traversing oversized arrays or serializing
+/// oversized records, and `decode_sink` verifies bounded sink bytes.
+#[test]
+fn decode_refuses_wide_collections_and_oversized_inputs_before_allocating() {
+    // 1. Short record with excessively wide `cuts` (20,000 ints): refused immediately at length check.
+    let wide_cuts: Vec<Value> = (0..20_000).map(Value::int).collect();
+    let rec_cuts = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        wide_cuts,
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    let err = decode(&rec_cuts).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.field.as_deref(), Some("cuts"));
+
+    // 2. Excessively wide `radii` (20,000 ints): refused immediately before allocating 20,000 elements.
+    let wide_radii: Vec<Value> = (0..20_000).map(Value::int).collect();
+    let rec_radii = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        wide_radii,
+        vec![],
+        vec![],
+    );
+    let err = decode(&rec_radii).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.field.as_deref(), Some("radii"));
+
+    // 3. Excessively wide `ink` (20,000 strings): refused immediately before allocating.
+    let wide_ink: Vec<&str> = vec!["text.dim"; 20_000];
+    let rec_ink = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        wide_ink,
+        vec![],
+        vec![],
+        vec![],
+    );
+    let err = decode(&rec_ink).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.field.as_deref(), Some("ink"));
+
+    // 4. `decode_sink` refuses > 2 MiB bytes immediately and refuses mismatched bytes.
+    let small = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+        vec![],
+    );
+    let oversized_buf = vec![b' '; MAX_CANONICAL_OUTPUT_BYTES + 1];
+    assert_eq!(decode_sink(&small, &oversized_buf).unwrap_err().kind, RefusalKind::LimitExceeded);
+    assert_eq!(decode_sink(&small, b"{}\n").unwrap_err().kind, RefusalKind::NoncanonicalInput);
+    assert_eq!(decode_canonical(&oversized_buf).unwrap_err().kind, RefusalKind::LimitExceeded);
+}
+
+/// Host TokenTable enforcement (TASK.md item 3 / Wish 1).
+#[test]
+fn validate_uses_host_token_table_and_rejects_reserved_or_tampered_table() {
+    let custom = make_token_table(["custom.ink.a", "custom.ink.b"]);
+    let rec = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "v",
+        "",
+        "",
+        "",
+        "",
+        vec![Value::int(1)],
+        vec!["custom.ink.a", "custom.ink.b"],
+        vec![],
+        vec![Value::record(vec![("v", Value::int(0))])],
+        vec![],
+    );
+    // Accepted under the custom host TokenTable, refused under default chart_token_table.
+    assert!(validate(decode(&rec).unwrap(), &SubjectBounds::default(), &custom).is_ok());
+    assert_eq!(
+        validate(decode(&rec).unwrap(), &SubjectBounds::default(), &chart_token_table()).unwrap_err().kind,
+        RefusalKind::UnknownToken
+    );
+
+    // Tampered TokenTable digest is refused.
+    let mut bad_table = custom.clone();
+    bad_table.digest = "0".repeat(64);
+    assert_eq!(
+        validate(decode(&rec).unwrap(), &SubjectBounds::default(), &bad_table).unwrap_err().kind,
+        RefusalKind::UnknownToken
+    );
+
+    // Host-reserved state.* token is refused even if present in a misconfigured TokenTable.
+    let misconfigured = make_token_table(["state.committed"]);
+    let rec_reserved = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "v",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec!["state.committed"],
+        vec![],
+        vec![Value::record(vec![("v", Value::int(0))])],
+        vec![],
+    );
+    assert_eq!(
+        validate(decode(&rec_reserved).unwrap(), &SubjectBounds::default(), &misconfigured).unwrap_err().kind,
+        RefusalKind::UnknownToken
+    );
+}
+
 #[test]
 fn selected_120_caps_and_duplicate_or_out_of_range_links() {
-    // 120 distinct selected caps succeed on the 20x30 sheet.
+    let tokens = chart_token_table();
     let rows: Vec<Value> = (0..120i64)
         .map(|i| {
             Value::record(vec![
@@ -451,7 +716,7 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
             ])
         })
         .collect();
-    let rec = make_record(
+    let rec = record_value(
         Value::int(1),
         "caps",
         "cap",
@@ -468,11 +733,11 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
         rows,
         vec![],
     );
-    let res = resolve_columns(&validate(decode(&rec).unwrap(), &SubjectBounds::default()).unwrap()).unwrap();
-    assert_eq!(res.rows.len(), 120);
+    let res = resolve_columns(&validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens).unwrap()).unwrap();
+    assert_eq!(res.rows().len(), 120);
 
     // Duplicate cap on caps sheet is refused.
-    let dup = make_record(
+    let dup = record_value(
         Value::int(1),
         "caps",
         "cap",
@@ -489,13 +754,13 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
         vec![Value::record(vec![("cap", Value::int(12))]), Value::record(vec![("cap", Value::int(12))])],
         vec![],
     );
-    let err = validate(decode(&dup).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&dup).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::InvalidLink);
     assert_eq!(err.row, Some(1));
 
     // Cap 599 succeeds; cap 600 and negative cap -1 fail.
     for (cap, ok) in [(599i64, true), (600, false), (-1, false)] {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "caps",
             "cap",
@@ -512,7 +777,7 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
             vec![Value::record(vec![("cap", Value::int(cap))])],
             vec![],
         );
-        let r = validate(decode(&rec).unwrap(), &SubjectBounds::default());
+        let r = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens);
         assert_eq!(r.is_ok(), ok, "cap={cap}: {r:?}");
         if !ok {
             assert_eq!(r.unwrap_err().kind, RefusalKind::InvalidLink);
@@ -521,7 +786,7 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
 
     // Piece 177_119 succeeds; piece 177_120 fails.
     for (piece, ok) in [(i64::from(MAX_PIECES - 1), true), (i64::from(MAX_PIECES), false)] {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "xy",
             "piece",
@@ -538,7 +803,7 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
             vec![Value::record(vec![("p", Value::int(piece)), ("x", Value::int(0)), ("y", Value::int(0))])],
             vec![],
         );
-        let r = validate(decode(&rec).unwrap(), &SubjectBounds::default());
+        let r = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens);
         assert_eq!(r.is_ok(), ok, "piece={piece}");
         if !ok {
             assert_eq!(r.unwrap_err().kind, RefusalKind::InvalidLink);
@@ -548,7 +813,7 @@ fn selected_120_caps_and_duplicate_or_out_of_range_links() {
 
 #[test]
 fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
-    // Unknown field (including attempted `commands` field).
+    let tokens = chart_token_table();
     let with_extra = Value::record(vec![
         ("commands", Value::list(vec![])),
         ("cuts", Value::list(vec![])),
@@ -571,7 +836,6 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
     assert_eq!(err.kind, RefusalKind::UnknownField);
     assert_eq!(err.field.as_deref(), Some("commands"));
 
-    // Missing required field (`radii`).
     let missing = Value::record(vec![
         ("cuts", Value::list(vec![])),
         ("edges", Value::list(vec![])),
@@ -592,9 +856,8 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
     assert_eq!(err.kind, RefusalKind::MissingField);
     assert_eq!(err.field.as_deref(), Some("radii"));
 
-    // Wrong version.
     for v in [0, 2, -1] {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(v),
             "table",
             "none",
@@ -616,12 +879,11 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
         assert_eq!(err.field.as_deref(), Some("v"));
     }
 
-    // Unknown layout and unknown kind.
     let bad_layout =
-        make_record(Value::int(1), "3d", "none", "", "", "", "", "", "", "", vec![], vec![], vec![], vec![], vec![]);
+        record_value(Value::int(1), "3d", "none", "", "", "", "", "", "", "", vec![], vec![], vec![], vec![], vec![]);
     assert_eq!(decode(&bad_layout).unwrap_err().kind, RefusalKind::UnknownLayout);
 
-    let bad_kind = make_record(
+    let bad_kind = record_value(
         Value::int(1),
         "table",
         "orbit",
@@ -640,9 +902,8 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
     );
     assert_eq!(decode(&bad_kind).unwrap_err().kind, RefusalKind::UnknownKind);
 
-    // Selector that is an expression or path rather than a direct field name.
     for expr_sel in ["a.b", "a+1", "rows[0]", "1bad", "a b"] {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "xy",
             "none",
@@ -664,8 +925,7 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
         assert_eq!(err.field.as_deref(), Some("x"));
     }
 
-    // Misspelled / unknown column selector.
-    let bad_col = make_record(
+    let bad_col = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -682,13 +942,12 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
         vec![Value::record(vec![("x", Value::int(1)), ("y", Value::int(2))])],
         vec![],
     );
-    let err = validate(decode(&bad_col).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&bad_col).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::UnknownColumn);
     assert_eq!(err.field.as_deref(), Some("x"));
 
-    // Unknown or host-reserved token in `ink`.
     for bad_token in ["not.a.token", "state.committed", "severity.ok", "commit.goal.met", "rail.status.solved"] {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "xy",
             "none",
@@ -705,7 +964,7 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
             vec![Value::record(vec![("x", Value::int(1)), ("y", Value::int(2))])],
             vec![],
         );
-        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default()).unwrap_err();
+        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
         assert_eq!(err.kind, RefusalKind::UnknownToken, "{bad_token}");
         assert_eq!(err.field.as_deref(), Some("ink"));
     }
@@ -713,10 +972,10 @@ fn rejects_unknown_field_missing_field_version_selector_token_layout_kind() {
 
 #[test]
 fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
+    let tokens = chart_token_table();
     let row = vec![Value::record(vec![("x", Value::int(1)), ("y", Value::int(2)), ("s", Value::int(3))])];
 
-    // Wrong ink length relative to cuts.
-    let short_ink = make_record(
+    let short_ink = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -734,11 +993,11 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
         vec![],
     );
     assert_eq!(
-        validate(decode(&short_ink).unwrap(), &SubjectBounds::default()).unwrap_err().kind,
+        validate(decode(&short_ink).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err().kind,
         RefusalKind::ScaleLengthMismatch
     );
 
-    let long_ink = make_record(
+    let long_ink = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -756,12 +1015,11 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
         vec![],
     );
     assert_eq!(
-        validate(decode(&long_ink).unwrap(), &SubjectBounds::default()).unwrap_err().kind,
+        validate(decode(&long_ink).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err().kind,
         RefusalKind::ScaleLengthMismatch
     );
 
-    // Non-empty cuts when value is empty.
-    let cuts_no_val = make_record(
+    let cuts_no_val = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -779,12 +1037,11 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
         vec![],
     );
     assert_eq!(
-        validate(decode(&cuts_no_val).unwrap(), &SubjectBounds::default()).unwrap_err().kind,
+        validate(decode(&cuts_no_val).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err().kind,
         RefusalKind::ScaleLengthMismatch
     );
 
-    // Non-empty radii when size is empty.
-    let radii_no_size = make_record(
+    let radii_no_size = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -802,11 +1059,10 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
         vec![],
     );
     assert_eq!(
-        validate(decode(&radii_no_size).unwrap(), &SubjectBounds::default()).unwrap_err().kind,
+        validate(decode(&radii_no_size).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err().kind,
         RefusalKind::ScaleLengthMismatch
     );
 
-    // Equal and decreasing thresholds across Int, Rat and Q5.
     let bad_cuts_cases = vec![
         vec![Value::int(2), Value::int(2)],
         vec![Value::int(4), Value::int(1)],
@@ -815,7 +1071,7 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
         vec![Value::int(3), rat("6", "2")],
     ];
     for cuts in bad_cuts_cases {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "xy",
             "none",
@@ -832,12 +1088,11 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
             row.clone(),
             vec![],
         );
-        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default()).unwrap_err();
+        let err = validate(decode(&rec).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
         assert_eq!(err.kind, RefusalKind::ThresholdsNotIncreasing);
     }
 
-    // Equal thresholds in radii too.
-    let equal_radii = make_record(
+    let equal_radii = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -855,15 +1110,15 @@ fn rejects_wrong_scale_lengths_and_non_increasing_or_equal_thresholds() {
         vec![],
     );
     assert_eq!(
-        validate(decode(&equal_radii).unwrap(), &SubjectBounds::default()).unwrap_err().kind,
+        validate(decode(&equal_radii).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err().kind,
         RefusalKind::ThresholdsNotIncreasing
     );
 }
 
 #[test]
 fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edges() {
-    // Valid exact rationals, Q5, signed negative differences, bounded text and 0/1 lists.
-    let valid = make_record(
+    let tokens = chart_token_table();
+    let valid = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -895,12 +1150,11 @@ fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edge
         ],
         vec![edge(0, 1)],
     );
-    let resolved = resolve_columns(&validate(decode(&valid).unwrap(), &SubjectBounds::default()).unwrap()).unwrap();
-    assert_eq!(resolved.rows.len(), 2);
-    assert_eq!(resolved.rows[1].value, None);
-    assert_eq!(resolved.rows[1].size, None);
+    let resolved = resolve_columns(&validate(decode(&valid).unwrap(), &SubjectBounds::default(), &tokens).unwrap()).unwrap();
+    assert_eq!(resolved.rows().len(), 2);
+    assert_eq!(resolved.rows()[1].value(), None);
+    assert_eq!(resolved.rows()[1].size(), None);
 
-    // Forbidden values inside rows: Approx, Bool, Fn, nested Record, 2-element list, control char, markup, command, evidence.
     let forbidden_cells: Vec<(&str, Value, RefusalKind)> = vec![
         ("approx", Value::Approx(Approx::zero(53)), RefusalKind::ForbiddenValue),
         ("approx_bool", Value::ApproxBool(true), RefusalKind::ForbiddenValue),
@@ -915,7 +1169,7 @@ fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edge
         ("evidence_text", Value::text("proved"), RefusalKind::InvalidEvidenceLabel),
     ];
     for (label, cell, expected_kind) in forbidden_cells {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "table",
             "none",
@@ -936,8 +1190,7 @@ fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edge
         assert_eq!(err.kind, expected_kind, "case `{label}`: {err}");
     }
 
-    // Non-homogeneous rows refused.
-    let hetero = make_record(
+    let hetero = record_value(
         Value::int(1),
         "table",
         "none",
@@ -954,18 +1207,17 @@ fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edge
         vec![Value::record(vec![("a", Value::int(1))]), Value::record(vec![("a", Value::text("oops"))])],
         vec![],
     );
-    let err = validate(decode(&hetero).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&hetero).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::SchemaMismatch);
     assert_eq!(err.row, Some(1));
 
-    // Malformed edges: wrong length, negative, out-of-range.
     let one_row = vec![Value::record(vec![("x", Value::int(0)), ("y", Value::int(0))])];
     for bad_edges in [
         vec![Value::list(vec![Value::int(0)])],
         vec![Value::list(vec![Value::int(0), Value::int(0), Value::int(0)])],
         vec![edge(-1, 0)],
     ] {
-        let rec = make_record(
+        let rec = record_value(
             Value::int(1),
             "xy",
             "none",
@@ -984,7 +1236,7 @@ fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edge
         );
         assert_eq!(decode(&rec).unwrap_err().kind, RefusalKind::InvalidEdge);
     }
-    let oob_edge = make_record(
+    let oob_edge = record_value(
         Value::int(1),
         "xy",
         "none",
@@ -1001,20 +1253,23 @@ fn accepts_rationals_q5_signed_differences_and_rejects_forbidden_values_and_edge
         one_row,
         vec![edge(0, 1)],
     );
-    let err = validate(decode(&oob_edge).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&oob_edge).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::InvalidEdge);
     assert_eq!(err.row, Some(0));
 }
 
-/// Tests every V1-03 record limit exactly at its boundary and one above its boundary.
+/// Tests every V1-03 record limit exactly at its boundary and one above its boundary, including independent
+/// `MAX_EXACT_DIGITS` checks across `Int`, `Rat` (num & den), `Q5` (a, b & d), `cuts`, `radii`, and field names (V1A-14).
 #[test]
 fn every_record_limit_exactly_at_and_one_above_boundary() {
+    let tokens = chart_token_table();
+
     // 1. MAX_ROWS (4,096 vs 4,097).
     let make_n_rows = |n: usize| {
         let rows = (0..n).map(|i| Value::record(vec![("x", Value::int(i as i64)), ("y", Value::int(0))])).collect();
-        make_record(Value::int(1), "xy", "none", "x", "y", "", "", "", "", "", vec![], vec![], vec![], rows, vec![])
+        record_value(Value::int(1), "xy", "none", "x", "y", "", "", "", "", "", vec![], vec![], vec![], rows, vec![])
     };
-    assert!(validate(decode(&make_n_rows(MAX_ROWS)).unwrap(), &SubjectBounds::default()).is_ok());
+    assert!(validate(decode(&make_n_rows(MAX_ROWS)).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
     let err = decode(&make_n_rows(MAX_ROWS + 1)).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("rows", 4097, 4096)));
@@ -1026,7 +1281,7 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
     ];
     let make_n_edges = |n: usize| {
         let edges = (0..n).map(|_| edge(0, 1)).collect();
-        make_record(
+        record_value(
             Value::int(1),
             "xy",
             "none",
@@ -1044,7 +1299,7 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
             edges,
         )
     };
-    assert!(validate(decode(&make_n_edges(MAX_EDGES)).unwrap(), &SubjectBounds::default()).is_ok());
+    assert!(validate(decode(&make_n_edges(MAX_EDGES)).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
     let err = decode(&make_n_edges(MAX_EDGES + 1)).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("edges", 8193, 8192)));
@@ -1053,7 +1308,7 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
     let make_n_fields = |n: usize| {
         let names: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
         let fields: Vec<(&str, Value)> = names.iter().map(|s| (s.as_str(), Value::int(0))).collect();
-        make_record(
+        record_value(
             Value::int(1),
             "table",
             "none",
@@ -1071,15 +1326,15 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
             vec![],
         )
     };
-    assert!(validate(decode(&make_n_fields(MAX_ROW_FIELDS)).unwrap(), &SubjectBounds::default()).is_ok());
+    assert!(validate(decode(&make_n_fields(MAX_ROW_FIELDS)).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
     let err = decode(&make_n_fields(MAX_ROW_FIELDS + 1)).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("row_fields", 13, 12)));
 
-    // 4. MAX_LABEL_BYTES (64 vs 65).
+    // 4. MAX_LABEL_BYTES (64 vs 65) on labels AND field names (V1A-14).
     let make_label = |len: usize| {
         let s = "a".repeat(len);
-        make_record(
+        record_value(
             Value::int(1),
             "table",
             "none",
@@ -1097,15 +1352,56 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
             vec![],
         )
     };
-    assert!(validate(decode(&make_label(MAX_LABEL_BYTES)).unwrap(), &SubjectBounds::default()).is_ok());
-    let err = validate(decode(&make_label(MAX_LABEL_BYTES + 1)).unwrap(), &SubjectBounds::default()).unwrap_err();
+    assert!(validate(decode(&make_label(MAX_LABEL_BYTES)).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+    let err = validate(decode(&make_label(MAX_LABEL_BYTES + 1)).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("label_bytes", 65, 64)));
+
+    let fn_ok = "k".repeat(MAX_LABEL_BYTES);
+    let fn_bad = "k".repeat(MAX_LABEL_BYTES + 1);
+    let rec_fn_ok = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![Value::record(vec![(fn_ok.as_str(), Value::int(0))])],
+        vec![],
+    );
+    assert!(validate(decode(&rec_fn_ok).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+    let rec_fn_bad = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![Value::record(vec![(fn_bad.as_str(), Value::int(0))])],
+        vec![],
+    );
+    let err = decode(&rec_fn_bad).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("field_name_bytes", 65, 64)));
 
     // 5. MAX_TOTAL_LABEL_BYTES (128 KiB = 2048 * 64 vs +1 byte).
     let s64 = "x".repeat(64);
     let mut rows_at: Vec<Value> = (0..2048).map(|_| Value::record(vec![("lbl", Value::text(&s64))])).collect();
-    let rec_at = make_record(
+    let rec_at = record_value(
         Value::int(1),
         "table",
         "none",
@@ -1122,11 +1418,11 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
         rows_at.clone(),
         vec![],
     );
-    let val_at = validate(decode(&rec_at).unwrap(), &SubjectBounds::default()).unwrap();
-    assert_eq!(val_at.label_bytes, MAX_TOTAL_LABEL_BYTES);
+    let val_at = validate(decode(&rec_at).unwrap(), &SubjectBounds::default(), &tokens).unwrap();
+    assert_eq!(val_at.label_bytes(), MAX_TOTAL_LABEL_BYTES);
 
     rows_at.push(Value::record(vec![("lbl", Value::text("z"))]));
-    let rec_over = make_record(
+    let rec_over = record_value(
         Value::int(1),
         "table",
         "none",
@@ -1143,39 +1439,17 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
         rows_at,
         vec![],
     );
-    let err = validate(decode(&rec_over).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&rec_over).unwrap(), &SubjectBounds::default(), &tokens).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(
         err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
         Some(("total_label_bytes", MAX_TOTAL_LABEL_BYTES as u64 + 1, MAX_TOTAL_LABEL_BYTES as u64))
     );
 
-    // 6. MAX_LABELS (4,096 labels of 1 byte each fit inside 4,096 rows and 128 KiB).
-    let rows_4096_labels: Vec<Value> =
-        (0..MAX_LABELS).map(|_| Value::record(vec![("lbl", Value::text("a"))])).collect();
-    let rec_4096_labels = make_record(
-        Value::int(1),
-        "table",
-        "none",
-        "",
-        "",
-        "",
-        "",
-        "lbl",
-        "",
-        "",
-        vec![],
-        vec![],
-        vec![],
-        rows_4096_labels,
-        vec![],
-    );
-    assert_eq!(validate(decode(&rec_4096_labels).unwrap(), &SubjectBounds::default()).unwrap().label_count, MAX_LABELS);
-
-    // 7. MAX_TEXT_BYTES (256 vs 257 on a non-label text column).
+    // 6. MAX_TEXT_BYTES (256 vs 257 on a non-label text column).
     let make_text = |len: usize| {
         let s = "t".repeat(len);
-        make_record(
+        record_value(
             Value::int(1),
             "table",
             "none",
@@ -1193,12 +1467,12 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
             vec![],
         )
     };
-    assert!(validate(decode(&make_text(MAX_TEXT_BYTES)).unwrap(), &SubjectBounds::default()).is_ok());
+    assert!(validate(decode(&make_text(MAX_TEXT_BYTES)).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
     let err = decode(&make_text(MAX_TEXT_BYTES + 1)).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("text_bytes", 257, 256)));
 
-    // 8. MAX_COLOUR_BUCKETS (8 inks / 7 cuts vs 9 inks / 8 cuts).
+    // 7. MAX_COLOUR_BUCKETS (8 inks / 7 cuts vs 9 inks / 8 cuts; cuts tested independently too).
     let tokens_8 = vec![
         "text.dim",
         "border.subtle",
@@ -1214,7 +1488,7 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
     let cuts_7: Vec<Value> = (1..=7).map(Value::int).collect();
     let cuts_8: Vec<Value> = (1..=8).map(Value::int).collect();
     let one_row = vec![Value::record(vec![("v", Value::int(0))])];
-    let rec_8 = make_record(
+    let rec_8 = record_value(
         Value::int(1),
         "table",
         "none",
@@ -1225,14 +1499,14 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
         "",
         "",
         "",
-        cuts_7,
-        tokens_8,
+        cuts_7.clone(),
+        tokens_8.clone(),
         vec![],
         one_row.clone(),
         vec![],
     );
-    assert!(validate(decode(&rec_8).unwrap(), &SubjectBounds::default()).is_ok());
-    let rec_9 = make_record(
+    assert!(validate(decode(&rec_8).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+    let rec_9_cuts = record_value(
         Value::int(1),
         "table",
         "none",
@@ -1244,20 +1518,43 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
         "",
         "",
         cuts_8,
+        tokens_8,
+        vec![],
+        one_row.clone(),
+        vec![],
+    );
+    let err = decode(&rec_9_cuts).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(
+        err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
+        Some(("colour_buckets", (MAX_COLOUR_BUCKETS + 1) as u64, MAX_COLOUR_BUCKETS as u64))
+    );
+    let rec_9_inks = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "v",
+        "",
+        "",
+        "",
+        "",
+        cuts_7,
         tokens_9,
         vec![],
         one_row.clone(),
         vec![],
     );
-    let err = validate(decode(&rec_9).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = decode(&rec_9_inks).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(
         err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
         Some(("colour_buckets", (MAX_COLOUR_BUCKETS + 1) as u64, MAX_COLOUR_BUCKETS as u64))
     );
 
-    // 9. MAX_RADII_THRESHOLDS (3 vs 4).
-    let rec_r3 = make_record(
+    // 8. MAX_RADII_THRESHOLDS (3 vs 4).
+    let rec_r3 = record_value(
         Value::int(1),
         "table",
         "none",
@@ -1274,8 +1571,8 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
         one_row.clone(),
         vec![],
     );
-    assert!(validate(decode(&rec_r3).unwrap(), &SubjectBounds::default()).is_ok());
-    let rec_r4 = make_record(
+    assert!(validate(decode(&rec_r3).unwrap(), &SubjectBounds::default(), &tokens).is_ok());
+    let rec_r4 = record_value(
         Value::int(1),
         "table",
         "none",
@@ -1292,56 +1589,103 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
         one_row,
         vec![],
     );
-    let err = validate(decode(&rec_r4).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = decode(&rec_r4).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(
         err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
         Some(("radii_thresholds", (MAX_RADII_THRESHOLDS + 1) as u64, MAX_RADII_THRESHOLDS as u64))
     );
 
-    // 10. MAX_EXACT_DIGITS (256 vs 257).
-    let big_ok = Value::int(parse_integer(&"9".repeat(MAX_EXACT_DIGITS)).unwrap());
-    let big_bad = Value::int(parse_integer(&"9".repeat(MAX_EXACT_DIGITS + 1)).unwrap());
-    let rec_d_ok = make_record(
-        Value::int(1),
-        "table",
-        "none",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        vec![],
-        vec![],
-        vec![],
-        vec![Value::record(vec![("n", big_ok)])],
-        vec![],
-    );
-    assert!(validate(decode(&rec_d_ok).unwrap(), &SubjectBounds::default()).is_ok());
-    let rec_d_bad = make_record(
-        Value::int(1),
-        "table",
-        "none",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        "",
-        vec![],
-        vec![],
-        vec![],
-        vec![Value::record(vec![("n", big_bad)])],
-        vec![],
-    );
-    let err = decode(&rec_d_bad).unwrap_err();
-    assert_eq!(err.kind, RefusalKind::LimitExceeded);
-    assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("exact_digits", 257, 256)));
+    // 9. V1A-14: MAX_EXACT_DIGITS (256 vs 257) independently on Int, Rat.num, Rat.den, Q5.a, Q5.b, Q5.d, cuts, radii!
+    let d256 = format!("1{}7", "0".repeat(MAX_EXACT_DIGITS - 2)); // coprime to 2 and 5
+    let d257 = format!("1{}7", "0".repeat(MAX_EXACT_DIGITS - 1));
+    let d256_alt = format!("1{}3", "0".repeat(MAX_EXACT_DIGITS - 2));
+    let d257_alt = format!("1{}3", "0".repeat(MAX_EXACT_DIGITS - 1));
+    let big_int_ok = Value::int(parse_integer(&d256).unwrap());
+    let big_int_bad = Value::int(parse_integer(&d257).unwrap());
+    let rat_ok = rat(&d256, &d256_alt);
+    let rat_bad_num = rat(&d257, "3");
+    let rat_bad_den = rat("3", &d257);
+    let q5_ok = q5_of(&Value::int(parse_integer(&d256).unwrap()), &Value::int(parse_integer(&d256_alt).unwrap()), &Value::int(parse_integer(&d256).unwrap())).unwrap();
+    let q5_bad_a = q5_of(&Value::int(parse_integer(&d257).unwrap()), &Value::int(1), &Value::int(3)).unwrap();
+    let q5_bad_b = q5_of(&Value::int(1), &Value::int(parse_integer(&d257).unwrap()), &Value::int(3)).unwrap();
+    let q5_bad_d = q5_of(&Value::int(1), &Value::int(1), &Value::int(parse_integer(&d257_alt).unwrap())).unwrap();
 
-    // 11. MAX_CANONICAL_OUTPUT_BYTES (exact 2 MiB = 2_097_152 passes, 2_097_153 fails).
+    for (tag, val, expect_ok) in [
+        ("int_256", big_int_ok.clone(), true),
+        ("int_257", big_int_bad.clone(), false),
+        ("rat_256", rat_ok, true),
+        ("rat_num_257", rat_bad_num, false),
+        ("rat_den_257", rat_bad_den, false),
+        ("q5_256", q5_ok, true),
+        ("q5_a_257", q5_bad_a, false),
+        ("q5_b_257", q5_bad_b, false),
+        ("q5_d_257", q5_bad_d, false),
+    ] {
+        let rec = record_value(
+            Value::int(1),
+            "table",
+            "none",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            vec![],
+            vec![],
+            vec![],
+            vec![Value::record(vec![("n", val)])],
+            vec![],
+        );
+        let res = decode(&rec);
+        assert_eq!(res.is_ok(), expect_ok, "{tag}: {res:?}");
+        if !expect_ok {
+            let err = res.unwrap_err();
+            assert_eq!(err.kind, RefusalKind::LimitExceeded, "{tag}");
+            assert_eq!(err.limit.as_ref().map(|l| (l.name, l.actual, l.max)), Some(("exact_digits", 257, 256)));
+        }
+    }
+    // Also check exact_digits inside cuts & radii!
+    let cut_bad = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "n",
+        "",
+        "",
+        "",
+        "",
+        vec![big_int_bad.clone()],
+        vec!["text.dim", "accent.strong"],
+        vec![],
+        vec![Value::record(vec![("n", big_int_ok)])],
+        vec![],
+    );
+    assert_eq!(decode(&cut_bad).unwrap_err().kind, RefusalKind::LimitExceeded);
+    let rad_bad = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "n",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![big_int_bad],
+        vec![Value::record(vec![("n", Value::int(0))])],
+        vec![],
+    );
+    assert_eq!(decode(&rad_bad).unwrap_err().kind, RefusalKind::LimitExceeded);
+
+    // 10. MAX_CANONICAL_OUTPUT_BYTES (exact 2 MiB = 2_097_152 passes, 2_097_153 fails).
     const WIDE_FIELDS: [&str; 12] = ["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "fa", "fb"];
     let s240 = "m".repeat(240);
     let make_row_with_total = |mut extra: usize| {
@@ -1358,32 +1702,31 @@ fn every_record_limit_exactly_at_and_one_above_boundary() {
     let make_sized = |full_rows: usize, tail_extra: usize| {
         let mut rows: Vec<Value> = (0..full_rows).map(|_| full_row.clone()).collect();
         rows.push(make_row_with_total(tail_extra));
-        make_record(Value::int(1), "table", "none", "", "", "", "", "", "", "", vec![], vec![], vec![], rows, vec![])
+        record_value(Value::int(1), "table", "none", "", "", "", "", "", "", "", vec![], vec![], vec![], rows, vec![])
     };
-    let base_len = decode(&make_sized(0, 0)).unwrap().canonical_bytes.len();
-    let one_more_len = decode(&make_sized(1, 0)).unwrap().canonical_bytes.len();
+    let base_len = decode(&make_sized(0, 0)).unwrap().canonical_bytes().len();
+    let one_more_len = decode(&make_sized(1, 0)).unwrap().canonical_bytes().len();
     let row_stride = one_more_len - base_len;
     let full_rows = (MAX_CANONICAL_OUTPUT_BYTES - base_len) / row_stride;
     let probe = decode(&make_sized(full_rows, 0)).unwrap();
-    let pad = MAX_CANONICAL_OUTPUT_BYTES - probe.canonical_bytes.len();
+    let pad = MAX_CANONICAL_OUTPUT_BYTES - probe.canonical_bytes().len();
     let exact_at = decode(&make_sized(full_rows, pad)).unwrap();
-    assert_eq!(exact_at.canonical_bytes.len(), MAX_CANONICAL_OUTPUT_BYTES);
-    assert!(validate(exact_at, &SubjectBounds::default()).is_ok());
+    assert_eq!(exact_at.canonical_bytes().len(), MAX_CANONICAL_OUTPUT_BYTES);
+    assert!(validate(exact_at, &SubjectBounds::default(), &tokens).is_ok());
 
     let err = decode(&make_sized(full_rows, pad + 1)).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
     assert_eq!(
         err.limit.as_ref().map(|l| (l.name, l.actual, l.max)),
-        Some(("canonical_output_bytes", MAX_CANONICAL_OUTPUT_BYTES as u64 + 1, MAX_CANONICAL_OUTPUT_BYTES as u64,))
+        Some(("canonical_output_bytes", MAX_CANONICAL_OUTPUT_BYTES as u64 + 1, MAX_CANONICAL_OUTPUT_BYTES as u64))
     );
 
-    // Confirm MAX_CAPS boundary constant matches 600.
     assert_eq!(MAX_CAPS, 600);
 }
 
 #[test]
 fn refusal_converts_to_host_refusal_form_without_language_catalogue_code() {
-    let bad = make_record(
+    let bad = record_value(
         Value::int(99),
         "table",
         "none",

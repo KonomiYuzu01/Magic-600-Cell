@@ -4,19 +4,19 @@
 //!   using [`c600_run::value::compare`], keeping missing values explicitly missing.
 //! - [`CapSheet`] ports the 20×30 Hopf ring sheet of `tools/looklab/app/Chrome/Model/CapMap.cs`.
 //! - [`fit`] and [`fit_clipped`] compute `xy`, `caps` and `table` layouts using exact `c600_run::value` arithmetic for
-//!   min/max, spans, equal-scale choice, constant-axis centring, and Liang–Barsky segment clipping, converting only the
-//!   final normalized coordinates to finite binary32 floats.
+//!   min/max, spans, equal-scale choice, constant-axis centring, and Liang–Barsky segment clipping, retaining exact
+//!   pixel geometry for hit testing while converting only the final drawing coordinates to finite binary32 floats.
 
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
 
-use c600_kernel::json::{self, Value as JsonValue};
 use c600_run::value::{add, compare, mul, q5_of, q5_parts, to_approx, Value};
 
 use super::record::{
-    ExactNumber, RefusalKind, ResolvedColumns, ResolvedLink, RowStatus, ViewLayout, ViewRefusal, MAX_CAPS,
+    ExactNumber, RefusalKind, ResolvedColumns, ResolvedLink, RowStatus, SubjectBounds, ViewLayout, ViewRefusal,
+    MAX_CAPS,
 };
 
 /// Number of Hopf-ring rows on the cap sheet (`CapLayout.Rows`).
@@ -121,7 +121,7 @@ pub struct CapSheet {
 }
 
 impl CapSheet {
-    /// The shipped 20×30 cap ring sheet.
+    /// The shipped 20×30 cap ring sheet (single authoritative source).
     pub fn shipped() -> &'static CapSheet {
         static SHEET: OnceLock<CapSheet> = OnceLock::new();
         SHEET.get_or_init(|| CapSheet::from_rows(&CAP_RING_SHEET).expect("shipped cap sheet is a valid bijection"))
@@ -147,40 +147,6 @@ impl CapSheet {
             }
         }
         Ok(CapSheet { grid, place })
-    }
-
-    /// Parses `cap-layout.json` (`CapLayout.Read` in `CapMap.cs`).
-    pub fn from_json(bytes: &[u8]) -> Result<CapSheet, ViewRefusal> {
-        let doc = json::parse(bytes)
-            .map_err(|_| ViewRefusal::new(RefusalKind::NoncanonicalInput, "cap-layout JSON is malformed"))?;
-        let Some(rows) = doc.get("rows").and_then(JsonValue::as_array) else {
-            return Err(ViewRefusal::new(RefusalKind::MissingField, "cap-layout JSON lacks `rows`"));
-        };
-        if rows.len() != CAP_ROWS {
-            return Err(ViewRefusal::new(
-                RefusalKind::SchemaMismatch,
-                format!("a cap layout has {CAP_ROWS} rows, not {}", rows.len()),
-            ));
-        }
-        let mut table = [[0u16; CAP_COLS]; CAP_ROWS];
-        for (r, row) in rows.iter().enumerate() {
-            let Some(cells) = row.as_array() else {
-                return Err(ViewRefusal::new(RefusalKind::InvalidType, "cap layout row must be an array"));
-            };
-            if cells.len() != CAP_COLS {
-                return Err(ViewRefusal::new(
-                    RefusalKind::SchemaMismatch,
-                    format!("a cap layout row has {CAP_COLS} caps, not {}", cells.len()),
-                ));
-            }
-            for (c, cell) in cells.iter().enumerate() {
-                let Some(id) = cell.as_i64().and_then(|n| u16::try_from(n).ok()) else {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidLink, "cap id is not a u16"));
-                };
-                table[r][c] = id;
-            }
-        }
-        CapSheet::from_rows(&table)
     }
 
     /// `CapLayout.At(row, column)` with cyclic column wrap `((column % 30) + 30) % 30`.
@@ -222,18 +188,55 @@ impl Viewport {
     }
 }
 
-/// Exact clipping window in normalized viewport coordinates (default `[0, 1] × [0, 1]`).
-#[derive(Clone, Debug)]
+/// Validated exact clipping window in normalized viewport coordinates (default `[0, 1] × [0, 1]`).
+/// Components are sealed validated [`ExactNumber`]s guaranteed to satisfy `min_x <= max_x` and `min_y <= max_y`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExactRect {
-    pub min_x: Value,
-    pub max_x: Value,
-    pub min_y: Value,
-    pub max_y: Value,
+    min_x: ExactNumber,
+    max_x: ExactNumber,
+    min_y: ExactNumber,
+    max_y: ExactNumber,
 }
 
 impl ExactRect {
+    /// Constructs a validated clipping rectangle, refusing inverted bounds (`min > max`).
+    pub fn new(
+        min_x: ExactNumber,
+        max_x: ExactNumber,
+        min_y: ExactNumber,
+        max_y: ExactNumber,
+    ) -> Result<ExactRect, ViewRefusal> {
+        if min_x.exact_cmp(&max_x) == Ordering::Greater {
+            return Err(ViewRefusal::new(RefusalKind::InvalidClipRect, "clip rect requires min_x <= max_x")
+                .in_field("clip_rect"));
+        }
+        if min_y.exact_cmp(&max_y) == Ordering::Greater {
+            return Err(ViewRefusal::new(RefusalKind::InvalidClipRect, "clip rect requires min_y <= max_y")
+                .in_field("clip_rect"));
+        }
+        Ok(ExactRect { min_x, max_x, min_y, max_y })
+    }
+
     pub fn unit() -> ExactRect {
-        ExactRect { min_x: Value::int(0), max_x: Value::int(1), min_y: Value::int(0), max_y: Value::int(1) }
+        ExactRect {
+            min_x: ExactNumber::from_i64(0),
+            max_x: ExactNumber::from_i64(1),
+            min_y: ExactNumber::from_i64(0),
+            max_y: ExactNumber::from_i64(1),
+        }
+    }
+
+    pub fn min_x(&self) -> &ExactNumber {
+        &self.min_x
+    }
+    pub fn max_x(&self) -> &ExactNumber {
+        &self.max_x
+    }
+    pub fn min_y(&self) -> &ExactNumber {
+        &self.min_y
+    }
+    pub fn max_y(&self) -> &ExactNumber {
+        &self.max_y
     }
 }
 
@@ -286,43 +289,54 @@ pub fn bucket_index(value: &ExactNumber, thresholds: &[ExactNumber]) -> usize {
 ///
 /// Missing values (`None`) always remain [`EncodedInk::Missing`] / [`EncodedRadius::Missing`] and receive no numeric
 /// encoding.
-pub fn encode_scale(resolved: &ResolvedColumns) -> Vec<ScaleEncoding> {
+pub fn encode_scale(resolved: &ResolvedColumns) -> Result<Vec<ScaleEncoding>, ViewRefusal> {
     let has_value = !resolved.selectors.value.is_empty();
     let has_size = !resolved.selectors.size.is_empty();
     let default_token = resolved.ink.first().cloned();
 
-    resolved
-        .rows
-        .iter()
-        .map(|row| {
-            let ink = if !has_value {
-                EncodedInk::Default { token: default_token.clone() }
-            } else {
-                match &row.value {
-                    None => EncodedInk::Missing,
-                    Some(v) => {
-                        let idx = bucket_index(v, &resolved.cuts);
-                        EncodedInk::Bucket { index: idx, token: resolved.ink[idx].clone() }
-                    }
+    let mut out = Vec::with_capacity(resolved.rows.len());
+    for row in &resolved.rows {
+        let ink = if !has_value {
+            EncodedInk::Default { token: default_token.clone() }
+        } else {
+            match &row.value {
+                None => EncodedInk::Missing,
+                Some(v) => {
+                    let idx = bucket_index(v, &resolved.cuts);
+                    let token = resolved.ink.get(idx).cloned().ok_or_else(|| {
+                        ViewRefusal::new(
+                            RefusalKind::ScaleLengthMismatch,
+                            format!("colour bucket {idx} exceeds ink scale length {}", resolved.ink.len()),
+                        )
+                        .in_field("ink")
+                        .at_row(row.index)
+                    })?;
+                    EncodedInk::Bucket { index: idx, token }
                 }
-            };
-            let radius = if !has_size {
-                EncodedRadius::Units(DEFAULT_RADIUS_UNIT)
-            } else {
-                match &row.size {
-                    None => EncodedRadius::Missing,
-                    Some(s) => {
-                        let idx = bucket_index(s, &resolved.radii);
-                        EncodedRadius::Units((idx + 1) as u8)
-                    }
+            }
+        };
+        let radius = if !has_size {
+            EncodedRadius::Units(DEFAULT_RADIUS_UNIT)
+        } else {
+            match &row.size {
+                None => EncodedRadius::Missing,
+                Some(s) => {
+                    let idx = bucket_index(s, &resolved.radii);
+                    let units = u8::try_from(idx + 1).map_err(|_| {
+                        ViewRefusal::new(RefusalKind::ScaleLengthMismatch, "radius bucket overflows u8")
+                            .in_field("radii")
+                            .at_row(row.index)
+                    })?;
+                    EncodedRadius::Units(units)
                 }
-            };
-            ScaleEncoding { ink, radius }
-        })
-        .collect()
+            }
+        };
+        out.push(ScaleEncoding { ink, radius });
+    }
+    Ok(out)
 }
 
-/// One placed mark in normalized `[0, 1] × [0, 1]` viewport coordinates (y upwards).
+/// One placed mark in normalized `[0, 1] × [0, 1]` viewport coordinates (y upwards), for drawing only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlacedMark {
     pub row: usize,
@@ -380,34 +394,96 @@ pub enum FitBounds {
     },
 }
 
+/// Exact pixel-space parameters of the 20×30 cap grid, retained for exact hit testing.
+#[derive(Clone, Debug)]
+pub(crate) struct ExactCapGrid {
+    pub(crate) x_origin: Value,
+    pub(crate) y_origin: Value,
+    pub(crate) scale: Value,
+}
+
 /// Complete fitted 2D view output produced by [`fit`] or [`fit_clipped`].
+/// Sealed and bound to the originating [`ResolvedColumns`]'s record digest, token table digest and subject bounds so
+/// geometry from one record can never be combined with another record during publication.
 #[derive(Clone, Debug)]
 pub struct FittedView {
-    pub layout: ViewLayout,
-    pub viewport: Viewport,
-    pub empty: bool,
-    pub bounds: FitBounds,
-    pub legend: ScaleLegend,
-    pub marks: Vec<PlacedMark>,
-    pub edges: Vec<ClippedEdge>,
-    pub table_rows: Vec<TableRow>,
-    /// Cell size in normalized viewport units for `caps` layout (for hit testing).
-    pub cap_cell_size: Option<[f32; 2]>,
+    pub(crate) record_digest: String,
+    pub(crate) token_table_digest: String,
+    pub(crate) subject_bounds: SubjectBounds,
+    pub(crate) clip_rect: ExactRect,
+    pub(crate) layout: ViewLayout,
+    pub(crate) viewport: Viewport,
+    pub(crate) empty: bool,
+    pub(crate) bounds: FitBounds,
+    pub(crate) legend: ScaleLegend,
+    pub(crate) marks: Vec<PlacedMark>,
+    pub(crate) edges: Vec<ClippedEdge>,
+    pub(crate) table_rows: Vec<TableRow>,
+    pub(crate) cap_cell_size: Option<[f32; 2]>,
+    /// Exact pixel coordinates `[px, py]` in `[0, width] × [0, height]` for exact hit testing.
+    pub(crate) exact_marks: Vec<Option<[Value; 2]>>,
+    pub(crate) exact_cap_grid: Option<ExactCapGrid>,
+    pub(crate) exact_table_step: Option<Value>,
 }
 
-// ----- exact arithmetic helpers over `c600_run::value::Value` (zero floats in decisions)
-
-fn exact_neg(v: &Value) -> Value {
-    mul(v, &Value::int(-1)).expect("exact negation")
+impl FittedView {
+    pub fn record_digest(&self) -> &str {
+        &self.record_digest
+    }
+    pub fn token_table_digest(&self) -> &str {
+        &self.token_table_digest
+    }
+    pub fn subject_bounds(&self) -> SubjectBounds {
+        self.subject_bounds
+    }
+    pub fn clip_rect(&self) -> &ExactRect {
+        &self.clip_rect
+    }
+    pub fn layout(&self) -> ViewLayout {
+        self.layout
+    }
+    pub fn viewport(&self) -> Viewport {
+        self.viewport
+    }
+    pub fn is_empty(&self) -> bool {
+        self.empty
+    }
+    pub fn bounds(&self) -> &FitBounds {
+        &self.bounds
+    }
+    pub fn legend(&self) -> &ScaleLegend {
+        &self.legend
+    }
+    pub fn marks(&self) -> &[PlacedMark] {
+        &self.marks
+    }
+    pub fn edges(&self) -> &[ClippedEdge] {
+        &self.edges
+    }
+    pub fn table_rows(&self) -> &[TableRow] {
+        &self.table_rows
+    }
+    pub fn cap_cell_size(&self) -> Option<[f32; 2]> {
+        self.cap_cell_size
+    }
+    pub fn has_clipped_edges(&self) -> bool {
+        self.edges.iter().any(|e| e.clipped)
+    }
 }
 
-pub(crate) fn exact_sub(a: &Value, b: &Value) -> Value {
-    add(a, &exact_neg(b)).expect("exact subtraction")
+// ----- checked exact arithmetic helpers over `c600_run::value::Value` (zero floats, zero panics)
+
+pub(crate) fn exact_neg(v: &Value) -> Option<Value> {
+    mul(v, &Value::int(-1))
+}
+
+pub(crate) fn exact_sub(a: &Value, b: &Value) -> Option<Value> {
+    add(a, &exact_neg(b)?)
 }
 
 /// Exact division `a / b` in `Q(√5)` for any nonzero exact `b`, using only `c600_run::value` functions.
 pub(crate) fn exact_div(a: &Value, b: &Value) -> Option<Value> {
-    if compare(b, &Value::int(0)) == Some(Ordering::Equal) {
+    if compare(b, &Value::int(0))? == Ordering::Equal {
         return None;
     }
     let Value::Record(parts) = q5_parts(b)? else { return None };
@@ -415,11 +491,15 @@ pub(crate) fn exact_div(a: &Value, b: &Value) -> Option<Value> {
     let pb = parts.get("b")?;
     let pd = parts.get("d")?;
     // 1 / ((pa + pb*sqrt5)/pd) = (pd*pa - pd*pb*sqrt5) / (pa^2 - 5*pb^2)
-    let norm = exact_sub(&mul(pa, pa)?, &mul(&Value::int(5), &mul(pb, pb)?)?);
+    let norm = exact_sub(&mul(pa, pa)?, &mul(&Value::int(5), &mul(pb, pb)?)?)?;
     let inv_a = mul(pd, pa)?;
-    let inv_b = exact_neg(&mul(pd, pb)?);
+    let inv_b = exact_neg(&mul(pd, pb)?)?;
     let inv = q5_of(&inv_a, &inv_b, &norm)?;
     mul(a, &inv)
+}
+
+fn arithmetic_err(field: &str) -> ViewRefusal {
+    ViewRefusal::new(RefusalKind::NonFiniteCoordinate, "exact coordinate arithmetic failed").in_field(field)
 }
 
 /// Converts an exact `Value` (`Int`, `Rat` or `Q5`) to a finite `f32`, refusing non-finite overflow.
@@ -455,27 +535,35 @@ pub fn exact_to_f32(value: &Value, field: &str) -> Result<f32, ViewRefusal> {
     Ok(v)
 }
 
-/// Exact Liang–Barsky clipping of the segment `(x0, y0) -> (x1, y1)` against `rect`.
+/// Exact Liang–Barsky clipping of the segment `(x0, y0) -> (x1, y1)` against a validated [`ExactRect`].
 ///
 /// Every inequality is decided with [`c600_run::value::compare`]; returns `None` when the segment lies completely
-/// outside `rect`, or `Some((start, end, was_clipped))` in exact `Value` coordinates.
+/// outside `rect`, or `Some((start, end, was_clipped))` in exact `Value` coordinates. Never panics.
 pub fn clip_segment_exact(
+    p0: (&ExactNumber, &ExactNumber),
+    p1: (&ExactNumber, &ExactNumber),
+    rect: &ExactRect,
+) -> Option<([Value; 2], [Value; 2], bool)> {
+    clip_segment_values((p0.0.as_value(), p0.1.as_value()), (p1.0.as_value(), p1.1.as_value()), rect)
+}
+
+fn clip_segment_values(
     p0: (&Value, &Value),
     p1: (&Value, &Value),
     rect: &ExactRect,
 ) -> Option<([Value; 2], [Value; 2], bool)> {
-    let dx = exact_sub(p1.0, p0.0);
-    let dy = exact_sub(p1.1, p0.1);
+    let dx = exact_sub(p1.0, p0.0)?;
+    let dy = exact_sub(p1.1, p0.1)?;
     let zero = Value::int(0);
     let one = Value::int(1);
     let mut t0 = zero.clone();
     let mut t1 = one.clone();
 
     let checks = [
-        (exact_neg(&dx), exact_sub(p0.0, &rect.min_x)),
-        (dx.clone(), exact_sub(&rect.max_x, p0.0)),
-        (exact_neg(&dy), exact_sub(p0.1, &rect.min_y)),
-        (dy.clone(), exact_sub(&rect.max_y, p0.1)),
+        (exact_neg(&dx)?, exact_sub(p0.0, rect.min_x.as_value())?),
+        (dx.clone(), exact_sub(rect.max_x.as_value(), p0.0)?),
+        (exact_neg(&dy)?, exact_sub(p0.1, rect.min_y.as_value())?),
+        (dy.clone(), exact_sub(rect.max_y.as_value(), p0.1)?),
     ];
 
     for (p, q) in &checks {
@@ -526,7 +614,7 @@ pub fn fit_clipped(
     clip_rect: &ExactRect,
 ) -> Result<FittedView, ViewRefusal> {
     let viewport = Viewport::new(viewport.width, viewport.height, viewport.padding)?;
-    let encodings = encode_scale(resolved);
+    let encodings = encode_scale(resolved)?;
     let legend = ScaleLegend {
         value_column: resolved.selectors.value.clone(),
         cuts: resolved.cuts.clone(),
@@ -537,6 +625,10 @@ pub fn fit_clipped(
 
     if resolved.rows.is_empty() {
         return Ok(FittedView {
+            record_digest: resolved.record_digest.clone(),
+            token_table_digest: resolved.token_table_digest.clone(),
+            subject_bounds: resolved.bounds,
+            clip_rect: clip_rect.clone(),
             layout: resolved.layout,
             viewport,
             empty: true,
@@ -546,13 +638,16 @@ pub fn fit_clipped(
             edges: Vec::new(),
             table_rows: Vec::new(),
             cap_cell_size: None,
+            exact_marks: Vec::new(),
+            exact_cap_grid: None,
+            exact_table_step: None,
         });
     }
 
     match resolved.layout {
         ViewLayout::Xy => fit_xy(resolved, viewport, clip_rect, encodings, legend),
         ViewLayout::Caps => fit_caps(resolved, viewport, clip_rect, encodings, legend),
-        ViewLayout::Table => fit_table(resolved, viewport, encodings, legend),
+        ViewLayout::Table => fit_table(resolved, viewport, clip_rect, encodings, legend),
     }
 }
 
@@ -594,8 +689,7 @@ fn fit_xy(
     }
 
     let (Some(min_x), Some(max_x), Some(min_y), Some(max_y)) = (min_x, max_x, min_y, max_y) else {
-        // Every row had missing x or y: return empty placed state while keeping rows inspectable.
-        let marks = resolved
+        let marks: Vec<PlacedMark> = resolved
             .rows
             .iter()
             .zip(encodings)
@@ -609,7 +703,12 @@ fn fit_xy(
                 encoding,
             })
             .collect();
+        let exact_marks = vec![None; marks.len()];
         return Ok(FittedView {
+            record_digest: resolved.record_digest.clone(),
+            token_table_digest: resolved.token_table_digest.clone(),
+            subject_bounds: resolved.bounds,
+            clip_rect: clip_rect.clone(),
             layout: ViewLayout::Xy,
             viewport,
             empty: true,
@@ -619,6 +718,9 @@ fn fit_xy(
             edges: Vec::new(),
             table_rows: Vec::new(),
             cap_cell_size: None,
+            exact_marks,
+            exact_cap_grid: None,
+            exact_table_step: None,
         });
     };
 
@@ -629,64 +731,75 @@ fn fit_xy(
     let pad = Value::int(i64::from(viewport.padding));
     let iw = Value::int(i64::from(viewport.width - 2 * viewport.padding));
     let ih = Value::int(i64::from(viewport.height - 2 * viewport.padding));
-    let half = exact_div(&Value::int(1), &two).expect("1/2");
+    let half = exact_div(&Value::int(1), &two).ok_or_else(|| arithmetic_err("viewport"))?;
+    let center_x = exact_div(&w, &two).ok_or_else(|| arithmetic_err("viewport"))?;
+    let center_y = exact_div(&h, &two).ok_or_else(|| arithmetic_err("viewport"))?;
 
-    let dx = exact_sub(max_x.as_value(), min_x.as_value());
-    let dy = exact_sub(max_y.as_value(), min_y.as_value());
+    let dx = exact_sub(max_x.as_value(), min_x.as_value()).ok_or_else(|| arithmetic_err("x"))?;
+    let dy = exact_sub(max_y.as_value(), min_y.as_value()).ok_or_else(|| arithmetic_err("y"))?;
     let constant_x = compare(&dx, &zero) == Some(Ordering::Equal);
     let constant_y = compare(&dy, &zero) == Some(Ordering::Equal);
     let singleton = constant_x && constant_y;
 
     let (scale, x_origin, y_origin) = if singleton {
-        (zero.clone(), exact_div(&w, &two).unwrap(), exact_div(&h, &two).unwrap())
+        (zero.clone(), center_x.clone(), center_y.clone())
     } else if constant_x {
-        let s = exact_div(&ih, &dy).expect("dy > 0");
-        (s, exact_div(&w, &two).unwrap(), pad.clone())
+        let s = exact_div(&ih, &dy).ok_or_else(|| arithmetic_err("y"))?;
+        (s, center_x.clone(), pad.clone())
     } else if constant_y {
-        let s = exact_div(&iw, &dx).expect("dx > 0");
-        (s, pad.clone(), exact_div(&h, &two).unwrap())
+        let s = exact_div(&iw, &dx).ok_or_else(|| arithmetic_err("x"))?;
+        (s, pad.clone(), center_y.clone())
     } else {
-        // Equal scale in pixels: compare iw * dy vs ih * dx exactly.
-        let lhs = mul(&iw, &dy).expect("iw * dy");
-        let rhs = mul(&ih, &dx).expect("ih * dx");
+        let lhs = mul(&iw, &dy).ok_or_else(|| arithmetic_err("y"))?;
+        let rhs = mul(&ih, &dx).ok_or_else(|| arithmetic_err("x"))?;
         if compare(&lhs, &rhs) != Some(Ordering::Greater) {
-            let s = exact_div(&iw, &dx).expect("dx > 0");
-            let used_h = mul(&dy, &s).expect("dy * s");
-            let y0 = exact_div(&exact_sub(&h, &used_h), &two).unwrap();
+            let s = exact_div(&iw, &dx).ok_or_else(|| arithmetic_err("x"))?;
+            let used_h = mul(&dy, &s).ok_or_else(|| arithmetic_err("y"))?;
+            let rem_h = exact_sub(&h, &used_h).ok_or_else(|| arithmetic_err("y"))?;
+            let y0 = exact_div(&rem_h, &two).ok_or_else(|| arithmetic_err("y"))?;
             (s, pad.clone(), y0)
         } else {
-            let s = exact_div(&ih, &dy).expect("dy > 0");
-            let used_w = mul(&dx, &s).expect("dx * s");
-            let x0 = exact_div(&exact_sub(&w, &used_w), &two).unwrap();
+            let s = exact_div(&ih, &dy).ok_or_else(|| arithmetic_err("y"))?;
+            let used_w = mul(&dx, &s).ok_or_else(|| arithmetic_err("x"))?;
+            let rem_w = exact_sub(&w, &used_w).ok_or_else(|| arithmetic_err("x"))?;
+            let x0 = exact_div(&rem_w, &two).ok_or_else(|| arithmetic_err("x"))?;
             (s, x0, pad.clone())
         }
     };
 
-    let mut exact_positions: Vec<Option<[Value; 2]>> = Vec::with_capacity(resolved.rows.len());
+    let mut exact_norm: Vec<Option<[Value; 2]>> = Vec::with_capacity(resolved.rows.len());
+    let mut exact_marks: Vec<Option<[Value; 2]>> = Vec::with_capacity(resolved.rows.len());
     let mut marks = Vec::with_capacity(resolved.rows.len());
 
     for (row, encoding) in resolved.rows.iter().zip(encodings) {
-        let (exact_pos, float_pos) = match (&row.x, &row.y) {
+        let (norm_pos, px_pos, float_pos) = match (&row.x, &row.y) {
             (Some(x), Some(y)) => {
-                let nx = if constant_x {
-                    half.clone()
+                let (px, nx) = if constant_x {
+                    (center_x.clone(), half.clone())
                 } else {
-                    let px = add(&x_origin, &mul(&exact_sub(x.as_value(), min_x.as_value()), &scale).unwrap()).unwrap();
-                    exact_div(&px, &w).unwrap()
+                    let off = exact_sub(x.as_value(), min_x.as_value()).ok_or_else(|| arithmetic_err("x"))?;
+                    let scaled = mul(&off, &scale).ok_or_else(|| arithmetic_err("x"))?;
+                    let px = add(&x_origin, &scaled).ok_or_else(|| arithmetic_err("x"))?;
+                    let nx = exact_div(&px, &w).ok_or_else(|| arithmetic_err("x"))?;
+                    (px, nx)
                 };
-                let ny = if constant_y {
-                    half.clone()
+                let (py, ny) = if constant_y {
+                    (center_y.clone(), half.clone())
                 } else {
-                    let py = add(&y_origin, &mul(&exact_sub(y.as_value(), min_y.as_value()), &scale).unwrap()).unwrap();
-                    exact_div(&py, &h).unwrap()
+                    let off = exact_sub(y.as_value(), min_y.as_value()).ok_or_else(|| arithmetic_err("y"))?;
+                    let scaled = mul(&off, &scale).ok_or_else(|| arithmetic_err("y"))?;
+                    let py = add(&y_origin, &scaled).ok_or_else(|| arithmetic_err("y"))?;
+                    let ny = exact_div(&py, &h).ok_or_else(|| arithmetic_err("y"))?;
+                    (py, ny)
                 };
                 let fx = exact_to_f32(&nx, "x")?;
                 let fy = exact_to_f32(&ny, "y")?;
-                (Some([nx, ny]), Some([fx, fy]))
+                (Some([nx, ny]), Some([px, py]), Some([fx, fy]))
             }
-            _ => (None, None),
+            _ => (None, None, None),
         };
-        exact_positions.push(exact_pos);
+        exact_norm.push(norm_pos);
+        exact_marks.push(px_pos);
         marks.push(PlacedMark {
             row: row.index,
             position: float_pos,
@@ -698,8 +811,12 @@ fn fit_xy(
         });
     }
 
-    let edges = clip_edges(&resolved.edges, &exact_positions, clip_rect)?;
+    let edges = clip_edges(&resolved.edges, &exact_norm, clip_rect)?;
     Ok(FittedView {
+        record_digest: resolved.record_digest.clone(),
+        token_table_digest: resolved.token_table_digest.clone(),
+        subject_bounds: resolved.bounds,
+        clip_rect: clip_rect.clone(),
         layout: ViewLayout::Xy,
         viewport,
         empty: false,
@@ -717,6 +834,9 @@ fn fit_xy(
         edges,
         table_rows: Vec::new(),
         cap_cell_size: None,
+        exact_marks,
+        exact_cap_grid: None,
+        exact_table_step: None,
     })
 }
 
@@ -737,26 +857,28 @@ fn fit_caps(
     let rows_val = Value::int(CAP_ROWS as i64);
     let two = Value::int(2);
 
-    // Fixed grid bounds [0, 30] x [0, 20], equal scale in pixels.
-    let lhs = mul(&iw, &rows_val).unwrap();
-    let rhs = mul(&ih, &cols).unwrap();
+    let lhs = mul(&iw, &rows_val).ok_or_else(|| arithmetic_err("caps"))?;
+    let rhs = mul(&ih, &cols).ok_or_else(|| arithmetic_err("caps"))?;
     let (scale, x_origin, y_origin) = if compare(&lhs, &rhs) != Some(Ordering::Greater) {
-        let s = exact_div(&iw, &cols).unwrap();
-        let used_h = mul(&rows_val, &s).unwrap();
-        let y0 = exact_div(&exact_sub(&h, &used_h), &two).unwrap();
+        let s = exact_div(&iw, &cols).ok_or_else(|| arithmetic_err("caps"))?;
+        let used_h = mul(&rows_val, &s).ok_or_else(|| arithmetic_err("caps"))?;
+        let rem_h = exact_sub(&h, &used_h).ok_or_else(|| arithmetic_err("caps"))?;
+        let y0 = exact_div(&rem_h, &two).ok_or_else(|| arithmetic_err("caps"))?;
         (s, pad.clone(), y0)
     } else {
-        let s = exact_div(&ih, &rows_val).unwrap();
-        let used_w = mul(&cols, &s).unwrap();
-        let x0 = exact_div(&exact_sub(&w, &used_w), &two).unwrap();
+        let s = exact_div(&ih, &rows_val).ok_or_else(|| arithmetic_err("caps"))?;
+        let used_w = mul(&cols, &s).ok_or_else(|| arithmetic_err("caps"))?;
+        let rem_w = exact_sub(&w, &used_w).ok_or_else(|| arithmetic_err("caps"))?;
+        let x0 = exact_div(&rem_w, &two).ok_or_else(|| arithmetic_err("caps"))?;
         (s, x0, pad.clone())
     };
 
-    let cell_w = exact_to_f32(&exact_div(&scale, &w).unwrap(), "caps")?;
-    let cell_h = exact_to_f32(&exact_div(&scale, &h).unwrap(), "caps")?;
-    let half = exact_div(&Value::int(1), &two).unwrap();
+    let cell_w = exact_to_f32(&exact_div(&scale, &w).ok_or_else(|| arithmetic_err("caps"))?, "caps")?;
+    let cell_h = exact_to_f32(&exact_div(&scale, &h).ok_or_else(|| arithmetic_err("caps"))?, "caps")?;
+    let half = exact_div(&Value::int(1), &two).ok_or_else(|| arithmetic_err("caps"))?;
 
-    let mut exact_positions: Vec<Option<[Value; 2]>> = Vec::with_capacity(resolved.rows.len());
+    let mut exact_norm: Vec<Option<[Value; 2]>> = Vec::with_capacity(resolved.rows.len());
+    let mut exact_marks: Vec<Option<[Value; 2]>> = Vec::with_capacity(resolved.rows.len());
     let mut marks = Vec::with_capacity(resolved.rows.len());
 
     for (row, encoding) in resolved.rows.iter().zip(encodings) {
@@ -770,16 +892,18 @@ fn fit_caps(
                 .in_field("link")
                 .at_row(row.index));
         };
-        // Cell centre: gx = col + 1/2, gy = (19 - row) + 1/2 (ring 0 at top with y upwards).
-        let gx = add(&Value::int(ring_col as i64), &half).unwrap();
-        let gy = add(&Value::int((CAP_ROWS - 1 - ring_row) as i64), &half).unwrap();
-        let px = add(&x_origin, &mul(&gx, &scale).unwrap()).unwrap();
-        let py = add(&y_origin, &mul(&gy, &scale).unwrap()).unwrap();
-        let nx = exact_div(&px, &w).unwrap();
-        let ny = exact_div(&py, &h).unwrap();
+        let gx = add(&Value::int(ring_col as i64), &half).ok_or_else(|| arithmetic_err("caps"))?;
+        let gy = add(&Value::int((CAP_ROWS - 1 - ring_row) as i64), &half).ok_or_else(|| arithmetic_err("caps"))?;
+        let px = add(&x_origin, &mul(&gx, &scale).ok_or_else(|| arithmetic_err("caps"))?)
+            .ok_or_else(|| arithmetic_err("caps"))?;
+        let py = add(&y_origin, &mul(&gy, &scale).ok_or_else(|| arithmetic_err("caps"))?)
+            .ok_or_else(|| arithmetic_err("caps"))?;
+        let nx = exact_div(&px, &w).ok_or_else(|| arithmetic_err("x"))?;
+        let ny = exact_div(&py, &h).ok_or_else(|| arithmetic_err("y"))?;
         let fx = exact_to_f32(&nx, "x")?;
         let fy = exact_to_f32(&ny, "y")?;
-        exact_positions.push(Some([nx, ny]));
+        exact_norm.push(Some([nx, ny]));
+        exact_marks.push(Some([px, py]));
         marks.push(PlacedMark {
             row: row.index,
             position: Some([fx, fy]),
@@ -791,8 +915,12 @@ fn fit_caps(
         });
     }
 
-    let edges = clip_edges(&resolved.edges, &exact_positions, clip_rect)?;
+    let edges = clip_edges(&resolved.edges, &exact_norm, clip_rect)?;
     Ok(FittedView {
+        record_digest: resolved.record_digest.clone(),
+        token_table_digest: resolved.token_table_digest.clone(),
+        subject_bounds: resolved.bounds,
+        clip_rect: clip_rect.clone(),
         layout: ViewLayout::Caps,
         viewport,
         empty: false,
@@ -802,12 +930,16 @@ fn fit_caps(
         edges,
         table_rows: Vec::new(),
         cap_cell_size: Some([cell_w, cell_h]),
+        exact_marks,
+        exact_cap_grid: Some(ExactCapGrid { x_origin, y_origin, scale }),
+        exact_table_step: None,
     })
 }
 
 fn fit_table(
     resolved: &ResolvedColumns,
     viewport: Viewport,
+    clip_rect: &ExactRect,
     encodings: Vec<ScaleEncoding>,
     legend: ScaleLegend,
 ) -> Result<FittedView, ViewRefusal> {
@@ -817,21 +949,37 @@ fn fit_table(
     let pad = Value::int(i64::from(viewport.padding));
     let ih = Value::int(i64::from(viewport.height - 2 * viewport.padding));
     let two = Value::int(2);
-    let half_x = exact_div(&exact_div(&w, &two).unwrap(), &w).unwrap();
-    let row_step = exact_div(&ih, &Value::int(n as i64)).unwrap();
-    let half = exact_div(&Value::int(1), &two).unwrap();
-    let top = exact_sub(&h, &pad);
+    let center_x = exact_div(&w, &two).ok_or_else(|| arithmetic_err("table"))?;
+    let half_x = exact_div(&center_x, &w).ok_or_else(|| arithmetic_err("table"))?;
+    let row_step = exact_div(&ih, &Value::int(n as i64)).ok_or_else(|| arithmetic_err("table"))?;
+    let half = exact_div(&Value::int(1), &two).ok_or_else(|| arithmetic_err("table"))?;
+    let top = exact_sub(&h, &pad).ok_or_else(|| arithmetic_err("table"))?;
 
     let mut marks = Vec::with_capacity(n);
+    let mut exact_marks = Vec::with_capacity(n);
     let mut table_rows = Vec::with_capacity(n);
     let fx = exact_to_f32(&half_x, "x")?;
+    let link_col = resolved.selectors.link.as_str();
 
     for (i, (row, encoding)) in resolved.rows.iter().zip(encodings).enumerate() {
-        let offset = mul(&add(&Value::int(i as i64), &half).unwrap(), &row_step).unwrap();
-        let py = exact_sub(&top, &offset);
-        let ny = exact_div(&py, &h).unwrap();
+        let mid = add(&Value::int(i as i64), &half).ok_or_else(|| arithmetic_err("table"))?;
+        let offset = mul(&mid, &row_step).ok_or_else(|| arithmetic_err("table"))?;
+        let py = exact_sub(&top, &offset).ok_or_else(|| arithmetic_err("table"))?;
+        let ny = exact_div(&py, &h).ok_or_else(|| arithmetic_err("y"))?;
         let fy = exact_to_f32(&ny, "y")?;
-        let cells = row.fields.iter().map(|(k, v)| (k.clone(), v.inspection_text())).collect();
+        let suppress = row.status.is_some_and(RowStatus::requires_missing_measurements);
+        let cells = row
+            .fields
+            .iter()
+            .map(|(k, v)| {
+                let text = if suppress && (link_col.is_empty() || k != link_col) && v.exact_number().is_some() {
+                    None
+                } else {
+                    v.inspection_text()
+                };
+                (k.clone(), text)
+            })
+            .collect();
         table_rows.push(TableRow {
             row: row.index,
             link: row.link,
@@ -839,6 +987,7 @@ fn fit_table(
             cells,
             encoding: encoding.clone(),
         });
+        exact_marks.push(Some([center_x.clone(), py]));
         marks.push(PlacedMark {
             row: row.index,
             position: Some([fx, fy]),
@@ -851,6 +1000,10 @@ fn fit_table(
     }
 
     Ok(FittedView {
+        record_digest: resolved.record_digest.clone(),
+        token_table_digest: resolved.token_table_digest.clone(),
+        subject_bounds: resolved.bounds,
+        clip_rect: clip_rect.clone(),
         layout: ViewLayout::Table,
         viewport,
         empty: false,
@@ -860,6 +1013,9 @@ fn fit_table(
         edges: Vec::new(),
         table_rows,
         cap_cell_size: None,
+        exact_marks,
+        exact_cap_grid: None,
+        exact_table_step: Some(row_step),
     })
 }
 
@@ -869,11 +1025,27 @@ fn clip_edges(
     clip_rect: &ExactRect,
 ) -> Result<Vec<ClippedEdge>, ViewRefusal> {
     let mut out = Vec::new();
-    for &[a, b] in edges {
-        let (Some([ax, ay]), Some([bx, by])) = (&exact_positions[a], &exact_positions[b]) else {
+    for (idx, &[a, b]) in edges.iter().enumerate() {
+        let pa = exact_positions.get(a).ok_or_else(|| {
+            ViewRefusal::new(
+                RefusalKind::InvalidEdge,
+                format!("edge [{a}, {b}] start index out of range 0..{}", exact_positions.len()),
+            )
+            .in_field("edges")
+            .at_row(idx)
+        })?;
+        let pb = exact_positions.get(b).ok_or_else(|| {
+            ViewRefusal::new(
+                RefusalKind::InvalidEdge,
+                format!("edge [{a}, {b}] end index out of range 0..{}", exact_positions.len()),
+            )
+            .in_field("edges")
+            .at_row(idx)
+        })?;
+        let (Some([ax, ay]), Some([bx, by])) = (pa, pb) else {
             continue;
         };
-        if let Some(([sx, sy], [ex, ey], clipped)) = clip_segment_exact((ax, ay), (bx, by), clip_rect) {
+        if let Some(([sx, sy], [ex, ey], clipped)) = clip_segment_values((ax, ay), (bx, by), clip_rect) {
             out.push(ClippedEdge {
                 from_row: a,
                 to_row: b,

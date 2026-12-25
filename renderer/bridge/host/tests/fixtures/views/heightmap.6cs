@@ -9,5 +9,5 @@ export view draw() -> Unit effects [snapshot, view] {
         let row = record { count = pose.count, left = index(pose.heights, 0), right = index(pose.heights, 1) };
         return record { next = exact_add(s.next, 1), rows = push(s.rows, row) };
     });
-    return publish_view(record { cuts = list<Nat>(2, 4, 6), edges = list<List<Nat>>(), ink = list<Text>("tint.jumble.height.2", "tint.jumble.height.4", "tint.jumble.height.6", "tint.jumble.height.above"), kind = "none", label = "count", layout = "xy", link = "", radii = list<Nat>(1, 10, 100), rows = built.rows, size = "count", status = "", v = 1, value = "left", x = "left", y = "right" });
+    return publish_view(record { cuts = list<Nat>(2, 4, 6, 7), edges = list<List<Nat>>(), ink = list<Text>("text.dim", "tint.jumble.height.2", "tint.jumble.height.4", "tint.jumble.height.6", "tint.jumble.height.above"), kind = "none", label = "count", layout = "xy", link = "", radii = list<Nat>(1, 10, 100), rows = built.rows, size = "count", status = "", v = 1, value = "left", x = "left", y = "right" });
 }

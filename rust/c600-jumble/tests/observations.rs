@@ -1036,18 +1036,106 @@ mod exact_tree {
 fn first_branch_and_height_do_not_identify_parent() {
     use c600_jumble::q5::{matmul, transpose, Mat4};
 
+    // Python-compatible MT19937 matching research/jumbling/theory/restore.py::scramble
+    // (rng.randrange(600), rng.random() consuming two 32-bit draws, rng.choice(J)).
+    struct PyMt19937 {
+        mt: [u32; 624],
+        index: usize,
+    }
+    impl PyMt19937 {
+        fn new(seed: u32) -> Self {
+            let mut mt = [0u32; 624];
+            mt[0] = 19650218u32;
+            for i in 1..624 {
+                mt[i] = 1812433253u32
+                    .wrapping_mul(mt[i - 1] ^ (mt[i - 1] >> 30))
+                    .wrapping_add(i as u32);
+            }
+            let key = [seed];
+            let mut i = 1usize;
+            let mut j = 0usize;
+            for _ in 0..624usize.max(key.len()) {
+                mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1664525u32)))
+                    .wrapping_add(key[j])
+                    .wrapping_add(j as u32);
+                i += 1;
+                j += 1;
+                if i >= 624 {
+                    mt[0] = mt[623];
+                    i = 1;
+                }
+                if j >= key.len() {
+                    j = 0;
+                }
+            }
+            for _ in 0..623 {
+                mt[i] = (mt[i] ^ ((mt[i - 1] ^ (mt[i - 1] >> 30)).wrapping_mul(1566083941u32)))
+                    .wrapping_sub(i as u32);
+                i += 1;
+                if i >= 624 {
+                    mt[0] = mt[623];
+                    i = 1;
+                }
+            }
+            mt[0] = 0x8000_0000;
+            PyMt19937 { mt, index: 624 }
+        }
+        fn next_u32(&mut self) -> u32 {
+            if self.index >= 624 {
+                const MAG01: [u32; 2] = [0, 0x9908_b0df];
+                for kk in 0..227 {
+                    let y = (self.mt[kk] & 0x8000_0000) | (self.mt[kk + 1] & 0x7fff_ffff);
+                    self.mt[kk] = self.mt[kk + 397] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
+                }
+                for kk in 227..623 {
+                    let y = (self.mt[kk] & 0x8000_0000) | (self.mt[kk + 1] & 0x7fff_ffff);
+                    self.mt[kk] = self.mt[kk - 227] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
+                }
+                let y = (self.mt[623] & 0x8000_0000) | (self.mt[0] & 0x7fff_ffff);
+                self.mt[623] = self.mt[396] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
+                self.index = 0;
+            }
+            let mut y = self.mt[self.index];
+            self.index += 1;
+            y ^= y >> 11;
+            y ^= (y << 7) & 0x9d2c_5680;
+            y ^= (y << 15) & 0xefc6_0000;
+            y ^= y >> 18;
+            y
+        }
+        fn randbelow(&mut self, n: u32) -> usize {
+            let k = 32 - n.leading_zeros();
+            loop {
+                let r = self.next_u32() >> (32 - k);
+                if r < n {
+                    return r as usize;
+                }
+            }
+        }
+        fn next_census_pair(&mut self, jumble_items: &[usize]) -> (usize, usize) {
+            let c = self.randbelow(POLES as u32);
+            // rng.random() consumes two 32-bit draws before rng.choice(J).
+            let _ = self.next_u32();
+            let _ = self.next_u32();
+            let idx = self.randbelow(jumble_items.len() as u32);
+            (c, jumble_items[idx])
+        }
+    }
+
     let s = setup();
     let tables = observe::tables(&s.ctx).expect("observation tables");
     let split = exact_tree::Splitting::build();
 
-    // Helper: check every pair in `poses` on both left and right trees against the independent splitting.
-    // Returns (pairs_checked, direction_disagreements).
+    // Helper: check every pair in `poses` on both left and right trees against tree_facts, tree_distances,
+    // and the independent splitting path oracle. Returns (pairs_checked, direction_disagreements).
     let check_all_pairs = |label: &str, poses: &[Mat4]| -> (usize, usize) {
         let mut facts = Vec::with_capacity(poses.len());
         let mut paths_l = Vec::with_capacity(poses.len());
         let mut paths_r = Vec::with_capacity(poses.len());
         for m in poses {
             let (dl, dr, bl, br) = tables.tree_facts(m).expect("tree_facts");
+            let (tdl, tdr) = tables.tree_distances(m).expect("tree_distances");
+            assert_eq!((tdl, tdr), (dl, dr), "{label}: tree_distances disagrees with tree_facts on single pose");
             let (l, r) = split.factors(m);
             let pl = split.path(&l);
             let pr = split.path(&r);
@@ -1064,6 +1152,12 @@ fn first_branch_and_height_do_not_identify_parent() {
             for j in i..poses.len() {
                 let rel = matmul(&ti, &poses[j]);
                 let (dl_ij, dr_ij, _, _) = tables.tree_facts(&rel).expect("tree_facts(M_i^T M_j)");
+                let (tdl_ij, tdr_ij) = tables.tree_distances(&rel).expect("tree_distances(M_i^T M_j)");
+                assert_eq!(
+                    (tdl_ij, tdr_ij),
+                    (dl_ij, dr_ij),
+                    "{label}: tree_distances disagrees with tree_facts for pair ({i}, {j})"
+                );
                 let exact_dl = exact_tree::Splitting::distance(&paths_l[i], &paths_l[j]);
                 let exact_dr = exact_tree::Splitting::distance(&paths_r[i], &paths_r[j]);
                 assert_eq!(dl_ij, exact_dl, "{label}: left distance disagrees for pair ({i}, {j})");
@@ -1081,7 +1175,7 @@ fn first_branch_and_height_do_not_identify_parent() {
                 // Check wrong direction M_i * M_j^T on a sample to prove factor direction matters.
                 if i < j && j < 20 {
                     let wrong = matmul(&poses[i], &transpose(&poses[j]));
-                    let (wdl, wdr, _, _) = tables.tree_facts(&wrong).expect("tree_facts(M_i M_j^T)");
+                    let (wdl, wdr) = tables.tree_distances(&wrong).expect("tree_distances(M_i M_j^T)");
                     if wdl != exact_dl || wdr != exact_dr {
                         wrong_dir_diffs += 1;
                     }
@@ -1157,9 +1251,211 @@ fn first_branch_and_height_do_not_identify_parent() {
 
     let (mut total_pairs, mut total_wrong_dir) = check_all_pairs("short_word", &short_poses);
 
-    // 2. Also witness a height-4 pose sharing (first_branch, height=2) with TWO distinct height-2 vertices,
-    //    where one is its true height-2 ancestor (d=2, LCA=2) and the other is NOT (d=4, LCA=1):
-    //    EJ height-4 start: census scramble ia-k100-s7102 (100 twists -> 81 pieces at height 4).
+    // 1b. V1B-08: short one-piece witness with genuinely different deeper ancestry below the last step:
+    //     3-twist word [g1, g1^T, g2] on cap 0 (exact Cayley rotations fixing n_0, all admissible from solved)
+    //     moving ONE named piece `piece0` to two poses of equal height h >= 3 sharing the same first branch with
+    //     independent paths satisfying 1 <= LCA < h - 1.
+    //     Construct Z[phi] parameters near a 2-adic root of 1 + a^2 + b^2 = 0 (mod 2^6), which splits the
+    //     quaternion algebra at 2 and reaches heights h >= 4 on cap 0 directly.
+    let (deep_twists, deep_poses, deep_h, deep_lca) = {
+        use c600_jumble::twist::cayley_matrix;
+        let n0 = &s.ctx.model.poles[0];
+        let q5_zphi = |x: i64, y: i64| Q5::of(2 * x + y, y, 2); // x + y*phi
+        // Hensel-lift a in Z[phi] with 1 + a^2 + (2 + phi)^2 = 0 (mod 2^6):
+        // a_0 = 1 + phi, then lift bit-by-bit in Z[phi] / 2^6.
+        let mut ax = 1i64;
+        let mut ay = 1i64;
+        let (bx, by) = (2i64, 1i64);
+        for m in 2..6u32 {
+            // Compute (ax + ay*phi)^2 + (bx + by*phi)^2 + 1 in Z[phi]:
+            // (u + v*phi)^2 = (u^2 + v^2) + (2uv + v^2)*phi
+            let rx = ax * ax + ay * ay + bx * bx + by * by + 1;
+            let ry = 2 * ax * ay + ay * ay + 2 * bx * by + by * by;
+            let bit = 1i64 << (m + 1);
+            let qx = (rx / bit) & 1;
+            let qy = (ry / bit) & 1;
+            // In F_4 = Z[phi]/2, a = 1 + phi has inverse phi (since (1+phi)*phi = phi + 1 + phi = 1 mod 2).
+            // c = phi * (qx + qy*phi) = qy + (qx + qy)*phi (mod 2).
+            let cx = qy & 1;
+            let cy = (qx ^ qy) & 1;
+            ax += cx << m;
+            ay += cy << m;
+        }
+        let mut cands: Vec<(Twist, i64, i64)> = Vec::new();
+        for &(dax, day) in &[(0i64, 0i64), (4, 0), (0, 4), (4, 4), (8, 0), (0, 8), (8, 8)] {
+            for &(cx, cy) in &[(0i64, 0i64), (2, 0), (0, 2), (2, 2), (4, 0), (0, 4), (4, 4), (4, 2)] {
+                let omega = [q5_zphi(ax + dax, ay + day), q5_zphi(bx, by), q5_zphi(cx, cy)];
+                let m = cayley_matrix(n0, &omega, &s.ctx.model.nn);
+                let (dl, _, bl, _) = tables.tree_facts(&m).unwrap();
+                if dl >= 3 {
+                    let tw = Twist::new(&s.ctx, 0, m).expect("valid cap-0 Cayley twist");
+                    cands.push((tw, dl, bl));
+                }
+            }
+        }
+        let mut found = None;
+        'pair: for i in 0..cands.len() {
+            let (ref tw1, h1, b1) = cands[i];
+            for (tw2, h2, b2) in &cands[i + 1..] {
+                if *h2 != h1 || *b2 != b1 {
+                    continue;
+                }
+                let (d12, _) = tables.tree_distances(&matmul(&transpose(&tw1.matrix), &tw2.matrix)).unwrap();
+                let lca = (h1 + *h2 - d12) / 2;
+                if lca >= 1 && lca < h1 - 1 {
+                    let tw1_inv = Twist::new(&s.ctx, 0, transpose(&tw1.matrix)).expect("inverse cap-0 twist");
+                    found = Some((vec![tw1.clone(), tw1_inv, tw2.clone()], h1, lca));
+                    break 'pair;
+                }
+            }
+        }
+        let (twists, h, lca) = found.unwrap_or_else(|| {
+            panic!(
+                "no 3-twist cap-0 witness found; cands={} heights={:?}",
+                cands.len(),
+                cands.iter().map(|(_, h, b)| (*h, *b)).collect::<Vec<_>>()
+            )
+        });
+        let mut st = State::new(None);
+        let mut poses = vec![identity4()];
+        for tw in &twists {
+            let out = st.apply(&s.ctx, tw, None, &[]).expect("engine");
+            assert_eq!(out.status, Status::Admissible);
+            poses.push(st.pose_matrix(&s.ctx, st.pose_ids()[piece0]).clone());
+        }
+        (twists, poses, h, lca)
+    };
+    assert_eq!(deep_twists.len(), 3);
+    assert_eq!(deep_poses[0], deep_poses[2], "middle step returns piece0 to solved");
+    let w1_path = split.path(&split.factors(&deep_poses[1]).0);
+    let w2_path = split.path(&split.factors(&deep_poses[3]).0);
+    assert_eq!(w1_path.len() as i64, deep_h);
+    assert_eq!(w2_path.len() as i64, deep_h);
+    assert_eq!(w1_path[0], w2_path[0], "w1 and w2 share the same first branch");
+    let lca_w1_w2 = exact_tree::Splitting::lca_depth(&w1_path, &w2_path);
+    assert_eq!(lca_w1_w2, deep_lca);
+    assert!(
+        lca_w1_w2 >= 1 && lca_w1_w2 < deep_h - 1,
+        "equal-height h={deep_h} poses must satisfy 1 <= LCA < h-1, got {lca_w1_w2}"
+    );
+    eprintln!(
+        "V1B-08 short deep witness (3 cap-0 Cayley twists): piece={piece0} h={deep_h} LCA={lca_w1_w2}"
+    );
+    let (p, wd) = check_all_pairs("short_deep_one_piece", &deep_poses);
+    total_pairs += p;
+    total_wrong_dir += wd;
+
+    // 2. Prescribed EJ starts: 500 twists with seeds 7301 (height 4) and 7303 (height 6).
+    let replay_ej = |seed: u32,
+                     fixture_rel: &str,
+                     expect_off: usize,
+                     expect_h2: i64,
+                     expect_h4: i64,
+                     expect_h6: i64,
+                     expect_max: i64|
+     -> State {
+        let path = repository().join(fixture_rel);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("missing EJ witness {fixture_rel}: {e}"));
+        let doc = json::parse(&bytes).expect("parse EJ witness json");
+        assert_eq!(doc.get("seed").and_then(Value::as_i64), Some(i64::from(seed)));
+        let pairs: Vec<(usize, usize)> = doc
+            .get("history")
+            .and_then(Value::as_array)
+            .expect("history array")
+            .iter()
+            .map(|entry| {
+                let pair = entry.as_array().expect("[cap, item]");
+                (pair[0].as_i64().unwrap() as usize, pair[1].as_i64().unwrap() as usize)
+            })
+            .collect();
+        assert_eq!(pairs.len(), 500);
+        // Verify witness pairs appear in order inside the exact Python census RNG stream for `seed`.
+        let mut rng = PyMt19937::new(seed);
+        let mut matched = 0usize;
+        let mut draws = 0usize;
+        while matched < pairs.len() {
+            let draw = rng.next_census_pair(&jumble_items);
+            draws += 1;
+            assert!(draws < 20_000, "seed {seed} witness pair {matched} not found in RNG stream");
+            if draw == pairs[matched] {
+                matched += 1;
+            }
+        }
+        let mut st = State::new(Some(s.menu.clone()));
+        for (step, &(c, item)) in pairs.iter().enumerate() {
+            let out = st.apply(&s.ctx, &s.letter(c, item).1, None, &[]).expect("engine");
+            assert_eq!(out.status, Status::Admissible, "EJ seed {seed} step {step} must be admissible");
+        }
+        assert_eq!(st.off_lattice_count(), expect_off, "EJ seed {seed} off-lattice count");
+        let heights = observe::heights(&s.ctx, &st).expect("observe::heights");
+        let hc = heights.get("height_counts").expect("height_counts");
+        assert_eq!(hc.get("n_2").and_then(Value::as_i64), Some(expect_h2), "EJ seed {seed} n_2");
+        assert_eq!(hc.get("n_4").and_then(Value::as_i64), Some(expect_h4), "EJ seed {seed} n_4");
+        assert_eq!(hc.get("n_6").and_then(Value::as_i64), Some(expect_h6), "EJ seed {seed} n_6");
+        assert_eq!(heights.get("max_left_height").and_then(Value::as_i64), Some(expect_max), "EJ seed {seed} max_h");
+        st
+    };
+
+    let ej4 = replay_ej(
+        7301,
+        "renderer/bridge/host/tests/fixtures/views/ej-7301.json",
+        122_499,
+        121_744,
+        755,
+        0,
+        4,
+    );
+    let mut ej4_sample: Vec<Mat4> = Vec::new();
+    let (mut e4_0, mut e4_2, mut e4_4) = (0, 0, 0);
+    for pid in 0..ej4.poses().len() {
+        let m = ej4.pose_matrix(&s.ctx, pid as u32).clone();
+        let d = tables.tree_distances(&m).unwrap().0;
+        let keep = match d {
+            0 if e4_0 < 4 => { e4_0 += 1; true }
+            2 if e4_2 < 10 => { e4_2 += 1; true }
+            4 if e4_4 < 10 => { e4_4 += 1; true }
+            _ => false,
+        };
+        if keep {
+            ej4_sample.push(m);
+        }
+    }
+    assert!(e4_4 > 0 && e4_2 > 0 && e4_0 > 0);
+    let (p, wd) = check_all_pairs("ej_7301_height4", &ej4_sample);
+    total_pairs += p;
+    total_wrong_dir += wd;
+
+    let ej6 = replay_ej(
+        7303,
+        "renderer/bridge/host/tests/fixtures/views/ej-7303.json",
+        120_259,
+        119_983,
+        189,
+        87,
+        6,
+    );
+    let mut ej6_sample: Vec<Mat4> = Vec::new();
+    let (mut e6_0, mut e6_2, mut e6_4, mut e6_6) = (0, 0, 0, 0);
+    for pid in 0..ej6.poses().len() {
+        let m = ej6.pose_matrix(&s.ctx, pid as u32).clone();
+        let d = tables.tree_distances(&m).unwrap().0;
+        let keep = match d {
+            0 if e6_0 < 4 => { e6_0 += 1; true }
+            2 if e6_2 < 8 => { e6_2 += 1; true }
+            4 if e6_4 < 8 => { e6_4 += 1; true }
+            6 if e6_6 < 8 => { e6_6 += 1; true }
+            _ => false,
+        };
+        if keep {
+            ej6_sample.push(m);
+        }
+    }
+    assert!(e6_6 > 0 && e6_4 > 0 && e6_2 > 0 && e6_0 > 0);
+    let (p, wd) = check_all_pairs("ej_7303_height6", &ej6_sample);
+    total_pairs += p;
+    total_wrong_dir += wd;
+
+    // 2b. Additional sample: census scramble ia-k100-s7102 (100 twists -> 81 pieces at height 4).
     let k100_bytes = std::fs::read(
         repository().join("research/jumbling/restoration/11-scramble-census/runs/round1/ia-k100-s7102.json"),
     )
@@ -1249,7 +1545,7 @@ fn first_branch_and_height_do_not_identify_parent() {
         total_wrong_dir += wd;
     }
 
-    // 5. EJ height-6 start: census scramble ia-k1000-s7103 (replay until height 6 is reached).
+    // 5. Additional sample: census scramble ia-k1000-s7103 (replay until height 6 is reached).
     let k1000_bytes = std::fs::read(
         repository().join("research/jumbling/restoration/11-scramble-census/runs/round1/ia-k1000-s7103.json"),
     )

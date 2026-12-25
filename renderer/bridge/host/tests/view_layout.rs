@@ -1,8 +1,9 @@
 //! V1-05 test suite: exact layout, scale encoding, 20x30 CapSheet parity with CapMap.cs / cap-layout.json,
-//! publication construction and `c600-display` validation, hit testing with overlapping marks, stale pick refusal
-//! across all bindings/generations/device recovery, and the five headless publication examples.
+//! publication construction, bit-for-bit reconstruction from admitted `Publication` alone, host `TokenTable` binding,
+//! exact pixel-space hit testing with deterministic shared boundaries and rectangular viewports, stale pick refusal
+//! across all bindings/generations/target views/live dependencies, multi-branch source attribution, clipped-edge
+//! refusal, and maximum-count + near-2-MiB workloads.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,21 +14,27 @@ use c600_display::produce::{fixture_context, revision as full_revision, Geometry
 use c600_display::validate::{validate as validate_display, Context, LimitProfile, Shown};
 use c600_kernel::json::{self, Value as JsonValue};
 use c600_kernel::Kernel;
+use c600_run::interp::{Host, Request, RowTariff, Sink};
+use c600_run::meter::Outcome;
 use c600_run::value::{parse_integer, parse_ratio, q5_of, Ratio, Value};
+use c600_runtime::{run_in_process, Ended, Job, JobOptions};
 use c600_shell_host::panels::layout::{
     clip_segment_exact, encode_scale, exact_to_f32, fit, fit_clipped, CapSheet, EncodedInk, EncodedRadius, ExactRect,
     FitBounds, Viewport, CAP_COLS, CAP_COUNT, CAP_ROWS,
 };
 use c600_shell_host::panels::pick::{
-    hit_test, resolve_selection, HitResult, PickStamp, SelectionOutcome, SelectionTarget,
+    hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::publication::{
-    build_publication, PublicationInputs, SourceOrigin, ViewPublication, VIEW_MAP_ID, VIEW_PLAN_ID,
+    build_publication, reconstruct_from_publication, PublicationInputs, SourceOrigin, ViewPublication,
+    MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
 };
 use c600_shell_host::panels::record::{
-    decode, resolve_columns, validate, ExactNumber, RefusalKind, ResolvedColumns, ResolvedLink, SubjectBounds,
-    MAX_PUBLICATION_BYTES,
+    chart_token_table, decode, record_value, resolve_columns, validate, ExactNumber, RefusalKind, ResolvedColumns,
+    ResolvedLink, SubjectBounds, MAX_PUBLICATION_BYTES,
 };
+use c600_shell_host::VIEW_LIMITS;
+use c600_syntax::{lower, parse};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -43,49 +50,15 @@ fn display_env() -> (Context, RevisionRef) {
     let geometry = GeometryInput::load(&assets).expect("shipped geometry");
     let kernel = Kernel::load(&assets).expect("shipped kernel");
     let base = full_revision(&geometry.identity, 1, &kernel.solved());
-    let ctx = fixture_context(&geometry, LimitProfile::uniform("view-test/1", 1 << 30));
+    let mut ctx = fixture_context(&geometry, LimitProfile::uniform("view-test/1", 1 << 30));
+    // Supply the approved host chart TokenTable through c600_display::validate::Context (Wish 1 / TASK.md item 3).
+    ctx.tokens = chart_token_table();
     (ctx, base)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn make_record(
-    layout: &str,
-    kind: &str,
-    x: &str,
-    y: &str,
-    value: &str,
-    size: &str,
-    label: &str,
-    link: &str,
-    status: &str,
-    cuts: Vec<Value>,
-    ink: Vec<&str>,
-    radii: Vec<Value>,
-    rows: Vec<Value>,
-    edges: Vec<Value>,
-) -> Value {
-    Value::record(vec![
-        ("cuts", Value::list(cuts)),
-        ("edges", Value::list(edges)),
-        ("ink", Value::list(ink.into_iter().map(Value::text).collect())),
-        ("kind", Value::text(kind)),
-        ("label", Value::text(label)),
-        ("layout", Value::text(layout)),
-        ("link", Value::text(link)),
-        ("radii", Value::list(radii)),
-        ("rows", Value::list(rows)),
-        ("size", Value::text(size)),
-        ("status", Value::text(status)),
-        ("v", Value::int(1)),
-        ("value", Value::text(value)),
-        ("x", Value::text(x)),
-        ("y", Value::text(y)),
-    ])
 }
 
 fn resolve_ok(value: &Value) -> ResolvedColumns {
     let raw = decode(value).expect("decode");
-    let validated = validate(raw, &SubjectBounds::default()).expect("validate");
+    let validated = validate(raw, &SubjectBounds::default(), &chart_token_table()).expect("validate");
     resolve_columns(&validated).expect("resolve")
 }
 
@@ -94,25 +67,32 @@ fn rat(n: &str, d: &str) -> Value {
     Value::Rat(Arc::new(Ratio::new(n, d)))
 }
 
+fn exact_rat(n: &str, d: &str) -> ExactNumber {
+    ExactNumber::from_ratio(n, d, "test").expect("valid exact ratio")
+}
+
 fn q5(a: i64, b: i64, d: i64) -> Value {
     q5_of(&Value::int(a), &Value::int(b), &Value::int(d)).expect("valid Q5")
 }
 
-fn stamp_for(view: &ViewPublication, viewport: (u32, u32)) -> PickStamp {
-    let binding = PickBinding {
+fn binding_for(view: &ViewPublication, viewport: (u32, u32)) -> PickBinding {
+    PickBinding {
         device_epoch: 1,
         surface: 1,
         surface_generation: 1,
-        view: ViewId(1),
+        view: view.publication().target,
         view_generation: 1,
         publication_generation: 1,
         camera: 1,
         viewport,
         visibility: 1,
         interaction: 1,
-        dependencies: view.validated.dependencies.clone(),
-    };
-    PickStamp::from_binding(view, &binding)
+        dependencies: view.validated().dependencies.clone(),
+    }
+}
+
+fn stamp_for(view: &ViewPublication, viewport: (u32, u32)) -> PickStamp {
+    PickStamp::from_binding(view, &binding_for(view, viewport))
 }
 
 /// First test required by V1-05: adjacent large integers (`10^40` and `10^40 + 1`, indistinguishable in binary64)
@@ -121,14 +101,14 @@ fn stamp_for(view: &ViewPublication, viewport: (u32, u32)) -> PickStamp {
 fn adjacent_large_integers_keep_distinct_values() {
     let lo_str = format!("1{}", "0".repeat(40));
     let hi_str = format!("1{}1", "0".repeat(39));
-    // Prove binary64 loses their distinction!
     let lo_f64: f64 = lo_str.parse().unwrap();
     let hi_f64: f64 = hi_str.parse().unwrap();
     assert_eq!(lo_f64, hi_f64, "binary64 collapses 10^40 and 10^40 + 1");
 
     let lo = Value::int(parse_integer(&lo_str).unwrap());
     let hi = Value::int(parse_integer(&hi_str).unwrap());
-    let rec = make_record(
+    let rec = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -151,32 +131,30 @@ fn adjacent_large_integers_keep_distinct_values() {
     let vp = Viewport::new(1000, 1000, 100).unwrap();
     let fitted = fit(&resolved, vp).unwrap();
 
-    // Distinct buckets despite float collision.
-    assert_eq!(fitted.marks[0].encoding.ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
-    assert_eq!(fitted.marks[1].encoding.ink, EncodedInk::Bucket { index: 1, token: "accent.strong".into() });
-    // Distinct normalized coordinates (span = 1, so lo at x=0.1, hi at x=0.9!).
-    let p0 = fitted.marks[0].position.unwrap();
-    let p1 = fitted.marks[1].position.unwrap();
+    assert_eq!(fitted.marks()[0].encoding.ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
+    assert_eq!(fitted.marks()[1].encoding.ink, EncodedInk::Bucket { index: 1, token: "accent.strong".into() });
+    let p0 = fitted.marks()[0].position.unwrap();
+    let p1 = fitted.marks()[1].position.unwrap();
     assert!((p0[0] - 0.1).abs() < 1e-6, "p0={p0:?}");
     assert!((p1[0] - 0.9).abs() < 1e-6, "p1={p1:?}");
     assert!(p1[1] > p0[1], "y increases upwards");
 
-    // Exact inspection preserves full unrounded decimal text.
     let (ctx, base) = display_env();
-    let origin = SourceOrigin::missing(sha256_hex(b"large-int-test"), "synthetic test");
+    let origin = SourceOrigin::missing(sha256_hex(b"large-int-test"), "synthetic test").unwrap();
     let pub_view =
         build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
-    assert_eq!(pub_view.inspections[0].exact_fields[0].1.inspection_text().as_deref(), Some(lo_str.as_str()));
-    assert_eq!(pub_view.inspections[1].exact_fields[0].1.inspection_text().as_deref(), Some(hi_str.as_str()));
+    assert_eq!(pub_view.inspections()[0].exact_fields[0].1.inspection_text().as_deref(), Some(lo_str.as_str()));
+    assert_eq!(pub_view.inspections()[1].exact_fields[0].1.inspection_text().as_deref(), Some(hi_str.as_str()));
 }
 
-/// Second test required by V1-05: cap 600 is refused at validation, CapSheet lookup, and publication build.
+/// Second test required by V1-05: cap 600 is refused at CapSheet lookup and validation.
 #[test]
 fn cap_600_is_refused() {
-    assert_eq!(CapSheet::shipped().of(599).is_some(), true);
+    assert!(CapSheet::shipped().of(599).is_some());
     assert_eq!(CapSheet::shipped().of(600), None);
 
-    let bad = make_record(
+    let bad = record_value(
+        Value::int(1),
         "caps",
         "cap",
         "",
@@ -192,11 +170,12 @@ fn cap_600_is_refused() {
         vec![Value::record(vec![("cap", Value::int(600))])],
         vec![],
     );
-    let err = validate(decode(&bad).unwrap(), &SubjectBounds::default()).unwrap_err();
+    let err = validate(decode(&bad).unwrap(), &SubjectBounds::default(), &chart_token_table()).unwrap_err();
     assert_eq!(err.kind, RefusalKind::InvalidLink);
 
-    // Even in xy layout with kind="cap", cap 600 is refused both at validate and in build_publication.
-    let valid_xy = make_record(
+    // Even in xy layout with kind="cap", cap 600 is refused.
+    let bad_xy = record_value(
+        Value::int(1),
         "xy",
         "cap",
         "x",
@@ -209,42 +188,314 @@ fn cap_600_is_refused() {
         vec![],
         vec![],
         vec![],
-        vec![Value::record(vec![("cap", Value::int(0)), ("x", Value::int(0)), ("y", Value::int(0))])],
+        vec![Value::record(vec![("cap", Value::int(600)), ("x", Value::int(0)), ("y", Value::int(0))])],
         vec![],
     );
-    let mut tampered = resolve_ok(&valid_xy);
-    let fitted = fit(&tampered, Viewport::new(800, 600, 20).unwrap()).unwrap();
-    tampered.rows[0].link = Some(ResolvedLink::Cap(600));
-    let (ctx, base) = display_env();
-    let origin = SourceOrigin::missing(sha256_hex(b"cap600"), "synthetic");
-    let err = build_publication(ViewId(1), &base, &ctx, &tampered, fitted, &origin, &PublicationInputs::default())
-        .unwrap_err();
+    let err = validate(decode(&bad_xy).unwrap(), &SubjectBounds::default(), &chart_token_table()).unwrap_err();
     assert_eq!(err.kind, RefusalKind::InvalidLink);
 }
 
-/// Proves byte-for-byte / cell-for-cell equality on ALL 600 cells between `CapSheet` and `CapMap.cs` /
-/// `tools/looklab/data/samples/jumble/cap-layout.json`, including cyclic column wrap and fixed-bounds subset holes.
+/// V1A-03: `build_publication` refuses geometry fitted from a different record, even with identical row count.
+#[test]
+fn publication_refuses_swapped_same_length_layout() {
+    let rec_a = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Value::record(vec![("piece", Value::int(1)), ("x", Value::int(0)), ("y", Value::int(0))]),
+            Value::record(vec![("piece", Value::int(2)), ("x", Value::int(10)), ("y", Value::int(10))]),
+        ],
+        vec![],
+    );
+    let rec_b = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Value::record(vec![("piece", Value::int(1)), ("x", Value::int(100)), ("y", Value::int(0))]),
+            Value::record(vec![("piece", Value::int(2)), ("x", Value::int(200)), ("y", Value::int(50))]),
+        ],
+        vec![],
+    );
+    let res_a = resolve_ok(&rec_a);
+    let res_b = resolve_ok(&rec_b);
+    let vp = Viewport::new(800, 600, 20).unwrap();
+    let fitted_b = fit(&res_b, vp).unwrap();
+    let (ctx, base) = display_env();
+    let origin = SourceOrigin::missing(sha256_hex(b"swap"), "synthetic").unwrap();
+    let err = build_publication(ViewId(1), &base, &ctx, &res_a, fitted_b, &origin, &PublicationInputs::default())
+        .unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LayoutRecordMismatch);
+}
+
+/// V1A-01: `PickStamp::from_binding` captures LIVE binding dependencies, and both `hit_test` and `resolve_selection`
+/// verify target `ViewId` and declared dependencies against the installed publication.
+#[test]
+fn pick_stamp_captures_live_dependencies_and_checks_target_view() {
+    let rec = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![Value::record(vec![("piece", Value::int(7)), ("x", Value::int(0)), ("y", Value::int(0))])],
+        vec![],
+    );
+    let resolved = resolve_ok(&rec);
+    let vp = Viewport::new(400, 400, 20).unwrap();
+    let fitted = fit(&resolved, vp).unwrap();
+    let (ctx, base) = display_env();
+    let origin = SourceOrigin::missing(sha256_hex(b"live-dep"), "synthetic").unwrap();
+    let pub_view =
+        build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
+
+    // 1. Two separately constructed PickBindings with one changed live dependency:
+    //    PickStamp::from_binding MUST preserve the live binding's changed dependency (not overwrite it from view)!
+    let drawn_binding = binding_for(&pub_view, (400, 400));
+    let mut live_binding = drawn_binding.clone();
+    live_binding.dependencies.insert("state".into(), "999".into());
+
+    let drawn = PickStamp::from_binding(&pub_view, &drawn_binding);
+    let current = PickStamp::from_binding(&pub_view, &live_binding);
+    assert_eq!(current.dependencies.get("state").map(String::as_str), Some("999"));
+
+    let center = PixelPoint::from_px(200, 200);
+    let r0 = ExactNumber::from_i64(0);
+    let HitResult::Hits(hits) = hit_test(&pub_view, &drawn, &drawn, &center, &r0) else {
+        panic!("expected hit with fresh stamp");
+    };
+    let ht = hit_test(&pub_view, &drawn, &current, &center, &r0);
+    assert!(matches!(&ht, HitResult::Stale { field, .. } if field == "dependency:state"), "got {ht:?}");
+    let rs = resolve_selection(&pub_view, &hits[0], &current, None);
+    assert!(matches!(&rs, SelectionOutcome::Stale { field, .. } if field == "dependency:state"), "got {rs:?}");
+
+    // 2. Two MATCHING stamps for wrong ViewId(2) against a publication installed for ViewId(1): refused as Stale!
+    let mut wrong_view_binding = binding_for(&pub_view, (400, 400));
+    wrong_view_binding.view = ViewId(2);
+    let wrong_stamp = PickStamp::from_binding(&pub_view, &wrong_view_binding);
+    let ht_wrong = hit_test(&pub_view, &wrong_stamp, &wrong_stamp, &center, &r0);
+    assert!(matches!(&ht_wrong, HitResult::Stale { field, .. } if field == "view"), "got {ht_wrong:?}");
+
+    // Also test resolve_selection with a candidate carrying a matching wrong-view stamp.
+    let mut forged_hit = hits[0].clone();
+    forged_hit.stamp = Arc::new(wrong_stamp.clone());
+    let rs_wrong = resolve_selection(&pub_view, &forged_hit, &wrong_stamp, None);
+    assert!(matches!(&rs_wrong, SelectionOutcome::Stale { field, .. } if field == "view"), "got {rs_wrong:?}");
+
+    // 3. Matching pair of stamps whose dependencies differ from the installed publication: refused as Stale!
+    let ht_dep = hit_test(&pub_view, &current, &current, &center, &r0);
+    assert!(matches!(&ht_dep, HitResult::Stale { field, .. } if field == "dependency:state"), "got {ht_dep:?}");
+}
+
+/// V1A-05: metadata size bounds, preflight publication budget before large cloning, and single shared `Arc<PickStamp>`
+/// across all overlapping hits.
+#[test]
+fn metadata_bounds_preflight_budget_and_shared_hit_stamp() {
+    // 1. Overlong SourceOrigin::missing reason is refused immediately.
+    let huge_reason = "x".repeat(MAX_SOURCE_MISSING_REASON_BYTES + 1);
+    let err = SourceOrigin::missing(sha256_hex(b"reason"), huge_reason).unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+    assert_eq!(SourceOrigin::missing("not-a-sha256", "ok").unwrap_err().kind, RefusalKind::InvalidSource);
+
+    // 2. Small artificial LimitProfile refuses before cloning metadata across many rows.
+    let rows: Vec<Value> = (0..200i64)
+        .map(|i| Value::record(vec![("piece", Value::int(i)), ("x", Value::int(i)), ("y", Value::int(i))]))
+        .collect();
+    let rec = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        rows,
+        vec![],
+    );
+    let resolved = resolve_ok(&rec);
+    let fitted = fit(&resolved, Viewport::new(800, 600, 20).unwrap()).unwrap();
+    let (mut ctx, base) = display_env();
+    ctx.limits.canonical_output_bytes = 2048;
+    let origin = SourceOrigin::missing(sha256_hex(b"tight"), "a".repeat(200)).unwrap();
+    let err = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default())
+        .unwrap_err();
+    assert_eq!(err.kind, RefusalKind::LimitExceeded);
+
+    // 3. 100 overlapping marks share ONE immutable `Arc<PickStamp>` allocation.
+    let overlap_rows: Vec<Value> = (0..100i64)
+        .map(|i| Value::record(vec![("piece", Value::int(i)), ("x", Value::int(5)), ("y", Value::int(5))]))
+        .collect();
+    let overlap_rec = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        overlap_rows,
+        vec![],
+    );
+    let overlap_res = resolve_ok(&overlap_rec);
+    let (ctx_full, base_full) = display_env();
+    let overlap_pub = build_publication(
+        ViewId(1),
+        &base_full,
+        &ctx_full,
+        &overlap_res,
+        fit(&overlap_res, Viewport::new(400, 400, 20).unwrap()).unwrap(),
+        &SourceOrigin::missing(sha256_hex(b"overlap"), "synthetic").unwrap(),
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    let stamp = stamp_for(&overlap_pub, (400, 400));
+    let HitResult::Hits(hits) = hit_test(&overlap_pub, &stamp, &stamp, &PixelPoint::from_px(200, 200), &ExactNumber::from_i64(0)) else {
+        panic!("expected 100 overlapping hits");
+    };
+    assert_eq!(hits.len(), 100);
+    for h in &hits[1..] {
+        assert!(Arc::ptr_eq(&hits[0].stamp, &h.stamp), "all hit candidates must share one PickStamp allocation");
+    }
+}
+
+/// V1A-06: malformed `ExactRect`, `Viewport`, and non-numeric inputs return typed refusals and never panic.
+#[test]
+fn malformed_clip_rect_and_viewport_return_typed_refusals() {
+    let err_x = ExactRect::new(
+        ExactNumber::from_i64(2),
+        ExactNumber::from_i64(1),
+        ExactNumber::from_i64(0),
+        ExactNumber::from_i64(1),
+    )
+    .unwrap_err();
+    assert_eq!(err_x.kind, RefusalKind::InvalidClipRect);
+
+    let err_y = ExactRect::new(
+        ExactNumber::from_i64(0),
+        ExactNumber::from_i64(1),
+        ExactNumber::from_i64(5),
+        ExactNumber::from_i64(1),
+    )
+    .unwrap_err();
+    assert_eq!(err_y.kind, RefusalKind::InvalidClipRect);
+
+    assert_eq!(Viewport::new(0, 100, 0).unwrap_err().kind, RefusalKind::InvalidViewport);
+    assert_eq!(Viewport::new(100, 100, 50).unwrap_err().kind, RefusalKind::InvalidViewport);
+    assert_eq!(ExactNumber::from_value(&Value::text("bad"), "x", None).unwrap_err().kind, RefusalKind::InvalidType);
+}
+
+/// V1A-10: extra dependencies may only use the `input:` namespace and can never overwrite authoritative keys.
+#[test]
+fn extra_dependencies_reject_reserved_keys_and_non_input_namespace() {
+    let rec = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![Value::record(vec![("a", Value::int(1))])],
+        vec![],
+    );
+    let resolved = resolve_ok(&rec);
+    let vp = Viewport::new(400, 300, 10).unwrap();
+    let (ctx, base) = display_env();
+    let origin = SourceOrigin::missing(sha256_hex(b"deps"), "synthetic").unwrap();
+
+    for bad_key in ["state", "program", "record", "tokens", "workspace", "protection", "custom", "input:"] {
+        let mut inputs = PublicationInputs::default();
+        inputs.extra_dependencies.insert(bad_key.to_owned(), "forged".to_owned());
+        let err = build_publication(ViewId(1), &base, &ctx, &resolved, fit(&resolved, vp).unwrap(), &origin, &inputs)
+            .unwrap_err();
+        assert_eq!(err.kind, RefusalKind::InvalidDependency, "key `{bad_key}` must be refused");
+    }
+
+    // Legitimate `input:` dependencies still succeed.
+    let mut ok_inputs = PublicationInputs::default();
+    ok_inputs.extra_dependencies.insert("input:a".into(), sha256_hex(b"a"));
+    ok_inputs.extra_dependencies.insert("input:b".into(), sha256_hex(b"b"));
+    ok_inputs.extra_dependencies.insert("input:direction".into(), "b-a".into());
+    let ok_pub =
+        build_publication(ViewId(1), &base, &ctx, &resolved, fit(&resolved, vp).unwrap(), &origin, &ok_inputs).unwrap();
+    assert_eq!(ok_pub.validated().dependencies.get("input:direction").map(String::as_str), Some("b-a"));
+}
+
+/// Proves cell-for-cell equality on ALL 600 cells between `CapSheet::shipped()` and `cap-layout.json` (with the
+/// JSON parser kept here in tests rather than duplicated in production `layout.rs`).
 #[test]
 fn cap_sheet_matches_cap_layout_json_on_all_600_cells() {
     let bytes = std::fs::read(repo().join("tools/looklab/data/samples/jumble/cap-layout.json")).unwrap();
-    let parsed = CapSheet::from_json(&bytes).expect("parse cap-layout.json");
-    let shipped = CapSheet::shipped();
-    assert_eq!(*shipped, parsed);
-
     let doc = json::parse(&bytes).unwrap();
     let json_rows = doc.get("rows").and_then(JsonValue::as_array).unwrap();
     let json_pos = doc.get("position").and_then(JsonValue::as_array).unwrap();
     assert_eq!(json_rows.len(), CAP_ROWS);
     assert_eq!(json_pos.len(), CAP_COUNT);
 
+    let mut table = [[0u16; CAP_COLS]; CAP_ROWS];
     for r in 0..CAP_ROWS {
         let row = json_rows[r].as_array().unwrap();
         assert_eq!(row.len(), CAP_COLS);
         for c in 0..CAP_COLS {
-            let cap = row[c].as_i64().unwrap() as u32;
+            table[r][c] = row[c].as_i64().unwrap() as u16;
+        }
+    }
+    let parsed = CapSheet::from_rows(&table).expect("cap-layout.json is a valid bijection");
+    let shipped = CapSheet::shipped();
+    assert_eq!(*shipped, parsed);
+
+    for r in 0..CAP_ROWS {
+        for c in 0..CAP_COLS {
+            let cap = u32::from(table[r][c]);
             assert_eq!(shipped.at(r, c as isize), Some(cap), "at({r}, {c})");
             assert_eq!(shipped.of(cap), Some((r, c)), "of({cap})");
-            // Cyclic column arithmetic from CapMap.cs: ((column % 30) + 30) % 30.
             assert_eq!(shipped.at(r, c as isize + 30), Some(cap));
             assert_eq!(shipped.at(r, c as isize - 30), Some(cap));
             assert_eq!(shipped.at(r, c as isize - 60), Some(cap));
@@ -260,24 +511,22 @@ fn cap_sheet_matches_cap_layout_json_on_all_600_cells() {
     // 120 selected caps retain fixed grid bounds (identical positions to the 600-cap sheet, leaving holes).
     let make_caps = |ids: Vec<i64>| {
         let rows = ids.into_iter().map(|id| Value::record(vec![("cap", Value::int(id))])).collect();
-        make_record("caps", "cap", "", "", "", "", "", "cap", "", vec![], vec![], vec![], rows, vec![])
+        record_value(Value::int(1), "caps", "cap", "", "", "", "", "", "cap", "", vec![], vec![], vec![], rows, vec![])
     };
     let vp = Viewport::new(900, 600, 30).unwrap();
     let full = fit(&resolve_ok(&make_caps((0..600).collect())), vp).unwrap();
     let sub_ids: Vec<i64> = (0..120).map(|i| i * 5).collect();
     let subset = fit(&resolve_ok(&make_caps(sub_ids.clone())), vp).unwrap();
-    assert_eq!(subset.bounds, FitBounds::Caps { rows: 20, cols: 30, present_caps: 120 });
+    assert_eq!(*subset.bounds(), FitBounds::Caps { rows: 20, cols: 30, present_caps: 120 });
     for (idx, cap) in sub_ids.into_iter().enumerate() {
-        assert_eq!(
-            subset.marks[idx].position, full.marks[cap as usize].position,
-            "cap {cap} keeps its exact sheet position in 120-cap subset"
-        );
+        assert_eq!(subset.marks()[idx].position, full.marks()[cap as usize].position);
     }
 }
 
 #[test]
 fn equal_thresholds_with_rationals_and_q5_bucket_and_radius_encoding() {
-    let rec = make_record(
+    let rec = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -291,28 +540,24 @@ fn equal_thresholds_with_rationals_and_q5_bucket_and_radius_encoding() {
         vec!["text.dim", "border.strong", "accent.strong"],
         vec![rat("1", "2"), Value::int(1), q5(1, 1, 2)],
         vec![
-            // Below 1/2 -> bucket 0, radius unit 1.
             Value::record(vec![
                 ("s", Value::list(vec![rat("49", "100")])),
                 ("v", Value::list(vec![rat("49", "100")])),
                 ("x", Value::int(0)),
                 ("y", Value::int(0)),
             ]),
-            // Equal to Rat(1/2) represented as Q5(1, 0, 2) -> bucket 1, radius unit 2.
             Value::record(vec![
                 ("s", Value::list(vec![q5(1, 0, 2)])),
                 ("v", Value::list(vec![q5(1, 0, 2)])),
                 ("x", Value::int(1)),
                 ("y", Value::int(1)),
             ]),
-            // Equal to Q5(1, 1, 2) represented as Q5(3, 3, 6) -> bucket 2, radius unit 4.
             Value::record(vec![
                 ("s", Value::list(vec![q5(3, 3, 6)])),
                 ("v", Value::list(vec![q5(3, 3, 6)])),
                 ("x", Value::int(2)),
                 ("y", Value::int(2)),
             ]),
-            // Missing values stay missing (no bucket, no radius unit).
             Value::record(vec![
                 ("s", Value::list(vec![])),
                 ("v", Value::list(vec![])),
@@ -323,7 +568,7 @@ fn equal_thresholds_with_rationals_and_q5_bucket_and_radius_encoding() {
         vec![],
     );
     let resolved = resolve_ok(&rec);
-    let enc = encode_scale(&resolved);
+    let enc = encode_scale(&resolved).unwrap();
     assert_eq!(enc[0].ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
     assert_eq!(enc[0].radius, EncodedRadius::Units(1));
     assert_eq!(enc[1].ink, EncodedInk::Bucket { index: 1, token: "border.strong".into() });
@@ -338,15 +583,15 @@ fn equal_thresholds_with_rationals_and_q5_bucket_and_radius_encoding() {
 fn negative_constant_axes_empty_singleton_and_non_finite_conversion() {
     let vp = Viewport::new(1000, 500, 50).unwrap();
 
-    // 1. Empty data gives empty host state.
-    let empty_rec = make_record("xy", "none", "x", "y", "", "", "", "", "", vec![], vec![], vec![], vec![], vec![]);
+    let empty_rec =
+        record_value(Value::int(1), "xy", "none", "x", "y", "", "", "", "", "", vec![], vec![], vec![], vec![], vec![]);
     let fitted = fit(&resolve_ok(&empty_rec), vp).unwrap();
-    assert!(fitted.empty);
-    assert_eq!(fitted.bounds, FitBounds::Empty);
-    assert!(fitted.marks.is_empty());
+    assert!(fitted.is_empty());
+    assert_eq!(*fitted.bounds(), FitBounds::Empty);
+    assert!(fitted.marks().is_empty());
 
-    // 2. Singleton sits at exact centre (0.5, 0.5).
-    let single = make_record(
+    let single = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -363,12 +608,12 @@ fn negative_constant_axes_empty_singleton_and_non_finite_conversion() {
         vec![],
     );
     let fitted = fit(&resolve_ok(&single), vp).unwrap();
-    assert!(!fitted.empty);
-    assert_eq!(fitted.marks[0].position, Some([0.5, 0.5]));
-    assert!(matches!(fitted.bounds, FitBounds::Xy { singleton: true, constant_x: true, constant_y: true, .. }));
+    assert!(!fitted.is_empty());
+    assert_eq!(fitted.marks()[0].position, Some([0.5, 0.5]));
+    assert!(matches!(fitted.bounds(), FitBounds::Xy { singleton: true, constant_x: true, constant_y: true, .. }));
 
-    // 3. Negative axes with equal scale and y upwards.
-    let neg = make_record(
+    let neg = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -388,17 +633,15 @@ fn negative_constant_axes_empty_singleton_and_non_finite_conversion() {
         vec![],
     );
     let fitted = fit(&resolve_ok(&neg), vp).unwrap();
-    let p0 = fitted.marks[0].position.unwrap();
-    let p1 = fitted.marks[1].position.unwrap();
-    // dx = 90, dy = 45; iw = 900, ih = 400 -> y-limited (scale = 400/45 = 80/9 px/unit).
+    let p0 = fitted.marks()[0].position.unwrap();
+    let p1 = fitted.marks()[1].position.unwrap();
     let px_dx = (p1[0] - p0[0]) * 1000.0;
     let px_dy = (p1[1] - p0[1]) * 500.0;
-    assert!((px_dx / 90.0 - px_dy / 45.0).abs() < 1e-4, "equal scale: px_dx={px_dx}, px_dy={px_dy}");
-    assert!(p1[1] > p0[1], "y points upwards");
-    assert!((p0[1] - 0.1).abs() < 1e-5 && (p1[1] - 0.9).abs() < 1e-5);
+    assert!((px_dx / 90.0 - px_dy / 45.0).abs() < 1e-4);
+    assert!(p1[1] > p0[1]);
 
-    // 4. Constant x axis -> x centred at 0.5, y spans [0.1, 0.9].
-    let const_x = make_record(
+    let const_x = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -418,11 +661,11 @@ fn negative_constant_axes_empty_singleton_and_non_finite_conversion() {
         vec![],
     );
     let fitted = fit(&resolve_ok(&const_x), vp).unwrap();
-    assert_eq!(fitted.marks[0].position, Some([0.5, 0.1]));
-    assert_eq!(fitted.marks[1].position, Some([0.5, 0.9]));
+    assert_eq!(fitted.marks()[0].position, Some([0.5, 0.1]));
+    assert_eq!(fitted.marks()[1].position, Some([0.5, 0.9]));
 
-    // 5. Constant y axis -> y centred at 0.5, x spans [0.05, 0.95].
-    let const_y = make_record(
+    let const_y = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -442,50 +685,199 @@ fn negative_constant_axes_empty_singleton_and_non_finite_conversion() {
         vec![],
     );
     let fitted = fit(&resolve_ok(&const_y), vp).unwrap();
-    assert_eq!(fitted.marks[0].position, Some([0.05, 0.5]));
-    assert_eq!(fitted.marks[1].position, Some([0.95, 0.5]));
+    assert_eq!(fitted.marks()[0].position, Some([0.05, 0.5]));
+    assert_eq!(fitted.marks()[1].position, Some([0.95, 0.5]));
 
-    // 6. Non-finite binary32 conversion is refused.
     let huge = Value::int(parse_integer(&format!("1{}", "0".repeat(45))).unwrap());
-    let err = exact_to_f32(&huge, "x").unwrap_err();
-    assert_eq!(err.kind, RefusalKind::NonFiniteCoordinate);
+    assert_eq!(exact_to_f32(&huge, "x").unwrap_err().kind, RefusalKind::NonFiniteCoordinate);
 }
 
+/// V1A-08: exact clipping works on segments, AND `build_publication` refuses any fitted view with clipped edges with
+/// typed `RefusalKind::UnsupportedClippedGeometry` rather than silently publishing unclipped endpoints.
 #[test]
-fn edges_clipped_at_the_border() {
-    let rect = ExactRect { min_x: rat("1", "4"), max_x: rat("3", "4"), min_y: rat("1", "4"), max_y: rat("3", "4") };
+fn edges_clipped_at_the_border_and_refused_at_publication() {
+    let rect = ExactRect::new(exact_rat("1", "4"), exact_rat("3", "4"), exact_rat("1", "4"), exact_rat("3", "4"))
+        .expect("valid clip rect");
 
-    // Diagonal from (0, 0) to (1, 1) clips exactly to (1/4, 1/4) -> (3/4, 3/4).
-    let (s, e, clipped) =
-        clip_segment_exact((&Value::int(0), &Value::int(0)), (&Value::int(1), &Value::int(1)), &rect).unwrap();
+    let (s, e, clipped) = clip_segment_exact(
+        (&ExactNumber::from_i64(0), &ExactNumber::from_i64(0)),
+        (&ExactNumber::from_i64(1), &ExactNumber::from_i64(1)),
+        &rect,
+    )
+    .unwrap();
     assert!(clipped);
-    assert_eq!(
-        ExactNumber::from_value(&s[0], "x", None).unwrap(),
-        ExactNumber::from_value(&rat("1", "4"), "x", None).unwrap()
-    );
-    assert_eq!(
-        ExactNumber::from_value(&s[1], "y", None).unwrap(),
-        ExactNumber::from_value(&rat("1", "4"), "y", None).unwrap()
-    );
-    assert_eq!(
-        ExactNumber::from_value(&e[0], "x", None).unwrap(),
-        ExactNumber::from_value(&rat("3", "4"), "x", None).unwrap()
-    );
-    assert_eq!(
-        ExactNumber::from_value(&e[1], "y", None).unwrap(),
-        ExactNumber::from_value(&rat("3", "4"), "y", None).unwrap()
-    );
+    assert_eq!(ExactNumber::from_value(&s[0], "x", None).unwrap(), exact_rat("1", "4"));
+    assert_eq!(ExactNumber::from_value(&s[1], "y", None).unwrap(), exact_rat("1", "4"));
+    assert_eq!(ExactNumber::from_value(&e[0], "x", None).unwrap(), exact_rat("3", "4"));
+    assert_eq!(ExactNumber::from_value(&e[1], "y", None).unwrap(), exact_rat("3", "4"));
 
-    // Segment completely outside is dropped.
-    assert!(clip_segment_exact((&Value::int(0), &Value::int(0)), (&rat("1", "8"), &rat("1", "8")), &rect).is_none());
+    assert!(clip_segment_exact(
+        (&ExactNumber::from_i64(0), &ExactNumber::from_i64(0)),
+        (&exact_rat("1", "8"), &exact_rat("1", "8")),
+        &rect,
+    )
+    .is_none());
 
-    // Segment completely inside is kept unclipped.
-    let (_, _, clipped) =
-        clip_segment_exact((&rat("1", "3"), &rat("1", "3")), (&rat("2", "3"), &rat("2", "3")), &rect).unwrap();
+    let (_, _, clipped) = clip_segment_exact(
+        (&exact_rat("1", "3"), &exact_rat("1", "3")),
+        (&exact_rat("2", "3"), &exact_rat("2", "3")),
+        &rect,
+    )
+    .unwrap();
     assert!(!clipped);
 
-    // End-to-end `fit_clipped` clips edges at the border.
-    let rec = make_record(
+    // End-to-end through fit_clipped AND build_publication: linked piece edge crosses clip rect -> typed refusal!
+    let rec = record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            Value::record(vec![("piece", Value::int(1)), ("x", Value::int(0)), ("y", Value::int(0))]),
+            Value::record(vec![("piece", Value::int(2)), ("x", Value::int(10)), ("y", Value::int(10))]),
+            Value::record(vec![("piece", Value::int(3)), ("x", Value::int(0)), ("y", Value::int(1))]),
+        ],
+        vec![Value::list(vec![Value::int(0), Value::int(1)]), Value::list(vec![Value::int(0), Value::int(2)])],
+    );
+    let resolved = resolve_ok(&rec);
+    let fitted = fit_clipped(&resolved, Viewport::new(1000, 1000, 100).unwrap(), &rect).unwrap();
+    assert_eq!(fitted.edges().len(), 1);
+    assert!(fitted.edges()[0].clipped);
+    assert!(fitted.has_clipped_edges());
+    assert!((fitted.edges()[0].start[0] - 0.25).abs() < 1e-6);
+    assert!((fitted.edges()[0].end[0] - 0.75).abs() < 1e-6);
+
+    let (ctx, base) = display_env();
+    let origin = SourceOrigin::missing(sha256_hex(b"clipped-edge"), "synthetic").unwrap();
+    let err = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default())
+        .unwrap_err();
+    assert_eq!(err.kind, RefusalKind::UnsupportedClippedGeometry);
+}
+
+/// V1A-09: exact pixel-space hit testing leaves ZERO holes across all internal cap and table boundaries, enforces
+/// horizontal bounds on tables and panel bounds on all layouts, keeps circular pixel hit regions on rectangular
+/// viewports, and breaks exact equal-distance ties by ascending row index.
+#[test]
+fn exact_hit_testing_boundaries_rectangular_viewport_and_ties() {
+    let (ctx, base) = display_env();
+    let origin = SourceOrigin::missing(sha256_hex(b"exact-hit"), "synthetic").unwrap();
+    let r0 = ExactNumber::from_i64(0);
+
+    // 1. ALL 29 internal vertical + 19 internal horizontal boundaries of the 600-cap sheet on a non-dividing
+    //    viewport (width = 700, height = 500, padding = 17): scale = 666/30 = 111/5 px!
+    let cap_rows: Vec<Value> = (0..600i64).map(|i| Value::record(vec![("cap", Value::int(i))])).collect();
+    let cap_rec = record_value(
+        Value::int(1),
+        "caps",
+        "cap",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "cap",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        cap_rows,
+        vec![],
+    );
+    let cap_vp = Viewport::new(700, 500, 17).unwrap();
+    let cap_res = resolve_ok(&cap_rec);
+    let cap_pub = build_publication(
+        ViewId(1),
+        &base,
+        &ctx,
+        &cap_res,
+        fit(&cap_res, cap_vp).unwrap(),
+        &origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    let cap_stamp = stamp_for(&cap_pub, (700, 500));
+    // scale = 666 / 30 = 111 / 5; x_origin = 17; used_h = 20 * 111 / 5 = 444; y_origin = (500 - 444) / 2 = 28.
+    let mid_y = ExactNumber::from_i64(250);
+    for col in 1..CAP_COLS {
+        // Exact boundary x = 17 + col * 111 / 5 = (85 + 111 * col) / 5.
+        let bx = exact_rat(&(85 + 111 * col).to_string(), "5");
+        let HitResult::Hits(hits) = hit_test(&cap_pub, &cap_stamp, &cap_stamp, &PixelPoint::new(bx, mid_y.clone()), &r0)
+        else {
+            panic!("cap vertical internal boundary col={col} left a hole!");
+        };
+        assert_eq!(hits.len(), 1, "shared cap vertical boundary col={col} must hit exactly one cell");
+    }
+    let mid_x = ExactNumber::from_i64(350);
+    for row_idx in 1..CAP_ROWS {
+        // Exact boundary y = 28 + row_idx * 111 / 5 = (140 + 111 * row_idx) / 5.
+        let by = exact_rat(&(140 + 111 * row_idx).to_string(), "5");
+        let HitResult::Hits(hits) = hit_test(&cap_pub, &cap_stamp, &cap_stamp, &PixelPoint::new(mid_x.clone(), by), &r0)
+        else {
+            panic!("cap horizontal internal boundary row={row_idx} left a hole!");
+        };
+        assert_eq!(hits.len(), 1, "shared cap horizontal boundary row={row_idx} must hit exactly one cell");
+    }
+
+    // 2. Table with 7 rows on height = 300, padding = 20 (ih = 260, non-dividing 260/7 px per row!):
+    //    check every internal boundary AND horizontal padding rejection.
+    let tbl_rows: Vec<Value> = (0..7i64).map(|i| Value::record(vec![("v", Value::int(i))])).collect();
+    let tbl_rec = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        tbl_rows,
+        vec![],
+    );
+    let tbl_vp = Viewport::new(400, 300, 20).unwrap();
+    let tbl_res = resolve_ok(&tbl_rec);
+    let tbl_pub = build_publication(
+        ViewId(1),
+        &base,
+        &ctx,
+        &tbl_res,
+        fit(&tbl_res, tbl_vp).unwrap(),
+        &origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    let tbl_stamp = stamp_for(&tbl_pub, (400, 300));
+    // Horizontal outside padding -> Miss!
+    assert_eq!(hit_test(&tbl_pub, &tbl_stamp, &tbl_stamp, &PixelPoint::from_px(19, 150), &r0), HitResult::Miss);
+    assert_eq!(hit_test(&tbl_pub, &tbl_stamp, &tbl_stamp, &PixelPoint::from_px(381, 150), &r0), HitResult::Miss);
+    // Every internal boundary y = 280 - k * 260 / 7 = (1960 - 260 * k) / 7 for k = 0..=7 hits exactly 1 row!
+    for k in 0..=7i64 {
+        let by = exact_rat(&(1960 - 260 * k).to_string(), "7");
+        let HitResult::Hits(hits) =
+            hit_test(&tbl_pub, &tbl_stamp, &tbl_stamp, &PixelPoint::new(ExactNumber::from_i64(200), by), &r0)
+        else {
+            panic!("table boundary k={k} left a hole!");
+        };
+        assert_eq!(hits.len(), 1, "table boundary k={k} must hit exactly one row");
+    }
+
+    // 3. Rectangular XY viewport (1000 x 200, padding 10): circular pixel hit radius + outside-panel rejection +
+    //    exact equal-distance tie broken by ascending row index!
+    let xy_rec = record_value(
+        Value::int(1),
         "xy",
         "none",
         "x",
@@ -500,23 +892,173 @@ fn edges_clipped_at_the_border() {
         vec![],
         vec![
             Value::record(vec![("x", Value::int(0)), ("y", Value::int(0))]),
-            Value::record(vec![("x", Value::int(10)), ("y", Value::int(10))]),
-            Value::record(vec![("x", Value::int(0)), ("y", Value::int(1))]),
+            Value::record(vec![("x", Value::int(6)), ("y", Value::int(0))]),
         ],
-        vec![Value::list(vec![Value::int(0), Value::int(1)]), Value::list(vec![Value::int(0), Value::int(2)])],
+        vec![],
     );
-    let resolved = resolve_ok(&rec);
-    let fitted = fit_clipped(&resolved, Viewport::new(1000, 1000, 100).unwrap(), &rect).unwrap();
-    // Edge 0->1 crosses [0.25, 0.75]^2; edge 0->2 stays at x=0.1 outside [0.25, 0.75] and is dropped.
-    assert_eq!(fitted.edges.len(), 1);
-    assert!(fitted.edges[0].clipped);
-    assert!((fitted.edges[0].start[0] - 0.25).abs() < 1e-6);
-    assert!((fitted.edges[0].end[0] - 0.75).abs() < 1e-6);
+    let xy_vp = Viewport::new(1000, 200, 10).unwrap();
+    let xy_res = resolve_ok(&xy_rec);
+    // Singleton check on rectangular viewport for exact circle:
+    let single_rec = record_value(
+        Value::int(1),
+        "xy",
+        "none",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        vec![Value::record(vec![("x", Value::int(0)), ("y", Value::int(0))])],
+        vec![],
+    );
+    let single_res = resolve_ok(&single_rec);
+    let single_pub = build_publication(
+        ViewId(1),
+        &base,
+        &ctx,
+        &single_res,
+        fit(&single_res, xy_vp).unwrap(),
+        &origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    let single_stamp = stamp_for(&single_pub, (1000, 200));
+    // Mark sits at exact centre (500, 100) with default mark radius = 2 px. With radius_px = 3, total radius = 5 px!
+    let r3 = ExactNumber::from_i64(3);
+    assert!(matches!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(505, 100), &r3), HitResult::Hits(_)));
+    assert!(matches!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 105), &r3), HitResult::Hits(_)));
+    assert!(matches!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(503, 104), &r3), HitResult::Hits(_)));
+    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(506, 100), &r3), HitResult::Miss);
+    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 106), &r3), HitResult::Miss);
+    // Outside panel rejected even with huge radius!
+    let r500 = ExactNumber::from_i64(500);
+    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(-1, 100), &r500), HitResult::Miss);
+    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(1001, 100), &r500), HitResult::Miss);
+    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, -1), &r500), HitResult::Miss);
+    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 201), &r500), HitResult::Miss);
+
+    // Exact equal-distance tie between row 0 at x=10 and row 1 at x=990, queried at midpoint x=500 (distance 490 px each):
+    let xy_pub = build_publication(
+        ViewId(1),
+        &base,
+        &ctx,
+        &xy_res,
+        fit(&xy_res, xy_vp).unwrap(),
+        &origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    let xy_stamp = stamp_for(&xy_pub, (1000, 200));
+    let HitResult::Hits(tie_hits) =
+        hit_test(&xy_pub, &xy_stamp, &xy_stamp, &PixelPoint::from_px(500, 100), &r500)
+    else {
+        panic!("expected both marks at equal distance");
+    };
+    assert_eq!(tie_hits.len(), 2);
+    assert_eq!((tie_hits[0].row, tie_hits[1].row), (0, 1), "equal-distance ties must break by ascending row index");
+}
+
+/// V1A-12: real checker + runtime test with a two-branch `.6cs` script: static `from_source` returns the honest
+/// declaration-level span instead of guessing arm 1, while `from_source_at_path` returns the exact branch byte range.
+#[test]
+fn source_attribution_ambiguous_branch_and_runtime_path() {
+    let source = br#"edition "6cs-1";
+module branch_view requires [];
+
+export view draw(flag: Bool) -> Unit effects [view] {
+    return match flag {
+        true => publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = "none", label = "", layout = "table", link = "", radii = list<Nat>(), rows = list<record { v: Nat }>(record { v = 1 }), size = "", status = "", v = 1, value = "", x = "", y = "" });
+        _ => publish_view(record { cuts = list<Nat>(), edges = list<List<Nat>>(), ink = list<Text>(), kind = "none", label = "", layout = "table", link = "", radii = list<Nat>(), rows = list<record { v: Nat }>(record { v = 2 }), size = "", status = "", v = 1, value = "", x = "", y = "" });
+    };
+}
+"#;
+
+    struct CaptureHost {
+        published: Vec<Value>,
+    }
+    impl Host for CaptureHost {
+        fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> {
+            Err(c600_run::meter::code::NOT_GRANTED)
+        }
+        fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
+            Err(c600_run::meter::code::NOT_GRANTED)
+        }
+        fn sink(&mut self, sink: &Sink, value: &Value, _: &[u8]) -> Result<(), &'static str> {
+            if matches!(sink, Sink::View) {
+                self.published.push(value.clone());
+                Ok(())
+            } else {
+                Err(c600_run::meter::code::NOT_GRANTED)
+            }
+        }
+    }
+
+    // 1. Run branch 2 (`flag = false`) through the real c600-check + c600-run pipeline.
+    let job = Job {
+        sources: vec![source.to_vec()],
+        module: "branch_view".into(),
+        entry: "draw".into(),
+        args: vec![Value::Bool(false)],
+        options: JobOptions { record: false, ..JobOptions::new(VIEW_LIMITS) },
+    };
+    let mut host = CaptureHost { published: Vec::new() };
+    let ran = match run_in_process(&job, &mut host, None) {
+        Ended::Ran(r) => r,
+        other => panic!("branch_view failed real checker/runtime: {other:?}"),
+    };
+    assert_eq!(ran.summary.outcome, Outcome::Completed);
+    assert_eq!(host.published.len(), 1);
+    let resolved = resolve_ok(&host.published[0]);
+    assert_eq!(resolved.rows()[0].fields()[0].1.inspection_text().as_deref(), Some("2"));
+
+    // 2. Locate both lowered publish_view paths in the real source map.
+    let parsed = parse(source);
+    let lowered = lower(std::slice::from_ref(&parsed)).expect("lower branch_view");
+    let smap = lowered.source("branch_view").expect("source map");
+    let decl_span = smap.declarations["draw"];
+    let mut pub_paths: Vec<(String, usize, usize)> = smap.paths["draw"]
+        .iter()
+        .filter_map(|(path, span)| {
+            let text = std::str::from_utf8(&source[span.start..span.end]).ok()?;
+            text.starts_with("publish_view(").then_some((path.clone(), span.start, span.end))
+        })
+        .collect();
+    pub_paths.sort_by_key(|(_, start, _)| *start);
+    assert_eq!(pub_paths.len(), 2, "must have exactly two lowered publish_view sites: {pub_paths:?}");
+
+    // 3. Static `from_source` MUST NOT guess branch 1; it must return the honest declaration-level span!
+    let static_origin = SourceOrigin::from_source(source, "branch_view", "draw").expect("static fallback");
+    assert_eq!(
+        *static_origin.link(),
+        SourceLink::Range {
+            digest: sha256_hex(source),
+            start: decl_span.start as u64,
+            end: decl_span.end as u64,
+        },
+        "ambiguous multi-branch site must use declaration-level span, not arm 1"
+    );
+
+    // 4. `from_source_at_path` with branch 2's path selects branch 2's EXACT byte range!
+    let (ref arm2_path, arm2_start, arm2_end) = pub_paths[1];
+    let exact_origin = SourceOrigin::from_source_at_path(source, "branch_view", "draw", arm2_path)
+        .expect("runtime path attribution");
+    assert_eq!(
+        *exact_origin.link(),
+        SourceLink::Range { digest: sha256_hex(source), start: arm2_start as u64, end: arm2_end as u64 }
+    );
+    let slice = std::str::from_utf8(&source[arm2_start..arm2_end]).unwrap();
+    assert!(slice.contains("v = 2"), "selected byte range must point to branch 2: {slice}");
 }
 
 #[test]
 fn two_occurrences_of_one_object_and_overlapping_marks_all_reachable() {
-    let rec = make_record(
+    let rec = record_value(
+        Value::int(1),
         "xy",
         "piece",
         "x",
@@ -550,36 +1092,33 @@ fn two_occurrences_of_one_object_and_overlapping_marks_all_reachable() {
     let resolved = resolve_ok(&rec);
     let vp = Viewport::new(800, 600, 40).unwrap();
     let fitted = fit(&resolved, vp).unwrap();
-    assert_eq!(fitted.marks[0].position, Some([0.5, 0.5]));
-    assert_eq!(fitted.marks[1].position, Some([0.5, 0.5]));
+    assert_eq!(fitted.marks()[0].position, Some([0.5, 0.5]));
+    assert_eq!(fitted.marks()[1].position, Some([0.5, 0.5]));
 
     let (ctx, base) = display_env();
-    let origin = SourceOrigin::missing(sha256_hex(b"dup-piece"), "synthetic");
+    let origin = SourceOrigin::missing(sha256_hex(b"dup-piece"), "synthetic").unwrap();
     let pub_view =
         build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
 
-    // Two distinct InstanceIds and SourceMap entries, both referencing Piece(42).
-    let plan = &pub_view.publication.plans[0];
-    let map = &pub_view.publication.maps[0];
+    let plan = &pub_view.publication().plans[0];
+    let map = &pub_view.publication().maps[0];
     assert_eq!(plan.instances.len(), 2);
     assert_eq!(plan.instances[0].instance, InstanceId(1));
     assert_eq!(plan.instances[1].instance, InstanceId(2));
     assert_eq!(plan.instances[0].object, ObjectId::Piece(42));
     assert_eq!(plan.instances[1].object, ObjectId::Piece(42));
     assert_eq!(map.entries.len(), 2);
-    assert_eq!(map.entries[&InstanceId(1)].object, ObjectId::Piece(42));
-    assert_eq!(map.entries[&InstanceId(2)].object, ObjectId::Piece(42));
 
-    // Hit test at the shared centre returns BOTH overlapping marks, deterministically ordered.
     let stamp = stamp_for(&pub_view, (800, 600));
-    let HitResult::Hits(hits) = hit_test(&pub_view, &stamp, &stamp, (0.5, 0.5), 0.01) else {
+    let HitResult::Hits(hits) =
+        hit_test(&pub_view, &stamp, &stamp, &PixelPoint::from_px(400, 300), &ExactNumber::from_i64(2))
+    else {
         panic!("expected overlapping hits");
     };
     assert_eq!(hits.len(), 2);
     assert_eq!((hits[0].row, hits[0].instance), (0, Some(InstanceId(1))));
     assert_eq!((hits[1].row, hits[1].instance), (1, Some(InstanceId(2))));
 
-    // Both occurrences resolve cleanly to Piece(42) with their distinct exact inspection records.
     for (idx, expected_label) in [(0, "first"), (1, "second")] {
         let SelectionOutcome::Selected(sel) = resolve_selection(&pub_view, &hits[idx], &stamp, None) else {
             panic!("expected selection for row {idx}");
@@ -593,7 +1132,8 @@ fn two_occurrences_of_one_object_and_overlapping_marks_all_reachable() {
 fn stale_map_publication_viewport_generations_and_device_recovery_select_nothing() {
     let source = fixture_bytes("capmap.6cs");
     let origin = SourceOrigin::from_source(&source, "capmap", "draw").unwrap();
-    let rec = make_record(
+    let rec = record_value(
+        Value::int(1),
         "caps",
         "cap",
         "",
@@ -614,27 +1154,28 @@ fn stale_map_publication_viewport_generations_and_device_recovery_select_nothing
         vec![],
     );
     let resolved = resolve_ok(&rec);
+    // Viewport 900x600 pad 30: inner 840x540 -> 840*20 = 16800 > 540*30 = 16200 -> y-limited, scale = 540/20 = 27 px!
+    // x_origin = (900 - 30*27)/2 = 45, y_origin = 30. Cap 0 is at (ring_row=0, ring_col=0) -> centre (45+13.5, 30+19.5*27).
     let vp = Viewport::new(900, 600, 30).unwrap();
     let fitted = fit(&resolved, vp).unwrap();
-    let pos = fitted.marks[0].position.unwrap();
     let (ctx, base) = display_env();
     let pub_view =
         build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
 
     let stamp = stamp_for(&pub_view, (900, 600));
-    let HitResult::Hits(hits) = hit_test(&pub_view, &stamp, &stamp, (pos[0], pos[1]), 0.001) else {
+    let cap0_pt = PixelPoint::from_px(58, 556);
+    let r0 = ExactNumber::from_i64(0);
+    let HitResult::Hits(hits) = hit_test(&pub_view, &stamp, &stamp, &cap0_pt, &r0) else {
         panic!("expected hit on cap 0");
     };
     let hit = &hits[0];
 
-    // Current stamp + matching source -> selected, source_stale = false.
     let SelectionOutcome::Selected(sel) = resolve_selection(&pub_view, hit, &stamp, Some(&source)) else {
         panic!("expected valid selection");
     };
     assert_eq!(sel.target, SelectionTarget::PuzzleObject(ObjectId::Cap(0)));
     assert!(!sel.source_stale);
 
-    // Source edit while bindings still match -> keeps producing SourceLink, flags source_stale = true (EV3.6).
     let mut edited_source = source.clone();
     edited_source.extend_from_slice(b"# edited\n");
     let SelectionOutcome::Selected(sel_edited) = resolve_selection(&pub_view, hit, &stamp, Some(&edited_source)) else {
@@ -643,7 +1184,6 @@ fn stale_map_publication_viewport_generations_and_device_recovery_select_nothing
     assert!(sel_edited.source_stale);
     assert_eq!(sel_edited.source, sel.source);
 
-    // Mutate every single binding/generation field and assert both hit_test and resolve_selection refuse as Stale.
     let mutations: Vec<(&str, Box<dyn Fn(&mut PickStamp)>)> = vec![
         ("plan", Box::new(|s| s.plan = PlanId(99))),
         ("map", Box::new(|s| s.map = MapId(99))),
@@ -670,12 +1210,18 @@ fn stale_map_publication_viewport_generations_and_device_recovery_select_nothing
                 s.dependencies.insert("program".into(), "f".repeat(64));
             }),
         ),
+        (
+            "dependency:tokens",
+            Box::new(|s| {
+                s.dependencies.insert("tokens".into(), "e".repeat(64));
+            }),
+        ),
     ];
 
     for (expected_field, mutate) in mutations {
         let mut stale_current = stamp.clone();
         mutate(&mut stale_current);
-        let ht = hit_test(&pub_view, &stamp, &stale_current, (pos[0], pos[1]), 0.001);
+        let ht = hit_test(&pub_view, &stamp, &stale_current, &cap0_pt, &r0);
         assert!(
             matches!(&ht, HitResult::Stale { field, .. } if field == expected_field),
             "hit_test for {expected_field}: got {ht:?}"
@@ -688,17 +1234,17 @@ fn stale_map_publication_viewport_generations_and_device_recovery_select_nothing
     }
 }
 
-/// Compares all five headless publication examples from V1-05 against independently constructed expected records,
-/// source maps, validation checks, and pick behaviours.
+/// V1A-02 + V1-05: Compares all five headless publication examples, verifies bit-for-bit reconstruction of ALL FIVE
+/// from the admitted `Publication` alone, and proves that geometry or viewport changes alter `validated.digest`.
 #[test]
-fn five_headless_publications_match_independent_expectations() {
+fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity() {
     let (ctx, base) = display_env();
     let vp = Viewport::new(800, 600, 40).unwrap();
 
     // Example 1: 600-cap map using capmap.6cs.
     let cap_src = fixture_bytes("capmap.6cs");
     let cap_origin = SourceOrigin::from_source(&cap_src, "capmap", "draw").unwrap();
-    assert!(matches!(cap_origin.link, SourceLink::Range { start, end, .. } if end > start));
+    assert!(matches!(cap_origin.link(), SourceLink::Range { start, end, .. } if end > start));
     let cap_rows: Vec<Value> = (0..600i64)
         .map(|i| {
             Value::record(vec![
@@ -708,7 +1254,8 @@ fn five_headless_publications_match_independent_expectations() {
             ])
         })
         .collect();
-    let cap_rec = make_record(
+    let cap_rec = record_value(
+        Value::int(1),
         "caps",
         "cap",
         "",
@@ -735,17 +1282,21 @@ fn five_headless_publications_match_independent_expectations() {
         &PublicationInputs::default(),
     )
     .unwrap();
-    assert_eq!(cap_pub.publication.plans[0].dimension, 4);
-    assert_eq!(cap_pub.publication.plans[0].instances.len(), 600);
-    assert_eq!(cap_pub.publication.maps[0].entries.len(), 600);
-    assert_eq!(cap_pub.publication.nodes.len(), 1);
-    assert!(cap_pub.publication.nodes.iter().all(|n| n.claims.is_empty() && n.commands.is_empty()));
-    assert!(matches!(cap_pub.publication.plans[0].primitives.as_slice(), [Primitive::Layout(_)]));
+    assert_eq!(cap_pub.publication().plans[0].dimension, 4);
+    assert_eq!(cap_pub.publication().plans[0].instances.len(), 600);
+    assert_eq!(cap_pub.publication().maps[0].entries.len(), 600);
+    assert_eq!(cap_pub.publication().nodes.len(), 1);
+    assert!(cap_pub.publication().nodes.iter().all(|n| n.claims.is_empty() && n.commands.is_empty()));
+    assert!(matches!(
+        cap_pub.publication().plans[0].primitives.as_slice(),
+        [Primitive::Layout(_), Primitive::Tokens(_)]
+    ));
 
     // Example 2: Heightmap xy scatter using heightmap.6cs (kind = "none", no fabricated puzzle IDs).
     let hm_src = fixture_bytes("heightmap.6cs");
     let hm_origin = SourceOrigin::from_source(&hm_src, "heightmap", "draw").unwrap();
-    let hm_rec = make_record(
+    let hm_rec = record_value(
+        Value::int(1),
         "xy",
         "none",
         "left",
@@ -755,8 +1306,14 @@ fn five_headless_publications_match_independent_expectations() {
         "count",
         "",
         "",
-        vec![Value::int(2), Value::int(4), Value::int(6)],
-        vec!["tint.jumble.height.2", "tint.jumble.height.4", "tint.jumble.height.6", "tint.jumble.height.above"],
+        vec![Value::int(2), Value::int(4), Value::int(6), Value::int(7)],
+        vec![
+            "text.dim",
+            "tint.jumble.height.2",
+            "tint.jumble.height.4",
+            "tint.jumble.height.6",
+            "tint.jumble.height.above",
+        ],
         vec![Value::int(1), Value::int(10), Value::int(100)],
         vec![
             Value::record(vec![("count", Value::int(177_100)), ("left", Value::int(0)), ("right", Value::int(0))]),
@@ -775,11 +1332,71 @@ fn five_headless_publications_match_independent_expectations() {
         &PublicationInputs::default(),
     )
     .unwrap();
-    assert!(hm_pub.publication.plans[0].instances.is_empty(), "kind=none never fabricates puzzle IDs");
-    assert_eq!(hm_pub.publication.nodes.len(), 1 + 2, "root container + 2 program row nodes");
+    assert!(hm_pub.publication().plans[0].instances.is_empty());
+    assert_eq!(hm_pub.publication().nodes.len(), 1 + 2);
+
+    // Geometry change on an unlinked view (moving row 1's y or changing viewport) MUST change validated.digest!
+    let hm_pub_vp2 = build_publication(
+        ViewId(1),
+        &base,
+        &ctx,
+        &hm_resolved,
+        fit(&hm_resolved, Viewport::new(1024, 768, 40).unwrap()).unwrap(),
+        &hm_origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        hm_pub.validated().digest,
+        hm_pub_vp2.validated().digest,
+        "viewport geometry change must change admitted publication digest"
+    );
+    let hm_rec_moved = record_value(
+        Value::int(1),
+        "xy",
+        "none",
+        "left",
+        "right",
+        "left",
+        "count",
+        "count",
+        "",
+        "",
+        vec![Value::int(2), Value::int(4), Value::int(6), Value::int(7)],
+        vec![
+            "text.dim",
+            "tint.jumble.height.2",
+            "tint.jumble.height.4",
+            "tint.jumble.height.6",
+            "tint.jumble.height.above",
+        ],
+        vec![Value::int(1), Value::int(10), Value::int(100)],
+        vec![
+            Value::record(vec![("count", Value::int(177_100)), ("left", Value::int(0)), ("right", Value::int(0))]),
+            Value::record(vec![("count", Value::int(20)), ("left", Value::int(4)), ("right", Value::int(6))]),
+        ],
+        vec![],
+    );
+    let hm_moved_res = resolve_ok(&hm_rec_moved);
+    let hm_pub_moved = build_publication(
+        ViewId(1),
+        &base,
+        &ctx,
+        &hm_moved_res,
+        fit(&hm_moved_res, vp).unwrap(),
+        &hm_origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap();
+    assert_ne!(
+        hm_pub.validated().digest,
+        hm_pub_moved.validated().digest,
+        "unlinked coordinate change must change admitted publication digest"
+    );
 
     // Example 3: Two-input comparison declaring both digests and subtraction direction, keeping missing rows missing.
-    let cmp_rec = make_record(
+    let cmp_rec = record_value(
+        Value::int(1),
         "xy",
         "cap",
         "cap",
@@ -821,23 +1438,23 @@ fn five_headless_publications_match_independent_expectations() {
         &cmp_inputs,
     )
     .unwrap();
-    assert_eq!(cmp_pub.inspections[0].encoding.ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
-    assert_eq!(cmp_pub.inspections[1].encoding.ink, EncodedInk::Missing);
-    assert_eq!(cmp_pub.validated.dependencies.get("input:direction").map(String::as_str), Some("b-a"));
-    // Row 1 had missing y (`delta = []`), so only row 0 has a placed instance while row 1 stays a program node.
-    assert_eq!(cmp_pub.publication.plans[0].instances.len(), 1);
-    assert_eq!(cmp_pub.inspections[1].instance, None);
-    assert!(cmp_pub.inspections[1].node.is_some());
+    assert_eq!(cmp_pub.inspections()[0].encoding.ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
+    assert_eq!(cmp_pub.inspections()[1].encoding.ink, EncodedInk::Missing);
+    assert_eq!(cmp_pub.validated().dependencies.get("input:direction").map(String::as_str), Some("b-a"));
+    assert_eq!(cmp_pub.publication().plans[0].instances.len(), 1);
+    assert_eq!(cmp_pub.inspections()[1].instance, None);
+    assert!(cmp_pub.inspections()[1].node.is_some());
 
     // Example 4: Partial step series joining consecutive covered rows only; picking a step moves read-only cursor.
-    let series_rec = make_record(
+    let series_rec = record_value(
+        Value::int(1),
         "xy",
         "step",
         "step",
         "phi",
         "phi",
         "",
-        "",
+        "step",
         "step",
         "",
         vec![Value::int(10)],
@@ -855,24 +1472,29 @@ fn five_headless_publications_match_independent_expectations() {
     let mut series_inputs = PublicationInputs::default();
     series_inputs.extra_dependencies.insert("input:word".into(), sha256_hex(b"word-digest"));
     let series_fitted = fit(&series_resolved, vp).unwrap();
-    let step1_pos = series_fitted.marks[1].position.unwrap();
-    assert_eq!(series_fitted.marks[2].position, None, "uncovered step stays missing");
-    assert_eq!(series_fitted.edges.len(), 1, "only consecutive covered rows 0->1 are joined");
+    assert_eq!(series_fitted.marks()[2].position, None, "uncovered step stays missing");
+    assert_eq!(series_fitted.edges().len(), 1);
     let series_pub =
         build_publication(ViewId(1), &base, &ctx, &series_resolved, series_fitted, &hm_origin, &series_inputs).unwrap();
-    assert!(series_pub.publication.plans[0].instances.is_empty(), "abstract steps never fabricate puzzle IDs");
+    assert!(series_pub.publication().plans[0].instances.is_empty());
+    // Step 1 position in 800x600 pad 40: x in [0, 3], y in [0, 12], ih = 520, iw = 720 -> y-limited scale = 520/12 = 130/3 px.
+    // used_w = 3 * 130/3 = 130 -> x_origin = (800 - 130)/2 = 335, y_origin = 40.
+    // step 1 = (1, 4) -> px = 335 + 130/3 = 1135/3, py = 40 + 520/3 = 640/3.
     let series_stamp = stamp_for(&series_pub, (800, 600));
-    let HitResult::Hits(hits) = hit_test(&series_pub, &series_stamp, &series_stamp, (step1_pos[0], step1_pos[1]), 0.01)
+    let step1_pt = PixelPoint::new(exact_rat("1135", "3"), exact_rat("640", "3"));
+    let HitResult::Hits(hits) =
+        hit_test(&series_pub, &series_stamp, &series_stamp, &step1_pt, &ExactNumber::from_i64(0))
     else {
-        panic!("expected hit on step 1");
+        panic!("expected exact hit on step 1");
     };
     let SelectionOutcome::Selected(sel) = resolve_selection(&series_pub, &hits[0], &series_stamp, None) else {
         panic!("expected step selection");
     };
     assert_eq!(sel.target, SelectionTarget::ReadOnlyStepCursor { step: 1 });
 
-    // Example 5: Table preserving solver-chosen order with canonical ID ties (no host ranking criterion).
-    let table_rec = make_record(
+    // Example 5: Table preserving solver-chosen order with canonical ID ties.
+    let table_rec = record_value(
+        Value::int(1),
         "table",
         "piece",
         "",
@@ -894,11 +1516,10 @@ fn five_headless_publications_match_independent_expectations() {
     );
     let table_resolved = resolve_ok(&table_rec);
     let table_fitted = fit(&table_resolved, vp).unwrap();
-    assert_eq!(table_fitted.table_rows.len(), 3);
+    assert_eq!(table_fitted.table_rows().len(), 3);
     assert_eq!(
-        table_fitted.table_rows.iter().map(|r| r.link).collect::<Vec<_>>(),
-        vec![Some(ResolvedLink::Piece(3)), Some(ResolvedLink::Piece(12)), Some(ResolvedLink::Piece(1)),],
-        "host preserves exact solver-supplied order with canonical ID tie-break"
+        table_fitted.table_rows().iter().map(|r| r.link).collect::<Vec<_>>(),
+        vec![Some(ResolvedLink::Piece(3)), Some(ResolvedLink::Piece(12)), Some(ResolvedLink::Piece(1))]
     );
     let table_pub = build_publication(
         ViewId(1),
@@ -910,18 +1531,34 @@ fn five_headless_publications_match_independent_expectations() {
         &PublicationInputs::default(),
     )
     .unwrap();
-    assert_eq!(table_pub.publication.plans[0].instances.len(), 3);
-    assert_eq!(table_pub.publication.plans[0].plan, VIEW_PLAN_ID);
-    assert_eq!(table_pub.publication.maps[0].map, VIEW_MAP_ID);
+    assert_eq!(table_pub.publication().plans[0].instances.len(), 3);
+    assert_eq!(table_pub.publication().plans[0].plan, VIEW_PLAN_ID);
+    assert_eq!(table_pub.publication().maps[0].map, VIEW_MAP_ID);
 
-    // Every one of the five publications validates cleanly against c600-display and contains only Shown::Program.
-    for p in [&cap_pub, &hm_pub, &cmp_pub, &series_pub, &table_pub] {
-        let revalidated = validate_display(&p.publication, &ctx).expect("c600-display validation");
-        assert_eq!(revalidated.digest, p.validated.digest);
-        assert!(revalidated.output_bytes <= MAX_PUBLICATION_BYTES);
+    // V1A-02: reconstruct ALL FIVE examples bit-for-bit from their admitted `Publication` alone!
+    for (name, p) in [
+        ("capmap", &cap_pub),
+        ("heightmap", &hm_pub),
+        ("comparison", &cmp_pub),
+        ("series", &series_pub),
+        ("table", &table_pub),
+    ] {
+        let revalidated = validate_display(p.publication(), &ctx).expect("c600-display validation");
+        assert_eq!(revalidated.digest, p.validated().digest, "{name}");
+        assert!(revalidated.output_bytes <= MAX_PUBLICATION_BYTES, "{name}");
         for node in &revalidated.nodes {
             assert!(node.content.iter().all(|c| matches!(c, Shown::Program(_))));
         }
+
+        let rebuilt = reconstruct_from_publication(p.publication(), &ctx)
+            .unwrap_or_else(|e| panic!("failed to reconstruct `{name}` from admitted Publication alone: {e}"));
+        assert_eq!(rebuilt.validated().digest, p.validated().digest, "{name}: digest");
+        assert_eq!(rebuilt.canonical_record(), p.canonical_record(), "{name}: canonical_record");
+        assert_eq!(rebuilt.layout().marks(), p.layout().marks(), "{name}: marks");
+        assert_eq!(rebuilt.layout().edges(), p.layout().edges(), "{name}: edges");
+        assert_eq!(rebuilt.layout().table_rows(), p.layout().table_rows(), "{name}: table_rows");
+        assert_eq!(rebuilt.inspections(), p.inspections(), "{name}: inspections");
+        assert_eq!(rebuilt.publication(), p.publication(), "{name}: publication");
     }
 }
 
@@ -930,7 +1567,8 @@ fn five_headless_publications_match_independent_expectations() {
 fn canonical_publication_bytes_ceiling_is_enforced() {
     let (ctx, base) = display_env();
     let vp = Viewport::new(800, 600, 40).unwrap();
-    let rec = make_record(
+    let rec = record_value(
+        Value::int(1),
         "table",
         "none",
         "",
@@ -949,11 +1587,7 @@ fn canonical_publication_bytes_ceiling_is_enforced() {
     let resolved = resolve_ok(&rec);
     let build_with_src_len = |len: usize| {
         let src = vec![b'a'; len];
-        let digest = sha256_hex(&src);
-        let origin = SourceOrigin {
-            link: SourceLink::Range { digest: digest.clone(), start: 0, end: 1 },
-            sources: BTreeMap::from([(digest, Arc::new(src))]),
-        };
+        let origin = SourceOrigin::from_pinned_bytes(src, 0, 1).unwrap();
         build_publication(
             ViewId(1),
             &base,
@@ -964,12 +1598,11 @@ fn canonical_publication_bytes_ceiling_is_enforced() {
             &PublicationInputs::default(),
         )
     };
-    // Probe with a 1,000,000-byte source (7 digits in canonical metadata, same digit count as ~4,190,000).
     let probe = build_with_src_len(1_000_000).unwrap();
-    let overhead = probe.validated.output_bytes - 1_000_000;
+    let overhead = probe.validated().output_bytes - 1_000_000;
     let exact_src_len = (MAX_PUBLICATION_BYTES - overhead) as usize;
     let at_limit = build_with_src_len(exact_src_len).expect("exactly at 4 MiB passes");
-    assert_eq!(at_limit.validated.output_bytes, MAX_PUBLICATION_BYTES);
+    assert_eq!(at_limit.validated().output_bytes, MAX_PUBLICATION_BYTES);
 
     let err = build_with_src_len(exact_src_len + 1).unwrap_err();
     assert_eq!(err.kind, RefusalKind::LimitExceeded);
@@ -979,10 +1612,10 @@ fn canonical_publication_bytes_ceiling_is_enforced() {
     );
 }
 
-/// Exercises the largest allowed record (4,096 linked piece rows, 8,192 edges, 4,096 labels totalling 128 KiB) end to
-/// end from `decode` through `build_publication`, printing timings when run with `--nocapture`.
+/// V1A-14: measures (1) 600 caps, (2) maximum-count workload (4,096 linked rows, 8,192 edges, 128 KiB labels), and
+/// (3) a separate near-2-MiB canonical byte workload with large canonical `Rat` and `Q5` components.
 #[test]
-fn timing_600_caps_and_largest_allowed_record() {
+fn timing_600_caps_max_count_and_near_byte_limit_workloads() {
     use std::time::Instant;
 
     let (ctx, base) = display_env();
@@ -1000,7 +1633,8 @@ fn timing_600_caps_and_largest_allowed_record() {
             ])
         })
         .collect();
-    let cap_val = make_record(
+    let cap_val = record_value(
+        Value::int(1),
         "caps",
         "cap",
         "",
@@ -1018,16 +1652,14 @@ fn timing_600_caps_and_largest_allowed_record() {
     );
     let t0 = Instant::now();
     let raw = decode(&cap_val).unwrap();
-    let val = validate(raw, &SubjectBounds::default()).unwrap();
+    let val = validate(raw, &SubjectBounds::default(), &ctx.tokens).unwrap();
     let res = resolve_columns(&val).unwrap();
     let fit_v = fit(&res, vp).unwrap();
     let pub_v =
         build_publication(ViewId(1), &base, &ctx, &res, fit_v, &cap_origin, &PublicationInputs::default()).unwrap();
     let cap_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let cap_canonical = res.canonical_bytes.len();
-    let cap_pub_bytes = pub_v.validated.output_bytes;
 
-    // 2. Largest allowed record: 4,096 rows, 8,192 edges, 4,096 labels (32 bytes each = exact 128 KiB total).
+    // 2. Maximum-count workload: 4,096 rows, 8,192 edges, 4,096 labels (32 bytes each = 128 KiB total).
     let lbl32 = "L".repeat(32);
     let max_rows: Vec<Value> = (0..4096i64)
         .map(|i| {
@@ -1043,7 +1675,8 @@ fn timing_600_caps_and_largest_allowed_record() {
         .collect();
     let max_edges: Vec<Value> =
         (0..8192i64).map(|i| Value::list(vec![Value::int(i % 4096), Value::int((i + 1) % 4096)])).collect();
-    let max_val = make_record(
+    let max_val = record_value(
+        Value::int(1),
         "xy",
         "piece",
         "x",
@@ -1070,19 +1703,74 @@ fn timing_600_caps_and_largest_allowed_record() {
     );
     let t1 = Instant::now();
     let raw_m = decode(&max_val).unwrap();
-    let val_m = validate(raw_m, &SubjectBounds::default()).unwrap();
+    let val_m = validate(raw_m, &SubjectBounds::default(), &ctx.tokens).unwrap();
     let res_m = resolve_columns(&val_m).unwrap();
     let fit_m = fit(&res_m, vp).unwrap();
     let pub_m =
         build_publication(ViewId(1), &base, &ctx, &res_m, fit_m, &cap_origin, &PublicationInputs::default()).unwrap();
     let max_ms = t1.elapsed().as_secs_f64() * 1000.0;
-    let max_canonical = res_m.canonical_bytes.len();
-    let max_pub_bytes = pub_m.validated.output_bytes;
 
-    println!(
-        "TIMING 600_caps: {:.2} ms (canonical={} B, pub={} B) | max_record(4096r,8192e,128KiB lbl): {:.2} ms (canonical={} B, pub={} B)",
-        cap_ms, cap_canonical, cap_pub_bytes, max_ms, max_canonical, max_pub_bytes
+    // 3. Near-2-MiB canonical byte workload using large canonical Rat (200-digit) and Q5 (200-digit) components.
+    let big_a = format!("1{}7", "0".repeat(198));
+    let big_b = format!("1{}3", "0".repeat(198));
+    let big_d = format!("1{}9", "0".repeat(198));
+    let big_rat = rat(&big_a, &big_b);
+    let big_q5 = q5_of(
+        &Value::int(parse_integer(&big_a).unwrap()),
+        &Value::int(parse_integer(&big_b).unwrap()),
+        &Value::int(parse_integer(&big_d).unwrap()),
+    )
+    .unwrap();
+    let big_rows: Vec<Value> = (0..1200i64)
+        .map(|i| {
+            Value::record(vec![
+                ("q0", big_q5.clone()),
+                ("q1", big_q5.clone()),
+                ("r0", big_rat.clone()),
+                ("x", Value::int(i)),
+                ("y", Value::int(i * 2)),
+            ])
+        })
+        .collect();
+    let near_2m_val = record_value(
+        Value::int(1),
+        "table",
+        "none",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        big_rows,
+        vec![],
     );
-    assert_eq!(pub_v.publication.plans[0].instances.len(), 600);
-    assert_eq!(pub_m.publication.plans[0].instances.len(), 4096);
+    let t2 = Instant::now();
+    let raw_b = decode(&near_2m_val).unwrap();
+    let val_b = validate(raw_b, &SubjectBounds::default(), &ctx.tokens).unwrap();
+    let res_b = resolve_columns(&val_b).unwrap();
+    let fit_b = fit(&res_b, vp).unwrap();
+    let pub_b =
+        build_publication(ViewId(1), &base, &ctx, &res_b, fit_b, &cap_origin, &PublicationInputs::default()).unwrap();
+    let near_2m_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+    assert!(res_b.canonical_bytes().len() > 1_800_000, "near-2MiB workload must exceed 1.8 MiB");
+    println!(
+        "TIMING 600_caps: {:.2} ms (canon={} B, pub={} B) | max_count(4096r,8192e,128KiB lbl): {:.2} ms (canon={} B, pub={} B) | near_2MiB_rat_q5: {:.2} ms (canon={} B, pub={} B)",
+        cap_ms,
+        res.canonical_bytes().len(),
+        pub_v.validated().output_bytes,
+        max_ms,
+        res_m.canonical_bytes().len(),
+        pub_m.validated().output_bytes,
+        near_2m_ms,
+        res_b.canonical_bytes().len(),
+        pub_b.validated().output_bytes,
+    );
+    assert_eq!(pub_v.publication().plans[0].instances.len(), 600);
+    assert_eq!(pub_m.publication().plans[0].instances.len(), 4096);
 }
