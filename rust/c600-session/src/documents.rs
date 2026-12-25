@@ -45,7 +45,6 @@
 //! profile ([`DocumentStore::set_native_profile`]).
 
 use std::collections::BTreeMap;
-use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -68,7 +67,7 @@ use c600_log::{
 };
 
 use crate::command_store::HistoryReader;
-use crate::store::JOURNAL;
+use crate::place;
 use crate::types::code;
 
 /// The log file's extension with its dot (`c600_log::EXTENSION`).
@@ -457,24 +456,11 @@ impl Root {
     ) -> io::Result<()> {
         let name = &place.at.name;
         self.file(name)?;
-        let (new, mut out) = loop {
-            // std seeds a `RandomState` from the system's random source.
-            let new = self.path.join(format!("c600-{:016x}.tmp", RandomState::new().hash_one(bytes.len())));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&new) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                out => break (new, out?),
-            }
-        };
+        let (new, mut out) =
+            place::temporary(&self.path, |p| std::fs::OpenOptions::new().write(true).create_new(true).open(p))?;
         let written = out.write_all(bytes).and_then(|()| out.sync_all());
         drop(out);
-        let done = written.and_then(|()| {
-            let one = NAMING.enter(self.clone(), |one, other| one.same(other) != Some(false), PATIENCE);
-            let busy = || io::Error::new(io::ErrorKind::WouldBlock, "another file in its folder is being written");
-            let _one = one.ok_or_else(busy)?;
-            let path = self.file(name)?;
-            pass(Point::Names);
-            publish(&new, &path)
-        });
+        let done = written.and_then(|()| place.naming(|| publish(&new, &self.file(name)?)));
         if done.is_err() {
             let _ = std::fs::remove_file(&new);
         }
@@ -736,16 +722,13 @@ impl Folders {
     /// another session's, is refused. A folder that took the place of an open one is another folder.
     pub fn grant(&self, folder: &Path) -> Result<String, Error> {
         let refused = |detail: &str| Err(Error::new(layer_code::ARGUMENT_FORM, detail.to_owned()));
-        let folder = match std::fs::canonicalize(folder).and_then(Root::at) {
+        let folder = match place::folder(folder).and_then(Root::at) {
             Ok(folder) => folder,
             Err(e) if e.kind() == io::ErrorKind::NotADirectory => return refused("documents are kept in a folder"),
             Err(e) => return refused(&format!("the folder does not open: {e}")),
         };
         if self.session.starts_with(&folder.path) || self.of_session(&folder.path) {
             return refused("a session's folder holds no documents");
-        }
-        if let Err(e) = crate::fresh::refuse_unfinished(&folder.path) {
-            return refused(&e.to_string());
         }
         let mut open = self.open();
         let same = |held: &Root| held.path == folder.path && held.mark == folder.mark;
@@ -771,7 +754,7 @@ impl Folders {
     /// Whether `path` is in this session's folder or in any other session's: a folder that holds a journal is one, with
     /// a lock or, as a copy or a fixture that is only read, without.
     fn of_session(&self, path: &Path) -> bool {
-        path.starts_with(&self.session) || path.ancestors().any(|folder| folder.join(JOURNAL).is_file())
+        place::outside(path, Some(&self.session)).is_err()
     }
 
     /// The files of the open folder that `file` names, and the file's name in it.
@@ -784,7 +767,8 @@ impl Folders {
             return Err(Error::new(layer_code::NOT_GRANTED, format!("the folder of `{file}` is not open")));
         };
         let files = FsFiles::of(root);
-        if self.of_session(&files.path(rest, false)?.1) {
+        let (_, path) = files.path(rest, false)?;
+        if self.of_session(path.parent().unwrap_or(&path)) {
             return Err(Error::new(layer_code::NOT_GRANTED, format!("`{file}` is in a session's folder")));
         }
         Ok((files, rest))
@@ -1102,6 +1086,16 @@ pub struct Place {
 impl Place {
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub(crate) fn naming<T>(&self, publish: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+        let root = self.folder().map_err(|e| io::Error::other(e.detail))?;
+        let _one = NAMING
+            .enter(root.clone(), |one, other| one.same(other) != Some(false), PATIENCE)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::WouldBlock, "another file in its folder is being written"))?;
+        root.check()?;
+        pass(Point::Names);
+        publish()
     }
 
     fn folder(&self) -> Result<&Root, Error> {
@@ -2052,16 +2046,19 @@ fn drafts(held: &mut impl Held, place: &Place, writing: bool) -> Result<(Vec<Dra
         }
         error
     })?;
+    let drafts = read_drafts(&bytes);
+    let whole = drafts.as_ref().is_some_and(|drafts| drafts.iter().all(Option::is_some));
+    let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
+    Ok((drafts.into_iter().flatten().flatten().collect(), kept))
+}
+
+pub(crate) fn read_drafts(bytes: &[u8]) -> Option<Vec<Option<Draft>>> {
     let read = |document: OpenDocument| {
         let (DocumentIdentity::Path(name) | DocumentIdentity::Untitled(name)) = document.identity;
         Some((name, DocumentKind::named(&document.kind)?, document.contents))
     };
     let draft = |d: &OpenDocument| d.dirty || d.saved.as_deref() != Some(sha256_hex(&d.contents).as_str());
-    let drafts: Option<Vec<Option<Draft>>> =
-        c600_log::read(&bytes).ok().map(|log| log.documents.into_iter().filter(draft).map(read).collect());
-    let whole = drafts.as_ref().is_some_and(|drafts| drafts.iter().all(Option::is_some));
-    let kept = if whole { None } else { Some(keep(held, "unread", &bytes)?) };
-    Ok((drafts.into_iter().flatten().flatten().collect(), kept))
+    c600_log::read(bytes).ok().map(|log| log.documents.into_iter().filter(draft).map(read).collect())
 }
 
 /// A recovery file is created or verified while its place is held. Skip occupied names.

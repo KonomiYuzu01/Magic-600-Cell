@@ -338,3 +338,18 @@ pub fn finished(session: &Session, admitted: &Receipt) -> Receipt {
     session.wait_job(job).expect("the job's result");
     session.outcome(&admitted.command, &admitted.request)
 }
+
+/// Makes `link` lead to the folder `to`: a junction on Windows, which needs no right of its own, and a symbolic link
+/// elsewhere.
+#[allow(dead_code)]
+pub fn link_folder(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        // The command reads a forward slash in a path as a switch.
+        let [link, to] = [link, to].map(|path| path.components().collect::<std::path::PathBuf>());
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(to).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}

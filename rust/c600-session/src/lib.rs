@@ -26,7 +26,9 @@ pub mod persist;
 /// The command layer's recordings and playback states as workspace records of the session's journal (LP4-9 draft).
 pub mod recorder;
 
+// Shared below documents and persistence. The commit path depends only on file operations.
 mod jobs;
+mod place;
 mod session;
 mod store;
 mod token;
