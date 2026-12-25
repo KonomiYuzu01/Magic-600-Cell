@@ -80,9 +80,20 @@ The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a mil
 recipe limits, with its time; and that a session with a whole solve can be saved, resumed and exported. The legacy log form ends at 2,000,000
 twists and 10,000 entries, so a whole solve needs the 1.0 archive, whose replay limit is 100,000,000 twists.
 
-- The margin is small. At 100 factors a commit the reference needs 884 commits, before the ends of the orbits, corrections and direct turns.
-- One typed word holds at most 100,000 turns, so 500 factors in one word may average at most 200 turns each. The reference averages 178, and
-  a longer batch does not fit. The test therefore starts with the real lengths, orbit by orbit, and packs them before anything is played.
+- **100 factors a preview are not enough.** Packed orbit by orbit, the reference then needs 917 commits, before any correction or direct turn.
+  A script has to prepare about 150 or more at a time. Calculated from `restore-summary.json` of the round 11 schedule, with the average
+  length of each orbit's factors (the second state differs by at most one commit):
+
+  | Factors in one preview, at most | Commits, if a preview is one typed word (at most 100,000 turns) | Commits, if it is a recipe |
+  | --- | --- | --- |
+  | 100 | 917 | 913 |
+  | 150 | 630 | 618 |
+  | 200 | 495 | 471 |
+  | 300 | 364 | 325 |
+  | 500 | 254 | 200 |
+
+- The lengths differ much: a factor of O28 has 1,595 turns on average, one of O20 has 61. On O28 not even 100 factors fit into one word. The
+  test therefore uses the real lengths of the longest and the shortest orbits, and not an average of the whole.
 
 Until that test, the thresholds are not shown to be reachable. If it shows that they are not, the numbers go to the owner; nobody else changes
 a threshold.
