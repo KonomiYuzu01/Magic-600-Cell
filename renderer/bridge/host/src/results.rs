@@ -44,6 +44,7 @@
 //! back, `length` those and the ones a redo can repeat, and `undo` and `redo` are the hints (`{order, target}`) that the
 //! next undo or redo command names, or null.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 
 use c600_command::{
@@ -807,15 +808,16 @@ impl ShellHost {
         Ok(jobs)
     }
 
-    /// The typed results of every owner, oldest first within one.
-    fn finished(&self) -> Result<Vec<ResultRow>, Failure> {
-        let mut rows: Vec<ResultRow> = self.results.kept.iter().cloned().collect();
+    /// The typed results of every owner, oldest first within one. The kept ones are lent: the value of a long preview
+    /// takes milliseconds to copy, and the window lists the results while it draws.
+    fn finished(&self) -> Result<Vec<Cow<'_, ResultRow>>, Failure> {
+        let mut rows: Vec<_> = self.results.kept.iter().map(Cow::Borrowed).collect();
         let views = self
             .views
             .records
             .iter()
             .filter(|(_, record)| record.kind == M6H_VIEW_KIND_RUN && record.status == M6H_VIEW_STATUS_PUBLISHED);
-        rows.extend(views.map(|(&ticket, record)| ResultRow {
+        let views = views.map(|(&ticket, record)| ResultRow {
             opening: self.results.view_openings.get(&ticket).cloned().unwrap_or_else(|| self.opening.clone()),
             owner: M6H_JOB_VIEW,
             job: ticket,
@@ -830,9 +832,10 @@ impl ShellHost {
             reads: None,
             effect: None,
             value: None,
-        }));
+        });
+        rows.extend(views.map(Cow::Owned));
         if let Some(research) = Refusal::optional(crate::research::results(&self.research)).map_err(refused)? {
-            rows.extend(research);
+            rows.extend(research.into_iter().map(Cow::Owned));
         }
         Ok(rows)
     }

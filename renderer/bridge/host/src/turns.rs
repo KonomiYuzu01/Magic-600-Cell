@@ -89,10 +89,11 @@ use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
 use c600_session::disk::Disk;
 use c600_session::{Fresh, JournalStore, NotOpen};
 
+use crate::computing::Computing;
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
-use crate::preview::effect::Session;
+use crate::preview::effect::{Session, Whole};
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -296,6 +297,8 @@ pub struct Turns {
     /// The steps the host has not taken yet; `None` until a host follows the session ([`Turns::follow`]).
     steps: Option<Vec<Step>>,
     services: Services,
+    /// The previews of long words that a worker computes. It stands after `layer`: the layer's end stops the worker.
+    computing: Computing,
 }
 
 fn menu(exact: &Exact, record: &Value) -> Result<Menu, String> {
@@ -963,6 +966,7 @@ impl Turns {
             reported: None,
             steps: None,
             services: services.unwrap_or_default(),
+            computing: Computing::default(),
         })
     }
 
@@ -1024,9 +1028,6 @@ impl Turns {
             self.shell.seeing(pressed.preview, |shell| match router.key_at(then, shell, layer, event, &mut admits) {
                 Routed::Dispatched(dispatch) => {
                     Some((dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)))
-                }
-                Routed::Refused { row, error } if error.code == code::NO_FRESH_PREVIEW => {
-                    Some((row, Value::Null, Err(shell.no_preview())))
                 }
                 Routed::Refused { row, error } => Some((row, Value::Null, Err(error))),
                 Routed::Text => {
@@ -1707,7 +1708,8 @@ impl Turns {
 
     /// Reports the program jobs that the services finished ([`services::run_jobs`]), one by one, then runs the jobs that
     /// the layer runs itself, such as a word preview's build or a playback's next steps; another program job stays for
-    /// [`Turns::take_job`].
+    /// [`Turns::take_job`]. Once a host follows the session, the preview of a long word goes to a worker and lands in a
+    /// later call ([`crate::computing`]); before that, as for a headless caller, it is built here.
     pub fn run_jobs(&mut self) -> Result<(), String> {
         let Some(layer) = self.layer.as_mut() else { return Ok(()) };
         let finished = Refusal::optional(services::run_jobs(&mut self.services, layer)).map_err(|e| e.to_string())?;
@@ -1715,6 +1717,9 @@ impl Turns {
             self.report(job, result);
         }
         if let Some(layer) = self.layer.as_mut() {
+            if self.steps.is_some() {
+                self.computing.turn(layer, &self.exact);
+            }
             layer.run_jobs();
         }
         self.reconcile(None);
@@ -1751,6 +1756,20 @@ impl Turns {
         Some(Session { kernel: &self.kernel, exact: &self.exact, layer: self.layer.as_ref()? })
     }
 
+    /// The picture of the pending preview `id` that its worker made, once.
+    pub(crate) fn take_picture(&mut self, id: u64) -> Option<Result<Whole, String>> {
+        self.computing.take_picture(id)
+    }
+
+    /// Keeps the picture of the pending preview `id` for another try.
+    pub(crate) fn keep_picture(&mut self, id: u64, whole: Whole) {
+        self.computing.keep_picture(id, whole);
+    }
+
+    pub(crate) fn watch_previews(&mut self, watch: crate::computing::Watch) {
+        self.computing.watch(watch);
+    }
+
     /// `CommandLayer::preview_status`.
     pub(crate) fn preview_status(&self) -> Result<Value, String> {
         Ok(self.layer.as_ref().ok_or("the session is closed")?.preview_status())
@@ -1761,10 +1780,11 @@ impl Turns {
         self.layer.as_ref().is_some_and(|layer| layer.reads_current(resolved))
     }
 
-    /// Previews the menu word `letters`, a typed word's (`letters`) or a repair's (`repair`); the preview's number, or
-    /// why there is none.
-    pub(crate) fn preview_word(&mut self, kind: &str, letters: Value) -> Result<u64, String> {
-        let receipt = self.invoke("operation.preview", json::object([("draft", json::object([(kind, letters)]))]))?;
+    /// Previews the repair `letters`, which is built here ([`crate::computing::SHORT_WORD`]); the preview's number, or why
+    /// there is none.
+    pub(crate) fn preview_repair(&mut self, letters: Value) -> Result<u64, String> {
+        let draft = json::object([("repair", letters)]);
+        let receipt = self.invoke("operation.preview", json::object([("draft", draft)]))?;
         self.run_jobs()?;
         let layer = self.layer()?;
         let ended = layer.outcome(&receipt.command, &receipt.request).unwrap_or(receipt);
@@ -1775,14 +1795,18 @@ impl Turns {
         }
     }
 
-    /// The solver drops the pending preview, if there is one.
+    /// The solver drops the preview that is still computed and the pending one, if there are any.
     pub(crate) fn drop_preview(&mut self) -> Result<(), String> {
-        let Some(id) = self.layer()?.pending_preview().map(|preview| preview.id) else { return Ok(()) };
-        let receipt = self.invoke("operation.preview.cancel", json::object([("preview", Value::Int(id as i64))]))?;
-        match receipt.status {
-            Status::Refused(error) | Status::Failed(error) => Err(format!("{}: {}", error.code, error.detail)),
-            _ => Ok(()),
+        let layer = self.layer()?;
+        let (computing, pending) = (layer.computing(), layer.pending_preview().map(|preview| preview.id));
+        for id in computing.map(|(id, _)| id).into_iter().chain(pending) {
+            let args = json::object([("preview", Value::Int(id as i64))]);
+            let receipt = self.invoke("operation.preview.cancel", args)?;
+            if let Status::Refused(error) | Status::Failed(error) = receipt.status {
+                return Err(format!("{}: {}", error.code, error.detail));
+            }
         }
+        Ok(())
     }
 
     /// RM.26's report that no presentation can be confirmed now, such as after a lost device.
@@ -1820,6 +1844,7 @@ impl Turns {
     /// and each press that changed the head adds one. The answer is the run row's `correctness_detail` object.
     pub fn close(&mut self, shown: Option<Shown>) -> Value {
         let live = self.layer.take().map(|layer| head_digest(&layer));
+        self.computing = Computing::default(); // the layer's end has stopped its worker
         self.services = Services::default(); // its documents hold the journal open
         let reopened = self.reopened_digest();
         let strict = self.control == Control::Strict || (self.opened.is_some() && self.others == 0);
