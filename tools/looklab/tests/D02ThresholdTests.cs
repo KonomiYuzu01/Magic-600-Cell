@@ -84,8 +84,8 @@ internal static partial class Program
         Check(naming.Name(150) && naming.Named == 150, "the cap was not named");
         Check(jobs.Request(JumbleSlots.Ids[2], 2, "d") && jobs.Slots[JumbleSlots.Ids[2]].State == SlotState.Pending, "a job did not start at the named cap");
         Check(!naming.Name(600) && !naming.Name(-1) && naming.Named == 150, "a cap outside 0 to 599 was named");
-        Check(CapNaming.Typed("150") == 150 && CapNaming.Typed("cap 7") == 7 && CapNaming.Typed("600") == null && CapNaming.Typed("x") == null,
-            "a typed number read wrongly");
+        Check(CapNaming.Typed("C151") == 150 && CapNaming.Typed("c8") == 7 && CapNaming.Typed("150") == null && CapNaming.Typed("C601") == null && CapNaming.Typed("x") == null,
+            "a typed cell name read wrongly");
         naming.Unname();
         Check(naming.Named == null, "unnaming left a cap named");
     }
@@ -127,7 +127,7 @@ internal static partial class Program
         CapMapModel map = Rim("wj-ia-300");
         CapLayout layout = CapLayout.Read(Read("data/samples/jumble/cap-layout.json"));
         var (kind, id, numerals) = CapFacts.Tier1(map, 150);
-        Check(kind == "cap" && id == "150" && numerals.Count is >= 2 and <= 4, "Tier 1 is not the kind, the id and two to four numerals");
+        Check(kind == "cap" && id == "C151" && numerals.Count is >= 2 and <= 4, "Tier 1 is not the kind, the id and two to four numerals");
         var open = CapFacts.Tier2(map, layout, map.Readout(150));
         var blocked = CapFacts.Tier2(map, layout, CapReadout.Read(Read("data/samples/jumble/wj-ia-300/cap-0.json")));
         Check(open.Select(f => f.Label).SequenceEqual(CapFacts.Tier2Order) && blocked.Select(f => f.Label).SequenceEqual(CapFacts.Tier2Order), "Tier 2's order moved");

@@ -223,7 +223,7 @@ internal static partial class Program
         var swapped = JsonNode.Parse(Read("data/samples/jumble/wj-ia-300/cap-91.json"))!;
         swapped["repair_list"]!["completed"] = JsonNode.Parse(record)!["repair_list"]!["completed"]!.DeepClone();
         RepairListModel inner = RepairListModel.Answering(swapped.ToJsonString(), 300, "completed", A1Request(91))!;
-        Check(inner.Error is { } refusal && refusal.Contains("cap 150", StringComparison.Ordinal) && inner.Digit(1, context) == null,
+        Check(inner.Error is { } refusal && refusal.Contains("cap C151", StringComparison.Ordinal) && inner.Digit(1, context) == null,
             "naming cap 91 showed cap 150's list: " + inner.Error);
         // A row that does not lower N is refused, with or without a request.
         var flat = JsonNode.Parse(record)!;

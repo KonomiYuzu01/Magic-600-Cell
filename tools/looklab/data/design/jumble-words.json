@@ -64,7 +64,7 @@
     {
       "id": "repair.columns",
       "item": "ADR-D02.32",
-      "text": "# | x d | y z | ΔN"
+      "text": "# | first turn | neighbour's turn | last turn | ΔN"
     },
     {
       "id": "repair.step",

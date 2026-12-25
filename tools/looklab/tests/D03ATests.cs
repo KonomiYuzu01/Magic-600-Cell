@@ -589,14 +589,14 @@ internal static partial class Program
         var model = new PaletteModel(registry, Keymap.Parse(Read("data/design/keymap.json"), registry), (command, argument) => null);
         using var words = JsonDocument.Parse(Read("data/design/jumble-words.json"));
         string hint = words.RootElement.GetProperty("sentences").EnumerateArray().Single(w => w.GetProperty("id").GetString() == "local.empty").GetProperty("text").GetString()!;
-        string filter = hint.Substring(hint.IndexOf("\u203a ", StringComparison.Ordinal) + 2).Replace("<id>", "91", StringComparison.Ordinal);
-        Equal(filter, "jumble.cap.name 91", "the hint's phrase");
+        string filter = hint.Substring(hint.IndexOf("\u203a ", StringComparison.Ordinal) + 2).Replace("<id>", "C92", StringComparison.Ordinal);
+        Equal(filter, "jumble.cap.name C92", "the hint's phrase");
         // If the search ever matches the hint's phrase, the phrase stays a search and this test fails: that is the check.
         Equal(model.Rows(filter).Count, 0, "the search matches the hint's phrase");
-        Equal(model.AsTyped(filter), "> jumble.cap.name 91", "the phrase does not read as typed mode");
+        Equal(model.AsTyped(filter), "> jumble.cap.name C92", "the phrase does not read as typed mode");
         IReadOnlyList<PaletteRow> shown = model.Find(filter), typed = model.Find("> " + filter);
         Check(shown.Count == 1 && typed.Count == 1 && shown[0] == typed[0], "the list does not show typed mode's row");
-        Check(shown[0].Command == "jumble.cap.name" && shown[0].Argument == "91", "the row is not jumble.cap.name with 91");
+        Check(shown[0].Command == "jumble.cap.name" && shown[0].Argument == "C92", "the row is not jumble.cap.name with C92");
         Equal(CapNaming.Typed(shown[0].Argument), (int?)91, "the row does not name cap 91");
         // Searches stay searches: another first word, a filter the search matches, a bare or partial id, and ">" itself.
         foreach (string search in new[] { "cap 91", "name a cap 91", "workspace.set Learn", "jumble.cap.name", "jumble.cap 91", "jumble.cap.name  " })

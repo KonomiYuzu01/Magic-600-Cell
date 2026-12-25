@@ -40,6 +40,44 @@ public sealed record RepairRequest(int Cap, string InputDigest, string Pin, stri
     }
 }
 
+// The pinned menu I_a (notation.md §3.3, rust/c600-names/src/turns.rs): each item's cycles and angle in degrees, valid
+// only under the exact menu identity and pin digest. Anything else keeps the item's number and never guesses.
+public static class PinnedMenu
+{
+    public const string Identity = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
+    public const string Pin = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
+    public const string NoThirdTurn = "no third turn";
+
+    private static readonly (string Cycles, int Angle)[] Items =
+    {
+        ("", 0), ("(ad)(bc)", 180), ("(acb)", 120), ("(adc)", 120), ("(abd)", 120), ("(abc)", 120),
+        ("(bdc)", 120), ("(bcd)", 120), ("(adb)", 120), ("(acd)", 120), ("(ab)(cd)", 180), ("(ac)(bd)", 180),
+        ("(0abdc)", 72), ("(0acdb)", 144), ("(0a)(cd)", 180), ("(0acbd)", 72), ("(0adbc)", 144), ("(0adcb)", 72),
+        ("(0abcd)", 144), ("(0ab)", 120), ("(0ac)", 120), ("(0a)(bd)", 180), ("(0ad)", 120), ("(0a)(bc)", 180),
+        ("(0dbac)", 144), ("(0c)(bd)", 180), ("(0dabc)", 72), ("(0badc)", 144), ("(0bdac)", 72), ("(0dc)", 120),
+        ("(0c)(ab)", 180), ("(0bc)", 120), ("(0c)(ad)", 180), ("(0bcad)", 144), ("(0dcab)", 72), ("(0cdab)", 144),
+        ("(0db)", 120), ("(0b)(ac)", 180), ("(0b)(cd)", 180), ("(0dacb)", 144), ("(0cadb)", 72), ("(0b)(ad)", 180),
+        ("(0cb)", 120), ("(0ba)", 120), ("(0dbca)", 72), ("(0cdba)", 72), ("(0da)", 120), ("(0bdca)", 144),
+        ("(0bcda)", 72), ("(0dcba)", 144), ("(0ca)", 120), ("(0cbda)", 144), ("(0bd)", 120), ("(0d)(ab)", 180),
+        ("(0cabd)", 144), ("(0d)(bc)", 180), ("(0bacd)", 72), ("(0d)(ac)", 180), ("(0cbad)", 72), ("(0cd)", 120),
+    };
+
+    // The display text of a single menu turn at a cap; falls back to the item number when the menu or pin is not I_a.
+    public static string Turn(int cap, int item, string? menu, string? pin)
+    {
+        string cell = CapNaming.Cell(cap);
+        if (item == RepairRow.Identity) return "no turn at " + cell;
+        if (menu == Identity && pin == Pin && item is >= 1 and < 60)
+        {
+            var (cycles, angle) = Items[item];
+            return cycles.Contains('0', StringComparison.Ordinal)
+                ? cell + cycles + " " + angle.ToString(CultureInfo.InvariantCulture) + "°"
+                : cell + cycles;
+        }
+        return cell + " item " + item.ToString(CultureInfo.InvariantCulture);
+    }
+}
+
 // The repair list (ADR-D02.32, .34; build step B12), exactly as the 17 October exception allows: the rows in the
 // adapter's order (menu order of x, then d), no pair marked as best, ΔN one tabular numeral in a fixed column. No row
 // is focused when the list opens; arrow keys focus a row; digits 1 to 9 pick rows 1 to 9 only in the list's focused
@@ -47,7 +85,7 @@ public sealed record RepairRequest(int Cap, string InputDigest, string Pin, stri
 public sealed class RepairListModel
 {
     public const string Context = "repair.list.focused";
-    public static readonly IReadOnlyList<string> Columns = Array.AsReadOnly(new[] { "#", "x d", "y z", "ΔN" });
+    public static readonly IReadOnlyList<string> Columns = Array.AsReadOnly(new[] { "#", "first turn", "neighbour's turn", "last turn", "ΔN" });
     public const string WholeOnly = "Whole repair only";
 
     public int Cap { get; }
@@ -97,7 +135,7 @@ public sealed class RepairListModel
 
     // D02-08: the first field where the result differs from the request, as the list's error; null when it answers it.
     private static string? Differs(RepairRequest request, int cap, string inputDigest, string pin, string menu, string tieRule, string contract) =>
-        cap != request.Cap ? "the result is for cap " + cap.ToString(CultureInfo.InvariantCulture) + ", not the named cap " + request.Cap.ToString(CultureInfo.InvariantCulture)
+        cap != request.Cap ? "the result is for cap " + CapNaming.Cell(cap) + ", not the named cap " + CapNaming.Cell(request.Cap)
         : inputDigest != request.InputDigest ? "the result ran on another state (input digest " + Short(inputDigest) + ", the head is " + Short(request.InputDigest) + ")"
         : pin != request.Pin ? "the result ran under another menu pin (" + Short(pin) + ", the session's is " + Short(request.Pin) + ")"
         : menu != request.Menu ? "the result ran under another menu (" + Short(menu) + ", the session's is " + Short(request.Menu) + ")"
@@ -154,17 +192,18 @@ public sealed class RepairListModel
 
     private static string Signed(long value) => value > 0 ? "+" + value.ToString(CultureInfo.InvariantCulture) : value.ToString(CultureInfo.InvariantCulture);
 
-    public static IReadOnlyList<string> Cells(RepairRow row) => new[]
+    public IReadOnlyList<string> Cells(RepairRow row) => new[]
     {
         row.Number.ToString(CultureInfo.InvariantCulture),
-        row.X.ToString(CultureInfo.InvariantCulture) + " " + row.D.ToString(CultureInfo.InvariantCulture),
-        row.Y.ToString(CultureInfo.InvariantCulture) + " " + row.Z.ToString(CultureInfo.InvariantCulture),
+        PinnedMenu.Turn(Cap, row.X, Coverage?.Menu, Pin),
+        PinnedMenu.Turn(row.D, row.Y, Coverage?.Menu, Pin),
+        row.TwoTwist ? PinnedMenu.NoThirdTurn : PinnedMenu.Turn(Cap, row.Z, Coverage?.Menu, Pin),
         Signed(row.DeltaN),
     };
 
     // The empty line of a completed result with no rows: the cap, the revision and its coverage.
     public string? EmptyLine() => End == JobEnd.Completed && Rows.Count == 0 && Coverage is { } c
-        ? "Cap " + Cap.ToString(CultureInfo.InvariantCulture) + ", rev " + Revision.ToString(CultureInfo.InvariantCulture) + ": no repair lowers N ("
+        ? "Cap " + CapNaming.Cell(Cap) + ", rev " + Revision.ToString(CultureInfo.InvariantCulture) + ": no repair lowers N ("
           + c.Tried.ToString(CultureInfo.InvariantCulture) + " of " + c.Total.ToString(CultureInfo.InvariantCulture) + " pairs tried)"
         : null;
 

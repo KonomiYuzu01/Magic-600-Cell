@@ -21,15 +21,13 @@ public sealed class CapLayout
     public int At(int row, int column) => grid[row, ((column % Columns) + Columns) % Columns];
     public (int Row, int Column) Of(int cap) => place[cap];
 
-    // The acceptance run of 8 December 2026 (A10): a click by text names a cap map cell by its cap's number, "91" or
-    // "cap 91", as a rail cell is named by its id; the cell still draws its N_c. Null for any other text.
+    // The acceptance run of 8 December 2026 (A10), amended 24 December 2026: a click by text names a cap map cell by
+    // its cell name, "C92" or "cap C92", as a rail cell is named by its id; the cell still draws its N_c.
     public static int? Clicked(string text)
     {
-        string named = text.Trim();
-        if (named.StartsWith("cap ", StringComparison.Ordinal)) named = named.Substring(4);
-        if (named.Length is 0 or > 3 || !named.All(char.IsAsciiDigit) || named.Length > 1 && named[0] == '0') return null;
-        int cap = int.Parse(named, System.Globalization.CultureInfo.InvariantCulture);
-        return cap < Caps ? cap : null;
+        string named = text.Trim(' ', '\t');
+        if (named.StartsWith("cap ", StringComparison.OrdinalIgnoreCase)) named = named.Substring(4);
+        return CapNaming.Typed(named);
     }
 
     public static CapLayout Read(string text)

@@ -484,7 +484,7 @@ public static class ShellJumble
         }
         else if (Host?.Name(cell) == true)
         {
-            frame.Say(FormattableString.Invariant($"Target · cap {cell}"));
+            frame.Say(FormattableString.Invariant($"Target · cap {CapNaming.Cell(cell)}"));
         }
     }
 

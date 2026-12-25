@@ -65,13 +65,13 @@ VARIABLES = set("dijkmnprxyz")
 PLAIN_WORDS = {
     "a", "above", "after", "and", "antipode", "applicable", "apply", "are", "at", "beside", "by", "byte", "bytes",
     "card", "certifies", "chain", "checked", "checker", "clear", "click", "clip", "compare", "context", "covered", "cut", "declare", "differs",
-    "does", "entry", "equal", "export", "exposed", "face", "faces", "fails", "file", "focus", "follow", "free", "from", "hold",
-    "holds", "holes", "in", "input", "into", "it", "least", "live", "look", "lowers", "map", "mark",
-    "marks", "mode", "model", "name", "need", "needs", "neighbours", "no", "none", "not", "numbered", "of", "on", "one",
+    "does", "entry", "equal", "export", "exposed", "face", "faces", "fails", "file", "first", "focus", "follow", "free", "from", "hold",
+    "holds", "holes", "in", "input", "into", "it", "last", "least", "live", "look", "lowers", "map", "mark",
+    "marks", "mode", "model", "name", "need", "needs", "neighbour", "neighbours", "no", "none", "not", "numbered", "of", "on", "one",
     "only", "or", "output", "pairs", "palette", "part", "pass", "pin", "pinned", "predicted", "preset", "radius", "raw", "read",
     "re-executed", "record", "reference", "refuse", "refused", "replayed", "reproduced", "research", "revert", "reviewed",
     "ring", "rings", "row", "run", "save", "scene", "search", "set", "sheet", "shell", "simulation", "slice", "slot", "slots", "solving",
-    "split", "stage", "start", "state", "step", "swap", "the", "this", "tint", "to", "tried", "try", "tuning",
+    "split", "stage", "start", "state", "step", "swap", "the", "this", "tint", "to", "tried", "try", "tuning", "turn",
     "un-name", "unavailable", "unpin", "use", "uses", "whole", "within", "selector", "columns", "wrap",
 }
 

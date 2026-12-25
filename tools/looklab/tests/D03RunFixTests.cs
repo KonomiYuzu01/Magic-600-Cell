@@ -61,8 +61,9 @@ internal static partial class Program
         Equal(ArgumentReader.Read("A|B", "b"), "B", "a role");
         Equal(ArgumentReader.Read("A|B", "C"), null, "a role not listed");
         Equal(ArgumentReader.Read("MacroRevisionRef|WordRef", "A"), null, "a union of references read as a choice");
-        Equal(ArgumentReader.Read(ArgumentReader.CapNumber, "91"), "91", "a cap number");
-        Equal(ArgumentReader.Read(ArgumentReader.CapNumber, "9a"), null, "a cap number with a letter");
+        Equal(ArgumentReader.Read(ArgumentReader.CapNumber, "c92"), "C92", "a cap cell name");
+        Equal(ArgumentReader.Read(ArgumentReader.CapNumber, "91"), null, "a bare cap number");
+        Equal(ArgumentReader.Read(ArgumentReader.CapNumber, "C9a"), null, "a cap with a trailing letter");
         Equal(ArgumentReader.Read("Text", "anything"), null, "free text");
     }
 

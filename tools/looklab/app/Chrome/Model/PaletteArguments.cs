@@ -51,7 +51,7 @@ public static class ArgumentReader
             case "PieceId": return Numbered(clean, "pc");
             case "CanonicalObjectRef": return Numbered(clean, "pc") ?? Numbered(clean, "p");
             case "OrbitId": return Numbered(clean, "O");
-            case CapNumber: return Digits(clean) ? clean : null;
+            case CapNumber: return CapNaming.Parse(clean).Cap is int cap ? CapNaming.Cell(cap) : null;
         }
         // A choice between listed values; a union of references is no choice (CallLine reads it the same way).
         string[] values = kind.Split('|').Select(value => value.Trim()).ToArray();
@@ -79,7 +79,7 @@ public static class SampleArguments
         ["buffer.assign"] = new("the role A or B and a position p####", "role:p####", new[] { "A|B", "PositionId" }) { Parts = new[] { "the role A or B", "a position p####" } },
         [ObjectRows.LocateRow] = new("a piece pc#### or a position p#### of the working orbit", "pc####", new[] { "CanonicalObjectRef" }),
         ["orbit.switch"] = new("an orbit O##", "O##", new[] { "OrbitId" }, false),
-        ["jumble.cap.name"] = new("a cap number ###", "###", new[] { ArgumentReader.CapNumber }, false),
+        ["jumble.cap.name"] = new("a cap C###", "C###", new[] { ArgumentReader.CapNumber }, false),
     };
 
     public static ArgumentForm? Form(string command) => Forms.TryGetValue(command, out ArgumentForm? form) ? form : null;

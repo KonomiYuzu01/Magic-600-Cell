@@ -62,8 +62,9 @@ public sealed class PinnedCards
     {
         string key = subject.ToString(CultureInfo.InvariantCulture);
         bool tracked = kind == PinnedCardKind.TrackedPiece;
+        string label = tracked ? "Tracked piece " + key : "Cap " + (subject is >= 0 and < CapLayout.Caps ? CapNaming.Cell(subject) : key);
         return new PinnedCard((tracked ? "piece-" : "card-") + key, kind, subject,
-            string.IsNullOrWhiteSpace(title) ? (tracked ? "Tracked piece " : "Cap ") + key : title);
+            string.IsNullOrWhiteSpace(title) ? label : title);
     }
 
     // ADR-D03.34: the cap is set from 1 to 8; null when it is set, else why not. Lowering the cap removes no card: it

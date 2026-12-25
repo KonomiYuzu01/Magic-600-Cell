@@ -92,10 +92,10 @@ public sealed partial class JumbleHost
         // Both refusals concern the same cut. Decode its mask once when an item needs it.
         int[]? resolved = null;
         IEnumerable<int> Resolve(DiagnosticCell _) => resolved ??= JumbleOverlay.PiecesOfCap(cap, record, overlay.PieceCount).ToArray();
-        overlay.Set(CertificateSource, $"Cap {cap} certificate", certificate.CertificateState, name,
+        overlay.Set(CertificateSource, $"Cap {CapNaming.Cell(cap)} certificate", certificate.CertificateState, name,
             certificate.CertificateState == DiagnosticState.Failed ? Resolve : null);
         if (Repair is { } repair)
-            overlay.Set(RepairSource, $"Repair list at cap {repair.Cap}", repair.CheckState,
+            overlay.Set(RepairSource, $"Repair list at cap {CapNaming.Cell(repair.Cap)}", repair.CheckState,
                 new[] { new DiagnosticCell(DiagnosticCellKind.Cap, repair.Cap) },
                 repair.CheckState == DiagnosticState.Failed && repair.Cap == cap ? Resolve : null);
         else overlay.Clear(RepairSource);
