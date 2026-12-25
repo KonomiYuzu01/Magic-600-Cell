@@ -496,9 +496,9 @@ def at_cap(script: dict, cap: int) -> dict:
     steps = []
     for step in script["steps"]:
         if step.get("command") in ("grip.select", "jumble.cap.name") and "argument" in step:
-            step = {**step, "argument": str(cap)}
+            step = {**step, "argument": d02_run.cell_name(cap)}
         elif str(step.get("text", "")).startswith("> jumble.cap.name "):
-            step = {**step, "text": f"> jumble.cap.name {cap}"}
+            step = {**step, "text": f"> jumble.cap.name {d02_run.cell_name(cap)}"}
         steps.append(step)
     return {**script, "steps": steps}
 
@@ -510,7 +510,7 @@ def prepare(name: str, out: Path, seconds: float, resolution: str, state: str | 
         selected = [step for step in written["steps"] if step.get("command") == "grip.select" and "argument" in step]
         if not selected:
             raise ValueError(f"{name} sweeps but selects no grip cap before its repeat block")
-        cap = sweep_cap(state or written["state"], int(selected[0]["argument"]))
+        cap = sweep_cap(state or written["state"], d02_run.cap_of(selected[0]["argument"]))
         written = {**at_cap(written, cap), "grip_cap": cap}
     script = d02_run.expand_repeat(written, seconds)
     script["resolution"] = resolution

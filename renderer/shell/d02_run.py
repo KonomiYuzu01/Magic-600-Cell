@@ -48,15 +48,16 @@ SCREEN = "d02-screen.jsonl"
 # The D02 session fixtures, one folder per sample state (build_d02_fixtures.py), and the binding chip's words.
 FIXTURES = ROOT / "work" / "build" / "d02-fixtures"
 BOUND, UNBOUND = "bound · ", "unbound · stale"
-# Local's empty sentence (ADR-D02.12; jumble-words.json local.empty), as the owner asked for it on 26 November 2026.
-LOCAL_EMPTY = "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name <id>"
-# Local is never empty (owner, 26 November 2026): with a state bound and no cap named it draws the lowest cap, cap 0,
+# Local's empty sentence (ADR-D02.12; jumble-words.json local.empty), as the owner asked for it on 26 November 2026; it
+# asks for the cap as a person types it, by its cell (owner, 24 December 2026).
+LOCAL_EMPTY = "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name C###"
+# Local is never empty (owner, 26 November 2026): with a state bound and no cap named it draws the lowest cap, cap C1,
 # and its readout says so with the empty sentence as the hint (LocalCap.Words); the default is never named.
-LOCAL_DEFAULT = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY
+LOCAL_DEFAULT = "Local shows cap C1 by default; no cap is named. " + LOCAL_EMPTY
 # B32 findings: in sample mode the hint names the palette's Space (F1 is contextual help, which opens the palette only off
 # every help topic; the acceptance run of 8 December 2026, A13, moved the sample's key map to Shift+/).
 LOCAL_EMPTY_SAMPLE = LOCAL_EMPTY.replace("F1 ›", "Space ›")
-LOCAL_DEFAULT_SAMPLE = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY_SAMPLE
+LOCAL_DEFAULT_SAMPLE = "Local shows cap C1 by default; no cap is named. " + LOCAL_EMPTY_SAMPLE
 RECORD = "d02-run.json"
 FORMAT = "magic600-d02-run-v1"
 FOREGROUND_AFTER_S = 5.0
@@ -65,6 +66,50 @@ RUN_TIMEOUT_S = 240.0
 
 def load(path: Path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def cell_name(cap: int) -> str:
+    """A cap as a person reads and types it: its cell, C1 to C600 (owner, 24 December 2026). Samples, dumps and what goes
+    to the host as JSON hold the cap's ID, 0 to 599."""
+    return f"C{cap + 1}"
+
+
+def cap_of(cell: str) -> int:
+    """The cap's ID that a script's typed cell names."""
+    if not re.fullmatch(r"C[1-9]\d{0,2}", cell) or int(cell[1:]) > 600:
+        raise ValueError(f"{cell!r} names no cap: a script types a cell, C1 to C600")
+    return int(cell[1:]) - 1
+
+
+# The twist menu I_a (docs notation.md 3.3) as the crate that names turns pins it: each item's cycles and angle, and the
+# digests under which an item's number means them.
+TURNS = ROOT / "rust" / "c600-names" / "src" / "turns.rs"
+PINNED = ROOT / "rust" / "c600-jumble" / "src" / "nu.rs"
+REPAIR_COLUMNS = ["#", "first turn", "neighbour's turn", "last turn", "ΔN"]
+
+
+def turn_names(parameters: dict):
+    """How the shell names a menu item's turn at a cap for a result that ran under `parameters`: C151(acb), with the angle
+    where the cell itself moves; another menu, or the same in another order, keeps the item's number."""
+    items = re.findall(r'^    \("([(0a-d)]*)", (\d+)\),$', TURNS.read_text(encoding="utf-8"), re.MULTILINE)
+    pinned = dict(re.findall(r'^pub const (I_A_\w+): &str = "([0-9a-f]{64})";$', PINNED.read_text(encoding="utf-8"), re.MULTILINE))
+    if len(items) != 60:
+        raise ValueError(f"{TURNS.name} lists {len(items)} menu items, not 60")
+    known = (parameters.get("menu_identity"), parameters.get("order_digest")) == (pinned["I_A_MENU_IDENTITY"], pinned["I_A_ORDER_DIGEST"])
+
+    def name(cap: int, item: int) -> str:
+        if not known:
+            return f"{cell_name(cap)} item {item}"
+        cycles, angle = items[item]
+        return cell_name(cap) + cycles + (f" {angle}°" if "0" in cycles else "")
+    return name
+
+
+def repair_cells(result: dict) -> list[list[str]]:
+    """A repair result's rows as the Repair list shows them, column by column (REPAIR_COLUMNS)."""
+    name, cap = turn_names(result["parameters"]), result["parameters"]["cap"]
+    return [[str(number), name(cap, x), name(d, y), name(cap, z) if z else "no third turn", f"{delta:+d}" if delta else "0"]
+            for number, (x, d, y, z, delta) in enumerate(result["rows"], start=1)]
 
 
 def data() -> dict:
@@ -212,25 +257,25 @@ def texts(dump: dict, prefix: str = "") -> list[str]:
 
 def expect_pinned_cards(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """ADR-D01.24 on wj-ia-300's session fixture: Follow piece 4021 shows its Tracked piece card with its pose row's
-    values; Pin card 17 shows cap 17's card; no reference column before Set reference state; after it the header names
-    the reference and the later cap card (18) shows a reference column; no row is refused."""
-    steps = ["start", "wait 2500 ms", "command card.track 4021", "command card.pin 17", "command card.reference.set",
-             "command card.pin 18", "wait 6000 ms"]
+    values; Pin card C18 shows cap C18's card; no reference column before Set reference state; after it the header names
+    the reference and the later cap card (C19) shows a reference column; no row is refused."""
+    steps = ["start", "wait 2500 ms", "command card.track 4021", "command card.pin C18", "command card.reference.set",
+             "command card.pin C19", "wait 6000 ms"]
     if [dump["do"] for dump in dumps] != steps:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
     problems = []
     tracked = texts(dumps[2], "panel:cards")
     if "Tracked piece 4021" not in tracked or "Domain" not in tracked or "On lattice" not in tracked:
         problems.append("step 2: the Cards dock did not show Tracked piece 4021 with its pose row's fields")
-    if "Cap 17" not in texts(dumps[3], "panel:cards"):
-        problems.append("step 3: the Cards dock did not show cap 17's card")
+    if "Cap C18" not in texts(dumps[3], "panel:cards"):
+        problems.append("step 3: the Cards dock did not show cap C18's card")
     if any(line.startswith("Reference:") for i in (2, 3) for line in texts(dumps[i], "panel:cards")):
         problems.append("a reference header showed before setting a reference state")
     for i in (4, 5):
         if not any(line.startswith("Reference: ") for line in texts(dumps[i], "panel:cards")):
             problems.append(f"step {i}: the Cards dock did not show the reference header")
-    if "Cap 18" not in texts(dumps[5], "panel:cards"):
-        problems.append("step 5: the Cards dock did not show cap 18's card")
+    if "Cap C19" not in texts(dumps[5], "panel:cards"):
+        problems.append("step 5: the Cards dock did not show cap C19's card")
     for i, label in ((2, "Follow piece"), (3, "Pin card"), (4, "Set reference state"), (5, "Pin card")):
         problems.extend(f"step {i}: {line}" for line in texts(dumps[i], "frame") if line.startswith(label + ": "))
     print(f"pinned-cards: {sum(1 for line in texts(dumps[5], 'panel:cards') if line.startswith(('Cap ', 'Tracked piece ')))} cards at the end")
@@ -304,7 +349,7 @@ def local_problems(dump: dict, step: int, cap: int, named: bool, framed: bool = 
 
 def expect_host(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """B6's host script, in sample mode on the state's session fixture: the Jumble cell, the mark on both view borders,
-    Local on the default cap 0 with its readout saying so (no cap is named: the cap map's panel says so) and four closed
+    Local on the default cap C1 with its readout saying so (no cap is named: the cap map's panel says so) and four closed
     sections, the cap map drawn (B8) with its class counts and its legend armed,
     and the strip and the rail undefined exactly when the sample is off the lattice (its totals' exact off-lattice
     count)."""
@@ -463,7 +508,7 @@ def expect_focus_layer(dumps: list[dict], source: dict, state: str | None) -> li
     for title, layer in (("inside a cap", cap), ("saved set", saved)):
         if not layer["line"].startswith(f"{inside:,} of {total:,} pieces"):
             problems.append(f"{title} did not read the cap's exact inside set")
-    if "rim 150 unavailable" not in missing["line"]:
+    if "rim C151 unavailable" not in missing["line"]:
         problems.append("the focus layer did not refuse a missing rim mask")
     print(f"focus layer: not lattice {off:,} of {total:,}; and height >= 4 {both:,}; keys {again['keys']}")
     return problems
@@ -646,11 +691,11 @@ def expect_zoom(dumps: list[dict], source: dict, state: str | None) -> list[str]
 
 
 def expect_name_cap(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B9's name-cap script, by keys only: before naming, no cap is named and Local draws the default cap 0, saying so
+    """B9's name-cap script, by keys only: before naming, no cap is named and Local draws the default cap C1, saying so
     (owner, 26 November 2026: Local is never empty); after
-    `> jumble.cap.name 30`, the panel's Tier 1 line, the Named cap count and Local's readout follow cap 30's rim row;
+    `> jumble.cap.name C31`, the panel's Tier 1 line, the Named cap count and Local's readout follow cap C31's rim row;
     after `> jumble.capmap.threshold.set N_c >= 50`, the field reads the formula and the four counts are the rim's."""
-    steps = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name 30", "chord Enter", "wait 1500 ms", "chord F1",
+    steps = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name C31", "chord Enter", "wait 1500 ms", "chord F1",
              "text > jumble.capmap.threshold.set N_c >= 50", "chord Enter", "wait 3000 ms"]
     if [dump["do"] for dump in dumps] != steps:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
@@ -663,9 +708,9 @@ def expect_name_cap(dumps: list[dict], source: dict, state: str | None) -> list[
         problems.append("step 1: a cap is named before any key")
     problems += local_problems(before, 1, 0, named=False)
     if row["status"] == "admissible":
-        tier1 = f"cap 30 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"
+        tier1 = f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"
     else:
-        tier1 = "cap 30 · N_c undefined · floor undefined"
+        tier1 = "cap C31 · N_c undefined · floor undefined"
     if not any(text.startswith(tier1) for text in texts(named, "panel:jumble.cap_map")):
         problems.append(f"step 5: the cap map's panel does not read {tier1!r}")
     if "▸ Named cap · 1" not in texts(named):
@@ -673,7 +718,7 @@ def expect_name_cap(dumps: list[dict], source: dict, state: str | None) -> list[
     problems += local_problems(named, 5, 30, named=True) + local_problems(done, 9, 30, named=True)
     local = texts(named, "view:Local")
     if row["status"] == "admissible" and not all(str(row[key]) in local for key in ("In_c", "Out_c", "A_c", "N_c")):
-        problems.append("step 5: Local's readout does not show cap 30's rim row")
+        problems.append("step 5: Local's readout does not show cap C31's rim row")
     admissible = [r for r in rows if r["status"] == "admissible"]
     members = sum(1 for r in admissible if r["N_c"] >= 50)
     blocked = sum(1 for r in rows if r["status"] == "blocked")
@@ -683,7 +728,7 @@ def expect_name_cap(dumps: list[dict], source: dict, state: str | None) -> list[
         problems.append(f"step 9: the threshold counts are not {line!r}")
     if "N_c ≥ 50" not in texts(done, "panel:jumble.cap_map"):
         problems.append("step 9: the threshold field does not read N_c ≥ 50")
-    if not any(text.startswith("cap 30 ·") for text in texts(done, "panel:jumble.cap_map")):
+    if not any(text.startswith("cap C31 ·") for text in texts(done, "panel:jumble.cap_map")):
         problems.append("step 9: setting the threshold unnamed the cap")
     if overlay(done):
         problems.append("step 9: an overlay is still open")
@@ -727,7 +772,7 @@ def q3b_kept(record: dict) -> list[str]:
     lines = []
     for kind, value in entries:
         if kind == "fold":
-            lines.append("not checked: " + " ".join(f"{cap}·{item}" for _, _, item in value))
+            lines.append("not checked: " + " ".join(f"{cell_name(cap)}·{item}" for _, _, item in value))
             continue
         _, tried, item = value
         row = rows[item]
@@ -740,7 +785,7 @@ def q3b_kept(record: dict) -> list[str]:
         n_c = (row.get("rim_after") or {}).get("N_c")
         twisted = row.get("letter_cap")
         floor = row.get("floor")
-        lines.append(" | ".join([str(tried), f"{cap if twisted is None else twisted}·{item}", "undefined" if n_c is None else str(n_c),
+        lines.append(" | ".join([str(tried), f"{cell_name(cap if twisted is None else twisted)}·{item}", "undefined" if n_c is None else str(n_c),
                                   "undefined" if floor is None else str(floor), signed(row.get("delta_N")),
                                   (changed or "0") if delta_heights is not None else "undefined", signed(row.get("delta_u"))]))
     return lines
@@ -791,7 +836,7 @@ def expect_q3b(dumps: list[dict], source: dict, state: str | None) -> list[str]:
 
 
 # B11: the covers script's steps, and its lines as CapCovers.Lines() writes them from a cap record.
-COVERS_STEPS = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name 150", "chord Enter", "wait 1500 ms",
+COVERS_STEPS = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name C151", "chord Enter", "wait 1500 ms",
                 "open cap_covers", "wait 1000 ms", "hover cover 8", "wait 1000 ms",
                 "chord F1", "text > jumble.focus.height 4", "chord Enter", "wait 1000 ms",
                 "chord F1", "text > jumble.focus.domain 22", "chord Enter", "wait 1000 ms",
@@ -807,9 +852,9 @@ def covers_lines(record: dict) -> list[str]:
         return "undefined" if side.get("status") == "not_applicable" else ("yes" if side["covers"] else "no")
     def line(head: str, caps: list[int], direction: str = "") -> str:
         prefix = f"{direction} · " if direction else ""
-        return head + (": " + prefix + " ".join(map(str, caps)) if caps else "")
+        return head + (": " + prefix + " ".join(map(cell_name, caps)) if caps else "")
 
-    summary = [f"The {len(covers['domain'])} caps that meet cap {cap} · at least {threshold} aligned face pieces a side"]
+    summary = [f"The {len(covers['domain'])} caps that meet cap {cell_name(cap)} · at least {threshold} aligned face pieces a side"]
     undefined = []
     for key, direction in (("d_covers_c", "covered by"), ("c_covers_d", "covers")):
         sides = [(a["cap"], answer(a[key]), a[key].get("reason")) for a in covers["answers"]]
@@ -823,9 +868,9 @@ def covers_lines(record: dict) -> list[str]:
 
 
 def expect_covers(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B11's covers script: after naming cap 150 and opening Cap covers, the slot's lines equal the record's (domain
+    """B11's covers script: after naming cap C151 and opening Cap covers, the slot's lines equal the record's (domain
     line, then covered by, covers and undefined in cap-id order) and the section counts the 80 meeting caps; hovering
-    cap 8 inspects it and leaves the cap map's marks unchanged; each focus row adds its predicate with the sample's
+    cap C9 inspects it and leaves the cap map's marks unchanged; each focus row adds its predicate with the sample's
     count and focuses it, in both views."""
     if [dump["do"] for dump in dumps] != COVERS_STEPS:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
@@ -840,10 +885,10 @@ def expect_covers(dumps: list[dict], source: dict, state: str | None) -> list[st
         problems.append(f"step 7: Cap covers reads {opened.get('covers')}, the record gives {wanted}")
     if "▾ Cap covers · 80" not in texts(opened, "view:Local"):
         problems.append("step 7: Local's open Cap covers section does not count 80 meeting caps")
-    if not any(text.startswith("The 80 caps that meet cap 150") for text in texts(opened, "view:Local")):
+    if not any(text.startswith("The 80 caps that meet cap C151") for text in texts(opened, "view:Local")):
         problems.append("step 7: Local does not show the domain line")
-    if not str(hovered.get("inspect", "")).startswith("cap 8 · "):
-        problems.append(f"step 9: hovering 8 inspects {hovered.get('inspect')!r}")
+    if not str(hovered.get("inspect", "")).startswith("cap C9 · "):
+        problems.append(f"step 9: hovering cap C9 inspects {hovered.get('inspect')!r}")
     if hovered.get("map_marks") != opened.get("map_marks"):
         problems.append(f"step 9: hovering in Cap covers changed the cap map's marks ({opened.get('map_marks')} to {hovered.get('map_marks')})")
     if "|150|" not in str(opened.get("map_marks")):
@@ -870,7 +915,7 @@ def expect_covers(dumps: list[dict], source: dict, state: str | None) -> list[st
 
 
 # B12: the repair script's steps.
-REPAIR_STEPS = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name 150", "chord Enter", "wait 1500 ms",
+REPAIR_STEPS = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name C151", "chord Enter", "wait 1500 ms",
                 "open repair_list", "wait 1000 ms", "focus LocalBody_repair_list", "wait 500 ms", "chord Down", "chord Down",
                 "wait 500 ms", "chord Right", "wait 800 ms", "text 2", "wait 2000 ms",
                 "command operation.preview.cancel", "command jumble.repair.focus 10 2", "wait 801 ms",
@@ -893,8 +938,7 @@ def expect_repair(dumps: list[dict], source: dict, state: str | None) -> list[st
     local = texts(opened, "view:Local")
     if f"▾ Repair list · {len(rows)}" not in local:
         problems.append(f"step 7: Local's open Repair list does not count {len(rows)} rows")
-    first = rows[0]
-    for cell in ("#", "x d", "y z", "ΔN", f"{first[0]} {first[1]}", f"{first[2]} {first[3]}", str(first[4])):
+    for cell in REPAIR_COLUMNS + repair_cells(record["repair_list"]["completed"])[0]:
         if cell not in local:
             problems.append(f"step 7: Local does not show {cell!r}")
     repair = opened.get("repair") or {}
@@ -926,13 +970,14 @@ def expect_repair(dumps: list[dict], source: dict, state: str | None) -> list[st
     # B13: the pick staged row 2 as one sealed span with the whole-only bar, wrote one repair-pair record, and every
     # staging and focusing carried its key.
     letters = " ".join(f"{cap}·{item}" for cap, item in steps[2]["letters"])
+    shown = " ".join(f"{cell_name(cap)}·{item}" for cap, item in steps[2]["letters"])
     stage = picked.get("stage") or {}
     if stage.get("word") != f"[{letters}]" or stage.get("spans") != 1 or stage.get("records") != 1:
         problems.append(f"step 16: the stage is {stage}, not one sealed span [{letters}]")
     if stage.get("bar") != "Whole repair only" or "Whole repair only" not in texts(picked, "view:Local"):
         problems.append("step 16: the bar does not read Whole repair only")
-    if f"Staged: [{letters}]" not in texts(picked, "view:Local"):
-        problems.append("step 16: Local does not show the staged span")
+    if f"Staged: [{shown}]" not in texts(picked, "view:Local"):
+        problems.append(f"step 16: Local does not show the staged span [{shown}]")
     if stage.get("unasked") != 0 or stage.get("asked") != 3:
         problems.append(f"step 16: the boundary ledger counted {stage.get('unasked')} unasked and {stage.get('asked')} asked acts, not 0 and 3")
     if (opened.get("stage") or {}).get("spans") != 0:
@@ -946,11 +991,11 @@ TWIST_ROW_150_PLANE = "c7b19b2e60a26fcdc234491d6f51139751e06e49ddb66fdb8d0528602
 
 
 def expect_twist_row(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B18's part for B20: the default cap 0 (blocked in wj-ia-300) has no twist row; after `> jumble.cap.name 150`
-    the row of item 1 has a unit orthogonal plane, an angle in (0, pi] and moves exactly cap 150's inside set."""
+    """B18's part for B20: the default cap C1 (blocked in wj-ia-300) has no twist row; after `> jumble.cap.name C151`
+    the row of item 1 has a unit orthogonal plane, an angle in (0, pi] and moves exactly cap C151's inside set."""
     import hashlib
     import math
-    steps = ["start", "wait 3000 ms", "chord F1", "text > jumble.cap.name 150", "chord Enter", "wait 2500 ms"]
+    steps = ["start", "wait 3000 ms", "chord F1", "text > jumble.cap.name C151", "chord Enter", "wait 2500 ms"]
     if [dump["do"] for dump in dumps] != steps:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
     if state is None or not (SAMPLES / state / "cap-150.json").is_file():
@@ -1006,13 +1051,13 @@ IN_SAMPLE_MODE = {"host", "nu-band", "fit-2000", "fit-1280", "bind", "two-views"
 
 
 # The drawing track (ADR-D02 B18c onward): its scripts, and the event-log checks that read the run's frame rows.
-TWO_VIEWS_STEPS = ["start", "wait 4000 ms", "chord Space", "text > jumble.cap.name 150", "chord Enter", "wait 4000 ms",
+TWO_VIEWS_STEPS = ["start", "wait 4000 ms", "chord Space", "text > jumble.cap.name C151", "chord Enter", "wait 4000 ms",
                    "chord J", "wait 700 ms", "chord J", "wait 700 ms", "chord Ctrl+Z", "wait 4000 ms"]
 
 
 def expect_two_views(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """B18c: the script ran to its end, and Local is never empty (owner, 26 November 2026): before the naming the shell
-    frames the default cap 0 in Local with its opening shown, and from the naming on cap 150, through the twists and
+    frames the default cap C1 in Local with its opening shown, and from the naming on cap C151, through the twists and
     the undo; the frame rows decide the rest (check_two_views_events). ADR-D01.41: the drags after those steps
     decide the linked rotation (check_local_drag)."""
     steps = [dump["do"] for dump in dumps]
@@ -1124,10 +1169,10 @@ def check_two_views_events(events: Path) -> list[str]:
 
 
 def expect_slice(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B20 (ADR-D02.17, CR-14): at the default cap 0 (blocked in wj-ia-300) the held preview key draws no ghost and
-    names nothing; at cap 150 the held split key splits Local and its release joins it, and the held preview key draws
+    """B20 (ADR-D02.17, CR-14): at the default cap C1 (blocked in wj-ia-300) the held preview key draws no ghost and
+    names nothing; at cap C151 the held split key splits Local and its release joins it, and the held preview key draws
     the ghost of the chosen menu item and names and checks it only on release."""
-    steps = ["start", "wait 3000 ms", "hold Down", "wait 800 ms", "release Down", "chord F1", "text > jumble.cap.name 150",
+    steps = ["start", "wait 3000 ms", "hold Down", "wait 800 ms", "release Down", "chord F1", "text > jumble.cap.name C151",
              "chord Enter", "wait 2500 ms", "hold Backslash", "wait 1500 ms", "release Backslash", "wait 1500 ms",
              "chord Shift+Up", "hold Down", "wait 1500 ms", "release Down", "wait 1500 ms"]
     if [dump["do"] for dump in dumps] != steps:
@@ -1141,7 +1186,7 @@ def expect_slice(dumps: list[dict], source: dict, state: str | None) -> list[str
         return ["a dump has no slice row"]
     problems = []
     blocked = slices[3]
-    if blocked["ghost"] or blocked["inside"] != 0 or not (blocked["refusal"] or "").startswith("Cap 0 is blocked"):
+    if blocked["ghost"] or blocked["inside"] != 0 or not (blocked["refusal"] or "").startswith("Cap C1 is blocked"):
         problems.append(f"step 3: the blocked cap's slice is {blocked}")
     if slices[4]["named"] is not None or slices[8]["named"] is not None:
         problems.append("a twist was named at the blocked cap")
@@ -1157,7 +1202,7 @@ def expect_slice(dumps: list[dict], source: dict, state: str | None) -> list[str
         problems.append(f"step 17: after the release the slice is {after}")
     checked = record["release_checks"]
     check = checked["rows"][checked["items"].index(2)]
-    prefix = f"1 | 150·2 | {check['rim_after']['N_c']} | {check['floor']} |"
+    prefix = f"1 | C151·2 | {check['rim_after']['N_c']} | {check['floor']} |"
     if not any(line.startswith(prefix) for line in dumps[17].get("kept", [])):
         problems.append("the released item 2 has no matching kept twist check")
     if dumps[8].get("bound") != dumps[17].get("bound") or not dumps[17].get("bound", {}).get("digest"):
@@ -1188,11 +1233,11 @@ def check_slice_events(events: Path) -> list[str]:
 
 
 def expect_raw(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B21 (ADR-D02.18, CR-14): with cap 150 named, Home turns Local's raw view on at the cut's clip (one chart), End adds
+    """B21 (ADR-D02.18, CR-14): with cap C151 named, Home turns Local's raw view on at the cut's clip (one chart), End adds
     the antipode chart labelled "antipode", PageDown widens the clip one step, the palette's clip row sets the meeting
     poles' tick, End removes the antipode chart and Home turns the raw view off; the caption is shown whenever the raw
     view is on, and nothing says "mirror"."""
-    steps = ["start", "wait 3000 ms", "chord F1", "text > jumble.cap.name 150", "chord Enter", "wait 2500 ms", "chord Home",
+    steps = ["start", "wait 3000 ms", "chord F1", "text > jumble.cap.name C151", "chord Enter", "wait 2500 ms", "chord Home",
              "wait 2000 ms", "chord End", "wait 2000 ms", "chord PageDown", "wait 1000 ms", "chord F1",
              "text > view.mode.raw.clip tick", "chord Enter", "wait 1500 ms", "chord End", "wait 1500 ms", "chord Home",
              "wait 1500 ms"]
@@ -1222,7 +1267,7 @@ def expect_raw(dumps: list[dict], source: dict, state: str | None) -> list[str]:
         marks = dumps[step].get("local_marks")
         if marks is None or any(caption in mark for mark in marks) != on:
             problems.append(f"step {step}: Local's border marks are {marks!r}; the caption shows exactly while raw is on")
-    if not raws[7]["line"].startswith("Raw view at cap 150"):
+    if not raws[7]["line"].startswith("Raw view at cap C151"):
         problems.append(f"Local's line at step 7 reads {raws[7]['line']!r}")
     if "all 80 meeting poles inside" not in raws[15]["line"]:
         problems.append(f"at the tick Local's line reads {raws[15]['line']!r}")
@@ -1260,7 +1305,8 @@ def expect_repair_keys(dumps: list[dict], source: dict, state: str | None) -> li
         return [f"the shell wrote {len(dumps)} screens"]
     if state is None or not (SAMPLES / state / "cap-150.json").is_file():
         return ["the repair-keys script needs a sample state with a record of cap 150"]
-    rows = load(SAMPLES / state / "cap-150.json")["repair_list"]["completed"]["rows"]
+    result = load(SAMPLES / state / "cap-150.json")["repair_list"]["completed"]
+    rows, cells = result["rows"], repair_cells(result)
     problems = []
     opened, arrowed, digit, staged = (dumps[REPAIR_KEYS_AT[k]] for k in ("opened", "arrowed", "digit", "staged"))
 
@@ -1273,9 +1319,9 @@ def expect_repair_keys(dumps: list[dict], source: dict, state: str | None) -> li
     local = texts(opened, "view:Local")
     if f"▾ Repair list · {len(rows)}" not in local:
         problems.append(f"the key route did not open Local's Repair list with {len(rows)} rows")
-    at = [next((i for i, line in enumerate(local) if line == f"{row[0]} {row[1]}"), -1) for row in rows]
+    at = [next((i for i in range(len(local)) if local[i:i + len(row)] == row), -1) for row in cells]
     if -1 in at or at != sorted(at):
-        problems.append(f"Local does not show the record's rows in its order (x d at lines {at})")
+        problems.append(f"Local does not show the record's rows in its order (at lines {at})")
     if repair(opened).get("rows") != len(rows) or repair(opened).get("focused") != 0:
         problems.append(f"the list opened with {repair(opened)}, not {len(rows)} rows and no row focused")
     if repair(opened).get("key_focus") != "LocalBody_repair_list":
@@ -1288,7 +1334,7 @@ def expect_repair_keys(dumps: list[dict], source: dict, state: str | None) -> li
         problems.append(f"the digit 2 gave picks {repair(digit).get('picks')} and {stage(digit).get('spans')} spans")
     if not live_preview_status(digit, "preview"):
         problems.append("staging by digit did not feed the Preview pattern")
-    # D02-07: a second pick replaces the pending repair; D02-02: the word is the picked tuple's witness at cap 150.
+    # D02-07: a second pick replaces the pending repair; D02-02: the word is the picked tuple's witness at cap 150 (IDs).
     x, d, y, z = rows[0][:4]
     witness = f"[150·{x} {d}·{y}" + (f" 150·{z}]" if z != 0 else "]")
     if repair(staged).get("picks") != [2, 1] or stage(staged).get("spans") != 1 or stage(staged).get("word") != witness:
@@ -1647,13 +1693,13 @@ ON_FIXTURE.add("pick")
 
 
 def expect_sweep(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B18 rest. B18-05: after naming cap 1 and a click that selects a sticker in another cell, Local frames the
+    """B18 rest. B18-05: after naming cap C2 and a click that selects a sticker in another cell, Local frames the
     selection's cell (auto-framing on) and the turn row reads that cell. Without a state the grip cap's twists commit:
     J (a half-turn) flashes its moved set for jumble.half_turn's time, K sweeps with phases from 0 to 1 over
     jumble.sweep's time (its own release waits in the queue and never shortens it) and never pops to its end pose
     first. Under reduced
     motion both are static. On wj-ia-300,
-    whose cap 0 is blocked, the four presses are refused and nothing sweeps or flashes."""
+    whose cap C1 is blocked, the four presses are refused and nothing sweeps or flashes."""
     import math
     dos = [dump.get("do", "") for dump in dumps]
     if (len(dumps) != 24 or dos[12] != "chord J" or dos[14] != "chord K"
@@ -1754,7 +1800,7 @@ EXPECT["sweep"] = expect_sweep
 
 # The drag is a right-button drag: right-drag rotates in 4D (the owner's binding of 1 December 2026), and the check
 # reads the 4D camera's x–w angle.
-MOTION_STEPS = ["start", "wait 3000 ms", "command jumble.cap.name 0", "drag 4.25 0 right", "chord K", "chord L",
+MOTION_STEPS = ["start", "wait 3000 ms", "command jumble.cap.name C1", "drag 4.25 0 right", "chord K", "chord L",
                 "chord K", "wait 1500 ms", "wheel 1", "wheel 1", "wait 800 ms", "chord Shift+K", "chord Shift+L",
                 "chord Shift+K", "wait 1500 ms", "command motion.reduced.set on", "chord K", "chord L", "chord K", "wait 800 ms",
                 "command motion.reduced.set off"]
@@ -1831,26 +1877,26 @@ def expect_motion(dumps: list[dict], source: dict, state: str | None) -> list[st
 EXPECT["motion"] = expect_motion
 
 
-# The owner's bug report of 26 November 2026: jumble.cap.name without a number opens the cap prompt, every cap in
+# The owner's bug report of 26 November 2026: jumble.cap.name without a cap opens the cap prompt, every cap in
 # cap-id order with nothing highlighted (the human-solve boundary: the program never ranks or pre-selects a cap).
-CAP_PROMPT_STEPS = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name", "chord Enter", "text 15", "chord Down",
-                    "chord Down", "chord Enter", "wait 1500 ms", "chord F1", "text > jumble.cap.name", "chord Enter",
-                    "click CapPromptRow_7", "wait 1000 ms", "chord F1", "text > jumble.cap.name", "chord Enter",
-                    "chord Escape", "wait 2000 ms"]
+CAP_PROMPT_STEPS = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name", "chord Enter", "text C15", "chord Down",
+                    "chord Down", "chord Down", "chord Enter", "wait 1500 ms", "chord F1", "text > jumble.cap.name",
+                    "chord Enter", "click CapPromptRow_7", "wait 1000 ms", "chord F1", "text > jumble.cap.name",
+                    "chord Enter", "chord Escape", "wait 2000 ms"]
 
 
 def prompt_label(row: dict) -> str:
     """A cap prompt row's words for a rim row, as CapPrompt.Label writes them from the cap map's classes."""
     if row["status"] == "blocked":
-        return f"cap {row['cap']} · blocked · N_c undefined"
+        return f"cap {cell_name(row['cap'])} · blocked · N_c undefined"
     word = "closed" if row["N_c"] == 0 else "at floor" if row.get("at_floor") else "above floor"
-    return f"cap {row['cap']} · {word} · N_c {row['N_c']}"
+    return f"cap {cell_name(row['cap'])} · {word} · N_c {row['N_c']}"
 
 
 def expect_cap_prompt(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """The cap prompt: opened by the row without a number, caps 0 to 11 shown first in id order with their words and
-    nothing highlighted; 15 narrows to 15 and 150 to 159; two Downs highlight 150 and Enter names it; a click on cap 7's
-    row names cap 7; Escape closes it with cap 7 still named. No step refuses the row."""
+    """The cap prompt: opened by the row without a cap, caps C1 to C12 shown first in id order with their words and
+    nothing highlighted; C15 narrows to C15 and C150 to C159; three Downs highlight C151 and Enter names it; a click on
+    cap C8's row names it; Escape closes it with cap C8 still named. No step refuses the row."""
     if [dump["do"] for dump in dumps] != CAP_PROMPT_STEPS:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
     if state is None or not (SAMPLES / state / "rim.json").is_file():
@@ -1862,7 +1908,7 @@ def expect_cap_prompt(dumps: list[dict], source: dict, state: str | None) -> lis
         return dumps[index].get("cap_prompt", {})
     opened = prompt(4)
     if not opened.get("open"):
-        problems.append("step 4: the row without a number did not open the cap prompt")
+        problems.append("step 4: the row without a cap did not open the cap prompt")
     if opened.get("rows") != 600 or opened.get("window") != list(range(12)):
         problems.append(f"step 4: the prompt shows {opened.get('rows')} caps, first {opened.get('window')}, not 600 from cap 0 in id order")
     if opened.get("highlighted") != -1:
@@ -1871,27 +1917,27 @@ def expect_cap_prompt(dumps: list[dict], source: dict, state: str | None) -> lis
     wanted = [prompt_label(rows[cap]) for cap in range(12)]
     if shown != wanted:
         problems.append(f"step 4: the prompt's rows read {shown}, expected {wanted}")
-    if any("it needs a cap number" in text for text in texts(dumps[4])):
-        problems.append("step 4: the row is still refused without a number")
+    if any("it needs a cap" in text for text in texts(dumps[4])):
+        problems.append("step 4: the row is still refused without a cap")
     narrowed = prompt(5)
-    if narrowed.get("window") != [15] + list(range(150, 160)) or narrowed.get("highlighted") != -1:
-        problems.append(f"step 5: 15 shows {narrowed.get('window')} with {narrowed.get('highlighted')} highlighted")
-    for index, cap in ((6, 15), (7, 150)):
+    if narrowed.get("window") != [14] + list(range(149, 159)) or narrowed.get("highlighted") != -1:
+        problems.append(f"step 5: C15 shows {narrowed.get('window')} with {narrowed.get('highlighted')} highlighted")
+    for index, cap in ((6, 14), (7, 149), (8, 150)):
         if prompt(index).get("highlighted") != cap:
             problems.append(f"step {index}: Down highlights {prompt(index).get('highlighted')}, expected cap {cap}")
-    for index, cap in ((8, 150), (13, 7), (18, 7)):
+    for index, cap in ((9, 150), (14, 7), (19, 7)):
         if prompt(index).get("open") or dumps[index].get("named") != cap:
             problems.append(f"step {index}: the prompt is {'open' if prompt(index).get('open') else 'closed'} with cap "
                             f"{dumps[index].get('named')} named, expected it closed with cap {cap} named")
-    if not any(text.startswith("cap 150 ·") for text in texts(dumps[8], "panel:jumble.cap_map")):
-        problems.append("step 8: the cap map's panel does not read cap 150's Tier 1 line")
-    again = prompt(12)
-    if not again.get("open") or again.get("highlighted") != -1 or "Name a cap · cap 150 is named now" not in overlay(dumps[12]):
-        problems.append("step 12: the prompt did not open again with nothing highlighted and cap 150 named")
-    if not prompt(17).get("open"):
-        problems.append("step 17: the prompt did not open the third time")
-    if overlay(dumps[19]):
-        problems.append("step 19: an overlay is still open")
+    if not any(text.startswith("cap C151 ·") for text in texts(dumps[9], "panel:jumble.cap_map")):
+        problems.append("step 9: the cap map's panel does not read cap C151's Tier 1 line")
+    again = prompt(13)
+    if not again.get("open") or again.get("highlighted") != -1 or "Name a cap · cap C151 is named now" not in overlay(dumps[13]):
+        problems.append("step 13: the prompt did not open again with nothing highlighted and cap C151 named")
+    if not prompt(18).get("open"):
+        problems.append("step 18: the prompt did not open the third time")
+    if overlay(dumps[20]):
+        problems.append("step 20: an overlay is still open")
     return problems
 
 
@@ -1906,8 +1952,8 @@ HINT = "click to name this cap"
 
 
 def expect_cap_hover(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """Hovering cap 1 raises it with a pointing hand and the hint over its facts, naming nothing; a click names it; a
-    second click says in the status line that it is already named; the blocked cap 0 is hovered with the hint and named
+    """Hovering cap C2 raises it with a pointing hand and the hint over its facts, naming nothing; a click names it; a
+    second click says in the status line that it is already named; the blocked cap C1 is hovered with the hint and named
     by a click."""
     if [dump["do"] for dump in dumps] != CAP_HOVER_STEPS:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
@@ -1922,17 +1968,17 @@ def expect_cap_hover(dumps: list[dict], source: dict, state: str | None) -> list
         if shown.get("hovered") != cap or shown.get("cursor") != "PointingHand":
             problems.append(f"step {index}: cap {shown.get('hovered')} is hovered with the {shown.get('cursor')} pointer, "
                             f"expected cap {cap} with a pointing hand")
-        if not shown.get("tooltip", "").startswith(f"{HINT}\ncap {cap} · "):
+        if not shown.get("tooltip", "").startswith(f"{HINT}\ncap {cell_name(cap)} · "):
             problems.append(f"step {index}: cap {cap}'s tooltip reads {shown.get('tooltip')!r}")
     if dumps[2].get("named") != -1 or "no cap named" not in texts(dumps[2], "panel:jumble.cap_map"):
         problems.append("step 2: hovering named a cap")
     for index, cap in ((3, 1), (4, 1), (6, 0)):
         if dumps[index].get("named") != cap:
             problems.append(f"step {index}: cap {dumps[index].get('named')} is named, expected cap {cap}")
-    refused = "cap 1 is already named; F1 › jumble.cap.unname un-names it"
+    refused = "cap C2 is already named; F1 › jumble.cap.unname un-names it"
     if refused not in texts(dumps[4], "frame"):
         problems.append(f"step 4: the status line does not say {refused!r}")
-    if not cell(4).get("tooltip", "").startswith(refused + "\ncap 1 · "):
+    if not cell(4).get("tooltip", "").startswith(refused + "\ncap C2 · "):
         problems.append(f"step 4: the named cap's tooltip reads {cell(4).get('tooltip')!r}")
     if refused in texts(dumps[3], "frame"):
         problems.append("step 3: the first click was refused")
@@ -1946,7 +1992,7 @@ def expect_cap_hover(dumps: list[dict], source: dict, state: str | None) -> list
                 problems.append(f"step {index}: expected {expected} straddlers in the never-hidden set")
         panel = texts(dumps[6], "panel:jumble.cap_map")
         local = texts(dumps[6], "view:Local")
-        if not any(line.startswith("cap 0 · ") and f" · u {count}" in line for line in panel) or str(count) not in local:
+        if not any(line.startswith("cap C1 · ") and f" · u {count}" in line for line in panel) or str(count) not in local:
             problems.append(f"step 6: the cap map and Local should both show u {count}")
         for section in ("Twist check", "Cap covers", "Repair list"):
             if not any(line.endswith(f"{section} · unavailable") for line in local):
@@ -2539,9 +2585,9 @@ def overlay_words(want: dict, local=False) -> str:
     if want["layer"] == "MovingSet":
         head = f"{want['step']} · moving set outlined, never hidden"
     elif want["certificate_points"] is not None:
-        head = f"Cut of cap {want['cap']:,} · straddlers outlined, never hidden"
+        head = f"Cut of cap {cell_name(want['cap'])} · straddlers outlined, never hidden"
     else:
-        return f"Cut of cap {want['cap']:,} · surface trace"
+        return f"Cut of cap {cell_name(want['cap'])} · surface trace"
     return f"{head} · {want['pieces']:,} pieces{kept}{glyphs}"
 
 
@@ -2743,7 +2789,7 @@ def expect_grip_keycaps(dumps: list[dict], source: dict, state: str | None) -> l
         shown, grip, want = dump["keycaps"], dump["grip"], keys(dump)
         require(shown.get("shown") is True, f"{name} is not shown")
         require(grip.get("cap") == 150, f"{name}: the grip is not cap 150")
-        require(shown.get("header", "").endswith(f" · grip: cap 150, frame {grip.get('frame')}"),
+        require(shown.get("header", "").endswith(f" · grip: cap C151, frame {grip.get('frame')}"),
                 f"{name}'s header reads {shown.get('header')!r}")
         carried = caps(dump)
         require(sorted(carried) == ["J", "K", "L"], f"{name}: the caps that carry the grip are {sorted(carried)}")

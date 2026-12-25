@@ -3,7 +3,7 @@
   "name": "gate-g5",
   "state": "deep-2",
   "resolution": "2000x1200",
-  "note": "A gate row of renderer/shell/gate_d02.py: the steps before the repeat block set the views; the block runs for warm-up plus window seconds as quiet steps (d02_run.expand_repeat), and tools/perf/d02/gate_row.py times the last window seconds. No step follows the block, so the window holds only the row's views. B24 G5: Global's projection chain, Local's raw view (Home, B21's placeholder key: the stereographic chart from cap 2's pole), held for the window.",
+  "note": "A gate row of renderer/shell/gate_d02.py: the steps before the repeat block set the views; the block runs for warm-up plus window seconds as quiet steps (d02_run.expand_repeat), and tools/perf/d02/gate_row.py times the last window seconds. No step follows the block, so the window holds only the row's views. B24 G5: Global's projection chain, Local's raw view (Home, B21's placeholder key: the stereographic chart from cap C3's pole), held for the window.",
   "steps": [
     {
       "wait_ms": 4000
@@ -18,7 +18,7 @@
       "chord": "Space"
     },
     {
-      "text": "> jumble.cap.name 2"
+      "text": "> jumble.cap.name C3"
     },
     {
       "chord": "Enter"

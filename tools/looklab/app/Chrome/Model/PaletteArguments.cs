@@ -34,7 +34,7 @@ public sealed record ArgumentForm(string Words, string Example, IReadOnlyList<st
 }
 
 // The acceptance run of 8 December 2026 (A1 b): one word read as an argument of a kind: a position (p0412), a piece
-// (pc0012), an object (either of them), an orbit (O12), a cap number (91), or one value of a choice (A|B). The word comes
+// (pc0012), an object (either of them), an orbit (O12), a cap's cell (C92), or one value of a choice (A|B). The word comes
 // back spelled as the row's handler reads it, or null where it is no such argument. It reads; it never runs a row.
 public static class ArgumentReader
 {
@@ -51,7 +51,7 @@ public static class ArgumentReader
             case "PieceId": return Numbered(clean, "pc");
             case "CanonicalObjectRef": return Numbered(clean, "pc") ?? Numbered(clean, "p");
             case "OrbitId": return Numbered(clean, "O");
-            case CapNumber: return Digits(clean) ? clean : null;
+            case CapNumber: return CapNaming.Parse(clean).Cap is int cap ? CapNaming.Cell(cap) : null;
         }
         // A choice between listed values; a union of references is no choice (CallLine reads it the same way).
         string[] values = kind.Split('|').Select(value => value.Trim()).ToArray();
@@ -70,7 +70,7 @@ public static class ArgumentReader
 // The acceptance run of 8 December 2026 (A1, A2, A4): the argument forms of the rows the sample carries out. Set Target
 // takes one position (the sample reads its Wanted piece from the position), Assign Buffer a role and a position, Locate
 // a piece or a position of the working orbit, the orbit switch an orbit, and the cap naming row of the shell's sample
-// mode a cap number. The switch and the cap row also run bare: the switch steps and the cap row opens its prompt.
+// mode a cap's cell. The switch and the cap row also run bare: the switch steps and the cap row opens its prompt.
 public static class SampleArguments
 {
     private static readonly IReadOnlyDictionary<string, ArgumentForm> Forms = new Dictionary<string, ArgumentForm>(StringComparer.Ordinal)
@@ -79,7 +79,7 @@ public static class SampleArguments
         ["buffer.assign"] = new("the role A or B and a position p####", "role:p####", new[] { "A|B", "PositionId" }) { Parts = new[] { "the role A or B", "a position p####" } },
         [ObjectRows.LocateRow] = new("a piece pc#### or a position p#### of the working orbit", "pc####", new[] { "CanonicalObjectRef" }),
         ["orbit.switch"] = new("an orbit O##", "O##", new[] { "OrbitId" }, false),
-        ["jumble.cap.name"] = new("a cap number ###", "###", new[] { ArgumentReader.CapNumber }, false),
+        ["jumble.cap.name"] = new("a cap " + CapNaming.Form, CapNaming.Form, new[] { ArgumentReader.CapNumber }, false),
     };
 
     public static ArgumentForm? Form(string command) => Forms.TryGetValue(command, out ArgumentForm? form) ? form : null;

@@ -194,8 +194,8 @@ class Checker(unittest.TestCase):
 
         def value(name, value):
             return lambda script: script["operands"][name].update(value=value)
-        self.refuses("B8", second_cap, "B8 other: the brief of M8 does not say 'cap 86'")
-        self.refuses("B8", value("cap", 86), "does not say 'cap 86'")
+        self.refuses("B8", second_cap, "B8 other: the brief of M8 does not say 'cap C87'")
+        self.refuses("B8", value("cap", 86), "does not say 'cap C87'")
         self.refuses("B3", value("orbit", 32), "does not say 'orbit 32'")
         self.refuses("B5", value("filter.layer", 3), "does not say 'third layer'")
         self.refuses("B9", value("group", "15/macro:certificates/R02.json#"), "does not say 'claim R02'")

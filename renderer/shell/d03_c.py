@@ -550,7 +550,7 @@ IN_SAMPLE_MODE.add(MARKS)
 
 # C6 (D03-G-03): the art probe's three layout defects, at 1280 and 2000 wide (GS row 8).
 FIT = ("d03-c-fit-1280", "d03-c-fit-2000")
-FIT_STEPS = ["start", "wait 4000 ms", "command jumble.cap.name 150", "wait 1503 ms", "command jumble.repair.focus",
+FIT_STEPS = ["start", "wait 4000 ms", "command jumble.cap.name C151", "wait 1503 ms", "command jumble.repair.focus",
              "wait 1005 ms", "text 2", "wait 1806 ms", "command operation.preview.commit", "wait 2000 ms"]
 FIT_STAGED, FIT_COMMITTED = 7, 9
 
@@ -634,7 +634,7 @@ IN_SAMPLE_MODE.add(RESIDUALS)
 # Ctrl+left drag pans. The scripts inject their input inside the shell, so they prove the shell's rule and nothing
 # about Windows input; the rate of accidental twists per 100 picks is the acceptance run's.
 CLICK_RULE = "d03-c-click-rule"
-CLICK_RULE_STEPS = ["start", "wait 2500 ms", "command jumble.cap.name 150", "wait 1500 ms", "local click 0.5 0.48",
+CLICK_RULE_STEPS = ["start", "wait 2500 ms", "command jumble.cap.name C151", "wait 1500 ms", "local click 0.5 0.48",
                     "wait 600 ms", "command grip.select", "command grip.frame.next", "command view.mode.raw",
                     "wait 1400 ms", "grip pick Local", "wait 601 ms", "hold Ctrl", "grip click Local", "wait 1600 ms",
                     "release Ctrl", "drag 120 0 in local", "wait 602 ms", "drag 0 90 in local right", "wait 603 ms",

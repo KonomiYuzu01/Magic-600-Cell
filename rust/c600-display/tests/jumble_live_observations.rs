@@ -1,0 +1,388 @@
+//! P7-02 acceptance tests: compares `observations::live_observation` against independent kernel oracle calls on
+//! solved, I_a prefixes 1, 2 and 8, a deep export (`ia-k3000-s7302.json`), and the start states of
+//! `renderer/shell/k2_reference/ej_words.json`, plus rules 1 to 6 (exact zeros, undefined blocked rims, pending
+//! uncertain rows, complete totals only, budget/cancel stopping, canonical non-collision across cuts, bounds checks).
+
+mod common;
+
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use c600_display::jumble::{contacts, observations as obs, Missing};
+use c600_display::pick::Partial;
+use c600_jumble::model::POLES;
+use c600_jumble::observe::{self, cuts, Batch, Rows, Scope};
+use c600_jumble::state::{State, Status};
+use c600_jumble::twist::{Menu, Twist};
+use c600_jumble::Context as Engine;
+use c600_kernel::json::{self, Value};
+
+use common::assets;
+
+const WHOLE: Batch = Batch { chunk: 1 << 12, budget: None, cancel_after: None };
+
+struct Fixture {
+    engine: Engine,
+    menu: Arc<Menu>,
+    records: Vec<Value>,
+}
+
+fn repo() -> PathBuf {
+    assets().join("..")
+}
+
+fn fixture() -> &'static Fixture {
+    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
+    FIXTURE.get_or_init(|| {
+        let engine = Engine::load(&assets()).expect("the jumbling model loads");
+        let parsed =
+            json::parse(&std::fs::read(repo().join("research/jumbling/fixtures/wj-I_a.json")).unwrap()).unwrap();
+        let menu = Arc::new(Menu::from_record(&engine, parsed.get("menu").unwrap()).unwrap());
+        let records = parsed.get("journal").and_then(|j| j.get("records")).and_then(Value::as_array).unwrap().to_vec();
+        Fixture { engine, menu, records }
+    })
+}
+
+fn replay_records(n: usize) -> State {
+    let f = fixture();
+    let mut state = State::new(Some(f.menu.clone()));
+    for (i, rec) in f.records[..n].iter().enumerate() {
+        let twist = Twist::from_record(&f.engine, rec).unwrap();
+        assert_eq!(state.apply(&f.engine, &twist, None, &[]).unwrap().status, Status::Admissible, "record {i}");
+    }
+    state
+}
+
+fn replay_letters(letters: &Value) -> State {
+    let f = fixture();
+    let mut state = State::new(Some(f.menu.clone()));
+    let mut by_cap: Vec<Option<Vec<Twist>>> = vec![None; POLES];
+    for (i, pair) in letters.as_array().unwrap().iter().enumerate() {
+        let pair = pair.as_array().unwrap();
+        let (cap, item) = (pair[0].as_i64().unwrap() as usize, pair[1].as_i64().unwrap() as usize);
+        let twists = by_cap[cap].get_or_insert_with(|| f.menu.for_cap(&f.engine, cap).unwrap());
+        assert_eq!(state.apply(&f.engine, &twists[item], None, &[]).unwrap().status, Status::Admissible, "letter {i}");
+    }
+    state
+}
+
+fn assert_matches_oracle(label: &str, state: &State, named_cap: Option<u32>, live: &obs::LiveObservation) {
+    let f = fixture();
+    let mut oracle = state.clone();
+    assert_eq!(
+        (live.form.as_str(), &live.identity, live.named_cap),
+        (obs::LIVE_FORM, &f.engine.identity(state.menu()), named_cap),
+        "{label}"
+    );
+    assert_eq!(
+        (live.state_digest.as_str(), live.complete, live.rim_complete, live.uncertain_caps),
+        (state.digest(&f.engine).as_str(), true, true, 0),
+        "{label}"
+    );
+
+    let h = observe::heights(&f.engine, state).unwrap();
+    let off = h.get("off").and_then(Value::as_i64).unwrap() as u64;
+    let hc = h.get("height_counts").and_then(Value::as_object).unwrap();
+    let bins: Vec<_> =
+        hc.iter().filter(|(k, _)| k.as_str() != "max_above_6").map(|(k, v)| (k.clone(), v.as_i64().unwrap())).collect();
+    assert_eq!(
+        (live.on_lattice, live.off_lattice, &live.heights.bins, live.heights.max_above_6),
+        (off == 0, off, &bins, hc.get("max_above_6").and_then(Value::as_i64)),
+        "{label}"
+    );
+    assert_eq!(
+        (live.heights.max_above_6.is_some(), live.max_left_height, live.phi),
+        (
+            live.heights.bin("n_above_6") > 0,
+            h.get("max_left_height").and_then(Value::as_i64).unwrap(),
+            h.get("phi").and_then(Value::as_i64).unwrap()
+        ),
+        "{label}"
+    );
+
+    let sf = observe::seam_facts(&f.engine, &mut oracle, Scope::All, &WHOLE, Rows::None, None).unwrap();
+    let (totals, st) = (live.seams.totals.expect("complete totals"), sf.get("totals").unwrap());
+    let u = |v: &Value, k: &str| v.get(k).and_then(Value::as_i64).unwrap() as u64;
+    assert_eq!(
+        (live.seams.status, totals.total_n, totals.on_grip, totals.off_grip, totals.aligned),
+        (
+            obs::ReadStatus::Complete,
+            u(st, "total_N"),
+            u(st, "on_grip_mismatches"),
+            u(st, "off_grip_mismatches"),
+            u(st, "aligned")
+        ),
+        "{label}"
+    );
+    assert_eq!(
+        (totals.total_n, live.seams.cells, live.seams.domains),
+        (totals.on_grip + totals.off_grip, u(&sf, "cells"), u(&sf, "domains")),
+        "{label}"
+    );
+
+    let summary = cuts::rim_summary(&f.engine, &mut oracle, None, None).unwrap();
+    let rows = summary.get("rows").and_then(Value::as_array).unwrap();
+    assert_eq!((live.caps.len(), rows.len()), (POLES, POLES), "{label}");
+    let mut grip_sum = 0i64;
+    for (cap, row) in live.caps.iter().zip(rows) {
+        assert_eq!(cap.status, row.get("status").and_then(Value::as_str).unwrap(), "{label} cap {}", cap.cap);
+        match cap.status.as_str() {
+            "admissible" => {
+                let rim = cap.rim.expect("admissible rim");
+                assert_eq!(
+                    (cap.blocked, cap.undefined.as_deref(), rim.n, rim.floor),
+                    (
+                        Some(false),
+                        None,
+                        row.get("N_c").and_then(Value::as_i64).unwrap(),
+                        row.get("F_c").and_then(Value::as_i64).unwrap()
+                    )
+                );
+                grip_sum += rim.n;
+            }
+            "blocked" => assert_eq!(
+                (cap.blocked, cap.rim, cap.undefined.as_deref()),
+                (Some(true), None, Some("cap_not_admissible"))
+            ),
+            other => panic!("{label}: unexpected {other}"),
+        }
+    }
+    assert_eq!(live.grip_n, Partial::Total(grip_sum), "{label}");
+    match named_cap {
+        None => assert!(live.named_cap_summary.is_none(), "{label}: no default named cap"),
+        Some(c) => {
+            let nc = live.named_cap_summary.as_ref().unwrap();
+            let cap_sf =
+                observe::seam_facts(&f.engine, &mut oracle, Scope::Cap(i64::from(c)), &WHOLE, Rows::None, None)
+                    .unwrap();
+            if nc.status == "admissible" {
+                let want = cap_sf.get("totals").and_then(|t| t.get("N_c")).and_then(Value::as_i64).unwrap() as u64;
+                assert_eq!((nc.cap, nc.on_cap, nc.off_cap), (c, Some(want), Some(totals.total_n - want)), "{label}");
+            } else {
+                assert_eq!((nc.cap, nc.rim, nc.on_cap, nc.off_cap), (c, None, None, None), "{label}");
+            }
+        }
+    }
+
+    let tables = observe::tables(&f.engine).unwrap();
+    assert_eq!(
+        (
+            live.pose_ids.as_slice(),
+            live.poses.len(),
+            live.poses[0].kidx,
+            live.domains[live.lattice_domain as usize].as_str()
+        ),
+        (state.pose_ids(), state.poses().len(), Some(0), tables.lattice_key()),
+        "{label}"
+    );
+    let mut counts = vec![0u64; state.poses().len()];
+    for &pid in state.pose_ids() {
+        counts[pid as usize] += 1;
+    }
+    for (pid, (row, pose)) in live.poses.iter().zip(state.poses()).enumerate() {
+        let tf = tables.facts(&f.engine, pose).unwrap();
+        let step = match tf.dl {
+            ..=0 => 0,
+            1..=2 => 1,
+            3..=4 => 2,
+            5..=6 => 3,
+            _ => 4,
+        };
+        assert_eq!(
+            (
+                row.kidx,
+                live.domains[row.domain as usize].as_str(),
+                row.heights,
+                row.branches,
+                row.count,
+                row.height_step
+            ),
+            (pose.kidx(), tf.domain.as_str(), [tf.dl, tf.dr], [tf.bl, tf.br], counts[pid], step),
+            "{label} pose {pid}"
+        );
+    }
+
+    let graph = contacts::contact_graph(&f.engine, state).unwrap();
+    let cs = live.contacts.as_ref().expect("contacts");
+    let idx: Vec<u32> = graph.keys.iter().map(|k| live.domains.binary_search(k).unwrap() as u32).collect();
+    let mut edges: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|e| {
+            let (a, b) = (idx[e.a as usize], idx[e.b as usize]);
+            contacts::Contact { a: a.min(b), b: a.max(b), on_grip: e.on_grip, off_grip: e.off_grip }
+        })
+        .collect();
+    edges.sort_by_key(|e| (e.a, e.b));
+    assert_eq!(
+        (&cs.edges, cs.seam_faces, cs.planes, cs.tests, cs.classes[live.lattice_domain as usize]),
+        (&edges, graph.seam_faces, graph.planes, graph.tests, 0),
+        "{label}"
+    );
+    for e in &cs.edges {
+        if e.a != live.lattice_domain && e.b != live.lattice_domain {
+            let (ca, cb) = (cs.classes[e.a as usize], cs.classes[e.b as usize]);
+            assert!(ca == 7 || cb == 7 || ca != cb, "{label}: touching domains share class {ca}");
+        }
+    }
+    assert!(live.poses.iter().all(|r| r.contact_class == Some(cs.classes[r.domain as usize])), "{label}");
+    assert_eq!(live.byte_len(), live.canonical_bytes().len() as u64, "{label}");
+}
+
+#[test]
+fn p7_02_solved_and_ia_prefixes_match_independent_oracle() {
+    let f = fixture();
+    let mut solved = State::new(Some(f.menu.clone()));
+    let s0 = obs::live_observation(&f.engine, &mut solved, None, &WHOLE, None).expect("solved");
+    assert_matches_oracle("solved(none)", &solved, None, &s0);
+    assert!(
+        s0.on_lattice && s0.off_lattice == 0 && s0.seams.totals.unwrap().total_n == 0 && s0.grip_n == Partial::Total(0)
+    );
+    let sc0 = obs::live_observation(&f.engine, &mut solved, Some(0), &WHOLE, None).expect("solved c0");
+    assert_matches_oracle("solved(cap 0)", &solved, Some(0), &sc0);
+    assert_eq!(
+        (sc0.named_cap_summary.as_ref().unwrap().on_cap, sc0.named_cap_summary.as_ref().unwrap().off_cap),
+        (Some(0), Some(0))
+    );
+    for n in [1usize, 2, 8] {
+        let mut state = replay_records(n);
+        let live = obs::live_observation(&f.engine, &mut state, None, &WHOLE, None).expect("prefix");
+        assert_matches_oracle(&format!("I_a[{n}](none)"), &state, None, &live);
+        assert!(!live.on_lattice && live.off_lattice > 0);
+        let open = live.caps.iter().find(|c| c.rim.is_some_and(|r| r.n > 0)).unwrap().cap;
+        let blocked = live.caps.iter().find(|c| c.status == "blocked").unwrap().cap;
+        for cap in [open, blocked] {
+            let named = obs::live_observation(&f.engine, &mut state, Some(cap), &WHOLE, None).expect("named");
+            assert_matches_oracle(&format!("I_a[{n}](cap {cap})"), &state, Some(cap), &named);
+        }
+    }
+}
+
+#[test]
+fn p7_02_deep_and_ej_starts_match_oracle_and_report_timings() {
+    let f = fixture();
+    let deep_json = json::parse(
+        &std::fs::read(
+            repo().join("research/jumbling/restoration/11-scramble-census/runs/heights/ia-k3000-s7302.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut deep = replay_letters(deep_json.get("history").unwrap());
+    let (t0, live_deep) =
+        (Instant::now(), obs::live_observation(&f.engine, &mut deep, None, &WHOLE, None).expect("deep cold"));
+    let cold_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (t1, warm_deep) =
+        (Instant::now(), obs::live_observation(&f.engine, &mut deep, None, &WHOLE, None).expect("deep warm"));
+    let warm_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!((live_deep.canonical_bytes(), live_deep.digest()), (warm_deep.canonical_bytes(), warm_deep.digest()));
+    assert_matches_oracle("deep-1", &deep, None, &live_deep);
+    let tracked_path = repo().join("tools/looklab/data/samples/jumble/deep-1/contact.json");
+    if tracked_path.is_file() {
+        let tracked = json::parse(&std::fs::read(&tracked_path).unwrap()).unwrap();
+        let want: Vec<u8> = tracked
+            .get("classes")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap() as u8)
+            .collect();
+        assert_eq!(live_deep.contacts.as_ref().unwrap().classes, want, "deep-1 DSatur classes");
+    }
+    eprintln!(
+        "P7-02 deep-1: poses={} domains={} N={} bytes={} cold_ms={:.1} warm_ms={:.1}",
+        live_deep.poses.len(),
+        live_deep.domains.len(),
+        live_deep.seams.totals.unwrap().total_n,
+        live_deep.byte_len(),
+        cold_ms,
+        warm_ms
+    );
+    let ej_path = repo().join("renderer/shell/k2_reference/ej_words.json");
+    if ej_path.is_file() {
+        let ej = json::parse(&std::fs::read(&ej_path).unwrap()).unwrap();
+        let mut saw_above_6 = false;
+        for entry in ej
+            .get("states")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .filter(|s| s.get("hidden") == Some(&Value::Bool(false)))
+        {
+            let name = entry.get("name").and_then(Value::as_str).unwrap();
+            let mut state = replay_letters(entry.get("word").unwrap());
+            assert_eq!(state.digest(&f.engine), entry.get("state_digest").and_then(Value::as_str).unwrap(), "{name}");
+            let (t0, live) =
+                (Instant::now(), obs::live_observation(&f.engine, &mut state, None, &WHOLE, None).expect("ej cold"));
+            let cold = t0.elapsed().as_secs_f64() * 1000.0;
+            let (t1, warm_obs) =
+                (Instant::now(), obs::live_observation(&f.engine, &mut state, None, &WHOLE, None).expect("ej warm"));
+            let warm = t1.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(live.canonical_bytes(), warm_obs.canonical_bytes(), "{name}");
+            assert_matches_oracle(name, &state, None, &live);
+            if live.heights.bin("n_above_6") > 0 {
+                saw_above_6 = true;
+                assert_eq!(live.heights.max_above_6, Some(8), "{name}");
+            }
+            eprintln!(
+                "P7-02 {name}: poses={} domains={} N={} bytes={} cold_ms={:.1} warm_ms={:.1}",
+                live.poses.len(),
+                live.domains.len(),
+                live.seams.totals.unwrap().total_n,
+                live.byte_len(),
+                cold,
+                warm
+            );
+        }
+        assert!(saw_above_6, "EJ8 must exercise n_above_6 > 0 and max_above_6 = Some(8)");
+    }
+}
+
+#[test]
+fn p7_02_uncertain_cutoff_cancelled_noncollision_and_bounds() {
+    let f = fixture();
+    let (mut s1, mut s2) = (replay_records(1), replay_records(2));
+    let cut = Batch { chunk: 1, budget: Some(1), cancel_after: None };
+    let (p1, p2) = (
+        obs::live_observation(&f.engine, &mut s1, Some(0), &cut, Some(0)).unwrap(),
+        obs::live_observation(&f.engine, &mut s2, Some(0), &cut, Some(0)).unwrap(),
+    );
+    for (tag, p) in [("s1", &p1), ("s2", &p2)] {
+        assert!(!p.complete && !p.rim_complete && p.uncertain_caps > 0, "{tag}");
+        assert_eq!(
+            (p.seams.status, p.seams.totals, &p.grip_n),
+            (obs::ReadStatus::CutOff, None, &Partial::Undefined("uncertain_caps".to_owned())),
+            "{tag}"
+        );
+        assert!(p.contacts.is_none() && p.poses.iter().all(|r| r.contact_class.is_none()), "{tag}");
+        let pending = p.caps.iter().find(|c| c.status == "uncertain").expect("pending cap");
+        assert_eq!(
+            (pending.blocked, pending.rim, pending.undefined.as_deref()),
+            (None, None, Some("uncertain_under_budget")),
+            "{tag}"
+        );
+        assert_eq!(p.named_cap_summary.as_ref().unwrap().off_cap, None, "{tag}");
+    }
+    assert_ne!(p1.state_digest, p2.state_digest);
+    assert_ne!((p1.canonical_bytes(), p1.digest()), (p2.canonical_bytes(), p2.digest()));
+    let cancelled = Batch { chunk: 1, budget: None, cancel_after: Some(0) };
+    assert_eq!(
+        obs::live_observation(&f.engine, &mut s1, None, &cancelled, None).err(),
+        Some(Missing::Incomplete { row: "J07", status: "cancelled".to_owned() })
+    );
+    assert_eq!(
+        obs::live_observation(&f.engine, &mut s1, Some(POLES as u32), &WHOLE, None).err(),
+        Some(Missing::NoSuchCap { cap: POLES as u32 })
+    );
+    let zero_chunk = Batch { chunk: 0, budget: None, cancel_after: None };
+    assert_eq!(
+        obs::live_observation(&f.engine, &mut s1, None, &zero_chunk, None).err(),
+        Some(Missing::Malformed { row: "J07", field: "chunk" })
+    );
+    assert!(contacts::contact_classes(2, Some(2), &[]).is_err());
+    assert!(contacts::contact_classes(2, None, &[contacts::Contact { a: 0, b: 0, on_grip: true, off_grip: false }])
+        .is_err());
+    assert!(contacts::contact_classes(2, None, &[contacts::Contact { a: 0, b: 5, on_grip: true, off_grip: false }])
+        .is_err());
+}

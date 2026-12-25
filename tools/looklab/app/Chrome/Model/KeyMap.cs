@@ -145,7 +145,7 @@ public static class KeyMapModel
     {
         string[] held = new[] { ctrl ? "Ctrl" : null, alt ? "Alt" : null, shift ? "Shift" : null }.Where(m => m != null).ToArray()!;
         return $"Key set: {keySet} · {Place(contexts)} · " + (held.Length == 0 ? "no modifier held" : "with " + string.Join("+", held))
-            + (grip is { Ready: true } ? $" · grip: cap {grip.Cap.ToString(CultureInfo.InvariantCulture)}, frame {grip.Frame.ToString(CultureInfo.InvariantCulture)}" : "");
+            + (grip is { Ready: true } ? $" · grip: cap {CapNaming.Cell(grip.Cap)}, frame {grip.Frame.ToString(CultureInfo.InvariantCulture)}" : "");
     }
 
     // ADR-D01.74's "never silently": every key a keymap change gave another meaning, in each context it changed in.

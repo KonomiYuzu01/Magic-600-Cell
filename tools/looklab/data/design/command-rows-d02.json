@@ -30,7 +30,7 @@
       "contexts": [
         "puzzle"
       ],
-      "note": "Names a cap: its 80 meeting caps show in their static form, and its jobs may start; no job starts before a cap is named (ADR-D02.16, ADR-D02.19). Argument: the cap id.",
+      "note": "Names a cap: its 80 meeting caps show in their static form, and its jobs may start; no job starts before a cap is named (ADR-D02.16, ADR-D02.19). Argument: a cap C###.",
       "request": "CR-14"
     },
     {
@@ -352,7 +352,7 @@
       "contexts": [
         "global"
       ],
-      "note": "Pins the card of a cap (ADR-D01.24). Argument: an optional cap number; without one, the cap of the cell the selected sticker occupies, else the named cap.",
+      "note": "Pins the card of a cap (ADR-D01.24). Argument: an optional cap C###; without one, the cap of the cell the selected sticker occupies, else the named cap.",
       "request": "ADR-D01.24"
     },
     {

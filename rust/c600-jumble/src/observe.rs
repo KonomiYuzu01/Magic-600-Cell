@@ -714,6 +714,31 @@ fn delta_counts(before: &BTreeMap<i64, i64>, after: &BTreeMap<i64, i64>) -> Valu
     )
 }
 
+/// One entry of a state's pose table in engine pose-index order (`0..state.poses().len()`), identity at 0 included.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoseRow {
+    pub kidx: Option<u16>,
+    pub domain: String,
+    pub heights: [i64; 2],
+    pub branches: [i64; 2],
+    pub count: i64,
+}
+
+/// Exact per-pose facts of `state` in pose-index order (`0..state.poses().len()`), identity included even when
+/// unoccupied, paired with the lattice domain's JI.53 key.
+pub fn pose_rows(ctx: &Context, state: &State) -> Result<(String, Vec<PoseRow>), String> {
+    let t = tables(ctx)?;
+    let (facts, counts) = (pose_facts(ctx, t, state)?, pose_counts(state));
+    let rows = state.poses().iter().zip(&facts).zip(&counts).map(|((pose, f), &count)| PoseRow {
+        kidx: pose.kidx(),
+        domain: f.domain.clone(),
+        heights: [f.dl, f.dr],
+        branches: [f.bl, f.br],
+        count,
+    });
+    Ok((t.lattice_key.clone(), rows.collect()))
+}
+
 /// JI.6 heights: every occupied pose with its domain ID, heights and branches, the X5 counts and both
 /// trees-fixtures histograms.
 pub fn heights(ctx: &Context, state: &State) -> Result<Value, String> {
@@ -1735,6 +1760,35 @@ mod tests {
         }
         assert_eq!(p.processed, 1);
         assert!(p.cancelled);
+    }
+
+    #[test]
+    fn pose_rows_follow_pose_index_with_unoccupied_identity() {
+        let ctx = Context::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).expect("model");
+        let (lattice, rows) = pose_rows(&ctx, &State::new(None)).expect("solved pose rows");
+        assert_eq!(
+            rows,
+            [PoseRow { kidx: Some(0), domain: lattice.clone(), heights: [0, 0], branches: [-1, -1], count: NP as i64 }]
+        );
+        // All pieces at K⁺ pose 1: pose 0 stays the identity with count 0, which `heights` omits.
+        let raw: Vec<u8> = vec![1u32; NP].into_iter().flat_map(u32::to_le_bytes).collect();
+        let record = c600_kernel::json::object([
+            ("pose_table", Value::Array(vec![obj(vec![("k", int(0))]), obj(vec![("k", int(1))])])),
+            (
+                "pose_ids",
+                obj(vec![
+                    ("encoding", text("u32le-base64")),
+                    ("count", int(NP as i64)),
+                    ("sha256", text(&c600_digest::sha256_hex(&raw))),
+                    ("data", text(&crate::b64::encode(&raw))),
+                ]),
+            ),
+        ]);
+        let shifted = State::from_record(&ctx, None, &record).expect("shifted state");
+        assert_eq!(heights(&ctx, &shifted).unwrap().get("poses").and_then(Value::as_object).unwrap().len(), 1);
+        let (key, rows) = pose_rows(&ctx, &shifted).expect("shifted pose rows");
+        assert_eq!((key.as_str(), rows.len()), (lattice.as_str(), shifted.poses().len()));
+        assert_eq!((rows[0].kidx, rows[0].count, rows[1].kidx, rows[1].count), (Some(0), 0, Some(1), NP as i64));
     }
 }
 

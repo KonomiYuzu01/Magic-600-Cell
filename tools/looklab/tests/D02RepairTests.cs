@@ -27,8 +27,8 @@ internal static partial class Program
                 Check(row.Number == i + 1 && row.X == rows[i][0].GetInt32() && row.D == rows[i][1].GetInt32() && row.Y == rows[i][2].GetInt32()
                     && row.Z == rows[i][3].GetInt32() && row.DeltaN == rows[i][4].GetInt64(), cap + ": row " + (i + 1) + " is not the record's");
             }
-            var cells = RepairListModel.Cells(list.Rows[0]);
-            Check(cells.Count == RepairListModel.Columns.Count && cells[3] == rows[0][4].GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
+            var cells = list.Cells(list.Rows[0]);
+            Check(cells.Count == RepairListModel.Columns.Count && cells[4] == rows[0][4].GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture),
                 cap + ": the first row's cells are " + string.Join(" | ", cells));
         }
         var words = Words();
@@ -93,8 +93,8 @@ internal static partial class Program
         using JsonDocument emptied = JsonDocument.Parse(empty);
         RepairListModel list = RepairListModel.Read(emptied.RootElement, 300);
         Check(list.Rows.Count == 0 && list.End == JobEnd.Completed, "the emptied result still has rows");
-        Check(list.EmptyLine() == "Cap 150, rev 300: no repair lowers N (177 of 177 pairs tried)", "the empty line reads " + list.EmptyLine());
-        string expected = Words()["repair.empty.template"].Replace("{cap}", "150").Replace("{revision}", "300").Replace("{tried}", "177").Replace("{total}", "177");
+        Check(list.EmptyLine() == "Cap C151, rev 300: no repair lowers N (177 of 177 pairs tried)", "the empty line reads " + list.EmptyLine());
+        string expected = Words()["repair.empty.template"].Replace("{cap}", "C151").Replace("{revision}", "300").Replace("{tried}", "177").Replace("{total}", "177");
         Check(list.EmptyLine() == expected, "the empty line is not the word record's template");
         string coverage = list.CoverageLine() ?? "";
         Check(coverage.Contains("pin 5a0429d2946f", StringComparison.Ordinal) && coverage.Contains("menu fddc8532b918", StringComparison.Ordinal)

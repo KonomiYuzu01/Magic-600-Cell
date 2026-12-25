@@ -152,7 +152,7 @@ SEEN = {
     "M5": "496834d1159708e0bd97e7cf7c5dd1eb2a72c58c577bab2eab317fd8b78f504d",
     "M6": "7eeb75f01c422973d18cd423529b21c6db6beb93e85dbc0eb32551fb44cd8804",
     "M7": "ea8971b00b1ffc84f24a652308376c228f81e295e4812e827679413e09641b5d",
-    "M8": "148c7a91a32f2acf8b7d0b0f09555b5f1d0839177b48c46956e23497bfdfd261",
+    "M8": "47334f8d37355812e8becfb876eae38c5e7dcae4b530c8c0e418edf838fccb6e",
     "M9": "48cd970629f6de9c46e10ec0be3bea14b6221487cfb1baf767e64a614049a2f1",
     "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
@@ -288,6 +288,8 @@ def told(name: str, spec: dict) -> str:
         return f"claim {record[0] if record else value}"
     if ty == "TermOrCommandId":
         return f"this {name}"
+    if ty == "CapId" and isinstance(value, int):
+        return f"cap C{value + 1}"
     return f"{ty.removesuffix('Id').lower()} {value}"
 
 
@@ -871,6 +873,8 @@ def patterns(name: str, value: object, ty: str = "") -> list[str]:
     nouns = "|".join(sorted({field, *NOUNS.get(ty, field).split("|")}))
     if isinstance(value, int):
         found = [rf"(?i)\b(?:{nouns})s?{JOIN}{value}\b", rf"(?i)\b{value}(?:st|nd|rd|th)\s+(?:menu\s+)?(?:{nouns})\b"]
+        if ty == "CapId":
+            found.append(rf"(?i)\b(?:{nouns})s?{JOIN}C{value + 1}\b")
         if ty in ("PinnedMenuLetter", "ExactRotationRef") and 0 < value < len(angles()):
             found.append(rf"(?i)\b{angles()[value]}[\s-]*(?:degrees?\b|deg\b|\u00b0)")
         return found
@@ -921,7 +925,7 @@ def check_leaks(tasks: dict, scripts: list[dict], folder: Path = HERE) -> list[s
             errors += [f"the solver of {script['task']} sees {found}" for found in leaks(script, seen)]
             # However it is worded, a number in the task's own words is one that the brief gives.
             given = {number for spec in script["operands"].values() if spec["given_by"] == "brief"
-                     for number in re.findall(r"\d+", str(spec["value"]))}
+                     for number in re.findall(r"\d+", str(spec["value"] + 1 if spec["type"] == "CapId" and isinstance(spec.get("value"), int) else spec["value"]))}
             errors += [f"the solver of {script['task']} sees the number {number}, which the brief does not give"
                        for number in re.findall(r"\d+", task["brief"] + json.dumps(task.get("named"))) if number not in given]
     return errors
