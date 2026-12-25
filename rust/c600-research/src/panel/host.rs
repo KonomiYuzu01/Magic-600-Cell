@@ -2,12 +2,13 @@
 //! from its own data and reports the output, and it gives the panel a row's answer with charter D2's state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use c600_archive::bindings::{
-    Availability as Preflight, Bindings, CheckedAs, FilePin, Host as PreflightHost, InputState, Reason,
+    Availability as Preflight, Binding, Bindings, CheckedAs, FilePin, Host as PreflightHost, InputState, Reason,
 };
 use c600_archive::bundle::export_check_bundle;
-use c600_archive::import::{import_archive, GrantedFile, GrantedFiles, ImportReport};
+use c600_archive::import::{import_archive_until, GrantedFile, GrantedFiles, ImportReport};
 use c600_archive::{Discriminator, ImportTable, ImportTableRef, Limits, LimitsRef};
 use c600_checkers::engines::Loaded;
 use c600_command::{
@@ -18,27 +19,66 @@ use c600_evidence::obligation::{translate, SymbolTable};
 use c600_evidence::{Statement, StatementId};
 use c600_session::persist::codec::{canonical, Json};
 use c600_session::persist::record::identity_json;
-use c600_session::persist::run::{codes as run_codes, Reproduction};
+use c600_session::persist::run::{codes as run_codes, Record, Reproduction};
 
-use super::files::Grant;
+use super::files::saved::{self, Lost, Parts, Saved};
+use super::files::{checkpoint, Grant};
 use super::rows::{self, MODULE, ROWS};
 use super::wire::{
-    arg_map, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha, utf8,
+    arg_map, arg_opt_text, arg_sha, arg_text, arg_texts, int, json_of, list, object, revision_json, sha, texts, utf8,
 };
 use crate::job::{codes as job_codes, Budget, Cancel, Check, CheckJob, CheckRun, Granted, Pinned};
-use crate::record::{kind_from, provenance};
+use crate::record::{certificate_name, kind_from, provenance, sources};
+use std::sync::{Arc, OnceLock};
 
-/// A published import: its report, which holds the granted members' bytes.
+/// The answers a host keeps; an older one is gone (`KN5:stale.result_gone`), and its row is asked again.
+pub const ANSWERS: usize = 64;
+
+/// The name of a run's workspace record before the run's SHA-256.
+const RUN_RECORD: &str = "research.run/";
+
+/// A published import: its report, which holds the granted members' bytes, and its files' names and digests.
 pub(super) struct Import {
     pub(super) report: ImportReport,
+    entry: Json,
 }
 
-/// A check run the host made, with the claim group it was asked for.
+/// A check run the host holds, with the claim group it was asked for.
 pub(super) struct RunEntry {
     /// The SHA-256 of the run record's bytes, the run's name on the panel.
     pub(super) sha: String,
     pub(super) group: Option<String>,
-    pub(super) run: CheckRun,
+    /// The claim group it was recorded with, when a reopen could not confirm that claim. `group` is then none, and the
+    /// record keeps the name, so a later reopen that has the files again confirms it.
+    lost: Option<String>,
+    order: i64,
+    pub(super) run: Evidence,
+}
+
+/// What the host holds of a run.
+pub(super) enum Evidence {
+    /// The host ran it itself since it opened: its reports are the checker's own.
+    Live(Box<CheckRun>),
+    /// The session's records hold it from an earlier launch. A record is no evidence, so no verdict is read from it until
+    /// the host has run it again (`research.run.reproduce`). `code` says what is not there: the run's result
+    /// (`KN5:stale.result_gone`), or also an input it needs to run again (`LG4:input.repro_input_missing`).
+    Recorded { record: Box<Record>, bytes: Vec<u8>, code: &'static str },
+}
+
+impl RunEntry {
+    pub(super) fn live(&self) -> Option<&CheckRun> {
+        match &self.run {
+            Evidence::Live(run) => Some(run),
+            Evidence::Recorded { .. } => None,
+        }
+    }
+
+    pub(super) fn record(&self) -> &Record {
+        match &self.run {
+            Evidence::Live(run) => run.record(),
+            Evidence::Recorded { record, .. } => record,
+        }
+    }
 }
 
 /// A reproduction of a run the host made.
@@ -59,6 +99,8 @@ pub(super) struct ExportEntry {
 
 /// A row's answer as a job reported it.
 struct Stored {
+    command: String,
+    request: String,
     research: String,
     value: Json,
     digest: String,
@@ -103,9 +145,24 @@ pub struct Read {
     pub answer: Option<Json>,
 }
 
+/// Borrowed or owned engines held by a [`Host`].
+pub(super) enum EngineHold<'a> {
+    Borrowed(&'a Loaded),
+    Owned(Loaded),
+}
+
+impl EngineHold<'_> {
+    pub(super) fn get(&self) -> &Loaded {
+        match self {
+            EngineHold::Borrowed(loaded) => loaded,
+            EngineHold::Owned(loaded) => loaded,
+        }
+    }
+}
+
 /// The research host of the panel's rows.
 pub struct Host<'a> {
-    pub(super) loaded: &'a Loaded,
+    pub(super) loaded: EngineHold<'a>,
     pub(super) grant: Grant,
     pub(super) bindings: Bindings,
     pub(super) table: ImportTable,
@@ -114,21 +171,74 @@ pub struct Host<'a> {
     pub(super) reproductions: Vec<ReproEntry>,
     pub(super) exports: Vec<ExportEntry>,
     answers: BTreeMap<u64, Stored>,
+    pinned: BTreeMap<String, u64>,
+    origin: OnceLock<(String, u64)>,
+    owner: Arc<()>,
     cancel: Cancel,
+    /// Where the imports and the runs' inputs are kept, once [`Host::restore`] named it, and what it restored.
+    saved: Option<Saved>,
+    restored: Json,
+    /// The number the next run is recorded under, so that a reopen lists the runs in the order they ran.
+    next_run: i64,
+    pending: Pending,
 }
 
-/// The lengths of the host's lists before a job, to drop what a job that did not complete added. Exports are not
-/// among them: a file written or refused is on record whatever the receipt.
-struct Mark {
-    imports: usize,
-    runs: usize,
-    reproductions: usize,
+/// Nothing here is visible to a read until the invocation wins publication.
+#[derive(Default)]
+struct Pending {
+    import: Option<Import>,
+    run: Option<RunEntry>,
+    reproduction: Option<ReproEntry>,
+    revive: Option<(String, Box<CheckRun>)>,
+    export: Option<ExportEntry>,
+    bytes: Option<Vec<u8>>,
+    files: Vec<Vec<u8>>,
+}
+
+/// A job the host ran and has not reported yet.
+pub struct Computed {
+    owner: Arc<()>,
+    job: ProgramJob,
+    grant: u64,
+    pending: Pending,
+    done: Result<Done, Error>,
+}
+
+// Match the layer's token-free, budgeted program envelope (CommandLayer::request).
+// In particular, two equal commands with different arguments are different invocations.
+fn request(job: &ProgramJob) -> Option<String> {
+    let mut fields = vec![
+        ("session", Json::text(&job.revision.session)),
+        ("epoch", Json::Int(job.revision.epoch as i64)),
+        ("caller", json_of(&job.caller.to_json().canonical())?),
+        ("command", Json::text(&job.command)),
+        ("row", Json::text(&job.row)),
+        ("args", json_of(&job.args.canonical())?),
+        ("token", Json::Null),
+        ("budget", json_of(&job.budget.to_json().canonical())?),
+    ];
+    if !job.inputs.is_empty() {
+        fields.push(("inputs", list(job.inputs.iter().map(|v| Json::text(&c600_digest::sha256_hex(v))))));
+    }
+    let value = kernel_value!(object(fields)).ok()?;
+    Some(c600_digest::sha256_hex(value.canonical().as_bytes()))
+}
+
+impl Host<'static> {
+    /// A host that owns its engines, suitable for moving off the frame thread.
+    pub fn owned(loaded: Loaded, grant: Grant) -> Host<'static> {
+        Host::with_engines(EngineHold::Owned(loaded), grant)
+    }
 }
 
 impl<'a> Host<'a> {
-    /// A host with the owned engines and the user's file grant, holding no import, run or export yet; its claim
+    /// A host with the borrowed engines and the user's file grant, holding no import, run or export yet; its claim
     /// bindings are `c600-archive`'s edition 1.
     pub fn new(loaded: &'a Loaded, grant: Grant) -> Host<'a> {
+        Host::with_engines(EngineHold::Borrowed(loaded), grant)
+    }
+
+    fn with_engines(loaded: EngineHold<'a>, grant: Grant) -> Host<'a> {
         Host {
             loaded,
             grant,
@@ -140,7 +250,25 @@ impl<'a> Host<'a> {
             exports: Vec::new(),
             answers: BTreeMap::new(),
             cancel: Cancel::new(),
+            saved: None,
+            restored: Json::Null,
+            next_run: 1,
+            pending: Pending::default(),
+            pinned: BTreeMap::new(),
+            origin: OnceLock::new(),
+            owner: Arc::new(()),
         }
+    }
+
+    /// The host's file grant, to add files to it while the host is open. A changed grant is changed research data, so
+    /// the answers made before are stale.
+    pub fn grant_mut(&mut self) -> &mut Grant {
+        &mut self.grant
+    }
+
+    /// The host's file grant.
+    pub fn grant(&self) -> &Grant {
+        &self.grant
     }
 
     /// Serves the rows of [`ROWS`] on `layer`, each with the entry of its own ID in [`MODULE`]. A session of another
@@ -154,17 +282,29 @@ impl<'a> Host<'a> {
         if let Some(row) = ROWS.iter().find(|row| layer.table().row(row.id).is_none()) {
             return Err(Error::new(code::UNKNOWN_ROW, format!("the session's table has no row `{}`", row.id)));
         }
+        let origin = (layer.revision().session.clone(), layer.revision().epoch);
+        if self.origin.get_or_init(|| origin.clone()) != &origin {
+            return Err(Error::new(run_codes::GRANT_MISMATCH, "another research session"));
+        }
         for row in &ROWS {
             layer.serve_row(row.id, Overlay { module: MODULE.to_owned(), entry: row.id.to_owned() })?;
         }
         Ok(())
     }
 
-    /// A handle that stops the check or reproduction the host runs next or is running, at its next charge (KN7.6).
+    /// Stops loading, a file operation or a check at its next cancellation point (KN7.6).
     /// After any job that ran while the handle was set, the host takes a fresh one: a stop set while a read ran stops
     /// nothing, and a handle taken before that is spent.
     pub fn stopper(&self) -> Cancel {
         self.cancel.clone()
+    }
+
+    /// Makes `cancel` the handle of [`Host::stopper`], so that another thread holds it before the job starts.
+    pub fn set_stopper(&mut self, cancel: Cancel) {
+        if let Some(saved) = &mut self.saved {
+            saved.set_stopper(&cancel);
+        }
+        self.cancel = cancel;
     }
 
     /// The SHA-256 of the host's research data: its grant, the imports it published, the runs and reproductions it
@@ -181,7 +321,15 @@ impl<'a> Host<'a> {
         sha(&object(vec![
             ("grant", self.grant.json()),
             ("imports", list(imports)),
-            ("runs", list(self.runs.iter().map(|entry| Json::text(&entry.sha)))),
+            (
+                "runs",
+                list(self.runs.iter().map(|entry| {
+                    object(vec![
+                        ("run", Json::text(&entry.sha)),
+                        ("group", super::wire::opt_text(entry.group.as_deref())),
+                    ])
+                })),
+            ),
             ("reproductions", list(reproductions)),
             ("exports", list(exports)),
         ]))
@@ -199,25 +347,146 @@ impl<'a> Host<'a> {
         foreign
     }
 
-    /// Runs one program job of [`MODULE`] and reports its output to `layer`; a job of another entry is given back.
-    /// The answer is `{row, revision, research, answer}`, and a workspace row's records are written in its
-    /// completion. An import, run or reproduction a job added to the host's research data is kept only when the layer
-    /// completed the job; an export stays on record as written or refused whatever the receipt, since its file was
-    /// written or not.
+    /// Runs one program job of [`MODULE`] and reports its output to `layer`: [`Host::compute`], then [`Host::finish`]. A
+    /// job of another entry is given back.
     pub fn run<S: Store>(
         &mut self,
         layer: &mut CommandLayer<S>,
         job: ProgramJob,
     ) -> Result<Option<Receipt>, ProgramJob> {
-        if job.overlay.module != MODULE {
+        self.compute(job).map(|computed| self.finish(layer, computed))
+    }
+
+    /// Runs one program job of [`MODULE`] without reporting it: [`Host::finish`] must follow before any other call. A job
+    /// that the layer ended meanwhile (`job.stop`, KN7.6) then leaves nothing: no answer, no import, no run and no
+    /// record, so the earlier results stay.
+    pub fn compute(&mut self, job: ProgramJob) -> Result<Computed, ProgramJob> {
+        if job.overlay.module != MODULE
+            || job.overlay.entry != job.row
+            || !ROWS.iter().any(|row| row.id == job.row && row.kind == job.kind)
+            || !self.belongs(&job.revision)
+        {
             return Err(job);
         }
-        let mark = Mark { imports: self.imports.len(), runs: self.runs.len(), reproductions: self.reproductions.len() };
         let args = json_of(&job.args.canonical()).unwrap_or(Json::Null);
-        let done = self.dispatch(&job, &args);
-        let research = self.research();
-        let mut kept: Option<(Json, String)> = None;
+        let done = checkpoint(&self.cancel).and_then(|()| self.dispatch(&job, &args));
+        Ok(Computed {
+            owner: self.owner.clone(),
+            grant: self.grant.generation(),
+            job,
+            pending: std::mem::take(&mut self.pending),
+            done,
+        })
+    }
+
+    fn belongs(&self, rev: &Revision) -> bool {
+        self.origin.get().is_some_and(|(session, epoch)| session == &rev.session && *epoch == rev.epoch)
+    }
+
+    pub fn finish<S: Store>(&mut self, layer: &mut CommandLayer<S>, computed: Computed) -> Option<Receipt> {
+        self.finish_if(layer, computed, |_| true)
+    }
+
+    /// The worker arbitrates cancellation once, after all reversible preparation, before
+    /// publishing a file, import index or workspace completion. `publish` is told whether there is anything to publish:
+    /// not when the job failed. A losing job publishes nothing, and no job that did not complete leaves a file.
+    pub fn finish_if<S: Store>(
+        &mut self,
+        layer: &mut CommandLayer<S>,
+        computed: Computed,
+        publish: impl FnOnce(bool) -> bool,
+    ) -> Option<Receipt> {
+        let Computed { owner, job, grant, pending, mut done } = computed;
+        if !Arc::ptr_eq(&owner, &self.owner)
+            || layer.profile() != Profile::Research
+            || !self.belongs(layer.revision())
+            || layer.table().row(&job.row)?.overlay.as_ref() != Some(&job.overlay)
+        {
+            return None;
+        }
+        let live = layer
+            .live_jobs()
+            .into_iter()
+            .find(|j| j.id == job.job && j.running && j.command == job.command && j.row == job.row);
+        if self.cancel.is_cancelled() && live.is_none() {
+            self.set_stopper(Cancel::new());
+        }
+        let live = live?;
+        if request(&job).as_deref() != Some(&live.request) {
+            return None;
+        }
+
+        if grant != self.grant.generation() {
+            done = Err(Error::new(code::NOT_GRANTED, "research grant changed before publication"));
+        }
+        let mut staged = None;
+        let mut parts = Parts::default();
+        if let Ok(result) = &mut done {
+            let prepare = (|| {
+                checkpoint(&self.cancel)?;
+                if let Some(saved) = &self.saved {
+                    for bytes in &pending.files {
+                        saved.input(&mut parts, bytes)?;
+                    }
+                    if let Some(entry) = &pending.run {
+                        let history = list(
+                            self.runs.iter().filter(|other| other.sha == entry.sha).chain(std::iter::once(entry)).map(
+                                |e| {
+                                    object(vec![
+                                        ("run", Json::text(&e.sha)),
+                                        ("order", Json::Int(e.order)),
+                                        ("group", super::wire::opt_text(e.group.as_deref().or(e.lost.as_deref()))),
+                                    ])
+                                },
+                            ),
+                        );
+                        let key = saved.occurrences(&mut parts, &history)?;
+                        if let Json::Object(fields) = &mut result.records[0].1 {
+                            fields.insert("occurrences".into(), Json::text(&key));
+                        }
+                    }
+                }
+                if let (Some(export), Some(bytes)) = (&pending.export, &pending.bytes) {
+                    staged = Some(self.grant.stage(&export.destination, bytes, &self.cancel, &mut parts.made)?);
+                }
+                Ok::<_, Error>(())
+            })();
+            if let Err(error) = prepare {
+                done = Err(error);
+            }
+        }
+        if !publish(done.is_ok()) {
+            self.set_stopper(Cancel::new());
+            return None;
+        }
+        if self.cancel.is_cancelled() {
+            self.set_stopper(Cancel::new());
+            let stopped = parts.made.fail(Error::new(code::BY_USER, "research job stopped"));
+            return layer.finish_program_job_with(job.job, Err(stopped));
+        }
+        let marks = (self.runs.len(), self.reproductions.len(), self.exports.len());
+        // Whether an import was added, and the same one from before that it took the place of, as in the saved list.
+        let mut imported = None;
+        if let Some(export) = pending.export {
+            if done.is_ok() || export.result.is_err() {
+                self.exports.push(export);
+            }
+        }
+        let mut research = String::new();
+        let mut kept = None;
         let output = done.and_then(|done| {
+            if let Some(entry) = pending.run {
+                self.runs.push(entry);
+            }
+            if let Some(entry) = pending.reproduction {
+                self.reproductions.push(entry);
+            }
+            if let Some(entry) = pending.import {
+                let same = self.imports.iter().position(|import| import.entry == entry.entry);
+                imported = Some(same.map(|at| (at, self.imports.remove(at))));
+                self.imports.push(entry);
+            }
+            research = self.research();
             let value = object(vec![
                 ("row", Json::text(&job.row)),
                 ("revision", revision_json(&job.revision)),
@@ -231,25 +500,64 @@ impl<'a> Host<'a> {
             }
             let output = JobOutput { value: kernel_value!(value)?, views: Vec::new(), records };
             kept = Some((value, output.digest()));
+            if let Some(file) = staged {
+                file.publish(&mut parts.made)?;
+            }
+            if let Some(saved) = &self.saved {
+                let import = self.imports.last().filter(|_| imported.is_some());
+                saved.publish(&mut parts, import.map(|import| &import.entry))?;
+            }
             Ok(output)
         });
-        let receipt = layer.finish_program_job_with(job.job, output);
-        match (receipt.as_ref().map(|receipt| &receipt.status), kept) {
-            (Some(Status::Completed(_)), Some((value, digest))) => {
-                self.answers.insert(job.job, Stored { research, value, digest });
+        let output = output.map_err(|error| parts.made.fail(error));
+        let mut receipt = layer.finish_program_job_with(job.job, output);
+        match receipt.as_mut().map(|r| &mut r.status) {
+            // A record whose fate is unknown may be in the journal, and then it names these files.
+            Some(Status::Completed(_) | Status::UnknownOutcome) => match &mut self.saved {
+                Some(saved) => {
+                    let import = self.imports.last().filter(|_| imported.is_some());
+                    saved.keep(&mut parts, import.map(|import| &import.entry));
+                }
+                None => parts.made.keep(),
+            },
+            // The journal did not take the record.
+            Some(Status::Failed(error) | Status::Refused(error)) => *error = parts.made.fail(error.clone()),
+            _ => {}
+        }
+        if let (Some(Status::Completed(_)), Some((value, digest))) = (receipt.as_ref().map(|r| &r.status), kept) {
+            if self.runs.len() > marks.0 {
+                self.next_run = self.next_run.saturating_add(1);
             }
-            _ => self.rollback(&mark),
+            if let Some((sha, live)) = pending.revive {
+                for entry in self
+                    .runs
+                    .iter_mut()
+                    .filter(|e| e.sha == sha && matches!(e.run, Evidence::Recorded { code: code::RESULT_GONE, .. }))
+                {
+                    entry.run = Evidence::Live(live.clone());
+                }
+            }
+            self.pinned.insert(job.row, job.job);
+            self.answers
+                .insert(job.job, Stored { research, value, digest, command: job.command, request: live.request });
+            while self.answers.len() > ANSWERS {
+                let id = self.answers.keys().find(|id| !self.pinned.values().any(|v| v == *id)).copied()?;
+                self.answers.remove(&id);
+            }
+        } else {
+            if let Some(same) = imported {
+                self.imports.pop();
+                if let Some((at, import)) = same {
+                    self.imports.insert(at, import);
+                }
+            }
+            self.runs.truncate(marks.0);
+            self.reproductions.truncate(marks.1);
+            if self.exports.last().is_some_and(|e| e.result.is_ok()) {
+                self.exports.truncate(marks.2);
+            }
         }
-        if self.cancel.is_cancelled() {
-            self.cancel = Cancel::new();
-        }
-        Ok(receipt)
-    }
-
-    fn rollback(&mut self, mark: &Mark) {
-        self.imports.truncate(mark.imports);
-        self.runs.truncate(mark.runs);
-        self.reproductions.truncate(mark.reproductions);
+        receipt
     }
 
     fn dispatch(&mut self, job: &ProgramJob, args: &Json) -> Result<Done, Error> {
@@ -273,16 +581,37 @@ impl<'a> Host<'a> {
     /// with the answer the host reported for it. A completed answer is current while its revision is the head and the
     /// research data is unchanged; a result reference whose digest is not the host's answer is gone.
     pub fn read<S: Store>(&self, layer: &CommandLayer<S>, receipt: &Receipt) -> Read {
-        let now = layer.outcome(&receipt.command, &receipt.request).unwrap_or_else(|| receipt.clone());
+        let (status, state, stored) = self.find(layer, receipt);
+        Read { status, state, answer: stored.map(|stored| stored.value.clone()) }
+    }
+
+    /// [`Host::read`]'s status name and state alone.
+    pub fn state<S: Store>(&self, layer: &CommandLayer<S>, receipt: &Receipt) -> (&'static str, D2) {
+        let (status, state, _) = self.find(layer, receipt);
+        (status, state)
+    }
+
+    fn find<S: Store>(&self, layer: &CommandLayer<S>, receipt: &Receipt) -> (&'static str, D2, Option<&Stored>) {
+        let gone = ("unknown_outcome", D2::Error { code: code::RESULT_GONE }, None);
+        if layer.profile() != Profile::Research || !self.belongs(layer.revision()) {
+            return gone;
+        }
+        let Some(now) = layer.outcome(&receipt.command, &receipt.request) else {
+            return gone;
+        };
         let status = now.status.name();
-        let (state, answer) = match &now.status {
+        let (state, stored) = match &now.status {
             Status::Accepted | Status::Running(_) => (D2::Loading { job: now.job }, None),
             Status::Completed(completion) => {
                 let stored = completion
                     .result
                     .as_ref()
                     .and_then(|result| Some((result, self.answers.get(&result.job?)?)))
-                    .filter(|(result, stored)| stored.digest == result.digest);
+                    .filter(|(result, stored)| {
+                        stored.digest == result.digest
+                            && stored.command == receipt.command
+                            && stored.request == receipt.request
+                    });
                 match stored {
                     None => (D2::Error { code: code::RESULT_GONE }, None),
                     Some((_, stored)) => {
@@ -294,7 +623,7 @@ impl<'a> Host<'a> {
                         } else {
                             D2::Current
                         };
-                        (state, Some(stored.value.clone()))
+                        (state, Some(stored))
                     }
                 }
             }
@@ -309,7 +638,175 @@ impl<'a> Host<'a> {
             Status::Cancelled(CancelReason::Budget) => (D2::Error { code: code::BUDGET_CEILING }, None),
             Status::Committed(_) | Status::UnknownOutcome => (D2::Error { code: code::RESULT_GONE }, None),
         };
-        Read { status, state, answer }
+        (status, state, stored)
+    }
+
+    // ------------------------------------------------------------------------------------------------ a reopen
+
+    /// Keeps the session's imports and its runs' inputs in `folder` from now on, and takes back what it holds of an earlier
+    /// launch: each listed import is read and validated again as a new one is, and each run record of `layer` that this
+    /// host wrote is listed as recorded, which is no evidence until the run is reproduced. An import whose files are gone
+    /// or changed, and a record that is not this host's or does not read, is not restored; [`Host::restored`] names it.
+    /// A host is restored once, before its first job.
+    pub fn restore<S: Store>(&mut self, layer: &CommandLayer<S>, folder: &Path) {
+        if layer.profile() != Profile::Research || !self.belongs(layer.revision()) || self.saved.is_some() {
+            return;
+        }
+        let (saved, error) = Saved::open(folder, &self.cancel);
+        let import = |manifest: Json, lost: Option<Lost>| {
+            let Lost { code, missing } = match lost {
+                None => return object(vec![("manifest", manifest), ("state", Json::text("restored"))]),
+                Some(lost) => lost,
+            };
+            object(vec![
+                ("manifest", manifest),
+                ("state", Json::text("not_available")),
+                ("code", Json::text(code)),
+                ("missing", texts(&missing)),
+            ])
+        };
+        let mut imports = Vec::new();
+        if let Some(error) = error {
+            imports.push(import(Json::Null, Some(Lost { code: error.code, missing: Vec::new() })));
+        }
+        for entry in saved.imports().to_vec() {
+            if self.cancel.is_cancelled() {
+                return;
+            }
+            let manifest = entry.get("manifest").cloned().unwrap_or(Json::Null);
+            let read = saved
+                .files(&entry)
+                .and_then(|files| self.archive(files).map_err(|error| Lost { code: error.code, missing: Vec::new() }));
+            match read {
+                Ok(report) => {
+                    self.imports.push(Import { report, entry });
+                    imports.push(import(manifest, None));
+                }
+                Err(lost) => imports.push(import(manifest, Some(lost))),
+            }
+        }
+        let mut runs = Vec::new();
+        let mut recorded = Vec::new();
+        for (name, held) in layer.records() {
+            if self.cancel.is_cancelled() {
+                return;
+            }
+            let (Some(sha), Some(value)) = (name.strip_prefix(RUN_RECORD), &held.value) else { continue };
+            match self.recorded(&saved, sha, value) {
+                Ok(entries) => recorded.extend(entries),
+                Err(code) => runs.push(object(vec![
+                    ("run", Json::text(sha)),
+                    ("state", Json::text("not_available")),
+                    ("code", Json::text(code)),
+                ])),
+            }
+        }
+        recorded.sort_by_key(|entry| entry.order);
+        self.next_run = recorded.last().map_or(1, |entry| entry.order.saturating_add(1));
+        for entry in recorded {
+            let Evidence::Recorded { code, .. } = &entry.run else { unreachable!() };
+            let state = if *code == code::RESULT_GONE { "recorded" } else { "not_available" };
+            let mut run =
+                vec![("run", Json::text(&entry.sha)), ("state", Json::text(state)), ("code", Json::text(code))];
+            run.extend(entry.lost.as_deref().map(|group| ("lost_claim", Json::text(group))));
+            runs.push(object(run));
+            self.runs.push(entry);
+        }
+        self.saved = Some(saved);
+        self.restored = object(vec![("imports", list(imports)), ("runs", list(runs))]);
+    }
+
+    /// What [`Host::restore`] found: `{imports, runs}`, each import `{manifest, state}` with `restored`, or
+    /// `not_available` with `code` and the `missing` files, and each run `{run, state, code}` with `recorded` or
+    /// `not_available`, and with `lost_claim`, a group, when the run stays but no longer counts for that group's claim.
+    /// Null before it.
+    pub fn restored(&self) -> &Json {
+        &self.restored
+    }
+
+    /// The run that a workspace record of an earlier launch holds, with the number it was recorded under and what is not
+    /// there ([`Evidence::Recorded`]). The record must be this host's (its provenance block) and its bytes the ones its
+    /// name and its outputs state. An occurrence whose claim group does not stand ([`Host::claim_stands`]), or whose
+    /// run lacks a captured input, loses that claim and nothing else.
+    fn recorded(&self, saved: &Saved, sha: &str, value: &RecordValue) -> Result<Vec<RunEntry>, &'static str> {
+        if value.provenance.as_bytes() != canonical(&provenance()) {
+            return Err(code::PROVENANCE_INCOMPATIBLE);
+        }
+        let payload = json_of(&value.payload.canonical()).ok_or(code::PERSISTENCE_FORMAT)?;
+        let field = |name: &str| payload.get(name).unwrap_or(&Json::Null);
+        let bytes = field("record").as_text().ok_or(code::PERSISTENCE_FORMAT)?.as_bytes().to_vec();
+        let Json::List(reports) = field("reports") else { return Err(code::PERSISTENCE_FORMAT) };
+        let digest = |report: &Json| report.as_text().map(|text| c600_digest::sha256_hex(text.as_bytes()));
+        let reports = reports.iter().map(digest).collect::<Option<Vec<String>>>().ok_or(code::PERSISTENCE_FORMAT)?;
+        let record = Record::read(&bytes).map_err(|refusal| refusal.code)?;
+        if record.provenance != provenance() {
+            return Err(code::PROVENANCE_INCOMPATIBLE);
+        }
+        if c600_digest::sha256_hex(&bytes) != sha || reports != record.outputs() {
+            return Err(c600_archive::DIGEST_MISMATCH);
+        }
+        let Json::Int(order) = field("order") else { return Err(code::PERSISTENCE_FORMAT) };
+        let history = match field("occurrences") {
+            Json::Text(key) => saved.history(key).ok_or(code::PERSISTENCE_FORMAT)?,
+            Json::Null => vec![object(vec![
+                ("run", Json::text(sha)),
+                ("group", field("group").clone()),
+                ("order", Json::Int(*order)),
+            ])],
+            _ => return Err(code::PERSISTENCE_FORMAT),
+        };
+        let whole = record.key.parameters.captured.iter().all(|captured| saved.bytes(&captured.sha256).is_some());
+        let code = if whole { code::RESULT_GONE } else { run_codes::INPUT_MISSING };
+        let mut entries = Vec::new();
+        let mut previous = 0;
+        for item in &history {
+            checkpoint(&self.cancel).map_err(|e| e.code)?;
+            let Some(Json::Int(n)) = item.get("order") else { return Err(code::PERSISTENCE_FORMAT) };
+            if *n <= previous || item.get("run").and_then(Json::as_text) != Some(sha) {
+                return Err(code::PERSISTENCE_FORMAT);
+            }
+            previous = *n;
+            let (group, lost) = match item.get("group") {
+                Some(Json::Null) => (None, None),
+                Some(Json::Text(group)) if whole && self.claim_stands(saved, group, &record) => {
+                    (Some(group.clone()), None)
+                }
+                Some(Json::Text(group)) => (None, Some(group.clone())),
+                _ => return Err(code::PERSISTENCE_FORMAT),
+            };
+            let run = Evidence::Recorded { record: Box::new(record.clone()), bytes: bytes.clone(), code };
+            entries.push(RunEntry { sha: sha.to_owned(), group, lost, run, order: *n });
+        }
+        if previous != *order || history.last().and_then(|item| item.get("group")) != Some(field("group")) {
+            return Err(code::PERSISTENCE_FORMAT);
+        }
+        Ok(entries)
+    }
+
+    /// LB5.14 for a recorded run: its checker and certificate are `group`'s, and the group's preflight is ready from the
+    /// files the session kept.
+    fn claim_stands(&self, saved: &Saved, group: &str, record: &Record) -> bool {
+        let parameters = &record.key.parameters;
+        let (Some(row), [arg]) = (self.bindings.find(group), parameters.args.as_slice()) else { return false };
+        let text = |key: &str| arg.get(key).and_then(Json::as_text);
+        let checker = text("archive").or_else(|| text("kind")).unwrap_or_default();
+        let certificate = parameters.captured.iter().find(|v| v.name == certificate_name(0));
+        if !certificate.is_some_and(|certificate| self.names_claim(row, checker, &certificate.sha256).is_ok()) {
+            return false;
+        }
+        let mut verified = BTreeSet::new();
+        for (id, _) in self.bindings.stored(row) {
+            let pin = self.bindings.file(id);
+            if saved.bytes(&pin.sha256).is_some() {
+                verified.insert(pin.sha256.clone());
+            }
+        }
+        matches!(self.bindings.availability(row, &RestoredInputs { host: self, verified }), Preflight::Ready { .. })
+    }
+
+    /// Every occurrence retains its original place and claim association.
+    pub(super) fn shown(&self) -> impl DoubleEndedIterator<Item = &RunEntry> {
+        self.runs.iter()
     }
 
     // ------------------------------------------------------------------------------------------------ resolution
@@ -359,6 +856,13 @@ impl<'a> Host<'a> {
             };
             return Err(Error::new(code, format!("`{group}`'s preflight is unavailable: {}", words.join(", "))));
         }
+        self.names_claim(row, checker, certificate)
+    }
+
+    /// The part of [`Host::resolve_claim`] that reads no file: `checker` is one of the group's claim checkers and
+    /// `certificate` the SHA-256 of its record.
+    fn names_claim(&self, row: &Binding, checker: &str, certificate: &str) -> Result<(), Error> {
+        let group = &row.group;
         if !row.claim_checkers().iter().any(|id| id == checker) {
             return Err(Error::new(job_codes::NO_CHECKER, format!("`{checker}` checks no claim of `{group}`")));
         }
@@ -378,23 +882,30 @@ impl<'a> Host<'a> {
     /// failed integrity check publishes nothing.
     fn import(&mut self, args: &Json) -> Result<Done, Error> {
         let manifest = arg_text(args, "manifest")?;
-        let manifest = GrantedFile { name: manifest.to_owned(), bytes: self.grant.bytes(manifest)?.to_vec() };
+        let copy = |name: &str| {
+            let mut bytes = Vec::new();
+            for block in self.grant.bytes(name)?.chunks(65536) {
+                checkpoint(&self.cancel)?;
+                bytes.extend_from_slice(block);
+            }
+            Ok::<_, Error>(bytes)
+        };
+        let manifest = GrantedFile { name: manifest.to_owned(), bytes: copy(manifest)? };
         let mut members = Vec::new();
         for name in arg_texts(args, "members")? {
-            let bytes = self.grant.bytes(&name)?.to_vec();
+            checkpoint(&self.cancel)?;
+            let bytes = copy(&name)?;
             members.push(GrantedFile { name, bytes });
         }
-        let discriminator = Discriminator::edition_1();
-        let report = import_archive(
-            GrantedFiles { manifest, members },
-            ImportTableRef { table: &self.table, discriminator: &discriminator },
-            LimitsRef(&Limits::research_archive()),
-        )
-        .map_err(|error| Error::new(error.code, error.detail))?;
-        if let Some(code) = report.refusal() {
-            let failed: Vec<String> = (0..report.members.len()).flat_map(|i| report.failed_checks(i)).collect();
-            return Err(Error::new(code, format!("the import failed integrity and publishes nothing: {failed:?}")));
+        let files = GrantedFiles { manifest, members };
+        let entry = saved::entry(&files, &self.cancel)?;
+        if self.saved.is_some() {
+            for file in std::iter::once(&files.manifest).chain(&files.members) {
+                checkpoint(&self.cancel)?;
+                self.pending.files.push(file.bytes.clone());
+            }
         }
+        let report = self.archive(files)?;
         let totals = report.totals().into_iter().map(|(name, n)| (name.to_owned(), int(n))).collect();
         let answer = object(vec![
             (
@@ -413,8 +924,31 @@ impl<'a> Host<'a> {
             ),
             ("totals", Json::Object(totals)),
         ]);
-        self.imports.push(Import { report });
+        self.pending.import = Some(Import { report, entry });
         Ok(Done::answer(answer))
+    }
+
+    /// The report of the granted `files` through `c600-archive`'s import; one with a failed integrity check is refused.
+    fn archive(&self, files: GrantedFiles) -> Result<ImportReport, Error> {
+        checkpoint(&self.cancel)?;
+        let discriminator = Discriminator::edition_1();
+        let report = import_archive_until(
+            files,
+            ImportTableRef { table: &self.table, discriminator: &discriminator },
+            LimitsRef(&Limits::research_archive()),
+            &|| self.cancel.is_cancelled(),
+        )
+        .map_err(|error| Error::new(error.code, error.detail))?;
+        checkpoint(&self.cancel)?;
+        if let Some(code) = report.refusal() {
+            let mut failed = Vec::new();
+            for i in 0..report.members.len() {
+                checkpoint(&self.cancel)?;
+                failed.extend(report.failed_checks(i));
+            }
+            return Err(Error::new(code, format!("the import failed integrity and publishes nothing: {failed:?}")));
+        }
+        Ok(report)
     }
 
     /// `research.check.run`: one KN6 check through the job adapter at the stated input; its run record is the row's
@@ -434,12 +968,13 @@ impl<'a> Host<'a> {
             self.resolve_claim(group, checker, &c600_digest::sha256_hex(&certificate))?;
         }
         let identity = match arg_text(args, "puzzle")? {
-            "full" => self.loaded.full_identity(),
+            "full" => self.loaded.get().full_identity(),
             "jumbling" => {
                 let menu = inputs.iter().find(|input| input.role == "menu").ok_or_else(|| {
                     Error::new(code::ARGUMENT_FORM, "a check of the jumbling puzzle names its `menu` input")
                 })?;
                 self.loaded
+                    .get()
                     .jumbling_identity(&menu.bytes)
                     .map_err(|refusal| Error::new(refusal.code, refusal.message))?
             }
@@ -454,32 +989,82 @@ impl<'a> Host<'a> {
             input: pinned,
             budget: Budget::new(b.steps, b.kernel_cost, b.memory, b.output),
         };
+        // Keep the entire claim preflight, including dependencies outside the check payload.
+        if self.saved.is_some() {
+            if let Some(row) = group.as_deref().and_then(|g| self.bindings.find(g)) {
+                for (id, _) in self.bindings.stored(row) {
+                    checkpoint(&self.cancel)?;
+                    let bytes = self
+                        .held(self.bindings.file(id))
+                        .ok_or_else(|| Error::new(code::NOT_GRANTED, "a preflight input is missing"))?
+                        .to_vec();
+                    self.pending.files.push(bytes);
+                }
+            }
+            for check in &check.checks {
+                self.pending.files.push(check.certificate.clone());
+                self.pending.files.extend(check.inputs.iter().map(|i| i.bytes.clone()));
+            }
+        }
         let refusal = |refusal: c600_checkers::Refusal| Error::new(refusal.code, refusal.message);
-        let run = check.admit().map_err(refusal)?.run(&self.loaded.engines(), &self.cancel).map_err(refusal)?;
+        let run = check.admit().map_err(refusal)?.run(&self.loaded.get().engines(), &self.cancel).map_err(refusal)?;
+        if run.code() == Some(job_codes::CANCELLED) && self.cancel.is_cancelled() {
+            return Err(Error::new(code::BY_USER, "the check was stopped"));
+        }
         let sha = c600_digest::sha256_hex(run.bytes());
-        let record = format!("research.run/{sha}");
+        let record = format!("{RUN_RECORD}{sha}");
         let payload = object(vec![
             ("record", utf8(run.bytes())),
             ("reports", list(run.outputs().iter().map(|bytes| utf8(bytes)))),
+            ("group", super::wire::opt_text(group.as_deref())),
+            ("order", Json::Int(self.next_run)),
         ]);
-        let entry = RunEntry { sha, group, run };
+        let entry = RunEntry { order: self.next_run, sha, group, lost: None, run: Evidence::Live(Box::new(run)) };
         let answer = super::answers::run_json(self, &entry);
-        self.runs.push(entry);
+        self.pending.run = Some(entry);
         Ok(Done { answer, records: vec![(record, payload)] })
     }
 
-    /// `research.run.reproduce`: DET.7's reproduce of a run the host holds; its answer is the row's workspace record.
+    /// The place of the run `run` in the host's list: the host's own run before a recorded one.
+    pub(super) fn held_run(&self, run: &str) -> Result<usize, Error> {
+        let named = |live: bool| self.runs.iter().position(|entry| entry.sha == run && entry.live().is_some() == live);
+        named(true)
+            .or_else(|| named(false))
+            .ok_or_else(|| Error::new(code::NAMED_OBJECT_INVALID, format!("the research host holds no run `{run}`")))
+    }
+
+    /// `research.run.reproduce`: DET.7's reproduce of a run the host holds; its answer is the row's workspace record. A
+    /// recorded run runs again from the bytes the session kept, and one with an equal payload is the host's own run from
+    /// then on.
     fn reproduce(&mut self, args: &Json) -> Result<Done, Error> {
         let run = arg_sha(args, "run")?;
-        let entry =
-            self.runs.iter().find(|entry| entry.sha == run).ok_or_else(|| {
-                Error::new(code::NAMED_OBJECT_INVALID, format!("the research host holds no run `{run}`"))
-            })?;
-        let again =
-            crate::record::reproduce(&self.loaded.engines(), entry.run.bytes(), &entry.run.available(), &self.cancel);
+        let index = self.held_run(run)?;
+        let (bytes, available) = match &self.runs[index].run {
+            Evidence::Live(run) => (run.bytes(), run.available()),
+            Evidence::Recorded { bytes, code: run_codes::INPUT_MISSING, .. } => (bytes.as_slice(), sources()),
+            Evidence::Recorded { record, bytes, .. } => {
+                let mut available = sources();
+                for captured in &record.key.parameters.captured {
+                    checkpoint(&self.cancel)?;
+                    if let Some(bytes) = self.saved.as_ref().and_then(|saved| saved.bytes(&captured.sha256)) {
+                        available.insert(captured.sha256.clone(), bytes);
+                    }
+                }
+                (bytes.as_slice(), available)
+            }
+        };
+        let again = crate::record::reproduce(&self.loaded.get().engines(), bytes, &available, &self.cancel);
+        if self.cancel.is_cancelled()
+            && matches!(&again.answer, Reproduction::NotRun(reason) if reason == job_codes::CANCELLED)
+        {
+            return Err(Error::new(code::BY_USER, "the reproduction was stopped"));
+        }
+        if let (Some(live), Reproduction::Same(_)) = (again.run, &again.answer) {
+            self.pending.revive = Some((run.to_owned(), Box::new(live)));
+        }
         let answer =
             object(vec![("run", Json::text(run)), ("answer", super::answers::reproduction_json(&again.answer))]);
-        self.reproductions.push(ReproEntry { run: run.to_owned(), answer: again.answer });
+        self.pending.reproduction = Some(ReproEntry { run: run.to_owned(), answer: again.answer });
         Ok(Done { answer: answer.clone(), records: vec![(format!("research.reproduction/{run}"), answer)] })
     }
 
@@ -490,6 +1075,7 @@ impl<'a> Host<'a> {
         let names = arg_texts(args, "records")?;
         let mut envelopes = Vec::new();
         for name in &names {
+            checkpoint(&self.cancel)?;
             let report = self
                 .imports
                 .iter()
@@ -525,9 +1111,9 @@ impl<'a> Host<'a> {
         let identity = kernel_value!(json_of(&self.bindings.identity).unwrap_or(Json::Null))?;
         let bundle = export_check_bundle(&envelopes, &identity, LimitsRef(&Limits::research_archive()))
             .map_err(|error| Error::new(error.code, error.detail))?;
-        self.grant.put(destination, &bundle.zip)?;
+        checkpoint(&self.cancel)?;
         let subject = list(names.iter().map(|name| Json::text(name)));
-        self.exports.push(ExportEntry {
+        self.pending.export = Some(ExportEntry {
             row: rows::BUNDLE,
             subject: subject.clone(),
             destination: destination.to_owned(),
@@ -540,6 +1126,7 @@ impl<'a> Host<'a> {
             ("records", subject),
             ("manifest", json_of(&bundle.manifest.canonical()).unwrap_or(Json::Null)),
         ]);
+        self.pending.bytes = Some(bundle.zip);
         Ok(Done::answer(answer))
     }
 
@@ -568,13 +1155,13 @@ impl<'a> Host<'a> {
             Ok(obligation) => obligation,
             Err(error) => {
                 entry.result = Err(error.code);
-                self.exports.push(entry);
+                self.pending.export = Some(entry);
                 return Err(Error::new(error.code, error.detail));
             }
         };
-        self.grant.put(destination, obligation.source.as_bytes())?;
+        self.pending.bytes = Some(obligation.source.into_bytes());
         entry.result = Ok(obligation.sha256.clone());
-        self.exports.push(entry);
+        self.pending.export = Some(entry);
         let pins = object(vec![
             ("statement", Json::text(&obligation.pins.statement)),
             ("symbols", Json::text(&obligation.pins.symbols)),
@@ -592,6 +1179,23 @@ impl<'a> Host<'a> {
 }
 
 /// LB5.14's host questions, answered from the KN6 registry and the files the host holds.
+struct RestoredInputs<'a, 'b> {
+    host: &'a Host<'b>,
+    verified: BTreeSet<String>,
+}
+impl PreflightHost for RestoredInputs<'_, '_> {
+    fn checker(&self, id: &str) -> Option<String> {
+        self.host.checker(id)
+    }
+    fn input(&self, pin: &FilePin) -> InputState {
+        if self.verified.contains(&pin.sha256) {
+            InputState::Present
+        } else {
+            InputState::Missing
+        }
+    }
+}
+
 impl PreflightHost for Host<'_> {
     fn checker(&self, id: &str) -> Option<String> {
         c600_checkers::archive::find(id).map(|sub| sub.checker.sources.identity().source)

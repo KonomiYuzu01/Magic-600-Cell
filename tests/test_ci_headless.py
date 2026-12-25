@@ -52,7 +52,8 @@ class SelectChecksTests(unittest.TestCase):
                 mode, reason, checks = self.mode(changed)
                 self.assertEqual(mode, "pr")
                 self.assertEqual(checks, light)
-                self.assertIn(f"{len(rh.HEAVY_AREAS)} heavy check(s)", reason)
+                heavy = [check for check in rh.CHECKS if check[0] in rh.HEAVY_AREAS]
+                self.assertIn(f"{len(heavy)} heavy check(s)", reason)
 
     def test_heavy_checks_follow_their_area(self):
         def heavy(changed):
@@ -149,7 +150,7 @@ class ShardTests(unittest.TestCase):
                 self.assertEqual(parts, rh.shards(rh.CHECKS, count))
 
     def test_full_shards_are_balanced(self):
-        weight = lambda part: sum(rh.SECONDS.get(c[0], rh.DEFAULT_SECONDS) for c in part)
+        weight = lambda part: sum(map(rh.seconds_of, part))
         parts = rh.shards(rh.CHECKS, rh.FULL_SHARDS)
         total = sum(weight(part) for part in parts)
         longest = max(rh.SECONDS.values())
@@ -302,10 +303,9 @@ class FastTierTests(unittest.TestCase):
         self.assertLessEqual(rh.PER_CHANGE_CHECKS, listed)
         slow = {path: 10 * rh.FAST_BUDGET_SECONDS for path in rh.PER_CHANGE_CHECKS}
         with mock.patch.dict(rh.SECONDS, slow):
-            _, _, checks, deferred = self.plan(["session.py"])
+            _, _, checks, deferred = self.plan(["session.py", "renderer/bridge/host/src/lib.rs"])
         self.assertEqual([c for c in deferred if c[0] in rh.PER_CHANGE_CHECKS], [])
-        for path in rh.PER_CHANGE_CHECKS:
-            self.assertIn([path], checks)
+        self.assertEqual([c for c in rh.CHECKS if c[0] in rh.PER_CHANGE_CHECKS and c not in checks], [])
         for path in ("tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py",
                      "tests/test_engine_lifecycle.py", "tests/test_agent_rules_sync.py", "tests/test_codex_review.py",
                      "tests/test_stop_gate.py", "tests/test_bootstrap.py", "tests/test_wiki_lint.py",
@@ -341,8 +341,46 @@ class FastTierTests(unittest.TestCase):
         # for the core and LookLab until a CI run measures them).
         _, _, checks, deferred = self.plan(["assets/manifest.json"])
         self.assertIn(["renderer/core/check_core.py"], checks)
-        self.assertIn(["tests/test_render_ffi.py"], checks)
+        for part in ("lifecycle", "independent_audit", "rest"):
+            self.assertIn(["tests/test_render_ffi.py", "--part", part], checks)
         self.assertIn(["tools/looklab/check.py"], deferred)
+
+
+class BridgePartsTests(unittest.TestCase):
+    """The bridge's tests run in parts: together they are the whole run, and each has a shard of its own."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("render_ffi", rh.ROOT / "tests/test_render_ffi.py")
+        self.ffi = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.ffi)
+
+    def test_every_part_is_a_check_with_a_time_and_a_shard_of_its_own(self):
+        listed = [check for check in rh.CHECKS if check[0] == "tests/test_render_ffi.py"]
+        self.assertEqual(sorted(check[1:] for check in listed),
+                         sorted(["--part", part] for part in (*self.ffi.PARTS, self.ffi.REST)))
+        for check in listed:
+            self.assertIn(" ".join(check), rh.SECONDS)
+            self.assertLess(rh.seconds_of(check), self.ffi.TIME_LIMIT_SECONDS)
+        changed = rh.plan(["renderer/bridge/host/src/lib.rs"], set())[2]
+        for checks in (rh.CHECKS, changed):
+            homes = [part for part in rh.shards(checks, rh.FULL_SHARDS) if any(check in part for check in listed)]
+            self.assertEqual(len(homes), len(listed))
+
+    def test_the_parts_hold_every_test_program_once(self):
+        programs = sorted([*self.ffi.PARTS, "a_new_one", "turns"])
+        runs = [run for part in (*self.ffi.PARTS, self.ffi.REST) for run in self.ffi.commands(part, programs)]
+        named = [run[n + 1] for run in runs for n, word in enumerate(run) if word == "--test"]
+        self.assertEqual(sorted(named), programs)
+        for kind in ("--lib", "--bins", "--examples", "--doc"):
+            self.assertEqual(sum(run.count(kind) for run in runs), 1)
+        self.assertEqual(self.ffi.commands(None, programs), [[]])
+        with self.assertRaises(ValueError):
+            self.ffi.commands(self.ffi.REST, ["turns"])
+
+    def test_the_programs_are_those_of_the_metadata(self):
+        metadata = {"packages": [{"targets": [{"name": "a", "kind": ["lib"]}, {"name": "c_api", "kind": ["test"]}]},
+                                 {"targets": [{"name": "c_api", "kind": ["test"]}, {"name": "b", "kind": ["test"]}]}]}
+        self.assertEqual(self.ffi.test_programs(metadata), ["b", "c_api"])
 
 
 class RustPackagesTests(unittest.TestCase):

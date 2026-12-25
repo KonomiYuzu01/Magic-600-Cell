@@ -25,7 +25,7 @@ pub mod table;
 
 pub use bundle::{check_identity, export_check_bundle, CheckBundle, Dependency, EvidenceEnvelopeRef};
 pub use discriminator::{Discrimination, Discriminator};
-pub use import::{import_archive, GrantedFile, GrantedFiles, ImportReport, Limits, LimitsRef};
+pub use import::{import_archive, import_archive_until, GrantedFile, GrantedFiles, ImportReport, Limits, LimitsRef};
 pub use table::{Facts, ImportTable, ImportTableRef, Outcome};
 
 use std::fmt;
@@ -35,6 +35,8 @@ pub const FORMAT: &str = "PS1:input.persistence_format";
 pub const DIGEST_MISMATCH: &str = "PS1:input.digest_mismatch";
 pub const SIZE_LIMIT: &str = "PS1:resource_limit.persistence_size";
 pub const SCOPE_NOT_IMMUTABLE: &str = "PS1:evidence.scope_not_immutable";
+/// The caller stopped the import (KN7.6).
+pub const CANCELLED: &str = "KN7:cancelled.by_user";
 
 /// Why an import or an export was refused, with a registered code and a detail that never quotes input bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]

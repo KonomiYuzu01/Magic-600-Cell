@@ -1,8 +1,9 @@
 //! The shell's turns (C9, charter E2; a draft): KN5's command layer over M6's journal in a fresh session folder, with
 //! LP3's input router in front of it, so that a twist key the window receives becomes a live twist commit.
 //!
-//! - The session is `JournalStore` on `FsDisk` (the product's disk, with the session lock) in a folder that must be new
-//!   or empty, at the solved state, protecting nothing. The layer pins the twist menu the shell names (draft: the I_a
+//! - The session is a `JournalStore` on the product's disk, with the session lock, in a folder that must be missing or
+//!   empty, at the solved state, protecting nothing. It is built beside that folder and published in one step
+//!   ([`c600_session::fresh`]), and then opened as an existing one is. The layer pins the twist menu the shell names (draft: the I_a
 //!   menu of `research/jumbling/fixtures/wj-I_a.json`, the menu KN3's and c600-input's tests pin; G6 owns the menu).
 //! - The session turns one puzzle ([`Puzzle`], the shell's M600_PUZZLE). With Jumble off it is 600-cell-Full, and a
 //!   twist key commits `twist.apply`. With Jumble on (LX-4's jumble-on half; a draft) it is the jumbled puzzle: a new
@@ -63,11 +64,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use c600_command::receipt::Revision;
 use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
     Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
-use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
 use c600_display::plan::TransformInput;
@@ -82,8 +83,8 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
-use c600_session::disk::{Disk, FsDisk};
-use c600_session::JournalStore;
+use c600_session::disk::Disk;
+use c600_session::{Fresh, JournalStore, NotOpen};
 
 use crate::fixture::Fixture;
 use crate::grip::Grip;
@@ -400,12 +401,19 @@ fn router(specs: &[BindingSpec], pin: &MenuPin) -> Result<Router, String> {
     Ok(Router::new(checked(specs)?, keys))
 }
 
-/// `disk`, or the disk of `folder`.
+/// `disk`, or the disk of the session that `folder` holds, if a solve may be there. A refusal adds nothing to the folder.
 fn disk_of(disk: Option<Box<dyn Disk>>, folder: &Path) -> Result<Box<dyn Disk>, String> {
     match disk {
-        Some(disk) => Ok(disk),
-        None => Ok(Box::new(FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?)),
+        Some(disk) => admitted(folder).map(|()| disk),
+        None => {
+            let folder = std::path::absolute(folder).map_err(|error| format!("the session folder: {error}"))?;
+            Ok(Box::new(crate::research::existing(&folder).map_err(|error| format!("the journal: {error:?}"))?))
+        }
     }
+}
+
+fn admitted(folder: &Path) -> Result<(), String> {
+    c600_session::admission::solve(folder).map_err(|error| format!("{}: {}", error.code, error.detail))
 }
 
 /// The token secret of the session in `folder`.
@@ -525,10 +533,61 @@ fn rollback(layer: &CommandLayer<JournalStore>, command: &str) -> Option<Value> 
 }
 
 /// The layer's head digest (KN0.2): the pose digest its revision names with Jumble on, the labels' with Jumble off.
-fn head_digest(layer: &CommandLayer<JournalStore>) -> String {
+pub(super) fn head_digest(layer: &CommandLayer<JournalStore>) -> String {
     match layer.jumbled() {
         Some(_) => layer.revision().digest.clone(),
         None => layer.snapshot().digest().to_owned(),
+    }
+}
+
+/// A new session's layer at the solved state, with the twist menu pinned, and what it was made with.
+struct Begun {
+    layer: CommandLayer<JournalStore>,
+    exact: Arc<Exact>,
+    record: Value,
+    pin: MenuPin,
+    secret: Secret,
+}
+
+impl Begun {
+    fn new(
+        kernel: &Arc<Kernel>,
+        exact: impl FnOnce() -> Result<Arc<Exact>, String>,
+        folder: &Path,
+        menu_file: &Path,
+        gate: &overlay::Gate,
+        session: &str,
+        store: impl FnOnce() -> Result<JournalStore, c600_command::Error>,
+    ) -> Result<Begun, String> {
+        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file, gate)?;
+        let secret = secret(folder)?;
+        let store = store().map_err(|error| format!("the journal: {error:?}"))?;
+        let (solved, none) = (kernel.solved(), ProtectedSet::none());
+        let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret.clone(), store, session, solved, none);
+        recovered(&layer)?;
+        layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
+        Ok(Begun { layer, exact, record, pin, secret })
+    }
+}
+
+/// Refuses the layer of a new session that did not start or did not read whole. [`Turns::resume`] opens
+/// an older session with such a journal: its reads go on in read-only recovery, and it commits nothing (ONE.70).
+fn recovered(layer: &CommandLayer<JournalStore>) -> Result<(), String> {
+    layer.recovery().map_or(Ok(()), |error| Err(format!("the journal: {}: {}", error.code, error.detail)))
+}
+
+/// `jumble.on` at the head, naming the layer's revision: the entry from the solved witness.
+fn enter(shell: &mut Shell, layer: &mut CommandLayer<JournalStore>) -> Result<(), String> {
+    let args = json::object([("revision", layer.revision().to_json())]);
+    let receipt = shell
+        .invoke(layer, JUMBLE_ON_ROW, args)
+        .map_err(|error| format!("`{JUMBLE_ON_ROW}` was not sent: {}: {}", error.code, error.detail))?;
+    match &receipt.status {
+        Status::Committed(_) if layer.jumbled().is_some() => Ok(()),
+        Status::Refused(error) | Status::Failed(error) => {
+            Err(format!("`{JUMBLE_ON_ROW}` did not commit: {}: {}", error.code, error.detail))
+        }
+        status => Err(format!("`{JUMBLE_ON_ROW}` did not commit: the layer answered {}", status.name())),
     }
 }
 
@@ -646,34 +705,73 @@ impl Turns {
         Turns::create(opening, puzzle)
     }
 
-    /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet.
-    pub fn create(opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
-        let Opening { kernel, exact, folder, menu_file, overlay, gate, disk } = opening;
-        own_gate(gate, overlay)?;
-        if disk.is_none() && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
-            return Err("the session folder is not empty; a run never reuses a session".to_owned());
-        }
-        let pinned = Pinned::read(exact, menu_file, gate)?;
-        let specs = session_specs(overlay, puzzle)?;
+    /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet. It is built beside
+    /// its folder, published in one step and then opened as every other one. A failure before that step takes back what
+    /// was made; after it the error says that the session is there.
+    pub fn create(mut opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
         let session = lifecycle::id().map_err(|(_, reason)| reason)?;
-        let secret = secret(folder)?;
-        let store = JournalStore::create(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
-        let mut layer = CommandLayer::new(
-            kernel.clone(),
-            Table::h08(),
-            secret.clone(),
-            store,
-            &session,
-            kernel.solved(),
-            ProtectedSet::none(),
-        );
-        let Pinned { exact, record, menu, pin } = pinned;
-        layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
+        if let Some(disk) = opening.disk.take() {
+            return Turns::create_on(opening, puzzle, disk, &session);
+        }
+        own_gate(opening.gate, opening.overlay)?;
+        let place = |error: String| format!("the session folder: {error}");
+        let fresh = Fresh::start(opening.folder, crate::research::SOLVE).map_err(|error| place(error.to_string()))?;
+        let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
+        let begun = Begun::new(&kernel, exact, folder, menu_file, gate, &session, || JournalStore::fresh(&fresh));
+        let begun = begun.and_then(|mut begun| {
+            if puzzle == Puzzle::JumbleOn {
+                enter(&mut Shell::new(begun.secret, "shell"), &mut begun.layer)?;
+            }
+            // The layer and its disk go here.
+            Ok((begun.exact, begun.pin))
+        });
+        let (exact, pin) = match begun {
+            Ok(begun) => begun,
+            Err(why) => return Err(fresh.fail(why)),
+        };
+        let built = fresh.publish(|| Ok(())).map_err(|error| match error {
+            NotOpen::Refused(why) => place(why),
+            stands => stands.to_string(),
+        })?;
+        let mut disk = built.open().map_err(|error| error.to_string())?;
+        let open = || {
+            crate::research::check_solving(&mut disk)?;
+            let pinned = Pinned::read(move || Ok(exact), menu_file, gate)?;
+            if (&pinned.pin.set, &pinned.pin.order) != (&pin.set, &pin.order) {
+                return Err("the twist menu file changed".to_owned());
+            }
+            let turns =
+                Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || JournalStore::open(Box::new(disk)))?;
+            recovered(turns.layer.as_ref().ok_or("the session is closed")?)?;
+            Ok(turns)
+        };
+        let mut turns = open().map_err(|why| built.not_open(why).to_string())?;
+        turns.opened = Some(0);
+        Ok(turns)
+    }
+
+    /// [`Turns::create`] on the caller's own disk, which holds nothing yet, as the session `session`. A session's name is
+    /// drawn at random, so that no two share one. Only the start state of a solver run is named by its maker: it has to
+    /// come out the same twice.
+    pub fn create_on(
+        opening: Opening<'_>,
+        puzzle: Puzzle,
+        disk: Box<dyn Disk>,
+        session: &str,
+    ) -> Result<Turns, String> {
+        own_gate(opening.gate, opening.overlay)?;
+        admitted(opening.folder)?;
+        let Opening { kernel, exact, folder, menu_file, overlay, gate, .. } = opening;
+        let Begun { layer, exact, record, pin, secret } =
+            Begun::new(&kernel, exact, folder, menu_file, gate, session, || JournalStore::create(disk))?;
+        let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
         let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
         turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
-            turns.enter()?;
+            let layer = turns.layer.as_mut().ok_or("the session is closed")?;
+            enter(&mut turns.shell, layer)?;
+            turns.at = layer.position();
         }
         Ok(turns)
     }
@@ -737,19 +835,38 @@ impl Turns {
         if !folder.is_dir() {
             return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
         }
-        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file, gate)?;
+        let pinned = Pinned::read(exact, menu_file, gate)?;
+        let disk = match pending {
+            Some(_) => None,
+            None => {
+                let mut disk = disk_of(disk, folder)?;
+                crate::research::check_solving(disk.as_mut())?;
+                Some(disk)
+            }
+        };
+        Turns::resume_pinned(&kernel, folder, overlay, gate, pinned, || match (pending, disk) {
+            (Some(pending), _) => JournalStore::open_pending(pending),
+            (None, Some(disk)) => JournalStore::open(disk),
+            (None, None) => Err(c600_command::Error::new(c600_session::code::UNKNOWN_SESSION, "no disk")),
+        })
+    }
+
+    fn resume_pinned(
+        kernel: &Arc<Kernel>,
+        folder: &Path,
+        overlay: Option<&overlay::Overlay>,
+        gate: &overlay::Gate,
+        Pinned { exact, record, menu, pin }: Pinned,
+        store: impl FnOnce() -> Result<JournalStore, c600_command::Error>,
+    ) -> Result<Turns, String> {
         let secret = secret(folder)?;
-        let store = match pending {
-            Some(pending) => JournalStore::open_pending(pending),
-            None => JournalStore::open(disk_of(disk, folder)?),
-        }
-        .map_err(|error| format!("the journal: {error:?}"))?;
+        let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let layer =
             CommandLayer::open_with_menu(kernel.clone(), Table::h08(), secret.clone(), store, exact.clone(), menu)
                 .map_err(|error| format!("the reopen: {error:?}"))?;
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
-        let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: true };
+        let place = SessionPlace { kernel, exact: &exact, folder, puzzle, reopened: true };
         Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)
     }
 
@@ -802,24 +919,6 @@ impl Turns {
             steps: None,
             services: services.unwrap_or_default(),
         })
-    }
-
-    /// `jumble.on` at the head, naming the layer's revision: the entry from the solved witness.
-    fn enter(&mut self) -> Result<(), String> {
-        let layer = self.layer.as_mut().ok_or("the session is closed")?;
-        let args = json::object([("revision", layer.revision().to_json())]);
-        let receipt = self
-            .shell
-            .invoke(layer, JUMBLE_ON_ROW, args)
-            .map_err(|error| format!("`{JUMBLE_ON_ROW}` was not sent: {}: {}", error.code, error.detail))?;
-        self.at = layer.position();
-        match &receipt.status {
-            Status::Committed(_) if layer.jumbled().is_some() => Ok(()),
-            Status::Refused(error) | Status::Failed(error) => {
-                Err(format!("`{JUMBLE_ON_ROW}` did not commit: {}: {}", error.code, error.detail))
-            }
-            status => Err(format!("`{JUMBLE_ON_ROW}` did not commit: the layer answered {}", status.name())),
-        }
     }
 
     pub(super) fn folder(&self) -> &Path {
@@ -1095,18 +1194,19 @@ impl Turns {
     }
 
     fn build_grip(&self, cap: usize) -> Result<Grip, String> {
-        let menu = self.layer.as_ref().and_then(CommandLayer::jumbled)
-            .and_then(|jumbled| jumbled.state().menu()).ok_or("Grip frames need Jumble")?;
+        let menu = self
+            .layer
+            .as_ref()
+            .and_then(CommandLayer::jumbled)
+            .and_then(|jumbled| jumbled.state().menu())
+            .ok_or("Grip frames need Jumble")?;
         Grip::build(&self.exact, menu, cap)
     }
 
     /// Sets D02's grip and frame together. The default slot map and the journal are independent of this choice.
     pub fn set_grip(&mut self, cap: usize, frame: usize) -> Result<(), String> {
-        let candidate = if self.grip.as_ref().is_some_and(|grip| grip.cap == cap) {
-            None
-        } else {
-            Some(self.build_grip(cap)?)
-        };
+        let candidate =
+            if self.grip.as_ref().is_some_and(|grip| grip.cap == cap) { None } else { Some(self.build_grip(cap)?) };
         let grip = candidate.as_ref().or(self.grip.as_ref()).expect("a grip candidate");
         let keys = &grip.at(frame)?.keys;
         if candidate.is_none() && grip.selected == frame {
@@ -1204,7 +1304,8 @@ impl Turns {
         }
         let protect = protected_pieces(&self.exact, &head.1);
         let field = self.puzzle.binding_field();
-        let row = twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))?;
+        let row =
+            twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))?;
         let mut rows = kept(&self.rows);
         rows.start(&head);
         rows.rows.insert((cap, item), row.clone());
@@ -1260,7 +1361,10 @@ impl Turns {
             } else {
                 rows.start(&head);
             }
-            wanted.into_iter().take(READ_AHEAD).map(|(_, key)| key)
+            wanted
+                .into_iter()
+                .take(READ_AHEAD)
+                .map(|(_, key)| key)
                 .filter(|key| !rows.rows.contains_key(key))
                 .collect::<Vec<_>>()
         };
@@ -1587,8 +1691,8 @@ impl Turns {
 
     /// The digest of the head that a reopen of the closed session's journal replays.
     fn reopened_digest(&self) -> Result<String, String> {
-        let disk = FsDisk::new(&self.folder).map_err(|error| format!("the session folder: {error}"))?;
-        let store = JournalStore::open(Box::new(disk)).map_err(|error| format!("the journal: {error:?}"))?;
+        let store =
+            JournalStore::open(disk_of(None, &self.folder)?).map_err(|error| format!("the journal: {error:?}"))?;
         let table = Table::h08();
         let pinned = menu(&self.exact, &self.record)?;
         let layer = CommandLayer::open_with_menu(
@@ -1600,14 +1704,15 @@ impl Turns {
             pinned,
         )
         .map_err(|error| format!("the reopen: {error:?}"))?;
+        recovered(&layer)?;
         Ok(head_digest(&layer))
     }
 
     /// The digest of every state the closed session's journal passes through, in order: its first and the one after each
     /// record.
     fn journal_digests(&self) -> Result<Vec<String>, String> {
-        let disk = FsDisk::new(&self.folder).map_err(|error| format!("the session folder: {error}"))?;
-        let mut store = JournalStore::open(Box::new(disk)).map_err(|error| format!("the journal: {error:?}"))?;
+        let disk = disk_of(None, &self.folder)?;
+        let mut store = JournalStore::open(disk).map_err(|error| format!("the journal: {error:?}"))?;
         let history = store.history().map_err(|error| format!("the journal's history: {error:?}"))?;
         if let Some(damage) = history.damaged {
             return Err(format!("the journal is damaged: {damage:?}"));
