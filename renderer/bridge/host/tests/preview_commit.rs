@@ -18,7 +18,7 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Effect, Kernel, Recipe};
-use c600_render::abi::{Sa2FrameInput, Sa2Pane};
+use c600_render::abi::{Sa2FrameInput, Sa2Pane, Sa2ViewStyle, SLICE_INSIDE, STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED};
 use c600_render::{CoreAbi, EngineImage, FakeCore};
 use c600_shell_host::preview::effect::Rotations;
 use c600_shell_host::preview::*;
@@ -178,6 +178,12 @@ thread_local! {
     static PHASE: RefCell<(f32, usize)> = const { RefCell::new((0.0, 0)) };
     /// The flags of the panes of every composite frame.
     static FLAGS: RefCell<Vec<Vec<u32>>> = const { RefCell::new(Vec::new()) };
+    /// The core's preview call that fails and changes nothing: `poses`, `transform` or none.
+    static FAILS: RefCell<&'static str> = const { RefCell::new("") };
+}
+
+fn fails(call: &str) -> bool {
+    FAILS.with_borrow(|fails| *fails == call)
 }
 
 unsafe extern "C" fn poses(
@@ -190,6 +196,9 @@ unsafe extern "C" fn poses(
     count: u32,
     outlined: *const u8,
 ) -> i32 {
+    if fails("poses") {
+        return M6H_E_CORE;
+    }
     let set = (!index.is_null()).then(|| {
         SENT.with_borrow_mut(|sent| *sent += 1);
         // SAFETY: the host calls with full arrays, which live through this copy.
@@ -217,6 +226,9 @@ unsafe extern "C" fn transform(
     count: u32,
     phase: f32,
 ) -> i32 {
+    if fails("transform") {
+        return M6H_E_CORE;
+    }
     // SAFETY: the mask is null or holds `count` bytes.
     let moving = if mask.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(mask, count as usize) } };
     PHASE.with_borrow_mut(|held| *held = (phase, moving.iter().filter(|&&byte| byte != 0).count()));
@@ -424,9 +436,13 @@ impl Drop for Run {
 /// Whether the call was refused with `code`, by the shell or by the layer.
 #[track_caller]
 fn refused(told: Told, code: &str) {
+    assert!(is_refused(&told, code), "{told:?}, not refused with {code}");
+}
+
+fn is_refused(told: &Told, code: &str) -> bool {
     match told {
-        Ok((status, given)) => assert_eq!((status.as_str(), given.as_deref()), ("refused", Some(code))),
-        Err(error) => assert!(error.contains(code), "{error}"),
+        Ok((status, given)) => (status.as_str(), given.as_deref()) == ("refused", Some(code)),
+        Err(error) => error.contains(code),
     }
 }
 
@@ -502,6 +518,87 @@ fn a_drawn_preview_commits_once_after_its_confirmation() {
     refused(run.execute(preview), code::NO_FRESH_PREVIEW);
     assert_eq!(run.head(), after);
 }
+
+/// How a preview pane goes, and how it comes back.
+type Way = (&'static str, fn(&Run), fn(&Run));
+
+/// Every way the host knows of in which the preview leaves the screen: the pane it stood in is hidden, gone, another
+/// pane's, outside the window, or styled so that it leaves pieces out. The presentation ends with it, whether a frame
+/// was drawn since, a held or a failed one too, or none; and it needs a new confirmed frame once the pane is back.
+#[test]
+fn a_preview_that_leaves_the_screen_is_no_longer_presented() {
+    // SAFETY: a live handle, where the pane is cleared.
+    let ways: [Way; 9] = [
+        ("Local is hidden", |run| run.local(0), |run| run.local(1)),
+        ("the pane is cleared", |run| run.ok(unsafe { m6h_clear_pane(run.host, 0) }), |run| run.only_local(AFTER)),
+        ("another layout", |run| run.pane(0), |run| run.only_local(AFTER)),
+        ("the state before", |run| run.flags(BEFORE), |run| run.flags(AFTER)),
+        ("no preview pane", |run| run.flags(0), |run| run.flags(AFTER)),
+        ("a smaller window", |run| run.window(SIZE.0 / 2), |run| run.window(SIZE.0)),
+        ("a slice", |run| run.style(|style| (style.slice_mode, style.slice_shrink) = (SLICE_INSIDE, 0.5)), Run::plain),
+        ("the marked pieces hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_MARKED), Run::plain),
+        ("the others hidden", |run| run.style(|style| style.dim_mode = STYLE_HIDE_UNMARKED), Run::plain),
+    ];
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_open_local(run.host) });
+    let mut open = Vec::new();
+    for ((way, goes, comes), drawn) in ways.into_iter().flat_map(|way| [(way, true), (way, false)]) {
+        run.install();
+        run.window(SIZE.0);
+        run.local(1);
+        run.plain();
+        let (before, preview) = (run.head(), run.preview(letters(&[1])));
+        run.only_local(AFTER);
+        run.shown();
+        assert_eq!(member(&run.state(), &["presented"]), &Value::Bool(true), "{way}");
+        let frames = run.fake().submitted.len();
+        goes(&run);
+        if drawn {
+            let mut frame = M6hFrame::default();
+            // SAFETY: a live handle and a writable row. A pane outside the window fails the frame.
+            unsafe { m6h_frame(run.host, &mut frame) };
+            assert!(way != "Local is hidden" || (frame.held, frame.panes) == (1, 0), "{frame:?}");
+        }
+        let mut told = run.execute(preview);
+        if is_refused(&told, code::NO_FRESH_PREVIEW) {
+            comes(&run);
+            // A frame drawn meanwhile is confirmed only now, and it did not show the word.
+            if run.fake().submitted.len() > frames {
+                run.confirm();
+            }
+            told = run.execute(preview);
+        }
+        if !is_refused(&told, code::NO_FRESH_PREVIEW) {
+            open.push(format!("{way}, a frame since: {drawn}: {told:?}"));
+            continue;
+        }
+        assert_eq!(run.head(), before, "{way}");
+        run.shown();
+        committed(run.execute(preview));
+    }
+    assert!(open.is_empty(), "{open:#?}");
+}
+
+/// A frame that drew the word, confirmed only after its pane left, shows nothing any more, also when the pane is back.
+#[test]
+fn a_late_confirmation_does_not_bring_a_hidden_preview_back() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_open_local(run.host) });
+    run.install();
+    let preview = run.preview(letters(&[1]));
+    run.only_local(AFTER);
+    run.frame();
+    run.local(0);
+    assert_eq!(run.frame().held, 1);
+    run.local(1);
+    run.confirm();
+    refused(run.execute(preview), code::NO_FRESH_PREVIEW);
+    run.shown();
+    committed(run.execute(preview));
+}
+
 // ----- P4-05: what is drawn, and what ends a presentation
 
 fn held() -> Uploaded {
@@ -548,6 +645,59 @@ impl Run {
     fn scrub(&self, preview: u64, step: usize, phase: f32) {
         // SAFETY: a live handle.
         self.ok(unsafe { m6h_preview_scrub(self.host, preview, step as u32, phase) });
+    }
+
+    /// Local in the whole surface as the only pane, with `flags` and style slot 2.
+    fn only_local(&self, flags: u32) {
+        // SAFETY: a live handle.
+        unsafe {
+            self.ok(m6h_set_pane(self.host, 0, LOCAL.0, 0, 0, SIZE.0, SIZE.1, 2));
+            self.ok(m6h_set_pane_flags(self.host, 0, flags));
+        }
+    }
+
+    fn flags(&self, flags: u32) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_set_pane_flags(self.host, 0, flags) });
+    }
+
+    fn local(&self, visible: u32) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_set_view_visible(self.host, LOCAL.0, visible) });
+    }
+
+    fn window(&self, width: u32) {
+        // SAFETY: a live handle.
+        self.ok(unsafe { m6h_set_viewport(self.host, width, SIZE.1) });
+    }
+
+    /// Style slot 2 as `with` changes the style that leaves nothing out.
+    fn style(&self, with: impl FnOnce(&mut Sa2ViewStyle)) {
+        let mut style = Sa2ViewStyle::new();
+        with(&mut style);
+        // SAFETY: a live handle and a readable style.
+        self.ok(unsafe { m6h_set_view_style(self.host, 2, &style) });
+    }
+
+    fn plain(&self) {
+        self.style(|_| ());
+    }
+
+    /// Posts a key-down of `chord`, whose batch is away until a call needs the session, however long the key takes; the
+    /// ticket.
+    fn post(&self, chord: &str) -> u64 {
+        let mut ticket = 0;
+        // SAFETY: a live handle, readable chord bytes and a writable ticket.
+        self.ok(unsafe { m6h_key_post(self.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket) });
+        ticket
+    }
+
+    /// The next posted key's answer: its ticket, its code and its press.
+    fn answered(&self) -> (u64, i32, u32) {
+        let mut answer = M6hKeyAnswer::default();
+        // SAFETY: a live handle and a writable answer.
+        self.ok(unsafe { m6h_key_poll(self.host, &mut answer) });
+        (answer.ticket, answer.code, answer.press)
     }
 
     /// Draws a frame and confirms it.
@@ -774,6 +924,59 @@ fn a_lost_device_ends_the_presentation() {
     committed(run.execute(preview));
 }
 
+/// The device goes while a posted key's batch holds the session: the layer hears of it when the batch lands, after the
+/// frames confirmed before, so the recovered display has to show the word again.
+#[test]
+fn a_device_lost_under_a_key_batch_ends_the_presentation() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    let preview = run.preview(letters(&[5, 9]));
+    run.pane(AFTER);
+    run.shown();
+    let ticket = run.post("F9");
+    run.shown();
+    run.fake().remove_device();
+    let mut frame = M6hFrame::default();
+    // SAFETY: a live handle and a writable row.
+    unsafe {
+        assert_eq!(m6h_frame(run.host, &mut frame), M6H_E_UNAVAILABLE);
+        run.ok(m6h_recover(run.host));
+    }
+    run.install();
+    refused(run.execute(preview), code::NO_FRESH_PREVIEW);
+    assert_eq!(run.answered(), (ticket, M6H_OK, M6H_PRESS_NONE), "the key does nothing");
+    draws(&[5, 9]);
+    run.shown();
+    run.wait();
+    committed(run.execute(preview));
+}
+
+/// The same for a pane that is hidden and back before the batch lands, when the panes no longer tell of it: the frame
+/// from before counts no more, and one drawn after the pane came back does.
+#[test]
+fn a_pane_hidden_under_a_key_batch_ends_the_presentation() {
+    let run = Run::new(M6H_PUZZLE_JUMBLE_OFF);
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_open_local(run.host) });
+    run.install();
+    let preview = run.preview(letters(&[5, 9]));
+    run.only_local(AFTER);
+    let under_a_batch = |again: bool| {
+        run.shown();
+        let ticket = run.post("F9");
+        run.local(0);
+        assert_eq!(run.frame().held, 1);
+        run.local(1);
+        if again {
+            run.shown();
+        }
+        let told = run.execute(preview);
+        assert_eq!(run.answered(), (ticket, M6H_OK, M6H_PRESS_NONE));
+        told
+    };
+    refused(under_a_batch(false), code::NO_FRESH_PREVIEW);
+    committed(under_a_batch(true));
+}
+
 /// The picture of a committed preview fails: the commit stands, the recovery brings its picture without sending the
 /// command again, and a second press finds no preview.
 #[test]
@@ -854,14 +1057,18 @@ fn twists(n: usize) -> Vec<Twist> {
     records[..n].iter().map(|record| Twist::from_record(&exact(), record).unwrap()).collect()
 }
 
+/// The item of the pinned menu that `twist` is.
+fn item(twist: &Twist) -> u64 {
+    let items = pinned().0.for_cap(&exact(), twist.grip).unwrap();
+    items.iter().position(|item| item.matrix == twist.matrix).expect("an item of the menu") as u64
+}
+
 /// `word` as `jumble.word.commit` takes its letters.
 fn menu_letters(word: &[Twist]) -> Value {
-    let (menu, pin) = pinned();
+    let pin = &pinned().1;
     let letter = |twist: &Twist| {
-        let items = menu.for_cap(&exact(), twist.grip).unwrap();
-        let item = items.iter().position(|item| item.matrix == twist.matrix).expect("an item of the menu");
         let binding = Binding {
-            request: menu_request(&pin.set, &pin.order, item as u64),
+            request: menu_request(&pin.set, &pin.order, item(twist)),
             cap: twist.grip as u32,
             operation: Operation::MenuDirect,
             menu: Some(pin.clone()),
@@ -905,7 +1112,10 @@ fn a_menu_word_is_drawn_and_commits_with_its_own_arguments() {
     let text = |path: &[&str]| member(&receipt, path).as_str().map(str::to_owned);
     assert_eq!((text(&["row"]), text(&["source"])), (Some("jumble.word.commit".into()), Some("invoke".into())));
     assert_eq!((text(&["outcome"]), text(&["after", "digest"])), (Some("committed".into()), Some(post.clone())));
-    assert_eq!(member(&receipt, &["letters"]).as_array().map(<[Value]>::len), Some(8));
+    let told = member(&receipt, &["letters"]).as_array().unwrap();
+    let told: Vec<_> = told.iter().map(|letter| ["cap", "item"].map(|key| number(letter, &[key]))).collect();
+    let word: Vec<_> = twists(8).iter().map(|twist| [twist.grip as i64, item(twist) as i64]).collect();
+    assert_eq!(told, word, "the receipt names the word's own letters, in order");
     assert_eq!(number(&receipt, &["preview"]) as u64, preview);
     let cursor = |at| number(&receipt, &["history", "mechanical", at, "cursor"]);
     assert_eq!(cursor("after"), cursor("before") + 1, "the whole word is one step");
@@ -990,6 +1200,37 @@ fn a_repair_is_the_layers_preview_and_commits_only_whole() {
     assert_eq!(run.revision(), revision + 1, "one engine revision for the whole repair");
     refused(run.told("jumble.word.commit", &args), code::REVISION_CHANGED);
     assert_eq!(run.revision(), revision + 1);
+}
+
+/// A core call that fails while a repair is scrubbed leaves no letter that the core is known to hold: what is drawn
+/// then does not count as the whole repair, and the way back to the end sends the poses again. The core's calls are
+/// this file's own, so the failure is too.
+#[test]
+fn a_failed_call_of_a_repairs_drawing_leaves_no_letter_shown() {
+    for call in ["transform", "poses"] {
+        let run = Run::new(M6H_PUZZLE_JUMBLE_ON);
+        let turned = [[0u32, 1], [0, 2], [0, 3]];
+        // SAFETY: a live handle and three readable letters.
+        run.ok(unsafe { m6h_preview_build(run.host, turned.as_ptr(), 3) });
+        let built = run.answer();
+        let (repair, args) = (number(&built, &["id"]) as u64, member(&built, &["commit_args"]).clone());
+        run.pane(AFTER);
+        run.shown();
+        let whole = held();
+        FAILS.with_borrow_mut(|fails| *fails = call);
+        // SAFETY: a live handle.
+        let scrubbed = unsafe { m6h_preview_scrub(run.host, repair, 1, 0.5) };
+        FAILS.with_borrow_mut(|fails| *fails = "");
+        assert_eq!(scrubbed, M6H_E_CORE, "{call}");
+        run.shown();
+        refused(run.told("jumble.word.commit", &args), code::NO_FRESH_PREVIEW);
+        let before = sent();
+        run.scrub(repair, 3, 0.0);
+        assert_eq!(sent(), before + 1, "{call}: the end is sent again");
+        assert!(held() == whole, "{call}");
+        run.shown();
+        committed(run.told("jumble.word.commit", &args));
+    }
 }
 
 /// Not a check: how long one preview takes from the call to its pose set, by letters, and which part takes it. Run it

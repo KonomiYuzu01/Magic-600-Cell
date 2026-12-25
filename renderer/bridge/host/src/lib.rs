@@ -107,8 +107,8 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
-    StickerColours, PANES_MAX, PIECES, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS, STYLE_SLOTS,
-    TARGET_SURFACE, VIEW_PAN_MAX,
+    StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
+    STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -440,6 +440,8 @@ pub struct ShellHost {
     local_reference: Option<CommandId>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
+    /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
+    leaving_out: [bool; STYLE_SLOTS as usize],
     /// The last frame submitted, which a held frame names.
     last_frame: M6hFrame,
     /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
@@ -633,6 +635,7 @@ impl ShellHost {
             local_visible: false,
             local_reference: None,
             panes: [None; M6H_PANES_MAX as usize],
+            leaving_out: [false; STYLE_SLOTS as usize],
             last_frame: M6hFrame::default(),
             picks: BTreeMap::new(),
             views: view::Views::default(),
@@ -977,6 +980,7 @@ impl ShellHost {
     /// Brief SF2: lands the key batch in flight (waiting for it when `wait`) and applies its outcomes in press order,
     /// then delivers the presentation reports made meanwhile; false while the batch still runs.
     fn settle_keys(&mut self, wait: bool) -> Result<bool, Failure> {
+        self.check_presented();
         let back = match self.keys.land(wait) {
             Ok(back) => back,
             Err(error) => {
@@ -989,13 +993,25 @@ impl ShellHost {
         for outcome in done {
             self.apply_key(outcome);
         }
-        if let Some(turns) = self.turns.as_mut() {
-            for report in self.keys.reports.drain(..) {
-                let _ = turns.present(&report);
-            }
-        }
+        self.deliver_reports();
         self.sync_preview()?;
         Ok(true)
+    }
+
+    /// Tells the session's layer the presentation reports that wait, in order, unless a key batch holds the session. A
+    /// frame that does not present the pending preview ends its presentation, which is no failure here.
+    fn deliver_reports(&mut self) {
+        if self.keys.flying() {
+            return;
+        }
+        let reports = std::mem::take(&mut self.keys.reports);
+        let Some(turns) = self.turns.as_mut() else { return };
+        for report in reports {
+            match report {
+                Some(frame) => _ = turns.present(&frame),
+                None => turns.presentation_unavailable(),
+            }
+        }
     }
 
     /// Brief SF2: lands the batch in flight and routes every waiting input on this thread, in order: the session then
@@ -1057,6 +1073,7 @@ impl ShellHost {
         }) {
             return self.drain_keys();
         }
+        self.check_presented();
         let turns = self.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
         if let Err(turns) = self.keys.launch(turns) {
             // No worker thread: route here, as the synchronous call does.
@@ -1151,6 +1168,7 @@ impl ShellHost {
     /// names the preview by its ID, literal digest and certified effect, taken from the engine's preview object and
     /// never from a program. The effect itself is drawn as poses in the preview panes ([`ShellHost::sync_drawing`]).
     fn sync_preview(&mut self) -> Result<(), Failure> {
+        self.check_presented();
         // Brief SF2: while a key batch holds the session, its landing syncs the preview.
         if self.keys.flying() {
             return Ok(());
@@ -1204,8 +1222,18 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &[]);
+        self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
         Ok(frame)
+    }
+
+    /// The panes of the table that a frame draws, in pane order: not a hidden Local's, and no preview pane without a
+    /// current picture.
+    fn drawn_panes(&self) -> Vec<Pane> {
+        let preview = self.preview.current(self.revision, self.assigned);
+        let drawn = |pane: &Pane| {
+            (pane.view == VIEW || self.local_visible) && (pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview)
+        };
+        self.panes.iter().flatten().copied().filter(drawn).collect()
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
@@ -1214,12 +1242,7 @@ impl ShellHost {
     /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let local_visible = self.local_visible;
-        let preview_current = self.preview.current(self.revision, self.assigned);
-        let drawn: Vec<Pane> = self.panes.iter().flatten().copied()
-            .filter(|pane| pane.view == VIEW || local_visible)
-            .filter(|pane| pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview_current)
-            .collect();
+        let drawn = self.drawn_panes();
         if drawn.iter().any(|pane| !pane.rect().inside(viewport)) {
             return Err((
                 M6H_E_INVALID_ARGUMENT,
@@ -1276,7 +1299,7 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn);
+        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn, self.shows_preview());
         Ok(frame)
     }
 
@@ -2137,7 +2160,11 @@ pub unsafe extern "C" fn m6h_set_view_style(handle: *mut ShellHost, slot: u32, s
                     "a style slot is 1..4 with values inside their ranges".to_owned(),
                 ));
             }
-            shell.host.backend.set_view_style(slot, style).map_err(host_error)
+            shell.host.backend.set_view_style(slot, style).map_err(host_error)?;
+            shell.leaving_out[slot as usize - 1] = style.is_some_and(|style| {
+                style.slice_mode != SLICE_OFF || matches!(style.dim_mode, STYLE_HIDE_MARKED | STYLE_HIDE_UNMARKED)
+            });
+            Ok(())
         })
     }
 }
@@ -2405,17 +2432,12 @@ pub unsafe extern "C" fn m6h_read_presented(
             for frame in &frames {
                 shell.views.confirmed(frame.stamp.sequence);
             }
-            // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41); a
-            // frame that does not present the pending preview ends its presentation, which is no failure here.
-            let reports: Vec<LayerFrame> = frames.iter().map(|frame| shell.layer_frame(frame)).collect();
-            // Brief SF2: while a key batch holds the session, the reports wait for it, in order.
-            if shell.keys.flying() {
-                shell.keys.reports.extend(reports);
-            } else if let Some(turns) = shell.turns.as_mut() {
-                for report in shell.keys.reports.drain(..).chain(reports) {
-                    let _ = turns.present(&report);
-                }
-            }
+            // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41);
+            // while a key batch holds the session, the reports wait for it (brief SF2).
+            shell.check_presented();
+            let reports: Vec<_> = frames.iter().map(|frame| Some(shell.layer_frame(frame))).collect();
+            shell.keys.reports.extend(reports);
+            shell.deliver_reports();
             if frames.is_empty() && shell.shown.is_some() {
                 shell.unpresent();
             }

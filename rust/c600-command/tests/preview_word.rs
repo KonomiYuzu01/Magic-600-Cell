@@ -565,6 +565,47 @@ fn a_part_of_a_programs_word_keeps_its_label_and_its_records() {
     assert_eq!(f.layer.revision().state, 1);
 }
 
+/// ADR-D01.9: a word that a run prepared commits only after the settle interval, and so does a part that the solver cuts
+/// from it, and a part of that part, though the solver saw no preview before it. A part of the solver's own word, which
+/// was not shown either, commits on its first frame.
+#[test]
+fn a_part_of_a_runs_word_settles_like_the_whole() {
+    let press = |f: &mut Fixture, id: u64| f.call(EXECUTE, json::object([("preview", int(id))]));
+    for cuts in 0..3 {
+        let mut f = off(&[]);
+        assert!(matches!(f.call(TOOL, json::object([])).status, Status::Running(_)));
+        let run = f.layer.take_program_job().expect("the tool's job").run();
+        let invocation = Invocation {
+            command: format!("{run}/1"),
+            row: PREVIEW.into(),
+            args: json::object([("draft", recipe(&[1, -7, 20, 33]))]),
+            token: None,
+            epoch: f.layer.revision().epoch,
+            budget: None,
+        };
+        let receipt = f.layer.invoke(&Caller::Runtime { run }, invocation);
+        let Status::Running(mut id) = receipt.status else { panic!("{:?}", receipt.status) };
+        assert_eq!(f.layer.run_jobs(), 1);
+        for cut in 0..cuts {
+            id = f.preview(part(id, 3 - cut));
+        }
+        assert_eq!(f.layer.pending_preview().map(|preview| (preview.id, preview.replaced)), Some((id, None)));
+        f.show(id);
+        let receipt = press(&mut f, id);
+        assert_eq!(receipt.status.code(), Some(code::PREVIEW_SETTLING), "{cuts} cuts: {:?}", receipt.status);
+        f.wait(249);
+        assert_eq!(press(&mut f, id).status.code(), Some(code::PREVIEW_SETTLING), "{cuts} cuts");
+        f.wait(1);
+        assert!(committed(&press(&mut f, id)), "{cuts} cuts");
+    }
+
+    let mut f = off(&[]);
+    let whole = f.preview(recipe(&[1, -7, 20, 33]));
+    let cut = f.preview(part(whole, 3));
+    f.show(cut);
+    assert!(committed(&press(&mut f, cut)));
+}
+
 /// Rule 5: a preview ends as dropped, stale or committed, which is readable until the next one; and the status names the
 /// frame that first showed it and what is left of the interval.
 #[test]

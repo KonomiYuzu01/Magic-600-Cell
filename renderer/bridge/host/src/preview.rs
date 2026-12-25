@@ -6,7 +6,8 @@
 //!   [`m6h_preview_build`] prepares a repair, whose witness keeps its own steps.
 //! - A frame shows a preview when it drew the whole word in a visible pane with `SA2_PANE_PREVIEW` and without
 //!   `SA2_PANE_PREVIEW_BEFORE`. Only such a frame, once confirmed, names the preview to the layer, so only then can it
-//!   commit. Without [`m6h_preview_bind`] nothing is drawn, so nothing is shown.
+//!   commit, and only while such a pane still stands ([`ShellHost::check_presented`]). Without [`m6h_preview_bind`]
+//!   nothing is drawn, so nothing is shown.
 use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
@@ -19,7 +20,7 @@ use c600_render::abi::{PANE_PREVIEW, PANE_PREVIEW_BEFORE, PIECES, RING_SLOTS};
 use crate::turns::{binding, Head, Turns};
 use crate::view::FRAME_NOTES;
 use crate::{
-    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION,
+    json, with_host, Failure, Pane, ShellHost, Value, LOCAL, M6H_E_CORE, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION, VIEW,
 };
 
 pub mod effect;
@@ -333,17 +334,16 @@ impl PreviewDrawing {
         adopted == assigned && !self.lost && self.pending.as_ref().is_some_and(|p| p.revision() == adopted)
     }
 
-    /// Notes what the frame `sequence` drew: `panes` are its drawn panes, none for a one-view frame.
-    pub(crate) fn submitted(&mut self, sequence: u64, revision: u64, panes: &[Pane]) {
+    /// Notes what the frame `sequence` drew: `panes` are its drawn panes, none for a one-view frame, and `whole` says
+    /// that one of them shows the whole preview ([`ShellHost::shows_preview`]).
+    pub(crate) fn submitted(&mut self, sequence: u64, revision: u64, panes: &[Pane], whole: bool) {
         if self.core.is_none() {
             return;
         }
-        let drawn = |only: u32, of: u32| panes.iter().any(|pane| pane.flags & of == only);
-        let picture = self.pending.as_ref().filter(|p| p.revision() == revision && drawn(PANE_PREVIEW, PANE_PREVIEW));
+        let drawn = panes.iter().any(|pane| pane.flags & PANE_PREVIEW != 0);
+        let picture = self.pending.as_ref().filter(|p| p.revision() == revision && drawn);
         let preview = picture.map(|p| (p.id(), p.shown().0));
-        let whole = picture
-            .filter(|p| drawn(PANE_PREVIEW, PANE_PREVIEW | PANE_PREVIEW_BEFORE) && p.shown() == (p.steps(), 0.0))
-            .map(Picture::id);
+        let whole = picture.filter(|_| whole).map(Picture::id);
         let flags = panes.iter().map(|pane| pane.flags).collect();
         self.frames.push_back(Drawn { sequence, revision, preview, whole, flags });
         if self.frames.len() > FRAME_NOTES {
@@ -441,14 +441,17 @@ impl PreviewDrawing {
         match picture {
             Picture::Repair(repair) => {
                 if sends {
+                    // As for a word below, no step is shown until the core holds the new poses.
+                    repair.shown_step = usize::MAX;
                     self.upload(revision, &repair.prefixes[step], &repair.moved)?;
+                    (repair.shown_step, repair.phase) = (step, 0.0);
                 }
                 if turned {
                     let letter = repair.steps.get(step);
                     let sweep = letter.and_then(|letter| letter.sweep.as_ref().map(|plane| (plane, &letter.moving)));
                     self.transform(revision, sweep, phase)?;
                 }
-                (repair.shown_step, repair.phase) = (step, phase);
+                repair.phase = phase;
             }
             Picture::Word(word) => {
                 let session = turns.and_then(Turns::session).ok_or_else(|| session("no session is open".to_owned()))?;
@@ -546,14 +549,46 @@ impl ShellHost {
         Ok(())
     }
 
-    /// The device is lost: no frame presents the preview now, until a newer confirmed frame draws it again (RM.26).
+    /// Whether the screen can show the whole preview now: it is drawn at its end over the adopted revision, and among
+    /// the panes that a frame draws, all inside the window, one shows the state after it through a style that leaves no
+    /// piece out. What the host cannot see is not judged: another window over this one, a minimised window, the camera.
+    pub(crate) fn shows_preview(&self) -> bool {
+        let whole = |p: &Picture| {
+            p.shown() == (p.steps(), 0.0) && self.shown.as_ref().is_some_and(|pending| pending.id == p.id())
+        };
+        if !self.preview.current(self.revision, self.assigned) || !self.preview.pending.as_ref().is_some_and(whole) {
+            return false;
+        }
+        let (panes, viewport) = (self.drawn_panes(), self.host.view(VIEW).map_or((0, 0), |view| view.viewport));
+        let shows = |pane: &Pane| {
+            pane.flags & (PANE_PREVIEW | PANE_PREVIEW_BEFORE) == PANE_PREVIEW
+                && (pane.style == 0 || !self.leaving_out[pane.style as usize - 1])
+        };
+        panes.iter().all(|pane| pane.rect().inside(viewport)) && panes.iter().any(shows)
+    }
+
+    /// Ends the preview's presentation once the screen cannot show it whole any more: no frame drawn until now counts,
+    /// also one confirmed later, and a commit needs a newer confirmed frame that draws it again (RM.26). It is asked
+    /// before anything reads, writes or takes away the session, at each poll and frame, and before confirmed frames are
+    /// reported; not where the panes are set, since a layout is set pane by pane.
+    pub(crate) fn check_presented(&mut self) {
+        if self.shows_preview() {
+            return;
+        }
+        self.preview.forget();
+        if !matches!(self.keys.reports.last(), Some(None)) {
+            self.keys.reports.push(None);
+        }
+        self.deliver_reports();
+    }
+
+    /// After a frame that failed, and when none was confirmed: a lost device took the pose set, and the presentation
+    /// ends with it.
     pub(crate) fn unpresent(&mut self) {
         if self.device_lost() {
             self.preview.lose();
-            if let Some(turns) = self.turns.as_mut() {
-                turns.presentation_unavailable();
-            }
         }
+        self.check_presented();
     }
 }
 

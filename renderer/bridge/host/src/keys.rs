@@ -98,8 +98,9 @@ pub(crate) struct Keys {
     pub ready: VecDeque<Answer>,
     /// The newest polled answer's row, which [`crate::m6h_key_row`] writes.
     pub row: Option<(u64, TransformInput)>,
-    /// Presentation reports made while `Turns` was away, delivered in order when it is back.
-    pub reports: Vec<LayerFrame>,
+    /// Presentation reports, in order: a confirmed frame, or `None` when no frame drawn until then presents the preview
+    /// any more. Those made while `Turns` was away are delivered when it is back.
+    pub reports: Vec<Option<LayerFrame>>,
 }
 
 impl Keys {

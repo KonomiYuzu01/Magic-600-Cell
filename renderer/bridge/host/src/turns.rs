@@ -1572,6 +1572,11 @@ impl Turns {
 
     /// Prepares a word commit of a session that is rebuilt from its fixture, before any display shows it: the word's
     /// preview, and the frame of the rebuild, which comes before every frame of a device. The preview's number.
+    ///
+    /// This is the one place in the program where no real frame stands behind a commit. It may be so because no solver
+    /// decides here: `session.practice` replays the letters of a fixture file, in the file's order, into a new practice
+    /// session that no window shows yet, and the session opens only if it reaches the digest that the file names. The
+    /// words of a solve never come this way.
     pub(crate) fn rebuild_word(&mut self, letters: Value) -> Result<u64, String> {
         let id = self.preview_word("letters", letters)?;
         let pending = self.pending().ok_or("the preview is not pending")?;

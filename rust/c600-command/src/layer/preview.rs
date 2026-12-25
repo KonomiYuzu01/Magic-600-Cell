@@ -100,6 +100,8 @@ pub struct PreviewHead {
     /// The command that built it.
     pub command: String,
     pub caller: Caller,
+    /// Whether a run prepared it, or the whole that this part was cut from (ADR-D01.9).
+    pub prepared: bool,
     pub deps: PreviewDeps,
     /// `Digest<literal word>`.
     pub literal: String,
@@ -320,13 +322,14 @@ pub(super) struct Ends {
     refused: Option<(u64, Value)>,
 }
 
-/// A retained draft as admission resolved it: its digest, the records it read, its origin, and the label of the whole
-/// that a part comes from.
+/// A retained draft as admission resolved it: its digest, the records it read, its origin, the label of the whole that a
+/// part comes from, and whether a run prepared it or that whole.
 pub(super) struct Drafted {
     pub(super) digest: String,
     pub(super) resolved: Option<ResolvedDraft>,
     pub(super) origin: Origin,
     pub(super) whole: Option<Value>,
+    pub(super) prepared: bool,
 }
 
 /// A menu word as admission resolved it.
@@ -337,6 +340,7 @@ pub(super) struct WordDraft {
     rotations: Vec<Value>,
     origin: Origin,
     source: Option<Value>,
+    prepared: bool,
 }
 
 /// The kind of a draft that is neither a recipe nor a record, with what it gives.
@@ -626,7 +630,8 @@ impl<S: Store> CommandLayer<S> {
         let (word, rotations) = self.menu_word(letters)?;
         let origin = if kind == "repair" { Origin::Repair } else { Origin::inline(caller, word.len()) };
         let (digest, letters) = (digest(draft), letters.to_vec());
-        Ok(Some(JobKind::Word(Box::new(WordDraft { digest, letters, word, rotations, origin, source: None }))))
+        let draft = WordDraft { digest, letters, word, rotations, origin, source: None, prepared: false };
+        Ok(Some(JobKind::Word(Box::new(draft))))
     }
 
     /// Rule 4 of P4's rulings: the first `first` letters of the pending preview `preview`, as a draft of its own.
@@ -666,6 +671,7 @@ impl<S: Store> CommandLayer<S> {
                 rotations: preview.rotations[..cut].to_vec(),
                 origin,
                 source: preview.source.clone(),
+                prepared: preview.prepared,
             })),
             Slot::Retained(preview) => {
                 // The part reads what the whole read, so a record written since makes it stale too, and its label is
@@ -677,7 +683,8 @@ impl<S: Store> CommandLayer<S> {
                 });
                 let digest = resolved.as_ref().map_or_else(|| digest(draft), ResolvedDraft::digest);
                 let recipe = self.recipe_of(&letters[..cut])?;
-                let drafted = Drafted { digest, resolved, origin, whole: preview.source.clone() };
+                let (whole, prepared) = (preview.source.clone(), preview.prepared);
+                let drafted = Drafted { digest, resolved, origin, whole, prepared };
                 JobKind::Preview { recipe, drafted, caller: Caller::Shell }
             }
         })
@@ -745,12 +752,13 @@ impl<S: Store> CommandLayer<S> {
             refused =
                 protect.iter().copied().filter(|&p| start.pose_of(p as usize) != state.pose_of(p as usize)).collect();
         }
-        let WordDraft { digest: draft, letters, word, rotations, origin, source } = draft;
+        let WordDraft { digest: draft, letters, word, rotations, origin, source, prepared } = draft;
         Ok(Ok(WordPreview {
             head: PreviewHead {
                 id,
                 command: command.to_owned(),
                 caller: Caller::Shell,
+                prepared,
                 deps: self.deps(&draft),
                 literal: levels::word_digest(&word),
                 state: PreviewState::Ready,

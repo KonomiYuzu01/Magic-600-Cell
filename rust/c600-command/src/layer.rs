@@ -1945,9 +1945,10 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether a press of the commit key on `p` waits out the settle interval: `p` replaced a preview the solver saw
     /// (ADR-D01.9), or a run prepared it (draft reading: a key-down never commits on its first frame a word a program
-    /// prepared, also when it replaced a preview the solver had not yet seen or filled an empty slot).
+    /// prepared, also when it replaced a preview the solver had not yet seen or filled an empty slot). A part of such a
+    /// word waits as the whole does.
     fn settles(p: &PreviewHead) -> bool {
-        p.replaced.is_some() || matches!(p.caller, Caller::Runtime { .. })
+        p.replaced.is_some() || p.prepared
     }
 
     /// ADR-D01.9's settle interval: a preview that waits ([`Self::settles`]) commits only once the interval has passed
@@ -3322,11 +3323,12 @@ impl<S: Store> CommandLayer<S> {
             return self.preview_job(caller, invocation, kind);
         }
         self.retained_mode()?;
+        let prepared = matches!(caller, Caller::Runtime { .. });
         let only = |key: &str| draft.get(key).filter(|_| draft.as_object().is_some_and(|o| o.len() == 1));
         let (recipe, drafted) = if let Some(recipe) = only("recipe") {
             let recipe = self.kernel.recipe(recipe)?;
             let origin = Origin::inline(caller, recipe.primitive_count());
-            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None })
+            (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             let (recipe, resolved) = if name == solving::DRAFT {
                 self.resolve_solving_draft(draft)?
@@ -3338,7 +3340,7 @@ impl<S: Store> CommandLayer<S> {
                 Some(read) if name != solving::DRAFT => self.record_origin(caller, read),
                 _ => Origin::Workspace,
             };
-            (recipe, Drafted { digest: resolved.digest(), resolved: Some(resolved), origin, whole: None })
+            (recipe, Drafted { digest: resolved.digest(), resolved: Some(resolved), origin, whole: None, prepared })
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
@@ -3534,12 +3536,13 @@ impl<S: Store> CommandLayer<S> {
                     Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
                     Derivation::Refused(r) => (None, r.effect, r.protection),
                 };
-                let Drafted { digest: draft, resolved, origin, whole } = drafted;
+                let Drafted { digest: draft, resolved, origin, whole, prepared } = drafted;
                 let preview = Preview {
                     head: PreviewHead {
                         id,
                         command: command.to_owned(),
                         caller,
+                        prepared,
                         deps: self.deps(&draft),
                         literal: effect.expansion_sha256.clone(),
                         state: PreviewState::Ready,
@@ -3784,6 +3787,7 @@ impl<S: Store> CommandLayer<S> {
                 id,
                 command: invocation.command.clone(),
                 caller: caller.clone(),
+                prepared: matches!(caller, Caller::Runtime { .. }),
                 deps: self.deps(&resolved.digest()),
                 literal: effect.expansion_sha256.clone(),
                 state: PreviewState::Ready,
