@@ -14,7 +14,7 @@ use c600_shell_host::services::{
     SAVES,
 };
 use c600_shell_host::*;
-use common::{functions, support::SIZE, Shim};
+use common::{functions, previews, support::SIZE, Shim};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -77,8 +77,10 @@ impl Run {
         let assets = repo().join("assets");
         let assets = assets.to_str().unwrap();
         let mut host = ptr::null_mut();
+        let mut table = functions();
+        table.frame_submit_panes = previews::submit_panes;
         unsafe {
-            assert_eq!(m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
+            assert_eq!(m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
             let run = Run(host, shim);
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
@@ -850,6 +852,91 @@ fn editing_key_after_redo_of_first_action_never_undoes_it() {
     run.key();
     assert!(contents(&folder) == before);
     same(&first, &run.status());
+    run.close();
+}
+
+/// The window's focus does not move with the session: the place stays, and the router of the next session has it. Only
+/// the preview on the screen goes with the session that showed it.
+#[test]
+fn a_new_session_keeps_the_place_of_the_focus() {
+    let tmp = Temp::new("place");
+    let run = Run::new();
+    run.ok(unsafe { preview::m6h_preview_bind(run.0, Some(previews::poses), Some(previews::transform)) });
+    let facts = || {
+        let mut facts = M6hPressFacts::default();
+        run.ok(unsafe { m6h_press_facts(run.0, &mut facts) });
+        facts
+    };
+    let editor = M6hPressFacts { place: M6H_FOCUS_EDITOR, ..Default::default() };
+    run.create(&tmp.0.join("a"));
+    run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
+    let draft = json::parse(br#"{"draft":{"recipe":[{"kind":"word","moves":[3]}]}}"#).unwrap();
+    run.invoke("operation.preview", draft);
+    let mut rows = [M6hPresented::default(); 8];
+    let mut count = 0;
+    unsafe {
+        run.ok(m6h_set_pane(run.0, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.0, 0, 2));
+        for _ in 0..2 {
+            (*run.1).fake.complete();
+            run.ok(m6h_pump(run.0));
+        }
+        run.ok(m6h_frame(run.0, &mut M6hFrame::default()));
+        (*run.1).fake.complete();
+        let newest = (*run.1).fake.submitted.len() as u64;
+        assert!((*run.1).fake.show(newest));
+        run.ok(m6h_read_presented(run.0, rows.as_mut_ptr(), 8, &mut count));
+    }
+    assert_eq!((facts().place, facts().screen), (M6H_FOCUS_EDITOR, M6H_SCREEN_PREVIEW));
+
+    let next = run.create(&tmp.0.join("b"));
+    run.key();
+    same(&next, &run.status());
+    assert_eq!(facts(), editor);
+
+    // With no session open the place stays as well, and a focus that moves meanwhile is the next session's.
+    run.close();
+    assert_eq!(facts(), editor);
+    let next = run.create(&tmp.0.join("c"));
+    run.key();
+    same(&next, &run.status());
+    run.close();
+    assert_eq!(unsafe { m6h_set_focus(run.0, M6H_FOCUS_PUZZLE) }, M6H_E_SESSION);
+    let next = run.create(&tmp.0.join("d"));
+    run.key();
+    assert_ne!(at(&next, "revision/digest"), at(&run.status(), "revision/digest"));
+    run.close();
+}
+
+/// An undo that the window held back undoes the opening if it was pressed outside a text field, wherever the focus is
+/// when it is posted; one that was pressed in the editor is the text's.
+#[test]
+fn an_undo_held_back_by_the_window_acts_where_it_was_pressed() {
+    let tmp = Temp::new("held-undo");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    let before = run.status();
+    let next = run.create(&tmp.0.join("b"));
+    let undo = |place: u32| {
+        let (chord, facts) = ("Ctrl+KeyZ", M6hPressFacts { place, ..Default::default() });
+        let mut answer = M6hKeyAnswer::default();
+        let mut ticket = 0;
+        unsafe {
+            run.ok(m6h_key_post_as(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &facts, &mut ticket));
+            run.ok(m6h_key_up(run.0, chord.as_ptr(), chord.len()));
+            run.ok(m6h_key_drain(run.0));
+            run.ok(m6h_key_poll(run.0, &mut answer));
+        }
+        assert_eq!(answer.ticket, ticket);
+        run.ok(answer.code);
+        answer.press
+    };
+    assert_eq!(undo(M6H_FOCUS_EDITOR), M6H_PRESS_NONE);
+    same(&next, &run.status());
+    run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
+    assert_eq!(undo(M6H_FOCUS_PUZZLE), M6H_PRESS_OTHER);
+    same(&before, &run.status());
     run.close();
 }
 

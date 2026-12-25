@@ -19,9 +19,10 @@ use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_editor::*;
 use c600_shell_host::overlay::*;
+use c600_shell_host::preview::m6h_preview_bind;
 use c600_shell_host::*;
 use common::support::SIZE;
-use common::{functions, Shim};
+use common::{functions, previews, Shim};
 
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
@@ -34,7 +35,7 @@ const WORD: [i32; 3] = [1, -2, 3];
 const ROW: &str = "tool.flow.shown";
 const KEY: &str = "Ctrl+Shift+KeyR";
 const PREVIEW_KEY: &str = "Ctrl+Enter";
-const COMMIT_KEY: &str = "Ctrl+Shift+Enter";
+const COMMIT_KEY: &str = "Ctrl+Enter";
 const UNDO_KEY: &str = "Ctrl+KeyZ";
 
 fn checkout() -> PathBuf {
@@ -98,8 +99,10 @@ impl Host {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path_text(checkout().join("assets"));
         let mut host = ptr::null_mut();
+        let mut table = functions();
+        table.frame_submit_panes = previews::submit_panes;
         // SAFETY: the table is the shim's, the context a live shim, the path's bytes are readable.
-        let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
+        let code = unsafe { m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         let run = Host { shim, host };
         run.fake().complete();
@@ -107,6 +110,7 @@ impl Host {
         // SAFETY: a live handle, readable bytes, no fixture and no revision output.
         unsafe {
             assert_eq!(m6h_pump(host), M6H_OK);
+            assert_eq!(m6h_preview_bind(host, Some(previews::poses), Some(previews::transform)), M6H_OK);
             assert_eq!(m6h_set_viewport(host, SIZE.0, SIZE.1), M6H_OK);
             assert_eq!(m6h_set_camera(host, CAMERA.as_ptr()), M6H_OK);
             let code = m6h_open_session(
@@ -161,11 +165,15 @@ impl Host {
     }
 
     /// Submits a frame, confirms every submitted frame and reads the confirmations, which the host reports to the
-    /// command layer.
+    /// command layer. The frame draws the state after the preview, if there is a preview.
     fn present(&self) -> Vec<M6hPresented> {
         let mut submitted = M6hFrame::default();
-        // SAFETY: a live handle and a writable row.
-        self.ok(unsafe { m6h_frame(self.host, &mut submitted) }, "frame");
+        // SAFETY: a live handle and a writable row. The flag (2, after) is refused, and stays off, with no preview.
+        unsafe {
+            self.ok(m6h_set_pane(self.host, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0), "pane");
+            let _ = m6h_set_pane_flags(self.host, 0, 2);
+            self.ok(m6h_frame(self.host, &mut submitted), "frame");
+        }
         self.fake().complete();
         let last = self.fake().submitted.len() as u64;
         assert!(self.fake().show(last));
@@ -475,7 +483,7 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     // Run by its key, in the runtime's own process: the same word. While the editor's text field has the focus, a
     // twist key types and reaches no row.
     assert_eq!(editor.load_runtime(env!("CARGO_BIN_EXE_c600-shell-editor-runtime")), M6E_OK, "{}", editor.error());
-    host.focus(M6H_FOCUS_TEXT);
+    host.focus(M6H_FOCUS_EDITOR);
     let typed = host.press("KeyJ");
     assert_eq!(typed.press, M6H_PRESS_NONE);
     assert!(host.take_job().is_none());
@@ -488,10 +496,12 @@ fn a_macro_is_written_checked_activated_run_previewed_committed_and_undone_throu
     assert_eq!(word(&ran), WORD);
     assert_eq!(status(&host.finish(job, &ran)), "completed");
 
-    // Preview: the solver sets the returned word as the draft and previews it by operation.preview's key; the frames
-    // that show the preview are confirmed and reported to the layer.
+    // Preview: the solver sets the returned word as the draft and previews it by operation.preview's key in the editor;
+    // the frames that show the preview are confirmed and reported to the layer. The commit key is the one outside it.
     host.set_draft(&word(&ran));
+    host.focus(M6H_FOCUS_EDITOR);
     let previewed = host.press(PREVIEW_KEY);
+    host.focus(M6H_FOCUS_PUZZLE);
     assert_eq!(previewed.press, M6H_PRESS_NONE, "a preview changes no state");
     assert_eq!(previewed.engine_revision, before.engine_revision);
     let unseen = host.press(COMMIT_KEY);

@@ -274,7 +274,8 @@ impl<S: Store> CommandLayer<S> {
     /// recorded arguments (`EV4:input.recording_state`); a changed model identity or module
     /// (`EV4:input.recording_identity_mismatch`); a word step whose presented preview is not the stored word's
     /// (`EV4:stale.recording_step`). An undo or redo whose hint does not target the action EV4.18's map gives stops
-    /// the playback with `EV4:stale.recording_step`, undoing nothing.
+    /// the playback with `EV4:stale.recording_step`, undoing nothing. A target picked at another head is refused with
+    /// `KN5:stale.revision_changed`: the solver picks again (P4-03; draft).
     pub fn begin_step(&mut self, name: &str, invocation: &Invocation) -> Result<(), Error> {
         self.resync()?;
         let (recording, state, step) = self.waiting_step(name)?;
@@ -300,6 +301,14 @@ impl<S: Store> CommandLayer<S> {
             if let Err(error) = self.module_identity(&step, &row) {
                 self.stop(name, &state, Stop::Code(error.code.to_owned()));
                 return Err(error);
+            }
+        }
+        if step.row == super::solving::TARGET_ROW {
+            let picked = step.depends.first();
+            let at = |key: &str| picked.and_then(|revision| revision.get(key)).and_then(Value::as_str);
+            if at("head") != Some(&*self.revision.head) || at("digest") != Some(&*self.revision.digest) {
+                let detail = "the target was picked at another state; pick it again";
+                return Err(Error::new(code::REVISION_CHANGED, detail));
             }
         }
         if hinted(&step.row) {
@@ -388,7 +397,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Reads an invocation of the shell's channel into a step before it is dispatched (EV4.10, EV4.11, PS1.30); `None`
-    /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row.
+    /// when no capture runs, for a run's invocation, a row that does not resolve and a `recording.*` row. A macro's
+    /// selection is no step of the work either: it changes no record, and the step that adds the macro names it.
     pub(super) fn capture_begin(
         &self,
         caller: &Caller,
@@ -396,7 +406,8 @@ impl<S: Store> CommandLayer<S> {
         request: &str,
     ) -> Option<RecordedStep> {
         self.rec.capture.as_ref()?;
-        if !matches!(caller, Caller::Shell) || recording_row(&invocation.row) {
+        let unrecorded = recording_row(&invocation.row) || invocation.row == super::library::MACRO_SELECT_ROW;
+        if !matches!(caller, Caller::Shell) || unrecorded {
             return None;
         }
         let row = self.table.row(&invocation.row)?;
@@ -412,14 +423,11 @@ impl<S: Store> CommandLayer<S> {
             "operation.execute" => {
                 let preview = nat(invocation.args.get("preview"));
                 self.preview().filter(|p| Some(p.id) == preview).map(|p| {
-                    let block = p.resolved.as_ref().and_then(|resolved| {
-                        let read = resolved.reads.first()?;
-                        self.records.get(&read.record)?.value.as_ref().map(|value| text_value(&value.provenance))
-                    });
+                    let block = p.resolved.as_ref().and_then(|resolved| self.word_block(resolved));
                     json::object([
                         ("recipe", Value::Array(steps_json(&p.recipe, false))),
                         ("source", p.resolved.as_ref().map_or(Value::Null, |resolved| resolved.source.clone())),
-                        ("provenance", block.unwrap_or(Value::Null)),
+                        ("provenance", block.map_or(Value::Null, Value::String)),
                     ])
                 })
             }
@@ -1271,8 +1279,4 @@ impl<S: Store> CommandLayer<S> {
     fn workspace_completion(&self, result: Option<ResultRef>) -> Status {
         Status::Completed(Completion { kind: CompletionKind::Workspace, revision: self.revision.clone(), result })
     }
-}
-
-fn text_value(text: &str) -> Value {
-    Value::String(text.to_owned())
 }

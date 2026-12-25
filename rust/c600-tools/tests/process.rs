@@ -69,7 +69,7 @@ fn process_host_runs_the_tool_in_the_runtimes_child_with_the_same_bridge_and_rec
                     after.push(report(&mut layer, command).to_json().canonical());
                     HeadlessFrames::after(&layer).present(&mut shell, &mut layer, *id).unwrap();
                     after.push(layer.preview().expect("the presented preview").summary().canonical());
-                    let committed = shell.press(&mut layer, "Ctrl+Shift+Enter", false).unwrap().unwrap();
+                    let committed = shell.press(&mut layer, "Ctrl+Enter", false).unwrap().unwrap();
                     assert!(matches!(committed.status, Status::Committed(_)), "{case}: {committed:?}");
                     after.push(committed.to_json().canonical());
                 }

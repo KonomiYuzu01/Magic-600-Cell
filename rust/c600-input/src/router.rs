@@ -341,6 +341,27 @@ impl Router {
         }
     }
 
+    /// [`Router::key_if`] of a key that was pressed while `focus` had the keyboard, although the focus can have moved since.
+    /// The focus of now stays, with the keys that are held and the prefix group that is open: a group belongs to the
+    /// place where it was opened, so the key neither continues nor closes it.
+    pub fn key_at<S: Store>(
+        &mut self,
+        focus: Focus,
+        shell: &mut Shell,
+        layer: &mut CommandLayer<S>,
+        event: KeyEvent,
+        admits: Admits<'_>,
+    ) -> Routed {
+        if focus == self.focus {
+            return self.key_if(shell, layer, event, admits);
+        }
+        let now = std::mem::replace(&mut self.focus, focus);
+        let pending = std::mem::take(&mut self.pending);
+        let routed = self.key_if(shell, layer, event, admits);
+        (self.focus, self.pending) = (now, pending);
+        routed
+    }
+
     fn repeat<S: Store>(
         &mut self,
         shell: &mut Shell,

@@ -582,7 +582,7 @@ impl ShellHost {
         }
         self.preview.forget();
         if !matches!(self.keys.reports.last(), Some(None)) {
-            self.keys.reports.push(None);
+            self.report(None);
         }
         self.deliver_reports();
     }

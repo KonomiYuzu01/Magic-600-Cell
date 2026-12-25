@@ -27,8 +27,10 @@ namespace Magic600.Shell;
 /// <see cref="PickRequest"/> and <see cref="PickPoll"/>, picks in Jumble. Version 16 (the owner's item of 1 December
 /// 2026, over the core's ABI 11) adds <see cref="SetViewPan"/>, a view's pan. Version 17 (K2 P1) adds what every
 /// command and job came to: <see cref="Receipts"/>, <see cref="Jobs"/>, <see cref="JobResult"/>,
-/// <see cref="CancelJob"/>, <see cref="Record"/> and <see cref="RecordLines"/>. A later K2 package declares its own calls
-/// in its partial file (HostLibrary.Services.cs, .Lifecycle.cs, .Research.cs, .Overlay.cs).
+/// <see cref="CancelJob"/>, <see cref="Record"/> and <see cref="RecordLines"/>, and (K2 P4) the facts of a press,
+/// <see cref="KeyFacts"/>, with the <see cref="KeyPost(IntPtr, string, bool, bool, uint, ulong, PressFacts, out ulong)"/>
+/// that takes them. A later K2 package declares its own calls in its partial file (HostLibrary.Services.cs,
+/// .Lifecycle.cs, .Research.cs, .Overlay.cs).
 /// </summary>
 public sealed unsafe partial class HostLibrary : IDisposable
 {
@@ -51,6 +53,21 @@ public sealed unsafe partial class HostLibrary : IDisposable
     /// <summary><see cref="SetFocus"/>: a text field has it and keeps its typing, editing and office chords and a key
     /// bound to a commit row (DT-M1 C4).</summary>
     public const uint FocusText = 1;
+    /// <summary><see cref="SetFocus"/>: the code editor has it, whose own keys come before the global map (ADR-D03.32).
+    /// </summary>
+    public const uint FocusEditor = 2;
+    /// <summary><see cref="SetFocus"/>: a view of the puzzle or the workspace has it.</summary>
+    public const uint FocusView = 3;
+    /// <summary><see cref="SetFocus"/>: a panel has it, whose list keeps the keys of the list class.</summary>
+    public const uint FocusPanel = 4;
+
+    /// <summary><see cref="PressFacts.Screen"/>: no preview was on the screen.</summary>
+    public const uint ScreenNothing = 0;
+    /// <summary><see cref="PressFacts.Screen"/>: the preview <see cref="PressFacts.Preview"/> was on the screen.</summary>
+    public const uint ScreenPreview = 1;
+    /// <summary><see cref="PressFacts.Screen"/>: the preview <see cref="PressFacts.Preview"/> was on the screen, but not yet
+    /// for the time after which it can be committed (ADR-D01.9): the key can cancel it and commits nothing.</summary>
+    public const uint ScreenSettling = 2;
 
     public const int Ok = 0;
     public const int InvalidArgument = 1;
@@ -157,6 +174,8 @@ public sealed unsafe partial class HostLibrary : IDisposable
         "m6h_grip_report",
         "m6h_grip_set",
         "m6h_key_post",
+        "m6h_press_facts",
+        "m6h_key_post_as",
         "m6h_key_poll",
         "m6h_key_row",
         "m6h_key_drain",
@@ -282,6 +301,10 @@ public sealed unsafe partial class HostLibrary : IDisposable
         if (sizeof(ViewResult) != 104)
         {
             throw new NotSupportedException($"the view result row is {sizeof(ViewResult)} bytes, the library's 104");
+        }
+        if (sizeof(PressFacts) != 16)
+        {
+            throw new NotSupportedException($"the press facts row is {sizeof(PressFacts)} bytes, the library's 16");
         }
         var library = NativeLibrary.Load(path);
         try
@@ -837,6 +860,32 @@ public sealed unsafe partial class HostLibrary : IDisposable
         {
             code = ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, uint, uint, uint, ulong, ulong*, int>)_exports["m6h_key_post"])(
                 host, cb, (nuint)c.Length, repeat ? 1u : 0u, arm ? 1u : 0u, cap, item, &t);
+        }
+        ticket = t;
+        return code;
+    }
+
+    /// <summary>P4-02: the facts of a press made now, which the window takes when a key goes down.</summary>
+    public int KeyFacts(IntPtr host, out PressFacts facts)
+    {
+        PressFacts f = default;
+        var code = ((delegate* unmanaged[Cdecl]<IntPtr, PressFacts*, int>)_exports["m6h_press_facts"])(host, &f);
+        facts = f;
+        return code;
+    }
+
+    /// <summary>P4-02: posts one key-down with the <paramref name="facts"/> of its press, which can be older than the
+    /// present ones: the key acts where it was pressed and on the preview that was on the screen then.</summary>
+    public int KeyPost(IntPtr host, string chord, bool repeat, bool arm, uint cap, ulong item, PressFacts facts,
+        out ulong ticket)
+    {
+        var c = Encoding.UTF8.GetBytes(chord);
+        ulong t = 0;
+        int code;
+        fixed (byte* cb = c)
+        {
+            code = ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, uint, uint, uint, ulong, PressFacts*, ulong*, int>)
+                _exports["m6h_key_post_as"])(host, cb, (nuint)c.Length, repeat ? 1u : 0u, arm ? 1u : 0u, cap, item, &facts, &t);
         }
         ticket = t;
         return code;

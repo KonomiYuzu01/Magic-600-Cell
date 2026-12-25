@@ -47,11 +47,11 @@
 //!   ([`Turns::invoke`], the shell's `Shell::invoke`) or by its key (the router), and the host takes its program job
 //!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]); the run itself is the editor library's
 //!   (`renderer/bridge/editor`), which binds the job to the module's active version. The run serves no row, so it prepares no preview: the solver puts its word
-//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter), which the host
-//!   builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to the layer
-//!   ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Shift+Enter), whose token the
-//!   shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A text field's focus
-//!   ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
+//!   in the editor's draft ([`Turns::set_draft`]) and previews it with `operation.preview` (Ctrl+Enter in the editor),
+//!   which the host builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to
+//!   the layer ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Enter, in the editor
+//!   Ctrl+Shift+Enter), whose token the shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A
+//!   text field's focus ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
 //!
 //! - ADR-D02 B5 (a draft): [`Turns::twist_letter`] commits any item of the pinned menu at any cap as
 //!   `jumble.twist.menu` through the shell's route, with the arguments a twist key gives, so that a session fixture's
@@ -63,8 +63,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-use c600_command::receipt::Revision;
+use c600_command::keys::{OnScreen, Place, Pressed, Resolution};
+use c600_command::receipt::{code, Revision};
 use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
     Receipt, Registration, Reopen, ResolvedDraft, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
@@ -330,14 +332,16 @@ pub(super) fn checked(specs: &[BindingSpec]) -> Result<KeyMap, String> {
     KeyMap::apply(specs, &DECLARED, LAYOUT).map_err(|findings| format!("the key map: {findings:?}"))
 }
 
-/// The engine's pending preview as the host shows it: its ID, its literal word's digest, its certified effect's digest
-/// and the layer's state revision it was built on.
+/// The engine's pending preview as the host shows it: its ID, its literal word's digest, its certified effect's digest,
+/// the layer's state revision it was built on, and how long it is shown before it can be committed, if it has to wait
+/// (ADR-D01.9).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
     pub id: u64,
     pub literal: String,
     pub effect: String,
     pub state: u64,
+    pub settle: Option<Duration>,
 }
 
 /// The row ID of a user module's entry in the palette: `tool.<module>.<entry>` (a draft).
@@ -401,6 +405,15 @@ fn router(specs: &[BindingSpec], pin: &MenuPin) -> Result<Router, String> {
     keys.menu = Some(pin.clone());
     keys.grip = Some(0);
     Ok(Router::new(checked(specs)?, keys))
+}
+
+/// The focus the router routes by: a text field's, or the puzzle's.
+fn router_focus(text: bool) -> Focus {
+    if text {
+        Focus::Text
+    } else {
+        Focus::Puzzle
+    }
 }
 
 /// `disk`, or the disk of the session that `folder` holds, if a solve may be there. A refusal adds nothing to the folder.
@@ -964,36 +977,78 @@ impl Turns {
 
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
-        self.key_down_as(chord, repeat, None)
+        let place = (*self.router.focus() == Focus::Text).then_some(Place::Field);
+        self.key_down_as(chord, repeat, None, Pressed { place, preview: OnScreen::Untold })
     }
 
-    /// [`Turns::key_down`] of the posted key `ticket`.
-    pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
+    /// [`Turns::key_down`] of a key that the window handed over with `pressed`, posted as `ticket` or not. The classes
+    /// that act in the key's place are the key map's (`KeyMap::resolve_at`): the router routes the global map, a key
+    /// that the editor's own class binds goes to the shell, and a key that a panel's list binds stays with the window,
+    /// which holds the list. The press finds the presented preview only when it is the one that it saw. A key that the
+    /// window held back is routed by the focus of its press, although the focus has moved since ([`Router::key_at`]).
+    pub(crate) fn key_down_as(
+        &mut self,
+        text: &str,
+        repeat: bool,
+        ticket: Option<u64>,
+        pressed: Pressed,
+    ) -> Result<Press, String> {
         self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
+        let place = pressed.place;
+        let bound = match self.shell.keymap().resolve_at(place, &[chord], self.shell.destination, layer.table()) {
+            (RoutingClass::List, Resolution::Bound(_)) => return Ok(Press::None),
+            (RoutingClass::Text, Resolution::Bound(binding)) => Some(binding.clone()),
+            _ => None,
+        };
         // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
         let (services, mut stale) = (&self.services, None);
         let mut admits = |binding: &c600_input::Binding| {
             services.key(&binding.command, &binding.args).map_err(|why| {
                 stale = Some(why.clone());
-                LayerError::new(c600_command::code::REVISION_CHANGED, why)
+                LayerError::new(code::REVISION_CHANGED, why)
             })
         };
-        let event = KeyEvent::Down { chord, repeat, text: None };
-        let routed = self.router.key_if(&mut self.shell, layer, event, &mut admits);
+        let then = router_focus(place.is_some_and(Place::takes_text));
+        // The router holds a key of the editor's own class as the field's, so that no repeat reaches the global map.
+        let held = repeat || self.router.held().contains(&chord.key);
+        let event = KeyEvent::Down { chord, repeat, text: bound.as_ref().map(|_| ' ') };
+        let router = &mut self.router;
+        let sent =
+            self.shell.seeing(pressed.preview, |shell| match router.key_at(then, shell, layer, event, &mut admits) {
+                Routed::Dispatched(dispatch) => {
+                    Some((dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)))
+                }
+                Routed::Refused { row, error } if error.code == code::NO_FRESH_PREVIEW => {
+                    Some((row, Value::Null, Err(shell.no_preview())))
+                }
+                Routed::Refused { row, error } => Some((row, Value::Null, Err(error))),
+                Routed::Text => {
+                    let binding = bound.as_ref()?;
+                    let press = match shell.resolve_press(layer, text, held, place) {
+                        Ok(press) => admits(binding).map(|()| press),
+                        Err(error) => Err(error),
+                    };
+                    match press {
+                        Ok(press) => {
+                            let (row, args) = press?;
+                            let answer = shell.invoke(layer, &row, args.clone());
+                            Some((row, args, answer))
+                        }
+                        Err(error) => Some((binding.command.clone(), Value::Null, Err(error))),
+                    }
+                }
+                _ => None,
+            });
         if let Some(why) = stale {
             return Err(why);
         }
-        let (row, args, answer) = match routed {
-            Routed::Dispatched(dispatch) => (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)),
-            Routed::Refused { row, error } => (row, Value::Null, Err(error)),
-            _ => {
-                let moved = self.reconcile(None);
-                self.sync_mode()?;
-                return Ok(if moved { Press::Other } else { Press::None });
-            }
+        let Some((row, args, answer)) = sent else {
+            let moved = self.reconcile(None);
+            self.sync_mode()?;
+            return Ok(if moved { Press::Other } else { Press::None });
         };
         let twist = row == self.puzzle.twist_row();
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
@@ -1558,7 +1613,7 @@ impl Turns {
     /// and office chords and a key bound to a commit row (DT-M1 C4), and the global map gets the rest; the puzzle
     /// (`false`) keeps none. Held keys are released, as on a focus loss.
     pub fn set_focus(&mut self, text: bool) {
-        self.router.set_focus(if text { Focus::Text } else { Focus::Puzzle });
+        self.router.set_focus(router_focus(text));
     }
 
     /// The palette (EV4.2, KN5.6) as JSON: one entry per row of the table, in its order, with its label, kind, whether
@@ -1640,8 +1695,8 @@ impl Turns {
         receipt
     }
 
-    /// Sets the editor's draft, the word reference `operation.preview`'s key (Ctrl+Enter) reads (`{"recipe": [...]}`),
-    /// or clears it.
+    /// Sets the editor's draft, the word reference `operation.preview`'s key in the editor (Ctrl+Enter) reads
+    /// (`{"recipe": [...]}`), or clears it.
     pub fn set_draft(&mut self, draft: Option<Value>) {
         self.shell.draft = draft;
     }
@@ -1683,6 +1738,7 @@ impl Turns {
                     |preview| preview.effect.net_sha256.clone(),
                 ),
                 state: p.deps.state,
+                settle: layer.settle_remaining().map(|_| layer.settle_interval()),
             })
     }
 

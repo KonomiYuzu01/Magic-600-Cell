@@ -6,8 +6,10 @@
 //! word stores only its RecordRead (name, version and digest). This leaves room for saved revisions without
 //! duplicating their letters or detaching them from admission. The phase is a list of instructions, not a
 //! generic word. Like the grip map it has a reserved writer, and every referenced word still goes through
-//! the ordinary record reader at preview. Even absent phases enter the read set.
+//! the ordinary record reader at preview. Even absent phases enter the read set. A saved macro is a part of
+//! the same kind (P4-04, [`super::library`]): its pin, and its letters read again at each preview.
 
+use super::library::MACRO_ADD_ROW;
 use super::*;
 use crate::Shell;
 
@@ -23,11 +25,16 @@ const PHASES: [(&str, &str); 3] =
     [("Prepare", "solving/draft/prepare"), ("Core", "solving/draft/core"), ("Cleanup", "solving/draft/cleanup")];
 
 pub(super) fn row(id: &str) -> bool {
-    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW)
+    matches!(id, TARGET_ROW | APPEND_ROW | EDIT_ROW | MACRO_ADD_ROW)
 }
 
 pub(super) fn reserved(name: &str) -> bool {
     matches!(name, TARGET | DRAFT) || name.starts_with("solving/draft/")
+}
+
+/// Whether `name` is the record of one of the three phases.
+pub(super) fn phase(name: &str) -> bool {
+    PHASES.iter().any(|(_, record)| *record == name)
 }
 
 fn form(detail: &str) -> Error {
@@ -52,6 +59,19 @@ pub struct CurrentTarget {
     pub piece: i64,
     pub destination: i64,
     pub current: bool,
+}
+
+/// One phase of the draft as the window shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftPhase {
+    /// `Prepare`, `Core` or `Cleanup`.
+    pub phase: &'static str,
+    /// The phase's record, which `macro.save` takes as `{"record": record}`.
+    pub record: &'static str,
+    /// The parts in order: `{"letters": [...]}`, or a kept word's or macro's `{"record", "digest", "version"}`.
+    pub parts: Vec<Value>,
+    /// The phase's turns, or why it gives none.
+    pub word: Result<Vec<i64>, Error>,
 }
 
 impl Shell {
@@ -171,6 +191,9 @@ impl<S: Store> CommandLayer<S> {
             if reserved(name) {
                 return Err(invalid("a draft cannot refer to itself or its target"));
             }
+            if name.starts_with(MACRO_PREFIX) {
+                return Err(form("a macro is added with its version, by macro.add"));
+            }
             let pin = RecordRead::of(name, self.records.get(name));
             if pin.digest.is_empty() {
                 return Err(invalid("no such record"));
@@ -178,6 +201,24 @@ impl<S: Store> CommandLayer<S> {
             return Ok(vec![pin.to_json()]);
         }
         Err(form("a phase word needs exactly one text, recipe or record"))
+    }
+
+    /// The one part that `macro.add` appends: a macro's pin, or a word as `operation.phase.edit` takes it. Every
+    /// shipped correction has turns that only Jumble has, so none goes into this draft.
+    fn added_part(&self, operand: &Value) -> Result<Value, Error> {
+        if let Some(id) = operand.get("correction").filter(|_| operand.as_object().is_some_and(|o| o.len() == 1)) {
+            let id = id.as_i64().filter(|&id| id >= 0).ok_or_else(|| form("a correction is named by its number"))?;
+            let broken = |error: c600_jumble::state::EngineError| Error::new(code::STATE_HASH_MISMATCH, &error.0);
+            let known = c600_jumble::corrections::catalogue().map_err(broken)?;
+            known.lookup(u32::try_from(id).unwrap_or(u32::MAX))?;
+            let detail = format!("correction {id} has turns that only Jumble has");
+            return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
+        }
+        if operand.get("version").is_some() {
+            return Ok(self.macro_pin(operand)?.to_json());
+        }
+        let empty = || Error::new(c600_kernel::codes::RECIPE_SHAPE, "the word has no turns to add");
+        self.edit_parts(operand)?.pop().ok_or_else(empty)
     }
 
     pub(super) fn solving_value(&self, id: &str, args: &Value) -> Result<(&'static str, RecordValue), Error> {
@@ -200,6 +241,11 @@ impl<S: Store> CommandLayer<S> {
             }
             let mut items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
             items.push(literal(letters));
+            items
+        } else if id == MACRO_ADD_ROW {
+            let operand = args.get("macro").ok_or_else(|| form("macro.add needs a macro or a word"))?;
+            let mut items = self.record(name).and_then(parts).unwrap_or_default().to_vec();
+            items.push(self.added_part(operand)?);
             items
         } else {
             self.edit_parts(args.get("word").ok_or_else(|| form("a phase needs a word"))?)?
@@ -237,9 +283,15 @@ impl<S: Store> CommandLayer<S> {
                     || current.digest.is_empty()
                     || item.get("digest").and_then(Value::as_str) != Some(&current.digest)
                 {
-                    return Err(Error::new(code::REVISION_CHANGED, "a phase's source record changed"));
+                    return Err(self.changed(name));
                 }
-                if let Some(reads) = reads.as_deref_mut() {
+                if name.starts_with(MACRO_PREFIX) {
+                    let value = held.and_then(|r| r.value.as_ref()).ok_or_else(|| invalid("no such macro"))?;
+                    letters.extend(self.macro_turns(value, reads.is_some())?);
+                    if let Some(reads) = reads.as_deref_mut() {
+                        reads.push(current);
+                    }
+                } else if let Some(reads) = reads.as_deref_mut() {
                     let resolved = self.resolve_record(item, name)?;
                     letters.extend(resolved.letters);
                     reads.extend(resolved.reads);
@@ -265,6 +317,16 @@ impl<S: Store> CommandLayer<S> {
             return Err(invalid("a referenced word must contain turns"));
         }
         Ok(letters)
+    }
+
+    /// The turns of the phase in `value`, with the blocks of the kept words in it ([`Self::kept_blocks`]) and whether
+    /// the phase is one part.
+    pub(super) fn phase_word(&self, value: &RecordValue, admit: bool) -> Result<(Vec<i64>, Vec<String>, bool), Error> {
+        let items = parts(value).ok_or_else(|| invalid("invalid phase"))?;
+        let mut reads = Vec::new();
+        let letters = self.read_phase(items, admit.then_some(&mut reads))?;
+        let blocks = self.kept_blocks(items.iter().filter_map(|item| item.get("record")?.as_str()));
+        Ok((letters, blocks, items.len() == 1))
     }
 
     /// Validate one recipe for the whole draft. A replacement checks its own
@@ -310,6 +372,17 @@ impl<S: Store> CommandLayer<S> {
         Ok(self.phases(Some(&mut Vec::new()), None)?.0)
     }
 
+    /// The three phases, each with its parts and its turns or its own problem, so that the window can say which phase
+    /// a changed source stops.
+    pub fn draft_phases(&self) -> [DraftPhase; 3] {
+        PHASES.map(|(phase, record)| {
+            let parts = self.record(record).and_then(parts).unwrap_or_default().to_vec();
+            let mode = self.retained_mode();
+            let word = mode.and_then(|()| self.read_phase(&parts, Some(&mut Vec::new())));
+            DraftPhase { phase, record, parts, word }
+        })
+    }
+
     pub(super) fn resolve_solving_draft(&self, draft: &Value) -> Result<(Recipe, ResolvedDraft), Error> {
         let mut reads = Vec::new();
         let (words, recipe) = self.phases(Some(&mut reads), None)?;
@@ -332,11 +405,16 @@ impl<S: Store> CommandLayer<S> {
         }
         let items = parts(value).ok_or_else(bad)?;
         match tx.row.as_str() {
-            EDIT_ROW if items.len() <= 1 => {}
-            APPEND_ROW => {
+            EDIT_ROW if items.len() <= 1 => {
+                let source = items.first().and_then(|item| item.get("record")?.as_str());
+                if source.is_some_and(|name| name.starts_with(MACRO_PREFIX)) {
+                    return Err(bad());
+                }
+            }
+            APPEND_ROW | MACRO_ADD_ROW => {
                 let before = self.record(name).and_then(parts).unwrap_or_default();
                 let (last, earlier) = items.split_last().ok_or_else(bad)?;
-                if earlier != before || last.get("letters").is_none() {
+                if earlier != before || (tx.row == APPEND_ROW && last.get("letters").is_none()) {
                     return Err(bad());
                 }
             }

@@ -988,8 +988,14 @@ fn undo_available(shell: &mut ShellHost) -> bool {
     shell.turns.as_mut().and_then(|t| t.layer().ok()).is_some_and(|layer| layer.availability("session.undo").is_ok())
 }
 
-pub(super) fn before_key(shell: &mut ShellHost, key: &str, repeat: bool) -> Result<Option<Switch>, Failure> {
-    if repeat || shell.text_focus || !may_restore(shell, key) {
+/// `text` is whether the key was pressed in a text field, which keeps its undo.
+pub(super) fn before_key(
+    shell: &mut ShellHost,
+    key: &str,
+    repeat: bool,
+    text: bool,
+) -> Result<Option<Switch>, Failure> {
+    if repeat || text || !may_restore(shell, key) {
         return Ok(None);
     }
     let Some(place) = shell.lifecycle.active.as_ref() else { return Ok(None) };

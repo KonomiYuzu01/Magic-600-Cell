@@ -44,8 +44,9 @@ pub struct PaletteEntry {
     /// Whether a checked language module registered the row (KN5.3); a stored row that an entry serves is not one.
     pub language_defined: bool,
     /// The key sequences the shell's key map binds to the row, in key map order, as resolved under its active layout:
-    /// each chord in [`crate::keys::Chord`]'s form, chords of a prefix group separated by a space. They are shown
-    /// before disclosure (EV4.2).
+    /// each chord in [`crate::keys::Chord`]'s form, chords of a prefix group separated by a space, whatever the place its
+    /// routing class acts in, so the commit row has its key outside the editor and the editor's. They are shown before
+    /// disclosure (EV4.2).
     pub keys: Vec<String>,
     /// The row's answer in the availability table the palette read: `Ok(())`, or the typed reason it is unavailable.
     pub availability: Result<(), &'static str>,

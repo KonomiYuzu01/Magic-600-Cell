@@ -526,7 +526,16 @@ public partial class Shell : Control
         {
             return;
         }
-        var input = new Magic600.Chrome.MotionKey(code, KeyChord.Chord(key, code), key.Pressed, key.Echo, qpc);
+        // P4-02: a key acts on what the solver saw when it went down, so its facts are taken now and go with it, queued
+        // behind a sweep or not.
+        var facts = default(Magic600.Chrome.PressFacts);
+        if (key.Pressed && _hostLibrary is { } library && library.KeyFacts(_host, out facts) != HostLibrary.Ok)
+        {
+            GD.PushWarning($"m6h_press_facts: {library.LastError(_host)}");
+            return;
+        }
+        var input = new Magic600.Chrome.MotionKey(code, KeyChord.Chord(key, code), key.Pressed, key.Echo, qpc, facts,
+            key.Pressed ? _chrome?.RowOf(key) : null);
         if (!D02.ShellJumble.On || !D02.ShellMotion.TryQueue(input, SendTurn))
         {
             SendTurn(input, false);
@@ -542,11 +551,11 @@ public partial class Shell : Control
             return;
         }
         var (chord, qpc) = (key.Chord, key.Qpc);
-        if (D02.ShellExplore.State.On && Magic600.Chrome.MotionQueue.ChangesHead(chord))
+        if (D02.ShellExplore.State.KeyRefusal(key) is { } refusal)
         {
             if (!key.Echo)
             {
-                _chrome?.Frame.Say(Magic600.Chrome.ExploreState.CommitRefusal, true);
+                _chrome?.Frame.Say(refusal, true);
             }
             return;
         }
@@ -561,10 +570,10 @@ public partial class Shell : Control
             D02.ShellGrip.CancelGesture();
             arm = D02.ShellTurn.ArmFor(chord);
         }
-        var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, out var ticket);
+        var code = library.KeyPost(_host, chord, key.Echo, arm is not null, arm?.Cap ?? 0, arm?.Item ?? 0, key.Facts, out var ticket);
         if (code != HostLibrary.Ok)
         {
-            GD.PushWarning($"m6h_key_post {chord}: {code}: {library.LastError(_host)}");
+            GD.PushWarning($"m6h_key_post_as {chord}: {code}: {library.LastError(_host)}");
             return;
         }
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.

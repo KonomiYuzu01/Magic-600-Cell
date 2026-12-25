@@ -15,7 +15,11 @@
 //! default map ([`crate::keys::default_specs`]) under the draft active layout, US QWERTY, declared with French AZERTY.
 //! [`Shell::bind`] adds a binding, such as one of a checked user command, only after EV4.7's checks of the whole map
 //! pass in each routing class and under every declared layout. The shell's key route ([`Shell::press`]) resolves a
-//! sequence in the global routing class; the router adds the focus model, the text field and the held keys.
+//! sequence in the global routing class, or, for a press that the window handed over with its place, in the classes
+//! that act there ([`Shell::press_at`]); the router adds the focus model, the text field and the held keys.
+//!
+//! A posted key, a clicked button and a typed row all end in [`Shell::prepare`] and [`Shell::send`], so one admission
+//! mints one token for each, and a press commits the preview it names or nothing.
 //!
 //! The shell keeps the palette it read last ([`Shell::read_palette`], [`crate::palette`]): one read per revision and
 //! generation, and a search of the kept palette for each keystroke, with no engine call (EV4.2, KN5.6).
@@ -26,8 +30,9 @@ use crate::budget::Budget;
 use crate::disclosure::Disclosure;
 use crate::frame::{PresentedFrame, ShownPreview};
 use crate::jumble::JUMBLE_WORD_ROW;
-use crate::keys::{resolve_binding, Arg, BindingSpec, ChordIntent, Destination, KeyMap, Resolution, RoutingClass};
-use crate::keys::{RoutingContext, DRAFT_LAYOUT};
+use crate::keys::{
+    Arg, BindingSpec, ChordIntent, Destination, KeyMap, OnScreen, Place, Pressed, Resolution, DRAFT_LAYOUT,
+};
 use crate::layer::{Caller, CommandLayer, Invocation};
 use crate::palette::Palette;
 use crate::receipt::{code, ActionHint, CompletionKind, Direction, Error, Receipt, Revision, Status};
@@ -50,6 +55,8 @@ pub struct Shell {
     /// The editor's draft, `{"recipe": [...]}`.
     pub draft: Option<Value>,
     presented: Option<PreviewBinding>,
+    /// The preview that the press being routed saw ([`Shell::seeing`]).
+    seen: OnScreen,
     /// The command ID of every invocation, in order.
     pub sent: Vec<String>,
     /// The budget the shell declares on an invocation of a row an entry serves ([`crate::budget`]; draft).
@@ -74,6 +81,7 @@ impl Shell {
             destination: Destination::Live,
             draft: None,
             presented: None,
+            seen: OnScreen::Untold,
             sent: Vec::new(),
             budget: Some(Budget::CEILING),
             palette: None,
@@ -130,9 +138,33 @@ impl Shell {
         self.palette.as_ref()
     }
 
-    /// The preview the shell presented last.
+    /// The preview the shell presented last. While a press is routed that saw another preview or none
+    /// ([`Shell::seeing`]), there is none for it.
     pub fn presented(&self) -> Option<&PreviewBinding> {
-        self.presented.as_ref()
+        self.presented.as_ref().filter(|preview| match self.seen {
+            OnScreen::Untold => true,
+            OnScreen::Nothing => false,
+            OnScreen::Preview(id) | OnScreen::Settling(id) => preview.id == id,
+        })
+    }
+
+    /// Routes one press that saw `seen` on the screen: while `route` runs, the shell offers the presented preview only
+    /// if it is that one. A key that waited behind others thus commits or cancels what its press showed, or nothing,
+    /// and it is not kept for a preview that comes later.
+    pub fn seeing<T>(&mut self, seen: OnScreen, route: impl FnOnce(&mut Shell) -> T) -> T {
+        let before = std::mem::replace(&mut self.seen, seen);
+        let answer = route(self);
+        self.seen = before;
+        answer
+    }
+
+    /// Why a word commit finds no preview.
+    pub fn no_preview(&self) -> Error {
+        let reason = match self.presented.is_some() && self.presented().is_none() {
+            true => "the key was pressed before this preview was shown",
+            false => "no presented preview",
+        };
+        Error::new(code::NO_FRESH_PREVIEW, reason)
     }
 
     /// A fresh command ID: `prefix/n` in a session's first epoch, `prefix/epoch/n` after it, so a shell's IDs never
@@ -196,7 +228,7 @@ impl Shell {
         let required = row.preview == PreviewRule::Required;
         // A menu word names the preview it commits, but keeps its own binding of the revision (K2 P4, rule 2).
         let shown = required || row.id == JUMBLE_WORD_ROW;
-        let preview = if shown { self.presented.clone() } else { None };
+        let preview = if shown { self.presented().cloned() } else { None };
         let hint = args.get("hint").and_then(ActionHint::from_json);
         let binding = TokenBinding {
             nonce: self.nonce,
@@ -221,8 +253,13 @@ impl Shell {
         let Some(found) = layer.table().row(row).cloned() else {
             return Err(Error::new(code::UNKNOWN_ROW, format!("no row `{row}`")));
         };
-        if found.preview == PreviewRule::Required && self.presented.is_none() {
-            return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview"));
+        if found.preview == PreviewRule::Required && self.presented().is_none() {
+            return Err(self.no_preview());
+        }
+        let commits = found.preview == PreviewRule::Required || row == JUMBLE_WORD_ROW;
+        if commits && matches!(self.seen, OnScreen::Settling(_)) {
+            let reason = "the key was pressed before this preview had been shown for its time (ADR-D01.9)";
+            return Err(Error::new(code::PREVIEW_SETTLING, reason));
         }
         self.epoch = layer.revision().epoch;
         let command = self.command_id();
@@ -332,6 +369,36 @@ impl Shell {
         sequence: &str,
         repeat: bool,
     ) -> Result<Option<Receipt>, Error> {
+        self.press_at(layer, sequence, repeat, Pressed::default())
+    }
+
+    /// [`Shell::press`] of a key that the window handed over with `pressed`: the routing classes of its place act, by
+    /// the one table ([`crate::keys::context::TABLE`]), and a commit or a cancel finds the presented preview only when
+    /// it is the one that the press saw. A key that waited while the preview came onto the screen is refused with
+    /// `KN5:stale.no_fresh_preview`, and a commit key that was pressed before the preview had been shown for its time
+    /// with `KN5:busy.preview_settling`. Neither is kept.
+    pub fn press_at<S: Store>(
+        &mut self,
+        layer: &mut CommandLayer<S>,
+        sequence: &str,
+        repeat: bool,
+        pressed: Pressed,
+    ) -> Result<Option<Receipt>, Error> {
+        self.seeing(pressed.preview, |shell| match shell.resolve_press(layer, sequence, repeat, pressed.place)? {
+            Some((row, args)) => shell.invoke(layer, &row, args).map(Some),
+            None => Ok(None),
+        })
+    }
+
+    /// The row and the absolute arguments that a press in `place` means now, without sending them; `None` for an
+    /// auto-repeat of a row without the `repeat` flag.
+    pub fn resolve_press<S: Store>(
+        &self,
+        layer: &CommandLayer<S>,
+        sequence: &str,
+        repeat: bool,
+        place: Option<Place>,
+    ) -> Result<Option<(String, Value)>, Error> {
         let unbound = || Error::new(code::UNKNOWN_ROW, format!("`{sequence}` is not bound here"));
         let layout = *self.keymap.layout();
         let chords: Option<Vec<_>> = sequence
@@ -339,10 +406,9 @@ impl Shell {
             .map(|text| ChordIntent::parse(text).and_then(|intent| intent.resolve(&layout)))
             .collect();
         let chords = chords.ok_or_else(unbound)?;
-        let context = RoutingContext { class: RoutingClass::Global, destination: self.destination };
-        let binding = match resolve_binding(&chords, context, self.keymap.bindings(), layout.id()) {
-            Resolution::Bound(binding) => binding.clone(),
-            Resolution::Prefix | Resolution::Unhandled => return Err(unbound()),
+        let binding = match self.keymap.resolve_at(place, &chords, self.destination, layer.table()) {
+            (_, Resolution::Bound(binding)) => binding.clone(),
+            (_, Resolution::Prefix | Resolution::Unhandled) => return Err(unbound()),
         };
         let row = layer.table().row(&binding.command).cloned();
         let row = row.ok_or_else(|| Error::new(code::UNKNOWN_ROW, format!("no row `{}`", binding.command)))?;
@@ -359,9 +425,9 @@ impl Shell {
                 Arg::Draft => {
                     self.draft.clone().ok_or_else(|| Error::new(code::ARGUMENT_FORM, "the editor holds no draft"))?
                 }
-                Arg::PresentedPreview => match &self.presented {
+                Arg::PresentedPreview => match self.presented() {
                     Some(p) => Value::Int(p.id as i64),
-                    None => return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview")),
+                    None => return Err(self.no_preview()),
                 },
                 Arg::UndoHint => hint(layer.undo_hint(Direction::Undo))?,
                 Arg::RedoHint => hint(layer.undo_hint(Direction::Redo))?,
@@ -375,8 +441,7 @@ impl Shell {
             };
             args.push((name.clone(), value));
         }
-        let args = Value::Object(args.into_iter().collect());
-        self.invoke(layer, &binding.command, args).map(Some)
+        Ok(Some((binding.command, Value::Object(args.into_iter().collect()))))
     }
 }
 
