@@ -155,10 +155,8 @@ public sealed class ShellChrome
             look.FollowSystem(DisplayServer.IsDarkMode());
         }
         look.SetSystemScale(Math.Clamp(Math.Round(DisplayServer.ScreenGetDpi() / 96.0 * 4) / 4, 1, 3));
-        // K2 P1: the solver's overlay (C1, C2) lies over the product's theme, layouts and keymap, where a build has it.
-        ShellAdapters.Laid?.Look(look);
+        string startTheme = look.Theme;
         var workspaces = WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"));
-        workspaces = ShellAdapters.Laid?.Layouts(workspaces) ?? workspaces;
         var frame = Frame = new ChromeFrame(look.Resolve(), workspaces) { OpenGround = live, LocalDrawn = live && ShellJumble.On };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
@@ -267,7 +265,20 @@ public sealed class ShellChrome
         // ADR-D03 A13 (ADR-D03.7, .50): with D02 on, the D03 key overlay lies over the default keys: T and D are let go,
         // and the layout keys run layout-history rows, never workspace.set. Key sets and sample mode start from it.
         if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
-        keymap = ShellAdapters.Laid?.Keys(keymap, registry) ?? keymap;
+        // K2 C1, C2: the solver's customisations lie over the layouts, the keys and the appearance that the program ships, once
+        // every row is known. The row that prepares a waiting change again is a draft row beside them. A frame without the
+        // core has no host to ask: it opened the file and went again.
+        var overlay = ShellAdapters.Overlay.Session;
+        Keymap shippedKeys = keymap;
+        if (live && overlay.Lay(workspaces, keymap, registry, look) is { } laid)
+        {
+            registry.Add(new ChromeCommand(OverlaySession.RetryRow, OverlaySession.RetryLabel, "view", ["any"], OverlaySession.RetryHelp));
+            foreach (ChromeCommand row in OwnChanges.Rows) registry.Add(row);
+            keymap = laid.Keys;
+            frame.TakeWorkspaces(laid.Layouts, laid.Show);
+            appearance.Edit(a => a.Restore(overlay.Look), true, true);
+            frame.ApplyTokens(look.Resolve());
+        }
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
         // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
@@ -352,6 +363,8 @@ public sealed class ShellChrome
         palette.DraftRows.UnionWith(previewDrafts);
         palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
+        palette.DraftRows.Add(OverlaySession.RetryRow);
+        palette.DraftRows.UnionWith(OwnChanges.Rows.Select(row => row.Id));
         frame.Overlays.AddChild(palette);
         // The acceptance run of 8 December 2026 (A15): the key's notice "Space · Find command" stood after the palette
         // had closed; it is withdrawn when the palette closes, and a notice a row said since is kept.
@@ -744,7 +757,6 @@ public sealed class ShellChrome
         // shell follows the system.
         if (ShellJumble.On)
         {
-            string startTheme = appearance.Look.Theme;
             appearance.StartTheme = startTheme; appearance.DefaultMarks = true;
             if (Tuning != null) Tuning.DefaultMarks = true;
             KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
@@ -794,16 +806,26 @@ public sealed class ShellChrome
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
             keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
         };
-        frame.RowCommand += Execute;
+        // K2 C2: a row of the frame's own controls is the solver's press, so the preview sheet's Apply is one.
+        frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));
+        // K2 C2: the key sets lie over the solver's keys, so they are read again over new ones; the one in use stays.
+        void TakeLaidKeys(Keymap laidKeys)
+        {
+            string inUse = keySets!.Name;
+            keySets = KeySets.Load(Path.Combine(folder, "keymaps"), registry, laidKeys);
+            TakeKeys(keySets.Choose(inUse));
+        }
         // Without the sample mount the shell tracks the layout itself (with it, SampleMount does).
         if (sample == null)
         {
             var tracker = layoutTracker = FrameLayout.Tracker(frame, layouts);
             tracker.Restored += history.Refresh;
             // ADR-D03 A7: with D02 on, the layout history keeps the key set in force (ADR-D01.14: a keymap is a layout step).
-            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)),
+            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)).With(overlay),
                 FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); },
-                    v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }))).CallDeferred();
+                    v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }).With(overlay))).CallDeferred();
+            if (turns != null) ShellAdapters.Overlay.Bind(new OverlayChrome(appearance, TakeLaidKeys, tracker, ((ISessionHost)turns).SettleKeys, () => turns.TakeReceipts(),
+                () => keymap, () => keySets?.Name, UseKeySet, KeySets.Load(Path.Combine(folder, "keymaps"), registry, shippedKeys).Presets));
         }
         gallery.Asked += what =>
         {
