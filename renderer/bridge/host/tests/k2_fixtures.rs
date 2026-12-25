@@ -9,7 +9,7 @@ mod host;
 #[path = "../src/bin/c600-k2-fixtures/mt19937.rs"]
 mod mt19937;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -283,6 +283,85 @@ fn the_first_entry_is_an_event_of_the_journal_with_its_recorded_state() {
     assert_eq!(at(&prepared[0], "event").as_str(), Some("e1"));
     assert_ne!(at(&prepared[0], "post"), at(&lines[0], "state_digest"));
     host.close().unwrap();
+}
+
+/// M9: the research steps of the reference script, with its own operands, on two copies of the start state: a new research
+/// session beside the solve, granted the files that lie there, imports the claim's archive, finds the claim ready, passes
+/// its check, opens the report and reproduces the run. No file is missing and none is idle, and the solve stays as it is.
+#[test]
+fn the_reference_check_of_the_claim_plays_twice_beside_the_solve() {
+    let (out, lines) = made(&["M9"]);
+    let script = std::fs::read(repo().join("renderer/shell/k2_reference/scripts/B9.json")).unwrap();
+    let script = json::parse(&script).unwrap();
+    let operand = |name: &str| at(&script, "operands").get(name).unwrap().get("value").unwrap().clone();
+    let documents = at(&lines[0], "documents").as_array().unwrap();
+    let mut granted: Vec<&str> = documents.iter().map(|file| at(file, "name").as_str().unwrap()).collect();
+    granted.sort_unstable();
+
+    for unit in ["first", "second"] {
+        let unit = out.0.join(unit);
+        copy_dir(&out.0.join("M9"), &unit);
+        let host = Host::new(&repo().join("assets")).unwrap();
+        host.resume(&unit.join("session"), &menu()).unwrap();
+        let before = host.status().unwrap();
+        assert_eq!(at(&before, "revision/digest"), at(&lines[0], "state_digest"));
+        let journal = || std::fs::read(unit.join("session/journal")).unwrap();
+        let solve = journal();
+
+        let opened = host.research_open(&unit.join("research")).unwrap();
+        assert_eq!(at(&opened, "profile").as_str(), Some("research"), "{}", opened.canonical());
+        assert_eq!(at(&opened, "restored/imports"), &Value::Array(vec![]), "a new session holds nothing");
+        for file in documents {
+            let name = at(file, "name").as_str().unwrap();
+            let grant = host.research_grant(name, &unit.join("files").join(name)).unwrap();
+            assert_eq!((at(&grant, "state").as_str(), at(&grant, "sha256")), (Some("ready"), at(file, "sha256")));
+        }
+
+        let (mut answers, mut run) = (BTreeMap::new(), Value::Null);
+        for step in at(&script, "steps").as_array().unwrap() {
+            let Some(row) = step.get("command").and_then(Value::as_str) else { continue };
+            let Value::Object(mut args) = at(step, "arguments").clone() else { panic!("arguments are an object") };
+            for given in args.values_mut() {
+                *given = match (given.get("operand"), given.get("value")) {
+                    (Some(name), _) => operand(name.as_str().unwrap()),
+                    (None, Some(value)) => value.clone(),
+                    (None, None) => {
+                        assert_eq!(at(given, "from").as_str(), Some("3a.run"));
+                        run.clone()
+                    }
+                };
+            }
+            let read = host.research_row(row, &Value::Object(args)).unwrap();
+            let id = at(step, "id").as_str().unwrap();
+            assert_eq!(at(&read, "state").as_str(), Some("current"), "step {id}: {}", read.canonical());
+            let answer = at(&read, "answer/answer").clone();
+            if id == "3a" {
+                run = at(&answer, "run").clone();
+            }
+            answers.insert(id, answer);
+        }
+
+        assert_eq!(answers.keys().copied().collect::<Vec<_>>(), ["2a", "2b", "3a", "4a", "4b"]);
+        let first = |value: &Value| value.as_array().unwrap()[0].clone();
+        assert_eq!(at(&answers["2a"], "manifest/name"), &operand("manifest"));
+        let preflight = at(&first(at(&answers["2b"], "rows")), "preflight").clone();
+        assert_eq!(at(&preflight, "kind").as_str(), Some("ready"));
+        assert_eq!(at(&answers["3a"], "outcome").as_str(), Some("completed"));
+        assert_eq!(at(&first(at(&answers["3a"], "checks")), "verdict/kind").as_str(), Some("pass"));
+        assert_eq!(at(&answers["4a"], "report/verdict/kind").as_str(), Some("pass"));
+        assert_eq!(at(&answers["4b"], "answer/kind").as_str(), Some("same"));
+
+        let Value::Object(inputs) = operand("inputs") else { panic!("the inputs are a map") };
+        let needed = [vec![operand("manifest")], operand("members").as_array().unwrap().to_vec()].concat();
+        let read_by_claim = at(&preflight, "inputs").as_array().unwrap().iter().map(|input| at(input, "path").clone());
+        let needed = needed.into_iter().chain(inputs.into_values()).chain(read_by_claim);
+        let needed: BTreeSet<String> = needed.map(|name| name.as_str().unwrap().to_owned()).collect();
+        assert_eq!(granted, needed.iter().collect::<Vec<_>>(), "the files are those that the reference needs");
+
+        assert_eq!(host.status().unwrap(), before);
+        assert!(journal() == solve, "the solve's journal is as it was");
+        host.close().unwrap();
+    }
 }
 
 /// CPython MT19937 integer seeding, twist across N=624, `_randbelow`, and the `restore.py` / `heights_k.py` draw.
