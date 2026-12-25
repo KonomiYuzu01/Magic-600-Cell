@@ -8,7 +8,8 @@
 //! - **A receipt** ([`m6h_receipts`]) is a step as one JSON object, numbered from 1 in the handle's life. A command that
 //!   started a job gets its receipt when the job ends. The handle keeps the newest [`RECEIPTS`].
 //! - **The jobs** ([`m6h_jobs`]): each has one owner and one id. A completed job's typed result stays readable by its
-//!   command, request and digest ([`m6h_job_result`]), `stale` once the session's state is not the one it was made for.
+//!   command, request and digest ([`m6h_job_result`]), `stale` once the session's state is not the one it was made for,
+//!   and in every other session and epoch.
 //!   A cancelled or failed job writes no result, so an earlier one stays.
 //! - **The checker's record** ([`m6h_record`]) is off by default. While it is on, each receipt also makes one line for
 //!   the shell's event log once a confirmed frame shows it: no message, no argument, no path.
@@ -33,6 +34,7 @@
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
+//! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
 //!
 //! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s) or `none`; `how` is `step`,
@@ -196,6 +198,8 @@ pub struct Step {
     pub job: Option<u64>,
     pub result: Option<Typed>,
     pub rollback: Option<Value>,
+    /// The document that the command was about ([`crate::services`]).
+    pub document: Option<Value>,
     pub before: Option<Position>,
     pub after: Position,
     /// The session's head, on the last step of a reconciliation that moved it: what the display adopts.
@@ -226,6 +230,7 @@ impl Step {
             job: None,
             result: None,
             rollback: None,
+            document: None,
             before,
             after,
             head: None,
@@ -403,6 +408,7 @@ impl Entry {
             ("job", count(step.job)),
             ("result", result),
             ("rollback", step.rollback.clone().unwrap_or(Value::Null)),
+            ("document", step.document.clone().unwrap_or(Value::Null)),
             (
                 "display",
                 json::object([("state", text(Some(state))), ("engine_revision", number(self.engine_revision))]),
@@ -410,13 +416,14 @@ impl Entry {
         ])
     }
 
-    /// The checker's line: the receipt without its message and arguments, the input event, the adopted revision and the
-    /// first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
+    /// The checker's line: the receipt without its message, arguments and document, the input event, the adopted revision
+    /// and the first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
     fn line(&self, state: &str, shown: Option<(&M6hPresented, u64)>) -> Value {
         let mut receipt = self.json(state);
         if let Value::Object(fields) = &mut receipt {
             fields.remove("message");
             fields.remove("args");
+            fields.remove("document");
             if self.step.row.as_deref().is_some_and(|row| row.starts_with("tool.")) {
                 fields.insert("row".to_owned(), Value::String("tool".to_owned()));
             }
@@ -493,12 +500,19 @@ pub struct ResultRow {
     pub digest: String,
     /// The mechanical digest of the state it was made for.
     pub state: String,
+    /// The session and the epoch it was made in; `None` for a view job's of a session that ended.
+    pub made: Option<(String, u64)>,
     /// The value; `None` once the handle dropped it ([`VALUES`]), or for a view job's, which has only its digest.
     pub value: Option<Value>,
 }
 
 impl ResultRow {
-    fn json(&self, state: Option<&str>, value: bool) -> Value {
+    /// The row at the open session's revision `now`.
+    fn json(&self, now: Option<&Revision>, value: bool) -> Value {
+        let (session, epoch) = self.made.clone().unzip();
+        let current = now.is_some_and(|now| {
+            now.digest == self.state && Some(&now.session) == session.as_ref() && Some(now.epoch) == epoch
+        });
         let mut row = json::object([
             ("owner", text(Some(OWNERS[self.owner as usize]))),
             ("job", number(self.job)),
@@ -508,7 +522,9 @@ impl ResultRow {
             ("type", text(Some(self.kind))),
             ("digest", text(Some(&self.digest))),
             ("state_digest", text(Some(&self.state))),
-            ("stale", Value::Bool(state != Some(self.state.as_str()))),
+            ("session", text(session.as_deref())),
+            ("epoch", epoch.map_or(Value::Null, number)),
+            ("stale", Value::Bool(!current)),
             ("dropped", Value::Bool(self.value.is_none())),
         ]);
         if let (Value::Object(fields), true) = (&mut row, value) {
@@ -559,6 +575,12 @@ impl Results {
     fn entry(&self, sequence: u64) -> Option<&Entry> {
         let first = self.entries.front()?.sequence;
         self.entries.get(usize::try_from(sequence.checked_sub(first)?).ok()?)
+    }
+
+    /// The document that `command` was about, once it has its receipt.
+    pub(crate) fn document(&self, command: &str) -> Option<&Value> {
+        let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command));
+        entry.and_then(|entry| entry.step.document.as_ref())
     }
 
     fn write(&mut self, line: Value) {
@@ -652,6 +674,7 @@ impl ShellHost {
                 kind: typed.kind,
                 digest: typed.digest.clone(),
                 state: typed.state.clone(),
+                made: Some((step.after.revision.session.clone(), step.after.revision.epoch)),
                 value: Some(typed.value.clone()),
             });
         }
@@ -722,6 +745,7 @@ impl ShellHost {
             .records
             .iter()
             .filter(|(_, record)| record.kind == M6H_VIEW_KIND_RUN && record.status == M6H_VIEW_STATUS_PUBLISHED);
+        let now = self.revision_now().map(|now| (now.session.clone(), now.epoch));
         rows.extend(views.map(|(&ticket, record)| ResultRow {
             owner: M6H_JOB_VIEW,
             job: ticket,
@@ -731,6 +755,7 @@ impl ShellHost {
             kind: "view",
             digest: record.value.map(|digest| hex_bytes(&digest)).unwrap_or_default(),
             state: self.digests.get(&record.revision).cloned().unwrap_or_default(),
+            made: now.clone().filter(|_| record.revision >= self.start),
             value: None,
         }));
         if let Some(research) = Refusal::optional(crate::research::results(&self.research)).map_err(refused)? {
@@ -739,9 +764,9 @@ impl ShellHost {
         Ok(rows)
     }
 
-    /// The mechanical digest results are judged against.
-    fn state_digest(&self) -> Option<String> {
-        self.turns.as_ref().map(|turns| turns.position().revision.digest.clone())
+    /// The open session's revision, which results are judged against.
+    fn revision_now(&self) -> Option<&Revision> {
+        self.turns.as_ref().map(|turns| &turns.position().revision)
     }
 
     fn cancel(&mut self, owner: u32, job: u64) -> Result<(bool, Option<Refusal>), Failure> {
@@ -826,7 +851,8 @@ pub unsafe extern "C" fn m6h_receipts(handle: *mut ShellHost, after: u64, out_la
 /// The live jobs of every owner and the finished jobs' results ([`crate::m6h_answer`]): `{"version", "jobs", "results"}`.
 /// A job is `{"owner", "job", "command", "request", "row", "state"}` (`waiting` or `running`; `row` is null for a job no
 /// row started), a result
-/// `{"owner", "job", "command", "request", "row", "type", "digest", "state_digest", "stale", "dropped"}`.
+/// `{"owner", "job", "command", "request", "row", "type", "digest", "state_digest", "session", "epoch", "stale",
+/// "dropped"}`, where `session` and `epoch` say where it was made.
 ///
 /// # Safety
 ///
@@ -837,9 +863,8 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
     unsafe {
         with_host(handle, |shell| {
             let jobs = shell.jobs()?;
-            let state = shell.state_digest();
             let results = shell.finished()?;
-            let results = results.iter().map(|row| row.json(state.as_deref(), false)).collect();
+            let results = results.iter().map(|row| row.json(shell.revision_now(), false)).collect();
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
                 ("jobs", Value::Array(jobs.iter().map(JobRow::json).collect())),
@@ -854,7 +879,7 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
 /// The newest typed result of the command `command`, with the request `request` and the digest `digest` when they are
 /// not empty (all UTF-8 with their lengths): [`crate::m6h_answer`] gives [`m6h_jobs`]'s result object with `version` and
 /// `value`, or `null` when the handle has none. `stale` is true once the session's state is not the one the result was
-/// made for; `dropped` when only its digest is left.
+/// made for, and in every other session and epoch; `dropped` when only its digest is left.
 ///
 /// # Safety
 ///
@@ -881,12 +906,11 @@ pub unsafe extern "C" fn m6h_job_result(
             let request = text(request, request_len, "request digest")?;
             let digest = text(digest, digest_len, "result digest")?;
             shell.settle_keys(true)?;
-            let state = shell.state_digest();
             let found = shell.finished()?.into_iter().rev().find(|row| row.named(command, request, digest));
             shell.answer = found.map_or_else(
                 || "null".to_owned(),
                 |row| {
-                    let mut answer = row.json(state.as_deref(), true);
+                    let mut answer = row.json(shell.revision_now(), true);
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }

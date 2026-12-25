@@ -174,6 +174,7 @@ impl Host {
         // SAFETY: a live handle, used on this thread only and between calls.
         let host = unsafe { &mut *self.host };
         let _ = host.retire_session();
+        let gate = host.gate().expect("the kernel check");
         let assets = checkout().join("assets");
         let opening = Opening {
             kernel: Arc::new(Kernel::load(&assets).expect("the model")),
@@ -181,6 +182,7 @@ impl Host {
             folder: Path::new(&folder),
             menu_file: &checkout().join("research/jumbling/fixtures/wj-I_a.json"),
             overlay: None,
+            gate: &gate,
             disk: None,
         };
         host.start_session(open(opening), Path::new(&folder)).expect("the session starts");

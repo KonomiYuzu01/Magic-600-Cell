@@ -337,8 +337,10 @@ pub struct Preview {
     /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
     /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
     /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
-    /// (BND.85). `None` for a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set
-    /// or one the host does not resolve. The solve record's `AssistanceSummary` is apart from it.
+    /// (BND.85). A word that took in other programs' words, a typed one too, also lists in `tools` every program that
+    /// had a part in it, each `{author, program}` (K2 P3). `None` for a word that no program had a part in: a typed
+    /// word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set or one the host does not
+    /// resolve. The solve record's `AssistanceSummary` is apart from it.
     pub source: Option<Value>,
     /// The provenance block of a run's word ([`CommandLayer::finish_run`]), which no record holds; `None` for every other
     /// preview, whose block, if any, is its record's.
@@ -2568,7 +2570,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Ends the epoch and starts a fresh random one with a new per-launch secret (CT-ONE-21, L10). Previews, jobs,
     /// handles, the value store's values ([`CommandLayer::values`]), the copied texts ([`CommandLayer::copied_text`])
-    /// and the frame reports end; durable receipts stay;
+    /// and the frame reports end; durable receipts stay, and so do those of the document jobs it ends, whose files outlive
+    /// an epoch ([`CommandLayer::end_document_jobs`]);
     /// other receipts become `unknown_outcome`, and the refusals retained for the epoch are dropped; no token of the old epoch is valid. A transaction whose fate was unknown is adopted if the
     /// store answers that it holds it durably and dropped if the store answers that it does not; either answer ends its
     /// recovery. While the store cannot tell, the transaction stays unknown and the layer stays in read-only recovery,
@@ -2586,6 +2589,9 @@ impl<S: Store> CommandLayer<S> {
         self.run = None;
         self.last_seen = None;
         self.rollback = None;
+        let documents = self.jobs.iter().filter(|job| matches!(job.kind, JobKind::Document { .. }));
+        let documents: Vec<Key> = documents.map(|job| (job.scope.clone(), job.command.clone())).collect();
+        self.end_document_jobs();
         self.jobs.clear();
         self.running.clear();
         self.fenced.clear();
@@ -2604,7 +2610,7 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         for (key, record) in std::mem::take(&mut self.receipts) {
-            if record.durable {
+            if record.durable || documents.contains(&key) {
                 self.receipts.insert(key, record);
             } else {
                 self.lost.insert(key, record.request);
@@ -2900,7 +2906,13 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
+    /// only a document holds must still be saved or discarded there (K2 P3); an import and an exit write the session.
     fn mutates(row: &Row) -> bool {
+        use crate::documents::{document_row, EXIT_ROW, LOG_IMPORT_ROW};
+        if document_row(&row.id) {
+            return matches!(row.id.as_str(), LOG_IMPORT_ROW | EXIT_ROW);
+        }
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
 
@@ -3344,33 +3356,78 @@ impl<S: Store> CommandLayer<S> {
     /// block of the record the draft read, when a program produced its word, or the block of the list's producer for a
     /// picked word, as the host's reader resolves it ([`Provenance::pick_origin`]). A record that changed since the draft
     /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
-    /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
+    /// anyway (KN0.8). A word that took in programs' words is labelled as what it is, with every program that had a part
+    /// in it in `tools` ([`CommandLayer::tools_of`]; K2 P3). `None` for an inline recipe and for a word no program had
+    /// a part in.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
+        let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
         let read = resolved?.reads.first()?;
         let record = self.records.get(&read.record);
-        let block = record.and_then(|r| r.value.as_ref()).map(|value| value.provenance.as_bytes());
-        let label = if RecordRead::of(&read.record, record) == *read {
-            let block = block?;
-            let parsed = json::parse(block).ok();
-            let kind = parsed.as_ref().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
-            let picked = parsed.as_ref().and_then(|b| b.get("pick")).is_some_and(|pick| *pick != Value::Null);
-            if kind == Some(Value::String("program".into())) {
-                crate::assistance::label(block, &self.blocks)
-            } else if picked {
-                // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that
-                // producer, found through its block as admission finds it. A pick from a fixed object set, which no
-                // program built, or one the host does not resolve, names none.
-                match self.provenance.as_ref()?.pick_origin(block, &self.blocks)? {
-                    PickOrigin::Producer(text) => crate::assistance::label(text.as_bytes(), &self.blocks),
-                    PickOrigin::ObjectSet => return None,
-                }
-            } else {
-                return None;
-            }
-        } else {
-            crate::assistance::label(b"", &self.blocks)
+        if RecordRead::of(&read.record, record) != *read {
+            return label("", &BTreeMap::new());
+        }
+        let block = record.and_then(|r| r.value.as_ref())?.provenance.as_str();
+        let parsed = json::parse(block.as_bytes()).ok()?;
+        let picked = parsed.get("pick").is_some_and(|pick| *pick != Value::Null);
+        // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that producer,
+        // found through its block as admission finds it. A pick from a fixed object set, which no program built, or one
+        // the host does not resolve, names none.
+        let origin =
+            self.provenance.as_ref().filter(|_| picked).and_then(|r| r.pick_origin(block.as_bytes(), &self.blocks));
+        let maker = match &origin {
+            Some(PickOrigin::Producer(text)) => text,
+            _ => block,
         };
-        json::parse(label.as_bytes()).ok()
+        let parts = self.parts_of(&[block, maker]);
+        let source = label(maker, &parts)?;
+        let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
+        let made = source.get("program").is_some_and(|program| *program != Value::Null);
+        let alone = tools.len() == 1 && made;
+        match source {
+            _ if tools.is_empty() => None,
+            Value::Object(mut fields) if !alone => {
+                fields.insert("tools".to_owned(), Value::Array(tools));
+                Some(Value::Object(fields))
+            }
+            source => Some(source),
+        }
+    }
+
+    /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
+    /// order of its bytes.
+    fn tools_of<'a>(blocks: impl Iterator<Item = &'a str>) -> Vec<Value> {
+        let mut tools = BTreeMap::new();
+        for block in blocks {
+            let label = crate::assistance::label(block.as_bytes(), &BTreeMap::new());
+            let label = json::parse(label.as_bytes()).unwrap_or(Value::Null);
+            if let (Some(author), Some(program @ Value::Object(_))) = (label.get("author"), label.get("program")) {
+                let tool = json::object([("author", author.clone()), ("program", program.clone())]);
+                tools.insert(tool.canonical(), tool);
+            }
+        }
+        tools.into_values().collect()
+    }
+
+    /// The blocks of the parts of `roots`, however deep, by digest: the graph that admission reads, of the blocks that the
+    /// host's reader and the session keep together (K2 P3). The reader follows the blocks that it has itself, so it is asked
+    /// again only behind one that the session gave.
+    fn parts_of(&self, roots: &[&str]) -> BTreeMap<String, String> {
+        let mut found = BTreeMap::new();
+        let mut pending: Vec<(String, bool)> = roots.iter().map(|root| ((*root).to_owned(), true)).collect();
+        while let Some((block, ask)) = pending.pop() {
+            let reader = self.provenance.iter().filter(|_| ask);
+            let held = reader.flat_map(|reader| reader.parts(block.as_bytes())).map(|part| (part, false));
+            let listed = crate::assistance::listed(&block).into_iter();
+            let kept = listed.filter_map(|digest| Some((self.blocks.get(&digest)?.clone(), true)));
+            for (part, ask) in held.chain(kept) {
+                let digest = sha256_hex(part.as_bytes());
+                if !found.contains_key(&digest) {
+                    found.insert(digest, part.clone());
+                    pending.push((part, ask));
+                }
+            }
+        }
+        found
     }
 
     /// The draft digest of `p`'s draft as its records stand now (KN0.8). A record draft reads its records again, so a
@@ -3854,26 +3911,17 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The part blocks a record write, a workspace row's completion or a word's commit keeps (CT-BND-27; draft): those
-    /// the host's reader holds for the blocks the action writes ([`Provenance::parts`]) that the session does not keep
-    /// yet, in the order of their digests. An undo or redo writes values whose parts were kept when they were first
-    /// written.
+    /// the host's reader holds for the blocks the action writes ([`Provenance::parts`]), behind the blocks that the
+    /// session keeps too, that the session does not keep yet, in the order of their digests. An undo or redo writes
+    /// values whose parts were kept when they were first written.
     fn parts_to_keep(&self, transaction: &Transaction) -> Vec<String> {
-        let (Some(reader), false) =
-            (&self.provenance, matches!(transaction.kind, TransactionKind::Undo | TransactionKind::Redo))
-        else {
+        if matches!(transaction.kind, TransactionKind::Undo | TransactionKind::Redo) {
             return Vec::new();
-        };
-        let writes = transaction.record.iter().chain(&transaction.records);
-        let written = writes.filter_map(|write| write.value.as_ref()).map(|value| &value.provenance);
-        let mut new = BTreeMap::new();
-        for block in written.chain(&transaction.block) {
-            for part in reader.parts(block.as_bytes()) {
-                let digest = sha256_hex(part.as_bytes());
-                if !self.blocks.contains_key(&digest) {
-                    new.insert(digest, part);
-                }
-            }
         }
+        let written = transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref());
+        let written = written.map(|value| &value.provenance).chain(&transaction.block);
+        let mut new = self.parts_of(&written.map(String::as_str).collect::<Vec<_>>());
+        new.retain(|digest, _| !self.blocks.contains_key(digest));
         new.into_values().collect()
     }
 

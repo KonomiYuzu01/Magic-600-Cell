@@ -18,6 +18,9 @@
 //! - `file.log.check`'s result names the file and the SHA-256 of the bytes it checked ([`CheckedFile`]), which
 //!   `file.log.import` names as its `checked` argument (the `file_check` gate: the same checked file digest).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use c600_kernel::json::{self, Value};
 
 use crate::receipt::Error;
@@ -191,4 +194,36 @@ pub trait Documents: Send {
     fn checkpoint(&mut self) -> Result<String, Error>;
     /// `app.exit`: saves the live session, with every open document's contents, without a prompt.
     fn exit(&mut self) -> Result<Value, Error>;
+}
+
+/// How the job on a document worker ends ([`crate::CommandLayer::set_document_worker`]; K2 P3). The layer and the worker's
+/// handle of the service share it.
+#[derive(Debug, Default)]
+pub struct JobEnd {
+    decided: AtomicBool,
+    told: Mutex<Option<Value>>,
+}
+
+impl JobEnd {
+    /// Whether the caller decides how the job ends, as only the first who asks does: the layer, whose job was stopped, or
+    /// the handle, which asks before it writes a file or keeps a check. Who comes second does neither.
+    pub fn decide(&self) -> bool {
+        !self.decided.swap(true, Ordering::SeqCst)
+    }
+
+    /// The handle tells the job's answer once what it made has its name, though its thread still works.
+    pub fn tell(&self, answer: Value) {
+        *self.told() = Some(answer);
+    }
+
+    /// The answer that the handle told, if it did.
+    pub(crate) fn told(&self) -> MutexGuard<'_, Option<Value>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Nothing is decided and nothing told: another job starts.
+    pub(crate) fn begin(&self) {
+        self.told().take();
+        self.decided.store(false, Ordering::SeqCst);
+    }
 }

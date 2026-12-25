@@ -891,9 +891,10 @@ impl ShellHost {
     /// Ends the open session so that another can take its place (K2 P2): routes every posted key, cancels every live job
     /// (each command gets its receipt), ends the view run and drops the session with its previews, its tokens and its
     /// folder's lock. The view keeps the last picture until [`ShellHost::start_session`]. No session open answers
-    /// [`M6H_E_SESSION`].
+    /// [`M6H_E_SESSION`], and so does one with unsaved documents, which stays open (K2 P3).
     pub fn retire_session(&mut self) -> Result<(), Failure> {
         self.turns()?;
+        lifecycle::nothing_unsaved(self)?;
         Refusal::optional(lifecycle::closing(&mut self.lifecycle)).map_err(refused)?;
         self.finish_retirement();
         self.sync_preview()
@@ -2578,34 +2579,41 @@ pub unsafe extern "C" fn m6h_open_session(
     }
 }
 
-/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it. This is the one
-/// function in the host that calls `Runtime::start`, covering both initial startup and restarting a dead child.
+/// Checks `program`'s bytes through `gate` and ensures `runtime` has a live child running it: the gate's refusal, or what
+/// the start answers. This is the one function in the host that calls `Runtime::start`, covering both initial startup and
+/// restarting a dead child.
+fn checked_start(
+    runtime: &mut Runtime,
+    program: &Path,
+    gate: &overlay::Gate,
+) -> Result<Result<(), c600_runtime::Fault>, Refusal> {
+    gate.verify_runtime(program)?;
+    runtime.config_mut().program = program.to_path_buf();
+    Ok(runtime.start())
+}
+
+/// [`checked_start`] for a view job, which a refused program ends as a fault.
 pub(crate) fn ensure_runtime(
     runtime: &mut Runtime,
     program: &Path,
     gate: &overlay::Gate,
 ) -> Result<(), c600_runtime::Fault> {
-    gate.verify_runtime(program).map_err(|refusal| c600_runtime::Fault {
-        kind: c600_runtime::FaultKind::Spawn,
-        detail: refusal.to_string(),
-        exit: None,
-        stderr: String::new(),
-    })?;
-    runtime.config_mut().program = program.to_path_buf();
-    runtime.start()
+    checked_start(runtime, program, gate).unwrap_or_else(|refusal| {
+        Err(c600_runtime::Fault {
+            kind: c600_runtime::FaultKind::Spawn,
+            detail: refusal.to_string(),
+            exit: None,
+            stderr: String::new(),
+        })
+    })
 }
 
 /// Starts the language runtime's process (route RT1) from `program` after checking its bytes through `gate`, and waits
 /// for its hello, as [`m6h_load_runtime`] does.
 pub fn start_runtime(program: &Path, gate: &overlay::Gate) -> Result<Runtime, String> {
     let mut runtime = Runtime::new(RuntimeConfig::new(PathBuf::new()));
-    ensure_runtime(&mut runtime, program, gate).map_err(|fault| {
-        if fault.detail.starts_with(overlay::KERNEL_CHANGED) {
-            fault.detail
-        } else {
-            format!("the runtime did not start: {fault}")
-        }
-    })?;
+    let started = checked_start(&mut runtime, program, gate).map_err(|refusal| refusal.to_string())?;
+    started.map_err(|fault| format!("the runtime did not start: {fault}"))?;
     Ok(runtime)
 }
 
@@ -2922,7 +2930,8 @@ pub unsafe extern "C" fn m6h_palette(handle: *mut ShellHost) -> i32 {
 /// Invokes the row `row` (UTF-8, `row_len` bytes) from the palette with the absolute arguments `args` (a JSON object,
 /// UTF-8, `args_len` bytes; empty for none) through the shell, the key route's own path (LP4-3; EV4.2). The host then
 /// builds what the layer queued and shows a fresh pending preview. `*out_job` gets the program job of a `running`
-/// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON). A row the shell
+/// receipt, which [`m6h_take_job`] takes, or 0. [`m6h_answer`] gives the receipt (KN5.21's JSON), and for a row of the
+/// documents the `document` that it was about ([`services`]). A row the shell
 /// cannot send answers [`M6H_E_HOST`]; a refusal by the layer is a receipt. A state that the row changed, whichever row
 /// it is, gets the next engine revision as a key's does; [`m6h_receipts`](results::m6h_receipts) gives what it did.
 ///
@@ -2966,7 +2975,11 @@ pub unsafe extern "C" fn m6h_invoke(
             if let c600_command::Status::Running(job) = receipt.status {
                 out_job.write(job);
             }
-            shell.answer = receipt.to_json().canonical();
+            let mut answer = receipt.to_json();
+            if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
+                fields.insert("document".to_owned(), document.clone());
+            }
+            shell.answer = answer.canonical();
             // As for a key: a preview that cannot be shown is the next poll's failure.
             let _ = shell.sync_preview();
             Ok(())
@@ -3129,7 +3142,8 @@ pub unsafe extern "C" fn m6h_answer(handle: *mut ShellHost, buffer: *mut u8, cap
 /// twists changed the session or for a session fixture, else against the journal. A command whose job is still live gets
 /// a cancelled receipt. `shown_revision` is the engine
 /// revision of the newest frame the shell saw presented (0 for none). `*out_pass` gets 1 when the control passed and
-/// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`].
+/// 0 otherwise; [`m6h_check`] gives its record. Later key calls answer [`M6H_E_SESSION`]. So does this call when unsaved
+/// documents would go with the session, which then stays open (K2 P3).
 ///
 /// # Safety
 ///
@@ -3156,6 +3170,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
                 out_pass.write(u32::from(pass));
                 return Ok(());
             }
+            lifecycle::nothing_unsaved(shell)?;
             Refusal::optional(lifecycle::closing(&mut shell.lifecycle)).map_err(refused)?;
             let mut turns = shell.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
             let steps = turns.end();

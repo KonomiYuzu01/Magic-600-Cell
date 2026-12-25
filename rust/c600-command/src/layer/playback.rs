@@ -144,8 +144,9 @@ impl<S: Store> CommandLayer<S> {
     /// first ([`CommandLayer::kernel_outcome`], KN5.23) and reconciled at most once; an unknown outcome stops its
     /// playback without a retry; a state still `running` with no live job stops with `KN5:resource_limit.engine_lost`
     /// (draft). Each recovered state is written once. Without a recorder, the four `recording.*` rows, and `job.stop`
-    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read is refused with its
-    /// error and not installed, and that error is then what these rows are refused with (K2 P3).
+    /// while no job is live, are refused with `KN5:input.row_not_built`. A recorder that cannot be read, or that does not
+    /// take a recovered state, is refused with its error and not installed, and that error is then what these rows are
+    /// refused with (K2 P3): the next recorder recovers what this one left.
     pub fn set_recorder(&mut self, mut recorder: Box<dyn Recorder>) -> Result<(), Error> {
         let held = match recorder.load() {
             Ok(held) => held,
@@ -162,8 +163,16 @@ impl<S: Store> CommandLayer<S> {
         self.rec.unsettled = false;
         self.rec.plays.clear();
         self.rec.awaiting.clear();
-        self.recover_playbacks();
-        Ok(())
+        let recovered = self.recover_playbacks();
+        if let Err(error) = &recovered {
+            self.rec.recorder = None;
+            self.rec.recordings.clear();
+            self.rec.playbacks.clear();
+            self.rec.unsettled = false;
+            self.rec.absent = Some(error.clone());
+            self.generation += 1;
+        }
+        recovered
     }
 
     /// Installs the host's reader of user modules' active versions (EV1.7, EV4.14). Without one, an overlay step
@@ -185,6 +194,20 @@ impl<S: Store> CommandLayer<S> {
     /// The playback state of the recording named `name` (PS1.44), as last written.
     pub fn playback(&self, name: &str) -> Option<&PlaybackState> {
         self.rec.playbacks.get(name)
+    }
+
+    /// Whether `recording.play` plays the recording named `name` now (K2 P3), from where its playback stands or else from
+    /// its first step, or why not: the same checks in the same order. The recorder is neither read again nor written.
+    pub fn playable(&self, name: &str) -> Result<(), Error> {
+        self.availability(recording::RECORDING_PLAY_ROW)?;
+        if self.rec.unsettled {
+            return Err(Error::new(code::COMMIT_FATE, "the recorder has not said what an earlier write left"));
+        }
+        let recording = self.recorded(name)?;
+        self.same_identity(recording)?;
+        let state = self.recovered(name).or_else(|| self.rec.playbacks.get(name).cloned());
+        let start = |from| self.play_start(recording, state.as_ref(), from);
+        start(None).or_else(|_| start(Some(0))).map(|_| ())
     }
 
     /// The newest commands unattended playback steps dispatched in this layer's life, at most [`PLAYED`] of them, oldest
@@ -515,7 +538,8 @@ impl<S: Store> CommandLayer<S> {
         self.rec.plays.clear();
         self.rec.awaiting.clear();
         let _ = self.resync();
-        self.recover_playbacks();
+        // A state that is not written now stays as it was, and the next `recording.play` recovers it.
+        let _ = self.recover_playbacks();
     }
 
     // ----- the rows -----
@@ -636,9 +660,7 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::RECORDING_STATE, "`from` must name a step of the recording (0 <= from < steps)");
         }
         let name = text(args, "recording").to_owned();
-        let Some(recording) = self.rec.recordings.get(&name).cloned() else {
-            return refused(code::NAMED_OBJECT_INVALID, format!("no recording named `{name}`"));
-        };
+        let recording = self.recorded(&name)?.clone();
         self.same_identity(&recording)?;
         // EV4.22: the state is read after its pending child is reconciled. This write comes before the table can
         // refuse (see above).
@@ -647,22 +669,7 @@ impl<S: Store> CommandLayer<S> {
         }
         let digest = recording.digest();
         let state = self.rec.playbacks.get(&name).filter(|state| state.recording == digest).cloned();
-        let live = state.as_ref().is_some_and(|state| state.pending.is_some())
-            || self.rec.plays.values().any(|play| play.name == name);
-        let start = play_from(state.as_ref(), live, recording.steps.len() as u64, nat(args.get("from")))?;
-        let at = match start {
-            Start::New(at) | Start::Same(at) => at as usize,
-        };
-        for step in &recording.steps[at..] {
-            if let Some(row) = self.table.row(&step.row) {
-                if let Err(error) = self.module_identity(step, row) {
-                    if error.code == code::RECORDING_IDENTITY_MISMATCH {
-                        return Err(error);
-                    }
-                }
-            }
-        }
-        self.program_free()?;
+        let start = self.play_start(&recording, state.as_ref(), nat(args.get("from")))?;
         let mut next = match (start, state) {
             (Start::Same(at), Some(mut same)) => {
                 same.step = at;
@@ -1008,6 +1015,38 @@ impl<S: Store> CommandLayer<S> {
         Ok((recording, state, step))
     }
 
+    fn recorded(&self, name: &str) -> Result<&Recording, Error> {
+        let missing = || Error::new(code::NAMED_OBJECT_INVALID, format!("no recording named `{name}`"));
+        self.rec.recordings.get(name).ok_or_else(missing)
+    }
+
+    /// Where a playback of `recording` starts by EV4.22's table, from its recovered `state`, unless that is another
+    /// recording's, and the explicit start `from`; refused also when a step from there on names a module version that is
+    /// not the active one, and while the program lane is full.
+    fn play_start(
+        &self,
+        recording: &Recording,
+        state: Option<&PlaybackState>,
+        from: Option<u64>,
+    ) -> Result<Start, Error> {
+        let state = state.filter(|state| state.recording == recording.digest());
+        let live = state.is_some_and(|state| state.pending.is_some())
+            || self.rec.plays.values().any(|play| play.name == recording.name);
+        let start = play_from(state, live, recording.steps.len() as u64, from)?;
+        let (Start::New(at) | Start::Same(at)) = start;
+        for step in &recording.steps[at as usize..] {
+            if let Some(row) = self.table.row(&step.row) {
+                if let Err(error) = self.module_identity(step, row) {
+                    if error.code == code::RECORDING_IDENTITY_MISMATCH {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        self.program_free()?;
+        Ok(start)
+    }
+
     /// EV4.14: the model identity the recording was made under.
     fn same_identity(&self, recording: &Recording) -> Result<(), Error> {
         if recording.identity != identity_json(&self.kernel.identity()) {
@@ -1115,25 +1154,44 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Recovers every playback state: its pending child is looked up and reconciled, and a state still `running` with
-    /// no live job stops with `KN5:resource_limit.engine_lost` (draft), in one write per state.
-    fn recover_playbacks(&mut self) {
+    /// no live job stops with `KN5:resource_limit.engine_lost` (draft), in one write per state. The answer is the first
+    /// write that did not land.
+    fn recover_playbacks(&mut self) -> Result<(), Error> {
         let names: Vec<String> = self.rec.playbacks.keys().cloned().collect();
+        let mut recovered = Ok(());
         for name in names {
-            let _ = self.recover_playback(&name);
+            let written = match self.recover_playback(&name) {
+                None | Some(Fate::Durable) => Ok(()),
+                Some(Fate::RolledBack(error)) => Err(error),
+                Some(Fate::Unknown) => {
+                    let detail = format!("the recorder cannot say whether the playback of `{name}` stopped");
+                    Err(Error::new(code::COMMIT_FATE, detail))
+                }
+            };
+            recovered = recovered.and(written);
         }
+        recovered
     }
 
-    /// Recovers playback `name`'s state in one write: its pending child looked up and reconciled, and a state still
-    /// `running` with no live job and no child pending stopped with `KN5:resource_limit.engine_lost` (draft). The
-    /// write's fate, or `None` when nothing changes.
+    /// Recovers playback `name`'s state in one write ([`CommandLayer::recovered`]). The write's fate, or `None` when
+    /// nothing changes.
     fn recover_playback(&mut self, name: &str) -> Option<Fate> {
-        let live = self.rec.plays.values().any(|play| play.name == name);
+        let next = self.recovered(name)?;
         let current = self.rec.playbacks.get(name).cloned()?;
+        Some(self.write_reconciled(name, &current, next))
+    }
+
+    /// Playback `name`'s state once it is recovered: its pending child looked up and reconciled, and a state still
+    /// `running` with no live job and no child pending stopped with `KN5:resource_limit.engine_lost` (draft); `None` when
+    /// nothing changes.
+    fn recovered(&self, name: &str) -> Option<PlaybackState> {
+        let live = self.rec.plays.values().any(|play| play.name == name);
+        let current = self.rec.playbacks.get(name)?;
         let mut next = self.reconciled(name).unwrap_or_else(|| current.clone());
         if next.status == PlayStatus::Running && !live && next.pending.is_none() {
             next.status = PlayStatus::Stopped(Stop::Code(code::ENGINE_LOST.to_owned()));
         }
-        (next != current).then(|| self.write_reconciled(name, &current, next))
+        (next != *current).then_some(next)
     }
 
     /// Writes playback `name`'s state to the recorder and keeps it. A rolled-back write leaves the state as the
