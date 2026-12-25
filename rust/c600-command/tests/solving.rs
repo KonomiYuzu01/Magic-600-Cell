@@ -1,0 +1,423 @@
+//! K2 P4-03. Source fixtures, using the full kernel and the pinned I_a menu.
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
+
+use c600_command::{
+    code, Caller, CommandLayer, Completion, CompletionKind, Direction, Error, MemoryStore, Provenance, Receipt, Secret,
+    Shell, Status, Table, TransactionKind, RECORD_ROW,
+};
+use c600_jumble::rotation;
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
+use c600_kernel::json::{self, Value};
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+use c600_kernel::Kernel;
+
+const APPEND: &str = "operation.phase.append_twist";
+const EDIT: &str = "operation.phase.edit";
+const TARGET: &str = "target.current.set";
+const CORE: &str = "solving/draft/core";
+const SET: &str = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
+const ORDER: &str = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
+const SECRET: [u8; 32] = [7; 32];
+
+fn model() -> &'static (Arc<Kernel>, Arc<Context>, Value) {
+    static MODEL: OnceLock<(Arc<Kernel>, Arc<Context>, Value)> = OnceLock::new();
+    MODEL.get_or_init(|| {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let assets = repo.join("assets");
+        let kernel = Arc::new(Kernel::load(&assets).unwrap());
+        let context = Arc::new(Context::load(&assets).unwrap());
+        let bytes = std::fs::read(repo.join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+        let menu = json::parse(&bytes).unwrap().get("menu").unwrap().clone();
+        (kernel, context, menu)
+    })
+}
+
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+fn item(index: u64) -> Binding {
+    Binding {
+        request: menu_request(SET, ORDER, index),
+        cap: 17,
+        operation: Operation::MenuDirect,
+        menu: Some(MenuPin { set: SET.into(), order: ORDER.into() }),
+    }
+}
+
+fn turn(index: u64) -> Value {
+    let Value::Object(mut rotation) = item(index).to_json() else { unreachable!() };
+    let cap = rotation.remove("cap").unwrap();
+    json::object([("cap", cap), ("rotation", Value::Object(rotation)), ("phase", text("Core"))])
+}
+
+fn retained(index: u64) -> Vec<i64> {
+    let (_, context, menu) = model();
+    let menu = Menu::from_record(context, menu).unwrap();
+    let resolved = rotation::resolve(context, Some(&menu), &item(index)).unwrap();
+    rotation::retained_word(context, &resolved).unwrap()
+}
+
+fn reopen(store: MemoryStore) -> Result<CommandLayer, Error> {
+    CommandLayer::open(model().0.clone(), Table::h08().with_drafts(), Secret::fixed(SECRET), store)
+}
+
+struct Fixture {
+    layer: CommandLayer,
+    shell: Shell,
+}
+
+fn fixture() -> Fixture {
+    let (kernel, context, menu) = model();
+    let mut layer = CommandLayer::new(
+        kernel.clone(),
+        Table::h08().with_drafts(),
+        Secret::fixed(SECRET),
+        MemoryStore::default(),
+        "solve",
+        kernel.solved(),
+        kernel.protected_set(&[]).unwrap(),
+    );
+    layer.pin_menu(context.clone(), Menu::from_record(context, menu).unwrap()).unwrap();
+    Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell") }
+}
+
+impl Fixture {
+    fn call(&mut self, row: &str, args: Value) -> Receipt {
+        self.shell.invoke(&mut self.layer, row, args).unwrap()
+    }
+
+    fn write(&mut self, row: &str, args: Value) {
+        let mut expected = self.layer.revision().clone();
+        expected.workspace += 1;
+        let answer = self.call(row, args.clone());
+        assert!(
+            matches!(answer.status, Status::Completed(Completion { kind: CompletionKind::Workspace, .. })),
+            "{row}: {:?}",
+            answer.status
+        );
+        assert_eq!(self.layer.revision(), &expected);
+        let tx = self.layer.store().log.last().unwrap();
+        assert_eq!(
+            (&*tx.row, &tx.kind, &tx.pre, &tx.post),
+            (row, &TransactionKind::Record, &expected.digest, &expected.digest)
+        );
+        assert!(self.layer.availability_for(row, &args).is_ok());
+    }
+
+    fn step(&mut self, direction: Direction) {
+        let hint = self.layer.undo_hint(direction).unwrap();
+        let row = if direction == Direction::Undo { "session.undo" } else { "session.redo" };
+        let before = self.layer.revision().clone();
+        let answer = self.call(row, json::object([("hint", hint.to_json())]));
+        assert_eq!(answer.status.code(), None, "{row}: {:?}", answer.status);
+        assert_eq!(self.layer.revision().digest, before.digest);
+        assert_eq!(self.layer.revision().workspace, before.workspace + 1);
+    }
+
+    fn round_trip(&mut self, name: &str, before: Option<c600_command::RecordValue>) {
+        let after = self.layer.record(name).unwrap().clone();
+        self.step(Direction::Undo);
+        assert_eq!(self.layer.record(name), before.as_ref());
+        self.step(Direction::Redo);
+        assert_eq!(self.layer.record(name), Some(&after));
+        let restored = reopen(self.layer.store().clone()).unwrap();
+        assert!(restored.recovery().is_none());
+        assert_eq!(restored.records(), self.layer.records());
+        assert_eq!(restored.revision().digest, self.layer.revision().digest);
+    }
+}
+
+#[test]
+fn b1_step_3_appends_at_a_nonzero_cap_without_a_move() {
+    let mut f = fixture();
+    f.write(APPEND, turn(2));
+    assert_eq!(f.layer.store().log.len(), 1);
+    assert_eq!(f.layer.records()[CORE].version, 1);
+    assert!(f.layer.preview().is_none());
+    f.round_trip(CORE, None);
+    f.layer = reopen(f.layer.store().clone()).unwrap();
+    assert_eq!(f.layer.current_draft().unwrap(), [vec![], retained(2), vec![]]);
+    assert_eq!(f.layer.availability(APPEND).unwrap_err().code, code::ROW_NOT_BUILT);
+    let receipt = f.call("operation.preview", preview());
+    assert!(matches!(receipt.status, Status::Running(_)), "{:?}", receipt.status);
+    assert_eq!(f.layer.run_jobs(), 1);
+    assert_eq!(f.layer.preview().unwrap().resolved.as_ref().unwrap().letters, retained(2));
+}
+
+fn edit(phase: &str, word: Value) -> Value {
+    json::object([("phase", text(phase)), ("word", word)])
+}
+
+fn typed(word: &str) -> Value {
+    json::object([("text", text(word))])
+}
+
+fn reference(name: &str) -> Value {
+    json::object([("record", text(name))])
+}
+
+fn preview() -> Value {
+    json::object([("draft", c600_command::solving::draft_ref())])
+}
+
+fn target(piece: i64, destination: i64) -> Value {
+    json::object([("piece", Value::Int(piece)), ("destination", Value::Int(destination))])
+}
+
+fn picks() -> (i64, i64, i64) {
+    let kernel = &model().0;
+    let rows = kernel.positions(&kernel.solved(), &(0..1200).collect::<Vec<_>>()).unwrap();
+    let first = rows.iter().find(|r| r.orbit >= 0).unwrap();
+    let same = rows.iter().find(|r| r.orbit == first.orbit && r.piece != first.piece).unwrap();
+    let other = rows.iter().find(|r| r.orbit >= 0 && r.orbit != first.orbit).unwrap();
+    (first.piece as i64, same.piece as i64, other.piece as i64)
+}
+
+struct Reader;
+
+impl Provenance for Reader {
+    fn check(&self, _: &[u8]) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn admit(&self, block: &[u8]) -> Result<(), Error> {
+        if block == b"blocked" {
+            return Err(Error::new(code::NOT_GRANTED, "blocked origin"));
+        }
+        Ok(())
+    }
+}
+
+fn stored(name: &str, origin: &str) -> Value {
+    json::object([
+        ("record", text(name)),
+        ("provenance", text(origin)),
+        ("payload", Value::Array(vec![Value::Int(619)])),
+    ])
+}
+
+impl Fixture {
+    fn refused(&mut self, row: &str, args: Value, expected: &str) {
+        let before = (self.layer.revision().clone(), self.layer.records().clone(), self.layer.store().log.len());
+        let answer = self.call(row, args);
+        assert_eq!(answer.status.code(), Some(expected), "{row}: {:?}", answer.status);
+        assert_eq!(self.layer.revision(), &before.0);
+        assert_eq!(self.layer.records(), &before.1);
+        assert_eq!(self.layer.store().log.len(), before.2);
+    }
+}
+
+#[test]
+fn target_binds_a_piece_and_an_independent_position() {
+    let mut f = fixture();
+    let (piece, destination, other) = picks();
+    f.write(TARGET, target(piece, destination));
+    f.round_trip("solving/target", None);
+    let restored = reopen(f.layer.store().clone()).unwrap();
+    let saved = restored.current_target().unwrap();
+    assert_eq!((saved.piece, saved.destination, saved.current), (piece, destination, true));
+    f.refused(TARGET, target(piece, other), code::NAMED_OBJECT_INVALID);
+    f.refused(TARGET, target(piece, 177120), code::NAMED_OBJECT_INVALID);
+    f.refused(TARGET, target(-1, destination), code::NAMED_OBJECT_INVALID);
+    f.refused(
+        TARGET,
+        json::object([("piece", Value::Null), ("destination", Value::Int(destination))]),
+        code::ARGUMENT_FORM,
+    );
+}
+
+#[test]
+fn both_picks_must_be_present_and_fresh_at_dispatch() {
+    let mut f = fixture();
+    let (piece, destination, _) = picks();
+    let old = f.layer.revision().clone();
+    f.write(EDIT, edit("Core", typed("word[1]")));
+    let now = f.layer.revision().clone();
+    for (from, to) in [(&old, &now), (&now, &old)] {
+        let error = f.shell.set_picked_target(&mut f.layer, Some((piece, from)), Some((destination, to))).unwrap_err();
+        assert_eq!(error.code, code::REVISION_CHANGED);
+    }
+    let error = f.shell.set_picked_target(&mut f.layer, None, Some((destination, &now))).unwrap_err();
+    assert_eq!(error.code, code::ARGUMENT_FORM);
+    assert_eq!(f.layer.revision(), &now);
+    assert!(f.layer.current_target().is_none());
+    let answer = f.shell.set_picked_target(&mut f.layer, Some((piece, &now)), Some((destination, &now))).unwrap();
+    assert!(matches!(answer.status, Status::Completed(_)));
+    assert!(f.layer.current_target().unwrap().current);
+}
+
+#[test]
+fn append_resolves_inverses_and_refuses_identity_and_wrong_menu() {
+    let mut f = fixture();
+    let malformed = json::object([("cap", Value::Int(17)), ("rotation", Value::Null), ("phase", text("Core"))]);
+    let code = c600_kernel::request::codes::ROTATION_REQUEST_MALFORMED;
+    assert_eq!(f.layer.availability_for(APPEND, &malformed).unwrap_err().code, code);
+    f.refused(APPEND, malformed, code);
+    f.refused(APPEND, turn(0), c600_kernel::codes::RECIPE_SHAPE);
+    f.refused(APPEND, turn(12), c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON);
+    let Value::Object(mut bad) = turn(2) else { unreachable!() };
+    let Some(Value::Object(rotation)) = bad.get_mut("rotation") else { unreachable!() };
+    let Some(Value::Object(menu)) = rotation.get_mut("menu") else { unreachable!() };
+    menu.insert("order".into(), text(SET));
+    f.refused(APPEND, Value::Object(bad), c600_kernel::request::codes::MENU_BINDING_MISMATCH);
+    f.write(APPEND, turn(2));
+    let before = f.layer.record(CORE).cloned();
+    f.write(APPEND, turn(5));
+    f.round_trip(CORE, before);
+    let start = f.layer.snapshot().digest().to_owned();
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    let built = f.layer.preview().unwrap();
+    assert_eq!(built.resolved.as_ref().unwrap().letters, [retained(2), retained(5)].concat());
+    assert_eq!(built.end.as_ref().unwrap().digest(), start);
+}
+
+#[test]
+fn edit_replaces_one_phase_and_rejects_incomplete_words_atomically() {
+    let mut f = fixture();
+    let (letters, echo) = c600_command::solving::typed_word("word[+1, -12]").unwrap();
+    assert_eq!(letters, [1, -12]);
+    assert_eq!(echo, "C1(ad)(bc) C6(abc)");
+    f.write(EDIT, edit("Core", typed("word[+1, -12]")));
+    assert_eq!(f.layer.current_draft().unwrap()[1], letters);
+    let first = f.layer.record(CORE).cloned();
+    f.write(
+        EDIT,
+        edit("Core", c600_command::word_draft(&json::parse(br#"[{"kind":"word","moves":[3,-4]}]"#).unwrap())),
+    );
+    f.round_trip(CORE, first);
+    assert_eq!(f.layer.current_draft().unwrap()[1], [3, -4]);
+    for bad in ["", "word[1,", "word[1,]", "word[1, ?]", "word[0]", "word[1201]", "word[+]", "word[2] extra"] {
+        f.refused(EDIT, edit("Core", typed(bad)), code::ARGUMENT_FORM);
+    }
+    f.refused(EDIT, edit("phase-1", typed("word[3]")), code::ARGUMENT_FORM);
+    f.refused(EDIT, edit("Core", reference("missing")), code::NAMED_OBJECT_INVALID);
+    f.refused(EDIT, edit("Core", reference("solving/draft")), code::NAMED_OBJECT_INVALID);
+    f.refused(
+        EDIT,
+        edit("Core", json::object([("recipe", Value::Null), ("text", text("word[1]"))])),
+        code::ARGUMENT_FORM,
+    );
+}
+
+#[test]
+fn preview_reads_all_three_phases_even_when_one_is_empty() {
+    let mut f = fixture();
+    f.write(EDIT, edit("Core", typed("word[3]")));
+    f.write(EDIT, edit("Prepare", typed("word[2, -4]")));
+    let receipt = f.call("operation.preview", preview());
+    let Status::Running(id) = receipt.status else { panic!("{receipt:?}") };
+    f.layer.run_jobs();
+    let resolved = f.layer.preview().unwrap().resolved.as_ref().unwrap();
+    assert_eq!(resolved.letters, [2, -4, 3]);
+    assert_eq!(resolved.reads.len(), 3);
+    let mut frames = c600_command::HeadlessFrames::new();
+    frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+    f.write(EDIT, edit("Cleanup", typed("word[-2]")));
+    assert_eq!(f.layer.availability("operation.execute").unwrap_err().code, code::REVISION_CHANGED);
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    assert_eq!(f.layer.preview().unwrap().resolved.as_ref().unwrap().letters, [2, -4, 3, -2]);
+}
+
+#[test]
+fn record_parts_pin_version_digest_and_admission_without_copying_letters() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    f.write(RECORD_ROW, stored("source", "ok"));
+    f.write(RECORD_ROW, stored("denied", "blocked"));
+    f.refused(EDIT, edit("Core", reference("denied")), code::NOT_GRANTED);
+    f.write(EDIT, edit("Core", reference("source")));
+    let pin = c600_command::RecordRead::of("source", f.layer.records().get("source"));
+    let payload = &f.layer.record(CORE).unwrap().payload;
+    assert_eq!(payload.get("parts"), Some(&Value::Array(vec![pin.to_json()])));
+    f.write(APPEND, turn(2));
+    f.layer = reopen(f.layer.store().clone()).unwrap();
+    assert!(f.layer.recovery().is_none());
+    f.layer.set_provenance(Box::new(Reader));
+    assert!(matches!(f.call("operation.preview", preview()).status, Status::Running(_)));
+    f.layer.run_jobs();
+    let draft = f.layer.preview().unwrap().resolved.as_ref().unwrap();
+    assert!(draft.reads.contains(&pin));
+    assert_eq!(draft.letters, [vec![619], retained(2)].concat());
+    f.write(RECORD_ROW, stored("source", "ok"));
+    f.refused("operation.preview", preview(), code::REVISION_CHANGED);
+}
+
+#[test]
+fn solving_rows_are_shell_only_and_need_the_retained_head() {
+    let mut f = fixture();
+    let rows = [(APPEND, turn(2)), (EDIT, edit("Cleanup", typed("word[-3]"))), (TARGET, target(1, 1))];
+    for (row, args) in &rows {
+        let call = f.shell.prepare(&f.layer, row, args.clone()).unwrap();
+        let receipt = f.layer.invoke(&Caller::Runtime { run: "run".into() }, call);
+        assert_eq!(receipt.status.code(), Some(code::NOT_GRANTED), "{row}");
+    }
+    assert!(f.layer.store().log.is_empty());
+    let revision = f.layer.revision().to_json();
+    assert!(matches!(
+        f.call(c600_command::JUMBLE_ON_ROW, json::object([("revision", revision)])).status,
+        Status::Committed(_)
+    ));
+    for (row, args) in rows {
+        assert_eq!(f.layer.availability(row).unwrap_err().code, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+        f.refused(row, args, code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+    }
+}
+
+#[test]
+fn reserved_records_reject_foreign_writes_and_damaged_replay() {
+    let mut f = fixture();
+    f.layer.set_provenance(Box::new(Reader));
+    for name in [CORE, "solving/draft", "solving/target"] {
+        f.refused(RECORD_ROW, stored(name, "ok"), code::ARGUMENT_FORM);
+    }
+    f.write(APPEND, turn(2));
+    let store = f.layer.store().clone();
+    for change in 0..4 {
+        let mut bad = store.clone();
+        let tx = &mut bad.log[0];
+        let write = tx.record.as_mut().unwrap();
+        match change {
+            0 => write.name = "ordinary".into(),
+            1 => tx.row = RECORD_ROW.into(),
+            2 => tx.caller = Caller::Runtime { run: "run".into() },
+            _ => write.value.as_mut().unwrap().payload = Value::Null,
+        }
+        let opened = reopen(bad).unwrap();
+        assert_eq!(opened.recovery().unwrap().code, code::UNADMITTED_JOURNAL_ACTION);
+        assert!(opened.records().is_empty());
+    }
+}
+
+#[test]
+fn host_examples() {
+    let mut f = fixture();
+    let (piece, destination, other) = picks();
+    for (row, args, refusal) in [
+        (TARGET, target(piece, destination), None),
+        (APPEND, turn(2), None),
+        (EDIT, edit("Prepare", typed("word[+1, -12]")), None),
+        (TARGET, target(piece, other), Some(code::NAMED_OBJECT_INVALID)),
+        (APPEND, turn(0), Some(c600_kernel::codes::RECIPE_SHAPE)),
+        (EDIT, edit("Prepare", typed("word[1,]")), Some(code::ARGUMENT_FORM)),
+    ] {
+        let call = f.shell.prepare(&f.layer, row, args.clone()).unwrap();
+        let request = json::object([
+            ("caller", Caller::Shell.to_json()),
+            ("command", text(&call.command)),
+            ("session", text("solve")),
+            ("epoch", Value::Int(call.epoch as i64)),
+            ("token", Value::Null),
+            ("row", text(row)),
+            ("args", args),
+        ]);
+        let reply = f.shell.send(&mut f.layer, call);
+        assert_eq!(c600_command::digest(&request), reply.request);
+        assert_eq!(reply.status.code(), refusal);
+        println!("{}", json::object([("call", request), ("reply", reply.to_json())]).canonical());
+    }
+}

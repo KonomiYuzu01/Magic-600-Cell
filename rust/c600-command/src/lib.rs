@@ -685,6 +685,7 @@ pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm, ExpectedKind,
     FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError, NameReason, Object,
@@ -763,6 +764,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/repair.rs", include_bytes!("repair.rs")),
     ("c600-command/src/sets.rs", include_bytes!("sets.rs")),
     ("c600-command/src/shell.rs", include_bytes!("shell.rs")),
+    ("c600-command/src/solving.rs", include_bytes!("solving.rs")),
     ("c600-command/src/store.rs", include_bytes!("store.rs")),
     ("c600-command/src/table.rs", include_bytes!("table.rs")),
     ("c600-command/src/token.rs", include_bytes!("token.rs")),

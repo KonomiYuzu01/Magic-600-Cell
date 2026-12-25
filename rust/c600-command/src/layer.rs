@@ -165,6 +165,8 @@ mod documents;
 mod lifecycle;
 mod names;
 mod playback;
+#[path = "solving.rs"]
+pub mod solving;
 
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
@@ -1333,6 +1335,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         let meta = Meta::replay(stored);
+        if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
+            return Err(unadmitted("a solving row must write one record"));
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1463,7 +1468,7 @@ impl<S: Store> CommandLayer<S> {
             // writes them (EV4.8, EV4.9; B7).
             TransactionKind::Record => match stored.record.clone() {
                 Some(RecordWrite { name, value: Some(value) }) => {
-                    reserved_write(stored, &name, &value, &self.records).map_err(|detail| unadmitted(&detail))?;
+                    reserved_write(stored, &name, &value, self).map_err(|detail| unadmitted(&detail))?;
                     self.plan_record(meta, name, value)
                 }
                 _ => return Err(broken("a record write names no record and value")),
@@ -2675,6 +2680,9 @@ impl<S: Store> CommandLayer<S> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
+        if solving::row(&row.id) && row.overlay.is_none() {
+            self.solving_value(&row.id, args)?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -2877,6 +2885,7 @@ impl<S: Store> CommandLayer<S> {
                 self.exclusive_free()
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW => Ok(()),
+            id if solving::row(id) => self.solving_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
             RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
@@ -2983,6 +2992,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != "protection.orbit.set"
             && row.id != POLICY_ROW
             && row.id != RECORD_ROW
+            && !solving::row(&row.id)
             && row.id != GRIP_REBIND_ROW
             && row.id != MACRO_SAVE_ROW
             && row.id != WORKSHEET_SAVE_ROW
@@ -3163,6 +3173,7 @@ impl<S: Store> CommandLayer<S> {
             "protection.orbit.set" => self.set_orbits(caller, invocation, request),
             POLICY_ROW => self.set_policy(caller, invocation, request),
             RECORD_ROW => self.write_record(caller, invocation, request),
+            id if solving::row(id) && row.overlay.is_none() => self.write_solving(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
             WORKSHEET_SAVE_ROW => self.save_worksheet(caller, invocation, request),
@@ -3336,6 +3347,9 @@ impl<S: Store> CommandLayer<S> {
     /// preview there, and a commit of it, needs no admission; a record previewed later in a solving session meets its
     /// check there (BND.61; draft). The read set holds the record's content digest and version.
     fn resolve_record(&self, draft: &Value, name: &str) -> Result<ResolvedDraft, Error> {
+        if name == solving::DRAFT {
+            return self.resolve_solving_draft(draft);
+        }
         let record = self.records.get(name);
         let Some(value) = record.and_then(|record| record.value.as_ref()) else {
             return Err(Error::new(code::NAMED_OBJECT_INVALID, "no such record"));
@@ -6448,6 +6462,9 @@ impl<S: Store> CommandLayer<S> {
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
 /// customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if solving::reserved(name) {
+        return Err(Error::new(code::ARGUMENT_FORM, "only the solving rows write the current target and draft"));
+    }
     if name.starts_with(OVERLAY_PREFIX) {
         let detail = format!("a name under `{OVERLAY_PREFIX}` is reserved; only a confirmed customisation writes it");
         return Err(Error::new(code::ARGUMENT_FORM, detail));
@@ -6466,7 +6483,7 @@ fn reserved_name(name: &str) -> Result<(), Error> {
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
-    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX)
+    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name)
 }
 
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of
@@ -6479,8 +6496,12 @@ fn reserved_write(
     stored: &Transaction,
     name: &str,
     value: &RecordValue,
-    records: &BTreeMap<String, WorkspaceRecord>,
+    layer: &CommandLayer<impl Store>,
 ) -> Result<(), String> {
+    if solving::reserved(name) || solving::row(&stored.row) {
+        return layer.replay_solving(stored, name, value);
+    }
+    let records = &layer.records;
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;
     if !grip && !saved {
