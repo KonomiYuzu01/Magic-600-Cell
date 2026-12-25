@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-24] decision | No deadline for now, no cut corners
+The owner set the release target aside while development goes on and ruled out cut corners: [owner-decisions-2026-12-24-no-deadline](decisions/owner-decisions-2026-12-24-no-deadline.md). `AGENTS.md`, the briefing and the wiring plan follow.
+
 ## [2026-12-24] decision | Thresholds of the standard expert unit
 The owner took the recommended thresholds: at least 95% prepared by the solver's own scripts, at most 900 commits and at most 100 hours. Recorded in [owner-decisions-2026-12-24-solver-run-expert](decisions/owner-decisions-2026-12-24-solver-run-expert.md).
 

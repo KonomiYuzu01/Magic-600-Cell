@@ -123,8 +123,11 @@ This is research inside the solver runs only. The owner stopped the research lin
 
 - **Views drawn by scripts become a requirement.** Package C4 as designed lets a script show one whole number in a panel. EJ needs points,
   lines, labels, colour by an exact quantity, and a link from a mark to its piece or cap. This is a new package, **V1**, designed next and
-  built before run 1. C4 is then no longer the first part to move behind 1.0.
+  built before run 1. It adds to C4 and does not replace it.
 - **The driver gets long units**: a planning phase, many hours, a pause and a continuation, and the repeating of shown inputs. Its present
   limits of 15 to 60 minutes fit M1 to M11 only.
+- **Three small tests come before more is built on them**: how many factors one preview can hold, a script that draws points and lines on
+  the canvas, and the driver on the real window for one short task.
+- **The time model is calibrated on a person.** The owner plays one short stretch in the window, and the model is held against it.
 - **The one cost estimate** before run 1 covers both units. Nothing is spent before the owner's yes.
 - The checker needs the hidden states, the height 8 start and the time model.
