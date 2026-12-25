@@ -43,9 +43,9 @@ public sealed partial class ReadoutRow : HFlowContainer
                 Node group = GetChild(i);
                 group.GetNode<Label>("Changed" + i).Text = marked.Contains(i) ? ChangeMark : "";
                 Label numeral = group.GetNode<Label>("Slot" + i);
-                numeral.Text = slots[i].Value.Word;
+                numeral.Text = slots[i].Shown;
                 numeral.AddThemeColorOverride("font_color", t.C(slots[i].Value.Role));
-                numeral.TooltipText = slots[i].Label + ": " + slots[i].Value.Word;
+                numeral.TooltipText = slots[i].Label + ": " + slots[i].Shown;
             }
             Remember(slots, marked, t);
             return;
@@ -61,11 +61,11 @@ public sealed partial class ReadoutRow : HFlowContainer
             Label mark = ChromeWidgets.Text(marked.Contains(i) ? ChangeMark : "", "MicroLabel"); mark.Name = "Changed" + i;
             mark.AddThemeColorOverride("font_color", t.C("text.dim"));
             mark.CustomMinimumSize = new Vector2(Width(mark, ChangeMark), 0); group.AddChild(mark);
-            Label numeral = ChromeWidgets.Text(slot.Value.Word, "ReadoutLabel"); numeral.Name = "Slot" + i;
+            Label numeral = ChromeWidgets.Text(slot.Shown, "ReadoutLabel"); numeral.Name = "Slot" + i;
             numeral.AddThemeColorOverride("font_color", t.C(slot.Value.Role));
             numeral.HorizontalAlignment = HorizontalAlignment.Right;
             numeral.CustomMinimumSize = new Vector2(Width(numeral, WidestNumeral), 0);
-            numeral.TooltipText = slot.Label + ": " + slot.Value.Word;
+            numeral.TooltipText = slot.Label + ": " + slot.Shown;
             group.AddChild(numeral);
             if (slot.Unit is { } unit)
             {

@@ -832,16 +832,16 @@ class Scripts(unittest.TestCase):
                 body = steps[block]['repeat']['steps']
                 self.assertEqual(sum(s.get('wait_ms', 0) for s in body), 1000)
                 self.assertEqual([s for s in body if 'chord' in s], [{'chord': 'K'}])
-                named = [i for i, s in enumerate(steps) if s.get('text') == '> jumble.cap.name 2']
+                named = [i for i, s in enumerate(steps) if s.get('text') == '> jumble.cap.name C3']
                 selected = [i for i, s in enumerate(steps) if s.get('command') == 'grip.select']
                 self.assertEqual(len(named), 1)
-                self.assertEqual([steps[i]['argument'] for i in selected], ['2'])
+                self.assertEqual([steps[i]['argument'] for i in selected], ['C3'])
                 self.assertTrue(named[0] < selected[0] < block)
                 drags = [s for s in body if 'drag' in s]
                 self.assertEqual(bool(drags), spec['turns'])
                 self.assertTrue(all(s['drag'][0] >= 3 * 10 and 'in' not in s for s in drags), 'drags turn Global')
                 moved = self.gate_d02.at_cap(script, 91)['steps']
-                self.assertIn('> jumble.cap.name 91', [s.get('text') for s in moved])
+                self.assertIn('> jumble.cap.name C92', [s.get('text') for s in moved])
         combination = [s.get('command') or s.get('chord') or s.get('text') for s in self.script('RPI79')['steps'][:-1]]
         for needed in ('view.preset.global.hopf_rings', '> jumble.tint.mode contact', 'Home', 'End',
                        'tuning.simulate.hold'):

@@ -462,7 +462,7 @@ class SweepShell(unittest.TestCase):
             if kind == "sweep":
                 motion.update(ended="done", popped=popped, ms=[0, 16.7, 120.1, 233.3], phases=[0, 0.08, 0.6, 1])
             motions.append(motion)
-        dos = ["start", "wait 3000 ms", "chord Space", "text > jumble.cap.name 1", "chord Enter", "wait 1500 ms",
+        dos = ["start", "wait 3000 ms", "chord Space", "text > jumble.cap.name C2", "chord Enter", "wait 1500 ms",
                "click 0.3033 0.3227", "wait 600 ms", "click 0.6813 0.3719", "wait 600 ms", "click 0.5696 0.7217",
                "wait 800 ms", "chord J", "wait 900 ms", "chord K", "wait 900 ms", "chord Space",
                "text > motion.reduced.set on", "chord Enter", "wait 800 ms", "chord K", "wait 900 ms", "chord J",
@@ -614,7 +614,7 @@ class ChromeOpening(unittest.TestCase):
 
 class TwoViewsRun(unittest.TestCase):
     """The two-views run: Local is never empty (owner, 26 November 2026), so the dumps show the default cap 0 framed
-    before the naming and cap 150 after it, and the event check reads composite frames of two drawn panes at every
+    before the naming and cap C151 after it, and the event check reads composite frames of two drawn panes at every
     revision the run reached, with no one-view frame after the first composite one."""
 
     def check(self, rows):
@@ -630,7 +630,7 @@ class TwoViewsRun(unittest.TestCase):
         self.assertIn("two-views", run.ON_FIXTURE)
         self.assertIs(run.EVENT_CHECKS["two-views"], run.check_two_views_events)
         script = json.loads(text(SHELL / "d02_scripts" / "two-views.json"))
-        self.assertIn({"text": "> jumble.cap.name 150"}, script["steps"])
+        self.assertIn({"text": "> jumble.cap.name C151"}, script["steps"])
         self.assertIn({"chord": "Ctrl+Z"}, script["steps"])
         written = [f"wait {step['wait_ms']} ms" if "wait_ms" in step else f"chord {step['chord']}" if "chord" in step
                    else f"text {step['text']}" for step in script["steps"][:len(run.TWO_VIEWS_STEPS) - 1]]
@@ -1114,7 +1114,7 @@ class OverlaysRun(unittest.TestCase):
                                                                    "fill_sha256": want["fill_sha256"]}})
         self.assertEqual(run.expect_overlays(dumps, {}, "wj-ia-300", tables), [])
         self.assertEqual(dumps[0]["overlay"]["line"], "")
-        self.assertEqual(dumps[1]["overlay"]["line"], "Cut of cap 150 · surface trace")
+        self.assertEqual(dumps[1]["overlay"]["line"], "Cut of cap C151 · surface trace")
         self.assertEqual(dumps[3]["overlay"]["hidden"], 0)
         self.assertEqual(dumps[3]["tint"]["modes"], ["hidden", "dimmed"])
         self.assertGreater(dumps[4]["overlay"]["hidden"], 0)
@@ -1199,7 +1199,7 @@ class GripKeycapsRun(unittest.TestCase):
                       for n, cap in enumerate(carried)]
             legend = "whole outline: bound here" + (" · corner mark: changed meaning since the grip frame changed"
                                                     if changed else "")
-            keycaps = dict(shown=shown, header=f"Key set: default · pointer over Local · no modifier held · grip: cap 150, "
+            keycaps = dict(shown=shown, header=f"Key set: default · pointer over Local · no modifier held · grip: cap C151, "
                            f"frame {frame}", legend=legend, grip=carried, stamps=stamps)
             return {"do": step, "grip": dict(cap=150, frame=frame, keys=keys), "keycaps": keycaps}
 

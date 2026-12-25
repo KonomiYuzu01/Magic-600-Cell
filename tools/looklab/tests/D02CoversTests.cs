@@ -20,13 +20,13 @@ internal static partial class Program
         Check(blocked.Length == 77, "the sample's cap 150 has " + blocked.Length + " not-applicable answers, not 77");
         Check(covers.Undefined.SequenceEqual(blocked), "the undefined list is not every not-applicable meeting cap in cap-id order");
         var lines = covers.Lines();
-        Check(lines.Count == 4 && lines[0].StartsWith("The 80 caps that meet cap 150", System.StringComparison.Ordinal), "the first line is not the domain line: " + lines[0]);
+        Check(lines.Count == 4 && lines[0].StartsWith("The 80 caps that meet cap C151", System.StringComparison.Ordinal), "the first line is not the domain line: " + lines[0]);
         Check(lines[3].StartsWith("undefined · 77 (blocked): ", System.StringComparison.Ordinal), "the undefined line reads " + lines[3]);
-        Check(blocked.All(c => lines[3].Split(": ")[1].Split(' ').Contains(c.ToString(System.Globalization.CultureInfo.InvariantCulture))), "an undefined meeting cap is missing from its line");
+        Check(blocked.All(c => lines[3].Split(": ")[1].Split(' ').Contains(CapNaming.Cell(c))), "an undefined meeting cap is missing from its line");
         // "Covers" answered only at the three unblocked meeting caps: its count says so, and nothing reads "no".
         Check(lines[2] == "covers · 0 of 3 answered", "the covers line reads " + lines[2]);
         Check(lines.All(l => !l.Contains(" no ", System.StringComparison.Ordinal) && !l.EndsWith(" no", System.StringComparison.Ordinal)), "a line reads no");
-        foreach (var row in covers.Table().Where(r => blocked.Contains(int.Parse(r[0], System.Globalization.CultureInfo.InvariantCulture))))
+        foreach (var row in covers.Table().Where(r => blocked.Contains(CapNaming.Typed(r[0])!.Value)))
             Check(row[2] == "undefined", "the table reads " + row[2] + " at blocked meeting cap " + row[0]);
         // A blocked named cap has no completed answer: its covers job is an error, and the slot shows none.
         Check(CapCovers.FromRecord(Read(CoversState + "cap-0.json")) == null, "the blocked cap 0's record gave a covers answer");
@@ -43,8 +43,8 @@ internal static partial class Program
             var table = covers.Table();
             Check(table.Count == MeetingCaps.Count, cap + ": the table has " + table.Count + " rows");
             Check(table.All(r => r.Count == 3), cap + ": a row has not three cells");
-            Check(table.Select(r => int.Parse(r[0], System.Globalization.CultureInfo.InvariantCulture)).SequenceEqual(meeting.Of(covers.Cap).OrderBy(c => c)), cap + ": the rows are not the meeting caps in cap-id order");
-            Check(covers.Columns().SequenceEqual(new[] { "cap", "covers " + covers.Cap, covers.Cap + " covers" }), cap + ": the columns are " + string.Join("|", covers.Columns()));
+            Check(table.Select(r => CapNaming.Typed(r[0])!.Value).SequenceEqual(meeting.Of(covers.Cap).OrderBy(c => c)), cap + ": the rows are not the meeting caps in cap-id order");
+            Check(covers.Columns().SequenceEqual(new[] { "cap", "covers " + CapNaming.Cell(covers.Cap), CapNaming.Cell(covers.Cap) + " covers" }), cap + ": the columns are " + string.Join("|", covers.Columns()));
             Check(table.All(r => r.Skip(1).All(a => a is "yes" or "no" or "undefined")), cap + ": a cell is not yes, no or undefined");
             using JsonDocument document = JsonDocument.Parse(record);
             var answers = document.RootElement.GetProperty("covers").GetProperty("answers").EnumerateArray().ToArray();
@@ -79,7 +79,7 @@ internal static partial class Program
             Check(naming.Named == 150 && naming.Hovered == null, "hovering " + cap + " in Cap covers named a cap or moved the map's hover");
         }
         inspect.Hover(8);
-        Check(inspect.Line(map).StartsWith("cap 8 · blocked · N_c ", System.StringComparison.Ordinal), "the inspect line reads " + inspect.Line(map));
+        Check(inspect.Line(map).StartsWith("cap C9 · blocked · N_c ", System.StringComparison.Ordinal), "the inspect line reads " + inspect.Line(map));
         inspect.Hover(null);
         Check(inspect.Inspected == null && inspect.Line(map) == "", "leaving the ids left a cap inspected");
         Check(changes > 0, "hovering raised no change");

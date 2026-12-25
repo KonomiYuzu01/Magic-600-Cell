@@ -105,8 +105,8 @@ public static class JumbleOverlay
         string line = view.Layer switch
         {
             OverlayLayer.MovingSet => view.Step + " · moving set outlined, never hidden · " + N(view.Pieces) + " pieces",
-            OverlayLayer.CutTrace when view.Blocked => "Cut of cap " + N(view.Cap!.Value) + " · straddlers outlined, never hidden · " + N(view.Pieces) + " pieces",
-            OverlayLayer.CutTrace => "Cut of cap " + N(view.Cap!.Value) + " · surface trace",
+            OverlayLayer.CutTrace when view.Blocked => "Cut of cap " + CapNaming.Cell(view.Cap!.Value) + " · straddlers outlined, never hidden · " + N(view.Pieces) + " pieces",
+            OverlayLayer.CutTrace => "Cut of cap " + CapNaming.Cell(view.Cap!.Value) + " · surface trace",
             _ when view.Step.Length > 0 => view.Step + " · " + RepairSteps.MovingUnavailable,
             _ when view.Pieces > 0 => N(view.Pieces) + " straddlers outlined, never hidden",
             _ => "",

@@ -271,7 +271,7 @@ internal static partial class Program
         string off = inspect.Line(map);
         inspect.State = JumbleOn;
         Equal(inspect.Line(map), off + " · " + sentence, "the inspected cap's Tier 1 with Jumble on");
-        Check(off.StartsWith("cap 8 · ", StringComparison.Ordinal) && !off.Contains(sentence, StringComparison.Ordinal), "the inspected cap's Tier 1 with Jumble off reads " + off);
+        Check(off.StartsWith("cap C9 · ", StringComparison.Ordinal) && !off.Contains(sentence, StringComparison.Ordinal), "the inspected cap's Tier 1 with Jumble off reads " + off);
         inspect.Hover(null);
         Equal(inspect.Line(map), "", "Tier 1 with nothing inspected");
     }
