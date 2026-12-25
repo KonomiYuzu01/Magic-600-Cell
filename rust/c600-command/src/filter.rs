@@ -25,7 +25,7 @@ use c600_names::{Filter, Object, MAX_FILTER_CHARS};
 
 pub use crate::layer::filter_eval::{
     AppliedMembership, CheckedEvaluation, CountPair, EditorStamp, FilterCounts, FilterEvaluator, FilterPreview,
-    FilterPreviewRequest, FilterReport, ReportHandle, RequestId, RequestOrigin, SyncFilterEvaluator,
+    FilterPreviewRequest, FilterReport, MemberSets, ReportHandle, RequestId, RequestOrigin, SyncFilterEvaluator,
 };
 use crate::layer::{JUMBLE_ON_MODE, MODE};
 use crate::receipt::{code, digest, Error, Revision};

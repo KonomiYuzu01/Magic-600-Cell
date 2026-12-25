@@ -23,8 +23,8 @@ use super::filter_check::{
     check_filter_record, checked_payload_digest, CheckedDefinition, FilterCheck, FilterWorkspace, Unchecked,
 };
 use super::filter_eval::{
-    AppliedMembership, EditorStamp, FilterEvaluator, FilterInputs, FilterTables, HomeSlots, RequestId, RequestOrigin,
-    ResolvedSetInput,
+    AppliedMembership, EditorStamp, FilterEvaluator, FilterInputs, FilterPreview, FilterTables, HomeSlots,
+    RequestOrigin, ResolvedSetInput,
 };
 use super::filter_preview::{FilterCandidate, PendingFilterPreview, StagedSource};
 use super::filter_writes::{PendingFilterWrite, SaveReplaceApproval};
@@ -55,16 +55,17 @@ pub(super) struct FilterState {
     pub(super) generation: u64,
     /// How many editor stamps this opening has made.
     pub(super) stamps: u64,
-    /// The newest editor stamp. Previews and applies of an older one are stale (P5-05).
+    /// The newest editor stamp in force: the candidate's or the draft's. Previews and applies of an older one are stale
+    /// (P5-05). A row that was asked to stage a filter may wait with a newer one.
     pub(super) current: Option<EditorStamp>,
     pub(super) candidate: Option<FilterCandidate>,
     /// The stamp of the draft that stands in `filter/draft`.
     pub(super) draft: Option<EditorStamp>,
     /// What each admitted job was captured with, until it ends: a preview's request, a row's prepared write, and the
-    /// request whose preview a `filter.apply` publishes.
+    /// preview that a `filter.apply` publishes, which the layer may have stopped keeping meanwhile.
     pub(super) previews: BTreeMap<u64, PendingFilterPreview>,
     pub(super) writes: BTreeMap<u64, PendingFilterWrite>,
-    pub(super) applies: BTreeMap<u64, RequestId>,
+    pub(super) applies: BTreeMap<u64, Arc<FilterPreview>>,
     pub(super) approval: Option<SaveReplaceApproval>,
 }
 
@@ -303,8 +304,9 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Resolves the currently applied filter's membership on the present state (work-eligible and reference-only
-    /// positions and slots), keeping `Unavailable` distinct everywhere (P5-09).
+    /// Resolves the currently applied filter's membership on the present state, what counts as eligible work and what is
+    /// shown for reference only, each as places and as the pieces in them, keeping `Unavailable` distinct everywhere
+    /// (P5-09).
     pub fn resolve_applied_membership(&self) -> Result<Option<AppliedMembership>, FilterUnavailable> {
         let refused = |error: Error| FilterUnavailable::Refused(error.code);
         let mut workspace = self.filter_workspace().map_err(refused)?;

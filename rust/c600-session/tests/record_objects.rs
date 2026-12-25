@@ -417,7 +417,7 @@ fn a_frozen_filter_captured_after_a_reopen_is_read_by_the_next_one() {
     assert_eq!(g.layer.applied_filter().unwrap(), Some(kept));
     assert_eq!(g.layer.applied_filter_ref(), reference);
     let members = g.layer.resolve_applied_membership().unwrap().expect("active");
-    assert_eq!(members.work_pieces.into_iter().collect::<Vec<_>>(), [1000]);
+    assert_eq!(members.work.positions.into_iter().collect::<Vec<_>>(), [1000]);
 }
 
 /// A1: a durable `filter-1` record written by `filter.apply` survives an interrupted overwrite (power loss between

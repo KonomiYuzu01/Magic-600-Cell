@@ -82,9 +82,9 @@
 //!   yet, whose named sets were written again, or that belongs to another format or model leaves the layout
 //!   unfiltered, with the reason ([`applied::Unavailable`]), and makes no piece eligible for work. The reference that
 //!   sessions applied before is shown while the layer keeps the preview it names and the preview's predicate stands.
-//!   A slot is kept when it is a member, a sticker when its home slot is, a piece when its position is, and a
-//!   certificate point by its witness piece. The members name no cell, grip, cap or orbit, so no occurrence of one is
-//!   kept while a filter applies.
+//!   A slot is a place: it is kept when its position is selected. A sticker and a piece are identities: they are kept
+//!   when the piece is in a selected position now, wherever its home is, and a certificate point by its witness piece.
+//!   The members name no cell, grip, cap or orbit, so no occurrence of one is kept while a filter applies.
 //! - LB4, linked selection: a representation with no occurrence of the selected object answers
 //!   [`layout::Linked::NoImage`], a case of its own beside the images. An unknown relation (EV3.9) is not modelled
 //!   here; `c600_jumble_tool::relation` has one at pose level, a slot's current occupant, with "none: off the

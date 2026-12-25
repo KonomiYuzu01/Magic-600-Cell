@@ -2,11 +2,14 @@
 //!
 //! - The editor's newest preparation is the one that counts. [`EditorStamp`] names it, and a candidate, the draft
 //!   staged from it, their previews and their applies all carry it. A newer stamp retires them; a count of the standing
-//!   `structure.layer` predicate has no stamp and goes on.
+//!   `structure.layer` predicate has no stamp and goes on. A preset, a load and a staged layer predicate take their
+//!   stamp when they are asked for, and it comes into force when the draft is written.
 //! - A job's request is captured whole when the job is admitted. Its report must carry that request's identity, so a
 //!   late, repeated or foreign report changes nothing.
 //! - What a count was captured from is compared again when it finishes, when `filter.apply` is admitted and when it is
 //!   published, by one function (`filter_request_stands`).
+//! - The layer keeps one completed preview for each definition and basis, and at most [`MAX_KEPT_PREVIEWS`] in all. A
+//!   running `filter.apply` holds the one it was admitted with.
 
 use std::sync::Arc;
 
@@ -29,6 +32,12 @@ use crate::filter::{
 use crate::receipt::{code, digest, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::store::{Store, Transaction};
 use crate::workspace::RecordRead;
+
+/// How many completed previews the layer keeps. Each holds a whole definition, a frozen one's IDs included.
+pub(super) const MAX_KEPT_PREVIEWS: usize = 8;
+
+/// Why a job that an older preparation asked for ends.
+pub(super) const SUPERSEDED: &str = "superseded by a newer filter preparation";
 
 /// The filter that the editor prepared last. Its rules are canonical text; the sets they name are resolved when it is
 /// staged or counted.
@@ -175,18 +184,27 @@ impl<S: Store> CommandLayer<S> {
         Ok(reference)
     }
 
-    /// Makes the editor's newest stamp and retires what older ones asked for.
-    fn new_stamp(&mut self, candidate: Option<u64>) -> EditorStamp {
+    /// The next editor stamp, for a preparation that is asked for now. It retires nothing until it is in force.
+    pub(super) fn next_stamp(&mut self, candidate: Option<u64>) -> EditorStamp {
         self.filter_state.stamps += 1;
-        let (serial, generation) = (self.filter_state.stamps, self.filter_state.generation);
-        let stamp = EditorStamp { serial, generation, candidate };
+        EditorStamp { serial: self.filter_state.stamps, generation: self.filter_state.generation, candidate }
+    }
+
+    /// Puts `stamp` in force and retires what others asked for.
+    fn put_in_force(&mut self, stamp: EditorStamp) -> EditorStamp {
         self.filter_state.current = Some(stamp.clone());
         self.retire_older_editor_work();
         stamp
     }
 
+    /// Makes the editor's newest stamp and puts it in force at once.
+    fn new_stamp(&mut self, candidate: Option<u64>) -> EditorStamp {
+        let stamp = self.next_stamp(candidate);
+        self.put_in_force(stamp)
+    }
+
     /// Ends what carries another editor stamp than the current one (P5-05): the candidate, the kept previews, and the
-    /// queued and running preview jobs. An apply of such a preview finds it gone when it is published.
+    /// queued and running preview jobs. An apply of such a preview finds it stale when it is published.
     fn retire_older_editor_work(&mut self) {
         let state = &mut self.filter_state;
         let current = state.current.as_ref();
@@ -198,8 +216,7 @@ impl<S: Store> CommandLayer<S> {
         let jobs = state.previews.iter().filter(|(_, pending)| older(pending.request.id())).map(|(&job, _)| job);
         for job in jobs.collect::<Vec<u64>>() {
             self.filter_state.previews.remove(&job);
-            let detail = "superseded by a newer filter preparation";
-            let stale = Status::Failed(Error::new(code::STALE_FILTER_PREVIEW, detail));
+            let stale = Status::Failed(Error::new(code::STALE_FILTER_PREVIEW, SUPERSEDED));
             if let Some(at) = self.jobs.iter().position(|queued| queued.id == job) {
                 let queued = self.jobs.remove(at).expect("the listed job");
                 self.settle(&(queued.scope, queued.command), stale);
@@ -209,9 +226,9 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Step 10 for the staged draft. A draft that a running row staged keeps the stamp its job carries or gets a new
-    /// one; a draft that an undo, a redo or a replay gives back always gets a new one, and none of its old previews
-    /// comes back. Without a draft the candidate's stamp is the newest that stands.
+    /// Step 10 for the staged draft. A draft that a running row staged has the stamp its job carries, which comes into
+    /// force now; a draft that an undo, a redo or a replay gives back always gets a new one, and none of its old
+    /// previews comes back. Without a draft the candidate's stamp is the newest that stands.
     pub(super) fn adopt_filter_draft(&mut self, transaction: &Transaction) {
         let pending = transaction.job.and_then(|job| self.filter_state.writes.remove(&job));
         let mut writes = transaction.record.iter().chain(&transaction.records);
@@ -222,8 +239,11 @@ impl<S: Store> CommandLayer<S> {
             self.retire_older_editor_work();
             return;
         }
-        let kept = pending.and_then(|pending| pending.stamp);
-        self.filter_state.draft = Some(kept.unwrap_or_else(|| self.new_stamp(None)));
+        let stamp = match pending.and_then(|pending| pending.stamp) {
+            Some(asked) => self.put_in_force(asked),
+            None => self.new_stamp(None),
+        };
+        self.filter_state.draft = Some(stamp);
     }
 
     /// Retires all transient filter work: the candidate, waiting requests and writes, the approval and the kept
@@ -422,14 +442,27 @@ impl<S: Store> CommandLayer<S> {
         let status = match self.completed_preview(&program, pending, answer) {
             Err(error) => Status::Failed(error),
             Ok(preview) => {
-                let kept = std::mem::take(&mut self.filters);
-                self.filters = kept.into_iter().filter(|(_, kept)| self.filter_fresh(kept)).collect();
                 let (revision, result) = (program.revision.clone(), Some(preview.result.clone()));
-                self.filters.insert(job, preview);
+                self.keep_preview(preview);
                 Status::Completed(Completion { kind: CompletionKind::Query, revision, result })
             }
         };
         self.close_program(&program, status)
+    }
+
+    /// Keeps `preview`, in the place of one of the same definition on the same basis. Stale ones go, and then those that
+    /// were asked for first, until [`MAX_KEPT_PREVIEWS`] are kept with it. An apply of one that went is refused as one of
+    /// a stale preview is.
+    fn keep_preview(&mut self, preview: FilterPreview) {
+        let counts = |id: &RequestId| (id.definition.clone(), id.basis.clone());
+        let counted = counts(preview.request_id());
+        let mut kept = std::mem::take(&mut self.filters);
+        kept.retain(|_, old| counts(old.request_id()) != counted && self.filter_fresh(old));
+        while kept.len() >= MAX_KEPT_PREVIEWS {
+            kept.pop_first();
+        }
+        kept.insert(preview.job, Arc::new(preview));
+        self.filters = kept;
     }
 
     /// The preview a matching report completes. The layer evaluates a pinned entry's request itself, with the function
@@ -505,7 +538,7 @@ mod tests {
 
     use super::super::filter_eval::{CheckedEvaluation, FilterEvaluator, HomeSlots, SyncFilterEvaluator};
     use super::*;
-    use crate::filter::FILTER_PREVIEW_ROW;
+    use crate::filter::{FILTER_APPLY_ROW, FILTER_PREVIEW_ROW};
     use crate::table::{Overlay, Table};
     use crate::{MemoryStore, Secret, Shell};
 
@@ -533,6 +566,7 @@ mod tests {
         };
         layer.take_program_job().expect("the count's job");
         let evaluation = evaluator.evaluate(layer.filter_preview_request(job).unwrap()).unwrap();
+        layer.set_filter_evaluator(Box::new(evaluator));
         (layer, shell, job, evaluation)
     }
 
@@ -566,6 +600,43 @@ mod tests {
         }
         let receipt = layer.finish_filter_preview(FilterReport::evaluated(evaluation)).expect("the true report");
         assert!(matches!(receipt.status, Status::Completed(_)), "{receipt:?}");
+    }
+
+    /// F3: at most eight previews are kept, the first to be asked for goes first, and applying it answers as applying a
+    /// stale one does. The rows alone do not get this far today: at one time a candidate, the draft staged from it and
+    /// the standing layer predicate can each have one fresh preview. So eight others stand beside a counted one here,
+    /// each with a basis of its own that holds.
+    #[test]
+    fn the_first_of_nine_kept_previews_goes() {
+        let (mut layer, mut shell, job, evaluation) = running();
+        let overlay = Overlay { module: "tools/representations".into(), entry: "apply_filter".into() };
+        layer.serve_row(FILTER_APPLY_ROW, overlay).unwrap();
+        let others: Vec<u64> = (job - 8..job).collect();
+        let candidate = layer.filter_state.candidate.as_ref().expect("the counted candidate");
+        let predicate = FilterRef { job: candidate.job, digest: candidate.digest.clone() }.to_json();
+        for &other in &others {
+            let mut prepared = layer.prepare_preview(&predicate).unwrap();
+            prepared.basis.reads.push(RecordRead::of(&format!("note/{other}"), None));
+            let pending = prepared.captured(&layer.filter_state.opening, other);
+            let evaluated = layer.filter_state.evaluator.as_ref().unwrap().evaluate(&pending.request).unwrap();
+            let program = ProgramJob { job: other, ..layer.running[&job].clone() };
+            let answer = Answer::Evaluation(Box::new(evaluated));
+            let preview = layer.completed_preview(&program, pending, answer).expect("nothing was written there");
+            layer.keep_preview(preview);
+        }
+        assert!(layer.filters.keys().eq(&others), "eight are kept");
+        let receipt = layer.finish_filter_preview(FilterReport::evaluated(evaluation)).expect("the ninth");
+        assert!(matches!(receipt.status, Status::Completed(_)), "{receipt:?}");
+        let kept: Vec<u64> = layer.filters.keys().copied().collect();
+        assert_eq!(kept, [&others[1..], &[job]].concat());
+        let mut applied = |job| {
+            let reference = crate::filter::preview_ref(job, layer.revision().epoch);
+            shell.invoke(&mut layer, FILTER_APPLY_ROW, json::object([("preview", reference)])).unwrap().status
+        };
+        assert_eq!(applied(others[0]).code(), Some(code::STALE_FILTER_PREVIEW));
+        for job in [others[1], job] {
+            assert!(matches!(applied(job), Status::Running(_)), "{job}");
+        }
     }
 
     /// The comparison itself finds a newer preparation, also if nothing had ended the older work.

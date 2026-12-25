@@ -5,16 +5,19 @@
 //! - An entry gives its provenance block and, for `filter.apply`, the reference it was asked for. Its other content is
 //!   not used. The names under which an entry may give its record are read here and nowhere else.
 //! - [`CommandLayer::check_filter_writes`] is the durable contract. A completion passes it before it is adopted and a
-//!   replay passes it before anything is copied, so both accept the same journal.
+//!   replay passes it before anything is copied, so both accept the same journal. A development session from before it,
+//!   in which another writer put a record under one of these names, opens in read-only recovery; no released version
+//!   could write one.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use c600_kernel::json::Value;
 
 use super::filter_check::{check_filter_record, checked_payload_digest, FilterWorkspace, Unchecked};
-use super::filter_eval::{EditorStamp, RequestId, RequestOrigin};
-use super::filter_preview::PreparedPreview;
+use super::filter_eval::{EditorStamp, FilterPreview, RequestOrigin};
+use super::filter_preview::{PreparedPreview, SUPERSEDED};
 use super::names::{CanonicalObjectRef, Object};
 use super::{nat, CommandLayer, JobOutput, ProgramJob};
 use crate::filter::{
@@ -34,8 +37,8 @@ pub(super) enum FilterPlan {
     None,
     Write(PendingFilterWrite),
     Preview(Box<PreparedPreview>),
-    /// The request whose preview a running `filter.apply` publishes.
-    Apply(RequestId),
+    /// The preview a running `filter.apply` publishes.
+    Apply(Arc<FilterPreview>),
 }
 
 /// The record that a running `filter.edit`, `filter.preset`, `filter.load` or `filter.save` will write.
@@ -50,7 +53,8 @@ pub(super) struct PendingFilterWrite {
     /// Every record the write was made from, and the one it replaces. The read of an occupied `filter.save`
     /// destination is the read the solver approved.
     reads: Vec<RecordRead>,
-    /// The editor stamp a staged draft keeps; `None` when staging it is a new preparation.
+    /// A staged draft's editor stamp, which an edit takes from its source. A row that starts a preparation gets one with
+    /// its job, so that one asked for earlier never replaces a newer one. A save has none.
     pub(super) stamp: Option<EditorStamp>,
 }
 
@@ -149,7 +153,7 @@ impl<S: Store> CommandLayer<S> {
                 let preview = filter_preview_ref(required(&row.id, args, "preview")?);
                 let kept = preview.and_then(|(job, _)| self.filters.get(&job));
                 let kept = kept.ok_or_else(|| Error::new(code::STALE_FILTER_PREVIEW, "the preview is not kept"))?;
-                FilterPlan::Apply(kept.request_id().clone())
+                FilterPlan::Apply(kept.clone())
             }
             _ => FilterPlan::None,
         })
@@ -159,15 +163,18 @@ impl<S: Store> CommandLayer<S> {
     pub(super) fn attach_filter_plan(&mut self, job: u64, plan: FilterPlan) {
         match plan {
             FilterPlan::None => {}
-            FilterPlan::Write(write) => {
+            FilterPlan::Write(mut write) => {
+                if write.record == FILTER_DRAFT_RECORD && write.stamp.is_none() {
+                    write.stamp = Some(self.next_stamp(None));
+                }
                 self.filter_state.writes.insert(job, write);
             }
             FilterPlan::Preview(prepared) => {
                 let pending = prepared.captured(&self.filter_state.opening, job);
                 self.filter_state.previews.insert(job, pending);
             }
-            FilterPlan::Apply(id) => {
-                self.filter_state.applies.insert(job, id);
+            FilterPlan::Apply(preview) => {
+                self.filter_state.applies.insert(job, preview);
             }
         }
     }
@@ -308,7 +315,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// `filter.apply`'s record: the entry writes the reference it was given, native or in the runtime's form, and the
     /// layer replaces it with the definition of that preview, which must be the one admission bound to this job. The
-    /// row's gate has just found it fresh ([`CommandLayer::fresh_filter_gate`]).
+    /// row's gate has just found it fresh ([`CommandLayer::check_filter_fresh`]).
     fn applied_write(
         &self,
         program: &ProgramJob,
@@ -319,21 +326,21 @@ impl<S: Store> CommandLayer<S> {
         let submitted = program.args.get("preview").and_then(filter_preview_ref);
         let tagged = || decode_legacy_apply_ref(&entry.payload).map(|(epoch, job)| (job, epoch));
         let written = filter_preview_ref(&entry.payload).or_else(tagged);
-        let Some((job, _)) = submitted.filter(|_| written == submitted) else {
+        if submitted.is_none() || written != submitted {
             return Err(invalid("`filter.apply`'s entry writes the reference that was submitted"));
-        };
+        }
         let admitted = self.filter_state.applies.get(&program.job);
-        let kept = self.filters.get(&job).filter(|kept| Some(kept.request_id()) == admitted);
-        let kept = kept.ok_or_else(|| {
-            Error::new(code::STALE_FILTER_PREVIEW, "the filter preview is not the one the job was admitted with")
+        let admitted = admitted.ok_or_else(|| {
+            Error::new(code::STALE_FILTER_PREVIEW, "the job holds no filter preview that it was admitted with")
         })?;
-        let payload = kept.definition().to_payload();
+        let payload = admitted.definition().to_payload();
         let value = RecordValue { payload, provenance: entry.provenance };
         let result = checked_payload_digest(&value.payload);
         Ok((result, RecordWrite { name: FILTER_APPLY_RECORD.to_owned(), value: Some(value) }))
     }
 
-    /// The write that admission prepared for the job, if everything it was made from still stands.
+    /// The write that admission prepared for the job, if everything it was made from still stands and the editor has
+    /// nothing newer: neither in force, nor asked for and still to be staged.
     fn pending_write(
         &self,
         program: &ProgramJob,
@@ -341,6 +348,12 @@ impl<S: Store> CommandLayer<S> {
     ) -> Result<(String, RecordWrite), Error> {
         let pending = self.filter_state.writes.get(&program.job);
         let pending = pending.ok_or_else(|| invalid(format!("`{}`'s job has no prepared write", program.row)))?;
+        if let Some(stamp) = &pending.stamp {
+            let waiting = self.filter_state.writes.values().filter_map(|write| write.stamp.as_ref());
+            if self.filter_state.current.iter().chain(waiting).any(|other| other.serial > stamp.serial) {
+                return Err(Error::new(code::STALE_FILTER_PREVIEW, SUPERSEDED));
+            }
+        }
         if !pending.reads.iter().all(|read| self.read_stands(read)) {
             let detail = format!("a record that `{}` was prepared from or replaces has changed", program.row);
             return Err(Error::new(code::REVISION_CHANGED, detail));

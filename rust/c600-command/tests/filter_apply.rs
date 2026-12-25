@@ -742,14 +742,15 @@ mod p5 {
         AppliedFilterState, CanonicalObjectRef, CheckedEvaluation, CommandLayer, Completion, CompletionKind, CountPair,
         Direction, Error, FilterBinding, FilterComposition, FilterDisplayPolicy, FilterEvaluator, FilterKind,
         FilterPreviewRequest, FilterRef, FilterReport, FilterRule, FilterUnavailable, HeadlessFrames, JobOutput, Kind,
-        MemoryStore, Object, Overlay, Receipt, RecordValue, RuleScope, SavedFilter, SavedSet, Secret, Shell, Status,
-        StoredFilter, StoredFilterError, SyncFilterEvaluator, Table, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
-        FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_LOAD_ROW, FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVE_ROW,
-        MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_RULES, RECORD_ROW,
-        SET_SAVE_RECORD, SET_SAVE_ROW, STRUCTURE_LAYER_ROW,
+        MemberSets, MemoryStore, Object, Overlay, Receipt, RecordValue, RuleScope, SavedFilter, SavedSet, Secret,
+        Shell, Status, StoredFilter, StoredFilterError, SyncFilterEvaluator, Table, FILTER_APPLY_RECORD,
+        FILTER_APPLY_ROW, FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_LOAD_ROW, FILTER_PRESET_ROW, FILTER_PREVIEW_ROW,
+        FILTER_SAVE_ROW, MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_RULES,
+        RECORD_ROW, SET_SAVE_RECORD, SET_SAVE_ROW, STRUCTURE_LAYER_ROW,
     };
     use c600_jumble::Context;
     use c600_kernel::json::{self, Value};
+    use c600_kernel::PIECES;
 
     use super::{kernel, repository, word, Reader, SECRET};
 
@@ -1912,7 +1913,9 @@ mod p5 {
         // 1. General prepared candidate completed via generic API with null/malformed output must fail.
         let cand =
             f.layer.prepare_filter("O30 & cell(C3)", None, FilterKind::Query, FilterComposition::Replace, 1).unwrap();
-        for bad_out in [JobOutput::of(Value::Null), JobOutput::of(json::object([("kept", Value::Int(24))]))] {
+        let kept = JobOutput::of(json::object([("kept", Value::Int(24))]));
+        let null = JobOutput::of(Value::Null);
+        for (bad_out, by_job) in [(null.clone(), false), (null, true), (kept.clone(), false), (kept, true)] {
             let rev = f.layer.revision().to_json();
             let r = f
                 .shell
@@ -1924,11 +1927,13 @@ mod p5 {
                 .unwrap();
             let Status::Running(job) = r.status else { panic!("{r:?}") };
             f.layer.take_program_job().unwrap();
-            // The generic route names no request, so it ends no count that the editor asked for.
-            assert!(f.layer.finish_program_job_with(job, Ok(bad_out.clone())).is_none());
-            assert!(f.layer.filter_preview_request(job).is_some());
-            let named = f.layer.filter_preview_request(job).unwrap().handle();
-            let done = f.layer.finish_filter_preview(named.entry(bad_out)).unwrap();
+            // An entry counts only a standing layer, whether its report names the request or the job alone.
+            let done = if by_job {
+                f.layer.finish_program_job_with(job, Ok(bad_out)).unwrap()
+            } else {
+                let named = f.layer.filter_preview_request(job).unwrap().handle();
+                f.layer.finish_filter_preview(named.entry(bad_out)).unwrap()
+            };
             assert!(matches!(done.status, Status::Failed(_)), "an entry's output on a candidate must fail: {done:?}");
             assert!(f.layer.filter_preview(job).is_none());
         }
@@ -2532,17 +2537,17 @@ mod p5 {
                     let resolved = f.layer.resolve_applied_membership().unwrap().expect("active");
                     assert_eq!(
                         preview_counts.work.pieces,
-                        resolved.work_pieces.len(),
+                        resolved.work.positions.len(),
                         "work pieces mismatch: active={active_rules:?} staged={staged:?} comp={comp:?}"
                     );
                     assert_eq!(
                         preview_counts.reference_only.pieces,
-                        resolved.reference_pieces.len(),
+                        resolved.reference.positions.len(),
                         "reference pieces mismatch: active={active_rules:?} staged={staged:?} comp={comp:?}"
                     );
                     assert_eq!(
                         preview_counts.visible.pieces,
-                        resolved.visible_pieces.len(),
+                        resolved.work.positions.union(&resolved.reference.positions).count(),
                         "visible pieces mismatch: active={active_rules:?} staged={staged:?} comp={comp:?}"
                     );
                 }
@@ -3178,8 +3183,8 @@ mod p5 {
                 let named = f.layer.filter_preview(job).unwrap().reference();
                 assert!(done(&f.apply_preview(named)));
                 let resolved = f.layer.resolve_applied_membership().unwrap().expect("active");
-                assert_eq!(resolved.reference_pieces.into_iter().collect::<Vec<_>>(), [1000], "{kind:?}");
-                assert!(resolved.work_pieces.is_empty(), "{kind:?}");
+                assert_eq!(resolved.reference.positions.into_iter().collect::<Vec<_>>(), [1000], "{kind:?}");
+                assert_eq!(resolved.work, MemberSets::default(), "{kind:?}");
             }
         }
 
@@ -3191,8 +3196,8 @@ mod p5 {
             let resolved = f.layer.resolve_applied_membership().unwrap().expect("active");
             let members = f.layer.layer_members(2, 1).unwrap();
             let numbers = |ids: &[usize]| ids.iter().map(|&id| id as u32).collect::<std::collections::BTreeSet<u32>>();
-            assert_eq!(resolved.work_pieces, numbers(&members.pieces));
-            assert_eq!(resolved.work_slots, numbers(&members.slots));
+            assert_eq!(resolved.work.positions, numbers(&members.pieces));
+            assert_eq!(resolved.work.slots, numbers(&members.slots));
         }
 
         /// Applies `expr` as a live query and saves it as `name`.
@@ -3279,7 +3284,7 @@ mod p5 {
                         assert!(active(layer), "case {at}: {:?}", layer.applied_filter_state());
                         assert_eq!(layer.applied_filter_ref().as_ref(), Some(&whole), "case {at}");
                         assert!(layer.saved_filter_ref("Kept").is_some(), "case {at}");
-                        assert_eq!(layer.resolve_applied_membership().unwrap().unwrap().work_pieces.len(), 24);
+                        assert_eq!(layer.resolve_applied_membership().unwrap().unwrap().work.positions.len(), 24);
                     }
                     Then::Form => {
                         assert!(matches!(unavailable(layer), FilterUnavailable::Form(_)), "case {at}");
@@ -3511,7 +3516,7 @@ mod p5 {
             let (_, refused) = f.run_preview(over.to_json());
             assert_eq!(refused.status.code(), Some(code::NAMED_OBJECT_INVALID), "{refused:?}");
             f.apply_expression(&union(0..64), FilterKind::Query, FilterComposition::Replace);
-            assert_eq!(f.layer.resolve_applied_membership().unwrap().unwrap().work_pieces.len(), 64);
+            assert_eq!(f.layer.resolve_applied_membership().unwrap().unwrap().work.positions.len(), 64);
             let refused = f.save_applied_filter(f.layer.applied_filter_ref().unwrap(), "All", false);
             assert_eq!(refused.status.code(), Some(code::NAMED_OBJECT_INVALID), "{refused:?}");
             save(&mut f, "All", &union(0..63));
@@ -3858,6 +3863,173 @@ mod p5 {
             }
         }
 
+        // ---- The read of 3550408f ----
+
+        /// What a staged filter can be asked for with, besides the editor's own candidate: a preset, a saved filter and the
+        /// standing layer predicate.
+        fn staged_requests(f: &mut P5Fixture) -> [(&'static str, Value); 3] {
+            save(f, "Kept", "O30 & cell(C3)");
+            let pair = json::object([("cell", Value::Int(2)), ("layer", Value::Int(1))]);
+            let job = start(f, STRUCTURE_LAYER_ROW, pair).unwrap();
+            let out = out_record(STRUCTURE_LAYER_ROW, json::object([("cell", int_val(2)), ("layer", int_val(1))]));
+            assert!(done(&f.layer.finish_program_job_with(job, Ok(out.clone())).unwrap()));
+            let saved = f.layer.saved_filter_ref("Kept").unwrap();
+            let orbit = CanonicalObjectRef::of(Object::Orbit(5)).to_json();
+            [
+                (FILTER_PRESET_ROW, json::object([("object", orbit), ("preset", text("orbit"))])),
+                (FILTER_LOAD_ROW, json::object([("filter", saved.to_json())])),
+                (FILTER_EDIT_ROW, json::object([("predicate", FilterRef { job, digest: out.digest() }.to_json())])),
+            ]
+        }
+
+        fn staged(f: &mut P5Fixture, job: u64) -> Receipt {
+            f.layer.finish_program_job_with(job, Ok(out_record(FILTER_DRAFT_RECORD, Value::Null))).unwrap()
+        }
+
+        /// F2: what stages a filter is stamped when it is asked for. One that completes after the solver has typed
+        /// something newer changes nothing but its own job's answer.
+        #[test]
+        fn a_staged_filter_does_not_replace_one_that_was_typed_after_it_was_asked_for() {
+            for which in 0..3 {
+                let mut f = p5_fixture();
+                let (row, args) = staged_requests(&mut f)[which].clone();
+                let late = start(&mut f, row, args).unwrap();
+                let typed = candidate(&mut f, "O00", FilterKind::Query);
+                let count = counted(&mut f, &typed);
+                let before = standing(&f.layer);
+                let receipt = staged(&mut f, late);
+                assert_eq!(receipt.status.code(), Some(code::STALE_FILTER_PREVIEW), "{row}: {receipt:?}");
+                assert_eq!(standing(&f.layer), before, "{row}");
+                assert_eq!(f.layer.pending_filter_jobs(), 0, "{row}");
+                // What was typed is as it was: it is staged and its count is applied.
+                assert!(done(&edit(&mut f, &typed).1), "{row}");
+                let named = f.layer.filter_preview(count).expect("the count is kept").reference();
+                assert!(done(&f.apply_preview(named)), "{row}");
+            }
+        }
+
+        /// F2, between two that are staged: the one asked for last stands, in whatever order they complete, and one that
+        /// fails leaves the typed filter, its count and the draft as they were.
+        #[test]
+        fn of_two_staged_filters_the_one_asked_for_last_stands() {
+            for (first, second) in [(0, 1), (1, 0), (0, 2), (2, 1)] {
+                for newest_first in [false, true] {
+                    let mut f = p5_fixture();
+                    let requests = staged_requests(&mut f);
+                    let [older, newer] = [first, second].map(|which| requests[which].clone());
+                    let what = format!("{} then {}, newest first: {newest_first}", older.0, newer.0);
+                    let older = start(&mut f, older.0, older.1).unwrap();
+                    let newer = start(&mut f, newer.0, newer.1).unwrap();
+                    for job in if newest_first { [newer, older] } else { [older, newer] } {
+                        let receipt = staged(&mut f, job);
+                        let refused = (job == older).then_some(code::STALE_FILTER_PREVIEW);
+                        assert_eq!(receipt.status.code(), refused, "{what}: {receipt:?}");
+                    }
+                    let draft = FilterRef { job: newer, digest: f.layer.draft_filter().expect(&what).digest() };
+                    counted(&mut f, &draft);
+                }
+            }
+            let mut f = p5_fixture();
+            let requests = staged_requests(&mut f);
+            let typed = candidate(&mut f, "O00", FilterKind::Query);
+            let (job, receipt) = edit(&mut f, &typed);
+            assert!(done(&receipt), "{receipt:?}");
+            let draft = FilterRef { job, digest: f.layer.draft_filter().unwrap().digest() };
+            let count = counted(&mut f, &typed);
+            for (row, args) in requests {
+                let failing = start(&mut f, row, args).unwrap();
+                let error = Error::new(code::ROW_NOT_BUILT, "the entry failed");
+                let receipt = f.layer.finish_program_job_with(failing, Err(error)).unwrap();
+                assert_eq!(receipt.status.code(), Some(code::ROW_NOT_BUILT), "{row}");
+                assert!(f.layer.filter_preview(count).is_some_and(|kept| f.layer.filter_fresh(kept)), "{row}");
+            }
+            counted(&mut f, &draft);
+            counted(&mut f, &typed);
+        }
+
+        /// F3: nine counts of one filter leave one kept preview, the newest. The others are applied as a stale one is,
+        /// and an apply that runs publishes the count it was admitted with, though a later one of the same took its place.
+        #[test]
+        fn nine_counts_of_one_filter_keep_one_preview() {
+            let mut f = p5_fixture();
+            let typed = candidate(&mut f, "O30", FilterKind::Query);
+            let mut counts: Vec<(u64, Value)> = Vec::new();
+            for _ in 0..9 {
+                let job = counted(&mut f, &typed);
+                counts.push((job, f.layer.filter_preview(job).expect("the newest is kept").reference()));
+                let kept = counts.iter().filter(|(job, _)| f.layer.filter_preview(*job).is_some()).count();
+                assert_eq!(kept, 1, "after {} counts", counts.len());
+            }
+            let (_, newest) = counts.pop().unwrap();
+            let before = standing(&f.layer);
+            for (job, replaced) in counts {
+                let refused = f.apply_preview(replaced);
+                assert_eq!(refused.status.code(), Some(code::STALE_FILTER_PREVIEW), "{job}: {refused:?}");
+            }
+            assert_eq!(standing(&f.layer), before);
+            let apply = start(&mut f, FILTER_APPLY_ROW, json::object([("preview", newest.clone())])).unwrap();
+            counted(&mut f, &typed);
+            let receipt = f.layer.finish_program_job_with(apply, Ok(out_record(FILTER_APPLY_RECORD, newest))).unwrap();
+            assert!(done(&receipt), "{receipt:?}");
+        }
+
+        /// A report that names a typed count by its job alone ends the job: an answer is refused, since it names no
+        /// request, and an error is the job's. While the job is queued it changes nothing.
+        #[test]
+        fn a_report_by_the_job_alone_ends_a_typed_count_as_failed() {
+            let failure = || Error::new(code::ROW_NOT_BUILT, "the worker failed");
+            for (result, refusal) in
+                [(Ok(JobOutput::of(Value::Null)), code::NAMED_OBJECT_INVALID), (Err(failure()), code::ROW_NOT_BUILT)]
+            {
+                let mut f = p5_fixture();
+                let typed = candidate(&mut f, "O30", FilterKind::Query);
+                let args = preview_args(&f, &typed);
+                let asked = f.shell.invoke(&mut f.layer, FILTER_PREVIEW_ROW, args).unwrap();
+                let Status::Running(job) = asked.status else { panic!("{asked:?}") };
+                let before = standing(&f.layer);
+                assert!(f.layer.finish_program_job_with(job, result.clone()).is_none(), "the job is queued");
+                assert_eq!((f.layer.pending_filter_jobs(), f.layer.live_jobs().len()), (1, 1));
+                assert_eq!(f.layer.take_program_job().map(|program| program.job), Some(job));
+                let request = f.layer.filter_preview_request(job).unwrap().clone();
+                let receipt = f.layer.finish_program_job_with(job, result.clone()).expect("the job has ended");
+                assert_eq!(receipt.status.code(), Some(refusal), "{receipt:?}");
+                assert_eq!((f.layer.pending_filter_jobs(), f.layer.live_jobs().len()), (0, 0));
+                assert!(f.layer.filter_preview(job).is_none());
+                let answer = f.evaluator.evaluate(&request);
+                assert!(f.layer.finish_filter_preview(request.handle().report(answer)).is_none(), "too late");
+                assert!(f.layer.finish_program_job_with(job, result).is_none(), "a second one");
+                assert_eq!(standing(&f.layer), before);
+                counted(&mut f, &typed);
+            }
+        }
+
+        /// With Jumble on an applied filter of any kind has no members and says why, as before, and it stands: with
+        /// Jumble off again it selects what it selected.
+        #[test]
+        fn an_applied_filter_has_no_members_while_jumble_is_on() {
+            let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).unwrap();
+            let menu = json::parse(&fixture).unwrap().get("menu").expect("a menu").clone();
+            let mut f = p5_fixture();
+            f.layer.pin_menu(exact(), c600_jumble::twist::Menu::from_record(&exact(), &menu).unwrap()).unwrap();
+            f.commit_word(&[1, 5]);
+            let cross = |f: &mut P5Fixture, row: &str| {
+                let args = json::object([("revision", f.layer.revision().to_json())]);
+                let press = f.shell.prepare(&f.layer, row, args).unwrap();
+                let receipt = f.shell.send(&mut f.layer, press);
+                assert!(matches!(receipt.status, Status::Committed(_)), "{row}: {receipt:?}");
+            };
+            for kind in [FilterKind::Query, FilterKind::Position, FilterKind::Identity] {
+                f.apply_expression("O30 & cell(C3)", kind, FilterComposition::Replace);
+                let off = f.layer.resolve_applied_membership().unwrap().expect("active");
+                assert_eq!((off.work.positions.len(), off.work.pieces.len()), (24, 24), "{kind:?}");
+                cross(&mut f, "jumble.on");
+                let refused = FilterUnavailable::Refused(code::RETAINED_TOOL_NEEDS_JUMBLE_OFF);
+                assert_eq!(f.layer.resolve_applied_membership(), Err(refused), "{kind:?}");
+                cross(&mut f, "jumble.off");
+                assert_eq!(f.layer.resolve_applied_membership(), Ok(Some(off)), "{kind:?}");
+            }
+        }
+
         // ---- Rule 7 ----
 
         fn ids(ids: &std::collections::BTreeSet<u32>) -> Vec<u64> {
@@ -3876,13 +4048,19 @@ mod p5 {
         fn occupants(f: &P5Fixture, positions: &std::collections::BTreeSet<u32>) -> Vec<u64> {
             let slot_piece = &exact().model.slot_piece;
             let labels = f.layer.snapshot().labels();
-            let at = |position: u32| {
-                let slot = slot_piece.iter().position(|&piece| piece as u32 == position).unwrap();
-                slot_piece[labels[slot] as usize] as u64
-            };
-            let mut ids: Vec<u64> = positions.iter().map(|&position| at(position)).collect();
+            let mut held = vec![0; PIECES];
+            slot_piece.iter().zip(labels).for_each(|(&at, &label)| held[at as usize] = slot_piece[label as usize]);
+            let mut ids: Vec<u64> = positions.iter().map(|&position| u64::from(held[position as usize])).collect();
             ids.sort_unstable();
             ids
+        }
+
+        /// Holds the four sets of a membership to each other on the present state: the slots are those of the
+        /// positions, the pieces are the ones in them, and the stickers are those of the pieces.
+        fn check_sets(f: &P5Fixture, sets: &MemberSets) {
+            assert_eq!(sets.slots, homes(&sets.positions));
+            assert_eq!(ids(&sets.pieces), occupants(f, &sets.positions));
+            assert_eq!(sets.stickers, homes(&sets.pieces));
         }
 
         /// One evaluation gives the counts, what is frozen and what is displayed, for every kind of filter. What is
@@ -3914,8 +4092,8 @@ mod p5 {
                 };
                 apply(&mut f, FilterKind::Query);
                 let live = f.layer.resolve_applied_membership().unwrap().unwrap();
-                assert_eq!(live.work_slots, homes(&live.work_pieces));
-                assert_eq!(live.visible_slots, homes(&live.visible_pieces));
+                check_sets(&f, &live.work);
+                check_sets(&f, &live.reference);
 
                 for kind in [FilterKind::Position, FilterKind::Identity] {
                     // The buffers of O30 are shown while the filter is counted and applied.
@@ -3923,18 +4101,20 @@ mod p5 {
                     f.layer.set_filter_display_policy(FilterDisplayPolicy { show_reference_buffers: true });
                     let counts = apply(&mut f, kind);
                     let shown = f.layer.resolve_applied_membership().unwrap().unwrap();
-                    assert_eq!(counts.work.pieces, shown.work_pieces.len(), "{kind:?} {rules:?}");
-                    assert_eq!(counts.work.slots, shown.work_slots.len(), "{kind:?} {rules:?}");
-                    assert_eq!(counts.reference_only.pieces, shown.reference_pieces.len(), "{kind:?} {rules:?}");
-                    assert_eq!(counts.visible.pieces, shown.visible_pieces.len(), "{kind:?} {rules:?}");
-                    assert_eq!(counts.visible.slots, shown.visible_slots.len(), "{kind:?} {rules:?}");
-                    assert_eq!(shown.visible_slots, homes(&shown.visible_pieces), "{kind:?} {rules:?}");
-                    assert!(shown.reference_pieces.is_superset(&live.reference_pieces), "{kind:?} {rules:?}");
+                    for (count, sets) in [(counts.work, &shown.work), (counts.reference_only, &shown.reference)] {
+                        assert_eq!((count.pieces, count.slots), (sets.positions.len(), sets.slots.len()), "{kind:?}");
+                        assert_eq!((count.pieces, count.slots), (sets.pieces.len(), sets.stickers.len()), "{kind:?}");
+                        check_sets(&f, sets);
+                    }
+                    assert_eq!(counts.visible.pieces, counts.work.pieces + counts.reference_only.pieces, "{kind:?}");
+                    assert_eq!(counts.visible.slots, counts.work.slots + counts.reference_only.slots, "{kind:?}");
+                    assert!(shown.work.positions.is_disjoint(&shown.reference.positions), "{kind:?} {rules:?}");
+                    assert!(shown.reference.positions.is_superset(&live.reference.positions), "{kind:?} {rules:?}");
 
                     let frozen = f.layer.applied_filter().unwrap().unwrap();
                     let (work, reference) = match kind {
-                        FilterKind::Position => (ids(&live.work_pieces), ids(&live.reference_pieces)),
-                        _ => (occupants(&f, &live.work_pieces), occupants(&f, &live.reference_pieces)),
+                        FilterKind::Position => (ids(&live.work.positions), ids(&live.reference.positions)),
+                        _ => (ids(&live.work.pieces), ids(&live.reference.pieces)),
                     };
                     assert_eq!(frozen.members.as_ref(), Some(&work), "{kind:?} {rules:?}");
                     assert_eq!(frozen.references.as_ref(), Some(&reference), "{kind:?} {rules:?}");
@@ -3944,15 +4124,14 @@ mod p5 {
                     f.layer.set_filter_display_policy(FilterDisplayPolicy { show_reference_buffers: false });
                     assert_eq!(f.layer.resolve_applied_membership().unwrap().unwrap(), live, "{kind:?} {rules:?}");
 
-                    // A twist moves the pieces; an identity filter goes with them, and neither is captured anew.
+                    // A twist moves the pieces; an identity filter goes with them, a position filter stays where it is,
+                    // and neither is captured anew.
                     f.commit_word(&[3]);
                     let moved = f.layer.resolve_applied_membership().unwrap().unwrap();
-                    match kind {
-                        FilterKind::Position => assert_eq!(moved, live, "{rules:?}"),
-                        _ => {
-                            assert_eq!(occupants(&f, &moved.work_pieces), work, "{rules:?}");
-                            assert_eq!(occupants(&f, &moved.reference_pieces), reference, "{rules:?}");
-                        }
+                    for (sets, captured) in [(&moved.work, work), (&moved.reference, reference)] {
+                        check_sets(&f, sets);
+                        let stays = if kind == FilterKind::Position { &sets.positions } else { &sets.pieces };
+                        assert_eq!(ids(stays), captured, "{kind:?} {rules:?}");
                     }
                     let same = |layer: &CommandLayer, what: &str| {
                         let now = &layer.record(FILTER_APPLY_RECORD).unwrap().payload;
@@ -3996,7 +4175,7 @@ mod p5 {
             let named = f.layer.filter_preview(job).unwrap().reference();
             assert!(done(&f.apply_preview(named)));
             let resolved = f.layer.resolve_applied_membership().unwrap().unwrap();
-            assert_eq!((resolved.work_pieces.len(), resolved.work_slots.len()), (24, 48));
+            assert_eq!((resolved.work.positions.len(), resolved.work.slots.len()), (24, 48));
         }
 
         /// The pinned entry of `filter.preview` and the typed route compare the same layer with the same applied filter
@@ -4120,9 +4299,11 @@ mod p5 {
             },
             /// The newest job's work fails.
             Fail,
-            /// Reports that answer nothing here: another layer's, one for a job that has ended, and an answer to a
-            /// typed count that names its job alone.
+            /// Reports that answer nothing here, another layer's and one for a job that has ended, and an apply of a
+            /// count that is not kept any more.
             Foreign,
+            /// The newest typed count is reported by its job alone, which names no request.
+            Nameless,
             Stop,
             SaveDep {
                 same: bool,
@@ -4158,8 +4339,15 @@ mod p5 {
         #[derive(Clone, Debug)]
         enum Work {
             Count(FilterPreviewRequest),
-            Write { row: &'static str, stages_anew: bool },
-            Apply { reference: Value, definition: Value },
+            /// `stamp` is the editor's preparation that a staged draft belongs to; a save has none.
+            Write {
+                row: &'static str,
+                stamp: Option<u64>,
+            },
+            Apply {
+                reference: Value,
+                definition: Value,
+            },
         }
 
         /// An admitted job with the facts it was made from.
@@ -4170,10 +4358,11 @@ mod p5 {
             made_from: BTreeMap<Fact, String>,
         }
 
-        /// The newest completed count and the facts it was made from.
+        /// A completed count that is kept, and the facts it was made from.
         struct Counted {
             job: u64,
             reference: Value,
+            request: FilterPreviewRequest,
             made_from: BTreeMap<Fact, String>,
         }
 
@@ -4192,7 +4381,10 @@ mod p5 {
         struct Walk {
             f: P5Fixture,
             open: BTreeMap<u64, Open>,
-            counted: Option<Counted>,
+            /// The kept counts, the newest last.
+            counted: Vec<Counted>,
+            /// The last count that a newer one took the place of, or that was dropped as stale.
+            dropped: Option<(u64, Value)>,
             candidate: Option<(FilterRef, String)>,
             layer_ref: Option<FilterRef>,
             /// The approval that the next save uses up: the applied reference and the write it may replace.
@@ -4202,7 +4394,9 @@ mod p5 {
             foreign: FilterPreviewRequest,
             orbit: u64,
             selected: u64,
+            /// The preparation that is in force in the editor, and how many have been asked for.
             editor: u64,
+            asked: u64,
             opening: u64,
             /// The protection revision at which each operation preview was built.
             built_under: BTreeMap<u64, u64>,
@@ -4229,7 +4423,8 @@ mod p5 {
                 let mut walk = Walk {
                     f: p5_fixture(),
                     open: BTreeMap::new(),
-                    counted: None,
+                    counted: Vec::new(),
+                    dropped: None,
                     candidate: None,
                     layer_ref: None,
                     approved: None,
@@ -4238,6 +4433,7 @@ mod p5 {
                     orbit: 0,
                     selected: 0,
                     editor: 0,
+                    asked: 0,
                     opening: 0,
                     built_under: BTreeMap::new(),
                     trace: Vec::new(),
@@ -4472,7 +4668,8 @@ mod p5 {
                 let open = self.open[&job].clone();
                 let before = self.standing();
                 let (live, pending) = (self.live(), self.f.layer.pending_filter_jobs());
-                let expected = self.stands(&open.made_from);
+                let newest = self.asked_last(job, &open.work);
+                let expected = self.stands(&open.made_from) && newest;
                 let error = failed.then(|| Error::new(code::ROW_NOT_BUILT, "the worker failed"));
                 let receipt = self.report(job, &open.work, error);
                 let trace = self.trace();
@@ -4494,7 +4691,9 @@ mod p5 {
                     let code = receipt.status.code().unwrap_or_else(|| panic!("{receipt:?}, {trace}"));
                     let allowed: &[&str] = match (&open.work, failed) {
                         (_, true) => &[code::ROW_NOT_BUILT],
-                        (Work::Write { .. }, _) => &[code::REVISION_CHANGED, code::NAMED_OBJECT_INVALID],
+                        (Work::Write { .. }, _) if newest => &[code::REVISION_CHANGED, code::NAMED_OBJECT_INVALID],
+                        // The newer one may have been staged and undone since: then the draft's versions tell.
+                        (Work::Write { .. }, _) => &[code::STALE_FILTER_PREVIEW, code::REVISION_CHANGED],
                         _ => &[code::STALE_FILTER_PREVIEW],
                     };
                     assert!(allowed.contains(&code), "job {job}: {receipt:?}, {trace}");
@@ -4502,6 +4701,9 @@ mod p5 {
                     let kept = self.f.layer.filter_preview(job);
                     assert!(kept.is_none(), "a count that did not complete is kept, {trace}");
                     self.note(format!("refused at its end {}", Self::row_of(&open.work)));
+                    if !newest && !failed {
+                        self.note(NOT_THE_NEWEST);
+                    }
                     return;
                 }
                 self.note(format!("published {}", Self::row_of(&open.work)));
@@ -4513,12 +4715,18 @@ mod p5 {
                         let kept = self.f.layer.filter_preview(job).expect("a completed count is kept");
                         assert_eq!(kept.request_id(), request.id());
                         let reference = kept.reference();
-                        self.counted = Some(Counted { job, reference, made_from: open.made_from.clone() });
+                        self.keep(Counted {
+                            job,
+                            reference,
+                            request: request.clone(),
+                            made_from: open.made_from.clone(),
+                        });
                     }
-                    Work::Write { row, stages_anew } => {
+                    Work::Write { row, stamp } => {
                         assert_eq!(after.log, before.log + 1, "{trace}");
-                        if *stages_anew {
-                            self.prepared_anew();
+                        if stamp.is_some_and(|stamp| stamp != self.editor) {
+                            self.editor = stamp.unwrap();
+                            self.candidate = None;
                         }
                         let record = if *row == FILTER_SAVE_ROW {
                             saved_filter_record("Edges")
@@ -4555,8 +4763,36 @@ mod p5 {
 
             /// The editor has a newer preparation: what older ones asked for is over.
             fn prepared_anew(&mut self) {
-                self.editor += 1;
+                self.asked += 1;
+                self.editor = self.asked;
                 self.candidate = None;
+            }
+
+            /// Whether `work` may stage its filter: nothing newer is in force, and nothing newer was asked for that may
+            /// still be staged.
+            fn asked_last(&self, job: u64, work: &Work) -> bool {
+                let Work::Write { stamp: Some(stamp), .. } = work else { return true };
+                let newer = |(other, open): (&u64, &Open)| {
+                    *other != job && matches!(&open.work, Work::Write { stamp: Some(other), .. } if other > stamp)
+                };
+                self.editor <= *stamp && !self.open.iter().any(newer)
+            }
+
+            /// Keeps a completed count in the place of one of the same filter on the same basis, and drops stale ones.
+            fn keep(&mut self, new: Counted) {
+                for old in std::mem::take(&mut self.counted) {
+                    let same =
+                        old.request.staged() == new.request.staged() && old.request.basis() == new.request.basis();
+                    if same {
+                        self.note(TOOK_ITS_PLACE);
+                    }
+                    if same || !self.stands(&old.made_from) {
+                        self.dropped = Some((old.job, old.reference));
+                    } else {
+                        self.counted.push(old);
+                    }
+                }
+                self.counted.push(new);
             }
 
             fn restart(&mut self, reopen: bool) {
@@ -4575,7 +4811,9 @@ mod p5 {
                 self.orbit += 1;
                 self.selected += 1;
                 self.f.next_gen = 1;
-                (self.candidate, self.counted, self.approved) = (None, None, None);
+                self.dropped = self.counted.pop().map(|old| (old.job, old.reference)).or(self.dropped.take());
+                self.counted.clear();
+                (self.candidate, self.approved) = (None, None);
                 self.prepared_anew();
             }
 
@@ -4627,9 +4865,11 @@ mod p5 {
                         facts.retain(|fact| matches!(fact, Fact::Record(_) | Fact::Editor));
                         facts.push(Self::draft_record());
                         let args = json::object([("predicate", reference.to_json())]);
-                        let stages_anew = from == From::Layer;
-                        let work = move |_: &Walk, _| Work::Write { row: FILTER_EDIT_ROW, stages_anew };
+                        // A layer predicate starts a preparation; the others go on from the one in force.
+                        let stamp = if from == From::Layer { self.asked + 1 } else { self.editor };
+                        let work = move |_: &Walk, _| Work::Write { row: FILTER_EDIT_ROW, stamp: Some(stamp) };
                         let refused = self.admit(FILTER_EDIT_ROW, args, facts, work);
+                        self.asked = self.asked.max(stamp);
                         assert!(
                             matches!(refused, None | Some(code::NAMED_OBJECT_INVALID)),
                             "{refused:?} {}",
@@ -4641,7 +4881,8 @@ mod p5 {
                             ("object", CanonicalObjectRef::of(Object::Orbit(5)).to_json()),
                             ("preset", text("orbit")),
                         ]);
-                        let work = |_: &Walk, _| Work::Write { row: FILTER_PRESET_ROW, stages_anew: true };
+                        self.asked += 1;
+                        let work = |walk: &Walk, _| Work::Write { row: FILTER_PRESET_ROW, stamp: Some(walk.asked) };
                         let refused = self.admit(FILTER_PRESET_ROW, args, vec![Self::draft_record()], work);
                         assert_eq!(refused, None, "{}", self.trace());
                     }
@@ -4653,7 +4894,8 @@ mod p5 {
                         facts.retain(|fact| matches!(fact, Fact::Record(_)));
                         facts.extend([Fact::Record(record), Self::draft_record()]);
                         let args = json::object([("filter", saved.to_json())]);
-                        let work = |_: &Walk, _| Work::Write { row: FILTER_LOAD_ROW, stages_anew: true };
+                        self.asked += 1;
+                        let work = |walk: &Walk, _| Work::Write { row: FILTER_LOAD_ROW, stamp: Some(walk.asked) };
                         let usable = self.f.layer.saved_filter_ref("Edges").is_some();
                         let refused = self.admit(FILTER_LOAD_ROW, args, facts, work);
                         let expected = (!usable).then_some(code::NAMED_OBJECT_INVALID);
@@ -4685,12 +4927,12 @@ mod p5 {
                         facts.retain(|fact| matches!(fact, Fact::Record(_)));
                         facts.extend([Self::apply_record(), Fact::Record(set), Fact::Record(saved)]);
                         let args = json::object([("name", text("Edges")), ("predicate", applied.to_json())]);
-                        let work = |_: &Walk, _| Work::Write { row: FILTER_SAVE_ROW, stages_anew: false };
+                        let work = |_: &Walk, _| Work::Write { row: FILTER_SAVE_ROW, stamp: None };
                         let refused = self.admit(FILTER_SAVE_ROW, args, facts, work);
                         assert_eq!(refused, expected, "{}", self.trace());
                     }
                     Op::Apply => {
-                        let Some(counted) = &self.counted else { return };
+                        let Some(counted) = self.counted.last() else { return };
                         let (job, reference) = (counted.job, counted.reference.clone());
                         let made_from = counted.made_from.clone();
                         let expected = (!self.stands(&made_from)).then_some(code::STALE_FILTER_PREVIEW);
@@ -4729,17 +4971,39 @@ mod p5 {
                             let reported = self.f.layer.finish_filter_preview(FilterReport::evaluated(answer));
                             assert!(reported.is_none(), "{}", self.trace());
                         }
+                        if let Some((job, reference)) = self.dropped.clone() {
+                            assert!(self.f.layer.filter_preview(job).is_none(), "{}", self.trace());
+                            let refused = self.f.shell.invoke(
+                                &mut self.f.layer,
+                                FILTER_APPLY_ROW,
+                                json::object([("preview", reference)]),
+                            );
+                            let code = refused.unwrap().status.code();
+                            assert_eq!(code, Some(code::STALE_FILTER_PREVIEW), "{}", self.trace());
+                        }
+                        assert_eq!((self.standing(), self.live()), (before.clone(), live), "{}", self.trace());
+                        assert_eq!(self.f.layer.pending_filter_jobs(), pending, "{}", self.trace());
+                    }
+                    Op::Nameless => {
                         let typed = |open: &Open| match &open.work {
                             Work::Count(request) => matches!(request.id().origin(), RequestOrigin::Editor(_)),
                             _ => false,
                         };
-                        let typed: Vec<u64> = self.open.iter().filter(|(_, o)| typed(o)).map(|(&job, _)| job).collect();
-                        for job in typed {
-                            let unkeyed = Ok(JobOutput::of(Value::Null));
-                            assert!(self.f.layer.finish_program_job_with(job, unkeyed).is_none(), "{}", self.trace());
+                        let Some((&job, open)) = self.open.iter().rev().find(|(_, open)| typed(open)) else { return };
+                        let (open, live) = (open.clone(), self.live());
+                        let stands = self.stands(&open.made_from);
+                        let receipt = self.f.layer.finish_program_job_with(job, Ok(JobOutput::of(Value::Null)));
+                        if open.taken {
+                            let refusal = if stands { code::NAMED_OBJECT_INVALID } else { code::STALE_FILTER_PREVIEW };
+                            let code = receipt.expect("the job has ended").status.code();
+                            assert_eq!(code, Some(refusal), "{}", self.trace());
+                            self.open.remove(&job);
+                            self.note(BY_ITS_JOB);
+                        } else {
+                            assert!(receipt.is_none(), "job {job} was never taken: {receipt:?}, {}", self.trace());
                         }
-                        assert_eq!((self.standing(), self.live()), (before.clone(), live), "{}", self.trace());
-                        assert_eq!(self.f.layer.pending_filter_jobs(), pending, "{}", self.trace());
+                        let rest: Vec<LiveJob> = live.into_iter().filter(|o| !open.taken || o.id != job).collect();
+                        assert_eq!((self.standing(), self.live()), (before.clone(), rest), "{}", self.trace());
                     }
                     Op::Stop => {
                         let Some(job) = self.pick(true) else { return };
@@ -4885,8 +5149,8 @@ mod p5 {
                 assert_eq!(self.f.layer.pending_filter_jobs(), filter_rows, "each live job has one capture, {trace}");
                 assert_eq!(filter_rows, self.open.len(), "{live:?}, {trace}");
 
-                // The kept count is fresh exactly while what it was made from stands.
-                if let Some(counted) = &self.counted {
+                // A kept count is fresh exactly while what it was made from stands.
+                for counted in &self.counted {
                     let kept = self.f.layer.filter_preview(counted.job);
                     let fresh = kept.is_some_and(|kept| self.f.layer.filter_fresh(kept));
                     assert_eq!(fresh, self.stands(&counted.made_from), "the count {:?}, {trace}", counted.made_from);
@@ -4913,7 +5177,7 @@ mod p5 {
         }
 
         /// The operations that can come between two steps of another.
-        const BETWEEN: [Op; 26] = [
+        const BETWEEN: [Op; 28] = [
             Op::Prepare(0),
             Op::PrepareFrozen(1),
             Op::Count(From::Candidate),
@@ -4921,9 +5185,11 @@ mod p5 {
             Op::Edit(From::Candidate),
             Op::Edit(From::Layer),
             Op::Preset,
+            Op::Load,
             Op::Approve,
             Op::Save,
             Op::Foreign,
+            Op::Nameless,
             Op::SaveDep { same: true },
             Op::CollideEdges,
             Op::WriteLayer,
@@ -4965,7 +5231,7 @@ mod p5 {
         ];
 
         /// Pairs and whole operations that can come between, too: what changes and is put back, and jobs that end.
-        const BETWEEN_AS_A_WHOLE: [&[Op]; 11] = [
+        const BETWEEN_AS_A_WHOLE: [&[Op]; 14] = [
             &[Op::SaveDep { same: false }, Op::Undo],
             &[Op::SaveDep { same: true }, Op::Undo, Op::Redo],
             &[Op::CollideEdges, Op::Undo],
@@ -4975,6 +5241,9 @@ mod p5 {
             &[Op::OpenPreview, Op::BuildPreview],
             &[Op::Edit(From::Candidate), TAKE, FINISH],
             &[Op::Preset, TAKE, FINISH, Op::Undo],
+            &[Op::Preset, TAKE, FINISH],
+            &[Op::Count(From::Candidate), TAKE, FINISH],
+            &[Op::Count(From::Candidate), TAKE, Op::Nameless],
             &[Op::Approve, Op::Save, TAKE, FINISH],
             &[Op::Prepare(0), Op::Count(From::Candidate), TAKE, FINISH, Op::Apply, TAKE, FINISH],
         ];
@@ -5125,9 +5394,16 @@ mod p5 {
             for row in [FILTER_PREVIEW_ROW, FILTER_APPLY_ROW, FILTER_EDIT_ROW, FILTER_PRESET_ROW, FILTER_SAVE_ROW] {
                 assert!(done.contains_key(&format!("published {row}")), "`{row}` never published: {done:?}");
             }
+            for what in [NOT_THE_NEWEST, TOOK_ITS_PLACE, BY_ITS_JOB] {
+                assert!(done.contains_key(what), "no walk came to this: {what}: {done:?}");
+            }
         }
 
         const STEPS: usize = 120;
+
+        const NOT_THE_NEWEST: &str = "a staged filter was refused after a newer one";
+        const TOOK_ITS_PLACE: &str = "a count took another's place";
+        const BY_ITS_JOB: &str = "a count ended by its job alone";
 
         #[test]
         fn any_order_of_the_operations_keeps_the_account_1() {

@@ -615,13 +615,19 @@
 //!     ([`CommandLayer::filter_preview`]): the checked count, the definition it counted, and what both were captured
 //!     from ([`FilterPreviewBasis`], [`FilterPreviewDeps`]): the epoch, identity, mode and state, the applied filter,
 //!     every record it read and the display policy, and the working orbit, the selected piece, the protected orbits and
-//!     the open operation preview when the filter reads them. The workspace revision is no dependency. The layer keeps
-//!     fresh filter previews only, and none across a reopen.
+//!     the open operation preview when the filter reads them. The workspace revision is no dependency. As it keeps a new
+//!     filter preview, the layer drops the stale ones, one of the same definition on the same basis, and those asked
+//!     for first when over eight are left. It keeps none across a reopen.
 //!   - The host evaluates a request ([`CommandLayer::filter_preview_request`]) with a [`FilterEvaluator`] and reports
 //!     it with [`CommandLayer::finish_filter_preview`]. The report carries the request's identity ([`RequestId`]), so
 //!     one that does not answer the running request changes nothing. `structure.layer`'s predicate alone may be
 //!     counted by an entry, whose output [`CommandLayer::finish_program_job_with`] takes: the entry publishes the
-//!     kernel's four numbers and the layer counts the rest itself.
+//!     kernel's four numbers and the layer counts the rest itself. An output given that way for another running count
+//!     fails it.
+//!   - The filter editor's newest preparation counts ([`EditorStamp`]). `filter.preset`, `filter.load` and a
+//!     `filter.edit` of the standing layer predicate take their stamp when their job is admitted. One that completes
+//!     when a newer preparation is in force, or a newer one of these waits, fails with `KN5:stale.filter_preview` and
+//!     writes nothing.
 //!   - A `FilterPreviewRef` names a filter preview by its job and the epoch it was made in ([`filter::preview_ref`],
 //!     [`FilterPreview::reference`]). A job that such a reference names has its ID from the opening's own range, above
 //!     every ID the journal holds, so a reference from before a reopen names nothing of the later opening.
@@ -699,11 +705,12 @@ pub use filter::{
     CheckedEvaluation, CountPair, DraftFilter, EditorStamp, FilterAtomDeps, FilterBinding, FilterComposition,
     FilterCounts, FilterDisplayPolicy, FilterEvaluator, FilterKind, FilterPreview, FilterPreviewBasis,
     FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterReport, FilterRule, FilterSetProvider, FilterUnavailable,
-    OpenPreviewBasis, ReportHandle, RequestId, RequestOrigin, ResolvedFilter, RuleScope, SavedFilter, SavedFilterRef,
-    StoredFilter, StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD,
-    FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS, FILTER_PRESET_ROW,
-    FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW, MAX_FILTER_AGGREGATE_CHARS,
-    MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES, STRUCTURE_LAYER_ROW,
+    MemberSets, OpenPreviewBasis, ReportHandle, RequestId, RequestOrigin, ResolvedFilter, RuleScope, SavedFilter,
+    SavedFilterRef, StoredFilter, StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
+    FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS,
+    FILTER_PRESET_ROW, FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW,
+    MAX_FILTER_AGGREGATE_CHARS, MAX_FILTER_BINDINGS, MAX_FILTER_CHAIN_DEPTH, MAX_FILTER_GRAPH_NODES, MAX_FILTER_RULES,
+    STRUCTURE_LAYER_ROW,
 };
 pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPreview};
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};

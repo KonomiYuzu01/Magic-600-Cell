@@ -41,13 +41,15 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use c600_command::{
-    code, saved_set_record, ActionHint, Caller, CommandLayer, Completion, Direction, Error, Invocation, JobOutput,
-    Kind, Overlay, ProgramJob, Receipt, RecordValue, RecordWrite, ResultRef, Revision, SavedSet, Secret, Status,
-    StoredFilter, Table, Transaction, TransactionKind, UndoClass,
+    code, saved_set_record, ActionHint, Caller, CommandLayer, Completion, Direction, Error, FilterComposition,
+    FilterDisplayPolicy, FilterKind, FilterRule, Invocation, JobOutput, Kind, MemberSets, Overlay, ProgramJob, Receipt,
+    RecordValue, RecordWrite, ResultRef, Revision, SavedSet, Secret, Status, StoredFilter, SyncFilterEvaluator, Table,
+    Transaction, TransactionKind, UndoClass, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_PREVIEW_ROW,
 };
 use c600_digest::sha256;
 use c600_display::plan::ObjectId;
 use c600_kernel::json::{self, Value as Json};
+use c600_kernel::{PiecePosition, Snapshot, PIECES, SLOTS};
 use c600_repr::applied::{Applied, Members, Unavailable};
 use c600_repr::layout::Representation;
 use c600_repr::rows::NEEDS;
@@ -791,36 +793,45 @@ fn previewed(host: &ToolHost, session: &mut Session, cell: i64, layer: i64) -> (
     (counted.job, kept.reference())
 }
 
-/// The members of a layer predicate as LP2's kernel row gives them.
-fn members_of(cell: i64, layer: i64) -> Members {
+/// The kernel's `positions` row for every piece.
+fn rows(state: &Snapshot) -> Vec<PiecePosition> {
+    kernel().positions(state, &(0..PIECES as i64).collect::<Vec<i64>>()).expect("every piece")
+}
+
+/// The members of a layer predicate on `state`, as LP2's kernel rows give them: the layer's positions and slots, and the
+/// pieces that are in them with their stickers.
+fn members_of(cell: i64, layer: i64, state: &Snapshot) -> Members {
     let listed = kernel().layer_members(cell, layer).expect("a layer");
-    let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect::<std::collections::BTreeSet<u32>>();
-    let pieces = narrow(&listed.pieces);
-    let slots = narrow(&listed.slots);
-    Members {
-        cell: Some(listed.cell as u32),
-        layer: Some(listed.layer as u32),
-        work_pieces: pieces.clone(),
-        work_slots: slots.clone(),
-        pieces,
-        slots,
+    let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect::<BTreeSet<u32>>();
+    let mut work =
+        MemberSets { positions: narrow(&listed.pieces), slots: narrow(&listed.slots), ..MemberSets::default() };
+    for row in rows(state) {
+        if row.position.is_some_and(|position| work.positions.contains(&(position as u32))) {
+            work.pieces.insert(row.piece as u32);
+            work.stickers.extend(row.home.iter().map(|&sticker| sticker as u32));
+        }
     }
+    let (cell, layer) = (Some(listed.cell as u32), Some(listed.layer as u32));
+    Members { cell, layer, work, reference: MemberSets::default() }
 }
 
 /// A sheet with one occurrence each of a member and a non-member slot, sticker, piece and certificate point, and of a
-/// cell, a grip, a cap and an orbit, analysed for the two non-members: the objects in sheet order, the ones an applied
-/// filter of `members` keeps, and the sheet.
+/// cell, a grip, a cap and an orbit, analysed for two of the non-members: the objects in sheet order, the ones an applied
+/// filter of `members`, all of them work, keeps, and the sheet.
 fn sheet_of(members: &Members) -> (Vec<ObjectId>, Vec<ObjectId>, Representation) {
-    let slot_in = *members.slots.first().expect("a member slot");
-    let slot_out = (0..).find(|slot| !members.slots.contains(slot)).expect("a slot outside");
-    let piece_in = *members.pieces.first().expect("a member position");
-    let piece_out = (0..).find(|piece| !members.pieces.contains(piece)).expect("a position outside");
+    let in_and_out = |set: &BTreeSet<u32>| {
+        let outside = (0..).find(|number| !set.contains(number)).expect("one outside");
+        (*set.first().expect("a member"), outside)
+    };
+    let (slot_in, slot_out) = in_and_out(&members.work.slots);
+    let (sticker_in, sticker_out) = in_and_out(&members.work.stickers);
+    let (piece_in, piece_out) = in_and_out(&members.work.pieces);
     let point = |witness: u32| ObjectId::Point { witness, grip: 0, role: "witness".to_owned() };
     let objects = vec![
         ObjectId::Slot(slot_in),
         ObjectId::Slot(slot_out),
-        ObjectId::Sticker(slot_in),
-        ObjectId::Sticker(slot_out),
+        ObjectId::Sticker(sticker_in),
+        ObjectId::Sticker(sticker_out),
         ObjectId::Piece(piece_in),
         ObjectId::Piece(piece_out),
         point(piece_in),
@@ -830,7 +841,7 @@ fn sheet_of(members: &Members) -> (Vec<ObjectId>, Vec<ObjectId>, Representation)
         ObjectId::Cap(0),
         ObjectId::Orbit(0),
     ];
-    let kept = vec![ObjectId::Slot(slot_in), ObjectId::Sticker(slot_in), ObjectId::Piece(piece_in), point(piece_in)];
+    let kept = vec![ObjectId::Slot(slot_in), ObjectId::Sticker(sticker_in), ObjectId::Piece(piece_in), point(piece_in)];
     let occurrences: Vec<_> =
         objects.iter().enumerate().map(|(i, object)| occurrence(i as u64 + 1, object.clone(), None)).collect();
     let analysed = [ObjectId::Slot(slot_out), ObjectId::Piece(piece_out)];
@@ -854,7 +865,7 @@ fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
 
     let (first, reference) = previewed(&host, &mut session, 7, 2);
     shell_job(&host, &mut session, "filter.apply", json::object([("preview", reference)]));
-    let members = members_of(7, 2);
+    let members = members_of(7, 2, session.layer.snapshot());
     let before = session.fixed();
     let applied = Applied::read(&session.layer);
     assert_eq!(applied, Applied::Members(members.clone()));
@@ -869,7 +880,15 @@ fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
     session.commit(&[1]);
     let stale = session.layer.filter_preview(first).expect("kept while stale");
     assert!(!session.layer.filter_fresh(stale), "the commit made it stale");
-    assert_eq!(Applied::read(&session.layer), applied, "the members read no state");
+    let now = session.layer.snapshot().clone();
+    let moved = members_of(7, 2, &now);
+    assert_eq!((&moved.work.positions, &moved.work.slots), (&members.work.positions, &members.work.slots));
+    assert!(moved.work.pieces != members.work.pieces && moved.work.stickers != members.work.stickers, "others came");
+    let applied = Applied::read(&session.layer);
+    assert_eq!(applied, Applied::Members(moved.clone()), "the places stay, and what is in them is read on the state");
+    let (objects, kept, sheet) = sheet_of(&moved);
+    assert_eq!(shown(&applied.show(&sheet).expect("a sheet filters").representation), kept);
+    assert!(objects.iter().all(|object| applied.keeps(object) == kept.contains(object)));
 
     // Overwriting `structure.layer` no longer breaks or retargets the applied durable definition.
     let args = json::object([("cell", Json::Int(7)), ("layer", Json::Int(3))]);
@@ -881,20 +900,20 @@ fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
     assert!(session.layer.filter_preview(first).is_none(), "the stale preview is dropped");
     assert_eq!(Applied::read(&session.layer), applied);
     shell_job(&host, &mut session, "filter.apply", json::object([("preview", reference)]));
-    assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 3)));
+    assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 3, &now)));
 
     // Reopening the session preserves the durable `filter-1` definition intact.
     let store = session.layer.store().clone();
     let mut reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).expect("reopens");
     serve(&mut reopened);
     assert_eq!(reopened.record("filter.apply"), session.layer.record("filter.apply"), "the record is durable");
-    assert_eq!(Applied::read(&reopened), Applied::Members(members_of(7, 3)));
+    assert_eq!(Applied::read(&reopened), Applied::Members(members_of(7, 3, &now)));
 
     // Undoing the second apply restores the first durable definition `(7, 2)`.
     let hint = session.layer.undo_hint(Direction::Undo).expect("the second apply");
     let undo = session.shell.invoke(&mut session.layer, "session.undo", json::object([("hint", hint.to_json())]));
     assert!(matches!(undo.expect("prepared").status, Status::Committed(_)));
-    assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 2)));
+    assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 2, &now)));
 }
 
 #[test]
@@ -907,7 +926,7 @@ fn durable_filter_survives_predicate_overwrite_and_reopen() {
 
     let (_, reference) = previewed(&host, &mut session, 7, 2);
     shell_job(&host, &mut session, "filter.apply", json::object([("preview", reference)]));
-    let expected = Applied::Members(members_of(7, 2));
+    let expected = Applied::Members(members_of(7, 2, session.layer.snapshot()));
     assert_eq!(Applied::read(&session.layer), expected);
 
     // Computing another predicate must not invalidate or retarget the applied filter.
@@ -985,86 +1004,186 @@ fn legacy_apply_never_retargets() {
     }
 }
 
+/// The exact model, which gives the names that a general filter is read with.
+fn exact() -> std::sync::Arc<c600_jumble::Context> {
+    static EXACT: std::sync::OnceLock<std::sync::Arc<c600_jumble::Context>> = std::sync::OnceLock::new();
+    let load = || std::sync::Arc::new(c600_jumble::Context::load(&assets()).expect("exact context"));
+    EXACT.get_or_init(load).clone()
+}
+
+/// What a host does at an open so that general filters are read and counted.
+fn serve_filters(layer: &mut CommandLayer) {
+    serve(layer);
+    layer.set_filter_context(exact()).unwrap();
+    layer.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(kernel_arc(), exact()).unwrap()));
+}
+
+/// Prepares `rules` as the filter editor does, counts them and applies them.
+fn apply_rules(session: &mut Session, rules: &[FilterRule], kind: FilterKind, generation: u64) {
+    let staged = session.layer.prepare_filter_rules(rules, None, kind, FilterComposition::Replace, generation).unwrap();
+    let args = json::object([("predicate", staged.to_json()), ("revision", session.layer.revision().to_json())]);
+    let asked = session.shell.invoke(&mut session.layer, FILTER_PREVIEW_ROW, args).unwrap();
+    let Status::Running(count) = asked.status else { panic!("{asked:?}") };
+    session.layer.take_program_job().unwrap();
+    let counted = session.layer.run_filter_preview(count).unwrap();
+    assert!(matches!(counted.status, Status::Completed(_)), "{counted:?}");
+    let named = session.layer.filter_preview(count).unwrap().reference();
+    let args = json::object([("preview", named.clone())]);
+    let asked = session.shell.invoke(&mut session.layer, FILTER_APPLY_ROW, args).unwrap();
+    let Status::Running(apply) = asked.status else { panic!("{asked:?}") };
+    session.layer.take_program_job().unwrap();
+    let block = String::from_utf8(named_word_block()).expect("utf8");
+    let records = BTreeMap::from([(FILTER_APPLY_RECORD.to_owned(), RecordValue { payload: named, provenance: block })]);
+    let output = JobOutput { value: Json::Null, views: Vec::new(), records };
+    let applied = session.layer.finish_program_job_with(apply, Ok(output)).unwrap();
+    assert!(matches!(applied.status, Status::Completed(_)), "{applied:?}");
+}
+
+/// A generator that takes the piece `piece` away from its home position in the solved state.
+fn moving(piece: i64) -> i64 {
+    let moves = |&generator: &i64| {
+        let after = derive(&[generator]).state;
+        kernel().positions(&after, &[piece]).unwrap()[0].position != Some(piece as usize)
+    };
+    (1..=1200).find(moves).expect("a generator that moves the piece")
+}
+
+/// The positions that a filter selects.
+struct Selected {
+    visible: BTreeSet<usize>,
+    work: BTreeSet<usize>,
+}
+
+/// Holds `applied` on `state` to the positions it selects, for every object that a filter can name. A slot is a place;
+/// a sticker, a piece and a certificate point's witness are what sits in a place now. The kernel's `positions` row says
+/// which that is.
+fn check_places_and_identities(applied: &Applied, state: &Snapshot, selected: &Selected, what: &str) {
+    let rows = rows(state);
+    let numbers = |homes: Vec<&Vec<i32>>| homes.into_iter().flatten().map(|&n| n as u32).collect::<BTreeSet<u32>>();
+    let answers: [(&BTreeSet<usize>, fn(&Applied, &ObjectId) -> bool, &str); 2] =
+        [(&selected.visible, Applied::keeps, "kept"), (&selected.work, Applied::eligible_work, "work")];
+    for (positions, answer, how) in answers {
+        let slots = numbers(positions.iter().map(|&position| &rows[position].home).collect());
+        let held: Vec<_> = rows.iter().filter(|row| row.position.is_some_and(|at| positions.contains(&at))).collect();
+        let pieces: BTreeSet<u32> = held.iter().map(|row| row.piece as u32).collect();
+        let stickers = numbers(held.iter().map(|row| &row.home).collect());
+        assert_eq!((pieces.len(), stickers.len()), (positions.len(), slots.len()), "{what}: {how}");
+        let elsewhere = pieces.iter().any(|&piece| !positions.contains(&(piece as usize)));
+        assert!(elsewhere, "{what}: nothing of what is {how} has moved, so the test shows nothing");
+        let asked = |object: fn(u32) -> ObjectId, count: usize| -> BTreeSet<u32> {
+            (0..count as u32).filter(|&number| answer(applied, &object(number))).collect()
+        };
+        let point = |witness| ObjectId::Point { witness, grip: 0, role: "witness".to_owned() };
+        for (kind, got, wanted) in [
+            ("slot", asked(ObjectId::Slot, SLOTS), &slots),
+            ("sticker", asked(ObjectId::Sticker, SLOTS), &stickers),
+            ("piece", asked(ObjectId::Piece, PIECES), &pieces),
+            ("certificate point", asked(point, PIECES), &pieces),
+        ] {
+            let differ = got.symmetric_difference(wanted).count();
+            assert_eq!(differ, 0, "{what}: {differ} answers for a {kind} are wrong, {how}");
+        }
+    }
+}
+
+/// F1 of the read of 3550408f: a membership is found by position, and the display names places and identities. After a
+/// move every kind of filter answers a slot from the positions it selects, and a sticker, a piece and a certificate
+/// point from the pieces that are in them now, live and after a reopen.
+#[test]
+fn a_filter_answers_a_slot_by_its_place_and_a_piece_by_its_identity() {
+    let mut session = session();
+    serve_filters(&mut session.layer);
+    let buffers = kernel().orbit_buffers(30).expect("orbit 30's buffers");
+    let layer: BTreeSet<usize> = kernel().layer_members(2, 1).unwrap().pieces.into_iter().collect();
+    let solved = rows(&kernel().solved());
+    let first = *layer.iter().find(|&&position| solved[position].orbit >= 0).expect("a moving piece");
+    let words = [vec![moving(first as i64)], vec![moving(buffers[0] as i64)], vec![5], vec![7], vec![11], vec![13]];
+    let in_layer = "layer(C3, L1)";
+    let (work, reference) = (FilterRule::work, FilterRule::reference);
+    let orbit: BTreeSet<usize> = solved.iter().filter(|row| row.orbit == 30).map(|row| row.piece).collect();
+    let only = |positions: BTreeSet<usize>| Selected { visible: positions.clone(), work: positions };
+
+    // What each filter selects on the state `now`, when it was applied on the state `then`.
+    type Selects<'a> = Box<dyn Fn(&Snapshot, &Snapshot) -> Selected + 'a>;
+    let cases: Vec<(&str, Vec<FilterRule>, FilterKind, bool, Selects)> = vec![
+        ("a layer filter", vec![work(in_layer)], FilterKind::Query, false, Box::new(|_, _| only(layer.clone()))),
+        (
+            "a state filter",
+            vec![work("unsolved & layer(C3, L1)")],
+            FilterKind::Query,
+            false,
+            Box::new(|_, now| {
+                let changed = |slot: &i32| now.labels()[*slot as usize] != *slot;
+                only(layer.iter().copied().filter(|&position| solved[position].home.iter().any(changed)).collect())
+            }),
+        ),
+        ("a frozen position filter", vec![work(in_layer)], FilterKind::Position, false, {
+            Box::new(|_, _| only(layer.clone()))
+        }),
+        ("a frozen identity filter", vec![work(in_layer)], FilterKind::Identity, false, {
+            Box::new(|then, now| {
+                let (then, now) = (rows(then), rows(now));
+                let captured = then.iter().filter(|row| layer.contains(&row.position.unwrap()));
+                only(captured.map(|row| now[row.piece].position.unwrap()).collect())
+            })
+        }),
+        (
+            "a reference rule",
+            vec![reference(in_layer), work("O30")],
+            FilterKind::Query,
+            false,
+            Box::new(|_, _| Selected {
+                visible: orbit.union(&layer).copied().collect(),
+                work: orbit.difference(&layer).copied().collect(),
+            }),
+        ),
+        ("the shown buffers", vec![work(in_layer)], FilterKind::Query, true, {
+            Box::new(|_, _| {
+                let visible: BTreeSet<usize> = layer.iter().chain(&buffers).copied().collect();
+                assert!(visible.len() > layer.len(), "a buffer is outside the layer");
+                Selected { visible, work: layer.clone() }
+            })
+        }),
+    ];
+    session.layer.set_working_orbit(Some(30)).unwrap();
+    for (at, ((what, rules, kind, shows_buffers, selects), word)) in cases.into_iter().zip(words).enumerate() {
+        let policy = FilterDisplayPolicy { show_reference_buffers: shows_buffers };
+        session.layer.set_filter_display_policy(policy);
+        apply_rules(&mut session, &rules, kind, at as u64 + 1);
+        let then = session.layer.snapshot().clone();
+        session.commit(&word);
+        let now = session.layer.snapshot().clone();
+        let selected = selects(&then, &now);
+        check_places_and_identities(&Applied::read(&session.layer), &now, &selected, what);
+        let store = session.layer.store().clone();
+        let mut reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
+        serve_filters(&mut reopened);
+        reopened.set_working_orbit(Some(30)).unwrap();
+        reopened.set_filter_display_policy(policy);
+        assert_eq!(Applied::read(&reopened), Applied::read(&session.layer), "{what}, after a reopen");
+    }
+}
+
 /// P5-09: check actual kept and work-eligible occurrences for `none`, a parenthesized layer, frozen identity and
 /// position singletons, and a live query after a move and reopen; for malformed, newer-version and wrong-model
 /// records, verify distinct `Unavailable`, `keeps == false`, `eligible_work == false`, and `show` returning the
 /// unfiltered view with `unavailable: Some(reason)` and unrestricted mechanical analysis.
 #[test]
 fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
-    use c600_command::{
-        FilterComposition, FilterKind, FilterRule, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW,
-        FILTER_PREVIEW_ROW,
-    };
-    use c600_jumble::Context;
-    use c600_tools::tool::named_word_block;
-
-    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("assets");
-    let exact = std::sync::Arc::new(Context::load(&assets).expect("exact context"));
-    let block = String::from_utf8(named_word_block()).expect("utf8");
-    let setup = |layer: &mut CommandLayer| {
-        serve(layer);
-        layer.set_filter_context(exact.clone()).unwrap();
-        layer.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(kernel_arc(), exact.clone()).unwrap()));
-    };
-    let apply_rules = |session: &mut Session, rules: &[FilterRule], kind: FilterKind, gen: u64| {
-        let cand = session.layer.prepare_filter_rules(rules, None, kind, FilterComposition::Replace, gen).unwrap();
-        let rev = session.layer.revision().to_json();
-        let r = session
-            .shell
-            .invoke(
-                &mut session.layer,
-                FILTER_PREVIEW_ROW,
-                json::object([("predicate", cand.to_json()), ("revision", rev)]),
-            )
-            .unwrap();
-        let Status::Running(pjob) = r.status else { panic!("{r:?}") };
-        session.layer.take_program_job().unwrap();
-        let pdone = session.layer.run_filter_preview(pjob).unwrap();
-        assert!(matches!(pdone.status, Status::Completed(_)), "{pdone:?}");
-        let pref = session.layer.filter_preview(pjob).unwrap().reference();
-        let r = session
-            .shell
-            .invoke(&mut session.layer, FILTER_APPLY_ROW, json::object([("preview", pref.clone())]))
-            .unwrap();
-        let Status::Running(ajob) = r.status else { panic!("{r:?}") };
-        session.layer.take_program_job().unwrap();
-        let mut records = BTreeMap::new();
-        records.insert(
-            FILTER_APPLY_RECORD.to_owned(),
-            c600_command::RecordValue { payload: pref, provenance: block.clone() },
-        );
-        let done = session
-            .layer
-            .finish_program_job_with(ajob, Ok(JobOutput { value: Json::Null, views: Vec::new(), records }))
-            .unwrap();
-        assert!(matches!(done.status, Status::Completed(_)), "{done:?}");
-    };
     let reopen_with_ctx = |layer: &CommandLayer| -> CommandLayer {
         let mut r =
             CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), layer.store().clone()).unwrap();
-        setup(&mut r);
+        serve_filters(&mut r);
         r
     };
-
-    // Find a generator that moves piece 1000 away from position 1000.
-    let moving_gen = (1i64..=1200)
-        .find(|&g| {
-            let rec = kernel().word(&[g]).unwrap();
-            match kernel().derive(&kernel().solved(), &rec, &kernel().protected_set(&[]).unwrap()).unwrap() {
-                c600_kernel::Derivation::Derived(d) => {
-                    kernel().positions(&d.state, &[1000]).unwrap()[0].position != Some(1000)
-                }
-                _ => false,
-            }
-        })
-        .expect("moving gen");
+    let moving_gen = moving(1000);
 
     // 1. `none` filter: keeps 0 occurrences, analysed set stays unrestricted.
     let mut s = session();
-    setup(&mut s.layer);
+    serve_filters(&mut s.layer);
     apply_rules(&mut s, &[FilterRule::work("none")], FilterKind::Query, 1);
     let applied_none = Applied::read(&s.layer);
-    let (_, _, sheet_sample) = sheet_of(&members_of(2, 1));
+    let (_, _, sheet_sample) = sheet_of(&members_of(2, 1, s.layer.snapshot()));
     let view_none = applied_none.show(&sheet_sample).unwrap();
     assert_eq!(view_none.unavailable, None);
     assert!(shown(&view_none.representation).is_empty(), "`none` must keep zero occurrences");
@@ -1074,21 +1193,28 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
 
     // 2. Parenthesized layer `(layer(C3, L1))`: resolves to exact layer (2, 1) members even without exact context!
     apply_rules(&mut s, &[FilterRule::work("(layer(C3, L1))")], FilterKind::Query, 2);
-    let expected_layer = members_of(2, 1);
+    let expected_layer = members_of(2, 1, s.layer.snapshot());
     assert_eq!(Applied::read(&s.layer), Applied::Members(expected_layer.clone()));
     let reopened_no_ctx =
         CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), s.layer.store().clone()).unwrap();
     assert_eq!(Applied::read(&reopened_no_ctx), Applied::Members(expected_layer));
 
-    // 3. Frozen Identity singleton (`O30.C3.bad` = piece 1000): after a move and reopen, follows piece 1000 to its NEW position!
+    // 3. Frozen Identity singleton (`O30.C3.bad` = piece 1000): after a move and a reopen it is still that piece, and
+    //    the slots are those of the position where the piece is now.
     apply_rules(&mut s, &[FilterRule::work("O30.C3.bad")], FilterKind::Identity, 3);
     s.commit(&[moving_gen]);
     let new_pos = kernel().positions(s.layer.snapshot(), &[1000]).unwrap()[0].position.unwrap() as u32;
     assert_ne!(new_pos, 1000);
     let reopened_id = reopen_with_ctx(&s.layer);
     let app_id = Applied::read(&reopened_id);
-    assert!(app_id.keeps(&ObjectId::Piece(new_pos)) && app_id.eligible_work(&ObjectId::Piece(new_pos)));
-    assert!(!app_id.keeps(&ObjectId::Piece(1000)) && !app_id.eligible_work(&ObjectId::Piece(1000)));
+    assert!(app_id.keeps(&ObjectId::Piece(1000)) && app_id.eligible_work(&ObjectId::Piece(1000)));
+    assert!(!app_id.keeps(&ObjectId::Piece(new_pos)) && !app_id.eligible_work(&ObjectId::Piece(new_pos)));
+    for (position, selected) in [(new_pos, true), (1000, false)] {
+        for slot in kernel().positions(&kernel().solved(), &[i64::from(position)]).unwrap()[0].home.clone() {
+            let slot = ObjectId::Slot(slot as u32);
+            assert_eq!((app_id.keeps(&slot), app_id.eligible_work(&slot)), (selected, selected), "{slot:?}");
+        }
+    }
 
     // 4. Live query (`O30.C3.bad` as Reference + `O30 & unsolved` as Work): survives reopen and distinguishes keeps vs eligible_work!
     apply_rules(
@@ -1099,23 +1225,28 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
     );
     let reopened_live = reopen_with_ctx(&s.layer);
     let app_live = Applied::read(&reopened_live);
-    // `new_pos` matched the Reference rule first -> visible (`keeps == true`), NOT eligible work (`eligible_work == false`).
-    assert!(app_live.keeps(&ObjectId::Piece(new_pos)));
-    assert!(!app_live.eligible_work(&ObjectId::Piece(new_pos)));
+    // The Reference rule selects `new_pos` first, where piece 1000 is: it is visible (`keeps == true`) and NOT eligible
+    // work (`eligible_work == false`).
+    let reference = ObjectId::Piece(1000);
+    assert!(app_live.keeps(&reference) && !app_live.eligible_work(&reference));
     let Applied::Members(live) = &app_live else { panic!("{app_live:?}") };
-    assert!(!live.work_pieces.is_empty() && live.work_pieces.is_subset(&live.pieces));
+    assert_eq!(
+        (&live.reference.positions, &live.reference.pieces),
+        (&BTreeSet::from([new_pos]), &BTreeSet::from([1000]))
+    );
+    assert!(!live.work.pieces.is_empty() && live.work.pieces.is_disjoint(&live.reference.pieces));
     // On a sheet the reference-only piece and its stickers are shown beside a piece of the work, neither of them is
     // eligible, and what is analysed is as it was.
-    let worked = *live.work_pieces.first().expect("a work position");
-    let stickers = live.slots.difference(&live.work_slots).map(|&slot| ObjectId::Sticker(slot));
-    let objects: Vec<ObjectId> =
-        [ObjectId::Piece(new_pos), ObjectId::Piece(worked)].into_iter().chain(stickers).collect();
+    let worked = *live.work.pieces.first().expect("a piece of the work");
+    let stickers = live.reference.stickers.iter().map(|&sticker| ObjectId::Sticker(sticker));
+    let objects: Vec<ObjectId> = [reference.clone(), ObjectId::Piece(worked)].into_iter().chain(stickers).collect();
     assert!(objects.len() > 2, "the piece has stickers");
-    let hidden = ObjectId::Piece((0..).find(|piece| !live.pieces.contains(piece)).expect("a hidden position"));
+    let hidden =
+        ObjectId::Piece((0..).find(|&piece| !app_live.keeps(&ObjectId::Piece(piece))).expect("a hidden piece"));
     let listed: Vec<_> = objects.iter().chain([&hidden]).enumerate().collect();
     let occurrences: Vec<_> =
         listed.iter().map(|(i, object)| occurrence(*i as u64 + 1, (*object).clone(), None)).collect();
-    let analysed = [ObjectId::Piece(new_pos), hidden.clone()];
+    let analysed = [reference.clone(), hidden.clone()];
     let sheet = Representation::layout(&header(1, &revision(1)), &analysed, Vec::new(), &occurrences).expect("a sheet");
     let view = app_live.show(&sheet).expect("the sheet filters");
     assert_eq!((view.unavailable, shown(&view.representation)), (None, objects.clone()));
@@ -1128,7 +1259,7 @@ fn p5_09_unavailable_keeps_no_work_and_general_definitions_resolve() {
     let bare = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).unwrap();
     let waiting = Applied::read(&bare);
     assert_eq!(waiting, Applied::Unavailable(Unavailable::AwaitingNames));
-    assert!(!waiting.keeps(&ObjectId::Piece(new_pos)) && !waiting.eligible_work(&ObjectId::Piece(worked)));
+    assert!(!waiting.keeps(&reference) && !waiting.eligible_work(&ObjectId::Piece(worked)));
     let view = waiting.show(&sheet).expect("shown as without a filter");
     assert_eq!((view.unavailable, view.representation), (Some(Unavailable::AwaitingNames), sheet));
 

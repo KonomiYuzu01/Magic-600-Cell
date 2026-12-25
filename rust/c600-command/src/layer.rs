@@ -1043,7 +1043,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     origins: BTreeMap<String, origins::RecordOrigin>,
     /// The filter previews of completed `filter.preview` jobs, by job, while they are fresh (KN0.9; draft). They are
     /// transient: a reopen keeps none.
-    filters: BTreeMap<u64, FilterPreview>,
+    filters: BTreeMap<u64, Arc<FilterPreview>>,
     /// The filter editor's preparations, the dynamic atoms, and what the filter rows' jobs carry (`layer/filters.rs`).
     filter_state: filters::FilterState,
     /// The newest completed `worksheet.compare` job and its comparison (draft). It is transient: a reopen keeps none.
@@ -2050,11 +2050,11 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The filter preview that completed `filter.preview` job `job` made, while the layer keeps it (KN0.9; draft): a
-    /// `FilterPreviewRef` names it by `job` and the epoch it was made in ([`FilterPreview::reference`]). The layer
-    /// keeps a filter preview while it is fresh and drops stale ones as it keeps a new one, so a missing preview and a
-    /// stale one are refused alike.
+    /// `FilterPreviewRef` names it by `job` and the epoch it was made in ([`FilterPreview::reference`]). As the layer
+    /// keeps a new one, it drops the stale ones, one of the same definition on the same basis, and those asked for first
+    /// when over eight are left. So a missing preview and a stale one are refused alike.
     pub fn filter_preview(&self, job: u64) -> Option<&FilterPreview> {
-        self.filters.get(&job)
+        self.filters.get(&job).map(Arc::as_ref)
     }
 
     /// The current filter-preview dependencies for a resolved filter's digest (KN0.9).
@@ -2086,8 +2086,9 @@ impl<S: Store> CommandLayer<S> {
     /// argument names must be one the layer keeps, made in the reference's epoch, and fresh
     /// ([`CommandLayer::filter_fresh`]), or the row is refused with `KN5:stale.filter_preview`. No other opening gives a
     /// filter's job the same ID, and no epoch comes back, so a reference from before a reopen names nothing. The gate
-    /// reads neither the word-preview slot nor a presentation. The layer checks it when it admits the job and again
-    /// when the job's output is published (KN0.9).
+    /// reads neither the word-preview slot nor a presentation. The layer checks it when it admits the job; when the
+    /// job's output is published, it checks the preview that the job was admitted with once more (KN0.9), which it may
+    /// have stopped keeping meanwhile.
     fn fresh_filter_gate(&self, row: &Row, args: &Value) -> Result<(), Error> {
         if !row.has_gate(FRESH_FILTER_PREVIEW) {
             return Ok(());
@@ -2095,7 +2096,12 @@ impl<S: Store> CommandLayer<S> {
         let named = row.arguments.iter().find(|(_, ty)| ty.as_str() == "FilterPreviewRef").map(|(name, _)| name);
         let reference = named.and_then(|name| filter::filter_preview_ref(args.get(name)?));
         let kept = reference.and_then(|(job, epoch)| self.filters.get(&job).filter(|f| f.deps.epoch == epoch));
-        let Some(f) = kept else {
+        self.check_filter_fresh(kept)
+    }
+
+    /// Refuses a filter preview that is missing or stale.
+    fn check_filter_fresh(&self, preview: Option<&Arc<FilterPreview>>) -> Result<(), Error> {
+        let Some(f) = preview else {
             let detail = "the filter preview the row names is not one the layer keeps";
             return Err(Error::new(code::STALE_FILTER_PREVIEW, detail));
         };
@@ -6159,15 +6165,16 @@ impl<S: Store> CommandLayer<S> {
     /// `session.undo` reaches for a row whose undo class is `workspace`, every language-defined workspace row's
     /// included, and never for a stored row whose undo class is `none`.
     ///
-    /// A `filter.preview` job ends only through its captured request ([`CommandLayer::finish_filter_preview`]). The
-    /// pinned entry's report of a count of the standing layer comes here by its job alone, which no other opening has,
-    /// and takes the same way; a report of a count that the filter editor asked for changes nothing here (`None`).
+    /// A `filter.preview` job ends only through its captured request ([`CommandLayer::finish_filter_preview`]). A report
+    /// that comes here names it by the job alone, which no other opening has, and takes the same way as an entry's
+    /// output. That is the pinned entry's report for a count of the standing layer. A count that the filter editor asked
+    /// for takes no entry's output, so it fails, and no such job is left running. A count that is still queued has no
+    /// report, and nothing changes (`None`).
     pub fn finish_program_job_with(&mut self, job: u64, result: Result<JobOutput, Error>) -> Option<Receipt> {
         if self.release_fenced(job) {
             return None;
         }
         if let Some(request) = self.filter_preview_request(job) {
-            request.independent_layer()?;
             let handle = request.handle();
             return self.finish_filter_preview(match result {
                 Ok(output) => handle.entry(output),
@@ -6194,8 +6201,8 @@ impl<S: Store> CommandLayer<S> {
     fn completed_program(&mut self, program: &ProgramJob, result: Result<JobOutput, Error>) -> Result<Status, Error> {
         let output = self.admit_output(program, result?)?;
         // The gate `fresh_filter_preview` must hold again when the output is published (KN0.9).
-        if let Some(row) = self.table.row(&program.row) {
-            self.fresh_filter_gate(row, &program.args)?;
+        if self.table.row(&program.row).is_some_and(|row| row.has_gate(FRESH_FILTER_PREVIEW)) {
+            self.check_filter_fresh(self.filter_state.applies.get(&program.job))?;
         }
         let kind = match program.kind {
             Kind::Query => CompletionKind::Query,

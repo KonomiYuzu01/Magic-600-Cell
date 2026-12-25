@@ -7,7 +7,8 @@
 //!   keeps all come from one pass over the 177,120 positions.
 //! - A position has the scope of the first rule that selects it. A named set is evaluated once, after the sets it uses.
 //! - Buffers shown for reference are added after the capture, so no stored filter holds one.
-//! - The membership of the applied filter ([`AppliedMembership`]) comes from the same functions.
+//! - The membership of the applied filter ([`AppliedMembership`]) comes from the same functions. A filter selects
+//!   positions; the membership also has the pieces that are in them on the same state ([`MemberSets`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -27,9 +28,10 @@ use crate::filter::{
 };
 use crate::receipt::{code, Error, ResultRef, Revision};
 
-/// One preparation in the filter editor. A draft that `filter.edit` stages keeps the stamp of what it was staged from;
-/// a preset, a loaded filter and a draft that an undo, a redo or a reopen gives back get a new one. A newer stamp
-/// retires everything older ones asked for. No record holds a stamp.
+/// One preparation in the filter editor. A draft that `filter.edit` stages keeps the stamp of what it was staged from. A
+/// preset, a loaded filter and a staged layer predicate get theirs when they are asked for, and a draft that an undo, a
+/// redo or a reopen gives back when it comes back. A newer stamp in force retires everything older ones asked for. No
+/// record holds a stamp.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorStamp {
     /// The stamp's number in this opening.
@@ -388,21 +390,32 @@ impl FilterPreview {
     }
 }
 
-/// Resolved membership of an applied filter on the current state: work-eligible and reference-only sets (P5-09).
+/// What a filter selects on one state, by place and by identity. Positions and slots are places. Pieces and stickers are
+/// what is in those places on that state, each named by its home, as the display names them. After a move a piece is in
+/// another position than its own, so neither kind may be read for the other. There are as many pieces as positions and
+/// as many stickers as slots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MemberSets {
+    /// The selected positions (`0..PIECES`).
+    pub positions: BTreeSet<u32>,
+    /// The slots of `positions` (`0..SLOTS`).
+    pub slots: BTreeSet<u32>,
+    /// The pieces that are in `positions` (`0..PIECES`).
+    pub pieces: BTreeSet<u32>,
+    /// The stickers that are in `slots`, those of `pieces` (`0..SLOTS`).
+    pub stickers: BTreeSet<u32>,
+}
+
+/// Resolved membership of an applied filter on the current state (P5-09). What it shows is both sets together; no
+/// position is in both.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedMembership {
     /// Single-layer `(cell, layer)` metadata when the filter is a single canonical work-layer predicate.
     pub layer: Option<(u32, u32)>,
-    /// Interactive work-eligible positions (`0..PIECES`).
-    pub work_pieces: BTreeSet<u32>,
-    /// Reference-only (visible, non-interactive) positions (`0..PIECES`).
-    pub reference_pieces: BTreeSet<u32>,
-    /// Visible positions (`work_pieces ∪ reference_pieces`).
-    pub visible_pieces: BTreeSet<u32>,
-    /// Home slots of `work_pieces`.
-    pub work_slots: BTreeSet<u32>,
-    /// Home slots of `visible_pieces`.
-    pub visible_slots: BTreeSet<u32>,
+    /// What counts as interactive eligible work.
+    pub work: MemberSets,
+    /// What is shown for reference only.
+    pub reference: MemberSets,
 }
 
 /// The counting interface the host installs on `CommandLayer` (`set_filter_evaluator`). It says where and when a
@@ -641,7 +654,7 @@ impl FilterTables<'_> {
         .sound()
     }
 
-    /// The membership of an applied definition on the captured inputs, with the buffers shown beside it.
+    /// The membership of an applied definition on the captured inputs, with the buffers shown beside it for reference.
     pub(super) fn membership(
         &self,
         definition: &StoredFilter,
@@ -650,21 +663,21 @@ impl FilterTables<'_> {
         let sets = self.named_sets(inputs)?;
         let scopes = self.scopes(definition, &inputs.situation(&sets))?;
         let shown = self.shown_buffers(&scopes, inputs);
-        let positions = |wanted: &dyn Fn(usize) -> bool| -> BTreeSet<u32> {
-            (0..PIECES).filter(|&position| wanted(position)).map(|position| position as u32).collect()
+        let (occupants, labels) = (self.homes.occupants(&inputs.snapshot)?, inputs.snapshot.labels());
+        let members = |wanted: &dyn Fn(usize) -> bool| {
+            let positions: Vec<usize> = (0..PIECES).filter(|&position| wanted(position)).collect();
+            let slots = || positions.iter().flat_map(|&position| self.homes.of(position)).copied();
+            MemberSets {
+                positions: positions.iter().map(|&position| position as u32).collect(),
+                slots: slots().collect(),
+                pieces: positions.iter().map(|&position| occupants[position] as u32).collect(),
+                stickers: slots().map(|slot| labels[slot as usize] as u32).collect(),
+            }
         };
-        let slots = |positions: &BTreeSet<u32>| -> BTreeSet<u32> {
-            positions.iter().flat_map(|&position| self.homes.of(position as usize)).copied().collect()
-        };
-        let work_pieces = positions(&|p| scopes[p] == Some(RuleScope::Work));
-        let visible_pieces = positions(&|p| scopes[p].is_some() || shown.contains(&p));
         Ok(AppliedMembership {
             layer: definition.as_layer_predicate(),
-            reference_pieces: visible_pieces.difference(&work_pieces).copied().collect(),
-            work_slots: slots(&work_pieces),
-            visible_slots: slots(&visible_pieces),
-            work_pieces,
-            visible_pieces,
+            work: members(&|p| scopes[p] == Some(RuleScope::Work)),
+            reference: members(&|p| scopes[p] == Some(RuleScope::Reference) || shown.contains(&p)),
         })
     }
 }
