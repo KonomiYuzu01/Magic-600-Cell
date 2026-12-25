@@ -180,8 +180,10 @@ class Fixtures(unittest.TestCase):
                          {name: hashlib.sha256(log).hexdigest() for name, log in files.items()})
         self.assertEqual(sorted(path.name for path in folder.iterdir()), ["files", "session"], "no solve that made them is left")
         operands = {name: spec["value"] for name, spec in BY_TASK["M10"]["operands"].items() if spec["given_by"] == "fixture"}
-        self.assertEqual(set(operands.values()), set(files))
-        damaged, good = files[operands["damaged"]], files[operands["good"]]
+        # In the program a file's name begins with the name of the folder that the solver opened.
+        logs = {f"files/{name}": log for name, log in files.items()}
+        self.assertEqual(set(operands.values()), set(logs))
+        damaged, good = logs[operands["damaged"]], logs[operands["good"]]
         self.assertEqual((len(damaged), sum(one != other for one, other in zip(damaged, good))), (len(good), 1))
         bad, record = json.loads(damaged), json.loads(good)
         states = [log["payload"]["log"]["saved"]["state"].pop("sha256") for log in (bad, record)]
