@@ -1,24 +1,27 @@
-//! The applied filter's display (LP3 plan, C6): the layer predicate that `filter.apply` applied, resolved on the
-//! command layer to the members of its layer, and a representation's layout filtered to them (LB4.4).
+//! The applied filter's display (LP3 plan, C6; K2 P5 A1): the applied filter in `filter.apply`, resolved on the
+//! command layer to its members, and a representation's layout filtered to them (LB4.4).
 //!
-//! The display reads, in this order, and computes nothing else:
-//!
-//! 1. the record `filter.apply`, the `FilterPreviewRef` the tool's `apply_filter` wrote: the epoch and job of the
-//!    filter preview the solver applied. With no such record no filter applies.
-//! 2. The filter preview the layer keeps for that job (`CommandLayer::filter_preview`), made in the current epoch.
-//! 3. The records its resolved filter read, each still at the version and content digest the preview read them at,
-//!    among them the record `structure.layer` that the tool's `layer_predicate` wrote: a cell and a layer.
-//! 4. The members of that layer: LP2's `CommandLayer::layer_members`, the positions that `filter.preview` counts and
-//!    their home slots, which read no state and refuse with Jumble on.
+//! 1. With no record `filter.apply`, no filter applies ([`Applied::None`]).
+//! 2. A versioned `filter-1` [`StoredFilter`] resolves directly from the durable record after checking its format
+//!    version and model identity, surviving predicate overwrites, newer previews, undo/redo and session reopen.
+//! 3. An exact legacy two-field record `{"epoch": {"int": "..."}, "job": {"int": "..."}}` resolves only while its
+//!    original preview and predicate reads still stand in the current epoch, and never reconstructs from the latest
+//!    `structure.layer`. Otherwise the record is preserved and [`Unavailable`] reports the specific reason.
+//! 4. Unknown versions, malformed payloads and incompatible models report [`Unavailable`], never an empty or
+//!    show-everything filter.
 //!
 //! [`Applied::show`] then gives the representation with the occurrences [`Applied::keeps`] accepts
 //! ([`Representation::filtered`]): its layout, instances and source map are rebuilt, and its analysed set stays as it
-//! was (LB4.4, CT-LB4-03). An applied filter the display cannot resolve leaves the layout unfiltered and says why
-//! ([`Unavailable`]). The drafts this module takes are in the crate documentation.
+//! was (LB4.4, CT-LB4-03).
 
 use std::collections::BTreeSet;
 
-use c600_command::{CommandLayer, RecordRead, RecordValue, Store};
+use c600_command::{
+    decode_legacy_apply_ref, decode_legacy_layer_predicate, CommandLayer, RecordRead, Store, StoredFilter,
+    StoredFilterError,
+};
+#[cfg(test)]
+use c600_command::RecordValue;
 use c600_display::plan::ObjectId;
 
 use crate::layout::{LayoutError, Representation};
@@ -40,19 +43,24 @@ pub struct Members {
     pub slots: BTreeSet<u32>,
 }
 
-/// Why the display does not show an applied filter. The layout is then shown unfiltered.
+/// Why the display does not show an applied filter. The layout is then shown unfiltered and the record is preserved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unavailable {
-    /// The record `filter.apply`, or the predicate's record, holds no value of the form the tool's entries write, or
-    /// the applied filter read no record `structure.layer`.
+    /// The record `filter.apply`, or the legacy predicate's record, holds a malformed value.
     Form,
-    /// The applied filter preview was made in another engine epoch: the session has been reopened since, and a reopen
-    /// keeps no filter preview.
+    /// The stored filter names an unknown format version.
+    UnknownVersion(String),
+    /// The stored filter belongs to another model.
+    OtherModel,
+    /// The stored filter is valid but is not a single-layer predicate this display projects.
+    UnsupportedDefinition,
+    /// A legacy applied filter preview was made in another engine epoch: the session has been reopened since, and a
+    /// reopen keeps no filter preview.
     OtherEpoch,
-    /// The layer no longer keeps the applied filter preview: it went stale, and the layer dropped it when it kept a
-    /// newer one.
+    /// A legacy applied filter preview is no longer kept by the layer: it went stale and was dropped when a newer
+    /// preview was kept.
     NotKept,
-    /// A record the applied filter read has been written since the filter preview read it.
+    /// A record a legacy applied filter read has been written since the filter preview read it.
     PredicateWritten,
     /// The command layer refused the members with this code, one of `CommandLayer::layer_members`' refusals: with
     /// Jumble on, `KN5:input.retained_tool_needs_jumble_off`, and for a cell or a layer that names none,
@@ -106,37 +114,53 @@ impl Applied {
     }
 }
 
-/// Steps 1 to 4 of the module documentation.
+/// Resolves `filter.apply`: durable `filter-1` definitions directly, or exact legacy `{epoch, job}` references only
+/// while their original preview and reads stand.
 fn resolve<S: Store>(layer: &CommandLayer<S>) -> Result<Option<Members>, Unavailable> {
     let Some(applied) = layer.record(APPLIED_RECORD) else { return Ok(None) };
-    let [epoch, job] = naturals(applied, ["epoch", "job"]).ok_or(Unavailable::Form)?;
-    if epoch != layer.revision().epoch {
-        return Err(Unavailable::OtherEpoch);
+    if let Some((epoch, job)) = decode_legacy_apply_ref(&applied.payload) {
+        if epoch != layer.revision().epoch {
+            return Err(Unavailable::OtherEpoch);
+        }
+        let preview =
+            layer.filter_preview(job).filter(|preview| preview.deps.epoch == epoch).ok_or(Unavailable::NotKept)?;
+        let reads = &preview.resolved.reads;
+        if reads.iter().any(|read| RecordRead::of(&read.record, layer.records().get(&read.record)) != *read) {
+            return Err(Unavailable::PredicateWritten);
+        }
+        if !reads.iter().any(|read| read.record == PREDICATE_RECORD) {
+            return Err(Unavailable::Form);
+        }
+        let predicate = layer.record(PREDICATE_RECORD).ok_or(Unavailable::Form)?;
+        let (cell, named) = decode_legacy_layer_predicate(&predicate.payload).ok_or(Unavailable::Form)?;
+        return layer_members(layer, cell, named).map(Some);
     }
-    let preview =
-        layer.filter_preview(job).filter(|preview| preview.deps.epoch == epoch).ok_or(Unavailable::NotKept)?;
-    let reads = &preview.resolved.reads;
-    if reads.iter().any(|read| RecordRead::of(&read.record, layer.records().get(&read.record)) != *read) {
-        return Err(Unavailable::PredicateWritten);
-    }
-    if !reads.iter().any(|read| read.record == PREDICATE_RECORD) {
-        return Err(Unavailable::Form);
-    }
-    let predicate = layer.record(PREDICATE_RECORD).ok_or(Unavailable::Form)?;
-    let [cell, named] = naturals(predicate, ["cell", "layer"]).ok_or(Unavailable::Form)?;
-    let whole = |n: u64| i64::try_from(n).map_err(|_| Unavailable::Form);
-    let members = layer.layer_members(whole(cell)?, whole(named)?).map_err(|error| Unavailable::Refused(error.code))?;
+    let stored = match StoredFilter::from_payload_for_model(&applied.payload, &layer.revision().identity) {
+        Ok(stored) => stored,
+        Err(StoredFilterError::UnknownVersion(version)) => return Err(Unavailable::UnknownVersion(version)),
+        Err(StoredFilterError::WrongModel { .. }) => return Err(Unavailable::OtherModel),
+        Err(StoredFilterError::Malformed(_)) => return Err(Unavailable::Form),
+    };
+    let (cell, named) = stored.as_layer_predicate().ok_or(Unavailable::UnsupportedDefinition)?;
+    layer_members(layer, cell, named).map(Some)
+}
+
+fn layer_members<S: Store>(layer: &CommandLayer<S>, cell: u32, named: u32) -> Result<Members, Unavailable> {
+    let members = layer
+        .layer_members(i64::from(cell), i64::from(named))
+        .map_err(|error| Unavailable::Refused(error.code))?;
     let narrow = |items: &[usize]| items.iter().map(|&n| n as u32).collect();
-    Ok(Some(Members {
+    Ok(Members {
         cell: members.cell as u32,
         layer: members.layer as u32,
         pieces: narrow(&members.pieces),
         slots: narrow(&members.slots),
-    }))
+    })
 }
 
 /// The two natural fields of a record whose payload is a record of exactly those fields, each in the canonical form
 /// the tool's entries write, `{"int": "n"}` with `n` in decimal digits without a sign or a leading zero.
+#[cfg(test)]
 fn naturals(record: &RecordValue, keys: [&str; 2]) -> Option<[u64; 2]> {
     (record.payload.as_object()?.len() == keys.len()).then_some(())?;
     let natural = |key: &str| -> Option<u64> {

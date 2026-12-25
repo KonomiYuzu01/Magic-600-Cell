@@ -42,8 +42,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use c600_command::{
     code, saved_set_record, ActionHint, Caller, CommandLayer, Completion, Direction, Error, Invocation, JobOutput,
-    Kind, Overlay, ProgramJob, Receipt, RecordValue, RecordWrite, ResultRef, Revision, SavedSet, Secret, Status, Table,
-    Transaction, TransactionKind, UndoClass,
+    Kind, Overlay, ProgramJob, Receipt, RecordValue, RecordWrite, ResultRef, Revision, SavedSet, Secret, Status,
+    StoredFilter, Table, Transaction, TransactionKind, UndoClass,
 };
 use c600_digest::sha256;
 use c600_display::plan::ObjectId;
@@ -340,8 +340,15 @@ fn expected(row: &str, preview: (u64, u64)) -> (Vec<Json>, Option<Json>) {
 
 /// What the layer writes for a row's output at the job's revision and the digest its result reference carries: the
 /// output's records and digest, except that `set.save` writes the saved set's own record `set/<name>` and carries the
-/// exact set's digest (`c600_command::sets`).
+/// exact set's digest (`c600_command::sets`), and `filter.apply` publishes the durable versioned `filter-1` definition
+/// under `filter.apply` and carries its durable digest (`c600_command::filter`).
 fn written(row: &str, output: &JobOutput, revision: &Revision) -> (String, Vec<RecordWrite>) {
+    if row == "filter.apply" {
+        let entry = &output.records["filter.apply"];
+        let def = StoredFilter::from_legacy_layer(&revision.identity, 7, 2);
+        let value = RecordValue { payload: def.to_payload(), provenance: entry.provenance.clone() };
+        return (def.digest(), vec![RecordWrite { name: "filter.apply".to_owned(), value: Some(value) }]);
+    }
     if row != "set.save" {
         let write =
             |(name, value): (&String, &RecordValue)| RecordWrite { name: name.clone(), value: Some(value.clone()) };
@@ -832,16 +839,8 @@ fn shown(representation: &Representation) -> Vec<ObjectId> {
     representation.occurrences().expect("a sheet").into_iter().map(|occurrence| occurrence.object).collect()
 }
 
-/// The applied filter's display (`c600_repr::applied`) on the records the tool's own entries write through the command
-/// route. With no record `filter.apply` no filter applies. Once `apply_filter` applied the filter preview of the layer
-/// predicate (7, 2), the display reads LP2's members of that layer, and a sheet shows its member slot, sticker, piece
-/// and certificate point and nothing else, beside the analysed set it was given (LB4.4). A commit leaves the preview
-/// stale but kept, and the display as it was: the members read no state. A new write of the predicate's record makes
-/// the filter unavailable, and the display shows the sheet unfiltered. A filter preview of another predicate then
-/// replaces the stale one, so the applied filter is not kept, until the new preview is applied. A reopen keeps the
-/// record and no filter preview, and an undo of the second apply brings back the reference to the dropped preview.
-/// A read changes nothing. The members' refusal with Jumble on (`Unavailable::Refused`) is not run here: these tests
-/// set up no session with Jumble on. Covers no conformance ID.
+/// The applied filter's display (`c600_repr::applied`) on the durable `filter-1` definition published by `filter.apply`:
+/// survives commits, predicate overwrites, newer previews, reopen, and workspace undo/redo without mutating state.
 #[test]
 fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
     let host = ToolHost::new();
@@ -867,28 +866,119 @@ fn the_display_applies_the_applied_filter_while_the_layer_keeps_its_preview() {
     assert!(!session.layer.filter_fresh(stale), "the commit made it stale");
     assert_eq!(Applied::read(&session.layer), applied, "the members read no state");
 
+    // Overwriting `structure.layer` no longer breaks or retargets the applied durable definition.
     let args = json::object([("cell", Json::Int(7)), ("layer", Json::Int(3))]);
     shell_job(&host, &mut session, "structure.layer", args);
-    let written = Applied::read(&session.layer);
-    assert_eq!(written, Applied::Unavailable(Unavailable::PredicateWritten));
-    let unfiltered = written.show(&sheet).expect("unfiltered");
-    assert!(objects.iter().all(|object| written.keeps(object)), "an unavailable filter keeps every occurrence");
-    assert_eq!((&unfiltered, shown(&unfiltered)), (&sheet, objects));
+    assert_eq!(Applied::read(&session.layer), applied);
 
+    // Computing a newer preview drops the stale one, yet the durable applied filter stays valid.
     let (_, reference) = previewed(&host, &mut session, 7, 3);
     assert!(session.layer.filter_preview(first).is_none(), "the stale preview is dropped");
-    assert_eq!(Applied::read(&session.layer), Applied::Unavailable(Unavailable::NotKept));
+    assert_eq!(Applied::read(&session.layer), applied);
     shell_job(&host, &mut session, "filter.apply", json::object([("preview", reference)]));
     assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 3)));
 
+    // Reopening the session preserves the durable `filter-1` definition intact.
     let store = session.layer.store().clone();
     let mut reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).expect("reopens");
     serve(&mut reopened);
     assert_eq!(reopened.record("filter.apply"), session.layer.record("filter.apply"), "the record is durable");
-    assert_eq!(Applied::read(&reopened), Applied::Unavailable(Unavailable::OtherEpoch));
+    assert_eq!(Applied::read(&reopened), Applied::Members(members_of(7, 3)));
 
+    // Undoing the second apply restores the first durable definition `(7, 2)`.
     let hint = session.layer.undo_hint(Direction::Undo).expect("the second apply");
     let undo = session.shell.invoke(&mut session.layer, "session.undo", json::object([("hint", hint.to_json())]));
     assert!(matches!(undo.expect("prepared").status, Status::Committed(_)));
-    assert_eq!(Applied::read(&session.layer), Applied::Unavailable(Unavailable::NotKept));
+    assert_eq!(Applied::read(&session.layer), Applied::Members(members_of(7, 2)));
+}
+
+#[test]
+fn durable_filter_survives_predicate_overwrite_and_reopen() {
+    let host = ToolHost::new();
+    let mut session = session();
+    serve(&mut session.layer);
+    let initial_digest = session.layer.snapshot().digest().to_owned();
+    let initial_protected = session.layer.protected().orbits().to_vec();
+
+    let (_, reference) = previewed(&host, &mut session, 7, 2);
+    shell_job(&host, &mut session, "filter.apply", json::object([("preview", reference)]));
+    let expected = Applied::Members(members_of(7, 2));
+    assert_eq!(Applied::read(&session.layer), expected);
+
+    // Computing another predicate must not invalidate or retarget the applied filter.
+    let args = json::object([("cell", Json::Int(7)), ("layer", Json::Int(3))]);
+    shell_job(&host, &mut session, "structure.layer", args);
+    assert_eq!(Applied::read(&session.layer), expected);
+
+    // Reopening the session must still restore the applied filter.
+    let store = session.layer.store().clone();
+    let mut reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).expect("reopens");
+    serve(&mut reopened);
+    assert_eq!(Applied::read(&reopened), expected);
+    assert_eq!(reopened.snapshot().digest(), initial_digest);
+    assert_eq!(reopened.protected().orbits(), initial_protected.as_slice());
+}
+
+/// A1 rule 3: an exact legacy `{"epoch":{"int":"..."},"job":{"int":"..."}}` record in `filter.apply` is preserved,
+/// reports its specific unavailable reason after reopen (`OtherEpoch`), never reconstructs from the latest
+/// `structure.layer`, and unknown-version / wrong-model / malformed records are always `Unavailable` (never `None` or
+/// show-everything).
+#[test]
+fn legacy_apply_never_retargets() {
+    let host = ToolHost::new();
+    let mut session = session();
+    serve(&mut session.layer);
+    let (preview_job, reference) = previewed(&host, &mut session, 7, 2);
+    let applied_epoch = session.layer.revision().epoch;
+    shell_job(&host, &mut session, "filter.apply", json::object([("preview", reference)]));
+
+    // Rewrite the stored journal's `filter.apply` payload to the exact legacy two-field form as older sessions wrote it.
+    let mut legacy_store = session.layer.store().clone();
+    let legacy_payload = json::object([("epoch", int(applied_epoch)), ("job", int(preview_job))]);
+    let last = legacy_store.log.last_mut().expect("apply transaction");
+    assert_eq!(last.row, "filter.apply");
+    last.records[0].value.as_mut().expect("value").payload = legacy_payload.clone();
+
+    let mut reopened =
+        CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), legacy_store).expect("reopens");
+    serve(&mut reopened);
+    // Record is preserved, and display reports OtherEpoch — never reconstructing from `structure.layer` `(7, 2)`.
+    assert_eq!(reopened.record("filter.apply").map(|r| &r.payload), Some(&legacy_payload));
+    assert_eq!(Applied::read(&reopened), Applied::Unavailable(Unavailable::OtherEpoch));
+
+    // Computing a newer `structure.layer` `(7, 3)` and a new preview must never retarget the legacy apply.
+    let mut reopened_session = Session {
+        layer: reopened,
+        shell: c600_command::Shell::new(Secret::fixed(SECRET), "shell"),
+        frames: c600_command::HeadlessFrames::new(),
+    };
+    let (_, _) = previewed(&host, &mut reopened_session, 7, 3);
+    assert_eq!(reopened_session.layer.record("filter.apply").map(|r| &r.payload), Some(&legacy_payload));
+    assert_eq!(Applied::read(&reopened_session.layer), Applied::Unavailable(Unavailable::OtherEpoch));
+
+    // Also verify unknown version, wrong model, and malformed payloads are always `Unavailable` (never `None` or all).
+    let bad_cases: Vec<(Json, Unavailable)> = vec![
+        (
+            json::object([
+                ("bindings", Json::Array(Vec::new())),
+                ("format", text("filter-99")),
+                ("kind", text("query")),
+                ("model", text(&session.layer.revision().identity)),
+                ("rules", Json::Array(vec![json::object([("scope", text("work")), ("text", text("O30"))])])),
+            ]),
+            Unavailable::UnknownVersion("filter-99".to_owned()),
+        ),
+        (
+            StoredFilter::from_legacy_layer(&"0".repeat(64), 7, 2).to_payload(),
+            Unavailable::OtherModel,
+        ),
+        (json::object([("broken", Json::Bool(true))]), Unavailable::Form),
+    ];
+    for (bad_payload, expected_reason) in bad_cases {
+        let mut store = session.layer.store().clone();
+        store.log.last_mut().unwrap().records[0].value.as_mut().unwrap().payload = bad_payload.clone();
+        let reopened = CommandLayer::open(kernel_arc(), Table::h08(), Secret::fixed(SECRET), store).expect("reopens");
+        assert_eq!(reopened.record("filter.apply").map(|r| &r.payload), Some(&bad_payload));
+        assert_eq!(Applied::read(&reopened), Applied::Unavailable(expected_reason));
+    }
 }

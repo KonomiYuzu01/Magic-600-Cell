@@ -737,3 +737,998 @@ fn an_applied_filter_and_its_undo_journal_their_records() {
     empty.insert("records".into(), undo.to_json().get("records").unwrap().clone());
     assert_eq!(Transaction::from_json(&Value::Object(empty)), None, "a workspace completion with a write of no value");
 }
+
+// =====================================================================================================================
+// K2 P5 (A1, A2, A3): stored versioned filter, candidate preparation, frozen filter rows, and capture-before-dispatch
+// =====================================================================================================================
+
+mod p5 {
+    use std::sync::{Arc, Barrier, OnceLock};
+    use std::thread;
+
+    use c600_command::{
+        code, decode_legacy_layer_predicate, draft_args, legacy_layer_text, saved_filter_record, saved_set_record,
+        CanonicalObjectRef, CommandLayer, Completion, CompletionKind, CountPair, Direction, FilterBinding,
+        FilterComposition, FilterDisplayPolicy, FilterEvaluator, FilterKind, FilterRef, FilterRule, HeadlessFrames,
+        JobOutput, Kind, MemoryStore, Object, Overlay, Receipt, RecordValue, RuleScope, SavedFilter, SavedSet, Secret,
+        Shell, Status, StoredFilter, StoredFilterError, SyncFilterEvaluator, Table, FILTER_APPLY_RECORD,
+        FILTER_APPLY_ROW, FILTER_DRAFT_RECORD, FILTER_EDIT_ROW, FILTER_LOAD_ROW, FILTER_PRESET_ROW, FILTER_PREVIEW_ROW,
+        FILTER_SAVE_ROW, RECORD_ROW, SET_SAVE_RECORD, SET_SAVE_ROW, STRUCTURE_LAYER_ROW,
+    };
+    use c600_jumble::Context;
+    use c600_kernel::json::{self, Value};
+
+    use super::{kernel, repository, word, Reader, SECRET};
+
+    fn exact() -> Arc<Context> {
+        static CONTEXT: OnceLock<Arc<Context>> = OnceLock::new();
+        CONTEXT
+            .get_or_init(|| Arc::new(Context::load(&repository().join("assets")).expect("exact context loads")))
+            .clone()
+    }
+
+    fn text(s: &str) -> Value {
+        Value::String(s.to_owned())
+    }
+
+    fn int_val(n: u64) -> Value {
+        json::object([("int", Value::String(n.to_string()))])
+    }
+
+    fn overlay(entry: &str) -> Overlay {
+        Overlay { module: "tools/representations".into(), entry: entry.into() }
+    }
+
+    fn serve_all(layer: &mut CommandLayer) {
+        for (row, entry) in [
+            (STRUCTURE_LAYER_ROW, "layer_predicate"),
+            (SET_SAVE_ROW, "save_set"),
+            (FILTER_EDIT_ROW, "edit_filter"),
+            (FILTER_PRESET_ROW, "preset_filter"),
+            (FILTER_LOAD_ROW, "load_filter"),
+            (FILTER_SAVE_ROW, "save_filter"),
+            (FILTER_PREVIEW_ROW, "filter_counts"),
+            (FILTER_APPLY_ROW, "apply_filter"),
+        ] {
+            layer.serve_row(row, overlay(entry)).unwrap();
+        }
+        layer.register_overlay("tool.other", Kind::Workspace, &[], overlay("other")).unwrap();
+    }
+
+    fn out_record(name: &str, payload: Value) -> JobOutput {
+        JobOutput {
+            value: Value::Null,
+            views: Vec::new(),
+            records: [(name.to_owned(), RecordValue { payload, provenance: "block".to_owned() })]
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    struct P5Fixture {
+        layer: CommandLayer,
+        shell: Shell,
+        frames: HeadlessFrames,
+        evaluator: Arc<SyncFilterEvaluator>,
+    }
+
+    fn p5_fixture() -> P5Fixture {
+        let k = kernel();
+        let ctx = exact();
+        let (start, protected) = (k.solved(), k.protected_set(&[]).unwrap());
+        let mut layer = CommandLayer::new(
+            k.clone(),
+            Table::h08().with_drafts(),
+            Secret::fixed(SECRET),
+            MemoryStore::default(),
+            "s-p5",
+            start,
+            protected,
+        );
+        layer.set_provenance(Box::new(Reader));
+        layer.set_filter_context(ctx.clone()).unwrap();
+        let eval = Arc::new(SyncFilterEvaluator::new(k, ctx).unwrap());
+        layer.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(kernel(), exact()).unwrap()));
+        serve_all(&mut layer);
+        P5Fixture {
+            layer,
+            shell: Shell::new(Secret::fixed(SECRET), "shell"),
+            frames: HeadlessFrames::new(),
+            evaluator: eval,
+        }
+    }
+
+    fn reopen_p5(layer: &CommandLayer) -> CommandLayer {
+        let store = layer.store().clone();
+        let mut reopened =
+            CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        reopened.set_provenance(Box::new(Reader));
+        reopened.set_filter_context(exact()).unwrap();
+        reopened.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(kernel(), exact()).unwrap()));
+        serve_all(&mut reopened);
+        reopened
+    }
+
+    impl P5Fixture {
+        fn mechanics(&self) -> (String, Vec<usize>) {
+            (self.layer.snapshot().digest().to_owned(), self.layer.protected().orbits().to_vec())
+        }
+
+        fn run_preview(&mut self, predicate: Value) -> (u64, Receipt) {
+            let args = json::object([("predicate", predicate), ("revision", self.layer.revision().to_json())]);
+            let r = self.shell.invoke(&mut self.layer, FILTER_PREVIEW_ROW, args).unwrap();
+            let Status::Running(job) = r.status else { return (0, r) };
+            assert_eq!(self.layer.take_program_job().map(|j| j.job), Some(job));
+            let done = self.layer.run_filter_preview(job).unwrap();
+            (job, done)
+        }
+
+        fn apply_preview(&mut self, preview_ref: Value) -> Receipt {
+            let r = self
+                .shell
+                .invoke(&mut self.layer, FILTER_APPLY_ROW, json::object([("preview", preview_ref.clone())]))
+                .unwrap();
+            let Status::Running(job) = r.status else { return r };
+            assert_eq!(self.layer.take_program_job().map(|j| j.job), Some(job));
+            self.layer
+                .finish_program_job_with(job, Ok(out_record(FILTER_APPLY_RECORD, preview_ref)))
+                .unwrap()
+        }
+
+        fn save_set(&mut self, kind: &str, name: &str, members: &[u64], replace: bool) -> Receipt {
+            let mut fields = json::object([
+                ("kind", text(kind)),
+                ("members", Value::Array(members.iter().map(|&m| Value::Int(m as i64)).collect())),
+                ("name", text(name)),
+            ]);
+            if replace {
+                if let Value::Object(map) = &mut fields {
+                    map.insert("replace".into(), Value::Bool(true));
+                }
+            }
+            let r = self.shell.invoke(&mut self.layer, SET_SAVE_ROW, fields).unwrap();
+            let Status::Running(job) = r.status else { return r };
+            assert_eq!(self.layer.take_program_job().map(|j| j.job), Some(job));
+            let entry = json::object([
+                ("kind", text(kind)),
+                ("members", Value::Array(members.iter().map(|&m| int_val(m)).collect())),
+                ("name", text(name)),
+            ]);
+            self.layer.finish_program_job_with(job, Ok(out_record(SET_SAVE_RECORD, entry))).unwrap()
+        }
+
+        fn save_applied_filter(&mut self, predicate: FilterRef, name: &str, replace: bool) -> Receipt {
+            let mut args = json::object([("name", text(name)), ("predicate", predicate.to_json())]);
+            if replace {
+                if let Value::Object(map) = &mut args {
+                    map.insert("replace".into(), Value::Bool(true));
+                }
+            }
+            let r = self.shell.invoke(&mut self.layer, FILTER_SAVE_ROW, args).unwrap();
+            let Status::Running(job) = r.status else { return r };
+            assert_eq!(self.layer.take_program_job().map(|j| j.job), Some(job));
+            self.layer
+                .finish_program_job_with(job, Ok(out_record(FILTER_SAVE_ROW, Value::Null)))
+                .unwrap()
+        }
+
+        fn apply_expression(&mut self, expr: &str, kind: FilterKind, comp: FilterComposition) -> StoredFilter {
+            let cand = self.layer.prepare_filter(expr, self.layer.working_orbit(), kind, comp, 1).unwrap();
+            let (pjob, pdone) = self.run_preview(cand.to_json());
+            assert!(matches!(pdone.status, Status::Completed(_)), "{pdone:?}");
+            let pref = self.layer.filter_preview(pjob).unwrap().reference();
+            let adone = self.apply_preview(pref);
+            assert!(
+                matches!(adone.status, Status::Completed(Completion { kind: CompletionKind::Workspace, .. })),
+                "{adone:?}"
+            );
+            self.layer.applied_filter().unwrap().expect("applied")
+        }
+
+        fn commit_word(&mut self, moves: &[i64]) {
+            let r = self.shell.invoke(&mut self.layer, "operation.preview", draft_args(&word(moves))).unwrap();
+            let Status::Running(id) = r.status else { panic!("{r:?}") };
+            assert_eq!(self.layer.run_jobs(), 1);
+            self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
+            let press = self
+                .shell
+                .prepare(&self.layer, "operation.execute", json::object([("preview", Value::Int(id as i64))]))
+                .unwrap();
+            let done = self.shell.send(&mut self.layer, press);
+            assert!(matches!(done.status, Status::Committed(_)), "{done:?}");
+        }
+    }
+
+    #[test]
+    fn filter_codec_rejects_unknown_version_and_wrong_model() {
+        let f = p5_fixture();
+        let model = f.layer.revision().identity.clone();
+        let other_model = "f".repeat(64);
+        assert_ne!(model, other_model);
+
+        // Valid `filter-1` query round-trip matching DESIGN.md example.
+        let example = json::object([
+            ("bindings", Value::Array(Vec::new())),
+            ("format", text("filter-1")),
+            ("kind", text("query")),
+            ("model", text(&model)),
+            ("rules", Value::Array(vec![json::object([("scope", text("work")), ("text", text("O30 & !solved"))])])),
+        ]);
+        let decoded = StoredFilter::from_payload_for_model(&example, &model).expect("valid query");
+        assert_eq!(decoded.to_payload(), example);
+        assert_eq!(decoded.kind, FilterKind::Query);
+        assert_eq!(decoded.rules, vec![FilterRule::work("O30 & !solved")]);
+
+        // Valid frozen identity and position round-trips.
+        let frozen_id = StoredFilter::frozen(
+            model.clone(),
+            FilterKind::Identity,
+            vec![FilterRule::work("O30.C3.bad")],
+            vec![FilterBinding::Piece(1000)],
+            vec![1000],
+            f.layer.revision().clone(),
+        )
+        .unwrap();
+        assert_eq!(StoredFilter::from_payload_for_model(&frozen_id.to_payload(), &model), Ok(frozen_id.clone()));
+        assert_eq!(
+            frozen_id.exact_frozen_json(),
+            Some(json::object([
+                ("kind", text("identity")),
+                ("members", Value::Array(vec![Value::Int(1000)])),
+                ("model", text(&model)),
+            ]))
+        );
+        let frozen_pos = StoredFilter::frozen(
+            model.clone(),
+            FilterKind::Position,
+            vec![FilterRule::work("@O30.C3.bad")],
+            vec![FilterBinding::Position(1000)],
+            vec![1000],
+            f.layer.revision().clone(),
+        )
+        .unwrap();
+        assert_eq!(StoredFilter::from_payload_for_model(&frozen_pos.to_payload(), &model), Ok(frozen_pos));
+
+        // Legacy layer predicate decoding: cell 2, layer 1 -> `layer(C3, L1)`.
+        assert_eq!(
+            decode_legacy_layer_predicate(&json::object([("cell", int_val(2)), ("layer", int_val(1))])),
+            Some((2, 1))
+        );
+        assert_eq!(legacy_layer_text(2, 1), "layer(C3, L1)");
+        assert_eq!(
+            StoredFilter::from_legacy_layer(&model, 2, 1).as_layer_predicate(),
+            Some((2, 1))
+        );
+        assert_eq!(
+            decode_legacy_layer_predicate(&json::object([("cell", int_val(600)), ("layer", int_val(1))])),
+            None
+        );
+        assert_eq!(
+            decode_legacy_layer_predicate(&json::object([("cell", int_val(2)), ("layer", int_val(16))])),
+            None
+        );
+
+        // Unknown version rejected.
+        let mut unknown = example.clone();
+        if let Value::Object(map) = &mut unknown {
+            map.insert("format".into(), text("filter-2"));
+        }
+        assert_eq!(
+            StoredFilter::from_payload_for_model(&unknown, &model),
+            Err(StoredFilterError::UnknownVersion("filter-2".into()))
+        );
+
+        // Wrong model rejected.
+        assert_eq!(
+            StoredFilter::from_payload_for_model(&example, &other_model),
+            Err(StoredFilterError::WrongModel { expected: other_model, actual: model.clone() })
+        );
+
+        // Malformed payloads: empty query rules, non-ascending/duplicate frozen members, out-of-range member, bad style.
+        let mut empty_rules = example.clone();
+        if let Value::Object(map) = &mut empty_rules {
+            map.insert("rules".into(), Value::Array(Vec::new()));
+        }
+        assert!(matches!(StoredFilter::from_payload(&empty_rules), Err(StoredFilterError::Malformed(_))));
+
+        let mut dup_members = frozen_id.to_payload();
+        if let Value::Object(map) = &mut dup_members {
+            map.insert("members".into(), Value::Array(vec![Value::Int(1000), Value::Int(1000)]));
+        }
+        assert!(matches!(StoredFilter::from_payload(&dup_members), Err(StoredFilterError::Malformed(_))));
+
+        let mut descending = frozen_id.to_payload();
+        if let Value::Object(map) = &mut descending {
+            map.insert("members".into(), Value::Array(vec![Value::Int(1001), Value::Int(1000)]));
+        }
+        assert!(matches!(StoredFilter::from_payload(&descending), Err(StoredFilterError::Malformed(_))));
+
+        let mut oob = frozen_id.to_payload();
+        if let Value::Object(map) = &mut oob {
+            map.insert("members".into(), Value::Array(vec![Value::Int(c600_kernel::PIECES as i64)]));
+        }
+        assert!(matches!(StoredFilter::from_payload(&oob), Err(StoredFilterError::Malformed(_))));
+
+        let bad_style = json::object([
+            ("bindings", Value::Array(Vec::new())),
+            ("format", text("filter-1")),
+            ("kind", text("query")),
+            ("model", text(&model)),
+            (
+                "rules",
+                Value::Array(vec![json::object([
+                    ("scope", text("work")),
+                    ("style", text("bad style!")),
+                    ("text", text("O30")),
+                ])]),
+            ),
+        ]);
+        assert!(matches!(StoredFilter::from_payload(&bad_style), Err(StoredFilterError::Malformed(_))));
+    }
+
+    #[test]
+    fn filter_record_ownership_is_enforced() {
+        let mut f = p5_fixture();
+        let before_mech = f.mechanics();
+
+        // Generic `workspace.set` refuses all reserved filter records.
+        for name in [FILTER_APPLY_RECORD, FILTER_DRAFT_RECORD, &saved_filter_record("Edges"), "filter/custom"] {
+            let r = f
+                .shell
+                .invoke(
+                    &mut f.layer,
+                    RECORD_ROW,
+                    json::object([
+                        ("payload", Value::Null),
+                        ("provenance", text("block")),
+                        ("record", text(name)),
+                    ]),
+                )
+                .unwrap();
+            assert_eq!(r.status.code(), Some(code::ARGUMENT_FORM), "workspace.set `{name}`");
+        }
+
+        // Arbitrary overlay job writing any reserved filter record fails with NAMED_OBJECT_INVALID.
+        for name in [FILTER_APPLY_RECORD, FILTER_DRAFT_RECORD, &saved_filter_record("Edges")] {
+            let r = f.shell.invoke(&mut f.layer, "tool.other", json::object([])).unwrap();
+            let Status::Running(job) = r.status else { panic!("{r:?}") };
+            f.layer.take_program_job().unwrap();
+            let done = f.layer.finish_program_job_with(job, Ok(out_record(name, Value::Null))).unwrap();
+            assert_eq!(done.status.code(), Some(code::NAMED_OBJECT_INVALID), "overlay `{name}`");
+            assert!(f.layer.record(name).is_none());
+        }
+
+        // Tampered journal replay: wrong-row workspace write to `filter.apply` enters read-only recovery.
+        let r = f.shell.invoke(&mut f.layer, "tool.other", json::object([])).unwrap();
+        let Status::Running(job) = r.status else { panic!("{r:?}") };
+        f.layer.take_program_job().unwrap();
+        let done = f.layer.finish_program_job_with(job, Ok(out_record("safe", Value::Null))).unwrap();
+        assert!(matches!(done.status, Status::Completed(_)));
+        let mut tampered = f.layer.store().clone();
+        tampered.log.last_mut().unwrap().records[0].name = FILTER_APPLY_RECORD.to_owned();
+        let reopened =
+            CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), tampered).unwrap();
+        assert_eq!(reopened.recovery().map(|e| e.code), Some(code::UNADMITTED_JOURNAL_ACTION));
+
+        assert_eq!(f.mechanics(), before_mech);
+    }
+
+    #[test]
+    fn stored_filter_undo_restores_definition() {
+        let mut f = p5_fixture();
+        let before_mech = f.mechanics();
+
+        let def1 = f.apply_expression("O30 & cell(C3)", FilterKind::Query, FilterComposition::Replace);
+        let def2 = f.apply_expression("O00 & !solved", FilterKind::Query, FilterComposition::Replace);
+        assert_ne!(def1, def2);
+        assert_eq!(f.layer.applied_filter().unwrap(), Some(def2.clone()));
+
+        // Undo restores def1 (and survives reopen).
+        let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+        let r = f.shell.invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+        assert!(matches!(r.status, Status::Committed(_)));
+        assert_eq!(f.layer.applied_filter().unwrap(), Some(def1.clone()));
+        assert_eq!(reopen_p5(&f.layer).applied_filter().unwrap(), Some(def1.clone()));
+
+        // Redo restores def2.
+        let hint = f.layer.undo_hint(Direction::Redo).unwrap();
+        let r = f.shell.invoke(&mut f.layer, "session.redo", json::object([("hint", hint.to_json())])).unwrap();
+        assert!(matches!(r.status, Status::Committed(_)));
+        assert_eq!(f.layer.applied_filter().unwrap(), Some(def2));
+
+        // Undoing both returns to no applied filter.
+        for _ in 0..2 {
+            let hint = f.layer.undo_hint(Direction::Undo).unwrap();
+            let r = f.shell.invoke(&mut f.layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+            assert!(matches!(r.status, Status::Committed(_)));
+        }
+        assert_eq!(f.layer.applied_filter().unwrap(), None);
+        assert_eq!(f.mechanics(), before_mech);
+    }
+
+    #[test]
+    fn typed_expression_bootstraps_without_workspace_write() {
+        let mut f = p5_fixture();
+        let before_mech = f.mechanics();
+        let before_rev = f.layer.revision().clone();
+        let before_log = f.layer.store().log.len();
+
+        // 1. `prepare_filter` produces a FilterRef with zero workspace write or revision change.
+        let cand = f
+            .layer
+            .prepare_filter("O30 & cell(C3)", Some(30), FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        assert_eq!(f.layer.revision(), &before_rev);
+        assert_eq!(f.layer.store().log.len(), before_log);
+        assert!(f.layer.records().is_empty());
+        assert_eq!(f.mechanics(), before_mech);
+
+        // 2. `filter.edit` stages into `filter/draft`, leaving `filter.apply` untouched.
+        let r = f
+            .shell
+            .invoke(&mut f.layer, FILTER_EDIT_ROW, json::object([("predicate", cand.to_json())]))
+            .unwrap();
+        let Status::Running(edit_job) = r.status else { panic!("{r:?}") };
+        f.layer.take_program_job().unwrap();
+        let done = f
+            .layer
+            .finish_program_job_with(edit_job, Ok(out_record(FILTER_DRAFT_RECORD, Value::Null)))
+            .unwrap();
+        assert!(matches!(done.status, Status::Completed(_)));
+        assert_eq!(f.layer.applied_filter().unwrap(), None, "filter.edit must not change active filter");
+        let draft = f.layer.draft_filter().expect("staged draft");
+        assert_eq!(draft.definition.rules, vec![FilterRule::work("O30 & cell(C3)")]);
+
+        // 3. `filter.preview` via `SyncFilterEvaluator`: O30 & cell(C3) = 24 pieces / 48 slots.
+        let edit_ref = FilterRef { job: edit_job, digest: draft.digest() };
+        let (pjob, pdone) = f.run_preview(edit_ref.to_json());
+        assert!(matches!(pdone.status, Status::Completed(_)), "{pdone:?}");
+        let preview = f.layer.filter_preview(pjob).expect("kept preview").clone();
+        assert_eq!(preview.counts.unwrap().matched, CountPair { pieces: 24, slots: 48 });
+        assert_eq!(f.layer.applied_filter().unwrap(), None, "filter.preview must not change active filter");
+
+        // Cross-check cell 2, layer 1 (`layer(C3, L1)`) against `CommandLayer::layer_counts(2, 1)`.
+        let layer_cand = f
+            .layer
+            .prepare_filter("layer(C3, L1)", None, FilterKind::Query, FilterComposition::Replace, 2)
+            .unwrap();
+        let (ljob, ldone) = f.run_preview(layer_cand.to_json());
+        assert!(matches!(ldone.status, Status::Completed(_)));
+        let kernel_counts = f.layer.layer_counts(2, 1).unwrap();
+        assert_eq!(
+            f.layer.filter_preview(ljob).unwrap().counts.unwrap().matched,
+            CountPair { pieces: kernel_counts.pieces, slots: kernel_counts.slots }
+        );
+
+        // 4. `filter.preset` stages visible bound expressions for all 3 initial presets, never changing active filter.
+        for (preset, expected_text) in [
+            ("orbit", "O30"),
+            ("unsolved-in-orbit", "O30 & unsolved"),
+            ("orientation-wrong-in-orbit", "O30 & orientation_wrong"),
+        ] {
+            let args = json::object([
+                ("object", CanonicalObjectRef::of(Object::Orbit(30)).to_json()),
+                ("preset", text(preset)),
+            ]);
+            let r = f.shell.invoke(&mut f.layer, FILTER_PRESET_ROW, args).unwrap();
+            let Status::Running(j) = r.status else { panic!("{preset}: {r:?}") };
+            f.layer.take_program_job().unwrap();
+            let done = f
+                .layer
+                .finish_program_job_with(j, Ok(out_record(FILTER_DRAFT_RECORD, Value::Null)))
+                .unwrap();
+            assert!(matches!(done.status, Status::Completed(_)));
+            assert_eq!(f.layer.draft_filter().unwrap().definition.rules[0].text, expected_text);
+            assert_eq!(f.layer.applied_filter().unwrap(), None);
+        }
+
+        // 5. `filter.save` refuses unsaved candidate before apply, saves applied definition after apply, enforces
+        //    explicit `replace: true` on conflict, and `filter.load` stages Replace without changing active filter.
+        assert_eq!(f.save_applied_filter(cand.clone(), "Edges", false).status.code(), Some(code::NAMED_OBJECT_INVALID));
+        let applied_def = f.apply_expression("O30 & cell(C3)", FilterKind::Query, FilterComposition::Replace);
+        let applied_ref = f.layer.applied_filter_ref().expect("applied ref");
+        assert!(matches!(f.save_applied_filter(applied_ref.clone(), "Edges", false).status, Status::Completed(_)));
+        assert_eq!(f.save_applied_filter(applied_ref.clone(), "Edges", false).status.code(), Some(code::SAVED_SET_EXISTS));
+        assert!(matches!(f.save_applied_filter(applied_ref, "Edges", true).status, Status::Completed(_)));
+
+        let saved_ref = f.layer.saved_filter_ref("Edges").expect("saved ref");
+        let r = f
+            .shell
+            .invoke(&mut f.layer, FILTER_LOAD_ROW, json::object([("filter", saved_ref.to_json())]))
+            .unwrap();
+        let Status::Running(ljob) = r.status else { panic!("{r:?}") };
+        f.layer.take_program_job().unwrap();
+        assert!(matches!(
+            f.layer
+                .finish_program_job_with(ljob, Ok(out_record(FILTER_DRAFT_RECORD, Value::Null)))
+                .unwrap()
+                .status,
+            Status::Completed(_)
+        ));
+        assert_eq!(f.layer.draft_filter().unwrap().composition, FilterComposition::Replace);
+        assert_eq!(f.layer.applied_filter().unwrap(), Some(applied_def));
+        assert_eq!(f.mechanics(), before_mech);
+    }
+
+    #[test]
+    fn fabricated_or_prior_epoch_candidate_is_refused() {
+        let mut f = p5_fixture();
+        let cand = f
+            .layer
+            .prepare_filter("O30", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+
+        // Fabricated job ID and wrong digest are refused on edit, preview, and save.
+        let fake_job = FilterRef { job: 999, digest: cand.digest.clone() };
+        let bad_digest = FilterRef { job: cand.job, digest: "0".repeat(64) };
+        for bad in [&fake_job, &bad_digest] {
+            let r = f
+                .shell
+                .invoke(&mut f.layer, FILTER_EDIT_ROW, json::object([("predicate", bad.to_json())]))
+                .unwrap();
+            assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID));
+            let (_, r) = f.run_preview(bad.to_json());
+            assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID));
+            assert_eq!(f.save_applied_filter(bad.clone(), "Bad", false).status.code(), Some(code::NAMED_OBJECT_INVALID));
+        }
+
+        // Candidate from a prior epoch is retired on restart and refused.
+        f.layer.restart(Secret::fixed([11; 32]));
+        f.shell = Shell::new(Secret::fixed([11; 32]), "shell");
+        let (_, r) = f.run_preview(cand.to_json());
+        assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID));
+
+        // Candidate eviction past bounded capacity (64): earliest candidate is retired and refused.
+        let first = f
+            .layer
+            .prepare_filter("O00", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        for g in 2..=66 {
+            f.layer
+                .prepare_filter("O00", None, FilterKind::Query, FilterComposition::Replace, g)
+                .unwrap();
+        }
+        let (_, r) = f.run_preview(first.to_json());
+        assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID));
+    }
+
+    #[test]
+    fn dependencies_are_captured_before_dispatch() {
+        let mut f = p5_fixture();
+        f.layer.set_filter_working_orbit(Some(30)).unwrap();
+        let cand = f
+            .layer
+            .prepare_filter("active", Some(30), FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+
+        let args = json::object([("predicate", cand.to_json()), ("revision", f.layer.revision().to_json())]);
+        let r = f.shell.invoke(&mut f.layer, FILTER_PREVIEW_ROW, args).unwrap();
+        let Status::Running(job) = r.status else { panic!("{r:?}") };
+        assert_eq!(f.layer.take_program_job().map(|j| j.job), Some(job));
+        let request = f.layer.filter_preview_request(job).expect("captured before dispatch").clone();
+        assert_eq!(request.working_orbit, Some(30));
+
+        // Deterministic worker barrier: worker evaluates owned request while main thread mutates working orbit.
+        let start_barrier = Arc::new(Barrier::new(2));
+        let finish_barrier = Arc::new(Barrier::new(2));
+        let (b1, b2) = (start_barrier.clone(), finish_barrier.clone());
+        let eval = f.evaluator.clone();
+        let worker = thread::spawn(move || {
+            b1.wait();
+            let result = eval.evaluate(&request);
+            b2.wait();
+            result
+        });
+
+        start_barrier.wait();
+        f.layer.set_filter_working_orbit(Some(5)).unwrap();
+        finish_barrier.wait();
+
+        let worker_eval = worker.join().unwrap().unwrap();
+        // Worker counted O30 (captured before dispatch), not O05!
+        let o30_pieces = exact().model.orbit_id.iter().filter(|&&o| o == 30).count();
+        assert_eq!(worker_eval.counts.matched.pieces, o30_pieces);
+
+        // Completion revalidates basis, rejects the stale result, and never keeps it for apply.
+        let done = f.layer.finish_filter_preview(job, Ok(worker_eval)).unwrap();
+        assert_eq!(done.status.code(), Some(code::STALE_FILTER_PREVIEW));
+        assert!(f.layer.filter_preview(job).is_none());
+        let apply = f.apply_preview(c600_command::filter::preview_ref(job, f.layer.revision().epoch));
+        assert_eq!(apply.status.code(), Some(code::STALE_FILTER_PREVIEW));
+    }
+
+    #[test]
+    fn changed_inputs_reject_completion_and_apply() {
+        #[derive(Clone, Copy, Debug)]
+        enum Mutation {
+            WorkingOrbit,
+            Selected,
+            Protection,
+            SavedSet,
+            OpenPreview,
+            DisplayPolicy,
+        }
+
+        for at_apply in [false, true] {
+            for mutation in [
+                Mutation::WorkingOrbit,
+                Mutation::Selected,
+                Mutation::Protection,
+                Mutation::SavedSet,
+                Mutation::OpenPreview,
+                Mutation::DisplayPolicy,
+            ] {
+                let mut f = p5_fixture();
+                f.layer.set_filter_working_orbit(Some(30)).unwrap();
+                f.layer.set_selected_piece(Some(1000)).unwrap();
+                assert!(matches!(f.save_set("identity", "S", &[1000], false).status, Status::Completed(_)));
+                let expr = match mutation {
+                    Mutation::WorkingOrbit => "active",
+                    Mutation::Selected => "selected",
+                    Mutation::Protection => "protected",
+                    Mutation::SavedSet => "set(\"S\")",
+                    Mutation::OpenPreview => "preview",
+                    Mutation::DisplayPolicy => "O30 & cell(C3)",
+                };
+                let cand = f
+                    .layer
+                    .prepare_filter(expr, Some(30), FilterKind::Query, FilterComposition::Replace, 1)
+                    .unwrap();
+
+                let mutate = |f: &mut P5Fixture| match mutation {
+                    Mutation::WorkingOrbit => f.layer.set_filter_working_orbit(Some(5)).unwrap(),
+                    Mutation::Selected => f.layer.set_selected_piece(Some(1001)).unwrap(),
+                    Mutation::Protection => {
+                        let r = f
+                            .shell
+                            .invoke(&mut f.layer, "protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]))
+                            .unwrap();
+                        assert!(matches!(r.status, Status::Completed(_)));
+                    }
+                    Mutation::SavedSet => {
+                        assert!(matches!(f.save_set("identity", "S", &[1000, 1001], true).status, Status::Completed(_)));
+                    }
+                    Mutation::OpenPreview => {
+                        let r = f.shell.invoke(&mut f.layer, "operation.preview", draft_args(&word(&[1]))).unwrap();
+                        assert!(matches!(r.status, Status::Running(_)));
+                        assert_eq!(f.layer.run_jobs(), 1);
+                    }
+                    Mutation::DisplayPolicy => {
+                        f.layer.set_filter_display_policy(FilterDisplayPolicy { show_reference_buffers: true });
+                    }
+                };
+
+                if !at_apply {
+                    // Race during count completion (worker behind deterministic barrier).
+                    let args =
+                        json::object([("predicate", cand.to_json()), ("revision", f.layer.revision().to_json())]);
+                    let r = f.shell.invoke(&mut f.layer, FILTER_PREVIEW_ROW, args).unwrap();
+                    let Status::Running(job) = r.status else { panic!("{r:?}") };
+                    f.layer.take_program_job().unwrap();
+                    let request = f.layer.filter_preview_request(job).unwrap().clone();
+                    let barrier = Arc::new(Barrier::new(2));
+                    let b = barrier.clone();
+                    let eval = f.evaluator.clone();
+                    let handle = thread::spawn(move || {
+                        let res = eval.evaluate(&request);
+                        b.wait();
+                        res
+                    });
+                    mutate(&mut f);
+                    barrier.wait();
+                    let res = handle.join().unwrap();
+                    let done = f.layer.finish_filter_preview(job, res).unwrap();
+                    assert_eq!(done.status.code(), Some(code::STALE_FILTER_PREVIEW), "count race {mutation:?}");
+                    assert!(f.layer.filter_preview(job).is_none(), "count race {mutation:?}");
+                } else {
+                    // Race between preview completion and apply publication.
+                    let (pjob, pdone) = f.run_preview(cand.to_json());
+                    assert!(matches!(pdone.status, Status::Completed(_)), "{mutation:?}");
+                    let pref = f.layer.filter_preview(pjob).unwrap().reference();
+                    let r = f
+                        .shell
+                        .invoke(&mut f.layer, FILTER_APPLY_ROW, json::object([("preview", pref.clone())]))
+                        .unwrap();
+                    let Status::Running(ajob) = r.status else { panic!("{r:?}") };
+                    f.layer.take_program_job().unwrap();
+                    mutate(&mut f);
+                    let done = f
+                        .layer
+                        .finish_program_job_with(ajob, Ok(out_record(FILTER_APPLY_RECORD, pref)))
+                        .unwrap();
+                    assert_eq!(done.status.code(), Some(code::STALE_FILTER_PREVIEW), "apply race {mutation:?}");
+                    assert_eq!(f.layer.applied_filter().unwrap(), None, "apply race {mutation:?}");
+                }
+            }
+        }
+
+        // Unrelated edits (working orbit, selection, protection, unread workspace record) do NOT invalidate a preview
+        // of `O30 & cell(C3)`.
+        let mut f = p5_fixture();
+        let cand = f
+            .layer
+            .prepare_filter("O30 & cell(C3)", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        let (pjob, pdone) = f.run_preview(cand.to_json());
+        assert!(matches!(pdone.status, Status::Completed(_)));
+        let pref = f.layer.filter_preview(pjob).unwrap().reference();
+        f.layer.set_filter_working_orbit(Some(12)).unwrap();
+        f.layer.set_selected_piece(Some(1000)).unwrap();
+        assert!(matches!(
+            f.shell
+                .invoke(&mut f.layer, "protection.orbit.set", json::object([("orbits", Value::Array(vec![Value::Int(0)]))]))
+                .unwrap()
+                .status,
+            Status::Completed(_)
+        ));
+        assert!(matches!(
+            f.shell
+                .invoke(
+                    &mut f.layer,
+                    RECORD_ROW,
+                    json::object([("payload", Value::Int(1)), ("provenance", text("block")), ("record", text("notes"))]),
+                )
+                .unwrap()
+                .status,
+            Status::Completed(_)
+        ));
+        assert!(matches!(f.apply_preview(pref).status, Status::Completed(_)));
+    }
+
+    #[test]
+    fn equal_value_rewrite_is_stale() {
+        for at_apply in [false, true] {
+            let mut f = p5_fixture();
+            assert!(matches!(f.save_set("identity", "Same", &[1000], false).status, Status::Completed(_)));
+            let cand = f
+                .layer
+                .prepare_filter("set(\"Same\")", None, FilterKind::Query, FilterComposition::Replace, 1)
+                .unwrap();
+            if !at_apply {
+                let args = json::object([("predicate", cand.to_json()), ("revision", f.layer.revision().to_json())]);
+                let r = f.shell.invoke(&mut f.layer, FILTER_PREVIEW_ROW, args).unwrap();
+                let Status::Running(job) = r.status else { panic!("{r:?}") };
+                f.layer.take_program_job().unwrap();
+                let request = f.layer.filter_preview_request(job).unwrap().clone();
+                let barrier = Arc::new(Barrier::new(2));
+                let b = barrier.clone();
+                let eval = f.evaluator.clone();
+                let handle = thread::spawn(move || {
+                    let res = eval.evaluate(&request);
+                    b.wait();
+                    res
+                });
+                // Equal-value rewrite advances record version!
+                assert!(matches!(f.save_set("identity", "Same", &[1000], true).status, Status::Completed(_)));
+                barrier.wait();
+                let done = f.layer.finish_filter_preview(job, handle.join().unwrap()).unwrap();
+                assert_eq!(done.status.code(), Some(code::STALE_FILTER_PREVIEW));
+                assert!(f.layer.filter_preview(job).is_none());
+            } else {
+                let (pjob, pdone) = f.run_preview(cand.to_json());
+                assert!(matches!(pdone.status, Status::Completed(_)));
+                let pref = f.layer.filter_preview(pjob).unwrap().reference();
+                let r = f
+                    .shell
+                    .invoke(&mut f.layer, FILTER_APPLY_ROW, json::object([("preview", pref.clone())]))
+                    .unwrap();
+                let Status::Running(ajob) = r.status else { panic!("{r:?}") };
+                f.layer.take_program_job().unwrap();
+                assert!(matches!(f.save_set("identity", "Same", &[1000], true).status, Status::Completed(_)));
+                let done = f
+                    .layer
+                    .finish_program_job_with(ajob, Ok(out_record(FILTER_APPLY_RECORD, pref)))
+                    .unwrap();
+                assert_eq!(done.status.code(), Some(code::STALE_FILTER_PREVIEW));
+                assert_eq!(f.layer.applied_filter().unwrap(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn prior_session_result_cannot_publish() {
+        let mut f = p5_fixture();
+        let cand = f
+            .layer
+            .prepare_filter("O30 & cell(C3)", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        let args = json::object([("predicate", cand.to_json()), ("revision", f.layer.revision().to_json())]);
+        let r = f.shell.invoke(&mut f.layer, FILTER_PREVIEW_ROW, args).unwrap();
+        let Status::Running(job) = r.status else { panic!("{r:?}") };
+        let old_epoch = f.layer.revision().epoch;
+        f.layer.take_program_job().unwrap();
+        let request = f.layer.filter_preview_request(job).unwrap().clone();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let b = barrier.clone();
+        let eval = f.evaluator.clone();
+        let handle = thread::spawn(move || {
+            let res = eval.evaluate(&request);
+            b.wait();
+            res
+        });
+
+        // Session restart / epoch switch retires all running jobs and transient filter state.
+        f.layer.restart(Secret::fixed([19; 32]));
+        f.shell = Shell::new(Secret::fixed([19; 32]), "shell");
+        barrier.wait();
+
+        let res = handle.join().unwrap();
+        assert!(f.layer.finish_filter_preview(job, res).is_none(), "retired job cannot publish");
+        assert!(f.layer.filter_preview(job).is_none());
+        let apply = f.apply_preview(c600_command::filter::preview_ref(job, old_epoch));
+        assert_eq!(apply.status.code(), Some(code::STALE_FILTER_PREVIEW));
+    }
+
+    #[test]
+    fn persisted_sets_and_query_graph_are_exact() {
+        let mut f = p5_fixture();
+        let model = f.layer.revision().identity.clone();
+
+        // 1. Strict 5-field persisted saved-set decoding.
+        let valid_set = SavedSet { name: "Pair".into(), kind: "identity", members: vec![10, 20] };
+        let payload = valid_set.payload(&model, f.layer.revision());
+        assert!(SavedSet::from_record("Pair", &model, &payload).is_ok());
+        assert_eq!(
+            SavedSet::from_record("pair", &model, &payload).unwrap_err().code,
+            code::NAMED_OBJECT_INVALID,
+            "set name lookup is case-sensitive"
+        );
+        assert_eq!(
+            SavedSet::from_record("Pair", &"0".repeat(64), &payload).unwrap_err().code,
+            c600_kernel::codes::IDENTITY_MISMATCH
+        );
+        let mut bad_members = payload.clone();
+        if let Value::Object(map) = &mut bad_members {
+            map.insert("members".into(), Value::Array(vec![int_val(20), int_val(10)]));
+        }
+        assert_eq!(SavedSet::from_payload(&bad_members).unwrap_err().code, code::NAMED_OBJECT_INVALID);
+        let mut dup_members = payload.clone();
+        if let Value::Object(map) = &mut dup_members {
+            map.insert("members".into(), Value::Array(vec![int_val(10), int_val(10)]));
+        }
+        assert_eq!(SavedSet::from_payload(&dup_members).unwrap_err().code, code::NAMED_OBJECT_INVALID);
+        let mut oob_members = payload;
+        if let Value::Object(map) = &mut oob_members {
+            map.insert("members".into(), Value::Array(vec![int_val(c600_kernel::PIECES as u64)]));
+        }
+        assert_eq!(SavedSet::from_payload(&oob_members).unwrap_err().code, code::NAMED_OBJECT_INVALID);
+
+        // 2. Identity vs position saved sets: piece 1000 is moved by a twist on cell C3 (generator 5 or 6? Find a
+        //    generator that moves piece 1000!).
+        let moving_gen = (1i64..=1200)
+            .find(|&g| {
+                let r = f.layer.kernel().word(&[g]).unwrap();
+                let d = f.layer.kernel().derive(f.layer.snapshot(), &r, f.layer.protected()).unwrap();
+                match d {
+                    c600_kernel::Derivation::Derived(d) => {
+                        let p = f.layer.kernel().positions(&d.state, &[1000]).unwrap();
+                        p[0].position != Some(1000)
+                    }
+                    _ => false,
+                }
+            })
+            .expect("a generator moves piece 1000");
+
+        assert!(matches!(f.save_set("identity", "IdSet", &[1000], false).status, Status::Completed(_)));
+        assert!(matches!(f.save_set("position", "PosSet", &[1000], false).status, Status::Completed(_)));
+
+        // Save nested queries: Q1 = set("IdSet") | set("PosSet"), Q2 = set("Q1").
+        let _ = f.apply_expression("set(\"IdSet\") | set(\"PosSet\")", FilterKind::Query, FilterComposition::Replace);
+        let q1_ref = f.layer.applied_filter_ref().unwrap();
+        assert!(matches!(f.save_applied_filter(q1_ref, "Q1", false).status, Status::Completed(_)));
+        let _ = f.apply_expression("set(\"Q1\")", FilterKind::Query, FilterComposition::Replace);
+        let q2_ref = f.layer.applied_filter_ref().unwrap();
+        assert!(matches!(f.save_applied_filter(q2_ref, "Q2", false).status, Status::Completed(_)));
+
+        // At solved, piece 1000 sits at position 1000, so Q2 matches 1 piece (1000).
+        let q2_cand = f
+            .layer
+            .prepare_filter("set(\"Q2\")", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        let (pjob, pdone) = f.run_preview(q2_cand.to_json());
+        assert!(matches!(pdone.status, Status::Completed(_)));
+        assert_eq!(f.layer.filter_preview(pjob).unwrap().counts.unwrap().matched.pieces, 1);
+
+        // After twisting so piece 1000 leaves position 1000: IdSet follows piece 1000 to its new position, while
+        // PosSet stays at position 1000, so Q2 = IdSet | PosSet now matches 2 distinct positions!
+        f.commit_word(&[moving_gen]);
+        let (pjob2, pdone2) = f.run_preview(q2_cand.to_json());
+        assert!(matches!(pdone2.status, Status::Completed(_)));
+        assert_eq!(f.layer.filter_preview(pjob2).unwrap().counts.unwrap().matched.pieces, 2);
+
+        // 3. Frozen Identity and Position definitions captured via `filter.preview` + `filter.apply` never change
+        //    meaning across twists or reopen.
+        let frozen_id = f.apply_expression("O30.C3.bad", FilterKind::Identity, FilterComposition::Replace);
+        assert_eq!(frozen_id.kind, FilterKind::Identity);
+        assert_eq!(frozen_id.members.as_deref(), Some(&[1000][..]));
+        let frozen_pos = f.apply_expression("@O30.C3.bad", FilterKind::Position, FilterComposition::Replace);
+        assert_eq!(frozen_pos.kind, FilterKind::Position);
+        assert_eq!(frozen_pos.members.as_deref(), Some(&[1000][..]));
+        assert_eq!(reopen_p5(&f.layer).applied_filter().unwrap(), Some(frozen_pos));
+
+        // 4. Missing set name and wrong-case name are refused.
+        for expr in ["set(\"Missing\")", "set(\"idset\")"] {
+            let c = f.layer.prepare_filter(expr, None, FilterKind::Query, FilterComposition::Replace, 1).unwrap();
+            let (_, r) = f.run_preview(c.to_json());
+            assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID), "{expr}");
+        }
+
+        // 5. Ambiguity between `set/Q1` and `filter/saved/Q1` is refused.
+        assert!(matches!(f.save_set("position", "Q1", &[1000], false).status, Status::Completed(_)));
+        let (_, r) = f.run_preview(q2_cand.to_json());
+        assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID), "ambiguous provider must fail");
+
+        // 6. Dependency cycles (`CycA -> CycB -> CycA`) are refused.
+        let mut f2 = p5_fixture();
+        // Seed `CycB` with `O30`, save `CycA` referencing `CycB`, then replace `CycB` referencing `CycA` via store
+        // or direct cycle via self-reference after save:
+        let _ = f2.apply_expression("O30", FilterKind::Query, FilterComposition::Replace);
+        let r_b = f2.layer.applied_filter_ref().unwrap();
+        assert!(matches!(f2.save_applied_filter(r_b, "CycB", false).status, Status::Completed(_)));
+        let _ = f2.apply_expression("set(\"CycB\")", FilterKind::Query, FilterComposition::Replace);
+        let r_a = f2.layer.applied_filter_ref().unwrap();
+        assert!(matches!(f2.save_applied_filter(r_a, "CycA", false).status, Status::Completed(_)));
+        // Replace CycB with `set("CycA")`: since CycA already points to CycB, previewing `set("CycA")` now hits
+        // cycle `CycA -> CycB -> CycA` when we attempt to preview it after replacing `CycB`.
+        // Verify direct cycle detection on saved filter record replacement:
+        let cyc_b_payload = SavedFilter {
+            name: "CycB".into(),
+            definition: StoredFilter::query(
+                f2.layer.revision().identity.clone(),
+                vec![FilterRule::work("set(\"CycA\")")],
+                vec![],
+            ),
+        };
+        let mut store = f2.layer.store().clone();
+        for tx in &mut store.log {
+            for w in &mut tx.records {
+                if w.name == saved_filter_record("CycB") {
+                    w.value.as_mut().unwrap().payload = cyc_b_payload.to_payload();
+                }
+            }
+        }
+        let mut cyc_layer =
+            CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+        cyc_layer.set_provenance(Box::new(Reader));
+        cyc_layer.set_filter_context(exact()).unwrap();
+        serve_all(&mut cyc_layer);
+        let mut cyc_shell = Shell::new(Secret::fixed(SECRET), "shell");
+        let cyc_cand = cyc_layer
+            .prepare_filter("set(\"CycA\")", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        let cyc_rev = cyc_layer.revision().to_json();
+        let r = cyc_shell
+            .invoke(
+                &mut cyc_layer,
+                FILTER_PREVIEW_ROW,
+                json::object([("predicate", cyc_cand.to_json()), ("revision", cyc_rev)]),
+            )
+            .unwrap();
+        assert_eq!(r.status.code(), Some(code::NAMED_OBJECT_INVALID), "cycle must be refused");
+
+        // 7. Replacing a named query invalidates an existing preview (requires explicit re-preview).
+        let mut f3 = p5_fixture();
+        let _ = f3.apply_expression("O30", FilterKind::Query, FilterComposition::Replace);
+        let r1 = f3.layer.applied_filter_ref().unwrap();
+        assert!(matches!(f3.save_applied_filter(r1, "LiveQ", false).status, Status::Completed(_)));
+        let use_q = f3
+            .layer
+            .prepare_filter("set(\"LiveQ\")", None, FilterKind::Query, FilterComposition::Replace, 1)
+            .unwrap();
+        let (pjob, pdone) = f3.run_preview(use_q.to_json());
+        assert!(matches!(pdone.status, Status::Completed(_)));
+        let pref = f3.layer.filter_preview(pjob).unwrap().reference();
+        // Replace LiveQ with a different definition.
+        let _ = f3.apply_expression("O00", FilterKind::Query, FilterComposition::Replace);
+        let r2 = f3.layer.applied_filter_ref().unwrap();
+        assert!(matches!(f3.save_applied_filter(r2, "LiveQ", true).status, Status::Completed(_)));
+        assert_eq!(f3.apply_preview(pref).status.code(), Some(code::STALE_FILTER_PREVIEW));
+        let (pjob2, pdone2) = f3.run_preview(use_q.to_json());
+        assert!(matches!(pdone2.status, Status::Completed(_)));
+        assert!(matches!(f3.apply_preview(f3.layer.filter_preview(pjob2).unwrap().reference()).status, Status::Completed(_)));
+
+        // Unused import guard for saved_set_record & RuleScope.
+        let _ = (saved_set_record("x"), RuleScope::Reference);
+    }
+}

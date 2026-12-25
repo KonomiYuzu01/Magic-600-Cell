@@ -168,21 +168,136 @@ impl Filter {
         &self.text
     }
 
-    /// The names of the sets that the filter asks for, each once, in alphabetical order.
-    pub fn set_names(&self) -> Vec<&str> {
-        fn collect<'n>(node: &'n Node, names: &mut Vec<&'n str>) {
+    /// Walks every leaf atom in the parsed filter tree without reparsing printed text.
+    fn walk<'n>(&'n self, visit: &mut impl FnMut(&'n Node)) {
+        fn visit_node<'n>(node: &'n Node, visit: &mut impl FnMut(&'n Node)) {
             match node {
-                Node::Either(parts) | Node::Both(parts) => parts.iter().for_each(|part| collect(part, names)),
-                Node::Not(part) | Node::Brackets(part) => collect(part, names),
-                Node::Set(name) => names.push(name),
-                _ => {}
+                Node::Either(parts) | Node::Both(parts) => parts.iter().for_each(|part| visit_node(part, visit)),
+                Node::Not(part) | Node::Brackets(part) => visit_node(part, visit),
+                atom => visit(atom),
             }
         }
+        visit_node(&self.root, visit);
+    }
+
+    /// The names of the sets that the filter asks for, each once, in alphabetical order.
+    pub fn set_names(&self) -> Vec<&str> {
         let mut names = Vec::new();
-        collect(&self.root, &mut names);
+        self.walk(&mut |atom| {
+            if let Node::Set(name) = atom {
+                names.push(name.as_str());
+            }
+        });
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// Whether the filter depends on the current working orbit (`active` or `buffer`).
+    pub fn uses_working_orbit(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Active | State::Buffer)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the currently selected piece (`selected`).
+    pub fn uses_selected(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Selected)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the protected orbits (`protected`).
+    pub fn uses_protected(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Protected)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the open operation preview (`preview`).
+    pub fn uses_preview(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(atom, Node::State(State::Preview)) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// Whether the filter depends on the mutable puzzle state (piece locations or state predicates).
+    pub fn uses_state(&self) -> bool {
+        let mut found = false;
+        self.walk(&mut |atom| {
+            if matches!(
+                atom,
+                Node::Piece(_)
+                    | Node::Cell(CellWord::HomeCell, _)
+                    | Node::Layer { home: true, .. }
+                    | Node::Set(_)
+                    | Node::State(
+                        State::Solved
+                            | State::Unsolved
+                            | State::PositionCorrect
+                            | State::PositionWrong
+                            | State::OrientationWrong
+                            | State::CellWrong
+                            | State::Selected
+                    )
+            ) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    /// The bound canonical model objects named in the filter (cells, orbits, pieces and positions), deduplicated in
+    /// deterministic order.
+    pub fn bound_objects(&self) -> Vec<Object> {
+        let mut objects = Vec::new();
+        self.walk(&mut |atom| match *atom {
+            Node::Orbit(orbit) => objects.push(Object::Orbit(orbit)),
+            Node::Piece(piece) => objects.push(Object::Piece(piece)),
+            Node::Position(position) => objects.push(Object::Position(position)),
+            Node::Cell(_, cell) | Node::Layer { cell, .. } => objects.push(Object::Cell(cell)),
+            _ => {}
+        });
+        let key = |obj: &Object| match *obj {
+            Object::Cell(id) => (0u8, id),
+            Object::Orbit(id) => (1, id),
+            Object::Piece(id) => (2, id),
+            Object::Position(id) => (3, id),
+            Object::Slot(id) => (4, id),
+            Object::Sticker(id) => (5, id),
+        };
+        objects.sort_unstable_by_key(key);
+        objects.dedup();
+        objects
+    }
+
+    /// If the filter is a single current-layer predicate `layer(C<cell+1>, L<layer>)`, returns `(cell, layer)` with
+    /// zero-based `cell`.
+    pub fn as_layer_predicate(&self) -> Option<(usize, usize)> {
+        let mut node = &self.root;
+        while let Node::Brackets(inner) = node {
+            node = inner;
+        }
+        match *node {
+            Node::Layer { home: false, cell, layer } => Some((cell, layer)),
+            _ => None,
+        }
     }
 }
 

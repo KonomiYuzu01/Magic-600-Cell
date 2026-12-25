@@ -678,7 +678,16 @@ pub use documents::{
     DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_ROWS, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW,
     EXIT_ROW, LOG_CHECK_ROW, LOG_EXPORT_ROW, LOG_IMPORT_ROW, SESSION_DOCUMENT, WHOLE_SESSION,
 };
-pub use filter::{FilterPreview, FilterPreviewDeps, ResolvedFilter, FILTER_PREVIEW_ROW, FRESH_FILTER_PREVIEW};
+pub use filter::{
+    decode_legacy_apply_ref, decode_legacy_layer_predicate, decode_saved_filter_name, filter_record_owner_allows,
+    is_reserved_filter_record, legacy_layer_text, saved_filter_record, CountPair, DraftFilter, FilterAtomDeps,
+    FilterBinding, FilterComposition, FilterCounts, FilterDisplayPolicy, FilterEvaluation, FilterEvaluator,
+    FilterKind, FilterPreview, FilterPreviewBasis, FilterPreviewDeps, FilterPreviewRequest, FilterRef, FilterRule,
+    OpenPreviewBasis, ResolvedFilter, ResolvedSetInput, RuleScope, SavedFilter, SavedFilterRef, StoredFilter,
+    StoredFilterError, SyncFilterEvaluator, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_DRAFT_RECORD,
+    FILTER_EDIT_ROW, FILTER_FORMAT_V1, FILTER_LOAD_ROW, FILTER_PREFIX, FILTER_PRESETS, FILTER_PRESET_ROW,
+    FILTER_PREVIEW_ROW, FILTER_SAVED_PREFIX, FILTER_SAVE_ROW, FRESH_FILTER_PREVIEW, STRUCTURE_LAYER_ROW,
+};
 pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPreview};
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
@@ -704,7 +713,7 @@ pub use recording::{
     RECORDING_STOP_ROW,
 };
 pub use repair::REPAIR_LIST_ROW;
-pub use sets::{saved_set_record, SavedSet, REPLACE, SAVED_SET_PREFIX, SET_SAVE_RECORD, SET_SAVE_ROW};
+pub use sets::{saved_set_record, SavedSet, StoredSavedSet, REPLACE, SAVED_SET_PREFIX, SET_SAVE_RECORD, SET_SAVE_ROW};
 pub use shell::{
     draft_args, refresh_display, report, word_draft, DisplayStatus, Refresh, Report, Shell, DISPLAY_OUT_OF_DATE,
 };
@@ -750,6 +759,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
+    ("c600-command/src/layer/filters.rs", include_bytes!("layer/filters.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),

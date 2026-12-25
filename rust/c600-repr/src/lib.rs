@@ -9,8 +9,9 @@
 //!   definitions and the row set, and the form of a review record (BND.37).
 //! - [`rows`]: what each of the tool's six rows needs from the command layer, what the layer meets of it and what
 //!   remains. A host serves all six rows with the tool's entries.
-//! - [`applied`]: the applied filter's display: the layer predicate that `filter.apply` applied, resolved on the
-//!   command layer to the members of its layer, and a representation's layout filtered to them (LB4.4).
+//! - [`applied`]: the applied filter's display: durable `filter-1` definitions (and legacy `{epoch, job}` references
+//!   while their preview and reads stand), resolved on the command layer to layer members, and a representation's
+//!   layout filtered to them (LB4.4).
 //!
 //! The crate draws nothing and owns no device, renderer, clock or session. It builds on the public APIs of
 //! `c600-display`, `c600-tools`, `c600-check` and `c600-command` and repeats none of their logic: picks are resolved
@@ -114,10 +115,10 @@
 //!
 //! - `filter.apply`: built through both routes. The layer serves the row (LP2's pull request 256: the gate
 //!   `fresh_filter_preview`, the `filter` preview rule, the `FilterRef` and `FilterPreviewRef` forms and a workspace
-//!   inverse), and the entry `apply_filter` takes the `FilterPreviewRef` as a record of its epoch and job. [`applied`]
-//!   displays the applied filter with the members of its layer, LP2's `CommandLayer::layer_members` (pull request
-//!   375). What is not built: a display of an applied filter whose filter preview the layer no longer keeps, after a
-//!   reopen or once a newer one replaced it, which needs the applied predicate kept with the record or in the layer.
+//!   inverse), and the legacy entry `apply_filter` retains its pinned contract while the layer publishes the complete
+//!   versioned `filter-1` definition to `filter.apply`. [`applied`] displays durable `filter-1` layer filters across
+//!   predicate overwrites, newer previews, undo/redo and reopen, while preserving strict legacy `{epoch, job}`
+//!   unavailable diagnostics when reading older journals.
 //! - A running program's job: LP2's `CommandLayer::invoke_with_inputs` (pull request 264) takes the provenance blocks
 //!   of an invocation's arguments, and `ProgramJob::inputs` holds them. The test host builds a running program's block
 //!   from the run's context (`Boundary::block`), and the job's run takes it as its input. The test host stands in for

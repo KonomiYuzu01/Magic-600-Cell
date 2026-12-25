@@ -381,3 +381,74 @@ fn the_layers_own_rows_take_no_optional_argument() {
         assert!(row.arguments.values().all(|ty| !ty.ends_with('?')), "{id}: {:?}", row.arguments);
     }
 }
+
+#[test]
+fn filter_argument_forms_are_closed() {
+    let mut f = fixture(&[
+        "filter.edit",
+        "filter.preset",
+        "filter.load",
+        "filter.save",
+        "filter.preview",
+        "filter.apply",
+    ]);
+    let sha = "a".repeat(64);
+    let good_orbit = json::object([("id", Value::Int(30)), ("kind", text("orbit"))]);
+
+    // `PresetId` is closed to the recognized preset IDs.
+    for bad in [text("forged-preset"), text("ORBIT"), text(""), Value::Int(1), Value::Null] {
+        let args = json::object([("object", good_orbit.clone()), ("preset", bad.clone())]);
+        assert_eq!(refusal(&f.invoke("filter.preset", args)), code::ARGUMENT_FORM, "preset {bad:?}");
+    }
+
+    // `CanonicalObjectRef` is closed to `{kind, id, model?}` with valid kind and integer id.
+    for bad in [
+        text("O30"),
+        json::object([("id", Value::Int(30))]),
+        json::object([("kind", text("orbit"))]),
+        json::object([("id", text("30")), ("kind", text("orbit"))]),
+        json::object([("id", Value::Int(30)), ("kind", text("bogus"))]),
+        json::object([("extra", Value::Null), ("id", Value::Int(30)), ("kind", text("orbit"))]),
+        json::object([("id", Value::Int(30)), ("kind", text("orbit")), ("model", text(""))]),
+    ] {
+        let args = json::object([("object", bad.clone()), ("preset", text("orbit"))]);
+        assert_eq!(refusal(&f.invoke("filter.preset", args)), code::ARGUMENT_FORM, "object {bad:?}");
+    }
+
+    // `SavedFilterRef` is closed to exact `{name: nonempty, version: Nat >= 1, digest: 64 lowercase hex}`.
+    for bad in [
+        json::object([("digest", text("not-a-sha256")), ("name", text("Edges")), ("version", Value::Int(1))]),
+        json::object([("digest", text(&"A".repeat(64))), ("name", text("Edges")), ("version", Value::Int(1))]),
+        json::object([("digest", text(&sha)), ("name", text("")), ("version", Value::Int(1))]),
+        json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(0))]),
+        json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(-1))]),
+        json::object([("digest", text(&sha)), ("name", text("Edges"))]),
+        json::object([("digest", text(&sha)), ("extra", Value::Null), ("name", text("Edges")), ("version", Value::Int(1))]),
+        text("Edges"),
+    ] {
+        let args = json::object([("filter", bad.clone())]);
+        assert_eq!(refusal(&f.invoke("filter.load", args)), code::ARGUMENT_FORM, "saved {bad:?}");
+    }
+
+    // `filter.edit` and `filter.save` close `FilterRef` and `Text` / optional `replace: Bool?`.
+    for bad in [text("raw expression"), json::object([("job", Value::Int(1))]), json::object([("digest", text(&sha)), ("job", Value::Int(-1))])] {
+        let args = json::object([("predicate", bad.clone())]);
+        assert_eq!(refusal(&f.invoke("filter.edit", args)), code::ARGUMENT_FORM, "edit {bad:?}");
+    }
+    let bad_replace = json::object([
+        ("name", text("Edges")),
+        ("predicate", json::object([("digest", text(&sha)), ("job", Value::Int(1))])),
+        ("replace", text("yes")),
+    ]);
+    assert_eq!(refusal(&f.invoke("filter.save", bad_replace)), code::ARGUMENT_FORM);
+
+    // Valid forms that fail semantic lookup take no job and refuse with NAMED_OBJECT_INVALID.
+    let valid_missing = json::object([("filter", json::object([("digest", text(&sha)), ("name", text("Edges")), ("version", Value::Int(1))]))]);
+    assert_eq!(refusal(&f.invoke("filter.load", valid_missing)), code::NAMED_OBJECT_INVALID);
+    let non_orbit_preset = json::object([
+        ("object", json::object([("id", Value::Int(0)), ("kind", text("cell"))])),
+        ("preset", text("orbit")),
+    ]);
+    assert_eq!(refusal(&f.invoke("filter.preset", non_orbit_preset)), code::NAMED_OBJECT_INVALID);
+    assert!(f.take_all().is_empty());
+}

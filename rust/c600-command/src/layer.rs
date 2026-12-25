@@ -126,7 +126,7 @@ use c600_kernel::{
 
 use crate::availability::Availability;
 use crate::budget::Budget;
-use crate::filter::{self, FilterPreview, FilterPreviewDeps, Predicate, ResolvedFilter, FRESH_FILTER_PREVIEW};
+use crate::filter::{self, FilterPreview, FilterPreviewDeps, Predicate, FRESH_FILTER_PREVIEW};
 use crate::forms;
 use crate::frame::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
 use crate::grip::{slot_map_digest, SlotMap, GRIP_PREFIX, GRIP_REBIND_ROW, SLOT_MAP_PROVENANCE, SLOT_MAP_RECORD};
@@ -161,6 +161,7 @@ use crate::workspace::{
 };
 
 mod documents;
+mod filters;
 mod lifecycle;
 mod names;
 mod playback;
@@ -879,7 +880,7 @@ fn argument_names<'a>(row: &Row, args: &'a Value) -> Result<&'a BTreeMap<String,
         return Err(Error::new(code::ARGUMENT_FORM, "`confirm` is a boolean"));
     }
     // `set.save` takes the optional boolean `replace` (`Bool?` since the freeze, CM.17; U1-057, [`crate::sets`]).
-    let replaceable = row.id == SET_SAVE_ROW;
+    let replaceable = row.id == SET_SAVE_ROW || row.id == filter::FILTER_SAVE_ROW;
     if replaceable && args.get(REPLACE).is_some_and(|replace| !matches!(replace, Value::Bool(_))) {
         return Err(Error::new(code::ARGUMENT_FORM, "`replace` is a boolean"));
     }
@@ -1032,6 +1033,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     /// The filter previews of completed `filter.preview` jobs, by job, while they are fresh (KN0.9; draft). They are
     /// transient: a reopen keeps none.
     filters: BTreeMap<u64, FilterPreview>,
+    /// Stored-filter preparation, dynamic atoms, and capture-before-dispatch state (`layer/filters.rs`).
+    filter_state: filters::FilterState,
     /// The newest completed `worksheet.compare` job and its comparison (draft). It is transient: a reopen keeps none.
     comparison: Option<(u64, Value)>,
     /// The newest completed `jumble.repair.list` job and its list (draft). It is transient: a reopen keeps none.
@@ -1136,6 +1139,7 @@ impl<S: Store> CommandLayer<S> {
             gestures: BTreeMap::new(),
             predicates: BTreeMap::new(),
             filters: BTreeMap::new(),
+            filter_state: filters::FilterState::default(),
             comparison: None,
             repairs: None,
             blocks: BTreeMap::new(),
@@ -1445,6 +1449,7 @@ impl<S: Store> CommandLayer<S> {
                 if stored.records.iter().any(|write| reserved_by_row(&write.name)) {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
+                self.check_filter_replay(stored).map_err(|detail| unadmitted(&detail))?;
                 self.jobs_issued = self.jobs_issued.max(job);
                 // The records' blocks were read when the job finished (PS1.16), so the replay needs no reader.
                 self.workspace_adoption(meta, job, result, stored.records.clone(), stored.budget)
@@ -1455,6 +1460,7 @@ impl<S: Store> CommandLayer<S> {
             TransactionKind::Record => match stored.record.clone() {
                 Some(RecordWrite { name, value: Some(value) }) => {
                     reserved_write(stored, &name, &value, &self.records).map_err(|detail| unadmitted(&detail))?;
+                    self.check_filter_replay(stored).map_err(|detail| unadmitted(&detail))?;
                     self.plan_record(meta, name, value)
                 }
                 _ => return Err(broken("a record write names no record and value")),
@@ -2049,35 +2055,14 @@ impl<S: Store> CommandLayer<S> {
 
     /// KN0.9's `filter_fresh(f)`: `f`'s dependencies equal the same fields read now, its filter's records read again.
     pub fn filter_fresh(&self, f: &FilterPreview) -> bool {
-        let reads = f.resolved.reads.iter().map(|read| RecordRead::of(&read.record, self.records.get(&read.record)));
-        let now = ResolvedFilter { source: f.resolved.source.clone(), reads: reads.collect() };
-        self.filter_deps(&now.digest()) == f.deps
+        self.filter_preview_is_fresh(f)
     }
 
-    /// Resolves a `FilterRef` ([`crate::filter`]): it must name a completed job of a predicate row with that result
-    /// digest whose writes still stand, or it is refused with `KN2:input.named_object_invalid`. The read set holds each
-    /// record the job wrote, with its content digest and version.
-    fn resolve_filter(&self, source: &Value) -> Result<ResolvedFilter, Error> {
-        let named = filter::filter_ref(source)
-            .and_then(|(job, digest)| self.predicates.get(&job).filter(|predicate| predicate.digest == digest));
-        let Some(predicate) = named else {
-            let detail = "the predicate names no completed job that prepared one with that result";
-            return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
-        };
-        let reads: Vec<RecordRead> =
-            predicate.writes.iter().map(|(name, _)| RecordRead::of(name, self.records.get(name))).collect();
-        if predicate.writes.iter().zip(&reads).any(|((_, version), read)| read.version != *version) {
-            let detail = "a record the predicate's job wrote has been written again since";
-            return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
-        }
-        Ok(ResolvedFilter { source: source.clone(), reads })
-    }
-
-    /// Every `FilterRef` argument of `args` must resolve ([`CommandLayer::resolve_filter`]) when a job is admitted.
+    /// Every `FilterRef` argument of `args` must resolve when a job is admitted.
     fn check_filter_refs(&self, row: &Row, args: &BTreeMap<String, Value>) -> Result<(), Error> {
         for (name, value) in args {
             if row.arguments.get(name).is_some_and(|ty| ty.strip_suffix('?').unwrap_or(ty) == "FilterRef") {
-                self.resolve_filter(value)?;
+                self.resolve_filter_ref(row, value)?;
             }
         }
         Ok(())
@@ -2105,28 +2090,6 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(code::STALE_FILTER_PREVIEW, detail));
         }
         Ok(())
-    }
-
-    /// Keeps the filter preview a completed `filter.preview` job made: bound to the revision the job read and to its
-    /// predicate, resolved now, and dropping the filter previews that are stale. A predicate that no longer resolves
-    /// keeps nothing, so a `FilterPreviewRef` to the job is refused as stale.
-    fn keep_filter_preview(&mut self, program: &ProgramJob, result: ResultRef) {
-        let typed = |ty: &str| ty.strip_suffix('?').unwrap_or(ty) == "FilterRef";
-        let Some(row) = self.table.row(&program.row) else { return };
-        let predicate = row.arguments.iter().find(|(_, ty)| typed(ty)).and_then(|(name, _)| program.args.get(name));
-        let Some(Ok(resolved)) = predicate.map(|source| self.resolve_filter(source)) else { return };
-        let deps = FilterPreviewDeps {
-            epoch: program.revision.epoch,
-            identity: program.revision.identity.clone(),
-            mode: program.revision.mode,
-            state: program.revision.state,
-            filter: resolved.digest(),
-        };
-        let stale: Vec<u64> = self.filters.iter().filter(|(_, f)| !self.filter_fresh(f)).map(|(&job, _)| job).collect();
-        for job in stale {
-            self.filters.remove(&job);
-        }
-        self.filters.insert(program.job, FilterPreview { job: program.job, result, deps, resolved });
     }
 
     /// `kernel.undo_hint`: the current order and the eligible target for `direction`, read together (LI.9).
@@ -2582,6 +2545,7 @@ impl<S: Store> CommandLayer<S> {
         self.fenced.clear();
         self.comparison = None;
         self.repairs = None;
+        self.retire_filter_transients();
         self.commit_held = false;
         self.explore = None;
         if let Some(adoption) = self.limbo.take() {
@@ -2663,7 +2627,8 @@ impl<S: Store> CommandLayer<S> {
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
         self.check_filter_refs(row, named)?;
-        self.fresh_filter_gate(row, args)
+        self.fresh_filter_gate(row, args)?;
+        self.check_filter_binding(row, named)
     }
 
     /// The availability of a row that an entry runs: a data-only conjunction over its stored metadata (KN5.7, LI.20),
@@ -3166,6 +3131,7 @@ impl<S: Store> CommandLayer<S> {
                 forms::check(&row, args, &self.revision)?;
                 self.check_filter_refs(&row, args)?;
                 self.fresh_filter_gate(&row, &invocation.args)?;
+                self.admit_filter_row(&row, args)?;
                 self.check_inputs(&row, inputs)?;
                 if row.id == SET_SAVE_ROW {
                     let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
@@ -3910,17 +3876,8 @@ impl<S: Store> CommandLayer<S> {
                 self.cut_history(history, &cut);
             }
         }
-        // A predicate row's completion is what a `FilterRef` names while its writes stand ([`crate::filter`]). Those
-        // whose writes another action wrote over are dropped.
-        let predicate = transaction.kind == TransactionKind::Workspace
-            && filter::PREDICATE_ROWS.contains(&transaction.row.as_str());
-        if let (true, Some(job), Some(result)) = (predicate, transaction.job, &transaction.result) {
-            let records = &self.records;
-            let version = |name: &str| records.get(name).map_or(0, |record| record.version);
-            self.predicates.retain(|_, predicate| predicate.writes.iter().all(|(name, at)| version(name) == *at));
-            let writes = transaction.records.iter().map(|write| (write.name.clone(), version(&write.name))).collect();
-            self.predicates.insert(job, Predicate { digest: result.clone(), writes });
-        }
+        self.record_filter_predicate(&transaction);
+        self.adopt_filter_transaction(&transaction);
         // A policy change, or its undo or redo.
         if let Some(policy) = transaction.policy {
             self.policy = policy;
@@ -6080,6 +6037,9 @@ impl<S: Store> CommandLayer<S> {
             self.program_free()?;
         }
         let id = self.next_job();
+        if let Some(args_map) = invocation.args.as_object() {
+            self.capture_filter_job(id, row, args_map)?;
+        }
         if row.lane == Lane::View {
             let superseded: Vec<u64> = self
                 .jobs
@@ -6164,6 +6124,7 @@ impl<S: Store> CommandLayer<S> {
     pub fn finish_program_job_with(&mut self, job: u64, result: Result<JobOutput, Error>) -> Option<Receipt> {
         // A fenced runner's report releases its row's runner slot; its result never publishes (LI.23).
         if self.fenced.remove(&job).is_some() {
+            self.drop_pending_filter_job(job);
             self.generation += 1;
             return None;
         }
@@ -6175,8 +6136,12 @@ impl<S: Store> CommandLayer<S> {
             None => Ok(output),
         };
         let status = match result.and_then(|output| self.admit_output(&program, output)).and_then(gate) {
-            Err(error) => Status::Failed(error),
+            Err(error) => {
+                self.drop_pending_filter_job(job);
+                Status::Failed(error)
+            }
             Ok(_) if program.kind == Kind::Workspace && self.recovery.is_some() => {
+                self.drop_pending_filter_job(job);
                 Status::Failed(Error::new(code::READ_ONLY_RECOVERY, "the session is in read-only recovery"))
             }
             Ok(output) if program.kind == Kind::Workspace => match self.workspace_writes(&program, output) {
@@ -6210,9 +6175,10 @@ impl<S: Store> CommandLayer<S> {
                 };
                 let result = ResultRef { job: Some(job), digest: output.digest() };
                 if program.row == filter::FILTER_PREVIEW_ROW && kind == CompletionKind::Query {
-                    self.keep_filter_preview(&program, result.clone());
+                    self.complete_filter_preview(&program, result)
+                } else {
+                    Status::Completed(Completion { kind, revision: program.revision.clone(), result: Some(result) })
                 }
-                Status::Completed(Completion { kind, revision: program.revision.clone(), result: Some(result) })
             }
         };
         self.settle(&key, status);
@@ -6250,11 +6216,14 @@ impl<S: Store> CommandLayer<S> {
     /// `set/<name>`, keeping the entry's provenance block, and its result reference carries the exact set's digest
     /// under the model the job read. A name that holds a saved set fails it with `KN5:input.saved_set_exists` unless
     /// the invocation carried `replace: true`. A failed job writes nothing.
-    fn workspace_writes(&self, program: &ProgramJob, output: JobOutput) -> Result<(String, Vec<RecordWrite>), Error> {
+    fn workspace_writes(&mut self, program: &ProgramJob, output: JobOutput) -> Result<(String, Vec<RecordWrite>), Error> {
         // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9).
         if let Some(name) = output.records.keys().find(|name| reserved_by_row(name)) {
             let detail = format!("the output's record `{name}` is the grip map's or the macro base's");
             return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
+        }
+        if let Some(handled) = self.filter_workspace_writes(program, output.clone())? {
+            return Ok(handled);
         }
         if program.row != SET_SAVE_ROW {
             if let Some(name) = output.records.keys().find(|name| name.starts_with(SAVED_SET_PREFIX)) {
@@ -6306,6 +6275,12 @@ impl<S: Store> CommandLayer<S> {
 /// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), or under
 /// `macro/`, which only `macro.save` writes ([`crate::macros`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if filter::is_reserved_filter_record(name) {
+        return Err(Error::new(
+            code::ARGUMENT_FORM,
+            format!("`{name}` is reserved for its owning filter row"),
+        ));
+    }
     let owner = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)]
         .into_iter()
         .find(|(prefix, _)| name.starts_with(prefix));
