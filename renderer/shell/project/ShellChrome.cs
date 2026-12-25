@@ -51,6 +51,8 @@ public sealed class ShellChrome
     /// <summary>K2 P1: the one question whether a row can run now: the reason why not in plain words, or null. Keys, the
     /// palette, the radial menus, the docks and the bars all ask it.</summary>
     internal Func<string, string?, string?> Why => _unavailable;
+    /// <summary>K2 P2: <see cref="Why"/> for rows that hold no window, as <see cref="Run"/> is.</summary>
+    internal static Func<string, string?, string?>? WhyNot { get; private set; }
     /// <summary>K2 P1: runs a row as <see cref="Run"/> does, with the solver's action behind it. Run has none (a script's
     /// step), and a row that changes the session is then refused.</summary>
     internal Action<string, string?, UserEvent?> RunAsked { get; }
@@ -596,6 +598,8 @@ public sealed class ShellChrome
             // K2 P1: a call that went to the session is echoed from its receipt, so one that still runs is not echoed yet; any
             // other by its handler's result. The receipt of a key that was on its way says nothing of this call.
             if (sample == null && Sent() != sentBefore) return;
+            // K2 P2: a switch of the solve is echoed from its opening receipt, and a question that it asks first is no run.
+            if (ShellAdapters.Owner(command, argument) is ILifecycleAdapter) return;
             if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) Echo(command, argument);
         }
         // The console's echo of a call the window carried out itself: the sample's console, or the session's.
@@ -704,6 +708,7 @@ public sealed class ShellChrome
         }
         AttachFeed(history, Execute, live && sample == null, keyMap);
         Run = Execute;
+        WhyNot = Why;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
         if (ShellResearch.Pane is { } researchPane)
         {
@@ -934,6 +939,22 @@ public sealed class ShellChrome
                 if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
                 if (keyMap != null && pickKeys)
                     foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                // K2 P2: the head shows the other puzzle now. The pick keys, their names in the key map and Local's sections
+                // are what a window started on that puzzle has.
+                void FollowPuzzle()
+                {
+                    bool picks = !ShellLocal.Plan.Jumble;
+                    host.ShowPicks(picks);
+                    if (keyMap != null)
+                        foreach (var layer in FocusLayers.Layers)
+                        {
+                            if (picks) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                            else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
+                        }
+                    host.SetDrawnWithoutCap(live && picks);
+                }
+                ShellLocal.PuzzleChanged += FollowPuzzle;
+                frame.TreeExiting += () => ShellLocal.PuzzleChanged -= FollowPuzzle;
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));

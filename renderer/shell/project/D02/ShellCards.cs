@@ -34,8 +34,24 @@ internal sealed class ShellCards
         {
             ShellPick.Changed -= ObservePicks;
             ShellJumble.BindingChanged -= Bind;
+            if (_shown == this) _shown = null;
         };
+        _shown = this;
         ObservePicks();
+    }
+
+    private static ShellCards? _shown;
+
+    /// <summary>K2 P2: another solve is open. The pinned cards, the reference state and the places of the picked pieces were
+    /// the earlier one's; the cap on the cards is the solver's setting and stays.</summary>
+    public static void Clear()
+    {
+        if (_shown is not { } cards) return;
+        cards._locations.Clear();
+        (cards._selection, cards._hover) = (null, null);
+        cards._cards.ClearReference();
+        cards._cards.UnpinAll();
+        cards._panel.Refresh();
     }
 
     public static bool Handles(string command) => command is

@@ -54,6 +54,14 @@ public sealed class GripFrame
 
     public GripKey? Key(string chord) => KeyMeanings.FirstOrDefault(key => key.Chord == chord);
 
+    // K2 P2: the session whose grip this was is gone, or it runs the base puzzle now. The next session gives its own.
+    public void Clear()
+    {
+        if (!Ready) return;
+        (Cap, current, orders, AdmissibleFrames) = (0, null, Array.Empty<GripOrder>(), Array.Empty<int>());
+        Changed?.Invoke();
+    }
+
     public bool Next() => NextFrame is int next && Set(next);
     public bool Set(int frame) => Set(Cap, frame, orders);
 

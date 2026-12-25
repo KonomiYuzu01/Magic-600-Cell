@@ -309,30 +309,60 @@ public sealed partial class JumbleHost
             foreach ((ViewFrame? view, string id) in new[] { (frame.Global, "global"), (frame.Local, "local") })
                 if (view != null && GodotObject.IsInstanceValid(view) && view.Tools.GetNodeOrNull("LayerKeys") == null)
                 {
-                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : picks ? PickLayer.KeyOf(key) : "", picks: picks);
+                    bool pick = picks;
+                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : pick ? PickLayer.KeyOf(key) : "", picks: pick);
                     view.Tools.AddChild(keys); view.Tools.MoveChild(keys, 0);
                 }
         }
         Dress();
         frame.Rebuilt += Dress;
         if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => own[frame.Local.Focused ? "local" : "global"].Cycle();
-        if (!picks) return;
-        pickLayers = own;
-        foreach (var layer in FocusLayers.Layers)
-        {
-            string id = layer.Id, key = PickLayer.KeyOf(id);
-            if (!frame.HostKeys.ContainsKey(key)) frame.HostKeys[key] = () => own[frame.Local.Focused ? "local" : "global"].SetPick(id);
-        }
         foreach ((string id, FocusLayers layers) in own)
             layers.Changed += () =>
             {
-                if (!GodotObject.IsInstanceValid(frame)) return;
+                if (pickLayers == null || !GodotObject.IsInstanceValid(frame)) return;
                 ViewFrame? view = id == "local" ? frame.Local : frame.Global;
                 if (view != null && GodotObject.IsInstanceValid(view)) view.ShowPickLayer(layers, named: true);
             };
+        var bound = new List<string>();
+        void Bind()
+        {
+            foreach (var layer in FocusLayers.Layers)
+            {
+                string id = layer.Id, key = PickLayer.KeyOf(id);
+                if (frame.HostKeys.ContainsKey(key)) continue;
+                frame.HostKeys[key] = () => own[frame.Local.Focused ? "local" : "global"].SetPick(id);
+                bound.Add(key);
+            }
+        }
+        // K2 P2: the other puzzle. The views keep their layers with what is in them; the keys are made again, and the
+        // pick-layer keys, the mark and its words come or go.
+        showPicks = on =>
+        {
+            if (on == picks) return;
+            picks = on;
+            pickLayers = on ? own : null;
+            foreach (string key in bound) frame.HostKeys.Remove(key);
+            bound.Clear();
+            if (on) Bind();
+            foreach (ViewFrame? view in new[] { frame.Global, frame.Local })
+            {
+                if (view == null || !GodotObject.IsInstanceValid(view)) continue;
+                if (view.Tools.GetNodeOrNull("LayerKeys") is { } keys) { view.Tools.RemoveChild(keys); keys.QueueFree(); }
+                if (!on) view.DropPickLayer();
+            }
+            Dress();
+        };
+        if (!picks) return;
+        pickLayers = own;
+        Bind();
     }
     // The views' own layers where the host shows the pick layers (OwnLayers), else null.
     private Dictionary<string, FocusLayers>? pickLayers;
+    private Action<bool> showPicks = _ => { };
+    // K2 P2: whether the views carry the pick-layer keys, for a host whose session changes its puzzle: the base puzzle's
+    // views do and a Jumble session's do not. A host that never called OwnLayers has none to change.
+    public void ShowPicks(bool on) => showPicks(on);
 
     // A focus row: the predicate joins every view's layers with its count; run again with the same predicate, it
     // un-focuses. The cycling key then dims or hides the rest (ADR-D01.46, ADR-D02.30).

@@ -3924,6 +3924,127 @@ class D02TwistStallSF3(unittest.TestCase):
         self.assertNotIn("history.Refresh();", handler)
 
 
+class K2P2Lifecycle(unittest.TestCase):
+    """K2 P2, the shell's half: the solve's lifecycle reaches the host through one file, with the arguments that
+    lifecycle.rs takes, and a measured run opens and closes its session as it did. The rules themselves run in
+    tools/looklab/tests/K2P2Tests.cs."""
+
+    def setUp(self):
+        self.rust = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lifecycle.rs")
+        self.model = text(PROJECT / "SessionLifecycle.cs")
+        self.adapter = text(PROJECT / "ShellAdapters.Lifecycle.cs")
+        self.shell = text(PROJECT / "Shell.cs")
+
+    def test_each_row_sends_only_arguments_the_host_takes(self):
+        allowed = {row: set(re.findall(r'"([a-z]+)"', fields)) for row, fields in
+                   re.findall(r'"(session\.(?:new|resume|practice|reset))" => &\[(.*?)\]', self.rust)}
+        self.assertEqual(set(allowed), {"session.new", "session.resume", "session.practice", "session.reset"})
+        names = dict(re.findall(r'(New|Resume|Reset|Practice) = "(session\.[a-z]+)"', self.model))
+        request = self.model[self.model.index("private string Request("):self.model.index("private static string PracticeFolder(")]
+        sent = {row: set() for row in allowed}
+        for name, line in re.findall(r"case (New|Resume|Reset|Practice)\b[^\n]*?: (json[^\n]*)", request):
+            sent[names[name]].update(re.findall(r'WriteString\("([a-z]+)"', line))
+        for row in sent:
+            self.assertTrue(sent[row], row)
+            if row != "session.reset":
+                sent[row].add("menu")
+            if row != "session.resume":
+                sent[row].add("confirm")
+            self.assertLessEqual(sent[row], allowed[row], row)
+        self.assertIn('if (menu != null && command != Reset) json.WriteString("menu", menu);', request)
+        self.assertIn('if (command != Resume) json.WriteBoolean("confirm", true);', request)
+
+    def test_the_confirmation_is_the_solver_s_press(self):
+        # The one place that writes the confirmation is the request, and a request of a row that needs one is built only
+        # behind the press of the question's own button.
+        self.assertEqual(self.model.count('"confirm", true'), 1)
+        run = self.model[self.model.index("public SolveCall Run("):self.model.index("public void Decline()")]
+        guard = "if (asked is not { Kind: \"click\", Input: QuestionInput }) return new SolveCall(SolveEnd.Refused, SessionGate.NotConfirmed);"
+        self.assertIn(guard, run)
+        self.assertLess(run.index(guard), run.index("return Send(command, of);"))
+        self.assertEqual(run.count("Send("), 2)
+        self.assertEqual(self.adapter.count("UserEvent.Click("), 1)
+
+    def test_only_the_adapter_calls_the_lifecycle(self):
+        for path in sorted(PROJECT.rglob("*.cs")):
+            if ".godot" in path.parts or path.name in ("ShellAdapters.Lifecycle.cs", "HostLibrary.Lifecycle.cs"):
+                continue
+            source = text(path)
+            for call in ("ibrary.Lifecycle(", "ibrary.SessionInventory("):
+                self.assertNotIn(call, source, path.name)
+
+    def test_a_measured_run_keeps_its_start_and_its_close(self):
+        start = self.shell[self.shell.index("if (ShellAdapters.Lifecycle.Start(hostLibrary, _host) is { } started)"):]
+        self.assertLess(start.index("else if (withSession)"), start.index("hostLibrary.OpenSession(_host, puzzleCode, session!, menu!,"))
+        self.assertIn('if (ShellChrome.SampleOn || !SessionLifecycle.Names(folder, Named("M600_SESSION_FIXTURE")))', self.adapter)
+        self.assertIn("lifecycle.Measured = folder != null && menu != null;", self.adapter)
+        self.assertIn("public bool Durable => _lifecycle?.Open.IsOpen == true;", self.adapter)
+        # The launcher gives a run a new session folder, or a fixture's copy with its fixture: neither is resumed.
+        launch = text(SHELL / "launch.py")
+        self.assertIn("M600_SESSION_FIXTURE", launch)
+        self.assertIn('string.IsNullOrEmpty(fixture) && File.Exists(Path.Combine(folder, "journal"))', self.model)
+        disk = text(ROOT / "rust" / "c600-session" / "src" / "store.rs")
+        self.assertIn('const JOURNAL: &str = "journal";', disk)
+
+    def test_a_launch_opens_an_existing_solve_itself(self):
+        # The build, the launcher and the machine of ProductBuild's launches.
+        launches = ProductBuild("test_jumble_on_launches_on_its_own_fixture")
+        launches.setUp()
+        self.addCleanup(launches.doCleanups)
+        launch, build, temp = launches.launch, launches.build, launches.temp
+        started, lines = {}, []
+
+        class Process:
+            def wait(self):
+                return 0
+
+        def popen(arguments, cwd, env):
+            started.update(env=env)
+            return Process()
+
+        def run(*flags, start=popen):
+            return launch.main(["--out", str(temp / "run"), "--build", str(build), "--run-id", "r5", *flags],
+                               popen=start, out_stream=lines.append, machine=FakeMachine(),
+                               state=temp / "last-exit.json")
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("a refused launch started a process")
+        solve = temp / "my solve"
+        solve.mkdir()
+        # A folder without a journal is no solve, and a launch that brings a session of its own opens none.
+        self.assertEqual(run("--session", str(solve), start=refuse), 2)
+        self.assertEqual(lines[-1], "launch: --session: no solve in my solve (a solve's folder holds a journal)")
+        (solve / "journal").write_bytes(b"the solver's journal")
+        for flags in (["--cold-start"], launches.lx4, ["--sample", "--frame"]):
+            self.assertEqual(run("--session", str(solve), *flags, start=refuse), 2)
+            self.assertIn(f"{flags[0]} runs on a session of its own", lines[-1])
+        self.assertEqual(run("--session", str(build / "session-fixture" / "session"), start=refuse), 2)
+        self.assertIn("the build's own fixture", lines[-1])
+        self.assertFalse((temp / "run").exists())
+        # The shell gets the folder itself and no fixture, as SessionLifecycle.Names asks, and nothing is copied.
+        self.assertEqual(run("--session", str(solve)), 0, lines)
+        self.assertEqual(started["env"]["M600_SESSION_DIR"], str(solve.resolve()))
+        self.assertNotIn("M600_SESSION_FIXTURE", started["env"])
+        self.assertTrue(started["env"]["M600_TWIST_MENU"])
+        self.assertFalse((temp / "run" / "session").exists())
+        self.assertEqual((solve / "journal").read_bytes(), b"the solver's journal")
+        record = text(temp / "run" / "launch.json")
+        self.assertIs(json.loads(record)["existing_solve"], True)
+        self.assertNotIn("my solve", record)
+        self.assertIs(json.loads(text(temp / "run" / "startup.jsonl").splitlines()[0])["cold"]["fresh_session_copy"], False)
+        plain = launches.run_plain()
+        self.assertIs(json.loads(text(plain / "launch.json"))["existing_solve"], False)
+        self.assertTrue((plain / "session" / "journal").is_file())
+
+    def test_a_bad_close_is_told_before_the_quit(self):
+        begin = self.shell[self.shell.index("private void BeginClose()"):self.shell.index("private void FinishClose(bool answered)")]
+        self.assertLess(begin.index("ShellAdapters.Lifecycle.Holds(BeginClose)"), begin.index("HideWindow();"))
+        finish = self.shell[self.shell.index("private void FinishClose(bool answered)"):self.shell.index("private bool TellClose(")]
+        self.assertLess(finish.index("_log?.Correctness("), finish.index("if (TellClose(closed))"))
+        self.assertLess(finish.index("if (TellClose(closed))"), finish.index("GetTree().Quit();"))
+        self.assertIn("var stays = closed.Code == HostLibrary.SessionRefused;", self.shell)
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
     unittest.main()

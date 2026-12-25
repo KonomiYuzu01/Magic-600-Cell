@@ -48,6 +48,14 @@ public static partial class ShellGrip
         _host = IntPtr.Zero;
     }
 
+    /// <summary>K2 P2: the solve whose grip this was is not open any more, or it runs the base puzzle now: no view and no
+    /// keycap shows its marks. The shell connects the grip again where the solve that is open has one.</summary>
+    public static void Drop()
+    {
+        Disconnect();
+        Model.Clear();
+    }
+
     public static void Attach(JumbleHost host, ChromeFrame frame)
     {
         host.Grip = Model;

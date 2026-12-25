@@ -9,7 +9,8 @@ namespace Magic600.Shell.D03;
 /// <summary>
 /// Track E's rows (learning and the run): the Learn ladder's two draft rows, learn.card.open and learn.level.try (step
 /// E2; PV-1), each with a level id. Open card brings Learn into view and opens the level's card. Try runs
-/// session.practice, an existing row, unless the views already carry the practice mark, then opens the level's card and
+/// session.practice, an existing row, unless the level's practice copy is open already (in sample mode: unless the views
+/// carry the practice mark), then opens the level's card and
 /// its fixture in the level's layout and shows the fixture's task on the frame's task line. Both open the level's keys in the key map's disclosure
 /// (CS M2). A level discloses and never enables (the learning sequence's rule R1): no row here changes another row's
 /// availability.
@@ -49,14 +50,21 @@ public sealed class RowsE : IShellRows
             {
                 return ShellChrome.NotHere;
             }
-            if (ShellSession.Unavailable(Practice) is { } why)
-            {
-                return why;
-            }
             if (ladder.Blocked(id) is { } blocked)
             {
                 return $"{id}: {ShellChrome.NotHere} ({blocked.Blocked})";
             }
+            // Sample mode's practice takes no fixture; a solve's is a copy of the level's own.
+            var (fixture, missing) = ShellChrome.SampleOn ? default : Fixture(ladder, id);
+            if (missing != null)
+            {
+                return missing;
+            }
+            if (ShellAdapters.Lifecycle.Fixture is { } open)
+            {
+                return open == fixture ? null : SessionLifecycle.InPractice;
+            }
+            return ShellChrome.WhyNot?.Invoke(Practice, fixture);
         }
         return null;
     }
@@ -83,16 +91,32 @@ public sealed class RowsE : IShellRows
                 Disclose(ladder, id);
                 break;
             case LearnPane.TryRow:
-                if (frame == null || !Practising(frame))
+                void Open()
                 {
-                    ShellChrome.Run?.Invoke(Practice, null);
+                    ladder.Try(id);
+                    frame?.SelectWorkspace(ladder.Level(id)!.Layout);
+                    // The outside review's T-11 (8 December 2026): the task has a line of its own, which wraps; the
+                    // notice's one line cut it mid-word. A level with no fixture takes an earlier task's line away.
+                    frame?.ShowTask(ladder.OpenFixture?.Task, Learn);
+                    Disclose(ladder, id);
                 }
-                ladder.Try(id);
-                frame?.SelectWorkspace(ladder.Level(id)!.Layout);
-                // The outside review's T-11 (8 December 2026): the task has a line of its own, which wraps; the
-                // notice's one line cut it mid-word. A level with no fixture takes an earlier task's line away.
-                frame?.ShowTask(ladder.OpenFixture?.Task, Learn);
-                Disclose(ladder, id);
+                if (ShellChrome.SampleOn)
+                {
+                    if (frame == null || !Practising(frame))
+                    {
+                        ShellChrome.Run?.Invoke(Practice, null);
+                    }
+                    Open();
+                }
+                else if (ShellAdapters.Lifecycle.Fixture != null)
+                {
+                    Open();
+                }
+                else
+                {
+                    // K2 P2: a practice copy asks first, so the level and its task open with the copy.
+                    ShellAdapters.Lifecycle.Practise(Fixture(ladder, id).Path!, Open);
+                }
                 break;
         }
     }
@@ -119,6 +143,10 @@ public sealed class RowsE : IShellRows
         string? id = string.IsNullOrWhiteSpace(argument) ? ladder.Selected?.Id : argument.Trim();
         return id != null && ladder.Level(id) != null ? id : null;
     }
+
+    /// <summary>K2 P2: the fixture file of a level's practice copy, or which one is missing.</summary>
+    private static (string? Path, string? Missing) Fixture(LearnLadder ladder, string id) =>
+        SessionLifecycle.LevelFixture(ShellChrome.DesignFolder() is { } design ? LearnLadder.FolderBeside(design) : null, ladder.Level(id)!);
 
     /// <summary>CS M2: the level's keys open in the shell's key map (track A's, A8), when the shell has one.</summary>
     private static void Disclose(LearnLadder ladder, string id)

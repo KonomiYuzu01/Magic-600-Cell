@@ -26,6 +26,9 @@ public sealed class LocalCap
         return Shown;
     }
 
+    // K2 P2: another solve is open, in which no cap has been named yet.
+    public void Forget() => Last = null;
+
     // Local's readout while it draws a cap that is not named, with the hint that says how to name one; none while it
     // draws the named cap or draws nothing.
     public string? Words(string hint) => Shown is not int cap || Named != null ? null

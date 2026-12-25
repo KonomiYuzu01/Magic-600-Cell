@@ -180,7 +180,9 @@ public partial class Shell : Control
         {
             Open(core, host, assets);
             // D02-CU-01: a close of the window runs the session's correctness control off this thread (BeginClose).
-            if (ControlOnClose)
+            // K2 P2: with the session's lifecycle every close goes there, since a solve can open later and the close asks
+            // about unsaved text.
+            if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null)
             {
                 GetTree().AutoAcceptQuit = false;
             }
@@ -1525,6 +1527,11 @@ public partial class Shell : Control
         // nothing, and the facts must still follow the session (checkpoint C1).
         if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)
         {
+            // K2 P2: the first head after a switch of the solve. The frame may have opened with no session to grip in.
+            if (_boundRevision is null && ShellAdapters.Lifecycle.Durable)
+            {
+                WireGrip();
+            }
             _boundRevision = _adoptedRevision;
             var asking = EventLog.Now();
             string? digests = library.StateDigest(_host) == HostLibrary.Ok ? library.Answer(_host) : null;
@@ -1548,6 +1555,13 @@ public partial class Shell : Control
                 if (read)
                 {
                     D02.ShellJumble.Bind(digests!, (long)_adoptedRevision);
+                    // K2 P2: a solve of the other puzzle is open, or this one changed its puzzle: Local, the pick keys and
+                    // the grip follow the head's. Sample data stays on the puzzle it was started with.
+                    if (!ShellChrome.SampleOn && D02.ShellLocal.Runs(D02.ShellJumble.Feed.State.Mode))
+                    {
+                        D02.ShellGrip.Drop();
+                        WireGrip();
+                    }
                 }
                 else
                 {
@@ -1739,8 +1753,10 @@ public partial class Shell : Control
         }
     }
 
-    /// <summary>D02-CU-01: whether a close runs the session's correctness control (the measurement logs ask for it).</summary>
-    private bool ControlOnClose => _session && _hostLibrary is not null && (_log is not null || _startup is not null);
+    /// <summary>D02-CU-01: whether a close runs the session's correctness control (the measurement logs ask for it). K2 P2: the
+    /// close of a solve in its own folder always does.</summary>
+    private bool ControlOnClose => _session && _hostLibrary is not null &&
+        (_log is not null || _startup is not null || ShellAdapters.Lifecycle.Durable);
 
     /// <summary>D02-CU-01: set once the window's close has begun; the main thread then leaves the host alone.</summary>
     private bool _closeBegun;
@@ -1769,8 +1785,14 @@ public partial class Shell : Control
         {
             return;
         }
+        // K2 P2: unsaved text is asked about before anything ends; the solver's answer asks for the close again.
+        if (ShellAdapters.Lifecycle.Holds(BeginClose))
+        {
+            return;
+        }
         _closeBegun = true;
-        if (!_session || _hostLibrary is not { } library)
+        // Without a control to run, the quit closes the session (CloseSession).
+        if (!ControlOnClose || _hostLibrary is not { } library)
         {
             GetTree().Quit();
             return;
@@ -1822,6 +1844,10 @@ public partial class Shell : Control
             {
                 _startup?.FirstCorrectFrame(first.FrameId, first.DisplayQpc, closed.Code == HostLibrary.Ok && closed.Pass);
             }
+            if (TellClose(closed))
+            {
+                return;
+            }
         }
         else
         {
@@ -1835,6 +1861,47 @@ public partial class Shell : Control
             _log = null;
             System.Environment.Exit(3);
         }
+        GetTree().Quit();
+    }
+
+    /// <summary>K2 P2: a solve that did not close whole, or whose end is unknown, is told before the window goes. The window
+    /// comes back with the lifecycle's sheet, and the solver's answer quits. A solve that the host kept open runs on behind
+    /// the sheet.</summary>
+    private bool TellClose(ClosedSession closed)
+    {
+        var stays = closed.Code == HostLibrary.SessionRefused;
+        try
+        {
+            if (!ShellAdapters.Lifecycle.Tells(closed.Code == HostLibrary.Ok, stays, closed.Error, closed.Check, QuitNow))
+            {
+                return false;
+            }
+        }
+        catch (Exception error)
+        {
+            // The window is hidden: a sheet that cannot open must not keep the process.
+            GD.PushError($"the close was not told: {error.Message}");
+            return false;
+        }
+        _closing = null;
+        _closeBegun = false;
+        _session = stays;
+        ProcessMode = ProcessModeEnum.Inherit;
+        var window = (IntPtr)DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle);
+        if (window != IntPtr.Zero)
+        {
+            if (_modules.Count > 0)
+            {
+                WindowHook.Install(window, _modules);
+            }
+            ShowWindow(window, 5);
+        }
+        return true;
+    }
+
+    private void QuitNow()
+    {
+        _session = false;
         GetTree().Quit();
     }
 
