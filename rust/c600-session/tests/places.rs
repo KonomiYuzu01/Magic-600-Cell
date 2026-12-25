@@ -1629,6 +1629,32 @@ fn r8_4_nothing_is_told_as_saved_before_its_folder_is_synced() {
     disk.end();
 }
 
+/// A network share has no barrier for a folder. The file itself is synced there, so what is written there is saved. The
+/// share is this computer's own, which only an administrator can open; without it the test says so and ends.
+#[cfg(windows)]
+#[test]
+fn a_share_without_a_folder_barrier_still_saves() {
+    let disk = Disk::new("share");
+    std::fs::create_dir_all(disk.root.join("logs")).unwrap();
+    let root = disk.root.to_str().unwrap().trim_start_matches(r"\\?\").to_owned();
+    let (drive, rest) = root.split_once(':').unwrap();
+    let share = std::path::PathBuf::from(format!(r"\\localhost\{drive}${rest}\logs"));
+    match c600_platform::sync_directory(&share) {
+        Err(error) if c600_platform::no_directory_barrier(&error) => {}
+        other => return eprintln!("no share without a barrier here, so nothing was tried: {other:?}"),
+    }
+    let mut docs = alone(FsFiles::new(&share).unwrap());
+    let new = id(&docs.create(DocumentKind::Script).unwrap());
+    docs.with(|store| store.edit(&new, b"one")).unwrap();
+    docs.save_as(&new, "a.6cs").unwrap();
+    assert_eq!(field(&docs, &new, "dirty"), Value::Bool(false));
+    docs.with(|store| store.edit(&new, b"two")).unwrap();
+    docs.save(&new).unwrap();
+    assert_eq!((disk.get("logs/a.6cs"), field(&docs, &new, "dirty")), (b"two".to_vec(), Value::Bool(false)));
+    drop(docs);
+    disk.end();
+}
+
 /// Ruling 7: a file has one spelling. An empty part, `.`, `..`, a separator at the end and a backslash are refused as any
 /// wrong name is, and nothing is made on the way.
 #[test]

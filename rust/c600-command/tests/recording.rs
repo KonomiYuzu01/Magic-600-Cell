@@ -20,8 +20,9 @@ use c600_command::recording::{
 use c600_command::{
     code, identity_json, ActionHint, CancelReason, ChildOutcome, CommandLayer, Direction, Eligibility, Error, Fate,
     HeadlessFrames, JobOutput, Kind, MemoryRecorder, MemoryStore, ModuleVersions, Overlay, PlayStatus, PlaybackState,
-    Provenance, Receipt, RecordValue, RecordedStep, Recording, Secret, Shell, Status, Stop, Table, Target, POLICY_ROW,
-    RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW, TWIST_ROW,
+    Provenance, Receipt, RecordValue, RecordedStep, Recording, Secret, Shell, Status, Stop, StoredFilter, Table,
+    Target, POLICY_ROW, RECORDING_CONVERT_ROW, RECORDING_PLAY_ROW, RECORDING_START_ROW, RECORDING_STOP_ROW, RECORD_ROW,
+    TWIST_ROW,
 };
 use c600_jumble::twist::Menu;
 use c600_jumble::Context;
@@ -281,20 +282,35 @@ impl F {
         self.press(RECORDING_PLAY_ROW, Value::Object(args.into_iter().collect()))
     }
 
-    /// Runs the layer's jobs and reports every program job until none is left: a workspace row's job writes the record
-    /// `out/<row>`, so its completion is an action an undo reaches; another job returns `null`.
+    /// Runs the layer's jobs and reports every program job until none is left: a filter preview's entry publishes its
+    /// counts and an apply's entry writes `filter.apply`, another workspace row's job writes the record `out/<row>`, so
+    /// its completion is an action an undo reaches, and another job returns `null`.
     fn drive(&mut self) {
         loop {
             self.layer.run_jobs();
             let Some(job) = self.layer.take_program_job() else { break };
             let mut output = JobOutput::of(Value::Null);
-            if job.kind == Kind::Workspace {
+            if job.row == FILTER_PREVIEW {
+                output = self.counted();
+            } else if job.row == APPLY {
+                let payload = job.args.get("preview").expect("the submitted reference").clone();
+                output.records.insert(APPLY.to_owned(), RecordValue { payload, provenance: manual() });
+            } else if job.kind == Kind::Workspace {
                 let value = RecordValue { payload: letters(&[job.job as i64]), provenance: manual() };
                 output.records.insert(format!("out/{}", job.row), value);
             }
             self.layer.finish_program_job_with(job.job, Ok(output)).expect("reported");
         }
         self.layer.run_jobs();
+    }
+
+    /// What the entry of `filter.preview` gives for the predicate of cell 1 and layer 2: its one view.
+    fn counted(&self) -> JobOutput {
+        let counts = self.layer.layer_counts(1, 2).expect("a layer of cell 1");
+        let int = |n: usize| json::object([("int", text(&n.to_string()))]);
+        let fields =
+            [("cell", int(1)), ("layer", int(2)), ("pieces", int(counts.pieces)), ("slots", int(counts.slots))];
+        JobOutput { views: vec![json::object(fields)], ..JobOutput::of(Value::Null) }
     }
 
     fn state(&self, name: &str) -> PlaybackState {
@@ -820,14 +836,17 @@ fn ct_ev4_12_playback_plays_only_the_unattended_rows() {
     assert_eq!(f.state("mixed").status, PlayStatus::Finished);
 }
 
-/// A predicate the filter reads: a `structure.layer` job writes record `layer`; its `FilterRef` names the job and its
-/// output. The job's completion is a workspace action on the move history.
+/// A predicate the filter reads: a `structure.layer` job writes the canonical record `structure.layer` of cell 1 and
+/// layer 2; its `FilterRef` names the job and its output. The job's completion is a workspace action on the move
+/// history.
 fn predicate(f: &mut F) -> Value {
     let receipt = f.press(PREDICATE_ROW, json::object([("cell", Value::Int(1)), ("layer", Value::Int(2))]));
     let Status::Running(job) = receipt.status else { panic!("the predicate: {:?}", receipt.status) };
     assert_eq!(f.layer.take_program_job().map(|taken| taken.job), Some(job));
     let mut output = JobOutput::of(Value::Null);
-    output.records.insert("layer".into(), RecordValue { payload: letters(&[1, 2, 3]), provenance: manual() });
+    let int = |n: &str| json::object([("int", text(n))]);
+    let payload = json::object([("cell", int("1")), ("layer", int("2"))]);
+    output.records.insert(PREDICATE_ROW.to_owned(), RecordValue { payload, provenance: manual() });
     let digest = output.digest();
     let done = f.layer.finish_program_job_with(job, Ok(output)).expect("reported");
     assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
@@ -844,8 +863,8 @@ fn kept_filter(f: &mut F, predicate: &Value) -> (u64, Value) {
     let receipt = f.press(FILTER_PREVIEW, filter_args(f, predicate));
     let Status::Running(job) = receipt.status else { panic!("the filter preview: {:?}", receipt.status) };
     assert_eq!(f.layer.take_program_job().map(|taken| taken.job), Some(job));
-    let counts = json::object([("kept", Value::Int(12)), ("total", Value::Int(600))]);
-    let done = f.layer.finish_program_job_with(job, Ok(JobOutput::of(counts))).expect("reported");
+    let output = f.counted();
+    let done = f.layer.finish_program_job_with(job, Ok(output)).expect("reported");
     assert!(matches!(done.status, Status::Completed(_)), "{:?}", done.status);
     (job, f.layer.filter_preview(job).expect("kept").reference())
 }
@@ -1102,6 +1121,7 @@ fn ct_ev4_15_a_query_an_edit_and_a_rotation_keep_their_undo_classes() {
         let Some(job) = f.layer.take_program_job() else { break };
         let at = f.state("u").step;
         let result = match at {
+            0 => Ok(f.counted()),
             4 => Err(Error::new(code::ROW_NOT_BUILT, "the entry failed")),
             _ => Ok(JobOutput::of(Value::Null)),
         };
@@ -1242,28 +1262,36 @@ fn completed_tool() -> RecordedStep {
 
 /// CT-EV4-16 (part: by union with `ct_ev4_16_stale_steps_stop_and_identities_refuse`: here, a kept filter preview that
 /// went stale; EV4.14, EV4.22). A `filter.apply` step names a filter preview the layer keeps: while it is fresh the
-/// step plays and applies. Once a commit moves the state, the layer still keeps that filter preview but it is no
-/// longer fresh, and the step stops with `EV4:stale.recording_step` at it, applying nothing, its arguments as
-/// recorded. A fresh filter preview of the same predicate does not change that: the step still names the stale one,
-/// and nothing retargets it.
+/// step plays and applies the definition it counted. The filter it applied is what the next count compares with, so a
+/// second filter preview of the same predicate is recorded. It is fresh until a commit moves the state: the layer still
+/// keeps it, but the step stops with `EV4:stale.recording_step` at it, applying nothing, its arguments as recorded. A
+/// fresh filter preview of the same predicate does not change that: the step still names the stale one, and nothing
+/// retargets it.
 #[test]
 fn ct_ev4_16_a_kept_filter_preview_gone_stale_stops_unretargeted() {
     let mut f = fixture();
     let predicate = predicate(&mut f);
+    let (_, kept) = kept_filter(&mut f, &predicate);
+    let first = step(APPLY, json::object([("preview", kept)]), Some(completed()));
+    f.put(vec![recording("first", vec![first])]);
+    f.play("first", None);
+    f.drive();
+    assert_eq!(f.state("first").status, PlayStatus::Finished, "a fresh filter preview plays");
+    let applied = StoredFilter::from_legacy_layer(&f.layer.revision().identity, 1, 2);
+    assert_eq!(f.layer.applied_filter(), Ok(Some(applied.clone())), "and applies");
+    assert_eq!(f.layer.record(APPLY).map(|record| record.payload.clone()), Some(applied.to_payload()));
+
     let (job, kept) = kept_filter(&mut f, &predicate);
     let apply = json::object([("preview", kept)]);
     f.put(vec![recording("apply", vec![step(APPLY, apply.clone(), Some(completed()))])]);
-    f.play("apply", None);
-    f.drive();
-    assert_eq!(f.state("apply").status, PlayStatus::Finished, "a fresh filter preview plays");
-    assert!(f.layer.record("out/filter.apply").is_some(), "and applies");
-
+    let preview = f.layer.filter_preview(job).expect("kept").clone();
+    assert!(f.layer.filter_fresh(&preview), "fresh until the state moves");
     assert!(matches!(f.commit(&[1]).status, Status::Committed(_)), "the state moves");
     let preview = f.layer.filter_preview(job).expect("still kept").clone();
     assert!(!f.layer.filter_fresh(&preview), "and no longer fresh");
     let log = f.log();
     let stale = PlayStatus::Stopped(Stop::Code(code::STALE_RECORDING_STEP.to_owned()));
-    let played = f.play("apply", Some(0));
+    let played = f.play("apply", None);
     assert!(matches!(played.status, Status::Running(_)), "{:?}", played.status);
     f.drive();
     assert_eq!((f.state("apply").step, f.state("apply").status), (0, stale.clone()));

@@ -478,12 +478,16 @@ impl Root {
         done
     }
 
-    /// Makes the names in the folder last.
+    /// Makes the names in the folder last, where the file system can be asked for it. A network share cannot: the file
+    /// itself is synced there, and that is all that a save has to go by.
     fn sync(&self) -> io::Result<()> {
         if pass(Point::Syncs) == Some(false) {
             return Err(io::Error::other("a test's folder does not sync"));
         }
-        c600_platform::sync_directory(&self.path)
+        match c600_platform::sync_directory(&self.path) {
+            Err(error) if c600_platform::no_directory_barrier(&error) => Ok(()),
+            done => done,
+        }
     }
 
     /// Writes `bytes` at `name` when nothing has it, and syncs the folder's entry then ([`Files::create`]).
