@@ -1019,7 +1019,7 @@ fn only_a_confirmed_change_writes_the_record() {
         assert!(t.confirm);
         (t.row, t.records[0].value) = ("keymap.edit".into(), Some(record("x")));
     };
-    let another = |t: &mut c600_command::Transaction| t.row = "filter.apply".into();
+    let another = |t: &mut c600_command::Transaction| t.row = "structure.compare".into();
     for edit in [&as_record as &dyn Fn(&mut c600_command::Transaction), &another, &served] {
         let mut plain = g.layer.store().clone();
         edit(&mut plain.log[0]);

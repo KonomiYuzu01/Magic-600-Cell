@@ -361,3 +361,205 @@ fn a_failed_write_of_a_record_with_another_block_keeps_the_record_and_its_block(
         assert_eq!(g.layer.records()["w"].version, 1, "{offset}");
     }
 }
+
+/// The epoch of a session that was opened again is a random number of 63 bits, and a frozen filter keeps the revision it
+/// was captured at. Its record is an object that a reopen reads back whole, epoch included.
+#[test]
+fn a_frozen_filter_captured_after_a_reopen_is_read_by_the_next_one() {
+    use c600_command::{
+        FilterComposition, FilterKind, FilterRule, JobOutput, Overlay, SyncFilterEvaluator, FILTER_APPLY_RECORD,
+        FILTER_APPLY_ROW, FILTER_PREVIEW_ROW,
+    };
+
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("assets");
+    let exact = std::sync::Arc::new(c600_jumble::Context::load(&assets).expect("the exact model"));
+    let disk = MemDisk::new();
+    drop(create(&disk));
+    let mut f = reopen(&disk);
+    while f.layer.revision().epoch < 1 << 53 {
+        drop(f);
+        f = reopen(&disk);
+    }
+    let epoch = f.layer.revision().epoch;
+    for (row, entry) in [(FILTER_PREVIEW_ROW, "filter_counts"), (FILTER_APPLY_ROW, "apply_filter")] {
+        f.layer.serve_row(row, Overlay { module: "tools/representations".into(), entry: entry.into() }).unwrap();
+    }
+    f.layer.set_filter_context(exact.clone()).unwrap();
+    f.layer.set_filter_evaluator(Box::new(SyncFilterEvaluator::new(common::kernel(), exact.clone()).unwrap()));
+
+    let rules = [FilterRule::work("O30.C3.bad")];
+    let staged =
+        f.layer.prepare_filter_rules(&rules, None, FilterKind::Identity, FilterComposition::Replace, 1).unwrap();
+    let args = json::object([("predicate", staged.to_json()), ("revision", f.layer.revision().to_json())]);
+    let started = f.shell.invoke(&mut f.layer, FILTER_PREVIEW_ROW, args).unwrap();
+    let Status::Running(count) = started.status else { panic!("{started:?}") };
+    f.layer.take_program_job().expect("the count");
+    let counted = f.layer.run_filter_preview(count).expect("the count runs");
+    assert!(matches!(counted.status, Status::Completed(_)), "{counted:?}");
+    let named = f.layer.filter_preview(count).expect("kept").reference();
+    let args = json::object([("preview", named.clone())]);
+    let started = f.shell.invoke(&mut f.layer, FILTER_APPLY_ROW, args).unwrap();
+    let Status::Running(apply) = started.status else { panic!("{started:?}") };
+    f.layer.take_program_job().expect("the apply");
+    let written = RecordValue { payload: named, provenance: BLOCK.into() };
+    let records = [(FILTER_APPLY_RECORD.to_owned(), written)].into_iter().collect();
+    let output = JobOutput { value: Value::Null, views: Vec::new(), records };
+    let done = f.layer.finish_program_job_with(apply, Ok(output)).unwrap();
+    assert!(completed(&done), "{done:?}");
+    let kept = f.layer.applied_filter().unwrap().expect("applied");
+    assert_eq!(kept.revision.as_ref().map(|revision| revision.epoch), Some(epoch));
+    let reference = f.layer.applied_filter_ref();
+    drop(f);
+
+    let mut g = reopen(&disk);
+    assert!(g.layer.recovery().is_none(), "{:?}", g.layer.recovery());
+    g.layer.set_filter_context(exact).unwrap();
+    assert_eq!(g.layer.applied_filter().unwrap(), Some(kept));
+    assert_eq!(g.layer.applied_filter_ref(), reference);
+    let members = g.layer.resolve_applied_membership().unwrap().expect("active");
+    assert_eq!(members.work.positions.into_iter().collect::<Vec<_>>(), [1000]);
+}
+
+/// A1: a durable `filter-1` record written by `filter.apply` survives an interrupted overwrite (power loss between
+/// record object sync and journal frame append) and reopens intact, with the reference of the apply that wrote it and
+/// with unchanged puzzle state and protected orbits.
+#[test]
+fn filter_record_interrupted_write_and_reopen() {
+    use c600_command::{
+        JobOutput, Overlay, StoredFilter, FILTER_APPLY_RECORD, FILTER_APPLY_ROW, FILTER_PREVIEW_ROW,
+        STRUCTURE_LAYER_ROW,
+    };
+
+    let overlay = |entry: &str| Overlay { module: "tools/representations".into(), entry: entry.into() };
+    let serve = |layer: &mut CommandLayer<JournalStore>| {
+        layer.serve_row(STRUCTURE_LAYER_ROW, overlay("layer_predicate")).unwrap();
+        layer.serve_row(FILTER_PREVIEW_ROW, overlay("filter_counts")).unwrap();
+        layer.serve_row(FILTER_APPLY_ROW, overlay("apply_filter")).unwrap();
+    };
+    let int_val = |n: u32| json::object([("int", Value::String(n.to_string()))]);
+    let apply_layer = |f: &mut Fixture,
+                       cell: u32,
+                       layer_idx: u32,
+                       fail_after_object_sync: Option<&MemDisk>|
+     -> Receipt {
+        let r = f
+            .shell
+            .invoke(
+                &mut f.layer,
+                STRUCTURE_LAYER_ROW,
+                json::object([("cell", Value::Int(i64::from(cell))), ("layer", Value::Int(i64::from(layer_idx)))]),
+            )
+            .unwrap();
+        let Status::Running(pred_job) = r.status else { panic!("{r:?}") };
+        f.layer.take_program_job().unwrap();
+        let pred_payload = json::object([("cell", int_val(cell)), ("layer", int_val(layer_idx))]);
+        let pred_out = JobOutput {
+            value: Value::Null,
+            views: Vec::new(),
+            records: [(
+                STRUCTURE_LAYER_ROW.to_owned(),
+                RecordValue { payload: pred_payload, provenance: BLOCK.into() },
+            )]
+            .into_iter()
+            .collect(),
+        };
+        assert!(completed(&f.layer.finish_program_job_with(pred_job, Ok(pred_out.clone())).unwrap()));
+
+        let pred_ref =
+            json::object([("digest", Value::String(pred_out.digest())), ("job", Value::Int(pred_job as i64))]);
+        let rev = f.layer.revision().to_json();
+        let r = f
+            .shell
+            .invoke(&mut f.layer, FILTER_PREVIEW_ROW, json::object([("predicate", pred_ref), ("revision", rev)]))
+            .unwrap();
+        let Status::Running(prev_job) = r.status else { panic!("{r:?}") };
+        f.layer.take_program_job().unwrap();
+        let counted = f.layer.layer_counts(i64::from(cell), i64::from(layer_idx)).unwrap();
+        let counts_view = json::object([
+            ("cell", int_val(cell)),
+            ("layer", int_val(layer_idx)),
+            ("pieces", int_val(counted.pieces as u32)),
+            ("slots", int_val(counted.slots as u32)),
+        ]);
+        let prev_out = JobOutput { value: Value::Null, views: vec![counts_view], records: Default::default() };
+        assert!(matches!(
+            f.layer.finish_program_job_with(prev_job, Ok(prev_out)).unwrap().status,
+            Status::Completed(_)
+        ));
+        let preview_ref = f.layer.filter_preview(prev_job).unwrap().reference();
+
+        let r =
+            f.shell.invoke(&mut f.layer, FILTER_APPLY_ROW, json::object([("preview", preview_ref.clone())])).unwrap();
+        let Status::Running(apply_job) = r.status else { panic!("{r:?}") };
+        f.layer.take_program_job().unwrap();
+        let apply_out = JobOutput {
+            value: Value::Null,
+            views: Vec::new(),
+            records: [(FILTER_APPLY_RECORD.to_owned(), RecordValue { payload: preview_ref, provenance: BLOCK.into() })]
+                .into_iter()
+                .collect(),
+        };
+        if let Some(disk) = fail_after_object_sync {
+            let next = disk.writes();
+            disk.fail_from(next + 2);
+        }
+        f.layer.finish_program_job_with(apply_job, Ok(apply_out)).unwrap()
+    };
+
+    let disk = MemDisk::new();
+    let mut f = create(&disk);
+    serve(&mut f.layer);
+    let initial_digest = f.layer.snapshot().digest().to_owned();
+    let initial_protected = f.layer.protected().orbits().to_vec();
+    let model = f.layer.revision().identity.clone();
+
+    // First apply commits durable `layer(C3, L1)` (cell 2, layer 1).
+    assert!(completed(&apply_layer(&mut f, 2, 1, None)));
+    let first_expected = StoredFilter::from_legacy_layer(&model, 2, 1);
+    assert_eq!(f.layer.applied_filter().unwrap(), Some(first_expected.clone()));
+    let first_record = f.layer.record(FILTER_APPLY_RECORD).unwrap().clone();
+    let first_ref = f.layer.applied_filter_ref().expect("the first apply's reference");
+    assert_eq!(first_ref.digest, first_expected.digest());
+    assert!(object(&disk, &first_record).is_some(), "durable filter record stored as content-addressed object");
+
+    // Second apply fails between object sync and journal frame append (power loss).
+    let lost = apply_layer(&mut f, 7, 2, Some(&disk));
+    assert_eq!(lost.status, Status::UnknownOutcome);
+    disk.crash();
+    drop(f);
+
+    // Reopen must recover cleanly with the first durable filter intact and unchanged puzzle state/protection.
+    let mut g = reopen(&disk);
+    serve(&mut g.layer);
+    assert!(g.layer.recovery().is_none(), "{:?}", g.layer.recovery());
+    assert_eq!(g.layer.applied_filter().unwrap(), Some(first_expected.clone()));
+    assert_eq!(g.layer.record(FILTER_APPLY_RECORD), Some(&first_record));
+    assert_eq!(g.layer.applied_filter_ref(), Some(first_ref.clone()), "the job and result that wrote it");
+    assert_eq!(g.layer.snapshot().digest(), initial_digest);
+    assert_eq!(g.layer.protected().orbits(), initial_protected.as_slice());
+
+    // Applying `(7, 2)` cleanly after reopen persists and survives another reopen.
+    assert!(completed(&apply_layer(&mut g, 7, 2, None)));
+    let second_expected = StoredFilter::from_legacy_layer(&model, 7, 2);
+    assert_eq!(g.layer.applied_filter().unwrap(), Some(second_expected.clone()));
+    let second_ref = g.layer.applied_filter_ref().expect("the second apply's reference");
+    assert_ne!(second_ref.job, first_ref.job);
+    drop(g);
+
+    let mut h = reopen(&disk);
+    assert!(h.layer.recovery().is_none(), "{:?}", h.layer.recovery());
+    assert_eq!(h.layer.applied_filter().unwrap(), Some(second_expected));
+    assert_eq!(h.layer.applied_filter_ref(), Some(second_ref.clone()));
+    assert_eq!(h.layer.snapshot().digest(), initial_digest);
+    assert_eq!(h.layer.protected().orbits(), initial_protected.as_slice());
+
+    // The history gives back the reference with the value, over a reopen too.
+    assert!(matches!(h.step(Direction::Undo).status, Status::Committed(_)));
+    assert_eq!(h.layer.applied_filter_ref(), Some(first_ref.clone()));
+    drop(h);
+    let mut h = reopen(&disk);
+    assert_eq!(h.layer.applied_filter().unwrap(), Some(first_expected));
+    assert_eq!(h.layer.applied_filter_ref(), Some(first_ref));
+    assert!(matches!(h.step(Direction::Redo).status, Status::Committed(_)));
+    assert_eq!(h.layer.applied_filter_ref(), Some(second_ref));
+}
