@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use c600_digest::sha256_hex;
 use c600_display::pick::PickBinding;
-use c600_display::plan::{RevisionRef, ViewId};
+use c600_display::plan::{Primitive, RevisionRef, ViewId};
 use c600_display::produce::{fixture_context, revision as full_revision, GeometryInput};
 use c600_display::validate::{Context as DisplayContext, LimitProfile};
 use c600_jumble::model::NP;
@@ -24,14 +24,14 @@ use c600_run::meter::Outcome;
 use c600_runtime::{run_in_process, Ended, Job, JobOptions};
 use c600_shell_host::panels::layout::{EncodedInk, EncodedRadius, Viewport};
 use c600_shell_host::panels::pick::{
-    hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
+    hit_test, resolve_selection, HitCandidate, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::pose_input::{
     collect_poses, model_identity_digest, replay_word_steps, tree_rows, CancelPhase, PoseBudget, PoseInputRefusal,
     PoseTrace, PoseTreeAnswer, PoseTreeJobs, PoseTreeRequest, TreeData, TreeFactor, ALGORITHM_VERSION,
     MAX_DISTINCT_POSES, MAX_PREFIXES,
 };
-use c600_shell_host::panels::publication::{reconstruct_from_publication, SourceOrigin};
+use c600_shell_host::panels::publication::{reconstruct_from_publication, SourceOrigin, ViewPublication};
 use c600_shell_host::panels::record::{
     chart_token_table, decode, decode_canonical, resolve_columns, validate, ExactNumber, ObjectKind, ResolvedLink,
     RowStatus, SubjectBounds, ViewLayout,
@@ -201,8 +201,9 @@ fn assert_part_a_roundtrip(s: &Setup, tree: &TreeData) {
             run_rec.get("publication_digest").and_then(Value::as_str),
             Some(pub_view.validated().digest.as_str())
         );
-        let rebuilt = reconstruct_from_publication(pub_view.publication(), &s.display_ctx).unwrap();
+        let rebuilt = reconstruct_from_publication(pub_view.drawing().0, &s.display_ctx).unwrap();
         assert_eq!(rebuilt.validated().digest, pub_view.validated().digest);
+        assert_published_whole(s, &pub_view);
     } else {
         assert!(matches!(tree.height_record_value(), Err(PoseInputRefusal::IncompleteCoverage { .. })));
         let partial_val = tree.partial_height_record_value().expect("partial_height_record_value");
@@ -221,8 +222,9 @@ fn assert_part_a_roundtrip(s: &Setup, tree: &TreeData) {
         let (pub_view, run_rec) =
             tree.publish(ViewId(1), &s.display_base, &s.display_ctx, vp, &origin, true).expect("publish partial");
         assert_eq!(run_rec.get("record_digest").and_then(Value::as_str), Some(pub_view.record_digest()));
-        let rebuilt = reconstruct_from_publication(pub_view.publication(), &s.display_ctx).unwrap();
+        let rebuilt = reconstruct_from_publication(pub_view.drawing().0, &s.display_ctx).unwrap();
         assert_eq!(rebuilt.validated().digest, pub_view.validated().digest);
+        assert_published_whole(s, &pub_view);
     }
 }
 
@@ -1244,4 +1246,176 @@ fn benchmark_256_real_poses() {
     );
     assert_tree_invariants(s, &w256_trace, &w256_tree);
     assert_tree_invariants(s, &cen_trace, &cen_tree);
+}
+
+/// A tree whose word starts from a state that has already moved the piece: no pose stands at height 0, so a junction
+/// without a pose is the root. With `stopped`, the word ends at a blocked twist and the last row is its end mark.
+fn tree_from_an_unsolved_start(s: &Setup, stopped: bool) -> TreeData {
+    let piece = first_piece_in_cap(&s.ctx, 0);
+    let first = s.menu_ia.for_cap(&s.ctx, 0).unwrap().into_iter().find(|t| t.kidx.is_none()).unwrap();
+    let mut start = State::new(Some(s.menu_ia.clone()));
+    assert_eq!(start.apply(&s.ctx, &first, None, &[]).unwrap().status, Status::Admissible);
+    let grips: Vec<usize> = (0..c600_jumble::model::POLES).collect();
+    for cap in (0..c600_jumble::model::POLES).filter(|&cap| s.menu_ia.for_cap(&s.ctx, cap).is_ok()) {
+        for turn in s.menu_ia.for_cap(&s.ctx, cap).unwrap() {
+            let mut after = start.clone();
+            if !matches!(after.apply(&s.ctx, &turn, None, &[]), Ok(done) if done.status == Status::Admissible) {
+                continue;
+            }
+            let mut word = vec![turn.clone()];
+            if stopped {
+                let survey = after.survey(&s.ctx, &grips, None).unwrap();
+                word.push(ia_twist(s, survey.iter().position(|&st| st == Status::Blocked).unwrap(), 1));
+            }
+            let trace = collect_poses(&s.ctx, piece, &word, &start, PoseBudget::unlimited()).unwrap();
+            let tree = tree_rows(&s.ctx, &trace, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
+            let (rows, _, coverage) = tree.drawing();
+            if rows[0].is_synthetic() && rows.len() > 2 {
+                assert_eq!(coverage.complete, !stopped);
+                return tree;
+            }
+        }
+    }
+    panic!("no word of the menu gives a tree with a junction for its root");
+}
+
+/// A mark of the publication as (row, anchor, position) and an edge as (from, to, start, end).
+type Mark = (usize, Option<usize>, [f32; 2]);
+type Edge = (usize, usize, [f32; 2], [f32; 2]);
+
+/// The marks and edges that the display plan of a publication holds, read back from its arrays.
+fn plan_parts(view: &ViewPublication) -> (Vec<Mark>, Vec<Edge>) {
+    let (mut marks, mut edges) = (Vec::new(), Vec::new());
+    for primitive in &view.drawing().0.plans[0].primitives {
+        let Primitive::Layout(sheet) = primitive else { continue };
+        let row = |id| view.inspections().iter().find(|i| i.instance == Some(id)).unwrap().row;
+        let at = sheet.positions.as_f32();
+        let held: Vec<(usize, [f32; 2])> =
+            sheet.instances.iter().zip(at.chunks_exact(2)).map(|(&id, p)| (row(id), [p[0], p[1]])).collect();
+        marks.extend(held.iter().map(|&(row, p)| (row, None, p)));
+        for pair in sheet.edges.as_ref().map(|e| e.as_u32()).unwrap_or_default().chunks_exact(2) {
+            let (a, b) = (held[pair[0] as usize], held[pair[1] as usize]);
+            edges.push((a.0, b.0, a.1, b.1));
+        }
+    }
+    (marks, edges)
+}
+
+/// What the fit has placed is in the publication, mark for mark and edge for edge, and so it is in the
+/// reconstruction. Returns the number of marks and edges of the plan and of free marks, free edges and end marks.
+fn assert_published_whole(s: &Setup, view: &ViewPublication) -> [usize; 5] {
+    let (publication, free) = view.drawing();
+    let (mut marks, mut edges) = plan_parts(view);
+    let counts = [marks.len(), edges.len(), free.marks.len(), free.edges.len(), free.ends.len()];
+    marks.extend(free.marks.iter().map(|m| (m.row, None, m.position)));
+    marks.extend(free.ends.iter().map(|m| (m.row, Some(m.anchor), m.position)));
+    edges.extend(free.edges.iter().map(|e| (e.from_row, e.to_row, e.start, e.end)));
+    marks.sort_by_key(|m| m.0);
+    edges.sort_by_key(|e| (e.0, e.1));
+    let fitted = view.layout();
+    let placed: Vec<Mark> = fitted.marks().iter().filter_map(|m| Some((m.row, m.anchor, m.position?))).collect();
+    let mut drawn: Vec<Edge> = fitted.edges().iter().map(|e| (e.from_row, e.to_row, e.start, e.end)).collect();
+    drawn.sort_by_key(|e| (e.0, e.1));
+    assert_eq!((marks.len(), edges.len()), (placed.len(), drawn.len()), "marks and edges");
+    assert_eq!((marks, edges), (placed, drawn));
+
+    let rebuilt = reconstruct_from_publication(publication, &s.display_ctx).unwrap();
+    assert_eq!(rebuilt.drawing(), view.drawing());
+    counts
+}
+
+fn publish_tree(s: &Setup, tree: &TreeData) -> (ViewPublication, Value) {
+    let origin = SourceOrigin::missing(sha256_hex(b"whole"), "test").unwrap();
+    let partial = !tree.drawing().2.complete;
+    let vp = Viewport::new(800, 600, 40).unwrap();
+    tree.publish(ViewId(1), &s.display_base, &s.display_ctx, vp, &origin, partial).unwrap()
+}
+
+/// Rules 4 and 12: a tree whose root is a junction keeps its first edges, and an incomplete tree its end mark with
+/// the coverage.
+#[test]
+fn a_partial_tree_from_an_unsolved_start_is_published_whole() {
+    let s = setup();
+    let tree = tree_from_an_unsolved_start(s, true);
+    let (view, record) = publish_tree(s, &tree);
+    let counts = assert_published_whole(s, &view);
+    assert_eq!(counts, [2, 0, 2, 3, 1]);
+    let drawing = record.get("drawing").expect("the run's record counts both parts");
+    let counted = ["plan_marks", "plan_edges", "free_marks", "free_edges", "end_marks"];
+    assert_eq!(counted.map(|name| drawing.get(name).and_then(Value::as_i64)), counts.map(|n| Some(n as i64)));
+    let (_, free) = view.drawing();
+    let end = &free.ends[0];
+    let last = *tree.visit_sequence().last().unwrap();
+    assert_eq!(tree.drawing().0[end.anchor].pose_index, Some(last), "on the last complete pose");
+    assert_eq!(view.inspections()[end.row].status, Some(RowStatus::Incomplete));
+    assert_eq!(free.coverage, Some(tree.drawing().2.tag()));
+}
+
+#[test]
+fn a_complete_tree_with_a_junction_for_its_root_is_published_whole() {
+    let s = setup();
+    let tree = tree_from_an_unsolved_start(s, false);
+    let (view, _) = publish_tree(s, &tree);
+    assert_eq!(assert_published_whole(s, &view), [2, 0, 2, 3, 0]);
+    assert_eq!(view.drawing().1.coverage, None, "no end mark, no coverage beside it");
+}
+
+/// Two poses on one vertex hang on a junction, which has no piece.
+#[test]
+fn a_tree_with_coincident_vertices_is_published_whole() {
+    let s = setup();
+    let cap0 = s.menu_ia.for_cap(&s.ctx, 0).unwrap();
+    let turning = cap0.iter().find(|t| t.kidx.is_some() && *t.matrix != identity4()).unwrap();
+    let start = State::new(Some(s.menu_ia.clone()));
+    let piece = first_piece_in_cap(&s.ctx, 0);
+    let trace = collect_poses(&s.ctx, piece, &[turning.clone()], &start, PoseBudget::unlimited()).unwrap();
+    let tree = tree_rows(&s.ctx, &trace, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
+    let rows = tree.drawing().0;
+    assert_eq!((rows.len(), rows[1].vertex_id), (3, rows[2].vertex_id));
+    assert_eq!(assert_published_whole(s, &publish_tree(s, &tree).0), [2, 0, 1, 2, 0]);
+}
+
+/// Every mark is found by the one hit test at the place where the publication puts it, a free mark and an end mark
+/// like a mark of the plan.
+#[test]
+fn free_marks_and_end_marks_are_picked_where_the_publication_puts_them() {
+    let s = setup();
+    let (view, _) = publish_tree(s, &tree_from_an_unsolved_start(s, true));
+    let binding = PickBinding {
+        device_epoch: 1,
+        surface: 1,
+        surface_generation: 1,
+        view: ViewId(1),
+        view_generation: 1,
+        publication_generation: 1,
+        viewport: (800, 600),
+        camera: 1,
+        visibility: 1,
+        interaction: 1,
+        dependencies: view.validated().dependencies.clone(),
+    };
+    let stamp = PickStamp::from_binding(&view, &binding);
+    let picked = |[x, y]: [f32; 2]| {
+        let point = PixelPoint::from_px((x * 800.0).round() as i64, (y * 600.0).round() as i64);
+        match hit_test(&view, &stamp, &stamp, &point, &ExactNumber::from_i64(0)) {
+            HitResult::Hits(hits) => hits,
+            other => panic!("no hit at {point:?}: {other:?}"),
+        }
+    };
+    let target = |hit: &HitCandidate| match resolve_selection(&view, hit, &stamp, None) {
+        SelectionOutcome::Selected(selection) => selection.target,
+        other => panic!("not selected: {other:?}"),
+    };
+    let (_, free) = view.drawing();
+    assert_eq!((free.marks.len(), free.ends.len()), (2, 1));
+    for mark in &free.marks {
+        let hits = picked(mark.position);
+        assert_eq!(hits.iter().map(|h| h.row).collect::<Vec<_>>(), [mark.row]);
+        assert_eq!(target(&hits[0]), SelectionTarget::ProgramRow { row: mark.row });
+    }
+    let end = &free.ends[0];
+    let hits = picked(end.position);
+    assert_eq!(hits.iter().map(|h| h.row).collect::<Vec<_>>(), [end.anchor, end.row]);
+    assert!(matches!(target(&hits[0]), SelectionTarget::PuzzleObject(_)));
+    assert_eq!(target(&hits[1]), SelectionTarget::ProgramRow { row: end.row });
 }

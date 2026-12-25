@@ -371,7 +371,9 @@ pub fn resolve_selection(
     } else {
         let target = match inspection.link {
             Some(ResolvedLink::Step(step)) => SelectionTarget::ReadOnlyStepCursor { step },
-            _ => SelectionTarget::ProgramRow { row: hit.row },
+            Some(ResolvedLink::Cap(cap)) => SelectionTarget::PuzzleObject(ObjectId::Cap(cap)),
+            Some(ResolvedLink::Piece(piece)) => SelectionTarget::PuzzleObject(ObjectId::Piece(piece)),
+            None => SelectionTarget::ProgramRow { row: hit.row },
         };
         (target, view.source_link().clone())
     };

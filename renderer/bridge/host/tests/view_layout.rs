@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use c600_digest::sha256_hex;
+use c600_display::canonical;
 use c600_display::pick::PickBinding;
-use c600_display::plan::{InstanceId, MapId, ObjectId, PlanId, Primitive, RevisionRef, SourceLink, ViewId};
+use c600_display::plan::{
+    Content, InstanceId, MapId, ObjectId, PlanId, Primitive, Publication, RevisionRef, SourceLink, ViewId,
+};
 use c600_display::produce::{fixture_context, revision as full_revision, GeometryInput};
 use c600_display::source::admissions;
 use c600_display::validate::{validate as validate_display, Context, LimitProfile, Shown};
@@ -27,8 +30,9 @@ use c600_shell_host::panels::pick::{
     hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::publication::{
-    build_publication, reconstruct_from_publication, PublicationInputs, SourceAttribution, SourceOrigin,
-    ViewPublication, DISPLAY_LIMIT_MESSAGE, MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
+    build_publication, reconstruct_from_publication, EndMark, FreeMark, PublicationInputs, SourceAttribution,
+    SourceOrigin, ViewPublication, COVERAGE_DEPENDENCY, DISPLAY_LIMIT_MESSAGE, MAX_SOURCE_MISSING_REASON_BYTES,
+    VIEW_MAP_ID, VIEW_PLAN_ID,
 };
 use c600_shell_host::panels::record::{
     chart_token_table, decode, record_value, resolve_columns, validate, ExactNumber, RefusalKind, ResolvedColumns,
@@ -81,7 +85,7 @@ fn binding_for(view: &ViewPublication, viewport: (u32, u32)) -> PickBinding {
         device_epoch: 1,
         surface: 1,
         surface_generation: 1,
-        view: view.publication().target,
+        view: view.drawing().0.target,
         view_generation: 1,
         publication_generation: 1,
         camera: 1,
@@ -1202,8 +1206,8 @@ fn two_occurrences_of_one_object_and_overlapping_marks_all_reachable() {
     let pub_view =
         build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
 
-    let plan = &pub_view.publication().plans[0];
-    let map = &pub_view.publication().maps[0];
+    let plan = &pub_view.drawing().0.plans[0];
+    let map = &pub_view.drawing().0.maps[0];
     assert_eq!(plan.instances.len(), 2);
     assert_eq!(plan.instances[0].instance, InstanceId(1));
     assert_eq!(plan.instances[1].instance, InstanceId(2));
@@ -1384,15 +1388,12 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
         &PublicationInputs::default(),
     )
     .unwrap();
-    assert_eq!(cap_pub.publication().plans[0].dimension, 4);
-    assert_eq!(cap_pub.publication().plans[0].instances.len(), 600);
-    assert_eq!(cap_pub.publication().maps[0].entries.len(), 600);
-    assert_eq!(cap_pub.publication().nodes.len(), 1);
-    assert!(cap_pub.publication().nodes.iter().all(|n| n.claims.is_empty() && n.commands.is_empty()));
-    assert!(matches!(
-        cap_pub.publication().plans[0].primitives.as_slice(),
-        [Primitive::Layout(_), Primitive::Tokens(_)]
-    ));
+    assert_eq!(cap_pub.drawing().0.plans[0].dimension, 4);
+    assert_eq!(cap_pub.drawing().0.plans[0].instances.len(), 600);
+    assert_eq!(cap_pub.drawing().0.maps[0].entries.len(), 600);
+    assert_eq!(cap_pub.drawing().0.nodes.len(), 1);
+    assert!(cap_pub.drawing().0.nodes.iter().all(|n| n.claims.is_empty() && n.commands.is_empty()));
+    assert!(matches!(cap_pub.drawing().0.plans[0].primitives.as_slice(), [Primitive::Layout(_), Primitive::Tokens(_)]));
 
     // Example 2: Heightmap xy scatter using heightmap.6cs (kind = "none", no fabricated puzzle IDs).
     let hm_src = fixture_bytes("heightmap.6cs");
@@ -1434,8 +1435,8 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
         &PublicationInputs::default(),
     )
     .unwrap();
-    assert!(hm_pub.publication().plans[0].instances.is_empty());
-    assert_eq!(hm_pub.publication().nodes.len(), 1, "Rule 8: single root ViewNode, no per-row RevisionRef clones");
+    assert!(hm_pub.drawing().0.plans[0].instances.is_empty());
+    assert_eq!(hm_pub.drawing().0.nodes.len(), 1, "Rule 8: single root ViewNode, no per-row RevisionRef clones");
 
     // Geometry change on an unlinked view (moving row 1's y or changing viewport) MUST change validated.digest!
     let hm_pub_vp2 = build_publication(
@@ -1546,7 +1547,7 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
     assert_eq!(cmp_pub.inspections()[0].encoding.ink, EncodedInk::Bucket { index: 0, token: "text.dim".into() });
     assert_eq!(cmp_pub.inspections()[1].encoding.ink, EncodedInk::Missing);
     assert_eq!(cmp_pub.validated().dependencies.get("input:direction").map(String::as_str), Some("b-a"));
-    assert_eq!(cmp_pub.publication().plans[0].instances.len(), 1);
+    assert_eq!(cmp_pub.drawing().0.plans[0].instances.len(), 1);
     assert_eq!(cmp_pub.inspections()[1].instance, None);
     assert!(cmp_pub.inspections()[1].node.is_some());
 
@@ -1581,7 +1582,7 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
     assert_eq!(series_fitted.edges().len(), 1);
     let series_pub =
         build_publication(ViewId(1), &base, &ctx, &series_resolved, series_fitted, &hm_origin, &series_inputs).unwrap();
-    assert!(series_pub.publication().plans[0].instances.is_empty());
+    assert!(series_pub.drawing().0.plans[0].instances.is_empty());
     // Step 1 position in 800x600 pad 40: x in [0, 3], y in [0, 12], ih = 520, iw = 720 -> y-limited scale = 520/12 = 130/3 px.
     // used_w = 3 * 130/3 = 130 -> x_origin = (800 - 130)/2 = 335, y_origin = 40.
     // step 1 = (1, 4) -> px = 335 + 130/3 = 1135/3, py = 40 + 520/3 = 640/3.
@@ -1636,9 +1637,9 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
         &PublicationInputs::default(),
     )
     .unwrap();
-    assert_eq!(table_pub.publication().plans[0].instances.len(), 3);
-    assert_eq!(table_pub.publication().plans[0].plan, VIEW_PLAN_ID);
-    assert_eq!(table_pub.publication().maps[0].map, VIEW_MAP_ID);
+    assert_eq!(table_pub.drawing().0.plans[0].instances.len(), 3);
+    assert_eq!(table_pub.drawing().0.plans[0].plan, VIEW_PLAN_ID);
+    assert_eq!(table_pub.drawing().0.maps[0].map, VIEW_MAP_ID);
 
     // V1A-02: reconstruct ALL FIVE examples bit-for-bit from their admitted `Publication` alone!
     for (name, p) in [
@@ -1648,14 +1649,14 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
         ("series", &series_pub),
         ("table", &table_pub),
     ] {
-        let revalidated = validate_display(p.publication(), &ctx).expect("c600-display validation");
+        let revalidated = validate_display(p.drawing().0, &ctx).expect("c600-display validation");
         assert_eq!(revalidated.digest, p.validated().digest, "{name}");
         assert!(revalidated.output_bytes <= MAX_PUBLICATION_BYTES, "{name}");
         for node in &revalidated.nodes {
             assert!(node.content.iter().all(|c| matches!(c, Shown::Program(_))));
         }
 
-        let rebuilt = reconstruct_from_publication(p.publication(), &ctx)
+        let rebuilt = reconstruct_from_publication(p.drawing().0, &ctx)
             .unwrap_or_else(|e| panic!("failed to reconstruct `{name}` from admitted Publication alone: {e}"));
         assert_eq!(rebuilt.validated().digest, p.validated().digest, "{name}: digest");
         assert_eq!(rebuilt.canonical_record(), p.canonical_record(), "{name}: canonical_record");
@@ -1663,7 +1664,7 @@ fn five_headless_publications_reconstruct_bit_for_bit_and_bind_geometry_identity
         assert_eq!(rebuilt.layout().edges(), p.layout().edges(), "{name}: edges");
         assert_eq!(rebuilt.layout().table_rows(), p.layout().table_rows(), "{name}: table_rows");
         assert_eq!(rebuilt.inspections(), p.inspections(), "{name}: inspections");
-        assert_eq!(rebuilt.publication(), p.publication(), "{name}: publication");
+        assert_eq!(rebuilt.drawing().0, p.drawing().0, "{name}: publication");
     }
 }
 
@@ -1755,7 +1756,7 @@ fn canonical_publication_bytes_ceiling_is_enforced() {
         &PublicationInputs::default(),
     )
     .unwrap();
-    let mut forged = ok_pub.publication().clone();
+    let mut forged = ok_pub.drawing().0.clone();
     forged.nodes[0].source = Some(SourceLink::Missing {
         digest: sha256_hex(b"v1c08"),
         reason: "x".repeat(MAX_SOURCE_MISSING_REASON_BYTES + 1),
@@ -2004,9 +2005,9 @@ fn timing_600_caps_max_count_and_near_byte_limit_workloads() {
         res_c.canonical_bytes().len(),
         pub_c.validated().output_bytes,
     );
-    assert_eq!(pub_v.publication().plans[0].instances.len(), 600);
-    assert_eq!(pub_m.publication().plans[0].instances.len(), 4096);
-    assert_eq!(pub_c.publication().plans[0].instances.len(), 4096);
+    assert_eq!(pub_v.drawing().0.plans[0].instances.len(), 600);
+    assert_eq!(pub_m.drawing().0.plans[0].instances.len(), 4096);
+    assert_eq!(pub_c.drawing().0.plans[0].instances.len(), 4096);
 }
 
 #[test]
@@ -2038,7 +2039,7 @@ fn v1c_02_reversed_first_row_field_order_keeps_canonical_table_and_inspection_or
     let pub_v =
         build_publication(ViewId(1), &base, &ctx, &res, fit(&res, vp).unwrap(), &origin, &PublicationInputs::default())
             .unwrap();
-    let rebuilt = reconstruct_from_publication(pub_v.publication(), &ctx).unwrap();
+    let rebuilt = reconstruct_from_publication(pub_v.drawing().0, &ctx).unwrap();
     assert_eq!(rebuilt.layout().table_rows(), pub_v.layout().table_rows());
     assert_eq!(rebuilt.inspections(), pub_v.inspections());
 }
@@ -2075,15 +2076,175 @@ fn a_publication_and_its_reconstruction_admit_the_source_once_each() {
     let origin = SourceOrigin::from_source(&fixture_bytes("capmap.6cs"), "capmap", "draw").unwrap();
     let view =
         build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default()).unwrap();
-    assert_eq!(view.publication().maps[0].entries.len(), 4096);
+    assert_eq!(view.drawing().0.maps[0].entries.len(), 4096);
     assert_eq!(admissions() - before, 1, "making the publication");
 
     let before = admissions();
-    reconstruct_from_publication(view.publication(), &ctx).unwrap();
+    reconstruct_from_publication(view.drawing().0, &ctx).unwrap();
     assert_eq!(admissions() - before, 1, "its reconstruction");
 
     for (start, end) in [(3, 2), (0, 5), (2, 3)] {
         let refused = SourceOrigin::from_pinned_bytes("a\u{e9}b".into(), start, end).unwrap_err();
         assert_eq!((refused.kind, refused.field.as_deref()), (RefusalKind::InvalidSource, Some("source")));
     }
+}
+
+/// Three pieces joined by two edges, with inks and radii: every row has a link, so the plan holds the whole drawing.
+fn linked_record() -> Value {
+    let row = |piece: i64, v: i64, x: i64, y: i64| {
+        let cells = [("piece", piece), ("v", v), ("x", x), ("y", y)];
+        Value::record(cells.into_iter().map(|(name, n)| (name, Value::int(n))).collect())
+    };
+    record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "v",
+        "v",
+        "",
+        "piece",
+        "",
+        vec![Value::int(5)],
+        vec!["text.dim", "accent.strong"],
+        vec![Value::int(5)],
+        vec![row(1, 2, 0, 0), row(2, 7, 4, 1), row(3, 9, 1, 3)],
+        vec![edge(0, 1), edge(0, 2)],
+    )
+}
+
+fn edge(a: i64, b: i64) -> Value {
+    Value::list(vec![Value::int(a), Value::int(b)])
+}
+
+/// The digest of the canonical text of a publication's plans.
+fn plans_digest(publication: &Publication) -> String {
+    let text = canonical::publication(publication).get("plans").expect("plans").canonical();
+    sha256_hex(text.as_bytes())
+}
+
+/// Publishes a record as it is fitted, without a source.
+fn publish_record(record: &Value, inputs: &PublicationInputs) -> ViewPublication {
+    let (ctx, base) = display_env();
+    let resolved = resolve_ok(record);
+    let fitted = fit(&resolved, Viewport::new(800, 600, 40).unwrap()).unwrap();
+    let origin = SourceOrigin::missing(sha256_hex(b"linked"), "synthetic").unwrap();
+    build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, inputs).unwrap()
+}
+
+/// A view whose rows all have links has no free part, and its plan is byte for byte the plan that it had before there
+/// was one.
+#[test]
+fn a_view_of_linked_rows_keeps_its_plan() {
+    let view = publish_record(&linked_record(), &PublicationInputs::default());
+    let (publication, free) = view.drawing();
+    assert!(free.is_empty() && publication.nodes[0].content.len() == 2);
+    assert_eq!(plans_digest(publication), "75f149106ab91ea32cc8d7f3935c56b1a7d50d8b3903888aaf8ce537e1bfeac9");
+}
+
+/// Four rows of a script: two pieces, a junction, and an incomplete row that names a piece and hangs on the second.
+/// The first piece leads to the incomplete row too.
+fn mixed_record() -> Value {
+    let some = |n: i64| Value::list(vec![Value::int(n)]);
+    let none = || Value::list(vec![]);
+    let row = |piece: Value, status: &str, x: Value, y: Value| {
+        Value::record(vec![("piece", piece), ("status", Value::text(status)), ("x", x), ("y", y)])
+    };
+    record_value(
+        Value::int(1),
+        "xy",
+        "piece",
+        "x",
+        "y",
+        "",
+        "",
+        "",
+        "piece",
+        "status",
+        vec![],
+        vec![],
+        vec![],
+        vec![
+            row(some(1), "admissible", some(0), some(0)),
+            row(some(2), "admissible", some(4), some(1)),
+            row(none(), "admissible", some(1), some(3)),
+            row(some(3), "incomplete", none(), none()),
+        ],
+        vec![edge(0, 1), edge(0, 2), edge(1, 3), edge(0, 3)],
+    )
+}
+
+/// An end mark is an end mark whether its row names a piece or not: it stands in the free part, and picking it still
+/// gives the piece. An edge from another row to an end mark is drawn like any other.
+#[test]
+fn an_end_mark_that_names_a_piece_stands_in_the_free_part() {
+    let mut inputs = PublicationInputs::default();
+    inputs.extra_dependencies.insert(COVERAGE_DEPENDENCY.into(), "3/4".into());
+    let view = publish_record(&mixed_record(), &inputs);
+    let (publication, free) = view.drawing();
+    assert_eq!(publication.plans[0].instances.len(), 2);
+    let at = |row: usize| view.layout().marks()[row].position.unwrap();
+    assert_eq!(free.marks, [FreeMark { row: 2, position: at(2) }]);
+    assert_eq!(free.ends, [EndMark { row: 3, anchor: 1, position: at(1) }]);
+    let ends = free.edges.iter().map(|e| (e.from_row, e.to_row, e.end)).collect::<Vec<_>>();
+    assert_eq!(ends, [(0, 2, at(2)), (0, 3, at(1))]);
+    assert_eq!(free.coverage.as_deref(), Some("3/4"));
+
+    let stamp = stamp_for(&view, (800, 600));
+    let point = PixelPoint::from_px((at(1)[0] * 800.0).round() as i64, (at(1)[1] * 600.0).round() as i64);
+    let HitResult::Hits(hits) = hit_test(&view, &stamp, &stamp, &point, &ExactNumber::from_i64(0)) else {
+        panic!("no hit on the end mark");
+    };
+    assert_eq!(hits.iter().map(|h| (h.row, h.instance)).collect::<Vec<_>>(), [(1, Some(InstanceId(2))), (3, None)]);
+    let SelectionOutcome::Selected(end) = resolve_selection(&view, &hits[1], &stamp, None) else {
+        panic!("the end mark is not selected");
+    };
+    assert_eq!(end.target, SelectionTarget::PuzzleObject(ObjectId::Piece(3)));
+}
+
+/// The free part belongs to the publication: its digest covers it, and a publication that lost it, has another one or
+/// has one that its record does not give is refused.
+#[test]
+fn a_publication_with_another_free_part_is_refused() {
+    let (ctx, _) = display_env();
+    let view = publish_record(&mixed_record(), &PublicationInputs::default());
+    let content = |forge: &dyn Fn(&mut Vec<Content>)| {
+        let mut forged = view.drawing().0.clone();
+        forge(&mut forged.nodes[0].content);
+        forged
+    };
+    let same = reconstruct_from_publication(&content(&|_| {}), &ctx).unwrap();
+    assert_eq!(same.drawing(), view.drawing());
+    let Content::Text(free) = &view.drawing().0.nodes[0].content[2] else { panic!("no free part") };
+    let moved = free.replacen("[2,", "[1,", 1);
+    assert_ne!(&moved, free);
+    let forgeries = [
+        content(&|c| c.truncate(2)),
+        content(&|c| c[2] = Content::Text(moved.clone())),
+        content(&|c| c.push(Content::Text(free.clone()))),
+    ];
+    for forged in &forgeries {
+        assert_ne!(validate_display(forged, &ctx).unwrap().digest, view.validated().digest);
+        assert_eq!(reconstruct_from_publication(forged, &ctx).unwrap_err().kind, RefusalKind::InvalidPublication);
+    }
+    let whole = publish_record(&linked_record(), &PublicationInputs::default());
+    let mut added = whole.drawing().0.clone();
+    added.nodes[0].content.push(Content::Text(free.clone()));
+    assert_eq!(reconstruct_from_publication(&added, &ctx).unwrap_err().kind, RefusalKind::InvalidPublication);
+}
+
+/// An edge that lies wholly outside the clip rectangle is clipped too, so its view is refused and not drawn without it.
+#[test]
+fn an_edge_wholly_outside_the_clip_is_refused_at_publication() {
+    let (ctx, base) = display_env();
+    let resolved = resolve_ok(&linked_record());
+    let (low, high) = (|| exact_rat("99", "100"), || ExactNumber::from_i64(1));
+    let corner = ExactRect::new(low(), high(), low(), high()).unwrap();
+    let fitted = fit_clipped(&resolved, Viewport::new(800, 600, 40).unwrap(), &corner).unwrap();
+    assert!(fitted.edges().is_empty() && fitted.has_clipped_edges());
+    let origin = SourceOrigin::missing(sha256_hex(b"outside"), "synthetic").unwrap();
+    let refused = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &PublicationInputs::default())
+        .unwrap_err();
+    assert_eq!(refused.kind, RefusalKind::UnsupportedClippedGeometry);
 }

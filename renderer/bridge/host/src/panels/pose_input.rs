@@ -32,7 +32,7 @@ use c600_run::value::Value as RunValue;
 use crate::results::{JobRow, M6H_JOB_RESEARCH};
 
 use super::layout::{fit, Viewport};
-use super::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication};
+use super::publication::{build_publication, PublicationInputs, SourceOrigin, ViewPublication, COVERAGE_DEPENDENCY};
 use super::record::{decode, record_value, resolve_columns, validate, SubjectBounds};
 
 pub const ALGORITHM_VERSION: &str = "pose-tree/1";
@@ -558,7 +558,7 @@ impl TreeData {
             ("input:word".into(), self.word_digest.clone()),
             ("input:admitted_word".into(), self.admitted_word_digest.clone()),
             ("input:factor".into(), self.factor.as_str().into()),
-            ("input:coverage".into(), self.coverage.tag()),
+            (COVERAGE_DEPENDENCY.into(), self.coverage.tag()),
         ]);
         match &self.menu {
             Some(m) => {
@@ -664,6 +664,15 @@ impl TreeData {
                 })
                 .collect(),
         );
+        let (publication, free) = published.drawing();
+        let plan_marks = publication.plans.iter().map(|p| p.instances.len()).sum::<usize>();
+        let drawing = [
+            ("plan_marks", plan_marks),
+            ("plan_edges", published.layout().edges().len() - free.edges.len()),
+            ("free_marks", free.marks.len()),
+            ("free_edges", free.edges.len()),
+            ("end_marks", free.ends.len()),
+        ];
         Ok(json::object([
             ("algorithm_version", JsonValue::String(self.algorithm_version.into())),
             ("piece", JsonValue::Int(self.piece as i64)),
@@ -700,6 +709,7 @@ impl TreeData {
                     ("edges_emitted", JsonValue::Int(self.costs.edges_emitted as i64)),
                 ]),
             ),
+            ("drawing", json::object(drawing.map(|(name, n)| (name, JsonValue::Int(n as i64))))),
             ("publication_digest", JsonValue::String(published.validated().digest.clone())),
             ("record_digest", JsonValue::String(published.record_digest().to_owned())),
         ]))

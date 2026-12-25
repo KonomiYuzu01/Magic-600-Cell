@@ -283,6 +283,8 @@ pub fn encode_scale(resolved: &ResolvedColumns) -> Result<Vec<ScaleEncoding>, Vi
 pub struct PlacedMark {
     pub row: usize,
     pub position: Option<[f32; 2]>,
+    /// For the end mark of an incomplete part: the row it hangs on, whose position it has taken (Rule 4).
+    pub anchor: Option<usize>,
     pub cap_cell: Option<(usize, usize)>,
     pub link: Option<ResolvedLink>,
     pub status: Option<RowStatus>,
@@ -351,6 +353,7 @@ pub struct FittedView {
     pub(crate) legend: ScaleLegend,
     pub(crate) marks: Vec<PlacedMark>,
     pub(crate) edges: Vec<ClippedEdge>,
+    pub(crate) edges_outside: usize,
     pub(crate) table_rows: Vec<TableRow>,
     pub(crate) cap_cell_size: Option<[f32; 2]>,
     pub(crate) exact_marks: Vec<Option<[Value; 2]>>,
@@ -398,8 +401,9 @@ impl FittedView {
     pub fn cap_cell_size(&self) -> Option<[f32; 2]> {
         self.cap_cell_size
     }
+    /// Whether clipping has shortened an edge or left one out of [`FittedView::edges`].
     pub fn has_clipped_edges(&self) -> bool {
-        self.edges.iter().any(|e| e.clipped)
+        self.edges_outside > 0 || self.edges.iter().any(|e| e.clipped)
     }
 }
 
@@ -591,6 +595,7 @@ fn empty_fitted(
         legend,
         marks,
         edges: Vec::new(),
+        edges_outside: 0,
         table_rows: Vec::new(),
         cap_cell_size: None,
         exact_marks,
@@ -628,6 +633,7 @@ fn fit_xy(
             .map(|(r, encoding)| PlacedMark {
                 row: r.index,
                 position: None,
+                anchor: None,
                 cap_cell: None,
                 link: r.link,
                 status: r.status,
@@ -704,6 +710,7 @@ fn fit_xy(
         marks.push(PlacedMark {
             row: row.index,
             position: float_pos,
+            anchor: None,
             cap_cell: None,
             link: row.link,
             status: row.status,
@@ -713,7 +720,6 @@ fn fit_xy(
     }
 
     // Rule 4 (V1C-03): anchor incomplete end marks visibly and pickably on their last complete pose.
-    let mut anchored = vec![false; resolved.rows.len()];
     for &[a, b] in &resolved.edges {
         if a < resolved.rows.len()
             && b < resolved.rows.len()
@@ -725,11 +731,11 @@ fn fit_xy(
             exact_norm[b] = exact_norm[a].clone();
             exact_marks[b] = exact_marks[a].clone();
             marks[b].position = marks[a].position;
-            anchored[b] = true;
+            marks[b].anchor = Some(a);
         }
     }
 
-    let edges = clip_edges(&resolved.edges, &exact_norm, &anchored, clip_rect)?;
+    let (edges, edges_outside) = clip_edges(&resolved.edges, &exact_norm, &marks, clip_rect)?;
     Ok(FittedView {
         record_digest: resolved.record_digest.clone(),
         token_table_digest: resolved.token_table_digest.clone(),
@@ -750,6 +756,7 @@ fn fit_xy(
         legend,
         marks,
         edges,
+        edges_outside,
         table_rows: Vec::new(),
         cap_cell_size: None,
         exact_marks,
@@ -803,6 +810,7 @@ fn fit_caps(
         marks.push(PlacedMark {
             row: row.index,
             position: Some([exact_to_f32(&nx, "x")?, exact_to_f32(&ny, "y")?]),
+            anchor: None,
             cap_cell: Some((rr, rc)),
             link: row.link,
             status: row.status,
@@ -812,7 +820,7 @@ fn fit_caps(
         exact_norm.push(Some([nx, ny]));
         exact_marks.push(Some([px, py]));
     }
-    let edges = clip_edges(&resolved.edges, &exact_norm, &vec![false; resolved.rows.len()], clip_rect)?;
+    let (edges, edges_outside) = clip_edges(&resolved.edges, &exact_norm, &marks, clip_rect)?;
     Ok(FittedView {
         record_digest: resolved.record_digest.clone(),
         token_table_digest: resolved.token_table_digest.clone(),
@@ -825,6 +833,7 @@ fn fit_caps(
         legend,
         marks,
         edges,
+        edges_outside,
         table_rows: Vec::new(),
         cap_cell_size: Some([cell_w, cell_h]),
         exact_marks,
@@ -867,6 +876,7 @@ fn fit_table(
         marks.push(PlacedMark {
             row: row.index,
             position: Some([fx, fy]),
+            anchor: None,
             cap_cell: None,
             link: row.link,
             status: row.status,
@@ -886,6 +896,7 @@ fn fit_table(
         legend,
         marks,
         edges: Vec::new(),
+        edges_outside: 0,
         table_rows,
         cap_cell_size: None,
         exact_marks,
@@ -894,13 +905,15 @@ fn fit_table(
     })
 }
 
+/// The edges between placed rows inside `clip_rect`, and how many edges between placed rows lie wholly outside it. The
+/// edge by which an end mark hangs on its anchor has no length: the mark carries it as [`PlacedMark::anchor`].
 fn clip_edges(
     edges: &[[usize; 2]],
     exact_positions: &[Option<[Value; 2]>],
-    anchored: &[bool],
+    marks: &[PlacedMark],
     clip_rect: &ExactRect,
-) -> Result<Vec<ClippedEdge>, ViewRefusal> {
-    let mut out = Vec::new();
+) -> Result<(Vec<ClippedEdge>, usize), ViewRefusal> {
+    let (mut out, mut outside) = (Vec::new(), 0);
     for (idx, &[a, b]) in edges.iter().enumerate() {
         let pa = exact_positions.get(a).ok_or_else(|| {
             ViewRefusal::new(RefusalKind::InvalidEdge, format!("edge [{a},{b}] start out of range"))
@@ -912,19 +925,21 @@ fn clip_edges(
                 .in_field("edges")
                 .at_row(idx)
         })?;
-        if anchored.get(b).copied().unwrap_or(false) {
+        if marks[b].anchor == Some(a) {
             continue;
         }
         let (Some([ax, ay]), Some([bx, by])) = (pa, pb) else { continue };
-        if let Some(([sx, sy], [ex, ey], clipped)) = clip_segment_values((ax, ay), (bx, by), clip_rect) {
-            out.push(ClippedEdge {
-                from_row: a,
-                to_row: b,
-                start: [exact_to_f32(&sx, "edges")?, exact_to_f32(&sy, "edges")?],
-                end: [exact_to_f32(&ex, "edges")?, exact_to_f32(&ey, "edges")?],
-                clipped,
-            });
-        }
+        let Some(([sx, sy], [ex, ey], clipped)) = clip_segment_values((ax, ay), (bx, by), clip_rect) else {
+            outside += 1;
+            continue;
+        };
+        out.push(ClippedEdge {
+            from_row: a,
+            to_row: b,
+            start: [exact_to_f32(&sx, "edges")?, exact_to_f32(&sy, "edges")?],
+            end: [exact_to_f32(&ex, "edges")?, exact_to_f32(&ey, "edges")?],
+            clipped,
+        });
     }
-    Ok(out)
+    Ok((out, outside))
 }
