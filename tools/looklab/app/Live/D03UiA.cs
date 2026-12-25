@@ -28,6 +28,229 @@ internal static class D03UiA
         TheOrbitJumpRowArmsTheRail(host, frame, fault);
         AThemeByItsFamilyAndALayoutFile(host, frame, fault);
         AShortenedLabelsFullTextInTheStatusLine(host, frame, fault);
+        ARailClickAsksBeforeItUnsetsRoles(frame, fault);
+        AnUnknownFrameIsSaidOnTheRail(frame, fault);
+        AnUndefinedRailGivesNoFrameCount(frame, fault);
+        HeldAndUnboundKeysDoNothingMore(frame, fault);
+        AHeldOrbitKeyLeavesATextFieldItsDigits(frame, fault);
+        TheTypedRoleStaysInThePalette(frame, fault);
+        ARefusedCallLeavesNoEcho(frame, fault);
+        AQueuedRunRefusedAtItsTurnLeavesNoEcho(frame, fault);
+    }
+
+    // K2 wiring package P0, R1 (ADR-D03's acceptance): a click on a rail cell that would unset roles opens a question
+    // under the cells and changes nothing; Cancel, or Escape on it, leaves everything as it was; Confirm, which has the
+    // keyboard, switches once. A click that unsets nothing switches at once, and the working orbit's own cell still opens.
+    private static void ARailClickAsksBeforeItUnsetsRoles(ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); OrbitRail rail = solve.Rail!;
+        int home = solve.Demo.State.Orbit, to = home == 14 ? 15 : 14; int? target = solve.Demo.State.Target; int? expanded = rail.Expanded;
+        Button? Named(string name) => rail.FindChild(name, true, false) as Button;
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.GetViewport().GuiReleaseFocus();
+            kit.Run("target.current.set", OrbitAtlas.Position(3));
+            string before = string.Join("|", solve.Demo.State.Cells());
+            Require(rail.IsVisibleInTree() && solve.Demo.State.Target == 3 && Named("OrbitConfirm") == null, fault, "the fixture: the rail is hidden, has no Target, or asks already");
+            bool Asked() => Named("OrbitConfirm") is { } yes && yes.IsVisibleInTree() && Named("OrbitCancel") is { } no && no.IsVisibleInTree() && yes.FocusMode == Control.FocusModeEnum.All && no.FocusMode == Control.FocusModeEnum.All;
+            bool AsBefore() => solve.Demo.State.Orbit == home && string.Join("|", solve.Demo.State.Cells()) == before;
+            rail.Choose(to);
+            Require(AsBefore(), fault, $"one click switched to {OrbitAtlas.Name(solve.Demo.State.Orbit)} and unset the roles");
+            Require(Asked() && frame.GetViewport().GuiGetFocusOwner()?.Name == "OrbitConfirm", fault, "the click opened no question, or the question has not the keyboard");
+            Require((rail.FindChild("OrbitQuestion", true, false) as Label)?.Text.Contains(OrbitAtlas.Name(to), StringComparison.Ordinal) == true, fault, "the question does not name the orbit");
+            Named("OrbitCancel")!.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(AsBefore() && Named("OrbitConfirm") == null && frame.GetViewport().GuiGetFocusOwner() == null, fault, "Cancel did not leave everything as it was");
+            rail.Choose(to);
+            Named("OrbitConfirm")!.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Key.Escape, PhysicalKeycode = Key.Escape, Pressed = true });
+            Require(AsBefore() && Named("OrbitConfirm") == null, fault, "Escape did not decline the question");
+            rail.Choose(to); Named("OrbitConfirm")!.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(solve.Demo.State.Orbit == to && Named("OrbitConfirm") == null, fault, "Confirm did not switch, or the question stands");
+            // The orbit just entered holds no role, and the one left keeps its own: nothing is lost on the way back.
+            rail.Choose(home);
+            Require(AsBefore() && Named("OrbitConfirm") == null, fault, "a switch with nothing to lose was asked, or lost a role");
+            // The working orbit's own cell opens in place and closes a standing question.
+            rail.Expand(null); rail.Choose(to); rail.Choose(home);
+            Require(rail.Expanded == home && Named("OrbitConfirm") == null && AsBefore(), fault, "the working orbit's cell did not open, or left the question standing");
+            GD.Print("LOOKLAB_K2_RAIL_ASKS asked=4 declined=3 confirmed=1 free=1");
+        }
+        finally
+        {
+            if (solve.Demo.State.Orbit != home) kit.Run("orbit.switch", OrbitAtlas.Name(home));
+            if (target is { } at) kit.Run("target.current.set", OrbitAtlas.Position(at));
+            rail.Expand(expanded); frame.Flush();
+        }
+    }
+
+    // R2: the hover text of a cell whose frame is unknown says so and why, its opened cell does too, and a known one does not.
+    private static void AnUnknownFrameIsSaidOnTheRail(ChromeFrame frame, string fault)
+    {
+        OrbitRail rail = LabFrame.SolveOf(frame).Rail!; int? expanded = rail.Expanded;
+        try
+        {
+            IReadOnlyList<RailCell> cells = rail.Cells();
+            RailCell unknown = cells.First(c => c.Status == "unknown_frame"), known = cells.First(c => c.Status != "unknown_frame");
+            Require(rail.Tip(unknown.Orbit).Contains("Frame unknown: ", StringComparison.Ordinal) && !rail.Tip(known.Orbit).Contains("Frame unknown", StringComparison.Ordinal), fault, "the hover text does not tell an unknown frame from a known one: " + rail.Tip(unknown.Orbit));
+            rail.Expand(unknown.Orbit);
+            Require((rail.FindChild("RailFrame", true, false) as Label)?.Text == "Frame unknown: " + rail.Demo.State.Residuals[unknown.Orbit].FrameUnknown, fault, "the opened cell does not say why the frame is unknown");
+            rail.Expand(known.Orbit);
+            Require(rail.FindChild("RailFrame", true, false) == null, fault, "a known orbit's opened cell speaks of an unknown frame");
+        }
+        finally { rail.Expand(expanded); }
+    }
+
+    // R2: while the rail is undefined (pieces off the lattice) neither the opened cell nor the hover text, one that is up
+    // included, gives the frame's count; both have it before and after.
+    private static void AnUndefinedRailGivesNoFrameCount(ChromeFrame frame, string fault)
+    {
+        OrbitRail rail = LabFrame.SolveOf(frame).Rail!; int? expanded = rail.Expanded; bool undefined = rail.Undefined;
+        var cells = rail.FindChild("RailCells", true, false) as RailCells;
+        List<RailCell> all = rail.Cells().ToList(); int at = all.FindIndex(c => rail.Demo.State.Residuals[c.Orbit].UnknownFrames > 0);
+        bool Opened() => rail.FindChild("RailFrame", true, false) != null;
+        bool Said() => rail.Tip(all[at].Orbit).Contains("Frame unknown", StringComparison.Ordinal);
+        bool Up() => cells!.TooltipText.Contains("Frame unknown", StringComparison.Ordinal);
+        try
+        {
+            Require(cells != null && at >= 0, fault, "the fixture: the rail has no cells, or no orbit with a count of unknown frames");
+            rail.SetUndefined(false); rail.Expand(all[at].Orbit);
+            cells!._GuiInput(new InputEventMouseMotion { Position = new Vector2((at + .5f) * cells.Size.X / OrbitAtlas.Count, cells.Size.Y / 2) });
+            Require(rail.Hovered == all[at].Orbit && Opened() && Said() && Up(), fault, "the fixture: the defined rail does not say why the frame is unknown");
+            rail.SetUndefined(true);
+            Require(!Opened() && !Said() && !Up(), fault, $"the undefined rail gives the frame's count: opened {Opened()}, hover text {Said()}, one that is up {Up()}");
+            rail.SetUndefined(false);
+            Require(Opened() && Said() && Up(), fault, "the reason did not come back with the numerals");
+        }
+        finally { rail.SetUndefined(undefined); rail.Expand(expanded); cells?.EmitSignal(Control.SignalName.MouseExited); }
+    }
+
+    // R4: with the orbit key held, a text field that takes the focus gets the digits, and a release of the key with a
+    // modifier down ends the jump. In both the working orbit and the roles stay as they were.
+    private static void AHeldOrbitKeyLeavesATextFieldItsDigits(ChromeFrame frame, string fault)
+    {
+        LabSolve solve = LabFrame.SolveOf(frame); OrbitRail rail = solve.Rail!; Viewport view = frame.GetViewport();
+        int home = solve.Demo.State.Orbit, to = home == 1 ? 2 : 1; string before = string.Join("|", solve.Demo.State.Cells()); var field = new LineEdit();
+        static InputEventKey Event(Key key, bool pressed = true, bool shift = false) => new() { PhysicalKeycode = key, Keycode = key, Pressed = pressed, ShiftPressed = shift };
+        void Digits() { rail._Input(Event(Key.Key0)); rail._Input(Event((Key)((long)Key.Key0 + to))); }
+        bool Kept() => solve.Demo.State.Orbit == home && string.Join("|", solve.Demo.State.Cells()) == before;
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            view.GuiReleaseFocus(); frame.AddChild(field);
+            rail._Input(Event(Key.O)); field.GrabFocus();
+            Require(rail.Jump.Held && view.GuiGetFocusOwner() == field, fault, "the fixture: the orbit key is not held, or the field has not the focus");
+            Digits();
+            Require(!rail.Jump.Held && Kept(), fault, $"the held orbit key took a text field's digits: orbit {solve.Demo.State.Orbit}");
+            view.GuiReleaseFocus();
+            rail._Input(Event(Key.O)); Require(rail.Jump.Held, fault, "the fixture: the orbit key is not held again");
+            rail._Input(Event(Key.O, false, true));
+            Require(!rail.Jump.Held, fault, "the orbit key is still held after its release with Shift down");
+            Digits();
+            Require(Kept(), fault, $"digits after the release switched the orbit to {solve.Demo.State.Orbit}");
+        }
+        finally { rail.Armed.Release(); rail.Refresh(); view.GuiReleaseFocus(); field.GetParent()?.RemoveChild(field); field.QueueFree(); }
+    }
+
+    // R5: on the lab's frame, a call that its handler refuses leaves its refusal and no echo in the console; one that ran
+    // is echoed once. The command bar is not driven here (K2P0Tests reads its source).
+    private static void ARefusedCallLeavesNoEcho(ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State; int? b = state.BufferB;
+        FeedbackModel feedback = LabFrame.InspectOf(frame).Feedback;
+        int free = Enumerable.Range(1, 9).First(p => p != state.Target && p != state.BufferA && p != state.BufferB); string named = "B:" + OrbitAtlas.Position(free);
+        string[] Echoes(int since) => feedback.Console.TakeLast((int)feedback.Logged - since).Where(line => line.StartsWith("buffer.assign(", StringComparison.Ordinal)).ToArray();
+        try
+        {
+            int since = (int)feedback.Logged;
+            kit.Run("buffer.assign", "B");
+            Require(state.BufferB == b && frame.MessageWarns && frame.Message?.EndsWith(": it needs a position p####", StringComparison.Ordinal) == true, fault, "the fixture: a role alone is not refused: " + frame.Message);
+            Require(Echoes(since).Length == 0, fault, "a refused call is echoed in the console");
+            kit.Run("buffer.assign", named);
+            Require(state.BufferB == free && Echoes(since).SequenceEqual(new[] { CallLine.Echo("buffer.assign", named) }), fault, "a call that ran is not echoed once");
+        }
+        finally { if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at)); frame.Flush(); }
+    }
+
+    // R5: a package's preview that the policy allows when it is asked and refuses when its turn comes leaves its refusal and
+    // no echo, and so does one refused when it is asked. A run that takes its turn is echoed once, before its own lines.
+    private static void AQueuedRunRefusedAtItsTurnLeavesNoEcho(ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame); LabKit kit = LabFrame.KitOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        FeedbackModel feedback = LabFrame.InspectOf(frame).Feedback; string kept = scripts.StoreState(); bool pane = frame.Model.IsOpen(LabDemo.PreviewPane);
+        string[] Since(long from) => feedback.Console.TakeLast((int)(feedback.Logged - from)).ToArray();
+        void Solving(bool on)
+        {
+            if (scripts.Solving != on) scripts.List.Tools.GetChildren().OfType<Button>().Single(b => b.Name == "SolvingSession").EmitSignal(BaseButton.SignalName.Pressed);
+            Require(scripts.Solving == on, fault, "the fixture: the session kind did not change");
+        }
+        try
+        {
+            PackageManifest package = scripts.Packages.Single(p => p.Id == "ring-tools");
+            const string row = "script.ring_tools.solve_ring", echo = "ring_tools.solve_ring();"; string refusal = PackageStore.PreviewRefusal(package, ScriptKind.Preview, true)!;
+            scripts.AbortRuns(); scripts.RestoreState("on||" + package.Id + "|practice"); Solving(false);
+            Require(scripts.Find(row) is { Kind: ScriptKind.Preview } && !scripts.Queue.Active.Any(), fault, "the fixture: the package has no preview, or a run waits already");
+            long from = feedback.Logged; kit.Run(row, null);
+            Require(scripts.Queue.Active.Count(i => i.Command == row) == 1 && !Since(from).Contains(echo), fault, "the run does not wait, or is echoed before its turn");
+            Solving(true); scripts.Drain();
+            Require(Since(from).Any(line => line.EndsWith(refusal, StringComparison.Ordinal)) && !Since(from).Contains(echo), fault, "refused at its turn: " + string.Join(" | ", Since(from)));
+            from = feedback.Logged; kit.Run(row, null);
+            Require(!scripts.Queue.Active.Any() && Since(from).Any(line => line.EndsWith(refusal, StringComparison.Ordinal)) && !Since(from).Contains(echo), fault, "refused when asked: " + string.Join(" | ", Since(from)));
+            // The solver's own program is refused by neither; its echo stands before the line of its result.
+            from = feedback.Logged; kit.Run("script.sweep.ring", null); scripts.Drain();
+            List<string> lines = Since(from).ToList(); int called = lines.IndexOf("sweep.ring();"), staged = lines.IndexOf("sweep.ring: preview of 12 moves staged");
+            Require(called >= 0 && staged > called && lines.Count(line => line == "sweep.ring();") == 1, fault, "a run that took its turn: " + string.Join(" | ", lines));
+        }
+        finally { scripts.AbortRuns(); demo.Preview.Discard(); scripts.RestoreState(kept); if (!pane) frame.Model.Close(LabDemo.PreviewPane); frame.Flush(); }
+    }
+
+    // R4: a printing key with no row does nothing on the frame's key path, and the rail's held orbit key is let go when
+    // the window loses the focus, so that a later digit is not the rail's.
+    private static void HeldAndUnboundKeysDoNothingMore(ChromeFrame frame, string fault)
+    {
+        LabSolve solve = LabFrame.SolveOf(frame); OrbitRail rail = solve.Rail!; int home = solve.Demo.State.Orbit;
+        static InputEventKey Down(Key key) => new() { PhysicalKeycode = key, Keycode = key, Pressed = true };
+        if (frame.OpenOverlay is { } standing) standing.Close();
+        frame.GetViewport().GuiReleaseFocus();
+        string? free = Enumerable.Range('A', 26).Select(c => ((char)c).ToString()).FirstOrDefault(key => !frame.Claims(key));
+        int said = frame.Said;
+        Require(free != null && !frame.Press(free) && frame.Said == said, fault, $"the unbound key {free} ran a row");
+        rail._Input(Down(Key.O));
+        Require(rail.Jump.Held, fault, "the fixture: the orbit key is not held");
+        rail.Notification((int)Node.NotificationWMWindowFocusOut);
+        Require(!rail.Jump.Held, fault, "the orbit key is still held after the window lost the focus");
+        rail._Input(Down(Key.Key0)); rail._Input(Down(Key.Key1));
+        Require(solve.Demo.State.Orbit == home, fault, "digits after the focus came back switched the orbit");
+    }
+
+    // R5: Enter on a role typed in the palette keeps it and asks for the position; the position then goes with it. The
+    // hint spells the call as the console echoes it.
+    private static void TheTypedRoleStaysInThePalette(ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); SolvingState state = LabFrame.SolveOf(frame).Demo.State;
+        CommandPalette palette = frame.Overlays.GetChildren().OfType<CommandPalette>().Single(); int? a = state.BufferA, b = state.BufferB;
+        const string entry = "> buffer.assign B ";
+        // The pinned steps of the buffers do not come before the row that the typed words name.
+        PaletteRow[] steps = palette.Model.All("").Where(r => r.Command == "buffer.assign" && r.Argument is "A:next" or "B:next").ToArray();
+        try
+        {
+            foreach (PaletteRow step in steps) palette.Model.Pin(step, true);
+            foreach (string typed in new[] { "> buffer.assign B", "assign buffer B", "buffer.assign B", "buffer b" })
+            {
+                palette.Open(); palette.Type(typed);
+                Require(!palette.Accept() && palette.IsOpen && palette.Query.Text == entry && palette.Query.CaretColumn == entry.Length && (state.BufferA, state.BufferB) == (a, b), fault,
+                    $"Enter on \"{typed}\" left \"{palette.Query.Text}\" and Buffer B at {state.BufferB}");
+            }
+            Require(palette.Help.Text.StartsWith("Type a position p####, then Enter.", StringComparison.Ordinal), fault, "the palette does not ask for the position: " + palette.Help.Text);
+            Require(!palette.Accept() && palette.Notice.Visible && palette.Notice.Text.EndsWith("it needs a position p####, as in " + CallLine.Echo("buffer.assign", "B:p####"), StringComparison.Ordinal), fault, "the hint: " + palette.Notice.Text);
+            palette.Type(entry + "p0001");
+            Require(palette.Accept() && !palette.IsOpen && state.BufferB == 1 && state.BufferA == a, fault, "the role and the position did not reach the row together");
+        }
+        finally
+        {
+            foreach (PaletteRow step in steps) palette.Model.Pin(step, step.Pinned);
+            if (palette.IsOpen) palette.Close();
+            if (b is { } at) kit.Run("buffer.assign", "B:" + OrbitAtlas.Position(at));
+            frame.Flush();
+        }
     }
 
     // A21 (ADR-D01.7; D03-P-13), on the lab's frame, with a label of the frame's that shortens (the lane's window is

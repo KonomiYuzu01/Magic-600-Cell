@@ -134,20 +134,21 @@ STEP_FIELDS = {"id", "in", "command", "act", "type", "key", "on", "mark", "needs
                "undo", "gives", "to", "expect", "note", "disagrees"}
 ORDINALS = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
 BUFFERS = "these two buffer places"
+M10_LOG_NAMES = frozenset({"log-1.c600log", "log-2.c600log"})
 # The digest of each text that a solver sees (`digests`). Renew one only after you have read the new text for a hint.
 SEEN = {
-    "M1": "f676993ad11427b58826f51f47bd42b6030bfb466e55bfd450018a6b634cb3d4",
-    "M2": "06469e44b9e0382b1de8e07a3e059ca9181f8a9944fe1a4da333ca5edcbe0088",
-    "M3": "2a4c90fe4dfd633d8815077b5ee4964f89ce5342c12b88811ec0b408e16f6710",
-    "M4": "b6cacb68421e03a88891569889a606e6a08b1ba647c48476637412923ccd740a",
-    "M5": "02987bcb67971839a7d150c2316ac1d4eee824ea9133a135920f4d2480b64ea5",
-    "M6": "3c918411dd5b8c1f749fbb13911212552e245b651b0e6fcf919eb1de4d7581f0",
-    "M7": "7eee5869fb48b7bd93163b29aefbce609cae20e0419fe9128e5687f2d447f98b",
-    "M8": "f0660c301e8ff5587fcdb43f25a1b4b0338f11962ed4d140bf36cec1431dd15a",
-    "M9": "229acf5f67831df9979b9b2e9103a205b517394ac0a0e3ff7da540941af95202",
-    "M10": "cf07e008ad7d8390d01e6c044e32df94acf5600761afc9385a15eac38e51a7ae",
+    "M1": "1809dfe7ddcc09c1395742d579f1411c348129e9a3fa9ad1fdc8658dadc3a670",
+    "M2": "c56eb8001dea5668f745225d5251cdcb2deebe92e766db395d55dd5df3cc5837",
+    "M3": "a2f7a11f362a66c7609ee9ff8ba73af5c8df95b6ab7b0f5232a27b1a970d97b8",
+    "M4": "39f6a5321dfb4e6e84ff812b25e811daa2503c26d5acd8c7d16e8a5c93f6cdb0",
+    "M5": "496834d1159708e0bd97e7cf7c5dd1eb2a72c58c577bab2eab317fd8b78f504d",
+    "M6": "f8b2f056ef118944b9081d9cbe8316e06947af60fdd42abb38a4aceb8c748dbd",
+    "M7": "ea8971b00b1ffc84f24a652308376c228f81e295e4812e827679413e09641b5d",
+    "M8": "148c7a91a32f2acf8b7d0b0f09555b5f1d0839177b48c46956e23497bfdfd261",
+    "M9": "48cd970629f6de9c46e10ec0be3bea14b6221487cfb1baf767e64a614049a2f1",
+    "M10": "5e50bea7fd8b766744b964b22057438f04a241ca5d62da9df98b99be7f621b62",
     "M11": "b5cc9679741785140d5db2f91df96d8e02ca3e8fef2d10f5844e81d262ba2045",
-    "prompt": "e4016b9401ed26bf4473d8728cf6395308ca453b9c00a4036eb21f095790ae3e",
+    "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
 }
 
@@ -248,6 +249,10 @@ def told_there(command: str, argument: str, name: str, spec: dict) -> str:
 
 def called(name: str, spec: dict) -> str | None:
     """The key of the task's `named` under which the generator gives this operand; None when the brief says its value."""
+    if spec.get("given_by") == "fixture":
+        if spec["type"] == "FileRef":
+            return "the two logs"
+        return {"manifest": "the archive manifest", "members": "the claim files"}.get(name)
     place = "the two buffer places" if name in ("A", "B") else name.removesuffix(".home")
     return {"PieceId": name, "PositionId": place, "TermOrCommandId": f"this {name}"}.get(spec["type"])
 
@@ -293,6 +298,9 @@ def check_tasks(doc: dict) -> list[str]:
         for field in ("brief", "passed", "may_use", "covers"):
             if not task.get(field):
                 errors.append(f"{name}: {field} is missing")
+        if "observed" in task and (not isinstance(task["observed"], list)
+                                   or not all(isinstance(line, str) and line for line in task["observed"])):
+            errors.append(f"{name}: observed is a list of non-empty lines")
     if [row.get("id") for row in doc.get("common", [])] != [f"G{n}" for n in range(1, 9)]:
         errors.append("tasks: the common checks are G1 to G8")
     checks = [row.get("id") for row in doc.get("checks", [])]
@@ -321,6 +329,7 @@ class Script:
         self.dead: dict[str, str] = {}  # one that has ended: what ended it
         self.turns: dict[str, tuple[str, tuple]] = {}  # an entry that a turn returned: its session and the entry itself
         self.typed: list[str] = []
+        self.imported: dict[str, set[tuple[str, str]]] = {}
         # The states with Jumble on. A state's name covers its mode, so an undo needs no care.
         self.jumbled = {(name, start["state"]) for name, start in doc["start"]["sessions"].items() if start.get("jumble")}
         self.sessions = {
@@ -367,15 +376,37 @@ class Script:
         """What is wrong with the operands' names: each has one of its own, and the brief's and the task's objects match."""
         names = [operand.casefold() for operand in self.operands]
         errors = [f": two operands are named {operand!r}" for operand in sorted({n for n in names if names.count(n) > 1})]
-        given = {operand: spec for operand, spec in self.operands.items() if spec.get("given_by") == "brief"}
+        given = {operand: spec for operand, spec in self.operands.items()
+                 if spec.get("given_by") == "brief"
+                 or (spec.get("given_by") == "fixture" and called(operand, spec) is not None)}
         objects = {operand: called(operand, spec) for operand, spec in given.items()}
         named = self.task.get("named") or {}
         errors += [f" {operand}: {self.task.get('id')} names no {thing!r}" for operand, thing in objects.items()
                    if thing is not None and thing not in named]
         errors += [f": no operand stands for {thing!r}, which {self.task.get('id')} names" for thing in named
                    if thing not in objects.values()]
+        if "the two logs" in named:
+            logs = [operand for operand, thing in objects.items() if thing == "the two logs"]
+            used = {spec["operand"] for step in self.doc.get("steps", [])
+                    for spec in step.get("arguments", {}).values() if isinstance(spec, dict) and "operand" in spec}
+            if len(logs) != 2 or not all(operand in used for operand in logs):
+                errors.append(": M10 requires two distinct log operands, both used by steps")
+            for operand in logs:
+                val = self.operands[operand].get("value")
+                if val not in M10_LOG_NAMES:
+                    errors.append(f" {operand}: M10 log filename must be one of {sorted(M10_LOG_NAMES)}, got {val!r}")
+            checked = [step.get("arguments", {}).get("file", {}).get("operand")
+                       for step in self.doc.get("steps", [])
+                       if step.get("command") == "file.log.check" and outcome(step) == "done"
+                       and isinstance(step.get("arguments", {}).get("file"), dict)]
+            if len(checked) != 2 or len(set(checked)) != 2 or set(checked) != set(logs):
+                errors.append(": M10 requires two file.log.check steps naming different log files")
         for (one, spec), (other, second) in combinations(given.items(), 2):
             if spec["type"] == second["type"] and spec["value"] is not None and spec["value"] == second["value"]:
+                errors.append(f": {one} and {other} are one {spec['type']}")
+            elif (spec["type"] == second["type"] == "FileRef"
+                  and isinstance(spec["value"], str) and isinstance(second["value"], str)
+                  and spec["value"].casefold() == second["value"].casefold()):
                 errors.append(f": {one} and {other} are one {spec['type']}")
         return errors
 
@@ -446,6 +477,15 @@ class Script:
                 else:
                     errors += self.argument(step, name, arguments[name], spec)
             errors += self.missing(step, arguments)
+            named = self.task.get("named") or {}
+            if (step.get("command") == "research.check.run" and outcome(step) == "done"
+                    and "the archive manifest" in named and "the claim files" in named):
+                has_import = any(called(m, self.operands[m]) == "the archive manifest"
+                                 and called(c, self.operands[c]) == "the claim files"
+                                 for m, c in self.imported.get(self.where(step), set()))
+                if not has_import:
+                    errors.append("research.check.run requires an earlier completed research.archive.import "
+                                  "of the named manifest and claim files in this session")
         return errors + self.expectation(step, row)
 
     def where(self, step: dict) -> str:
@@ -474,9 +514,15 @@ class Script:
             self.end("it was cancelled", lambda result, _, maker: maker in PREVIEWS and result.split(".")[0] in named)
         elif command == "app.exit" or step.get("act", "").startswith("start "):
             self.end("the program was restarted", lambda *_: True)
+            self.imported.clear()
             for session in self.sessions.values():
                 session["exploring"] = False
         else:
+            if command == "research.archive.import":
+                manifest = arguments.get("manifest", {}).get("operand") if isinstance(arguments.get("manifest"), dict) else None
+                members = arguments.get("members", {}).get("operand") if isinstance(arguments.get("members"), dict) else None
+                if manifest in self.operands and members in self.operands:
+                    self.imported.setdefault(here, set()).add((manifest, members))
             self.end(f"a later {command} ended it", lambda _, session, maker: session == here and command in LIVES[maker])
             if self.table.rows.get(command, {}).get("kind") == "commit" and command not in LAYOUT_ROWS:
                 self.end("the state changed", lambda _, session, maker: session == here and maker not in PREDICATES)

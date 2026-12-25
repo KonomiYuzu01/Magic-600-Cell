@@ -177,10 +177,6 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (text != null) Notice.AddThemeColorOverride("font_color", Tokens().C("severity.warning"));
     }
 
-    // The acceptance run of 8 December 2026 (A1, A4): a row that needs its argument, in the words of its form.
-    private string Needs(string command) =>
-        Model.Form(command) is { } form ? $"{Model.Label(command)}: it needs {form.Words}, as in > {command} {form.Example}" : Model.Label(command);
-
     // The acceptance run of 8 December 2026 (A5): the refusal the frame said for this command during a run, or null.
     private string? Refusal(string command, int before) =>
         Notices?.Invoke() is { } now && now.Said != before && now.Warns && now.Message is { } message
@@ -229,7 +225,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         {
             // The acceptance run of 8 December 2026 (A4): a typed call of a row that needs its argument, with none
             // ("> target.current.set();"), is refused with the argument's form; it never runs and never picks one.
-            if (Model.Lacking(line) is { } lacking) { Tell(Needs(lacking)); return false; }
+            if (Model.Lacking(line) is { } lacking) { Tell(Model.Needs(lacking.Command, lacking.Argument)); return false; }
             History.Add(line); Close(); Safe.Raise(TypedLine, line);
             return true;
         }
@@ -240,11 +236,12 @@ public sealed partial class CommandPalette : ChromeOverlay
         if (row.Unavailable != null) { Describe(); Tell($"{row.Label}: {row.Unavailable}"); Query.SelectAll(); return false; }
         // The acceptance run of 8 December 2026 (A1 a, A4): a row that needs its argument and has none enters argument
         // entry, "> <row id> " with the caret at its end, and the help line names the argument. Enter there again, with
-        // no argument typed, says what it needs. The row never runs without it.
+        // no argument typed, says what it needs. The row never runs without it. K2 P0 (R5 of ADR-D03's acceptance): the
+        // argument's first words that are typed already, a buffer's role, stay in the line, which asks for the rest.
         if (Model.Lacks(row))
         {
-            string entry = PaletteModel.Entry(row.Command);
-            if (Query.Text == entry) { Tell(Needs(row.Command)); return false; }
+            string? given = Model.Given(Query.Text, row); string entry = PaletteModel.Entry(row.Command, given);
+            if (Query.Text == entry) { Tell(Model.Needs(row.Command, given)); return false; }
             Query.Text = entry; Query.CaretColumn = entry.Length; Selected = 0; Tell(null); Refresh(); Query.GrabFocus();
             return false;
         }
@@ -278,9 +275,12 @@ public sealed partial class CommandPalette : ChromeOverlay
         string help = string.IsNullOrWhiteSpace(row.Help) ? row.Command : row.Help;
         // The acceptance run of 8 December 2026 (A1 c): a row with no argument whose host gives its form names the
         // argument before any try; in argument entry the line asks for it.
-        if (row.Argument == null && Model.Form(row.Command) is { } form)
-            help = (Query.Text == PaletteModel.Entry(row.Command) ? $"Type {form.Words}, then Enter."
-                : $"{(form.Needed ? "Needs" : "Takes")} {form.Words}, as in > {row.Command} {form.Example}") + "\n" + help;
+        if ((row.Argument == null || Model.Lacks(row)) && Model.Form(row.Command) is { } form)
+        {
+            string? given = Model.Given(Query.Text, row);
+            help = (Query.Text == PaletteModel.Entry(row.Command, given) ? $"Type {form.Missing(given)}, then Enter."
+                : $"{(form.Needed ? "Needs" : "Takes")} {form.Missing(given)}, {Model.AsIn(row.Command, given)}") + "\n" + help;
+        }
         Help.Text = row.Unavailable == null ? help : $"Unavailable: {row.Unavailable}\n{help}";
     }
 

@@ -26,4 +26,10 @@ public static class EscArm
     // What the notice says of each step; the key that did it is named by the key's own notice (KeyNotice).
     public static string ArmedWords(TaskItem job) => $"armed {job.Name}; the same key again stops it";
     public static string StoppedWords(TaskItem job) => $"stopped {job.Name}";
+    // K2 P1: what is said after the second Esc asked a host for the stop. The job has stopped only once the host says so;
+    // where the host did not take the stop, or the job ended by itself, the host's own line says it and this one is null.
+    public static string? AskedWords(FeedbackModel feedback, TaskItem job) => feedback.Tasks.FirstOrDefault(t => t.Id == job.Id)?.State switch
+    {
+        TaskState.Cancelled => StoppedWords(job), TaskState.Stopping => $"stopping {job.Name}", _ => null,
+    };
 }

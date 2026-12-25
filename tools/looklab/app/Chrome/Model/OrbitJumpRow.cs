@@ -17,6 +17,9 @@ public sealed class ArmedJump
     /// <summary>True while the row holds the jump. A release from anywhere else ends it too.</summary>
     public bool Armed => armed && jump.Held;
 
+    /// <summary>True while the key itself holds the jump.</summary>
+    public bool KeyDown => !armed && jump.Held;
+
     /// <summary>Why the row cannot run, or null. It takes no argument, and it needs the rail on screen, which is
     /// where an armed jump is said.</summary>
     public static string? Reason(string? argument, bool railShown) => argument != null ? NoArgument : railShown ? null : NotShown;

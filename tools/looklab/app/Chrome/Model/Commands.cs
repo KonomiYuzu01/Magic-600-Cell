@@ -269,7 +269,7 @@ public sealed record PaletteSelection(string Kind, string Reference, string Name
 // selection. A block is a selection that no sample row takes yet, and a built-in tool is none.
 public static class SampleSelections
 {
-    public const string NoSelection = "it needs an orbit such as O12, or macro: and the name of a macro or a block of the Library";
+    public const string NoSelection = "it needs an orbit O##, or macro: and the name of a macro or a block of the Library";
 
     public static PaletteSelection Orbit(int orbit)
     {
@@ -463,13 +463,36 @@ public sealed class PaletteModel
     // forms given the palette is as it was.
     public Func<string, ArgumentForm?>? Forms { get; set; }
     public ArgumentForm? Form(string command) => Forms?.Invoke(command);
-    public bool Lacks(PaletteRow row) => row.Argument == null && Form(row.Command) is { Needed: true };
-    // The command of a typed call that names a row which needs its argument and gives none ("target.current.set();").
-    public string? Lacking(string line) => CallLine.Read(line, registry) is { Argument: null } call && Form(call.Command) is { Needed: true } ? call.Command : null;
+    // K2 P0 (R5 of ADR-D03's acceptance): a row whose argument has only begun, a buffer's role with no position, lacks the
+    // rest as one with no argument lacks it all.
+    public bool Lacks(PaletteRow row) => Form(row.Command) is { Needed: true } form && form.Begun(row.Argument) != null;
+    // The typed call that names a row which needs its argument and gives none, or only its first words
+    // ("target.current.set();", "buffer.assign(\"B\");").
+    public TypedCall? Lacking(string line) => CallLine.Read(line, registry) is { } call && Form(call.Command) is { Needed: true } form && form.Begun(call.Argument) != null ? call : null;
     // A command's own label, which its handler's refusal begins with ("Set Target: ...").
     public string Label(string command) => registry.Commands.TryGetValue(command, out ChromeCommand? row) ? row.Label : command;
-    // Argument entry: typed mode with the row's id, waiting for its argument.
-    public static string Entry(string command) => "> " + command + " ";
+    // Argument entry: typed mode with the row's id and the words of the argument it has, waiting for the rest.
+    public static string Entry(string command, string? given = null) => "> " + command + " " + (given == null ? "" : given.Replace(CallLine.Join, ' ') + " ");
+    // K2 P0 (R5): the first words of the row's argument that the text in the palette's field gives, or null: the row's own
+    // ("B" of the B key's row), a typed call's, or the last words of a search that finds the row by its other words. A
+    // text that is the row's whole label gives none.
+    public string? Given(string text, PaletteRow row)
+    {
+        if (Form(row.Command) is not { } form) return null;
+        string? Join(string? argument) => form.Begun(argument) is { Count: > 0 } have ? string.Join(CallLine.Join, have) : null;
+        if (row.Argument != null) return Join(row.Argument);
+        string line = AsTyped(text) ?? text;
+        if (line.StartsWith('>')) return CallLine.Read(line, registry) is { } call && call.Command == row.Command ? Join(call.Argument) : null;
+        string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (string.Equals(string.Join(' ', words), string.Join(' ', row.Label.Split(' ', StringSplitOptions.RemoveEmptyEntries)), StringComparison.OrdinalIgnoreCase)) return null;
+        for (int count = Math.Min(form.Kinds.Count, words.Length) - 1; count >= 1; count--)
+            if (Join(string.Join(CallLine.Join, words[^count..])) is { } given && Matches(row, words[..^count])) return given;
+        return null;
+    }
+    // K2 P0 (R5): what a row still needs, with one call of it in the console's own spelling (CallLine.Echo), so that a hint
+    // and the echo of the call it names read alike.
+    public string Needs(string command, string? given) => Form(command) is { } form ? $"{Label(command)}: it needs {form.Missing(given)}, {AsIn(command, given)}" : Label(command);
+    public string AsIn(string command, string? given) => Form(command) is { } form ? "as in " + CallLine.Echo(command, form.ExampleFrom(given)) : "";
 
     // The acceptance run of 8 December 2026 (A1 b): a filter the search does not match, whose last words read as the
     // argument a row's form takes and whose other words find that row, lists the row with that argument, so that Enter
@@ -504,10 +527,13 @@ public sealed class PaletteModel
     // matches, one without an argument, or one that starts with another word stays a search. Null when it stays.
     // ADR-D03 A9 (ADR-D03.52): the call form the program echoes, "row(\"argument\");", is typed mode whatever the search
     // finds, because no label or id holds a bracket; the line is read by CallLine, the one reader of a typed call.
+    // K2 P0 (R5 of ADR-D03's acceptance): so is a row id with the first words of its argument ("buffer.assign B"): the
+    // solver named the row, and no pinned, used or ranked row that the search also finds comes before it.
     public string? AsTyped(string text)
     {
         if (text.StartsWith('>') || CallLine.Read(text, registry) is not { } call) return null;
-        if (!CallLine.IsForm(text) && (call.Argument == null || Rows(text).Count > 0)) return null;
+        bool begun = Form(call.Command)?.Begun(call.Argument) is { Count: > 0 };
+        if (!CallLine.IsForm(text) && !begun && (call.Argument == null || Rows(text).Count > 0)) return null;
         return "> " + call.Command + (call.Argument == null ? "" : " " + call.Argument);
     }
 
@@ -520,7 +546,14 @@ public sealed class PaletteModel
             // The acceptance run of 8 December 2026 (A1 b): where the search finds nothing, a filter that ends in the
             // argument of a row it names lists that row with its argument (WithArgument).
             IReadOnlyList<PaletteRow> found = Rows(text);
-            return found.Count > 0 ? found : WithArgument(text) ?? found;
+            if (found.Count == 0) return WithArgument(text) ?? found;
+            // K2 P0 (R5 of ADR-D03's acceptance): a search that ends in the first words of a row's argument ("buffer b")
+            // lists that row, which still asks for the rest, before every ranked step, so that Enter runs none of them. Where
+            // such a text is a row's whole alias, it names that row, which then comes first. Any other search keeps its ranking.
+            string[] words = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            PaletteRow? begun = found.FirstOrDefault(r => r.Argument == null && Lacks(r) && Given(text, r) != null);
+            PaletteRow? first = begun == null ? null : found.FirstOrDefault(r => r.Alias != null && r.Alias.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(words, StringComparer.OrdinalIgnoreCase)) ?? begun;
+            return first == null || first == found[0] ? found : found.Where(r => r != first).Prepend(first).ToArray();
         }
         // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
         if (CallLine.Read(text, registry) is { } call)
@@ -692,6 +725,64 @@ public static class CallLine
             if (at < text.Length && text[at] == separator) at++;
         }
         return parts;
+    }
+}
+
+// K2 P0 (R5 of ADR-D03's acceptance): whether a row that was run was refused by its handler, from what the frame said
+// before and after (ChromeFrame.Said, Message, MessageWarns). Every handler says its refusal as a warning. The one
+// warning of a row that ran is an ill-formed tuple, which is kept and shown: its words begin with Invalid.
+public static class CallResult
+{
+    public const string Invalid = "invalid: ";
+    public static bool Refused(int before, (int Said, string? Message, bool Warns) now) =>
+        now.Said != before && now.Warns && now.Message?.StartsWith(Invalid, StringComparison.Ordinal) != true;
+}
+
+// K2 P0 (R7 of ADR-D03's acceptance): the topic contextual help answers for: the one its row names, else the one of the
+// control under the pointer, else the one of the focused control. With none it says so; it opens nothing else.
+public static class HelpRoute
+{
+    public const string None = "There is no help for this control";
+    public static string? Topic(string? named, string? pointer, string? focus) => named ?? pointer ?? focus;
+}
+
+// K2 P0 (R4 of ADR-D03's acceptance): which printing keys are text and no shortcut. With no text field focused a single
+// printing key is a shortcut by the accepted key map, so the first key always runs its row, and so does each further key
+// at a hand's pace: E, then A 120 ms later, are two shortcuts. Time does not tell a person's stray word from shortcuts,
+// and nothing here guesses it: such a word runs the rows of its letters. What bounds it is the shipped default key map,
+// where no printing key without Ctrl, Alt or Meta commits, deletes, resets, undoes or redoes, apart from the session's own
+// twist keys and the few keys that K2P0R4NoSingleKeyCommitsOrUndoes names. Two things are text, whatever the key map says:
+// - A word that began in a text field goes on after the field lost the focus: none of the rest reaches a row or a twist,
+//   until a Pause.
+// - With no field, two different keys closer than Gap come from a machine or a paste, unless both are the session's own
+//   (a twist after a twist). The first has run its row by then; the second reaches none, and neither do the keys after
+//   it that each come within Gap. The next key at a hand's pace works at once, so a false start costs one key.
+// The host times a key when it handles it. After a frame longer than Gap (lag) it cannot tell how far apart two keys were,
+// so no run without a field begins with a key it handled then: both keys run. A word of a field goes on through it, by
+// the time that surely passed. Enter, Escape and a click end a run (End). One key pressed again and again begins none. A
+// surface that takes keys of its own (a menu, a key capture, a held seat) is exempt.
+public sealed class TypedRun
+{
+    // Seconds between two presses: closer than Gap two different keys are no hand's; a field's word lasts until a Pause.
+    public const double Gap = .06, Pause = .8;
+    private double at = double.NegativeInfinity;
+    private string? last;
+    private bool ofField, wasOwn, wasTimed;
+    public bool Running { get; private set; }
+
+    public void End() { at = double.NegativeInfinity; last = null; ofField = false; wasOwn = false; wasTimed = false; Running = false; }
+
+    // One key going down. True when it belongs to a run of typed text, and so must reach no row and no twist. prints: it
+    // types a character; field: a text field has the focus; own: the session's own key; exempt: another surface's; lag:
+    // seconds since the host's frame before.
+    public bool Press(double now, string key, bool prints, bool field, bool own, bool exempt, double lag = 0)
+    {
+        if (!prints || exempt) { End(); return false; }
+        double since = now - at; bool timed = lag <= Gap, burst = since < Gap && timed && wasTimed;
+        bool word = ofField && since - lag < Pause, begins = last != null && last != key && !(own && wasOwn);
+        at = now; last = key; wasOwn = own; wasTimed = timed; ofField = field || word;
+        Running = !field && (word || (burst && (Running || begins)));
+        return Running;
     }
 }
 

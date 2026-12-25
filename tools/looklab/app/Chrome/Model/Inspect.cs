@@ -288,7 +288,8 @@ public enum Severity { Error, Warning, Info }
 // One row of Problems: repeats of the same report are merged into a count (ADR-D01.27).
 public sealed record Problem(int Id, Severity Severity, string Text, string Source, int Line, string? Element, int Count);
 
-public enum TaskState { Running, Ok, Failed, Cancelled }
+// K2 P1: a host's job is Stopping from the ask of its stop until the host answers, and Unknown when nothing says how it ended.
+public enum TaskState { Running, Ok, Failed, Cancelled, Stopping, Unknown }
 
 /// <summary>
 /// ADR-D03 D4 (D03-P-30, part): what a real pick and a chosen rail cell put in the inspector's Selection facts in
@@ -349,6 +350,9 @@ public sealed record TaskItem(int Id, string Name, string Origin, bool ReadsStat
 public sealed class FeedbackModel
 {
     public const int ConsoleKept = 500;
+    // K2 P1: how many console lines this model keeps. The panel draws every kept line again at each new one, so a console
+    // that gets one line per twist keeps fewer.
+    public int Kept { get; init; } = ConsoleKept;
     public IReadOnlyList<Problem> Problems => problems;
     public IReadOnlyList<string> Console => console;
     public IReadOnlyList<TaskItem> Tasks => tasks;
@@ -394,7 +398,7 @@ public sealed class FeedbackModel
 
     public void Log(string line)
     {
-        console.Add(line); Logged++; if (console.Count > ConsoleKept) console.RemoveAt(0);
+        console.Add(line); Logged++; if (console.Count > Kept) console.RemoveAt(0);
         Safe.Raise(Changed);
     }
 
@@ -407,7 +411,7 @@ public sealed class FeedbackModel
 
     private bool Replace(int id, Func<TaskItem, TaskItem> change, bool ended)
     {
-        int at = tasks.FindIndex(t => t.Id == id && t.State == TaskState.Running);
+        int at = tasks.FindIndex(t => t.Id == id && t.State is TaskState.Running or TaskState.Stopping);
         if (at < 0) return false;
         if (ended && Armed == id) Armed = null;
         tasks[at] = change(tasks[at]); Safe.Raise(Changed);
@@ -429,7 +433,22 @@ public sealed class FeedbackModel
 
     public bool Progress(int id, double progress) => Replace(id, t => t with { Progress = Math.Clamp(progress, 0, 1) }, false);
     public bool Finish(int id, bool ok) => Replace(id, t => t with { Progress = ok ? 1 : t.Progress, State = ok ? TaskState.Ok : TaskState.Failed }, true);
-    public bool Cancel(int id) => Replace(id, t => t with { State = TaskState.Cancelled }, true);
+    public bool Cancel(int id) => Asks == null ? End(id, TaskState.Cancelled) : AskStop(id);
+    public bool End(int id, TaskState state) => Replace(id, t => t with { State = state, Progress = state == TaskState.Ok ? 1 : t.Progress }, true);
+
+    // K2 P1: the jobs of a host that ends them itself. A cancel asks it for the stop, once, and the task is stopping until
+    // the host ends it (End) or does not take the stop (Resume). Null: a cancel ends the task here, as in the sample.
+    public Action<TaskItem>? Asks { get; set; }
+    private bool AskStop(int id)
+    {
+        if (tasks.FirstOrDefault(t => t.Id == id) is not { State: TaskState.Running or TaskState.Stopping } task) return false;
+        if (task.State == TaskState.Stopping) return true;
+        if (Armed == id) Armed = null;
+        Replace(id, t => t with { State = TaskState.Stopping }, false);
+        Safe.Raise(Asks, task);
+        return true;
+    }
+    public bool Resume(int id) => Tasks.Any(t => t.Id == id && t.State == TaskState.Stopping) && Replace(id, t => t with { State = TaskState.Running }, false);
 
     // Esc cancels the task started last.
     public bool CancelLatest() => tasks.LastOrDefault(t => t.State == TaskState.Running) is { } task && Cancel(task.Id);
