@@ -247,7 +247,7 @@ fn reset_checkpoint_reopens_and_interrupted_publication_never_replaces_the_solve
         .find(|p| p.file_name().unwrap().to_string_lossy().starts_with("recovery-"))
         .unwrap();
     // Even a fully written journal is inadmissible until the last publication step.
-    let marker = checkpoint.join("creating");
+    let marker = checkpoint.join("unfinished");
     fs::write(&marker, []).unwrap();
     let earlier = contents(&folder);
     let open = request("session.resume", json::object([("session", path(&checkpoint)), ("menu", menu())]));
@@ -1396,9 +1396,16 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
             assert_eq!(run.send(request("session.new", args)), M6H_E_SESSION, "staging {puzzle} write {step}/{total}");
             assert_eq!(reset_write_fault(0), step);
             assert!(run.error().contains(&format!("injected host write failure at step {step}")));
-            assert!(!dest.exists(), "failed staging {puzzle} write {step}/{total} left destination folder");
+            // The last one is the folder's sync after the session began to exist: it stays, and the answer says so.
+            let made = step == total;
+            assert_eq!(dest.exists(), made, "failed staging {puzzle} write {step}/{total}: destination folder");
+            assert_eq!(run.error().contains("was made, but its durability is not certain"), made, "{}", run.error());
             same(&before, &run.status());
             assert_eq!(contents(&live), before_bytes);
+            if made {
+                run.close();
+                run.resume(&dest);
+            }
         }
     }
 
@@ -1523,5 +1530,47 @@ fn host_write_failures_table_for_staging_checkpoint_save_and_torn_backup() {
     let resumed = run.resume(&torn_dir);
     same(&expected, &resumed);
     assert_eq!(at(&resumed, "unfinished_step_dropped"), &Value::Bool(true));
+    run.close();
+}
+
+/// P8-25: a creation that fails removes what it made and nothing else.
+#[test]
+fn a_failed_creation_keeps_what_others_put_into_its_folder() {
+    let tmp = Temp::new("foreign");
+    let fixture = tmp.0.join("fixture");
+    let assets = repo().join("assets");
+    let kernel = Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    fixture::write(kernel, &assets, Path::new(menu().as_str().unwrap()), &fixture, &["KeyK"]).unwrap();
+    let run = Run::new();
+    run.create(&tmp.0.join("solve"));
+    // Its letters are wrong, which shows only after the practice journal was made.
+    let record = fixture.join("fixture.json");
+    let Value::Object(mut broken) = json::parse(&fs::read(&record).unwrap()).unwrap() else { panic!() };
+    broken.insert("committed".into(), Value::Array(vec![json::object([])]));
+    fs::write(&record, Value::Object(broken).canonical()).unwrap();
+    let practice = tmp.0.join("practice");
+    let (note, deep) = (practice.join("note.txt"), practice.join("objects/theirs/deep.txt"));
+    // Another program puts its files there as soon as the journal is.
+    let (journal, one, other, mut arrived) = (practice.join("journal"), note.clone(), deep.clone(), false);
+    c600_session::fresh::watch(Some(Box::new(move |_, _| {
+        if !arrived && journal.exists() {
+            arrived = true;
+            fs::write(&one, b"note").unwrap();
+            fs::create_dir(other.parent().unwrap()).unwrap();
+            fs::write(&other, b"deep").unwrap();
+        }
+        Ok(())
+    })));
+    let args = json::object([
+        ("session", path(&practice)),
+        ("fixture", path(&record)),
+        ("confirm", Value::Bool(true)),
+    ]);
+    assert_eq!(run.send(request("session.practice", args)), M6H_E_SESSION);
+    c600_session::fresh::watch(None);
+    assert_eq!(fs::read(&note).ok().as_deref(), Some(b"note".as_slice()), "{}", run.error());
+    assert_eq!(fs::read(&deep).ok().as_deref(), Some(b"deep".as_slice()));
+    assert_eq!(contents(&practice).len(), 2, "{:?}", contents(&practice).keys());
+    assert!(run.error().contains("practice"), "{}", run.error());
     run.close();
 }

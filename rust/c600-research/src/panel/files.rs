@@ -10,125 +10,149 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use c600_session::fresh::{barrier, refuse_unfinished, resolved, step, there, Own, Step};
+
 use crate::Cancel;
 
 fn denied() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "file is in session storage, linked or changed since the grant")
 }
 
-/// Whether `dir` is a session's folder: it holds a journal, or a lock beside its objects.
+/// The file that names a research session; no other session has one.
+pub const MARKER: &str = "research/session";
+
+/// Whether `dir` is a session's folder, whole or not: it holds a journal, the marker of research, or a lock beside its
+/// objects.
 fn session_storage(dir: &Path) -> io::Result<bool> {
-    Ok(dir.join("journal").try_exists()?
-        || (dir.join(c600_session::disk::LOCK).try_exists()? && dir.join("objects").try_exists()?))
+    let holds = |name: &str| there(&dir.join(name));
+    Ok(holds("journal")? || holds(MARKER)? || (holds(c600_session::disk::LOCK)? && holds("objects")?))
 }
 
-/// The session folders that `folder` lies in, itself left out. Its path is resolved first; what does not exist yet
-/// stands below its nearest existing ancestor.
+/// The session folders that `folder`, with its links resolved, lies in, itself left out. One in which a creation was
+/// not finished is refused.
 pub fn enclosing_sessions(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut missing = Vec::new();
-    let mut at = folder;
-    let mut resolved = loop {
-        match at.canonicalize() {
-            Ok(found) => break found,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                missing.push(at.file_name().ok_or_else(denied)?);
-                at = at.parent().ok_or(e)?;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    resolved.extend(missing.iter().rev());
+    let folder = resolved(folder)?;
+    folder.parent().map_or(Ok(()), refuse_unfinished)?;
     let mut found = Vec::new();
-    for dir in resolved.ancestors().skip(1) {
-        match session_storage(dir) {
-            Ok(true) => found.push(dir.to_owned()),
-            Ok(false) => {}
-            // A folder above that this user may not look into holds no session of this user.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
-            Err(e) => return Err(e),
+    for dir in folder.ancestors().skip(1) {
+        if session_storage(dir)? {
+            found.push(dir.to_owned());
         }
     }
     Ok(found)
 }
 
-type Watch = Box<dyn FnMut(&Path) -> io::Result<()>>;
-thread_local! {
-    static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
+fn token() -> u64 {
+    c600_command::token::fresh_epoch(&Default::default())
 }
 
-/// Test hook: on this thread, `watch` sees every folder just before the names in it are made durable, and can fail it.
-#[doc(hidden)]
-pub fn watch_barrier(watch: Option<Watch>) {
-    WATCH.set(watch);
-}
-
-/// Makes the names in `folder` durable, with the session store's own barrier.
-fn barrier(folder: &Path) -> io::Result<()> {
-    WATCH.with_borrow_mut(|watch| watch.as_mut().map_or(Ok(()), |watch| watch(folder)))?;
-    c600_session::sync_directory(folder)
-}
-
-/// What one attempt put on disk: a new session's opening, or a job's publication. Unless it is kept, dropping it takes
-/// back exactly that, newest first: what the attempt made is removed, and what it replaced is put back.
+/// What one job puts on disk. Until [`Made::keep`] all of it can be taken back: [`Made::fail`] says what stays, and
+/// dropping it takes back what goes.
 #[derive(Debug, Default)]
-pub struct Made(Vec<(PathBuf, Option<PathBuf>)>);
+pub(super) struct Made {
+    /// The job's temporary files.
+    temporary: Own,
+    /// The names that nothing had before.
+    taken: Own,
+    /// The files that were replaced, oldest first, each with the copy of its earlier bytes.
+    replaced: Vec<(PathBuf, PathBuf)>,
+}
 
 impl Made {
-    /// Makes `dir` and the missing folders above it, each with a durable name. A folder that is there, or that another
-    /// attempt makes meanwhile, is not this one's.
-    pub fn folder(&mut self, dir: &Path) -> io::Result<()> {
-        let missing: Vec<&Path> =
-            dir.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists()).collect();
-        for dir in missing.into_iter().rev() {
-            match fs::create_dir(dir) {
-                Ok(()) => self.0.push((dir.to_owned(), None)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-            barrier(dir.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
+    /// Writes and syncs `bytes` in the temporary file `at`.
+    fn stage(&mut self, at: &Path, bytes: &[u8], cancel: &Cancel, failed: fn(io::Error) -> Error) -> Result<(), Error> {
+        let mut file = self.temporary.create(at).map_err(failed)?;
+        for block in bytes.chunks(64 * 1024) {
+            checkpoint(cancel)?;
+            step(Step::Write, at).and_then(|()| file.write_all(block)).map_err(failed)?;
         }
+        step(Step::Sync, at).and_then(|()| file.sync_all()).map_err(failed)
+    }
+
+    /// Keeps `bytes`, which the file `at` holds, in a temporary file beside it.
+    fn copy(&mut self, at: &Path, mut bytes: impl Read) -> io::Result<PathBuf> {
+        let copy = at.with_file_name(format!(".{:x}.replaced", token()));
+        let mut file = self.temporary.create(&copy)?;
+        step(Step::Write, &copy)?;
+        io::copy(&mut bytes, &mut file)?;
+        step(Step::Sync, &copy)?;
+        file.sync_all()?;
+        Ok(copy)
+    }
+
+    /// Gives the temporary file `from` the name `to`, which nothing may have. Only a hard link does that and never
+    /// replaces a file, so a drive without them is refused.
+    fn take(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        step(Step::Link, to).and_then(|()| fs::hard_link(from, to)).map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => e,
+            kind => io::Error::new(kind, format!("this drive made no hard link for `{}`: {e}", to.display())),
+        })?;
+        self.taken.took(to);
+        self.temporary.retire(from);
         Ok(())
     }
 
-    /// Makes the file `at`, which must not be there.
-    pub fn file(&mut self, at: &Path) -> io::Result<File> {
-        let file = File::create_new(at)?;
-        self.0.push((at.to_owned(), None));
-        Ok(file)
-    }
-
-    /// Gives `from`, a file of this attempt, the name `to`. A file that has the name stays beside it until the end.
-    fn name(&mut self, from: &Path, to: &Path) -> io::Result<()> {
-        let mut replaced = None;
-        if to.try_exists()? {
-            let token = c600_command::token::fresh_epoch(&Default::default());
-            let old = to.with_file_name(format!(".{token:x}.replaced"));
-            let mut copy = self.file(&old)?;
-            io::copy(&mut File::open(to)?, &mut copy)?;
-            copy.sync_all()?;
-            replaced = Some(old);
-        }
+    /// Gives the temporary file `from` the name `to`. The file that has it is replaced, and `copy` has its bytes.
+    fn replace(&mut self, from: &Path, to: &Path, copy: Option<PathBuf>) -> io::Result<()> {
+        step(Step::Replace, to)?;
         fs::rename(from, to)?;
-        self.0.push((to.to_owned(), replaced));
+        self.temporary.forget(from);
+        match copy {
+            Some(copy) => {
+                self.temporary.forget(&copy);
+                self.replaced.push((to.to_owned(), copy));
+            }
+            None => self.taken.took(to),
+        }
         Ok(())
     }
 
-    /// The attempt succeeded.
-    pub fn keep(&mut self) {
-        for old in std::mem::take(&mut self.0).into_iter().filter_map(|(_, old)| old) {
-            let _ = fs::remove_file(old);
+    /// Takes everything back: whether each replaced file has its earlier bytes again, and what stays.
+    fn undo(&mut self) -> (bool, Vec<String>) {
+        let mut stays = Vec::new();
+        for (at, copy) in std::mem::take(&mut self.replaced).into_iter().rev() {
+            if let Err(e) = step(Step::Undo, &at).and_then(|()| fs::rename(&copy, &at)) {
+                let (at, copy) = (at.display(), copy.display());
+                stays.push(format!("`{at}` was not put back ({e}), and its earlier bytes are in `{copy}`"));
+            }
         }
+        let restored = stays.is_empty();
+        if !restored {
+            // The files that stand may name the new ones.
+            self.taken.keep();
+            stays.push("what the job made stays with it".to_owned());
+        }
+        stays.extend(self.temporary.undo());
+        stays.extend(self.taken.undo());
+        (restored, stays)
+    }
+
+    /// Takes everything back: `error`, and what stays. When a replaced file did not get its earlier bytes again, nobody
+    /// can say which of the two states counts, and the error is that.
+    pub(super) fn fail(&mut self, mut error: Error) -> Error {
+        let (restored, stays) = self.undo();
+        if !restored {
+            error = Error::new(code::COMMIT_FATE, format!("{}: {}", error.code, error.detail));
+        }
+        for stay in stays {
+            error.detail = format!("{}; {stay}", error.detail);
+        }
+        error
+    }
+
+    /// The job succeeded: only the copies and the temporary files go.
+    pub(super) fn keep(&mut self) {
+        for (_, copy) in self.replaced.drain(..) {
+            self.temporary.took(&copy);
+        }
+        self.taken.keep();
+        self.temporary.undo();
     }
 }
 
 impl Drop for Made {
     fn drop(&mut self) {
-        while let Some((at, replaced)) = self.0.pop() {
-            let _ = match replaced {
-                Some(old) => fs::rename(old, at),
-                None => fs::remove_file(&at).or_else(|_| fs::remove_dir(&at)),
-            };
-        }
+        self.undo();
     }
 }
 
@@ -139,6 +163,7 @@ fn destination(path: &Path) -> io::Result<PathBuf> {
         return Err(denied());
     }
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).canonicalize()?;
+    refuse_unfinished(&parent)?;
     for dir in parent.ancestors() {
         if session_storage(dir)? {
             return Err(denied());
@@ -203,9 +228,15 @@ pub(super) struct Staged {
 
 impl Staged {
     pub(super) fn publish(self, made: &mut Made) -> Result<(), Error> {
+        let to = &self.destination.target;
+        let copy = |made: &mut Made| match there(to)? {
+            true => made.copy(to, File::open(to)?).map(Some),
+            false => Ok(None),
+        };
         self.destination
             .validate()
-            .and_then(|()| made.name(&self.temp, &self.destination.target))
+            .and_then(|()| copy(made))
+            .and_then(|copy| made.replace(&self.temp, to, copy))
             .map_err(|e| Error::new(code::NOT_GRANTED, format!("the granted file was not replaced: {e}")))
     }
 }
@@ -354,16 +385,9 @@ impl Grant {
     pub(super) fn stage(&self, name: &str, bytes: &[u8], cancel: &Cancel, made: &mut Made) -> Result<Staged, Error> {
         self.writable(name)?;
         let destination = self.writes[name].clone();
-        let temp = destination
-            .target
-            .with_file_name(format!(".m6-export-{:x}.partial", c600_command::token::fresh_epoch(&Default::default())));
-        let failure = |e: io::Error| Error::new(code::NOT_GRANTED, format!("the granted file was not staged: {e}"));
-        let mut file = made.file(&temp).map_err(failure)?;
-        for block in bytes.chunks(64 * 1024) {
-            checkpoint(cancel)?;
-            file.write_all(block).map_err(failure)?;
-        }
-        file.sync_all().map_err(failure)?;
+        let temp = destination.target.with_file_name(format!(".m6-export-{:x}.partial", token()));
+        let failed = |e| Error::new(code::NOT_GRANTED, format!("the granted file was not staged: {e}"));
+        made.stage(&temp, bytes, cancel, failed)?;
         Ok(Staged { temp, destination })
     }
 
@@ -391,12 +415,14 @@ impl Grant {
 /// | `published.json` | Independent published list. A mismatch disables replacement until recovery. |
 /// | `occurrences/<sha256>` | Ordered occurrences of a run, selected by its journal wrapper. |
 ///
-/// Each file is written and synced under a temporary name and named only when its job is published; its name is durable
-/// before an index or the journal refers to it. The empty indexes come before the first saved file, so saved files
-/// without an index always mean a loss. A crash between index renames leaves both copies for recovery. A job that does
-/// not succeed takes every name back ([`Made`]).
+/// Each file is written and synced under a temporary name and named only when its job is published. The name of a
+/// saved file is a hard link, which never replaces anything: a file that has the name by then is read at that moment,
+/// and used as it is when it is whole. Every name is durable before an index or the journal refers to it. The empty
+/// indexes come before the first saved file, so saved files without an index always mean a loss; one that a crash cut
+/// is completed by the next save. While the indexes are replaced their earlier bytes stay beside them, so a crash
+/// between the two leaves both generations for recovery. A job that does not succeed takes every name back ([`Made`]).
 pub(super) mod saved {
-    use super::{barrier, capture, checkpoint, Cancel, File, Made};
+    use super::{barrier, capture, checkpoint, step, token, Cancel, File, Made, Step};
     use std::collections::BTreeSet;
     use std::io::{self, ErrorKind, Write};
     use std::path::{Path, PathBuf};
@@ -420,15 +446,30 @@ pub(super) mod saved {
         imports: Vec<Json>,
     }
 
-    /// The files of one job: what it made so far, and the temporary files that wait for their names.
+    /// The files of one job: what it made so far, and the saved files that it needs.
     #[derive(Default)]
     pub(crate) struct Parts {
         pub(crate) made: Made,
-        waiting: Vec<(PathBuf, PathBuf)>,
+        members: Vec<Member>,
+    }
+
+    /// A saved file that a job needs.
+    struct Member {
+        folder: &'static str,
+        sha256: String,
+        /// The temporary file of a new one; none for one that was there, whole.
+        new: Option<PathBuf>,
     }
 
     fn unsaved(e: io::Error) -> Error {
         Error::new(c600_session::code::DISK_FULL, format!("research data was not saved: {e}"))
+    }
+
+    /// The refusal of a job that needs the place of a saved file which is there and not whole, or is gone.
+    fn unusable(folder: &str, sha256: &str, why: impl std::fmt::Display) -> Error {
+        let what = format!("the saved file `{folder}/{sha256}` is damaged, gone or does not read ({why})");
+        let rest = "it stays as it is and nothing was saved; move a damaged one away to save it anew";
+        Error::new(code::PERSISTENCE_FORMAT, format!("{what}; {rest}"))
     }
 
     /// Why a listed import was not restored: the names whose bytes are gone or changed, or the code of its refusal.
@@ -464,6 +505,15 @@ pub(super) mod saved {
 
     fn index(imports: &[Json]) -> Vec<u8> {
         canonical(&object(vec![("format", Json::text(FORMAT)), ("imports", list(imports.iter().cloned()))]))
+    }
+
+    /// Adds the `rest` of its bytes to the index `at`.
+    fn complete(at: &Path, rest: &[u8]) -> io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().append(true).open(at)?;
+        step(Step::Write, at)?;
+        file.write_all(rest)?;
+        step(Step::Sync, at)?;
+        file.sync_all()
     }
 
     fn checked(value: &Json) -> bool {
@@ -514,12 +564,11 @@ pub(super) mod saved {
         // Keep two independent copies. A crash between renames leaves both generations
         // available for recovery. Never repair either copy by guessing which won.
         fn load(&self) -> Result<Vec<Json>, Error> {
+            let first = |copy: &Vec<u8>| index(&[]).starts_with(copy);
             let (a, b) = match self.copies()? {
-                [Some(a), Some(b)] => (a, b),
                 // Nothing was saved yet, or the first save ended before its first file.
-                copies if copies.iter().flatten().all(|copy| *copy == index(&[])) && !self.holds_files()? => {
-                    return Ok(Vec::new());
-                }
+                copies if copies.iter().flatten().all(first) && !self.holds_files()? => return Ok(Vec::new()),
+                [Some(a), Some(b)] => (a, b),
                 _ => return Err(unread()),
             };
             if a != b {
@@ -554,52 +603,50 @@ pub(super) mod saved {
             &self.imports
         }
 
-        /// Writes and syncs `bytes` under a temporary name for `target`.
-        fn write(&self, parts: &mut Parts, target: PathBuf, bytes: &[u8]) -> Result<(), Error> {
-            parts.made.folder(&self.folder).map_err(unsaved)?;
-            let at = self.folder.join(format!(".{:x}.partial", c600_command::token::fresh_epoch(&Default::default())));
-            let mut out = parts.made.file(&at).map_err(unsaved)?;
-            for block in bytes.chunks(65536) {
-                checkpoint(&self.cancel)?;
-                out.write_all(block).map_err(unsaved)?;
-            }
-            out.sync_all().map_err(unsaved)?;
-            parts.waiting.push((at, target));
-            Ok(())
+        /// Writes and syncs `bytes` in a temporary file.
+        fn write(&self, made: &mut Made, bytes: &[u8]) -> Result<PathBuf, Error> {
+            made.taken.folders(&self.folder).map_err(unsaved)?;
+            let at = self.folder.join(format!(".{:x}.partial", token()));
+            made.stage(&at, bytes, &self.cancel, unsaved)?;
+            Ok(at)
         }
 
-        /// Gives the waiting files their names and makes those durable.
+        /// Gives the new files their names, and makes the names of all durable. A file that has a new one's name by now
+        /// is never replaced: it is read, as are those that were there before, and used only if it is whole.
         fn place(&self, parts: &mut Parts) -> Result<(), Error> {
             let mut folders = BTreeSet::new();
-            for (at, target) in std::mem::take(&mut parts.waiting) {
-                let folder = target.parent().unwrap_or(&self.folder);
-                parts.made.folder(folder).and_then(|()| parts.made.name(&at, &target)).map_err(unsaved)?;
-                folders.insert(folder.to_owned());
+            for Member { folder, sha256, new } in std::mem::take(&mut parts.members) {
+                let dir = self.folder.join(folder);
+                let named = match new {
+                    None => false,
+                    Some(new) => {
+                        parts.made.taken.folders(&dir).map_err(unsaved)?;
+                        match parts.made.take(&new, &dir.join(&sha256)) {
+                            Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
+                            named => named.map(|()| true).map_err(unsaved)?,
+                        }
+                    }
+                };
+                if !named && !self.holds(folder, &sha256)? {
+                    return Err(unusable(folder, &sha256, "it was there before"));
+                }
+                folders.insert(dir);
             }
             folders.iter().try_for_each(|folder| barrier(folder)).map_err(unsaved)
         }
 
-        /// Adds `bytes` to `parts` as `folder`'s file of their SHA-256, unless that file is there already, whole. One
-        /// that is there and not whole stays as it is: the job is refused.
-        fn stage(&self, parts: &mut Parts, folder: &str, bytes: &[u8]) -> Result<String, Error> {
+        /// Adds `bytes` to `parts` as `folder`'s file of their SHA-256, which may be there already.
+        fn stage(&self, parts: &mut Parts, folder: &'static str, bytes: &[u8]) -> Result<String, Error> {
             let mut hash = c600_digest::Sha256::new();
             for block in bytes.chunks(65536) {
                 checkpoint(&self.cancel)?;
                 hash.update(block);
             }
             let sha256 = c600_digest::hex(&hash.finish());
-            let target = self.folder.join(folder).join(&sha256);
-            if parts.waiting.iter().all(|(_, waiting)| *waiting != target) {
-                match self.whole(folder, &sha256) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => self.write(parts, target, bytes)?,
-                    Err(e) => {
-                        checkpoint(&self.cancel)?;
-                        let what = format!("the saved file `{folder}/{sha256}` is damaged or does not read ({e})");
-                        let rest = "it stays as it is and nothing was saved; move it away to save it anew";
-                        return Err(Error::new(code::PERSISTENCE_FORMAT, format!("{what}; {rest}")));
-                    }
-                }
+            if parts.members.iter().all(|member| member.folder != folder || member.sha256 != sha256) {
+                let there = self.holds(folder, &sha256)?;
+                let new = if there { None } else { Some(self.write(&mut parts.made, bytes)?) };
+                parts.members.push(Member { folder, sha256: sha256.clone(), new });
             }
             Ok(sha256)
         }
@@ -610,19 +657,16 @@ pub(super) mod saved {
         }
 
         /// Gives the prepared files their names, and lists `import`, whose bytes are among them, as the newest one. The
-        /// caller says with [`Saved::keep`] that the job succeeded; until then dropping `parts` takes all of it back.
+        /// caller says with [`Saved::keep`] that the job succeeded; until then all of it can be taken back.
         pub(crate) fn publish(&self, parts: &mut Parts, import: Option<&Json>) -> Result<(), Error> {
-            let files = std::mem::take(&mut parts.waiting);
-            if self.writable && !files.is_empty() && self.copies()?.contains(&None) {
-                self.load()?;
-                self.list(parts, &[])?;
+            if self.writable && parts.members.iter().any(|member| member.new.is_some()) {
+                self.begin(&mut parts.made)?;
             }
             if import.is_some() && (!self.writable || self.load()? != self.imports) {
                 return Err(unread());
             }
-            parts.waiting = files;
             self.place(parts)?;
-            import.map_or(Ok(()), |entry| self.list(parts, &self.with(entry)))
+            import.map_or(Ok(()), |entry| self.list(&mut parts.made, &self.with(entry)))
         }
 
         pub(crate) fn keep(&mut self, parts: &mut Parts, import: Option<&Json>) {
@@ -637,21 +681,68 @@ pub(super) mod saved {
             self.imports.iter().filter(|listed| *listed != entry).chain([entry]).cloned().collect()
         }
 
-        /// Replaces both index copies.
-        fn list(&self, parts: &mut Parts, imports: &[Json]) -> Result<(), Error> {
-            for name in [IMPORTS, PUBLISHED] {
-                self.write(parts, self.folder.join(name), &index(imports))?;
+        /// Makes the two indexes of no import unless they are there, or completes one that a crash cut. They are made
+        /// in place: Windows can refuse for about a second to replace a file that lost another name, as a link's does.
+        fn begin(&self, made: &mut Made) -> Result<(), Error> {
+            let (empty, copies) = (index(&[]), self.copies()?);
+            if copies.iter().flatten().filter(|copy| copy.len() >= empty.len()).count() == copies.len() {
+                return Ok(());
             }
-            self.place(parts)
+            // Refuses when there are saved files: then an index was lost.
+            self.load()?;
+            for (name, held) in [IMPORTS, PUBLISHED].into_iter().zip(copies) {
+                let at = self.folder.join(name);
+                let whole = match held {
+                    None => made.taken.file(&at, &empty),
+                    Some(held) => complete(&at, empty.get(held.len()..).unwrap_or_default()),
+                };
+                whole.map_err(|e| if e.kind() == ErrorKind::AlreadyExists { unread() } else { unsaved(e) })?;
+            }
+            barrier(&self.folder).map_err(unsaved)
+        }
+
+        /// Makes both index copies list `imports`. They are read once more: only the indexes that this session knows
+        /// are replaced, once both new ones and the copies of the earlier ones are durable.
+        fn list(&self, made: &mut Made, imports: &[Json]) -> Result<(), Error> {
+            let (known, listed) = (index(&self.imports), index(imports));
+            let mut ready = Vec::new();
+            for (name, held) in [IMPORTS, PUBLISHED].into_iter().zip(self.copies()?) {
+                let at = self.folder.join(name);
+                match held {
+                    Some(held) if held == listed => {}
+                    Some(held) if held == known => {
+                        let copy = made.copy(&at, held.as_slice()).map_err(unsaved)?;
+                        ready.push((self.write(made, &listed)?, at, copy));
+                    }
+                    _ => return Err(unread()),
+                }
+            }
+            barrier(&self.folder).map_err(unsaved)?;
+            for (new, at, copy) in ready {
+                made.replace(&new, &at, Some(copy)).map_err(unsaved)?;
+            }
+            barrier(&self.folder).map_err(unsaved)
+        }
+
+        /// Whether a saved file is there, whole. One that is there and not whole stays as it is: the job is refused.
+        fn holds(&self, folder: &str, sha256: &str) -> Result<bool, Error> {
+            self.whole(folder, sha256).map(|bytes| bytes.is_some()).or_else(|e| {
+                checkpoint(&self.cancel)?;
+                Err(unusable(folder, sha256, e))
+            })
         }
 
         /// The bytes of a saved file, none when it is not there. One whose bytes are not the ones its name states is an
-        /// error, as one that does not read.
+        /// error, as one that does not read and what is no plain file.
         fn whole(&self, folder: &str, sha256: &str) -> io::Result<Option<Vec<u8>>> {
             if !valid_hash(sha256) {
                 return Err(ErrorKind::InvalidInput.into());
             }
-            let file = match File::open(self.folder.join(folder).join(sha256)) {
+            let at = self.folder.join(folder).join(sha256);
+            let file = match at.symlink_metadata().and_then(|meta| match meta.is_file() {
+                true => File::open(&at),
+                false => Err(io::Error::new(ErrorKind::InvalidData, "it is no plain file")),
+            }) {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
                 file => file?,
             };

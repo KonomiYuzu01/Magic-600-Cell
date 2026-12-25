@@ -17,12 +17,15 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 use c600_render::FakeCore;
 use c600_research::panel;
+use c600_session::fresh::{watch, Step};
 use c600_shell_host::research::*;
 use c600_shell_host::results::*;
-use c600_shell_host::turns::{Opening, Turns};
+use c600_shell_host::turns::{Opening, Puzzle, Turns};
 use c600_shell_host::*;
 use common::support::SIZE;
 use common::{functions, Shim};
+
+type Exact = Arc<c600_jumble::Context>;
 
 const CORPUS_MANIFEST_FORMAT: &str = "ps1.38-git-manifest/1";
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
@@ -236,6 +239,33 @@ impl Run {
         self.settle();
         self.temp_dirs.push(folder.clone());
         folder
+    }
+
+    /// Sends a lifecycle request: why it was refused, if it was.
+    fn lifecycle(&self, request: Value) -> Result<(), String> {
+        let request = request.canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { c600_shell_host::lifecycle::m6h_lifecycle(self.host, request.as_ptr(), request.len()) };
+        if code == M6H_OK {
+            Ok(())
+        } else {
+            Err(self.error())
+        }
+    }
+
+    fn route(&self, row: &str, folder: &Path, fixture: &Path) -> Result<(), String> {
+        let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+        let mut args = BTreeMap::from([
+            ("session".to_owned(), s(folder.to_str().unwrap())),
+            ("menu".to_owned(), s(menu.to_str().unwrap())),
+        ]);
+        if row != "session.resume" {
+            args.insert("confirm".to_owned(), Value::Bool(true));
+        }
+        if row == "session.practice" {
+            args.insert("fixture".to_owned(), s(fixture.to_str().unwrap()));
+        }
+        self.lifecycle(json::object([("row", s(row)), ("args", Value::Object(args))]))
     }
 
     fn research_open_raw(&self, folder: &Path, reopen: u32) -> i32 {
@@ -515,7 +545,7 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
             overlay: None,
             disk: None,
         },
-        c600_shell_host::turns::Puzzle::JumbleOff,
+        Puzzle::JumbleOff,
     );
     assert!(created.err().expect("refused").contains("LG3:capability.grant_mismatch"));
     let args = json::object([
@@ -546,7 +576,7 @@ fn solve_refused(folder: &Path, meanwhile: &dyn Fn()) -> Option<String> {
     let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
     let (kernel, exact) = (Arc::new(Kernel::load(&assets).unwrap()), Box::new(exact));
     let opening = Opening { kernel, exact, folder, menu_file: &menu, overlay: None, disk: None };
-    Turns::create(opening, c600_shell_host::turns::Puzzle::JumbleOff).err()
+    Turns::create(opening, Puzzle::JumbleOff).err()
 }
 
 /// P8-16: a research folder is known by its journal when its marker is gone, and refused when neither tells what it is.
@@ -1005,6 +1035,8 @@ fn audit_p8_05_06_14_polling_close_and_same_handle_reopen() {
     let _s2 = run.grant_all("reopen-damaged-files", false);
     let (_, bad_imp) = run.research_run(panel::rows::IMPORT, four_members_args());
     assert_eq!(field(&bad_imp, "code"), s(c600_command::code::PERSISTENCE_FORMAT));
+    let detail = field(&bad_imp, "detail");
+    assert!(detail.as_str().is_some_and(|why| why.contains("import indexes")), "{detail:?}");
     assert_eq!(std::fs::read(&idx).unwrap(), b"corrupt");
 
     // Destroy handle while worker is running -> lock released so a new Run can reopen immediately!
@@ -1093,4 +1125,317 @@ fn audit_p8_15_isolation_both_directions() {
     let ca = json::object([("preview", Value::Int(preview_job as i64))]).canonical();
     run.ok(unsafe { m6h_invoke(run.host, "operation.preview.cancel".as_ptr(), 24, ca.as_ptr(), ca.len(), &mut cj) });
     assert_eq!(field(&run.answer(), "status/name"), s("completed"));
+}
+
+/// P8-24: a solve adopts nothing that arrives in its new folder before it is marked, not even as its objects.
+#[test]
+fn audit_p8_24_a_solve_adopts_nothing_that_arrives_in_its_folder() {
+    let solve = fresh("p824");
+    let whole = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (seen, folder) = (whole.clone(), solve.clone());
+    watch(Some(Box::new(move |_, _| {
+        if folder.is_dir() && seen.borrow().is_none() {
+            let mut run = Run::new();
+            run.research_open(&folder.join("objects"), false);
+            run.research_close();
+            // Its host does not take it away when it goes.
+            run.temp_dirs.clear();
+            *seen.borrow_mut() = Some(contents(&folder));
+        }
+        Ok(())
+    })));
+    let refused = solve_refused(&solve, &|| ());
+    watch(None);
+    let whole = whole.borrow_mut().take().expect("the folder was made");
+    assert!(whole.contains_key(&solve.join("objects/research/session")));
+    assert!(refused.is_some(), "a solve began around a research session");
+    assert!(contents(&solve) == whole);
+    let _ = std::fs::remove_dir_all(&solve);
+}
+
+/// P8-29: a journal that arrives while the model loads is not this solve's: it is neither cut nor used.
+#[test]
+fn audit_p8_29_a_new_solve_never_cuts_a_journal_that_it_did_not_make() {
+    let solve = fresh("p829");
+    let refused = solve_refused(&solve, &|| std::fs::write(solve.join("journal"), b"abc").unwrap());
+    let kept = std::fs::read(solve.join("journal")).ok();
+    assert_eq!(kept.as_deref(), Some(b"abc".as_slice()), "{refused:?}");
+    assert!(refused.is_some());
+    assert_eq!(contents(&solve).into_keys().collect::<Vec<_>>(), [solve.join("journal")]);
+    let _ = std::fs::remove_dir_all(&solve);
+}
+
+/// P8-30: the marker makes a folder research, whatever else of it is gone.
+#[test]
+fn audit_p8_30_a_marked_folder_is_research_whatever_is_missing() {
+    let mut run = Run::new();
+    let research = fresh("p830");
+    run.research_open(&research, false);
+    run.research_close();
+    for gone in ["objects", "lock", "journal"] {
+        let path = research.join(gone);
+        if path.is_dir() {
+            std::fs::remove_dir_all(path).unwrap()
+        } else {
+            std::fs::remove_file(path).unwrap()
+        }
+        let before = contents(&research);
+        let inside = research.join("solve");
+        let refused = solve_refused(&inside, &|| ()).unwrap_or_else(|| panic!("a solve began without `{gone}`"));
+        assert!(refused.contains("a research session"), "{refused}");
+        assert!(run.route("session.new", &inside, Path::new("")).is_err());
+        assert!(contents(&research) == before, "without `{gone}`");
+    }
+}
+
+/// The rest of rule 6 (P8-30): what has the marker of research and a solve's journal opens as neither, nor does a
+/// research session whose marker is gone or another's, and a journal that says nothing opens as nothing. Nothing is
+/// written before the refusal.
+#[test]
+fn audit_p8_30_a_folder_of_both_kinds_opens_as_neither() {
+    let mut run = Run::new();
+    let (solve, research) = (fresh("p830-solve"), fresh("p830-research"));
+    run.temp_dirs.push(solve.clone());
+    let mut pass = 0;
+    for row in ["session.new", "session.resume"] {
+        run.route(row, &solve, Path::new("")).unwrap();
+        run.ok(unsafe { m6h_close_session(run.host, 1, &mut pass) });
+    }
+    run.research_open(&research, false);
+    run.research_close();
+    let assets = checkout().join("assets");
+    let kernel = Arc::new(Kernel::load(&assets).unwrap());
+    let exact = c600_shell_host::preload::load_exact(&assets).unwrap();
+    let refusals = |folder: &Path| {
+        let before = contents(folder);
+        let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+        let loaded = exact.clone();
+        let exact = Box::new(move || Ok(loaded));
+        let reopen = Opening { kernel: kernel.clone(), exact, folder, menu_file: &menu, overlay: None, disk: None };
+        run.ok(run.research_open_raw(folder, 1));
+        let end = run.await_open();
+        run.research_close();
+        let refusals = [
+            Turns::resume(reopen).err(),
+            run.route("session.resume", folder, Path::new("")).err(),
+            run.lifecycle(json::object([("inspect", s(folder.to_str().unwrap()))])).err(),
+            field(&end, "message").as_str().map(str::to_owned),
+            solve_refused(&folder.join("inside"), &|| ()),
+        ];
+        assert!(contents(folder) == before, "{refusals:?}");
+        refusals.map(|refusal| refusal.expect("refused"))
+    };
+
+    // A solve that got the marker of research, with a torn tail that nobody cuts.
+    std::fs::create_dir(solve.join("research")).unwrap();
+    std::fs::write(solve.join("research/session"), b"research-0").unwrap();
+    let mut journal = std::fs::read(solve.join("journal")).unwrap();
+    journal.extend_from_slice(&[42, 0]);
+    std::fs::write(solve.join("journal"), journal).unwrap();
+    for refusal in refusals(&solve) {
+        assert!(refusal.contains("LG3:capability.grant_mismatch"), "{refusal}");
+    }
+    // Research with the marker of another session, and without one.
+    let marker = research.join("research/session");
+    let whole = std::fs::read(&marker).unwrap();
+    std::fs::write(&marker, b"research-0").unwrap();
+    assert!(refusals(&research)[3].contains("identity missing or inconsistent"));
+    std::fs::remove_file(&marker).unwrap();
+    assert!(refusals(&research)[3].contains("identity missing or inconsistent"));
+    // Without one, and with a journal that nobody may read: no solve goes into what it may be.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(research.join("journal")).unwrap();
+        let refusal = solve_refused(&research.join("inside"), &|| ()).expect("refused");
+        assert!(refusal.contains("journal` does not read"), "{refusal}");
+        drop(held);
+        assert!(!research.join("inside").exists());
+    }
+    // With its marker, and a journal whose first frame does not read.
+    std::fs::write(&marker, whole).unwrap();
+    let mut journal = std::fs::read(research.join("journal")).unwrap();
+    journal[60] ^= 1;
+    std::fs::write(research.join("journal"), journal).unwrap();
+    assert!(refusals(&research)[3].contains("first frame"));
+}
+
+/// What the three creators of a solve start from.
+struct Creators {
+    root: PathBuf,
+    kernel: Arc<Kernel>,
+    exact: Exact,
+    menu: PathBuf,
+    record: PathBuf,
+}
+
+impl Creators {
+    fn new(tag: &str) -> Creators {
+        let assets = checkout().join("assets");
+        let kernel = Arc::new(Kernel::load(&assets).unwrap());
+        let exact = c600_shell_host::preload::load_exact(&assets).unwrap();
+        let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+        let root = fresh(tag);
+        std::fs::create_dir_all(&root).unwrap();
+        c600_shell_host::fixture::write(kernel.clone(), &assets, &menu, &root.join("fixture"), &["KeyJ"]).unwrap();
+        let record = root.join("fixture/fixture.json");
+        Creators { root, kernel, exact, menu, record }
+    }
+
+    fn opening<'a>(&'a self, folder: &'a Path) -> Opening<'a> {
+        let exact = self.exact.clone();
+        let exact = Box::new(move || Ok(exact));
+        Opening { kernel: self.kernel.clone(), exact, folder, menu_file: &self.menu, overlay: None, disk: None }
+    }
+
+    /// Tests each creator, by its name, with a host that has a solve open, a folder that is not there and has a
+    /// practice fixture beside it, and the call that makes a session there.
+    fn each(&self, mut test: impl FnMut(&Run, &str, &Path, &dyn Fn() -> Result<(), String>)) {
+        for creator in ["a solve", "session.new", "session.practice"] {
+            let run = Run::new();
+            run.route("session.new", &self.root.join(format!("live-{creator}")), &self.record).unwrap();
+            let place = self.root.join(format!("place-{creator}"));
+            std::fs::create_dir(&place).unwrap();
+            std::fs::copy(&self.record, place.join("fixture.json")).unwrap();
+            let folder = place.join("session");
+            test(&run, creator, &folder, &|| match creator {
+                "a solve" => Turns::create(self.opening(&folder), Puzzle::JumbleOn).map(drop),
+                row => run.route(row, &folder, &self.record),
+            });
+        }
+    }
+}
+
+impl Drop for Creators {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// Every way into `folder`, which has a practice fixture beside it, by its name: why it was refused, if it was.
+fn ways_in(run: &Run, research: &Run, creators: &Creators, folder: &Path) -> Vec<(String, Option<String>)> {
+    let elsewhere = fresh("elsewhere");
+    let record = folder.with_file_name("fixture.json");
+    let open_research = |folder: &Path, reopen| {
+        run.ok(run.research_open_raw(folder, reopen));
+        let end = run.await_open();
+        run.research_close();
+        field(&end, "message").as_str().map(str::to_owned)
+    };
+    let inside = folder.join("inside");
+    let mut ways = Vec::new();
+    for (at, place) in [("", folder), ("in it, ", inside.as_path())] {
+        ways.push((format!("{at}a solve"), Turns::create(creators.opening(place), Puzzle::JumbleOff).err()));
+        ways.push((format!("{at}a new solve"), run.route("session.new", place, &record).err()));
+        ways.push((format!("{at}a practice copy"), run.route("session.practice", place, &record).err()));
+        ways.push((format!("{at}research"), open_research(place, 0)));
+        ways.push((format!("{at}a research reopen"), open_research(place, 1)));
+    }
+    ways.push(("a reopen".to_owned(), Turns::resume(creators.opening(folder)).err()));
+    ways.push(("a resume".to_owned(), run.route("session.resume", folder, &record).err()));
+    ways.push(("a look".to_owned(), run.lifecycle(json::object([("inspect", s(folder.to_str().unwrap()))])).err()));
+    ways.push(("a practice fixture".to_owned(), run.route("session.practice", &elsewhere, &record).err()));
+    assert!(!elsewhere.exists());
+    let export = research.research_grant_write_raw("x", &folder.join("out.zip"));
+    ways.push(("an export".to_owned(), (export != M6H_OK).then(|| research.error())));
+    let read = research.research_grant_read("x", &folder.join("unfinished"));
+    ways.push(("a file of it".to_owned(), field(&read, "detail").as_str().map(str::to_owned)));
+    ways
+}
+
+/// Rule 5 after a crash at every step of rules 3 and 4: nobody opens the folder, builds in it or below it, exports into
+/// it or reads a file of it, and nothing of it changes.
+#[test]
+fn audit_p8_a_creation_that_crashed_is_refused_by_everyone() {
+    let creators = Creators::new("crashed");
+    let mut research = Run::new();
+    research.research_open(&creators.root.join("research"), false);
+    creators.each(|run, creator, folder, create| {
+        let place = folder.parent().unwrap();
+        let mut refused = 0;
+        for n in 1.. {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            let seen = count.clone();
+            watch(Some(Box::new(move |_, _| {
+                seen.set(seen.get() + 1);
+                if seen.get() >= n {
+                    Err(std::io::Error::other("crashed"))
+                } else {
+                    Ok(())
+                }
+            })));
+            let made = create();
+            watch(None);
+            if count.get() < n {
+                made.unwrap();
+                break;
+            }
+            let why = made.unwrap_err();
+            let left = contents(place);
+            if folder.join("unfinished").exists() {
+                refused += 1;
+                for (way, refusal) in ways_in(run, &research, &creators, folder) {
+                    let refusal = refusal.unwrap_or_else(|| panic!("{creator}, step {n}: {way} began"));
+                    assert!(refusal.contains("was not finished"), "{creator}, step {n}: {way}: {refusal}");
+                }
+                assert!(contents(place) == left, "{creator}, step {n}");
+            } else if folder.join("journal").exists() {
+                assert!(why.contains("was made, but its durability is not certain"), "{creator}, step {n}: {why}");
+            } else {
+                let empty = left.keys().all(|path| *path == folder || path.ends_with("fixture.json"));
+                assert!(empty, "{creator}, step {n}: {:?}", left.keys());
+            }
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        assert!(refused > 15, "{creator}: {refused}");
+    });
+}
+
+/// Rules 3 and 4 for the three creators of a solve: one that fails at any step takes back what it made, and leaves the
+/// files that another program put there meanwhile.
+#[test]
+fn audit_p8_a_creation_that_fails_at_any_step_takes_back_its_own_and_nothing_else() {
+    let creators = Creators::new("failed");
+    creators.each(|run, creator, folder, create| {
+        for n in 1.. {
+            let count = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (seen, at) = (count.clone(), folder.to_owned());
+            watch(Some(Box::new(move |step, _| {
+                if step == Step::Undo {
+                    return Ok(());
+                }
+                seen.set(seen.get() + 1);
+                if seen.get() != n {
+                    return Ok(());
+                }
+                for place in [at.clone(), at.join("objects")].into_iter().filter(|place| place.is_dir()) {
+                    std::fs::write(place.join("note"), b"note").unwrap();
+                }
+                Err(std::io::Error::other("injected"))
+            })));
+            let made = create();
+            watch(None);
+            if count.get() < n {
+                made.unwrap();
+                assert!(n > 20, "{creator}: {n}");
+                break;
+            }
+            let why = made.unwrap_err();
+            assert!(why.contains("injected"), "{creator}, step {n}: {why}");
+            let left = contents(folder);
+            let notes = left.iter().filter(|(path, _)| path.ends_with("note")).collect::<Vec<_>>();
+            assert!(notes.iter().all(|(_, bytes)| *bytes == b"note"), "{creator}, step {n}");
+            if folder.join("journal").exists() {
+                assert!(why.contains("was made, but its durability is not certain"), "{creator}, step {n}: {why}");
+                assert!(notes.len() == 2 && !folder.join("unfinished").exists(), "{creator}, step {n}");
+            } else {
+                let holds = |path: &Path| notes.iter().any(|(note, _)| note.starts_with(path));
+                assert!(left.keys().all(|path| holds(path)), "{creator}, step {n}: {:?}", left.keys());
+                assert_eq!(why.contains("not taken back"), folder.exists(), "{creator}, step {n}: {why}");
+            }
+            // The solve that was open before still is.
+            run.lifecycle(json::object([])).unwrap();
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    });
 }

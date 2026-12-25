@@ -11,9 +11,10 @@ use c600_archive::bindings::Bindings;
 use c600_archive::import::CORPUS_MANIFEST_FORMAT;
 use c600_command::{code, CommandLayer, MemoryStore, Profile, Receipt, Secret, Shell, Status};
 use c600_digest::sha256_hex;
-use c600_research::panel::{self, files, invoke, Grant, Host, Loaded, D2};
+use c600_research::panel::{self, invoke, Grant, Host, Loaded, D2};
 use c600_research::Cancel;
 use c600_session::disk::{Disk, FsDisk};
+use c600_session::fresh::{watch, Step};
 use c600_session::persist::codec::{canonical, parse as fp5_parse, Json};
 use c600_session::JournalStore;
 
@@ -486,6 +487,11 @@ fn files_below(dir: &Path) -> Vec<String> {
     found
 }
 
+/// On this thread `barrier` sees every folder just before the names in it are made durable, and can fail it.
+fn watch_barriers(mut barrier: impl FnMut(&Path) -> std::io::Result<()> + 'static) {
+    watch(Some(Box::new(move |step, at| if step == Step::Barrier { barrier(at) } else { Ok(()) })));
+}
+
 /// NEW-1: an import or a check that loses its publication to a cancel leaves no file behind, neither one under its own
 /// name nor a temporary one. Every file is written before the arbitration, and named only after it.
 #[test]
@@ -875,7 +881,7 @@ fn audit_p8_21_names_are_durable_before_anything_refers_to_them() {
             // What each barrier found: its folder's names, the index and the journal.
             let seen = Rc::new(RefCell::new(Vec::new()));
             let (log, on) = (seen.clone(), session.clone());
-            files::watch_barrier(Some(Box::new(move |folder| {
+            watch_barriers(move |folder| {
                 let index = std::fs::read(on.join("research/imports.json")).ok();
                 let journal = std::fs::read(on.join("journal")).unwrap();
                 log.borrow_mut().push((folder.to_owned(), contents(folder), index, journal));
@@ -884,10 +890,10 @@ fn audit_p8_21_names_are_durable_before_anything_refers_to_them() {
                 } else {
                     Ok(())
                 }
-            })));
+            });
             let receipt = invoke(&mut p.shell, &mut p.layer, row, &args).unwrap();
             p.host.run_pending(&mut p.layer);
-            files::watch_barrier(None);
+            watch(None);
             let status = p.layer.outcome(&receipt.command, &receipt.request).unwrap().status;
             if seen.borrow().len() > fail_at {
                 assert!(matches!(status, Status::Failed(_)), "{row}, barrier {fail_at}: {status:?}");
@@ -931,11 +937,445 @@ fn audit_p8_23_a_repeated_import_counts_once() {
     p.answer(panel::rows::IMPORT, four_members());
     assert_eq!(archived(&mut p), once);
 
-    files::watch_barrier(Some(Box::new(|_| Err(std::io::Error::other("no barrier")))));
+    watch_barriers(|_| Err(std::io::Error::other("no barrier")));
     p.failed(panel::rows::IMPORT, four_members());
-    files::watch_barrier(None);
+    watch(None);
     assert_eq!((archived(&mut p), p.host.research()), (once.clone(), research));
     drop(p);
     let mut p = DiskPanel::open(&dir, true, Grant::new());
     assert_eq!(archived(&mut p), once);
+}
+
+/// Runs `row` and answers with its error.
+fn error_of(p: &mut DiskPanel, row: &str, args: &Json) -> c600_command::Error {
+    let receipt = invoke(&mut p.shell, &mut p.layer, row, args).unwrap();
+    assert!(p.host.run_pending(&mut p.layer).is_empty());
+    match p.layer.outcome(&receipt.command, &receipt.request).unwrap().status {
+        Status::Failed(error) => error,
+        other => panic!("{row}: {other:?}"),
+    }
+}
+
+/// The place of the file `path` of the repository among the saved files.
+fn evidence(saved: &Path, path: &str) -> PathBuf {
+    saved.join("files").join(sha256_hex(&std::fs::read(repo().join(path)).unwrap()))
+}
+
+fn restored_import(p: &DiskPanel, n: usize) -> &str {
+    text_at(&items(at(p.host.restored(), &["imports"]))[n], &["state"])
+}
+
+/// P8-26: when the indexes cannot be put back, their earlier bytes stay beside them, the refusal names the copies and
+/// says that the outcome is uncertain, and what the new indexes name stays. A temporary name that the job gave up is
+/// not its own any more.
+#[cfg(windows)]
+#[test]
+fn audit_p8_26_a_failed_restoration_keeps_the_last_copy() {
+    use std::cell::RefCell;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::rc::Rc;
+    let dir = scratch("p8-26");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    p.answer(panel::rows::CHECK, r01_check(false));
+    let saved = dir.join("session/research");
+    let earlier = std::fs::read(saved.join("imports.json")).unwrap();
+    // At the last barrier another program holds both new indexes and lets nobody replace them, and has a file of its
+    // own under the name of every temporary file that is gone.
+    let held = Rc::new(RefCell::new((Vec::new(), Vec::new())));
+    let (hold, on, old, mut temporary) = (held.clone(), saved.clone(), earlier.clone(), Vec::new());
+    watch(Some(Box::new(move |step, at| {
+        if step == Step::File {
+            temporary.push(at.to_owned());
+        }
+        if step != Step::Barrier || std::fs::read(on.join("published.json")).unwrap() == old {
+            return Ok(());
+        }
+        let (holders, reused) = &mut *hold.borrow_mut();
+        for name in ["imports.json", "published.json"] {
+            holders.push(std::fs::OpenOptions::new().read(true).share_mode(3).open(on.join(name)).unwrap());
+        }
+        for path in temporary.iter().filter(|path| !path.exists()) {
+            std::fs::write(path, b"foreign").unwrap();
+            reused.push(path.clone());
+        }
+        Err(std::io::Error::other("no barrier"))
+    })));
+    let error = error_of(&mut p, panel::rows::IMPORT, &four_members());
+    watch(None);
+    let (holders, reused) = held.take();
+    assert_eq!(holders.len(), 2);
+    drop(holders);
+    let copies: Vec<_> = contents(&saved)
+        .into_iter()
+        .filter(|(path, bytes)| path.parent() == Some(&saved) && bytes.as_ref() == Some(&earlier))
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(copies.len(), 2, "the earlier indexes are lost: {:?}", files_below(&saved));
+    let name = |path: &Path| path.file_name().unwrap().to_str().unwrap().to_owned();
+    assert!(copies.iter().all(|copy| error.detail.contains(&name(copy))), "{}", error.detail);
+    assert_eq!(error.code, code::COMMIT_FATE, "{}", error.detail);
+    assert!(reused.len() > 3, "{reused:?}");
+    for path in &reused {
+        assert_eq!(std::fs::read(path).ok().as_deref(), Some(b"foreign".as_slice()), "{path:?} was the other's");
+    }
+    // The new indexes list an import whose files are all there. This session takes no other import before a reopen.
+    assert!([R01, R01_CHECK, STOP, JAMS].iter().all(|path| evidence(&saved, path).exists()));
+    let before = contents(&saved);
+    assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::PERSISTENCE_FORMAT);
+    assert!(contents(&saved) == before);
+    drop(p);
+    let p = DiskPanel::open(&dir, true, Grant::new());
+    assert_eq!(restored_import(&p, 0), "restored");
+    drop(p);
+    // With one of the copies in its place the two differ, and with both the session is what it was.
+    for (copy, index) in copies.iter().zip(["imports.json", "published.json"]) {
+        std::fs::rename(copy, saved.join(index)).unwrap();
+        let p = DiskPanel::open(&dir, true, Grant::new());
+        let imports = items(at(p.host.restored(), &["imports"]));
+        assert_eq!(imports.len(), usize::from(index == "imports.json"), "{imports:?}");
+        assert!(imports.iter().all(|import| text_at(import, &["code"]) == code::PERSISTENCE_FORMAT));
+    }
+}
+
+/// P8-28: evidence that arrives, changes or goes between the staging and the publication is not replaced and not
+/// trusted. Only a plain file with the right bytes is used, and it is not the job's to take away.
+#[test]
+fn audit_p8_28_evidence_that_arrives_after_staging_is_never_replaced() {
+    #[derive(Clone, Copy, Debug)]
+    enum Arrival {
+        Foreign,
+        Folder,
+        Gone,
+        #[cfg(windows)]
+        Unreadable,
+    }
+    // What it put there, and the handle that keeps everybody else from reading it.
+    fn arrive(what: Arrival, file: &Path) -> (Option<Vec<u8>>, Option<std::fs::File>) {
+        match what {
+            Arrival::Foreign => {
+                std::fs::write(file, b"foreign").unwrap();
+                return (Some(b"foreign".to_vec()), None);
+            }
+            Arrival::Folder => std::fs::create_dir(file).unwrap(),
+            Arrival::Gone => std::fs::remove_file(file).unwrap(),
+            #[cfg(windows)]
+            Arrival::Unreadable => {
+                use std::os::windows::fs::OpenOptionsExt;
+                let right = std::fs::read(repo().join(STOP)).unwrap();
+                std::fs::write(file, &right).unwrap();
+                return (Some(right), Some(std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()));
+            }
+        }
+        (None, None)
+    }
+    let dir = scratch("p8-28");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    p.answer(panel::rows::CHECK, r01_check(false));
+    let saved = dir.join("session/research");
+    // The check saved R01, so the import finds it whole; STOP is new.
+    assert!(evidence(&saved, R01).exists() && !evidence(&saved, STOP).exists());
+    let import = |p: &mut DiskPanel, arrive: &mut dyn FnMut()| {
+        let receipt = invoke(&mut p.shell, &mut p.layer, panel::rows::IMPORT, &four_members()).unwrap();
+        let job = p.layer.take_program_job().unwrap();
+        let Ok(computed) = p.host.compute(job) else { panic!() };
+        p.host.finish_if(&mut p.layer, computed, |ready| {
+            arrive();
+            ready
+        });
+        p.layer.outcome(&receipt.command, &receipt.request).unwrap().status
+    };
+    // The names of the evidence, also of what nobody may read.
+    let names = |saved: &Path| {
+        let folders = ["files", "occurrences"].map(|folder| std::fs::read_dir(saved.join(folder)).unwrap());
+        let paths = folders.into_iter().flatten().map(|entry| entry.unwrap().path());
+        paths.filter(|path| path.extension().is_none()).collect::<std::collections::BTreeSet<_>>()
+    };
+    let arrivals = [
+        (STOP, Arrival::Foreign),
+        (STOP, Arrival::Folder),
+        #[cfg(windows)]
+        (STOP, Arrival::Unreadable),
+        (R01, Arrival::Foreign),
+        (R01, Arrival::Gone),
+    ];
+    for (member, what) in arrivals {
+        let file = evidence(&saved, member);
+        let before = std::fs::read(&file).ok();
+        let (mut arrived, mut there) = (Default::default(), (None, None));
+        let status = import(&mut p, &mut || {
+            there = arrive(what, &file);
+            arrived = names(&saved);
+        });
+        let (bytes, held) = there;
+        drop(held);
+        let Status::Failed(error) = status else { panic!("{what:?} {member} was replaced or trusted: {status:?}") };
+        assert_eq!(error.code, code::PERSISTENCE_FORMAT);
+        assert!(error.detail.contains(file.file_name().unwrap().to_str().unwrap()), "{}", error.detail);
+        assert_eq!(names(&saved), arrived, "{what:?} {member}");
+        assert_eq!(std::fs::read(&file).ok(), bytes, "{what:?} {member}");
+        assert!(files_below(&saved).iter().all(|name| !name.contains(".partial") && !name.contains(".replaced")));
+        let _ = std::fs::remove_file(&file).or_else(|_| std::fs::remove_dir(&file));
+        if let Some(bytes) = before {
+            std::fs::write(&file, bytes).unwrap();
+        }
+    }
+    let (file, bytes) = (evidence(&saved, STOP), std::fs::read(repo().join(STOP)).unwrap());
+    for fails in [true, false] {
+        let _ = std::fs::remove_file(&file);
+        let status = import(&mut p, &mut || {
+            std::fs::write(&file, &bytes).unwrap();
+            if fails {
+                watch_barriers(|_| Err(std::io::Error::other("no barrier")));
+            }
+        });
+        watch(None);
+        assert_eq!(matches!(status, Status::Completed(_)), !fails, "{status:?}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes, "it is the other's file");
+        assert!(files_below(&saved).iter().all(|name| !name.contains(".partial") && !name.contains(".replaced")));
+    }
+}
+
+/// Rule 7 on a drive without hard links: every job that saves something is refused with that reason and leaves nothing.
+#[test]
+fn audit_p8_28_no_evidence_is_saved_without_hard_links() {
+    let dir = scratch("p8-28-links");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    for later in [false, true] {
+        for (row, args) in [(panel::rows::IMPORT, four_members()), (panel::rows::CHECK, r01_check(false))] {
+            let before = contents(&dir);
+            watch(Some(Box::new(|step, _| match step {
+                Step::Link => Err(std::io::ErrorKind::Unsupported.into()),
+                _ => Ok(()),
+            })));
+            let error = error_of(&mut p, row, &args);
+            watch(None);
+            assert_eq!(error.code, c600_session::code::DISK_FULL);
+            assert!(error.detail.contains("this drive made no hard link for"), "{}", error.detail);
+            assert!(contents(&dir) == before, "{row}");
+        }
+        if !later {
+            // The indexes are there now, so that the next one is refused at the evidence itself.
+            let one = obj(&[("manifest", t(MANIFEST)), ("members", texts(&[STOP]))]);
+            p.answer(panel::rows::IMPORT, one);
+        }
+    }
+}
+
+/// Rules 7 to 9: an import and an export that fail at any step leave the session, and the folder of the export, as they
+/// were, with the files that another program puts there meanwhile. So does a check, which is slow and fails at some.
+#[test]
+fn audit_a_job_that_fails_at_any_step_takes_back_its_own_and_nothing_else() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let dir = scratch("steps");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    std::fs::write(dir.join("bundle.zip"), b"an older bundle").unwrap();
+    let saved = dir.join("session").join("research");
+    let places = [dir.clone(), saved.clone(), saved.join("files"), saved.join("occurrences")];
+    let bundle = obj(&[("records", texts(&[R01])), ("destination", t(BUNDLE_OUT))]);
+    for (row, args, every, least) in [
+        (panel::rows::IMPORT, four_members(), 1, 45),
+        (panel::rows::BUNDLE, bundle, 1, 6),
+        (panel::rows::CHECK, r01_check(false), 4, 10),
+    ] {
+        let before = contents(&dir);
+        for n in (1..).step_by(every) {
+            let count = Rc::new(Cell::new(0));
+            let (seen, folders) = (count.clone(), places.clone());
+            watch(Some(Box::new(move |step, _| {
+                if step == Step::Undo {
+                    return Ok(());
+                }
+                seen.set(seen.get() + 1);
+                if seen.get() != n {
+                    return Ok(());
+                }
+                for folder in folders.iter().filter(|folder| folder.is_dir()) {
+                    std::fs::write(folder.join("note"), b"note").unwrap();
+                }
+                Err(std::io::Error::other("injected"))
+            })));
+            let receipt = invoke(&mut p.shell, &mut p.layer, row, &args).unwrap();
+            assert!(p.host.run_pending(&mut p.layer).is_empty());
+            watch(None);
+            let status = p.layer.outcome(&receipt.command, &receipt.request).unwrap().status;
+            if count.get() < n {
+                assert!(matches!(status, Status::Completed(_)), "{row}: {status:?}");
+                assert!(n > least, "{row}: {n} steps");
+                break;
+            }
+            let Status::Failed(error) = status else { panic!("{row}, step {n}: {status:?}") };
+            assert!(error.detail.contains("injected") && error.code != code::COMMIT_FATE, "{}", error.detail);
+            // A folder that the job made stays while the note is in it.
+            for folder in places.iter().rev() {
+                let note = folder.join("note");
+                if note.exists() {
+                    assert_eq!(std::fs::read(&note).unwrap(), b"note");
+                    std::fs::remove_file(&note).unwrap();
+                    if *folder != dir && !before.contains_key(folder) {
+                        let (_, stays) = error.detail.split_once("not taken back: ").expect("a folder that stays");
+                        assert!(stays.contains(&format!("`{}`", folder.display())), "{row}, step {n}: {stays}");
+                        std::fs::remove_dir(folder).unwrap();
+                    }
+                }
+            }
+            assert!(contents(&dir) == before, "{row}, step {n}: {:?}", files_below(&dir));
+        }
+    }
+    assert_ne!(std::fs::read(dir.join("bundle.zip")).unwrap(), b"an older bundle");
+    assert!(files_below(&dir).iter().all(|name| !name.contains(".partial") && !name.contains(".replaced")));
+}
+
+/// The index that lists no import.
+const NO_IMPORT: &[u8] = b"{\"format\":\"c600-research-imports-draft-1\",\"imports\":[]}\n";
+
+/// Rule 8 after a crash at every step of an import, the first one or a later one: the next opening finds the imports of
+/// before, or the new one whole as well, or two whole indexes that differ. Those it refuses, and the earlier bytes are
+/// still there. No index is made by a link: Windows can refuse for a while to replace a file that lost another name.
+#[test]
+fn audit_an_import_that_crashed_is_whole_or_refused() {
+    crashed_imports("import-crash-first", false);
+    crashed_imports("import-crash", true);
+}
+
+/// A first index that was cut is no loss: the next save completes it. One with other bytes stays as it is.
+#[test]
+fn audit_a_first_index_that_was_cut_is_completed() {
+    for (bytes, cut) in [(&NO_IMPORT[..20], true), (&b"{\"format\"}"[..], false)] {
+        let dir = scratch("cut-index");
+        drop(DiskPanel::open(&dir, false, Grant::new()));
+        let index = dir.join("session/research/published.json");
+        std::fs::create_dir(index.parent().unwrap()).unwrap();
+        std::fs::write(&index, bytes).unwrap();
+        let mut p = DiskPanel::open(&dir, true, make_grant(&dir, false));
+        assert_eq!(items(at(p.host.restored(), &["imports"])).is_empty(), cut);
+        if cut {
+            p.answer(panel::rows::CHECK, r01_check(false));
+            assert_eq!(std::fs::read(&index).unwrap(), NO_IMPORT);
+            p.answer(panel::rows::IMPORT, four_members());
+        } else {
+            assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::PERSISTENCE_FORMAT);
+            assert_eq!(std::fs::read(&index).unwrap(), bytes);
+        }
+    }
+}
+
+fn crashed_imports(tag: &str, later: bool) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let dir = scratch(tag);
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    if later {
+        p.answer(panel::rows::IMPORT, obj(&[("manifest", t(MANIFEST)), ("members", texts(&[JAMS]))]));
+    }
+    drop(p);
+    let (session, saved) = (dir.join("session"), dir.join("session/research"));
+    let whole = contents(&session);
+    let indexes = || ["imports.json", "published.json"].map(|name| std::fs::read(saved.join(name)).ok());
+    let earlier = indexes()[0].clone().unwrap_or(NO_IMPORT.to_vec());
+    let (mut old, mut new, mut refused, mut cut) = (0, 0, 0, 0);
+    for n in 1.. {
+        std::fs::remove_dir_all(&session).unwrap();
+        std::fs::create_dir(&session).unwrap();
+        for (path, bytes) in &whole {
+            match bytes {
+                Some(bytes) => std::fs::write(path, bytes).unwrap(),
+                None if path.ends_with("lock") => std::fs::write(path, b"").unwrap(),
+                None => std::fs::create_dir(path).unwrap(),
+            }
+        }
+        let mut p = DiskPanel::open(&dir, true, make_grant(&dir, false));
+        let count = Rc::new(Cell::new(0));
+        let (seen, on) = (count.clone(), saved.clone());
+        // From one step on nothing is written any more, and nothing is taken back.
+        watch(Some(Box::new(move |step, at| {
+            assert!(step != Step::Link || at.parent() != Some(&on), "{at:?} is a link");
+            seen.set(seen.get() + 1);
+            if seen.get() < n {
+                Ok(())
+            } else {
+                Err(std::io::Error::other("crashed"))
+            }
+        })));
+        invoke(&mut p.shell, &mut p.layer, panel::rows::IMPORT, &four_members()).unwrap();
+        p.host.run_pending(&mut p.layer);
+        drop(p);
+        watch(None);
+        if count.get() < n {
+            break;
+        }
+        let [a, b] = indexes();
+        let whole = |index: &Option<Vec<u8>>| index.as_ref().is_some_and(|bytes| bytes.len() >= NO_IMPORT.len());
+        cut += usize::from([&a, &b].iter().any(|index| index.is_some() && !whole(index)));
+        let mut p = DiskPanel::open(&dir, true, make_grant(&dir, false));
+        if !(whole(&a) && whole(&b) && a != b) {
+            let imports = items(at(p.host.restored(), &["imports"])).len();
+            let is_new = whole(&a) && a.as_ref() != Some(&earlier);
+            assert_eq!(imports, usize::from(later) + usize::from(is_new), "step {n}");
+            assert!((0..imports).all(|import| restored_import(&p, import) == "restored"), "step {n}");
+            *(if is_new { &mut new } else { &mut old }) += 1;
+            p.answer(panel::rows::IMPORT, four_members());
+        } else {
+            refused += 1;
+            assert_eq!(restored_import(&p, 0), "not_available");
+            let before = contents(&saved);
+            assert_eq!(p.failed(panel::rows::IMPORT, four_members()), code::PERSISTENCE_FORMAT);
+            assert!(contents(&saved) == before);
+            assert!(before.values().filter(|bytes| bytes.as_ref() == Some(&earlier)).count() > 1, "step {n}");
+        }
+    }
+    assert!(old > 20 && refused > 0 && new > 0, "{old} {refused} {new}");
+    assert_eq!(cut > 0, !later, "{cut}");
+}
+
+/// Rule 9: nobody can say whether the journal has the record of this check, so the files that it names stay.
+#[test]
+fn audit_the_files_of_a_record_whose_fate_is_unknown_stay() {
+    let dir = scratch("unknown-fate");
+    let stuck = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let disk = Unsure(Stuck { disk: FsDisk::new(&dir.join("session")).unwrap(), stuck: stuck.clone() });
+    let mut p = DiskPanel::on(&dir, false, make_grant(&dir, false), Box::new(disk));
+    let receipt = invoke(&mut p.shell, &mut p.layer, panel::rows::CHECK, &r01_check(false)).unwrap();
+    stuck.store(true, Ordering::SeqCst);
+    p.host.run_pending(&mut p.layer);
+    let status = p.layer.outcome(&receipt.command, &receipt.request).unwrap().status;
+    assert!(matches!(status, Status::UnknownOutcome), "{status:?}");
+    let saved = files_below(&dir.join("session/research"));
+    assert!(saved.len() > 5 && !saved.iter().any(|name| name.contains("partial")), "{saved:?}");
+    drop(p);
+    // The record was there: the run is listed, and its inputs with it.
+    let p = DiskPanel::open(&dir, true, Grant::new());
+    let runs = items(at(p.host.restored(), &["runs"]));
+    assert_eq!((runs.len(), text_at(&runs[0], &["state"])), (1, "recorded"));
+}
+
+/// A disk that takes every append to the journal, and while the other is `stuck` neither makes it durable nor cuts it.
+struct Unsure(Stuck);
+impl Unsure {
+    fn check(&self, name: &str) -> std::io::Result<()> {
+        let stuck = name == "journal" && self.0.stuck.load(Ordering::SeqCst);
+        (!stuck).then_some(()).ok_or_else(|| std::io::Error::other("stuck"))
+    }
+}
+impl Disk for Unsure {
+    fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.read(name)
+    }
+    fn append(&mut self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.disk.append(name, bytes)
+    }
+    fn create(&mut self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        self.0.create(name, bytes)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
+        self.check(name)?;
+        self.0.truncate(name, len)
+    }
+    fn sync(&mut self, name: &str) -> std::io::Result<()> {
+        self.check(name)?;
+        self.0.sync(name)
+    }
+    fn lock(&mut self) -> std::io::Result<()> {
+        self.0.lock()
+    }
 }

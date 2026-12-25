@@ -461,7 +461,8 @@ impl<'a> Host<'a> {
         }
         if self.cancel.is_cancelled() {
             self.set_stopper(Cancel::new());
-            return layer.finish_program_job_with(job.job, Err(Error::new(code::BY_USER, "research job stopped")));
+            let stopped = parts.made.fail(Error::new(code::BY_USER, "research job stopped"));
+            return layer.finish_program_job_with(job.job, Err(stopped));
         }
         let marks = (self.runs.len(), self.reproductions.len(), self.exports.len());
         // Whether an import was added, and the same one from before that it took the place of, as in the saved list.
@@ -508,16 +509,20 @@ impl<'a> Host<'a> {
             }
             Ok(output)
         });
-        let receipt = layer.finish_program_job_with(job.job, output);
-        // A record whose fate is unknown may be in the journal, and then it names these files.
-        if matches!(receipt.as_ref().map(|r| &r.status), Some(Status::Completed(_) | Status::UnknownOutcome)) {
-            match &mut self.saved {
+        let output = output.map_err(|error| parts.made.fail(error));
+        let mut receipt = layer.finish_program_job_with(job.job, output);
+        match receipt.as_mut().map(|r| &mut r.status) {
+            // A record whose fate is unknown may be in the journal, and then it names these files.
+            Some(Status::Completed(_) | Status::UnknownOutcome) => match &mut self.saved {
                 Some(saved) => {
                     let import = self.imports.last().filter(|_| imported.is_some());
                     saved.keep(&mut parts, import.map(|import| &import.entry));
                 }
                 None => parts.made.keep(),
-            }
+            },
+            // The journal did not take the record.
+            Some(Status::Failed(error) | Status::Refused(error)) => *error = parts.made.fail(error.clone()),
+            _ => {}
         }
         if let (Some(Status::Completed(_)), Some((value, digest))) = (receipt.as_ref().map(|r| &r.status), kept) {
             if self.runs.len() > marks.0 {

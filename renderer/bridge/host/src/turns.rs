@@ -84,12 +84,11 @@ use c600_kernel::request::{menu_request, Binding, MenuPin};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
 use c600_session::command_store::SessionDisk;
 use c600_session::disk::{Disk, FsDisk};
-use c600_session::JournalStore;
+use c600_session::{Fresh, JournalStore};
 
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
-use crate::research::Reserved;
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -626,15 +625,31 @@ impl Turns {
         Turns::create(opening, puzzle)
     }
 
-    /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet.
-    pub fn create(opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
-        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
-        crate::research::outside_research(folder)?;
-        let place = Reserved::new(folder, disk).map_err(|error| format!("the session folder: {error}"))?;
+    /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet. It exists once
+    /// all of it is there; a failure before that takes back what it made in the folder.
+    pub fn create(mut opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
+        crate::research::outside_research(opening.folder).map_err(|error| error.to_string())?;
+        if let Some(disk) = opening.disk.take() {
+            return Turns::build(opening, puzzle, || JournalStore::create(disk));
+        }
+        let place = |error| format!("the session folder: {error}");
+        let fresh = Fresh::start(opening.folder, crate::research::outside_research).map_err(place)?;
+        match Turns::build(opening, puzzle, || JournalStore::fresh(&fresh)) {
+            Ok(turns) => fresh.finish().map(|()| turns).map_err(place),
+            Err(why) => Err(fresh.fail(why)),
+        }
+    }
+
+    fn build(
+        opening: Opening<'_>,
+        puzzle: Puzzle,
+        store: impl FnOnce() -> Result<JournalStore, c600_command::Error>,
+    ) -> Result<Turns, String> {
+        let Opening { kernel, exact, folder, menu_file, overlay, .. } = opening;
         let pinned = Pinned::read(exact, menu_file)?;
         let specs = session_specs(overlay, puzzle)?;
         let secret = secret(folder)?;
-        let store = JournalStore::create(place.begin(folder)?).map_err(|error| format!("the journal: {error:?}"))?;
+        let store = store().map_err(|error| format!("the journal: {error:?}"))?;
         let mut layer = CommandLayer::new(
             kernel.clone(),
             Table::h08(),
@@ -711,7 +726,7 @@ impl Turns {
         if !folder.is_dir() {
             return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
         }
-        crate::research::outside_research(folder)?;
+        crate::research::outside_research(folder).map_err(|error| error.to_string())?;
         let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file)?;
         let secret = secret(folder)?;
         let store = match pending {

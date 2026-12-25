@@ -1053,7 +1053,8 @@ fn p8_06_regrant_while_queued_does_not_redirect_export() {
     let mut run = Run::new();
     run.research_open(&fresh("regrant"), false);
     let scratch = run.grant_exported_files("regrant-files");
-    let (import, _) = run.research_run(panel::rows::IMPORT, four_members_args());
+    let (import, imported) = run.research_run(panel::rows::IMPORT, four_members_args());
+    assert_eq!(field(&imported, "state"), string("current"), "{}", field(&imported, "detail").canonical());
     let (query, _) = run.research_invoke(panel::rows::CLAIMS, json::object([]));
     let (bundle, _) = run.research_invoke(
         panel::rows::BUNDLE,

@@ -51,6 +51,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::SLOTS;
 
 use crate::disk::Disk;
+use crate::fresh::Fresh;
 use crate::journal::MAX_PAYLOAD;
 use crate::persist::codec::charge;
 use crate::store::{self as journal, Fate as Written};
@@ -391,6 +392,16 @@ impl JournalStore {
         Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
     }
 
+    /// The store for the new session in a folder that is being made: its journal is made here, so there is nothing to
+    /// read, settle or cut. A journal that is there already is refused and stays as it is.
+    pub fn fresh(fresh: &Fresh) -> Result<JournalStore, Error> {
+        fresh.journal().map_err(io)?;
+        let disk = SessionDisk::lock_disk(fresh.disk())?;
+        let journal = journal::Store::fresh(Box::new(disk));
+        let inner = Inner { journal, held: Held::default(), unsettled: false, synced: BTreeSet::new() };
+        Ok(JournalStore(Arc::new(Mutex::new(inner)), None))
+    }
+
     /// The store of the session a disk holds, for [`c600_command::CommandLayer::open`]. The journal is settled first: a
     /// torn final frame is cut off and what was written is synced (as M6's `Session::open`). An empty journal opens, and
     /// its history is refused with `KN4:input.unknown_session`. A session whose lock another opener holds is refused
@@ -700,7 +711,7 @@ impl SessionDisk {
         Ok(Self(Arc::new(Mutex::new(disk))))
     }
 
-    /// FsDisk::new normally creates missing directories. A resume must never do so.
+    /// FsDisk::new normally creates missing directories. A resume must never do so, nor open an unfinished creation.
     /// A missing lock file next to a journal is refused as `SESSION_LOCKED` by `FsDisk::lock`.
     pub fn existing(folder: &Path) -> Result<Self, Error> {
         if !folder.is_absolute() {
@@ -708,6 +719,7 @@ impl SessionDisk {
         }
         let resolved = folder.canonicalize().map_err(open_io)?;
         let folder = resolved.as_path();
+        crate::fresh::refuse_unfinished(folder).map_err(|e| Error::new(code::PERSISTENCE_FORMAT, e.to_string()))?;
         for (name, dir) in [("objects", true), (journal::JOURNAL, false)] {
             let ty = folder.join(name).symlink_metadata().map_err(open_io)?.file_type();
             if !(if dir { ty.is_dir() } else { ty.is_file() }) {

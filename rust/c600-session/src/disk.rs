@@ -95,6 +95,11 @@ impl FsDisk {
         FsDisk::with(root, true)
     }
 
+    /// The store in `root`, whose folders [`crate::fresh`] makes: this creates nothing.
+    pub(crate) fn at(root: &Path) -> FsDisk {
+        FsDisk { root: root.to_path_buf(), lock: None, anyway: false }
+    }
+
     fn with(root: &Path, anyway: bool) -> io::Result<FsDisk> {
         let objects = root.join("objects");
         // The folders this call creates, outermost first, so that each new entry is made durable in its parent: a
