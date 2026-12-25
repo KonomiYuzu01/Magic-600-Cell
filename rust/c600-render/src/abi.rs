@@ -1,4 +1,4 @@
-//! ABI 9's product API as Rust declarations: the constants and the `#[repr(C)]` rows of
+//! ABI 12's product API as Rust declarations: the constants and the `#[repr(C)]` rows of
 //! `renderer/core/include/sa2_interop.h`, x64 layout. `tests/abi_layout.rs` checks every name, offset, size and
 //! constant against the header.
 
@@ -7,8 +7,10 @@ use std::mem::size_of;
 /// `SA2_ABI_VERSION`. ABI 6 adds a view's shape ([`Sa2ViewShape`]); ABI 7 the piece style and the style slots
 /// ([`Sa2ViewStyle`]); ABI 8 the composite frame ([`Sa2Pane`], [`Sa2PaneRow`]); ABI 9 a view's focus
 /// ([`Sa2ViewFocus`]); ABI 10 a view's layout ([`Sa2ViewLayout`]); ABI 11 a view's pan (`sa2_view_pan_set`,
-/// [`VIEW_PAN_MAX`]).
-pub const ABI_VERSION: u32 = 11;
+/// [`VIEW_PAN_MAX`]). ABI 12 adds reference images and asynchronous capture.
+pub const ABI_VERSION: u32 = 12;
+pub const REFERENCE_BYTES: usize = 12_800_000;
+pub const REFERENCE_MAX_PX: u32 = 4096;
 /// `SA2_SLOTS`: the labelled sticker slots of 600-cell-Full.
 pub const SLOTS: usize = 259_800;
 /// `SA2_PIECES`: the length of a pose index.
@@ -34,6 +36,8 @@ impl Status {
     pub const CHECK_FAILED: Status = Status(8);
     pub const IO: Status = Status(9);
     pub const UNAVAILABLE: Status = Status(10);
+    pub const REFERENCE_BUDGET: Status = Status(11);
+    pub const REFERENCE_LOST: Status = Status(12);
 
     /// The header's name without the `SA2_` prefix, or `unknown`.
     pub fn name(self) -> &'static str {
@@ -49,6 +53,8 @@ impl Status {
             8 => "E_CHECK_FAILED",
             9 => "E_IO",
             10 => "E_UNAVAILABLE",
+            11 => "E_REFERENCE_BUDGET",
+            12 => "E_REFERENCE_LOST",
             _ => "unknown",
         }
     }
@@ -331,6 +337,14 @@ rows! {
         y: u32,
     }
 
+    /// The exact state bound at submission. Zero slot means live.
+    Sa2ReferenceRow {
+        struct_size: u32,
+        pose_count: u32,
+        slot: u64,
+        revision: u64,
+        digest: [u8; 32],
+    }
     /// `sa2_pane_row` (ABI 8): one pane of a produced composite frame.
     Sa2PaneRow {
         struct_size: u32,

@@ -80,6 +80,7 @@ struct EngineImage {
     bool posed() const { return pose_count != 0; }
     uint64_t bytes() const; // the bytes one GPU upload copies
 };
+void validate_engine_image(const sa2_engine_image* image);
 EngineImage engine_image(const sa2_engine_image* image); // validates (SA2_E_INVALID_ARGUMENT) and copies
 
 struct PublicationStamp {
@@ -178,6 +179,7 @@ template<class Row> void validate_rows(const Row* rows, uint32_t capacity) {
 
 // ABI 8: one pane of a composite frame as planned: its row, resource set ticket, shape and style.
 struct PanePlan {
+    sa2_reference_row source{};
     sa2_pane pane{};
     uint64_t set_ticket = 0;
     uint64_t publication_generation = 0; // the pane's set's (the frame's for the first pane)
@@ -220,6 +222,7 @@ struct FramePlan {
 };
 // An ID pass: the frame's camera, viewport, engine copy, resource set and (ABI 6) shape.
 struct PassInput {
+    uint64_t reference = 0;
     std::array<float, 16> camera{};
     uint32_t width = 0, height = 0, x = 0, y = 0, copy = 0, pose_count = 0;
     uint64_t set_ticket = 0;
@@ -320,6 +323,12 @@ private:
     std::vector<sa2_presented_row> confirmed_;
 };
 
+// The actual bytes live in one immutable upload buffer. Two independent timelines protect it.
+struct Reference {
+    sa2_reference_row source{};
+    uint64_t bytes = 0, frame = 0, fence = 0;
+    bool ready = false, retired = false;
+};
 class Product {
 public:
     // Device loss: the first failed GetDeviceRemovedReason latches.
@@ -337,6 +346,14 @@ public:
     void recovered(uint64_t epoch);
     PresentLedger& presents() { return presents_; }
 
+    void create_reference(uint64_t slot, uint32_t pose_count);
+    const Reference& reference(uint64_t slot, bool ready = true) const;
+    void prepared_reference(uint64_t slot, const sa2_engine_image& image);
+    void retire_reference(uint64_t slot);
+    void read_reference(uint64_t slot, uint64_t fence);
+    void collect_references(uint64_t frame, uint64_t fence, const std::function<void(uint64_t)>& release);
+    sa2_reference_row frame_reference(uint64_t id, uint32_t pane) const;
+    sa2_reference_row pick_source(uint64_t ticket) const;
     uint64_t adopt(EngineImage image); // revisions increase strictly; no GPU work; works after device loss (RM.16)
     const EngineImage* image() const { return image_ ? &*image_ : nullptr; }
 
@@ -377,7 +394,8 @@ public:
     FramePlan plan(const sa2_frame_input& input, uint32_t width, uint32_t height) const;
     // ABI 8: a composite frame's plan (sa2_frame_submit_panes): the one-view plan of the frame input, then each pane's
     // checks, set, shape and style. commit records the panes; pane_evals and pane_rows answer sa2_frame_panes.
-    FramePlan plan_panes(const sa2_frame_input& input, const sa2_pane* panes, uint32_t count, uint32_t width, uint32_t height) const;
+    FramePlan plan_panes(const sa2_frame_input& input, const sa2_pane* panes, uint32_t count, uint32_t width, uint32_t height,
+                         const uint64_t* references = nullptr) const;
     void pane_evals(uint64_t frame, const std::vector<uint64_t>& evals);
     uint32_t pane_rows(uint64_t frame, sa2_pane_row* rows, uint32_t capacity) const;
     void commit(const sa2_frame_input& input, const FramePlan& plan, uint64_t frame, uint32_t ring);
@@ -423,6 +441,7 @@ private:
     struct Copy { uint64_t revision = 0, upload_frame = 0, sequence = 0; uint32_t pose_count = 0; bool valid = false; uint64_t style = 0, pick_style = 0;
                   uint64_t charts = 0; }; // ADR-D02 B22 item 1: the chart channel's version (0: none)
     struct PaneRecord {
+        sa2_reference_row source{};
         sa2_pane pane{}; uint64_t set_ticket = 0, evals = 0, publication_generation = 0; ViewShape shape;
         bool styled = false; ViewStyle view_style; // ADR-D02 B17 (ABI 10): the style the pane drew with, for its picks
     };
@@ -441,6 +460,7 @@ private:
         uint64_t gpu_ns = 0, evals = 0;
     };
     struct Pick {
+        sa2_reference_row source{};
         sa2_frame_input binding{};
         uint64_t frame = 0, fence = 0, target_generation = 0;
         uint32_t x = 0, y = 0, stale = 0, instance = 0;
@@ -461,6 +481,8 @@ private:
     uint64_t device_epoch_ = DeviceEpoch;
     PresentLedger presents_;
     std::optional<EngineImage> image_;
+    std::map<uint64_t, Reference> references_;
+    uint64_t lost_through_ = 0;
     uint64_t next_ticket_ = 1, next_set_ = 1, next_pick_ = 1, target_generation_ = 1, copy_sequence_ = 0;
     std::map<uint64_t, Entry> entries_; // by ticket
     std::map<uint64_t, uint64_t> sets_; // resource set -> ticket

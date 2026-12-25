@@ -51,6 +51,7 @@ struct Frame {
     input: Sa2FrameInput,
     /// ABI 8: a composite frame's panes; empty for a one-view frame.
     panes: Vec<Sa2Pane>,
+    sources: Vec<Sa2ReferenceRow>,
     completed: bool,
     error: Status,
     reported: bool,
@@ -58,6 +59,7 @@ struct Frame {
 
 #[derive(Clone, Debug)]
 struct Pick {
+    source: Sa2ReferenceRow,
     row: Sa2PickRow,
     done: bool,
     set: u64,
@@ -85,6 +87,25 @@ fn check_pose(pose: &PoseArrays<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[derive(Debug)]
+struct Reference {
+    source: Sa2ReferenceRow,
+    bytes: usize,
+    // All uploaded arrays in ABI order. The fake never keeps a borrowed image.
+    image: Vec<u8>,
+    retired: bool,
+}
+
+#[derive(Debug)]
+struct Capture {
+    ticket: u64,
+    slot: u64,
+    bytes: usize,
+    done: bool,
+    stopped: bool,
+    pixel: [u8; 4],
+}
+
 /// The fake core.
 #[derive(Debug)]
 pub struct FakeCore {
@@ -101,6 +122,12 @@ pub struct FakeCore {
     pub display_qpc: u64,
     removed: bool,
     adopted: Option<u64>,
+    live_source: Sa2ReferenceRow,
+    references: BTreeMap<u64, Reference>,
+    next_reference: u64,
+    lost_through: u64,
+    capture: Option<Capture>,
+    next_capture: u64,
     next_ticket: u64,
     tickets: BTreeMap<u64, Ticket>,
     sets: BTreeMap<u64, Set>,
@@ -153,6 +180,12 @@ impl FakeCore {
             display_qpc: 0,
             removed: false,
             adopted: None,
+            live_source: Sa2ReferenceRow::new(),
+            references: BTreeMap::new(),
+            next_reference: 1,
+            lost_through: 0,
+            capture: None,
+            next_capture: 1,
             next_ticket: 1,
             tickets: BTreeMap::new(),
             sets: BTreeMap::new(),
@@ -252,6 +285,13 @@ impl FakeCore {
             }
         }
         self.frames.iter_mut().for_each(|f| f.completed = true);
+        self.references.retain(|_, item| !item.retired);
+        if let Some(job) = &mut self.capture {
+            job.done = true;
+            if job.stopped {
+                self.capture = None;
+            }
+        }
         let newest = self.frames.back().map(|f| f.input);
         for pick in self.picks.values_mut().filter(|p| !p.done) {
             pick.done = true;
@@ -276,6 +316,7 @@ impl FakeCore {
             let set = self.sets.get(&pick.set);
             let slot = self.placed.get(&(pick.row.x, pick.row.y));
             pick.row.instance = match (set, slot) {
+                (_, Some(&slot)) if pick.source.slot != 0 && slot < SLOTS => slot as u32 + 1,
                 (Some(set), Some(&slot)) if set.visibility[slot] == 1 => set.instances.get(&slot).copied().unwrap_or(0),
                 _ => 0,
             };
@@ -286,6 +327,9 @@ impl FakeCore {
     /// report `SA2_E_DEVICE_REMOVED`.
     pub fn remove_device(&mut self) {
         self.removed = true;
+        self.lost_through = self.next_reference - 1;
+        self.references.clear();
+        self.capture = None;
         for ticket in self.tickets.values_mut() {
             if matches!(ticket.row.state, TICKET_PENDING | TICKET_READY) {
                 ticket.row = Sa2PollRow { state: TICKET_FAILED, reason: Status::DEVICE_REMOVED.0, ..Sa2PollRow::new() };
@@ -347,6 +391,7 @@ impl FakeCore {
         self.frames.push_back(Frame {
             id,
             input: *input,
+            sources: vec![self.live_source; panes.len().max(1)],
             panes: panes.clone(),
             completed: false,
             error: Status::OK,
@@ -361,6 +406,19 @@ impl FakeCore {
     fn fail<T>(&mut self, status: Status, message: &str) -> Result<T, Status> {
         self.error = format!("fake core: {message}");
         Err(status)
+    }
+
+    fn reference(&self, slot: u64, ready: bool) -> Result<&Reference, Status> {
+        if slot == 0 {
+            return Err(Status::INVALID_ARGUMENT);
+        }
+        if self.removed || slot <= self.lost_through {
+            return Err(Status::REFERENCE_LOST);
+        }
+        self.references
+            .get(&slot)
+            .filter(|item| !item.retired && (!ready || !item.image.is_empty()))
+            .ok_or(Status::WRONG_STATE)
     }
 
     fn alive(&mut self) -> Result<(), Status> {
@@ -429,6 +487,12 @@ impl CoreAbi for FakeCore {
             return self.fail(Status::WRONG_STATE, "the revision does not increase");
         }
         self.adopted = Some(image.revision);
+        self.live_source = Sa2ReferenceRow {
+            revision: image.revision,
+            digest: image.digest,
+            pose_count: image.pose.map_or(0, |pose| pose.pose_lattice.len() as u32),
+            ..Sa2ReferenceRow::new()
+        };
         self.adoptions.push((image.revision, image.labels[0]));
         self.piece_styles = [None, None, None, None]; // ABI 7: a piece style is bound to its revision
         self.counters.bytes_uploaded += (SLOTS * 4) as u64;
@@ -588,6 +652,152 @@ impl CoreAbi for FakeCore {
         Ok(self.record(input, panes.to_vec()))
     }
 
+    fn reference_create(&mut self, pose_count: u32) -> Result<u64, Status> {
+        if pose_count as usize > MAX_POSES {
+            return self.fail(Status::INVALID_ARGUMENT, "reference pose count");
+        }
+        self.alive()?;
+        let pose_bytes = if pose_count == 0 { 0 } else { PIECES * 4 + pose_count as usize * 68 };
+        let bytes = (SLOTS * 4 + pose_bytes).next_multiple_of(65536);
+        if bytes + self.references.values().map(|r| r.bytes).sum::<usize>() > REFERENCE_BYTES {
+            return self.fail(Status::REFERENCE_BUDGET, "SA2_E_REFERENCE_BUDGET");
+        }
+        let slot = self.next_reference;
+        self.next_reference += 1;
+        let source = Sa2ReferenceRow { slot, pose_count, ..Sa2ReferenceRow::new() };
+        self.references.insert(slot, Reference { source, bytes, image: Vec::new(), retired: false });
+        Ok(slot)
+    }
+
+    fn reference_prepare(&mut self, slot: u64, image: &EngineImage<'_>) -> Result<(), Status> {
+        if image.labels.len() != SLOTS || image.labels.iter().any(|&l| l as usize >= SLOTS) {
+            return self.fail(Status::INVALID_ARGUMENT, "reference labels");
+        }
+        if let Some(pose) = &image.pose {
+            if let Err(message) = check_pose(pose) {
+                return self.fail(Status::INVALID_ARGUMENT, message);
+            }
+        }
+        let item = self.reference(slot, false)?;
+        if image.pose.map_or(0, |pose| pose.pose_lattice.len()) != item.source.pose_count as usize {
+            return self.fail(Status::INVALID_ARGUMENT, "reference pose count mismatch");
+        }
+        if !item.image.is_empty() {
+            return self.fail(Status::WRONG_STATE, "immutable reference");
+        }
+        let mut data = Vec::with_capacity(item.bytes);
+        data.extend(image.labels.iter().flat_map(|x| x.to_le_bytes()));
+        if let Some(pose) = image.pose {
+            data.extend(pose.pose_index.iter().flat_map(|x| x.to_le_bytes()));
+            data.extend(pose.poses.iter().flat_map(|x| x.to_le_bytes()));
+            data.extend(pose.pose_lattice.iter().flat_map(|x| x.to_le_bytes()));
+        }
+        self.counters.bytes_uploaded += data.len() as u64;
+        let item = self.references.get_mut(&slot).expect("validated");
+        item.image = data;
+        item.source.revision = image.revision;
+        item.source.digest = image.digest;
+        Ok(())
+    }
+
+    fn reference_retire(&mut self, slot: u64) -> Result<(), Status> {
+        self.reference(slot, false)?;
+        let busy = self.frames.iter().any(|f| !f.completed && f.sources.iter().any(|s| s.slot == slot))
+            || self.picks.values().any(|p| !p.done && p.source.slot == slot)
+            || self.capture.as_ref().is_some_and(|job| !job.done && job.slot == slot);
+        if busy {
+            self.references.get_mut(&slot).expect("validated").retired = true;
+        } else {
+            self.references.remove(&slot);
+        }
+        Ok(())
+    }
+
+    fn frame_submit_references(
+        &mut self, input: &Sa2FrameInput, panes: &[Sa2Pane], slots: &[u64],
+    ) -> Result<u64, Status> {
+        if panes.len() != slots.len() || panes.is_empty() || panes.len() > PANES_MAX as usize {
+            return self.fail(Status::INVALID_ARGUMENT, "one binding per pane");
+        }
+        let mut sources = Vec::with_capacity(slots.len());
+        for (&slot, pane) in slots.iter().zip(panes) {
+            if slot == 0 {
+                sources.push(self.live_source);
+            } else {
+                if pane.resource_set != 0 || pane.style != 0 || pane.flags & !PANE_ANTIPODE != 0 {
+                    return self.fail(Status::INVALID_ARGUMENT, "live resources on a reference");
+                }
+                sources.push(self.reference(slot, true)?.source);
+            }
+        }
+        let id = self.frame_submit_panes(input, panes)?;
+        self.frames.back_mut().expect("just submitted").sources = sources;
+        Ok(id)
+    }
+
+    fn frame_reference(&mut self, id: u64, pane: u32) -> Result<Sa2ReferenceRow, Status> {
+        let frame = self.frames.iter().find(|f| f.id == id && f.completed && f.error == Status::OK)
+            .ok_or(Status::WRONG_STATE)?;
+        if pane as usize >= frame.panes.len() {
+            return Err(Status::INVALID_ARGUMENT);
+        }
+        Ok(frame.sources[pane as usize])
+    }
+
+    fn reference_render(&mut self, slot: u64, camera: &[f32; 16], width: u32, height: u32) -> Result<u64, Status> {
+        if [width, height].iter().any(|n| !(1..=REFERENCE_MAX_PX).contains(n)) || camera.iter().any(|x| !x.is_finite()) {
+            return self.fail(Status::INVALID_ARGUMENT, "invalid capture camera or dimensions");
+        }
+        let item = self.reference(slot, true)?;
+        if self.capture.is_some() {
+            return self.fail(Status::UNAVAILABLE, "capture busy");
+        }
+        // A synthetic pixel identifies the immutable image for tests. This fake does no rasterisation.
+        let pixel = c600_digest::sha256(&item.image)[..4].try_into().expect("four bytes");
+        let ticket = self.next_capture;
+        self.next_capture += 1;
+        self.capture = Some(Capture {
+            ticket, slot, bytes: (width * height * 4) as usize, pixel, done: false, stopped: false,
+        });
+        Ok(ticket)
+    }
+
+    fn reference_read(&mut self, ticket: u64, rgba: &mut [u8]) -> Result<(), Status> {
+        if ticket == 0 || rgba.is_empty() {
+            return Err(Status::INVALID_ARGUMENT);
+        }
+        if self.removed {
+            return Err(Status::REFERENCE_LOST);
+        }
+        let job = self.capture.as_ref().filter(|j| !j.stopped && j.ticket == ticket).ok_or(Status::WRONG_STATE)?;
+        if rgba.len() != job.bytes {
+            return Err(Status::INVALID_ARGUMENT);
+        }
+        if !job.done {
+            return Err(Status::UNAVAILABLE);
+        }
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&job.pixel);
+        }
+        self.capture = None;
+        Ok(())
+    }
+
+    fn reference_stop(&mut self, ticket: u64) -> Result<(), Status> {
+        if ticket == 0 {
+            return Err(Status::INVALID_ARGUMENT);
+        }
+        if self.removed {
+            return Err(Status::REFERENCE_LOST);
+        }
+        let job = self.capture.as_mut().filter(|j| !j.stopped && j.ticket == ticket).ok_or(Status::WRONG_STATE)?;
+        job.stopped = true;
+        if job.done {
+            self.capture = None;
+        }
+        Ok(())
+    }
+
     fn frame_panes(&mut self, frame_id: u64, rows: &mut [Sa2PaneRow]) -> Result<usize, Status> {
         let Some(frame) = self.frames.iter().find(|f| f.id == frame_id && !f.panes.is_empty()) else {
             return self.fail(Status::WRONG_STATE, "the frame is not a retained composite frame");
@@ -666,13 +876,18 @@ impl CoreAbi for FakeCore {
         // Checkpoint C3.9 (F2): a composite frame's pick answers the pane under the point, its view and its set, as
         // the core's pick_pane does; a one-view frame (or a point between panes) answers the frame's input view.
         let (px, py) = (i64::from(x), i64::from(y));
-        let (view, view_generation, set) = frame
+        let pane = frame
             .panes
             .iter()
-            .find(|p| {
+            .position(|p| {
                 let (left, top) = (i64::from(p.x), i64::from(p.y));
                 px >= left && py >= top && px < left + i64::from(p.width) && py < top + i64::from(p.height)
-            })
+            });
+        if pane.is_none() && !frame.panes.is_empty() {
+            return self.fail(Status::INVALID_ARGUMENT, "outside every pane");
+        }
+        let source = frame.sources[pane.unwrap_or(0)];
+        let (view, view_generation, set) = pane.map(|index| &frame.panes[index])
             .map_or((i.view, i.view_generation, i.resource_set), |p| (p.view, p.view_generation, p.resource_set));
         let mut row = Sa2PickRow {
             frame_id,
@@ -691,8 +906,15 @@ impl CoreAbi for FakeCore {
             y,
             ..Sa2PickRow::new()
         };
-        let done = set == 0 || self.sets.get(&set).is_none_or(|s| s.retired);
-        if set != 0 && done {
+        let done = if source.slot != 0 {
+            self.reference(source.slot, true).is_err()
+        } else {
+            set == 0 || self.sets.get(&set).is_none_or(|s| s.retired)
+        };
+        if source.slot != 0 && done {
+            row.state = PICK_STALE;
+            row.stale = PICK_STALE_ENGINE;
+        } else if set != 0 && done {
             row.state = PICK_STALE;
             row.stale = PICK_STALE_PUBLICATION;
         } else if done {
@@ -702,17 +924,28 @@ impl CoreAbi for FakeCore {
         }
         let ticket = self.next_pick;
         self.next_pick += 1;
-        self.picks.insert(ticket, Pick { row, done, set });
+        self.picks.insert(ticket, Pick { row, done, set, source });
         Ok(ticket)
     }
 
     fn pick_poll(&mut self, ticket: u64) -> Result<Sa2PickRow, Status> {
         self.alive()?;
-        match self.picks.get(&ticket) {
-            None => self.fail(Status::WRONG_STATE, "an unknown or reported pick"),
-            Some(pick) if !pick.done => Ok(Sa2PickRow { state: PICK_PENDING, instance: 0, ..pick.row }),
-            Some(_) => Ok(self.picks.remove(&ticket).expect("present").row),
+        if self.picks.get(&ticket).is_some_and(|p| p.source.slot != 0) {
+            return self.fail(Status::WRONG_STATE, "reference pick requires pick_poll_reference");
         }
+        self.pick_poll_reference(ticket).map(|(row, _)| row)
+    }
+
+    fn pick_poll_reference(&mut self, ticket: u64) -> Result<(Sa2PickRow, Sa2ReferenceRow), Status> {
+        self.alive()?;
+        let Some(pick) = self.picks.get(&ticket) else {
+            return self.fail(Status::WRONG_STATE, "an unknown or reported pick");
+        };
+        if !pick.done {
+            return Ok((Sa2PickRow { state: PICK_PENDING, instance: 0, ..pick.row }, pick.source));
+        }
+        let pick = self.picks.remove(&ticket).expect("present");
+        Ok((pick.row, pick.source))
     }
 
     fn recover(&mut self) -> (Status, String) {

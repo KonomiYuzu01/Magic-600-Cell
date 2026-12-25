@@ -68,6 +68,11 @@ public:
     void product_release_set(uint64_t ticket, bool reuse);
     void product_release_spares(); // the device was removed: no kept set may be reused
     std::array<float, 4> cell_centre(uint32_t cell) const; // ABI 10: a cell's unit centre in the world
+    void prepare_reference(uint64_t slot, const sa2_engine_image& image);
+    void collect_references(uint64_t frame);
+    void render_reference(uint64_t ticket, uint64_t slot, const float* camera, uint32_t width, uint32_t height,
+                          ID3D12CommandQueue* queue, const std::function<void()>& submitting);
+    void read_reference(uint64_t ticket, uint8_t* rgba, uint32_t bytes); // nullptr stops
     void product_collect(); // frees the staging of completed preparation uploads
     uint64_t product_completed() const; // the product fence's completed value; 0 before any product GPU work
     // Recreates the size-bound resources (depth and the ID target) at the new

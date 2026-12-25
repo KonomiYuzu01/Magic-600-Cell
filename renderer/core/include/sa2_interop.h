@@ -2,7 +2,7 @@
  * sa2_interop.h: the C ABI between the Godot C# host and the native Direct3D
  * 12 producer DLL sa2_interop.dll (renderer/core/, the product copy of the
  * selected S-A2 core).
- * ABI version 8; the ABI 1 to ABI 7 declarations, layouts and behaviour are
+ * ABI version 12; the ABI 1 to ABI 11 declarations, layouts and behaviour are
  * retained, except that ABI 5 extends sa2_presented_row with display_qpc (no
  * ABI 4 core wrote that row: without a surface sa2_presented answers
  * SA2_E_UNAVAILABLE). ABI 3 adds W-J's per-piece pose path (sa2_scene_load_wj and
@@ -46,7 +46,7 @@ extern "C" {
 #define SA2_API __declspec(dllimport)
 #endif
 
-#define SA2_ABI_VERSION 11u
+#define SA2_ABI_VERSION 12u
 
 /* Code layout; must match code_layout.json and the host's CodeLayout.cs. */
 #define SA2_CODE_BLOCK_PX 8
@@ -1516,6 +1516,45 @@ SA2_API int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, c
  */
 #define SA2_VIEW_PAN_MAX 8191
 SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);
+
+/* ABI 12. Reference handles are local to a context. Create reserves the complete aligned image cost (including
+ * retired images still read by a frame, pick or capture). Prepare copies one validated engine image once. Retire
+ * immediately forbids new uses. Device removal invalidates every handle. After recovery create and prepare anew. */
+#define SA2_REFERENCE_BYTES 12800000u
+#define SA2_REFERENCE_MAX_PX 4096u
+#define SA2_E_REFERENCE_BUDGET 11
+#define SA2_E_REFERENCE_LOST 12
+typedef struct sa2_reference_row {
+    uint32_t struct_size; /* sizeof(sa2_reference_row) */
+    uint32_t pose_count;
+    uint64_t slot; /* zero for live */
+    uint64_t revision;
+    uint8_t digest[32];
+} sa2_reference_row;
+#ifdef __cplusplus
+static_assert(sizeof(sa2_reference_row) == 56, "sa2_reference_row requires the x64 ABI");
+#endif
+SA2_API int32_t sa2_reference_create(sa2_context* ctx, uint32_t pose_count, uint64_t* out_slot);
+SA2_API int32_t sa2_reference_prepare(sa2_context* ctx, uint64_t slot, const sa2_engine_image* image);
+SA2_API int32_t sa2_reference_retire(sa2_context* ctx, uint64_t slot);
+
+/* Bind for this submission only. slots[count] parallels panes. Zero retains ABI 8 behaviour. A reference takes
+ * its view and camera with resource_set and style zero, without preview flags. The frame stamp names the live
+ * head. Query each produced pane, even after retirement. A reference pick uses sa2_pick_request and MUST poll
+ * with sa2_pick_poll_reference (also accepts live picks). Its instance is sticker slot + 1, or zero on a miss. */
+SA2_API int32_t sa2_frame_submit_references(sa2_context* ctx, const sa2_frame_input* input, const sa2_pane* panes,
+                                            const uint64_t* slots, uint32_t count, uint64_t* out_frame_id);
+SA2_API int32_t sa2_frame_reference(sa2_context* ctx, uint64_t frame_id, uint32_t pane, sa2_reference_row* out);
+SA2_API int32_t sa2_pick_poll_reference(sa2_context* ctx, uint64_t ticket, sa2_pick_row* out, sa2_reference_row* source);
+
+/* One asynchronous capture at a time, default shape, column-major camera[16], 1..SA2_REFERENCE_MAX_PX per side.
+ * Read consumes a ready ticket into exactly width*height*4 tightly packed top-down RGBA8 bytes. UNAVAILABLE
+ * means busy (render) or pending (read), WRONG_STATE means a stale ticket. Stop discards an answer immediately,
+ * even in flight. Its staging stays busy until the GPU finishes. Neither operation waits for GPU completion. */
+SA2_API int32_t sa2_reference_render(sa2_context* ctx, uint64_t slot, const float* camera, uint32_t width, uint32_t height,
+                                     uint64_t* out_ticket);
+SA2_API int32_t sa2_reference_read(sa2_context* ctx, uint64_t ticket, uint8_t* rgba, uint32_t bytes);
+SA2_API int32_t sa2_reference_stop(sa2_context* ctx, uint64_t ticket);
 
 #ifdef __cplusplus
 }

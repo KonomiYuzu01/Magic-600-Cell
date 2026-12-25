@@ -1,4 +1,4 @@
-//! The Rust declarations against `renderer/core/include/sa2_interop.h`: every ABI 10 row's field names, offsets and
+//! The Rust declarations against `renderer/core/include/sa2_interop.h`: every ABI 12 row's field names, offsets and
 //! size under the C rules of x64 (each against the header's static_assert too) and every constant. The header is
 //! read, not copied, so a header change fails here. The function table's signatures are checked in `renderer/bridge`.
 
@@ -88,7 +88,12 @@ macro_rules! rust_struct {
 #[test]
 fn every_row_has_the_header_layout() {
     let h = header();
+    assert_eq!(Sa2ReferenceRow::new().struct_size, 56);
     let rows = [
+        (
+            "sa2_reference_row",
+            rust_struct!(Sa2ReferenceRow { struct_size, pose_count, slot, revision, digest }),
+        ),
         (
             "sa2_engine_image",
             rust_struct!(Sa2EngineImage {
@@ -299,6 +304,8 @@ fn every_constant_has_the_header_value() {
         .collect();
     let mut rust: Vec<(String, i64)> = vec![
         ("ABI_VERSION".into(), i64::from(ABI_VERSION)),
+        ("REFERENCE_BYTES".into(), REFERENCE_BYTES as i64),
+        ("REFERENCE_MAX_PX".into(), i64::from(REFERENCE_MAX_PX)),
         ("SLOTS".into(), SLOTS as i64),
         ("STICKER_CLASSES".into(), STICKER_CLASSES as i64),
         ("PIECES".into(), PIECES as i64),
@@ -352,13 +359,13 @@ fn every_constant_has_the_header_value() {
         ("HOPF_RINGS".into(), i64::from(HOPF_RINGS)),
         ("VIEW_PAN_MAX".into(), i64::from(VIEW_PAN_MAX)),
     ];
-    for code in 0..=10 {
+    for code in 0..=12 {
         rust.push((Status(code).name().to_owned(), i64::from(code)));
     }
     for (name, value) in rust {
         assert_eq!(defines.get(&name), Some(&value), "SA2_{name}");
     }
-    assert_eq!(Status(11).name(), "unknown");
+    assert_eq!(Status(13).name(), "unknown");
     // ABI 6's shape constants are floats, written as the header writes them.
     let h = header();
     for (name, value) in [

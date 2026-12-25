@@ -1,4 +1,4 @@
-# Renderer core (S-A2, ABI 11)
+# Renderer core (S-A2, ABI 12)
 
 `renderer/core/` is the product copy of the selected S-A2 renderer core. It is a native Direct3D 12 producer DLL, `sa2_interop.dll`, that a Godot 4.7.2 .NET host loads. It draws into textures that Godot shares with it, on Godot's device and queue. W-J's per-piece pose path is added as ABI 3, so W-J item 5 (S4, I_a, I_b) and the W3 re-acceptance can run on the S-A2 host with unchanged bars. ABI 4 adds the product API that the Rust display host calls, one C call per RM.14 operation. ABI 5 adds route B: the core's own device presenting in a DirectComposition layer. Route B is accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks. `PROVENANCE.md` lists every file's source under `work/experiments/` and how it changed. The build compiles nothing from there.
 
@@ -223,6 +223,64 @@ SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, in
   - a pick at the moved point names the unpanned pick's instance after the view's pan has changed again, and the other view's pick is unchanged;
   - a refused pan and the shape, focus and layout setters change nothing, (0, 0) restores the unpanned frames, and an unloaded scene refuses a pan.
 
+## ABI 12 reference images
+
+A composite can show one adopted head and independent fixed states. An image belongs to the loaded scene.
+The frame stamp still describes the adopted head. A reference needs no publication or activation at that head.
+No shader, model identity, frame basis or ABI 1?11 layout changes.
+
+1. Call `sa2_reference_create(ctx, pose_count, &slot)` to reserve space. A slot holds one committed upload buffer.
+   Its charge is 259,800 ? 4 bytes, plus 177,120 ? 4 and 68 per pose when posed, rounded up to 65,536 bytes.
+   A lattice image costs 1,048,576 bytes and a two-pose image costs 1,769,472. Reservations and still-busy retired
+   images count toward 12,800,000 bytes. `SA2_E_REFERENCE_BUDGET` refuses even a single image above that limit.
+2. Call `sa2_reference_prepare(ctx, slot, &image)` with the same count. The core validates the ABI 4 arrays and
+   copies labels, piece indices, matrices and lattice entries directly into that buffer. It keeps the caller's
+   revision and 32 digest bytes verbatim. Equal digests never alias two uploads. A second prepare is refused.
+3. Bind for one frame with `sa2_frame_submit_references(ctx, &input, panes, slots, count, &frame)`.
+   Each zero in the parallel array uses the ABI 8 live path. Every nonzero entry uses its immutable image
+   and draws all 259,800 stickers. The view supplies its camera, shape, layout and pan. Reference panes require
+   zero resource set and style and reject preview flags. Revision-bound transforms, chart overrides, piece styles,
+   status and error hatching belong to the live state. The shared sticker palette and scene look apply to both.
+   The host can identify a history pane by its slot. ADR-D03.16's moved-piece outline belongs on the live pair,
+   where the pieces are now. That separate style change remains outside this ABI.
+4. After production, call `sa2_frame_reference(ctx, frame, pane, &source)` for each pane while its frame is
+   retained. It returns a 56-byte `sa2_reference_row` even if that slot has retired. Start picks through
+   `sa2_pick_request`, then use `sa2_pick_poll_reference(ctx, ticket, &row, &source)`. Initialise each output
+   row's `struct_size`. A reference hit returns the one-based sticker slot, zero for a miss. The legacy poll
+   refuses to consume such a ticket. A pick requested after retirement is stale. Moving the live head alone
+   leaves the reference pick valid.
+5. For a picture without a frame, call `sa2_reference_render(ctx, slot, camera, width, height, &ticket)`.
+   It queues a full default-shape draw with the given column-major camera. A single job owns its own target,
+   depth, constants and readback, each side at most 4096 pixels. Its staging is bounded separately at 64 MiB.
+   `sa2_reference_read(ctx, ticket, rgba, bytes)` copies exactly width ? height ? 4 RGBA8 bytes in top-down
+   rows once ready. `SA2_E_UNAVAILABLE` means retry later. `sa2_reference_stop(ctx, ticket)` discards a job.
+   A stale or already consumed ticket returns `SA2_E_WRONG_STATE`. No GPU wait is issued on these calls.
+   Work shares the producer queue, so the extra draw can still affect frame times.
+6. Call `sa2_reference_retire(ctx, slot)` to end new uses. Frame and product fences separately protect pending
+   reads. A capture can still be read after retirement or resize. On device loss old slots answer
+   `SA2_E_REFERENCE_LOST`. Create fresh slots and upload the caller's saved states after recovery.
+
+### Checks and gate
+
+`python renderer/core/check_core.py --reference --panes --style` runs CPU and WARP checks. The first reference
+case compares each half against a separate live draw at the same origin, holds the producer queue during a head
+change and reads back the earlier image. It also checks a synthetic off-lattice pose, four panes, equal digests,
+retirement, stop, resize and pick identity. The next case forces WARP device removal. The CPU check covers
+recovery bookkeeping and the two completion timelines. The panes check prints the live 640 ? 360 RGBA SHA-256
+and checks byte equality through the legacy and zero-binding paths. Compare digests on the same WARP and SDK build.
+
+The default driver requires the D3D12 debug layer. On a machine without Graphics Tools, explicitly adding
+`--no-debug-layer` marks the run and its JSON reports as incomplete and allows 60 seconds for a software fence
+wait on a shared machine. Repeat with the layer enabled for acceptance.
+The Rust fake provides synthetic pixels for ticket tests only. The external bridge must bind the new functions.
+
+For the owner-machine gate use the product W3 scene at native resolution, all stickers, the most demanding live
+animation and enabled cues. Compare equal pane layouts with zero, one, two and three reference panes, including
+a jumbled capture during live motion. Measure peak VRAM and incremental slot and staging bytes, average FPS and
+p99 frame time in PresentMon, frame cost relative to live-only panes, and selection through first presented frame
+carrying the chosen digest. Record the adapter and build. Keep the 30 fps average and 33.3 ms p99 bars and the
+existing memory gate. WARP elapsed times include software rendering and consumer readback.
+
 ## Build and CPU check
 
 These need Windows, MSVC x64, the Windows SDK's `dxc` and the pinned `renderer-spike` CMake and Ninja. A worktree without `tools/.venv/renderer-spike` can set `M600_RENDERER_SPIKE_SCRIPTS` to another checkout's `Scripts` folder.
@@ -237,7 +295,7 @@ The default build directory is `work\build\renderer-core`. Build only under the 
 python renderer/core/check_core.py
 ```
 
-This builds Release in a fresh `work/build/rc-<pid>` folder. It checks that no generated build file names `work/experiments` and runs `sa2_selftest.exe --cpu`, whose checks must all pass (40 with ABI 6's view shape, ABI 7's piece style and ABI 8's pane arguments) (17 ABI 2 checks, 5 W-J checks, 8 product checks, 3 route B checks: route b arguments, present matching (with `TracePresents`) and recovery bookkeeping, and 2 C9 U5 checks: stage arguments and raster bound, the latter against vectors that include raster.rs's unit-test cases). It then recomputes the DLL and the eight shader SHA-256 values in the identity and removes the folder. It starts no D3D12 device by default.
+This builds Release in a fresh `work/build/rc-<pid>` folder. It checks that no generated build file names `work/experiments` and requires all 44 checks in `sa2_selftest.exe --cpu` to pass, including ABI 12 reservation, lifetime and recovery checks. It then recomputes the DLL and the eight shader SHA-256 values in the identity and removes the folder. It starts no D3D12 device by default.
 
 `tests/test_renderer_core.py` checks the provenance digests, the file list, the CMake sources and the ABI pins. It needs only the Python standard library and runs on Linux.
 
@@ -255,7 +313,7 @@ This also copies the two DXC libraries beside the built DLL and runs `sa2_selfte
 
 ## GPU checks (owner runs)
 
-None of these has been run for this copy. Each starts a D3D12 device:
+The following checks require a D3D12 device.
 
 - `python renderer/core/check_core.py --gpu` runs the self-test's WARP and hardware modes with the debug layer. These are ABI 2's ring, produce, verify, drain and device-loss checks, and its W1..W4 scene device, geometry and injected-W3 checks, now drawn through the pose-path shaders. They do not cover a W-J scene.
 - The W3 re-acceptance of W1..W4 on the S-A2 Godot host, with the ABI 2 bars unchanged. Their output through the pose-path shaders has not been compared with ABI 2's on a GPU.
@@ -266,7 +324,7 @@ None of these has been run for this copy. Each starts a D3D12 device:
   - the five injections, each of which must fail its check.
 
   The data directory comes from W-J's owner-run `work/experiments/renderer-wj/prepare_wj.py --out <dir>`.
-- The ABI 4 GPU paths: the engine and preparation uploads, a product frame with its timestamp and pipeline-statistics queries, the ID pass and its readback, `sa2_resize`, and device loss during product work. They compile, but no self-test mode exercises them yet.
+- The ABI 4 GPU paths: the engine and preparation uploads, a product frame with its timestamp and pipeline-statistics queries, the ID pass and its readback, `sa2_resize`, and device loss during product work. The WARP checks cover the product draws and picks. The reference check also covers slot resize and forced removal.
 - The ABI 5 route B paths: `sa2_create`, the surface calls in a real window, surface frames and their presentation, `sa2_presented` and a traced run's `presented.jsonl` against real frame statistics, `sa2_resize` of the swap chain, and `sa2_recover` after `sa2_remove_device`. They compile, but no self-test mode exercises them; route B's three owner-machine checks are still open.
 
-The S-A2 host project under `work/experiments/renderer-sa2/project/` pins ABI 2 in `Native.cs`. A host that loads this DLL must expect ABI 11 and bind the new functions; the acceptance harness `renderer/acceptance/` pins ABI 11 and uses only ABI 1 to 3 calls.
+The S-A2 host project under `work/experiments/renderer-sa2/project/` pins ABI 2 in `Native.cs`. A host that loads this DLL must expect ABI 12 and bind the new functions; the acceptance harness `renderer/acceptance/` pins ABI 11 and uses only ABI 1 to 3 calls.

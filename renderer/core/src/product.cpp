@@ -52,23 +52,26 @@ uint64_t EngineImage::bytes() const {
     return total;
 }
 
+static void validate_poses(const int32_t* index, const float* poses, const int32_t* lattice, uint32_t count) {
+    argument(std::all_of(index, index + SA2_PIECES,
+        [count](int32_t pose) { return pose >= 0 && uint32_t(pose) < count; }), "a pose index is not below pose_count");
+    argument(std::all_of(poses, poses + size_t(count) * 16, [](float value) { return std::isfinite(value); }),
+        "a pose entry is not finite");
+    for (size_t i = 0; i < 16; ++i)
+        argument(poses[i] == (i % 5 == 0 ? 1.0f : 0.0f), "pose 0 is not the identity");
+    argument(std::all_of(lattice, lattice + count,
+        [](int32_t entry) { return entry >= -1 && entry < SA2_POSE_GROUP_ORDER; }), "a pose_lattice entry is not -1 or below SA2_POSE_GROUP_ORDER");
+    argument(lattice[0] == 0, "pose_lattice entry 0 is not 0");
+}
+
 static void copy_poses(EngineImage& out, const int32_t* index, const float* poses, const int32_t* lattice, uint32_t count) {
     out.pose_count = count;
     out.pose_index.assign(index, index + SA2_PIECES);
-    argument(std::all_of(out.pose_index.begin(), out.pose_index.end(),
-        [count](int32_t pose) { return pose >= 0 && uint32_t(pose) < count; }), "a pose index is not below pose_count");
     out.poses.assign(poses, poses + size_t(count) * 16);
-    argument(std::all_of(out.poses.begin(), out.poses.end(), [](float value) { return std::isfinite(value); }),
-        "a pose entry is not finite");
-    for (size_t i = 0; i < 16; ++i)
-        argument(out.poses[i] == (i % 5 == 0 ? 1.0f : 0.0f), "pose 0 is not the identity");
     out.lattice.assign(lattice, lattice + count);
-    argument(std::all_of(out.lattice.begin(), out.lattice.end(),
-        [](int32_t entry) { return entry >= -1 && entry < SA2_POSE_GROUP_ORDER; }), "a pose_lattice entry is not -1 or below SA2_POSE_GROUP_ORDER");
-    argument(out.lattice[0] == 0, "pose_lattice entry 0 is not 0");
 }
 
-EngineImage engine_image(const sa2_engine_image* image) {
+void validate_engine_image(const sa2_engine_image* image) {
     argument(image && image->struct_size == sizeof(*image), "invalid engine_image struct_size");
     argument(image->labels != nullptr, "engine_image labels is NULL");
     const bool posed = image->pose_index != nullptr;
@@ -79,12 +82,17 @@ EngineImage engine_image(const sa2_engine_image* image) {
         argument(image->pose_count == 0 && !image->poses && !image->pose_lattice,
             "without a pose index, pose_count is 0 and poses and pose_lattice are NULL");
     }
+    argument(std::all_of(image->labels, image->labels + SA2_SLOTS, [](uint32_t label) { return label < SA2_SLOTS; }),
+        "a label is not below SA2_SLOTS");
+    if (posed) validate_poses(image->pose_index, image->poses, image->pose_lattice, image->pose_count);
+}
+
+EngineImage engine_image(const sa2_engine_image* image) {
+    validate_engine_image(image);
     EngineImage out;
     out.revision = image->revision;
     out.labels.assign(image->labels, image->labels + SA2_SLOTS);
-    argument(std::all_of(out.labels.begin(), out.labels.end(), [](uint32_t label) { return label < SA2_SLOTS; }),
-        "a label is not below SA2_SLOTS");
-    if (posed) copy_poses(out, image->pose_index, image->poses, image->pose_lattice, image->pose_count);
+    if (image->pose_index) copy_poses(out, image->pose_index, image->poses, image->pose_lattice, image->pose_count);
     out.digest = digest(image->digest);
     return out;
 }
@@ -361,6 +369,57 @@ void Product::require_live() const {
     if (removed_) throw Failure(SA2_E_DEVICE_REMOVED, "device removed (" + removed_text(reason_) + ")");
 }
 
+void Product::create_reference(uint64_t slot, uint32_t count) {
+    argument(count <= SA2_MAX_POSES && slot, "invalid reference size or slot");
+    require_live();
+    // One committed upload allocation. Account for D3D12's 64 KiB placement alignment before reserving anything.
+    const uint64_t raw = SA2_SLOTS * 4ull + (count ? SA2_PIECES * 4ull + count * 68ull : 0);
+    const uint64_t bytes = (raw + 65535) & ~65535ull;
+    uint64_t used = 0;
+    for (const auto& item : references_) used += item.second.bytes;
+    scene_require(used + bytes <= SA2_REFERENCE_BYTES, "SA2_E_REFERENCE_BUDGET: 12800000 bytes", SA2_E_REFERENCE_BUDGET);
+    Reference item;
+    item.source = {sizeof(sa2_reference_row), count, slot};
+    item.bytes = bytes;
+    state(slot > lost_through_ && references_.emplace(slot, item).second, "reference already reserved");
+}
+
+const Reference& Product::reference(uint64_t slot, bool ready) const {
+    argument(slot != 0, "zero reference slot");
+    scene_require(!removed_ && slot > lost_through_, "reference lost on device removal", SA2_E_REFERENCE_LOST);
+    auto it = references_.find(slot);
+    state(it != references_.end() && !it->second.retired, "unknown or retired reference");
+    state(!ready || it->second.ready, "reference not prepared");
+    return it->second;
+}
+
+void Product::prepared_reference(uint64_t slot, const sa2_engine_image& image) {
+    auto& item = references_.at(slot);
+    item.ready = true;
+    item.source.revision = image.revision;
+    std::memcpy(item.source.digest, image.digest, 32);
+    counters_.bytes_uploaded += SA2_SLOTS * 4ull + (image.pose_count ? SA2_PIECES * 4ull + image.pose_count * 68ull : 0);
+}
+
+void Product::retire_reference(uint64_t slot) {
+    reference(slot, false);
+    references_.at(slot).retired = true;
+}
+
+void Product::read_reference(uint64_t slot, uint64_t fence) {
+    references_.at(slot).fence = fence; // picks and offscreen work signal the same monotonic product fence
+}
+
+void Product::collect_references(uint64_t frame, uint64_t fence, const std::function<void(uint64_t)>& release) {
+    for (auto it = references_.begin(); it != references_.end();) {
+        const auto& item = it->second;
+        if (item.retired && item.frame <= frame && item.fence <= fence) {
+            release(it->first);
+            it = references_.erase(it);
+        } else ++it;
+    }
+}
+
 // RM.16: adoption updates the authoritative CPU image even during device
 // loss; it claims nothing about a frame.
 uint64_t Product::adopt(EngineImage image) {
@@ -479,6 +538,7 @@ void Product::set_preview_poses(uint64_t revision, const int32_t* index, uint32_
     argument(pieces == SA2_PIECES, "a preview has one index per piece (SA2_PIECES)");
     argument(poses && lattice && count >= 1 && count <= SA2_MAX_POSES, "a preview needs matrices and lattice entries for 1..SA2_MAX_POSES poses");
     PreviewImage next;
+    validate_poses(index, poses, lattice, count);
     copy_poses(next.poses, index, poses, lattice, count);
     next.style.resize(SA2_PIECES);
     if (outlined) {
@@ -751,7 +811,8 @@ FramePlan Product::plan(const sa2_frame_input& input, uint32_t width, uint32_t h
 
 // ABI 8. The frame input is planned as a one-view frame (its view, generation, set and camera are the first pane's),
 // then every pane is checked; any refusal refuses the whole frame.
-FramePlan Product::plan_panes(const sa2_frame_input& input, const sa2_pane* panes, uint32_t count, uint32_t width, uint32_t height) const {
+FramePlan Product::plan_panes(const sa2_frame_input& input, const sa2_pane* panes, uint32_t count, uint32_t width, uint32_t height,
+                              const uint64_t* references) const {
     argument(panes != nullptr && count >= 1 && count <= SA2_PANES_MAX, "a composite frame has 1..SA2_PANES_MAX panes");
     const auto& first = panes[0];
     argument(input.view == first.view && input.view_generation == first.view_generation && input.resource_set == first.resource_set
@@ -759,6 +820,11 @@ FramePlan Product::plan_panes(const sa2_frame_input& input, const sa2_pane* pane
         "the frame input's view, view generation, resource set and camera must be the first pane's");
     for (uint32_t i = 0; i < count; ++i) {
         const auto& pane = panes[i];
+        if (references && references[i]) {
+            argument(!pane.resource_set && !pane.style && !(pane.flags & SA2_PANE_PREVIEW),
+                "a reference cannot use a live publication, style or preview");
+            reference(references[i]);
+        }
         argument((pane.flags & ~(SA2_PANE_ANTIPODE | SA2_PANE_PREVIEW | SA2_PANE_PREVIEW_BEFORE)) == 0, "unknown pane flags");
         argument(!(pane.flags & SA2_PANE_PREVIEW_BEFORE) || (pane.flags & SA2_PANE_PREVIEW), "the before flag needs a preview pane");
         argument(!(pane.flags & SA2_PANE_PREVIEW) || preview_.has_value(), "a preview pane needs a preview pose set");
@@ -793,7 +859,15 @@ FramePlan Product::plan_panes(const sa2_frame_input& input, const sa2_pane* pane
         made.publication_generation = i == 0 ? input.publication_generation : 0;
         made.shape = shape(pane.view);
         made.shape.antipode = pane.flags & SA2_PANE_ANTIPODE; // ADR-D02 B21
-        if (pane.flags & SA2_PANE_PREVIEW) {
+        if (references && references[i]) {
+            made.source = references_.at(references[i]).source;
+        } else {
+            made.source = {sizeof(sa2_reference_row), out.pose_count, 0, image_->revision};
+            std::memcpy(made.source.digest, image_->digest.data(), 32);
+        }
+        if (made.source.slot) {
+            // No revision-bound motion, chart channel, style, hatch or status. Keep the view's projection and pan.
+        } else if (pane.flags & SA2_PANE_PREVIEW) {
             out.preview = &*preview_;
             // The preview shows the whole state in the projection chain, including when Global uses a Hopf chart.
             made.shape.layout = SA2_LAYOUT_CHAIN;
@@ -828,6 +902,20 @@ FramePlan Product::plan_panes(const sa2_frame_input& input, const sa2_pane* pane
     return out;
 }
 
+sa2_reference_row Product::frame_reference(uint64_t id, uint32_t pane) const {
+    const auto* record = frame(id);
+    state(record && record->produced && record->error == SA2_OK, "no produced frame");
+    argument(pane < record->panes.size(), "invalid source pane");
+    return record->panes[pane].source;
+}
+
+sa2_reference_row Product::pick_source(uint64_t ticket) const {
+    require_live();
+    auto it = picks_.find(ticket);
+    state(it != picks_.end(), "unknown pick ticket");
+    return it->second.source;
+}
+
 void Product::pane_evals(uint64_t frame, const std::vector<uint64_t>& evals) {
     for (auto& record : frames_) {
         if (record.id != frame) continue;
@@ -857,6 +945,7 @@ void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64
     for (const auto& pane : plan.panes) { // ABI 8
         auto& generation = views_[pane.pane.view];
         generation = std::max(generation, pane.pane.view_generation);
+        if (pane.source.slot) references_.at(pane.source.slot).frame = frame;
         if (pane.set_ticket) entries_.at(pane.set_ticket).last_frame = frame;
     }
     if (plan.upload) {
@@ -883,7 +972,7 @@ void Product::commit(const sa2_frame_input& input, const FramePlan& plan, uint64
     record.style_version = plan.pick_style_version;
     record.charts_version = plan.charts_version; // ADR-D02 B22 item 1
     for (const auto& pane : plan.panes)
-        record.panes.push_back(PaneRecord{pane.pane, pane.set_ticket, 0, pane.publication_generation, pane.shape, pane.styled, pane.view_style});
+        record.panes.push_back(PaneRecord{pane.source, pane.pane, pane.set_ticket, 0, pane.publication_generation, pane.shape, pane.styled, pane.view_style});
     frames_.push_back(record);
     if (ring < unharvested_.size()) unharvested_[ring] = frame;
     ++counters_.frames_submitted;
@@ -1048,12 +1137,21 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
             out.stale = reason;
             return out;
         }
-        if (!pane.resource_set) {
+        const auto& source = record.panes[i].source;
+        if (source.slot) {
+            const auto it = references_.find(source.slot);
+            if (it == references_.end() || it->second.retired) {
+                out.state = SA2_PICK_STALE;
+                out.stale = SA2_PICK_STALE_ENGINE;
+                return out;
+            }
+            out.input.reference = source.slot;
+        } else if (!pane.resource_set) {
             out.state = SA2_PICK_READY; // nothing was pickable in this pane
             return out;
         }
         const auto mapped = sets_.find(pane.resource_set);
-        if (mapped == sets_.end() || mapped->second != record.panes[i].set_ticket) {
+        if (!source.slot && (mapped == sets_.end() || mapped->second != record.panes[i].set_ticket)) {
             out.state = SA2_PICK_STALE;
             out.stale = SA2_PICK_STALE_PUBLICATION;
             return out;
@@ -1061,8 +1159,8 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
         const Copy& copy = copies_[record.copy];
         const bool styled = record.panes[i].styled; // ADR-D02 B17 (ABI 10)
         const bool bound = styled || record.panes[i].shape.turn != 0.0f; // B18-03: a turning pane's moving mask
-        if (!copy.valid || copy.revision != record.input.engine_revision || (bound && copy.pick_style != record.style_version)
-            || copy.charts != record.charts_version) { // C3/C4 F4: a chart pane's pick reads the copy's charts, as pick_plan's
+        if (!source.slot && (!copy.valid || copy.revision != record.input.engine_revision || (bound && copy.pick_style != record.style_version)
+            || copy.charts != record.charts_version)) { // C3/C4 F4: a chart pane's pick reads the copy's charts, as pick_plan's
             out.state = SA2_PICK_STALE;
             out.stale = SA2_PICK_STALE_ENGINE;
             return out;
@@ -1079,7 +1177,7 @@ PickPlan Product::pick_pane(const Frame& record, PickPlan out) const {
         out.input.view_width = pane.width;
         out.input.view_height = pane.height;
         out.input.copy = record.copy;
-        out.input.pose_count = copy.pose_count;
+        out.input.pose_count = source.pose_count;
         out.input.set_ticket = record.panes[i].set_ticket;
         out.input.shape = record.panes[i].shape;
         return out;
@@ -1092,6 +1190,8 @@ void Product::pick_commit(uint64_t ticket, const PickPlan& plan, uint64_t fence)
     const Frame* record = frame(plan.frame);
     state(record != nullptr, "frame is not retained");
     Pick pick;
+    if (plan.pane >= 0) pick.source = record->panes[size_t(plan.pane)].source;
+    else pick.source = {sizeof(sa2_reference_row), 0, 0, record->input.engine_revision};
     pick.binding = pane_binding(*record, plan.pane);
     pick.frame = plan.frame;
     pick.fence = fence;
@@ -1102,7 +1202,8 @@ void Product::pick_commit(uint64_t ticket, const PickPlan& plan, uint64_t fence)
     pick.stale = plan.stale;
     if (plan.pass) {
         pick.state = SA2_PICK_PENDING;
-        entries_.at(plan.input.set_ticket).last_pick = fence;
+        if (plan.input.reference) read_reference(plan.input.reference, fence);
+        else entries_.at(plan.input.set_ticket).last_pick = fence;
         ++counters_.id_passes;
     }
     picks_[ticket] = pick;
@@ -1171,6 +1272,8 @@ void Product::recovered(uint64_t epoch) {
     state(epoch > device_epoch_, "the device epoch must increase");
     for (const auto& record : frames_)
         if (!record.reported) ++counters_.reports_dropped;
+    if (!references_.empty()) lost_through_ = references_.rbegin()->first;
+    references_.clear();
     entries_.clear();
     sets_.clear();
     picks_.clear();

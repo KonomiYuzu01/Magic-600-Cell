@@ -5,7 +5,8 @@ dxil.dll copied from DXC_DIR beside the built DLL. --poses also runs the product
 (ABI 6) the view shape check on WARP only, --style (ABI 7) the piece style check on WARP only, --panes (ABI 8) the
 composite frame check on WARP only, --focus (ABI 9) the view focus check on WARP only, and --hopf (ABI 10) the view
 layout check on WARP only, on Look Lab's tools/looklab/fixtures/hopf-rings.json; --pan (ABI 11) the view pan check
-on WARP only.
+on WARP only. --reference runs the ABI 12 reference image check on WARP. --no-debug-layer explicitly marks the
+evidence incomplete and cannot be combined with --gpu.
 --colours checks the sticker table and scene look on WARP only; --error checks ADR-D01.25's error hatch on WARP only.
 
 Derived from work/experiments/renderer-sa2/native/check_native.py (see PROVENANCE.md).
@@ -60,7 +61,7 @@ CPU_CHECKS = {
     "raw view",
     # ABI 11: a view's pan: its checks, kept by the other view setters, recorded with each frame and carried by the
     # ID pass of the frame it picks in (the owner's item of 1 December 2026).
-    "view pan",
+    "view pan", "reference reservation and fences",
 }
 DXC_LIBRARIES = ("dxcompiler.dll", "dxil.dll")
 BUILD_TEXT = {".make", ".cmake", ".d", ".rsp", ".ninja"}
@@ -87,7 +88,7 @@ def run_bounded(arguments, timeout, **kwargs):
     return stdout, stderr
 
 
-def check_result(executable, build, mode, vectors, stages=False, poses=False, warp_mode=None):
+def check_result(executable, build, mode, vectors, stages=False, poses=False, warp_mode=None, *, no_debug_layer=False):
     """warp_mode names an alone WARP check by its self-test flag (shape: ABI 6's --shape; style: ABI 7's --style; panes: ABI 8's --panes)."""
     poses = poses or warp_mode == "poses"
     suffix = "-stages" if stages else "-poses" if poses else f"-{warp_mode}" if warp_mode else ""
@@ -101,14 +102,18 @@ def check_result(executable, build, mode, vectors, stages=False, poses=False, wa
         arguments.append(f"--{warp_mode}")
     if warp_mode in ("hopf", "chart"):
         arguments.append(str(Path(__file__).resolve().parents[2] / "tools" / "looklab" / "fixtures" / "hopf-rings.json"))
-    if mode != "cpu":
+    if no_debug_layer:
+        arguments.append("--no-debug-layer")
+    elif mode != "cpu":
         arguments.append("--debug")
     timeout = 300 if mode == "cpu" else 900 if stages or poses or warp_mode else 7200
     stdout, _ = run_bounded(arguments, timeout, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    print(stdout, end="")
+    print(stdout, end="", flush=True)
     if not stdout.splitlines() or stdout.splitlines()[-1] != "selftest: ok":
         raise RuntimeError(f"{mode}: missing final success marker")
     report = json.loads(output.read_text(encoding="utf-8"))
+    if no_debug_layer and "Incomplete evidence without the D3D12 debug layer" != report.get("qualification"):
+        raise RuntimeError("missing debug-layer disclaimer")
     if report["format"] != "magic600-sa2-native-selftest-v1" or report["mode"] != mode or not report["checks"]:
         raise RuntimeError(f"{mode}: invalid JSON envelope")
     for check in report["checks"]:
@@ -122,6 +127,10 @@ def check_result(executable, build, mode, vectors, stages=False, poses=False, wa
             raise RuntimeError("the WARP pose check requires every check to pass")
         if warp_mode and check["status"] != "pass":
             raise RuntimeError(f"the WARP {warp_mode} check requires every check to pass")
+    if warp_mode == "reference" and [row["name"] for row in report["checks"]] != [
+        "reference two images and moving head", "reference budget and device loss"
+    ]:
+        raise RuntimeError("missing WARP reference cases")
     if mode == "cpu" and {check["name"] for check in report["checks"]} != CPU_CHECKS:
         raise RuntimeError("CPU check set is incomplete")
     if mode == "cpu":
@@ -174,13 +183,19 @@ def main():
                         help="also run ADR-D02 B21's WARP check of the raw view (the stereographic chart and its antipode)")
     parser.add_argument("--colours", action="store_true",
                         help="also run the WARP check of the sticker colours and scene look")
+    parser.add_argument("--reference", action="store_true", help="also run the WARP reference pane and readback check")
     parser.add_argument("--panes", action="store_true",
                         help="also run ABI 8's WARP check of the composite frame (sa2_frame_submit_panes)")
     parser.add_argument("--error", action="store_true",
                         help="also run ADR-D01.25's WARP check of the piece error overlay")
     parser.add_argument("--pan", action="store_true",
                         help="also run ABI 11's WARP check of a view's pan (sa2_view_pan_set)")
+    parser.add_argument("--no-debug-layer", action="store_true", help="incomplete WARP evidence without the D3D12 debug layer")
     options = parser.parse_args()
+    if options.no_debug_layer:
+        if options.gpu:
+            parser.error("--no-debug-layer cannot run hardware checks")
+        print("Incomplete evidence without the D3D12 debug layer", flush=True)
     source = Path(__file__).resolve().parent
     root = source.parent.parent
     # Application Control can refuse unsigned executables in system temp. Build
@@ -203,48 +218,54 @@ def main():
         build.mkdir()
         created = True
         environment = os.environ.copy()
+        environment["CMAKE_BUILD_PARALLEL_LEVEL"] = "2"
         environment["M600_SA2_CPU_CHECK"] = "1"
         run_bounded(["cmd.exe", "/d", "/c", "call", str(source / "build.cmd"), str(build)], 1200, env=environment)
         executable = build / "sa2_selftest.exe"
         if not (build / "sa2_interop.dll").is_file() or not executable.is_file():
             raise RuntimeError("build outputs are missing from the build directory root")
         check_sources(build)
-        check_result(executable, build, "cpu", vectors)
+        def check(mode, **kwargs):
+            check_result(executable, build, mode, vectors, no_debug_layer=options.no_debug_layer, **kwargs)
+
+        check("cpu")
+        if options.reference:
+            check("warp", warp_mode="reference")
         if options.gpu:
             for mode in ("warp", "hardware"):
-                check_result(executable, build, mode, vectors)
+                check(mode)
         if options.stages:
             for library in DXC_LIBRARIES:
                 shutil.copyfile(options.stages / library, build / library)
-            check_result(executable, build, "warp", vectors, stages=True)
+            check("warp", stages=True)
         if options.poses:
-            check_result(executable, build, "warp", vectors, poses=True)
+            check("warp", poses=True)
         if options.shape:
-            check_result(executable, build, "warp", vectors, warp_mode="shape")
+            check("warp", warp_mode="shape")
         if options.style:
-            check_result(executable, build, "warp", vectors, warp_mode="style")
+            check("warp", warp_mode="style")
         if options.panes:
-            check_result(executable, build, "warp", vectors, warp_mode="panes")
+            check("warp", warp_mode="panes")
         if options.focus:
-            check_result(executable, build, "warp", vectors, warp_mode="focus")
+            check("warp", warp_mode="focus")
         if options.hopf:
-            check_result(executable, build, "warp", vectors, warp_mode="hopf")
+            check("warp", warp_mode="hopf")
         if options.chart:
-            check_result(executable, build, "warp", vectors, warp_mode="chart")
+            check("warp", warp_mode="chart")
         if options.sweep:
-            check_result(executable, build, "warp", vectors, warp_mode="sweep")
+            check("warp", warp_mode="sweep")
         if options.slice:
-            check_result(executable, build, "warp", vectors, warp_mode="slice")
+            check("warp", warp_mode="slice")
         if options.raw:
-            check_result(executable, build, "warp", vectors, warp_mode="raw")
+            check("warp", warp_mode="raw")
         if options.colours:
-            check_result(executable, build, "warp", vectors, warp_mode="colours")
+            check("warp", warp_mode="colours")
         if options.error:
-            check_result(executable, build, "warp", vectors, warp_mode="error")
+            check("warp", warp_mode="error")
         if options.pan:
-            check_result(executable, build, "warp", vectors, warp_mode="pan")
+            check("warp", warp_mode="pan")
         summary = " (CPU, WARP and hardware)" if options.gpu else " (source/fixture only; no GPU mode run)"
-        warp = " and ".join(name for name, run in (("stage", options.stages), ("pose", options.poses),
+        warp = " and ".join(name for name, run in (("reference", options.reference), ("stage", options.stages), ("pose", options.poses),
                                                    ("shape", options.shape), ("style", options.style),
                                                    ("panes", options.panes), ("focus", options.focus),
                                                    ("hopf", options.hopf), ("sweep", options.sweep),
@@ -253,6 +274,8 @@ def main():
                                                    ("chart", options.chart), ("pan", options.pan)) if run)
         if warp:
             summary = f" (CPU, WARP and hardware; WARP {warp} checks)" if options.gpu else f" (CPU and the WARP {warp} checks; no hardware run)"
+        if options.no_debug_layer:
+            summary += " Incomplete evidence without the D3D12 debug layer"
         print("check_core: ok" + summary)
         return 0
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:

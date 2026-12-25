@@ -179,6 +179,7 @@ pub struct RenderBackend<C: CoreAbi> {
     held: Option<RevisionRef>,
     /// ABI 8: the panes of the next frame ([`RenderBackend::set_panes`]); empty for a one-view frame.
     panes: Vec<PaneSpec>,
+    reference_slots: Vec<u64>,
     /// ADR-D02 B17: the shell resolves sticker IDs from its retained reference plans.
     retained_sticker_ids: bool,
 }
@@ -200,6 +201,7 @@ impl<C: CoreAbi> RenderBackend<C> {
             fault: None,
             held: None,
             panes: Vec::new(),
+            reference_slots: Vec::new(),
             retained_sticker_ids: false,
         }
     }
@@ -215,6 +217,49 @@ impl<C: CoreAbi> RenderBackend<C> {
     /// publication generation and camera version. 0 or more than [`PANES_MAX`] panes are refused at the frame.
     pub fn set_panes(&mut self, panes: Vec<PaneSpec>) {
         self.panes = panes;
+        self.reference_slots.clear();
+    }
+
+    /// Bind a reference or the live head (zero) per pane. A reference needs no installed publication.
+    pub fn set_reference_panes(&mut self, panes: Vec<PaneSpec>, slots: Vec<u64>) -> Result<(), Error> {
+        if panes.len() != slots.len() || panes.is_empty() || panes.len() > PANES_MAX as usize {
+            return Err(Error::invalid("expected one binding for each of one to four panes"));
+        }
+        for (pane, slot) in panes.iter().zip(&slots) {
+            if *slot != 0 && (pane.publication_generation != 0 || pane.style != 0 || pane.flags & !PANE_ANTIPODE != 0) {
+                return Err(Error::invalid("a reference cannot bind a live publication, style or preview"));
+            }
+        }
+        self.panes = panes;
+        self.reference_slots = slots;
+        Ok(())
+    }
+
+    pub fn frame_reference(&mut self, frame: u64, pane: u32) -> Result<Sa2ReferenceRow, Error> {
+        self.core.frame_reference(frame, pane).map_err(|status| self.error(status))
+    }
+
+    pub fn poll_pick_reference(&mut self, ticket: PickTicket) -> Result<(Sa2PickRow, Sa2ReferenceRow), Error> {
+        self.core.pick_poll_reference(ticket.0).map_err(|status| self.error(status))
+    }
+
+    /// Upload a snapshot without advancing the adopted head. Release a reservation if preparation fails.
+    pub fn upload_reference(&mut self, bundle: &EngineBundle) -> Result<u64, Error> {
+        validate_engine_bundle(bundle)?;
+        Self::with_image(bundle, |image| {
+            let count = image.pose.map_or(0, |pose| pose.pose_lattice.len() as u32);
+            let slot = self.core.reference_create(count).map_err(|status| self.error(status))?;
+            if let Err(status) = self.core.reference_prepare(slot, image) {
+                let error = self.error(status);
+                let _ = self.core.reference_retire(slot);
+                return Err(error);
+            }
+            Ok(slot)
+        })
+    }
+
+    pub fn retire_reference(&mut self, slot: u64) -> Result<(), Error> {
+        self.core.reference_retire(slot).map_err(|status| self.error(status))
     }
 
     /// ABI 8: each pane's view, view generation and vertex evaluations of a produced composite frame, in pane order.
@@ -395,14 +440,20 @@ impl<C: CoreAbi> RenderBackend<C> {
 
     /// [`RenderBackend::adopt_engine`] of a bundle that [`validate_engine_bundle`] accepted already.
     fn adopt_valid(&mut self, bundle: &EngineBundle) -> Result<u64, Error> {
+        let adopted = Self::with_image(bundle, |image| self.core.engine_adopt(image).map_err(|s| self.error(s)))?;
+        self.held = Some(bundle.revision.clone());
+        Ok(adopted)
+    }
+
+    fn with_image(bundle: &EngineBundle, send: impl FnOnce(&EngineImage<'_>) -> Result<u64, Error>) -> Result<u64, Error> {
         let array = |name: &str| &bundle.arrays.iter().find(|a| a.name == name).expect("validated").array;
         let digest = hex32(&bundle.revision.digest)
             .ok_or_else(|| Error::invalid("the revision digest is not a SHA-256 in hexadecimal"))?;
         let revision = bundle.revision.state;
-        let adopted = match bundle.revision.identity.puzzle {
+        match bundle.revision.identity.puzzle {
             Puzzle::Full => {
                 let labels = array("labels").as_u32();
-                self.core.engine_adopt(&EngineImage { revision, labels: &labels, pose: None, digest })
+                send(&EngineImage { revision, labels: &labels, pose: None, digest })
             }
             Puzzle::Jumbling => {
                 let count = array("pose_lattice").expect("pose_lattice", Elem::I32, &[None])?;
@@ -415,12 +466,9 @@ impl<C: CoreAbi> RenderBackend<C> {
                     (array("pose_index").as_i32(), array("poses").as_f32(), array("pose_lattice").as_i32());
                 let labels: Vec<u32> = (0..SLOTS as u32).collect();
                 let pose = Some(PoseArrays { pose_index: &pose_index, poses: &poses, pose_lattice: &pose_lattice });
-                self.core.engine_adopt(&EngineImage { revision, labels: &labels, pose, digest })
+                send(&EngineImage { revision, labels: &labels, pose, digest })
             }
-        };
-        let adopted = adopted.map_err(|status| self.error(status))?;
-        self.held = Some(bundle.revision.clone());
-        Ok(adopted)
+        }
     }
 
     /// The display times of the frames [`Backend::read_presented`] confirmed since the last call, in frame order;
@@ -710,8 +758,13 @@ impl<C: CoreAbi> Backend for RenderBackend<C> {
             row.preview_base = preview.base;
             row.preview_literal_digest = sha256(preview.literal.as_bytes());
         }
-        let submitted =
-            if panes.is_empty() { self.core.frame_submit(&row) } else { self.core.frame_submit_panes(&row, &panes) };
+        let submitted = if panes.is_empty() {
+            self.core.frame_submit(&row)
+        } else if self.reference_slots.is_empty() {
+            self.core.frame_submit_panes(&row, &panes)
+        } else {
+            self.core.frame_submit_references(&row, &panes, &self.reference_slots)
+        };
         let id = submitted.map_err(|status| self.error(status))?;
         // B17's pick on a composite frame will keep the panes in the record to resolve the pane a point lies in.
         self.frames.push_back(FrameRecord { id, input, dependencies });
