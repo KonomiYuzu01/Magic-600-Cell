@@ -65,7 +65,7 @@ nothing is shortened. (An earlier draft let the driver repeat shown inputs on th
 
 | Measure | Threshold |
 | --- | --- |
-| Factors that the solver's own scripts prepared, of all (counted by the pieces that they bring home, rule 1) | at least 95% |
+| Factors that the solver's own scripts prepared, of all | at least 95% |
 | Commits for the whole solve | at most 900 (about 100 factors each) |
 | Total time of a person, thinking and scripting included | at most 100 hours |
 
@@ -74,17 +74,18 @@ The owner was also offered a stricter set (99%, 200 commits, 40 hours) and a mil
 **How the three numbers are counted (draft).** The integrator's reading, after the design of the checker. Where two readings were possible, the
 stricter one stands.
 
-1. The share is counted in pieces and not in factors. A factor is there to bring pieces home, and the reference brings 176,499 pieces home by
-   88,352 factors, two each. Applied words do not say into how many factors they divide: the shortest one with two readings has 52 turns, and
-   the end of O28 in the reference itself has two. The start state fixes the number of pieces, so nobody can raise it with more work.
-2. The checker replays every step on all stickers and takes no count from the solver. A stretch of the solve ends whenever fewer pieces are away
-   from home than ever before. The pieces gained in it are the scripts' only if every step of the stretch is a script's. One step by hand makes
-   the whole stretch handwork. Work that cancels, and work that is broken and repaired again, earns nothing.
-3. A step is a script's when the whole word lies in the output of a program of the solver's own, and the record ties that run, its output, the
+1. A factor is what the reference counts: one conjugated three-cycle, also one that sets its frames, or one frame correction (a pair, a triple
+   or the end of the buffers). Applied words do not say how many they hold: the shortest one with two readings has 52 turns. The checker therefore
+   does not count factors. It bounds the handwork from above and the whole from below, with numbers that no solver can improve.
+2. The shortest factor has 24 turns, the shortest seed of the reference. A commit by hand of t turns has a part in at most (t - 2) / 24 + 2 factors,
+   rounded down, and a single turn in one. A factor brings at most three pieces home, so 176,499 pieces need at least 58,833 factors. The 95%
+   hold when all commits by hand together reach at most a twentieth of that, 2,941. If they reach more, the answer is "not provable", which is not
+   a pass. That leaves room for 900 direct twists, or for 326 corrections by hand of the average length of 178 turns.
+3. A commit is a script's when its whole word lies in the output of a program of the solver's own, and the record ties that run, its output, the
    preview and the commit together. A fork of a built-in tool counts within the first point of the boundary and is listed apart. A word that
-   was typed, recorded or imported, a partial undo, or a step whose origin is not known, is handwork.
-4. Only the branch that ends at the solved puzzle is counted. Every piece of the start state is counted on it once, so neither discarded script
-   work nor discarded handwork changes the share. The commits and the time of discarded work count in full.
+   was typed, recorded or imported, or whose origin is not known, is handwork.
+4. Every commit counts, those of given-up branches included. Script work that is discarded or cancels itself does not raise the lower bound, so it
+   cannot dilute handwork.
 5. A commit is every new step that the history of moves stores after the start: a batch, a correction, a direct twist, a partial undo, and also
    one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
 6. A direct twist has no preview before it: the input itself names the grip and the turn, and the window shows the state after it. The same holds
