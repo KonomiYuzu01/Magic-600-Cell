@@ -23,7 +23,9 @@ use c600_run::interp::{Host, Request, RowTariff, Sink};
 use c600_run::meter::Outcome;
 use c600_runtime::{run_in_process, Ended, Job, JobOptions};
 use c600_shell_host::panels::layout::{EncodedInk, EncodedRadius, Viewport};
-use c600_shell_host::panels::pick::{hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget};
+use c600_shell_host::panels::pick::{
+    hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
+};
 use c600_shell_host::panels::pose_input::{
     collect_poses, model_identity_digest, replay_word_steps, tree_rows, CancelPhase, PoseBudget, PoseInputRefusal,
     PoseTrace, PoseTreeAnswer, PoseTreeJobs, PoseTreeRequest, TreeData, TreeFactor, ALGORITHM_VERSION,
@@ -109,10 +111,9 @@ fn witness_one_piece_word(s: &Setup, target_distinct: usize) -> (usize, Vec<Twis
 
 /// Shared census scramble loader (`ia-k100-s7102.json`: 277 real twists).
 fn load_census_word(s: &Setup) -> (Vec<Twist>, usize) {
-    let bytes = std::fs::read(
-        repo().join("research/jumbling/restoration/11-scramble-census/runs/round1/ia-k100-s7102.json"),
-    )
-    .expect("ia-k100-s7102.json");
+    let bytes =
+        std::fs::read(repo().join("research/jumbling/restoration/11-scramble-census/runs/round1/ia-k100-s7102.json"))
+            .expect("ia-k100-s7102.json");
     let doc = json::parse(&bytes).expect("json");
     let history = doc.get("history").and_then(Value::as_array).expect("history");
     let moves = doc.get("moves").and_then(Value::as_array).expect("moves");
@@ -306,7 +307,12 @@ fn assert_tree_invariants(s: &Setup, trace: &PoseTrace, tree: &TreeData) {
         }
     }
 
-    fn check_subtree(u: usize, rows: &[c600_shell_host::panels::pose_input::TreeRow], children: &[Vec<usize>], leaves_x: &mut Vec<u64>) -> (String, u64, u64) {
+    fn check_subtree(
+        u: usize,
+        rows: &[c600_shell_host::panels::pose_input::TreeRow],
+        children: &[Vec<usize>],
+        leaves_x: &mut Vec<u64>,
+    ) -> (String, u64, u64) {
         if children[u].is_empty() {
             let x = rows[u].x;
             leaves_x.push(x);
@@ -398,7 +404,8 @@ fn real_state_height_two_and_back_with_branching() {
             dk == 2 && bk == b1 && d12 == 2
         })
         .unwrap();
-    let inv = |idx: usize| (0..cap0.len()).find(|&k| matmul(&cap0[k].matrix, &cap0[idx].matrix) == identity4()).unwrap();
+    let inv =
+        |idx: usize| (0..cap0.len()).find(|&k| matmul(&cap0[k].matrix, &cap0[idx].matrix) == identity4()).unwrap();
     let (j1_inv, j2_inv) = (inv(j1), inv(j2));
     let piece = first_piece_in_cap(&s.ctx, 0);
 
@@ -466,7 +473,9 @@ fn short_one_piece_witness_with_deeper_ancestry_below_last_step() {
     'outer: for i in 0..cands.len() {
         let (ref tw1, h1, b1) = cands[i];
         for (tw2, h2, b2) in &cands[i + 1..] {
-            if *h2 != h1 || *b2 != b1 { continue; }
+            if *h2 != h1 || *b2 != b1 {
+                continue;
+            }
             let (d12, _) = tables.tree_distances(&matmul(&transpose(&tw1.matrix), &tw2.matrix)).unwrap();
             let lca = (h1 + *h2 - d12) / 2;
             if lca >= 1 && lca < h1 - 1 {
@@ -517,7 +526,8 @@ fn ej_starts_7301_and_7303_non_solved_collection() {
         let high_piece = (0..NP)
             .find(|&p| tables.tree_distances(st.pose_matrix(&s.ctx, st.pose_ids()[p])).unwrap().0 == target_h)
             .unwrap();
-        let start_pose_digest = sha256_hex(matrix_compact(st.pose_matrix(&s.ctx, st.pose_ids()[high_piece])).as_bytes());
+        let start_pose_digest =
+            sha256_hex(matrix_compact(st.pose_matrix(&s.ctx, st.pose_ids()[high_piece])).as_bytes());
         let expected_start_digest = st.digest(&s.ctx);
 
         let mut short_word = vec![id_twist.clone()];
@@ -540,7 +550,9 @@ fn ej_starts_7301_and_7303_non_solved_collection() {
         assert_tree_invariants(s, &trace, &tree);
         let (rows, _, _) = tree.drawing();
         assert!(rows[0].is_synthetic() && rows[0].h == 0 && rows[0].visits == 0 && rows[0].piece.is_empty());
-        assert!(rows.iter().any(|r| r.h == target_h as u64 && r.pose_digest.as_deref() == Some(start_pose_digest.as_str())));
+        assert!(rows
+            .iter()
+            .any(|r| r.h == target_h as u64 && r.pose_digest.as_deref() == Some(start_pose_digest.as_str())));
     }
 }
 
@@ -555,9 +567,8 @@ fn real_state_census_scramble_reaching_height_four() {
     for twist in &word[..hist_len] {
         assert_eq!(st.apply(&s.ctx, twist, None, &[]).unwrap().status, Status::Admissible);
     }
-    let piece = (0..NP)
-        .find(|&p| tables.tree_distances(st.pose_matrix(&s.ctx, st.pose_ids()[p])).unwrap().0 == 4)
-        .unwrap();
+    let piece =
+        (0..NP).find(|&p| tables.tree_distances(st.pose_matrix(&s.ctx, st.pose_ids()[p])).unwrap().0 == 4).unwrap();
     let trace = collect_poses(&s.ctx, piece, &word, &solved, PoseBudget::unlimited()).unwrap();
     assert!(trace.coverage().complete && trace.coverage().admitted_steps == 277);
     for factor in [TreeFactor::Left, TreeFactor::Right] {
@@ -597,8 +608,12 @@ fn both_factors_on_ib_and_s4_fixtures() {
         let right = tree_rows(&s.ctx, &trace, TreeFactor::Right, PoseBudget::unlimited()).unwrap();
         assert_tree_invariants(s, &trace, &left);
         assert_tree_invariants(s, &trace, &right);
-        if want_left_pos { assert!(left.drawing().0.iter().any(|r| r.h > 0)); }
-        if want_right_pos { assert!(right.drawing().0.iter().any(|r| r.h > 0)); }
+        if want_left_pos {
+            assert!(left.drawing().0.iter().any(|r| r.h > 0));
+        }
+        if want_right_pos {
+            assert!(right.drawing().0.iter().any(|r| r.h > 0));
+        }
     }
 }
 
@@ -608,7 +623,8 @@ fn coincident_poses_and_pose_order_invariance() {
     let solved = State::new(Some(s.menu_ia.clone()));
     let cap0 = s.menu_ia.for_cap(&s.ctx, 0).unwrap();
     let retained = (1..cap0.len()).find(|&i| cap0[i].kidx.is_some() && *cap0[i].matrix != identity4()).unwrap();
-    let retained_inv = (0..cap0.len()).find(|&k| matmul(&cap0[k].matrix, &cap0[retained].matrix) == identity4()).unwrap();
+    let retained_inv =
+        (0..cap0.len()).find(|&k| matmul(&cap0[k].matrix, &cap0[retained].matrix) == identity4()).unwrap();
     let j1 = (0..cap0.len()).find(|&i| cap0[i].kidx.is_none()).unwrap();
     let j1_inv = (0..cap0.len()).find(|&k| matmul(&cap0[k].matrix, &cap0[j1].matrix) == identity4()).unwrap();
     let piece = first_piece_in_cap(&s.ctx, 0);
@@ -628,7 +644,13 @@ fn coincident_poses_and_pose_order_invariance() {
     assert!(by_h0[0].pose_digest < by_h0[1].pose_digest && by_h2[0].pose_digest < by_h2[1].pose_digest);
 
     // Genuine replay visiting the same 4 poses in a different discovery order produces identical tree structure/order!
-    let word2 = vec![cap0[retained].clone(), cap0[j1].clone(), cap0[j1_inv].clone(), cap0[retained_inv].clone(), cap0[j1].clone()];
+    let word2 = vec![
+        cap0[retained].clone(),
+        cap0[j1].clone(),
+        cap0[j1_inv].clone(),
+        cap0[retained_inv].clone(),
+        cap0[j1].clone(),
+    ];
     let trace2 = collect_poses(&s.ctx, piece, &word2, &solved, PoseBudget::unlimited()).unwrap();
     assert_eq!(trace2.poses().len(), 4);
     assert_ne!(trace1.poses()[1].digest, trace2.poses()[1].digest, "different discovery order");
@@ -653,7 +675,8 @@ fn refused_prefix_stops_early_and_never_matches_completed_word() {
     let mut after1 = solved.clone();
     assert_eq!(after1.apply(&s.ctx, &cap0[j1], None, &[]).unwrap().status, Status::Admissible);
     let grips: Vec<usize> = (0..c600_jumble::model::POLES).collect();
-    let blocked_cap = after1.survey(&s.ctx, &grips, None).unwrap().iter().position(|&st| st == Status::Blocked).unwrap();
+    let blocked_cap =
+        after1.survey(&s.ctx, &grips, None).unwrap().iter().position(|&st| st == Status::Blocked).unwrap();
     let blocked_twist = ia_twist(s, blocked_cap, 1);
 
     let complete_trace = collect_poses(&s.ctx, piece, &[cap0[j1].clone()], &solved, PoseBudget::unlimited()).unwrap();
@@ -678,7 +701,10 @@ fn refused_prefix_stops_early_and_never_matches_completed_word() {
     assert_ne!(c_bytes, r_bytes);
 
     assert!(complete_tree.height_record_value().is_ok());
-    assert!(matches!(refused_tree.height_record_value(), Err(PoseInputRefusal::IncompleteCoverage { word_len: 3, admitted_steps: 1, .. })));
+    assert!(matches!(
+        refused_tree.height_record_value(),
+        Err(PoseInputRefusal::IncompleteCoverage { word_len: 3, admitted_steps: 1, .. })
+    ));
     let c_partial = decode(&complete_tree.partial_height_record_value().unwrap()).unwrap();
     let r_partial = decode(&refused_tree.partial_height_record_value().unwrap()).unwrap();
     assert_ne!(c_partial.record_digest(), r_partial.record_digest());
@@ -703,8 +729,14 @@ fn unchecked_twists_are_validated_lazily_on_reach() {
     let piece = first_piece_in_cap(&s.ctx, 0);
 
     let bad_grip = Twist { grip: 600, matrix: Arc::new(identity4()), kidx: Some(0) };
-    assert!(matches!(collect_poses(&s.ctx, piece, &[bad_grip.clone()], &free_solved, PoseBudget::unlimited()), Err(PoseInputRefusal::InvalidTwist { step_index: 0, .. })));
-    assert!(matches!(collect_poses(&s.ctx, piece, &[bad_grip.clone()], &menu_solved, PoseBudget::unlimited()), Err(PoseInputRefusal::InvalidTwist { step_index: 0, .. })));
+    assert!(matches!(
+        collect_poses(&s.ctx, piece, &[bad_grip.clone()], &free_solved, PoseBudget::unlimited()),
+        Err(PoseInputRefusal::InvalidTwist { step_index: 0, .. })
+    ));
+    assert!(matches!(
+        collect_poses(&s.ctx, piece, &[bad_grip.clone()], &menu_solved, PoseBudget::unlimited()),
+        Err(PoseInputRefusal::InvalidTwist { step_index: 0, .. })
+    ));
 
     for bad in [
         Twist { grip: 0, matrix: Arc::new(identity4()), kidx: Some(7200) },
@@ -712,7 +744,10 @@ fn unchecked_twists_are_validated_lazily_on_reach() {
         Twist { grip: 0, matrix: Arc::new(identity4()), kidx: None },
         Twist { grip: 0, matrix: cap0[j1].matrix.clone(), kidx: Some(0) },
     ] {
-        assert!(matches!(collect_poses(&s.ctx, piece, &[bad], &free_solved, PoseBudget::unlimited()), Err(PoseInputRefusal::InvalidTwist { step_index: 0, .. })));
+        assert!(matches!(
+            collect_poses(&s.ctx, piece, &[bad], &free_solved, PoseBudget::unlimited()),
+            Err(PoseInputRefusal::InvalidTwist { step_index: 0, .. })
+        ));
     }
 
     let omega = [Q5::int(2), Q5::int(0), Q5::int(0)];
@@ -742,37 +777,95 @@ fn cooperative_cancellation_and_host_job_slot() {
     let word = vec![cap0[j1].clone(), cap0[j1_inv].clone(), cap0[j2].clone()];
 
     let flag = AtomicBool::new(true);
-    assert!(matches!(collect_poses(&s.ctx, piece, &word, &solved, PoseBudget::with_cancel(&flag)), Err(PoseInputRefusal::Cancelled { phase: CancelPhase::CollectPrefixes, completed: 0 })));
-    assert!(matches!(collect_poses(&s.ctx, piece, &word, &solved, PoseBudget { eval_budget: None, cancel: None, cancel_after: Some(1) }), Err(PoseInputRefusal::Cancelled { phase: CancelPhase::CollectPrefixes, completed: 1 })));
+    assert!(matches!(
+        collect_poses(&s.ctx, piece, &word, &solved, PoseBudget::with_cancel(&flag)),
+        Err(PoseInputRefusal::Cancelled { phase: CancelPhase::CollectPrefixes, completed: 0 })
+    ));
+    assert!(matches!(
+        collect_poses(
+            &s.ctx,
+            piece,
+            &word,
+            &solved,
+            PoseBudget { eval_budget: None, cancel: None, cancel_after: Some(1) }
+        ),
+        Err(PoseInputRefusal::Cancelled { phase: CancelPhase::CollectPrefixes, completed: 1 })
+    ));
 
     let trace = collect_poses(&s.ctx, piece, &word, &solved, PoseBudget::unlimited()).unwrap();
-    assert!(matches!(tree_rows(&s.ctx, &trace, TreeFactor::Left, PoseBudget { eval_budget: None, cancel: None, cancel_after: Some(1) }), Err(PoseInputRefusal::Cancelled { phase: CancelPhase::ObservePoses, completed: 1 })));
+    assert!(matches!(
+        tree_rows(
+            &s.ctx,
+            &trace,
+            TreeFactor::Left,
+            PoseBudget { eval_budget: None, cancel: None, cancel_after: Some(1) }
+        ),
+        Err(PoseInputRefusal::Cancelled { phase: CancelPhase::ObservePoses, completed: 1 })
+    ));
 
     let tables = observe::tables(&s.ctx).unwrap();
     let (_, _, b1, _) = tables.tree_facts(&cap0[j1].matrix).unwrap();
-    let j2_same = *jumble.iter().find(|&&k| {
-        let (dk, _, bk, _) = tables.tree_facts(&cap0[k].matrix).unwrap();
-        let (d12, _) = tables.tree_distances(&matmul(&transpose(&cap0[j1].matrix), &cap0[k].matrix)).unwrap();
-        dk == 2 && bk == b1 && d12 == 2
-    }).unwrap();
-    let sb_trace = collect_poses(&s.ctx, piece, &[cap0[j1].clone(), cap0[j1_inv].clone(), cap0[j2_same].clone()], &solved, PoseBudget::unlimited()).unwrap();
+    let j2_same = *jumble
+        .iter()
+        .find(|&&k| {
+            let (dk, _, bk, _) = tables.tree_facts(&cap0[k].matrix).unwrap();
+            let (d12, _) = tables.tree_distances(&matmul(&transpose(&cap0[j1].matrix), &cap0[k].matrix)).unwrap();
+            dk == 2 && bk == b1 && d12 == 2
+        })
+        .unwrap();
+    let sb_trace = collect_poses(
+        &s.ctx,
+        piece,
+        &[cap0[j1].clone(), cap0[j1_inv].clone(), cap0[j2_same].clone()],
+        &solved,
+        PoseBudget::unlimited(),
+    )
+    .unwrap();
     let cutoff = sb_trace.poses().len() as u64;
     assert!(matches!(
-        tree_rows(&s.ctx, &sb_trace, TreeFactor::Left, PoseBudget { eval_budget: None, cancel: None, cancel_after: Some(cutoff) }),
+        tree_rows(
+            &s.ctx,
+            &sb_trace,
+            TreeFactor::Left,
+            PoseBudget { eval_budget: None, cancel: None, cancel_after: Some(cutoff) }
+        ),
         Err(PoseInputRefusal::Cancelled { phase: CancelPhase::PairwiseDistances, completed: 0 })
     ));
 
     let mut st1 = solved.clone();
     assert_eq!(st1.apply(&s.ctx, &cap0[j1], None, &[]).unwrap().status, Status::Admissible);
-    let budgeted = collect_poses(&s.ctx, piece, &[ia_twist(s, 1, 1)], &st1, PoseBudget { eval_budget: Some(1), cancel: None, cancel_after: None }).unwrap();
+    let budgeted = collect_poses(
+        &s.ctx,
+        piece,
+        &[ia_twist(s, 1, 1)],
+        &st1,
+        PoseBudget { eval_budget: Some(1), cancel: None, cancel_after: None },
+    )
+    .unwrap();
     assert_eq!(budgeted.coverage().stopped_at.as_ref().unwrap().status, Status::Uncertain);
 
     // Rule 7: PoseTreeJobs replaces waiting request, caps live jobs at <=2, and delivers only latest epoch.
     let jobs = PoseTreeJobs::new(Arc::clone(&s.ctx));
     assert_eq!(jobs.owner(), c600_shell_host::results::M6H_JOB_RESEARCH);
     let t0 = Instant::now();
-    let e1 = jobs.submit(PoseTreeRequest { piece: 0, word: vec![ia_twist(s, 0, 0); 2000].into(), start: solved.clone(), factor: TreeFactor::Left, eval_budget: None }).unwrap();
-    let e2 = jobs.submit(PoseTreeRequest { piece, word: Arc::from(vec![cap0[j1].clone()]), start: solved, factor: TreeFactor::Left, eval_budget: None }).unwrap();
+    let e1 = jobs
+        .submit(PoseTreeRequest {
+            piece: 0,
+            word: vec![ia_twist(s, 0, 0); 2000].into(),
+            start: solved.clone(),
+            factor: TreeFactor::Left,
+            eval_budget: None,
+        })
+        .unwrap();
+    let e2 = jobs
+        .submit(PoseTreeRequest {
+            piece,
+            word: Arc::from(vec![cap0[j1].clone()]),
+            start: solved,
+            factor: TreeFactor::Left,
+            eval_budget: None,
+        })
+        .unwrap();
     assert!(t0.elapsed() < Duration::from_millis(200));
     assert!(e2 > e1 && jobs.jobs().len() <= 2);
     let deadline = Instant::now() + Duration::from_secs(15);
@@ -799,9 +892,13 @@ fn bounds_and_invalid_inputs_return_typed_refusals() {
     let s = setup();
     let solved = State::new(Some(s.menu_ia.clone()));
     let id_twist = ia_twist(s, 0, 0);
-    assert_eq!(collect_poses(&s.ctx, NP, &[], &solved, PoseBudget::unlimited()), Err(PoseInputRefusal::InvalidPiece { piece: NP, max: NP - 1 }));
+    assert_eq!(
+        collect_poses(&s.ctx, NP, &[], &solved, PoseBudget::unlimited()),
+        Err(PoseInputRefusal::InvalidPiece { piece: NP, max: NP - 1 })
+    );
 
-    let ok_trace = collect_poses(&s.ctx, 0, &vec![id_twist.clone(); MAX_PREFIXES - 1], &solved, PoseBudget::unlimited()).unwrap();
+    let ok_trace =
+        collect_poses(&s.ctx, 0, &vec![id_twist.clone(); MAX_PREFIXES - 1], &solved, PoseBudget::unlimited()).unwrap();
     assert_eq!(ok_trace.coverage().visited_prefixes, MAX_PREFIXES);
     assert_eq!(
         collect_poses(&s.ctx, 0, &vec![id_twist; MAX_PREFIXES], &solved, PoseBudget::unlimited()),
@@ -810,7 +907,9 @@ fn bounds_and_invalid_inputs_return_typed_refusals() {
 
     let (piece0, stream_word) = witness_one_piece_word(s, MAX_DISTINCT_POSES + 1);
     assert_eq!(stream_word.len(), MAX_DISTINCT_POSES);
-    let at_limit = collect_poses(&s.ctx, piece0, &stream_word[..MAX_DISTINCT_POSES - 1], &solved, PoseBudget::unlimited()).unwrap();
+    let at_limit =
+        collect_poses(&s.ctx, piece0, &stream_word[..MAX_DISTINCT_POSES - 1], &solved, PoseBudget::unlimited())
+            .unwrap();
     assert_eq!(at_limit.poses().len(), MAX_DISTINCT_POSES);
     let tree_at_limit = tree_rows(&s.ctx, &at_limit, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
     assert_eq!(tree_at_limit.costs().distinct_poses, MAX_DISTINCT_POSES);
@@ -818,7 +917,11 @@ fn bounds_and_invalid_inputs_return_typed_refusals() {
 
     assert_eq!(
         collect_poses(&s.ctx, piece0, &stream_word, &solved, PoseBudget::unlimited()),
-        Err(PoseInputRefusal::DistinctPoseLimitExceeded { limit: MAX_DISTINCT_POSES, prefix_index: MAX_DISTINCT_POSES, distinct_seen: MAX_DISTINCT_POSES + 1 })
+        Err(PoseInputRefusal::DistinctPoseLimitExceeded {
+            limit: MAX_DISTINCT_POSES,
+            prefix_index: MAX_DISTINCT_POSES,
+            distinct_seen: MAX_DISTINCT_POSES + 1
+        })
     );
 }
 
@@ -834,8 +937,16 @@ fn v1c_03_incomplete_tree_frontier_is_visible_and_pickable_at_last_complete_pose
     let mut after1 = solved.clone();
     assert_eq!(after1.apply(&s.ctx, &cap0[j1], None, &[]).unwrap().status, Status::Admissible);
     let grips: Vec<usize> = (0..c600_jumble::model::POLES).collect();
-    let blocked_cap = after1.survey(&s.ctx, &grips, None).unwrap().iter().position(|&st| st == Status::Blocked).unwrap();
-    let trace = collect_poses(&s.ctx, piece, &[cap0[j1].clone(), ia_twist(s, blocked_cap, 1)], &solved, PoseBudget::unlimited()).unwrap();
+    let blocked_cap =
+        after1.survey(&s.ctx, &grips, None).unwrap().iter().position(|&st| st == Status::Blocked).unwrap();
+    let trace = collect_poses(
+        &s.ctx,
+        piece,
+        &[cap0[j1].clone(), ia_twist(s, blocked_cap, 1)],
+        &solved,
+        PoseBudget::unlimited(),
+    )
+    .unwrap();
     let tree = tree_rows(&s.ctx, &trace, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
     let (rows, _, cov) = tree.drawing();
     assert!(!cov.complete);
@@ -852,8 +963,16 @@ fn v1c_03_incomplete_tree_frontier_is_visible_and_pickable_at_last_complete_pose
     assert_eq!(pub_view.layout().marks()[frontier_idx].encoding.radius, EncodedRadius::Missing);
 
     let binding = PickBinding {
-        device_epoch: 1, surface: 1, surface_generation: 1, view: ViewId(1), view_generation: 1,
-        publication_generation: 1, viewport: (800, 600), camera: 1, visibility: 1, interaction: 1,
+        device_epoch: 1,
+        surface: 1,
+        surface_generation: 1,
+        view: ViewId(1),
+        view_generation: 1,
+        publication_generation: 1,
+        viewport: (800, 600),
+        camera: 1,
+        visibility: 1,
+        interaction: 1,
         dependencies: pub_view.validated().dependencies.clone(),
     };
     let stamp = PickStamp::from_binding(&pub_view, &binding);
@@ -886,10 +1005,25 @@ export view draw(
 "#;
     struct CapHost(Vec<c600_run::value::Value>);
     impl Host for CapHost {
-        fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> { Err(c600_run::meter::code::NOT_GRANTED) }
-        fn perform(&mut self, _: &Request) -> Result<c600_run::value::Value, &'static str> { Err(c600_run::meter::code::NOT_GRANTED) }
-        fn sink(&mut self, sink: &Sink, value: &c600_run::value::Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
-            if matches!(sink, Sink::View) { self.0.push(value.clone()); Ok(()) } else { Err(c600_run::meter::code::NOT_GRANTED) }
+        fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> {
+            Err(c600_run::meter::code::NOT_GRANTED)
+        }
+        fn perform(&mut self, _: &Request) -> Result<c600_run::value::Value, &'static str> {
+            Err(c600_run::meter::code::NOT_GRANTED)
+        }
+        fn sink(
+            &mut self,
+            sink: &Sink,
+            value: &c600_run::value::Value,
+            _: &[u8],
+            _: Option<&c600_run::step::Operation>,
+        ) -> Result<(), &'static str> {
+            if matches!(sink, Sink::View) {
+                self.0.push(value.clone());
+                Ok(())
+            } else {
+                Err(c600_run::meter::code::NOT_GRANTED)
+            }
         }
     }
     let args = tree.draw_args();
@@ -947,7 +1081,8 @@ fn v1c_06_run_record_binds_actual_publication_and_replays_word_steps() {
     let free = State::new(None);
     let trace_free = collect_poses(&s.ctx, piece, &[cayley.clone()], &free, PoseBudget::unlimited()).unwrap();
     let tree_free = tree_rows(&s.ctx, &trace_free, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
-    let (pub_free, rec_free) = tree_free.publish(ViewId(1), &s.display_base, &s.display_ctx, vp, &origin, false).unwrap();
+    let (pub_free, rec_free) =
+        tree_free.publish(ViewId(1), &s.display_base, &s.display_ctx, vp, &origin, false).unwrap();
     assert_eq!(rec_free.get("record_digest").and_then(Value::as_str), Some(pub_free.record_digest()));
     assert_eq!(rec_free.get("end_digest").and_then(Value::as_str), Some(trace_free.end_digest()));
 
@@ -978,7 +1113,8 @@ fn v1c_07_provenance_loop_checks_cancel_and_slot_drop_does_not_wait() {
     let cap0 = s.menu_ia.for_cap(&s.ctx, 0).unwrap();
     let j1 = (0..cap0.len()).find(|&i| cap0[i].kidx.is_none()).unwrap();
     let j1_inv = (0..cap0.len()).find(|&k| matmul(&cap0[k].matrix, &cap0[j1].matrix) == identity4()).unwrap();
-    let heavy_word: Arc<[Twist]> = (0..400).map(|i| if i % 2 == 0 { cap0[j1].clone() } else { cap0[j1_inv].clone() }).collect();
+    let heavy_word: Arc<[Twist]> =
+        (0..400).map(|i| if i % 2 == 0 { cap0[j1].clone() } else { cap0[j1_inv].clone() }).collect();
 
     // 1. Burst submit 20 requests without polling: latest-wins slot produces <= 1 answer.
     let jobs = PoseTreeJobs::new(Arc::clone(&s.ctx));
@@ -1014,7 +1150,13 @@ fn v1c_07_provenance_loop_checks_cancel_and_slot_drop_does_not_wait() {
     // 2. Dropping while running a heavy word returns immediately without joining.
     let jobs2 = PoseTreeJobs::new(Arc::clone(&s.ctx));
     let _ = jobs2
-        .submit(PoseTreeRequest { piece: 0, word: heavy_word, start: solved, factor: TreeFactor::Left, eval_budget: None })
+        .submit(PoseTreeRequest {
+            piece: 0,
+            word: heavy_word,
+            start: solved,
+            factor: TreeFactor::Left,
+            eval_budget: None,
+        })
         .unwrap();
     std::thread::sleep(Duration::from_millis(15));
     let t0 = Instant::now();
@@ -1057,7 +1199,14 @@ fn benchmark_256_real_poses() {
     let cen_tree_ms = t_c_t.elapsed().as_secs_f64() * 1000.0;
 
     let bigint_bytes = |m: &Mat4| -> usize {
-        m.iter().flatten().map(|q| (q.a().bits() as usize).div_ceil(8) + (q.b().bits() as usize).div_ceil(8) + (q.d().bits() as usize).div_ceil(8)).sum()
+        m.iter()
+            .flatten()
+            .map(|q| {
+                (q.a().bits() as usize).div_ceil(8)
+                    + (q.b().bits() as usize).div_ceil(8)
+                    + (q.d().bits() as usize).div_ceil(8)
+            })
+            .sum()
     };
     let word_bytes = |steps: &[c600_shell_host::panels::pose_input::WordStep]| -> usize {
         steps.len() * std::mem::size_of::<c600_shell_host::panels::pose_input::WordStep>()
@@ -1065,13 +1214,20 @@ fn benchmark_256_real_poses() {
     };
     let retained_trace_bytes = std::mem::size_of::<PoseTrace>()
         + w256_trace.poses().len() * std::mem::size_of::<c600_shell_host::panels::pose_input::CollectedPose>()
-        + w256_trace.poses().iter().map(|p| p.digest.len() + p.visits.len() * std::mem::size_of::<usize>() + bigint_bytes(&p.matrix)).sum::<usize>()
+        + w256_trace
+            .poses()
+            .iter()
+            .map(|p| p.digest.len() + p.visits.len() * std::mem::size_of::<usize>() + bigint_bytes(&p.matrix))
+            .sum::<usize>()
         + w256_trace.visit_sequence().len() * std::mem::size_of::<usize>()
         + word_bytes(w256_trace.word());
     let (wrows, wedges, _) = w256_tree.drawing();
     let retained_tree_bytes = std::mem::size_of::<TreeData>()
         + wrows.len() * std::mem::size_of::<c600_shell_host::panels::pose_input::TreeRow>()
-        + wrows.iter().map(|r| r.name.len() + r.piece.len() * 4 + r.pose_digest.as_ref().map_or(0, String::len)).sum::<usize>()
+        + wrows
+            .iter()
+            .map(|r| r.name.len() + r.piece.len() * 4 + r.pose_digest.as_ref().map_or(0, String::len))
+            .sum::<usize>()
         + wedges.len() * std::mem::size_of::<[usize; 2]>()
         + w256_tree.pose_digests().iter().map(String::len).sum::<usize>()
         + w256_tree.pose_visits().iter().map(|v| v.len() * std::mem::size_of::<usize>()).sum::<usize>()

@@ -30,8 +30,12 @@ pub struct PixelPoint {
 }
 
 impl PixelPoint {
-    pub fn new(x: ExactNumber, y: ExactNumber) -> PixelPoint { PixelPoint { x, y } }
-    pub fn from_px(x: i64, y: i64) -> PixelPoint { PixelPoint { x: ExactNumber::from_i64(x), y: ExactNumber::from_i64(y) } }
+    pub fn new(x: ExactNumber, y: ExactNumber) -> PixelPoint {
+        PixelPoint { x, y }
+    }
+    pub fn from_px(x: i64, y: i64) -> PixelPoint {
+        PixelPoint { x: ExactNumber::from_i64(x), y: ExactNumber::from_i64(y) }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,13 +232,17 @@ pub fn hit_test(
             for (idx, mark) in view.layout.marks.iter().enumerate() {
                 let (Some((rr, rc)), Some([mx, my])) =
                     (mark.cap_cell, view.layout.exact_marks.get(idx).and_then(Option::as_ref))
-                else { continue };
+                else {
+                    continue;
+                };
                 let (Some(x_lo), Some(x_hi), Some(y_lo), Some(y_hi)) = (
                     mul(&Value::int(rc as i64), &grid.scale).and_then(|v| add(&grid.x_origin, &v)),
                     mul(&Value::int((rc + 1) as i64), &grid.scale).and_then(|v| add(&grid.x_origin, &v)),
                     mul(&Value::int((CAP_ROWS - 1 - rr) as i64), &grid.scale).and_then(|v| add(&grid.y_origin, &v)),
                     mul(&Value::int((CAP_ROWS - rr) as i64), &grid.scale).and_then(|v| add(&grid.y_origin, &v)),
-                ) else { continue };
+                ) else {
+                    continue;
+                };
                 if in_band(px, &x_lo, &x_hi, r, zero_r, true, rc + 1 == CAP_COLS)
                     && in_band(py, &y_lo, &y_hi, r, zero_r, rr + 1 == CAP_ROWS, true)
                 {
@@ -257,7 +265,9 @@ pub fn hit_test(
                 let (Some(y_hi), Some(y_lo)) = (
                     mul(&Value::int(i as i64), step).and_then(|o| exact_sub(&top, &o)),
                     mul(&Value::int((i + 1) as i64), step).and_then(|o| exact_sub(&top, &o)),
-                ) else { continue };
+                ) else {
+                    continue;
+                };
                 if in_band(py, &y_lo, &y_hi, r, zero_r, i + 1 == n, true) {
                     if let Some(dy) = exact_sub(py, my).and_then(|d| mul(&d, &d)) {
                         matches.push((dy, mark.row));
@@ -305,7 +315,10 @@ pub fn resolve_selection(
     current_source: Option<&[u8]>,
 ) -> SelectionOutcome {
     if let Some(field) = hit.stamp.differs(current) {
-        return SelectionOutcome::Stale { reason: format!("selection refused: `{field}` changed since pick dispatch"), field };
+        return SelectionOutcome::Stale {
+            reason: format!("selection refused: `{field}` changed since pick dispatch"),
+            field,
+        };
     }
     if let Some((field, reason)) = check_publication_stamp(view, &hit.stamp) {
         return SelectionOutcome::Stale { field, reason };
@@ -325,7 +338,10 @@ pub fn resolve_selection(
             return SelectionOutcome::Stale { field: "plan".into(), reason: "publication has no plan".into() };
         };
         let Some(map) = view.publication.maps.iter().find(|m| m.map == plan.source_map) else {
-            return SelectionOutcome::Stale { field: "map".into(), reason: "publication has no matching source map".into() };
+            return SelectionOutcome::Stale {
+                field: "map".into(),
+                reason: "publication has no matching source map".into(),
+            };
         };
         let Some(instance) = plan.instances.iter().find(|i| i.instance == inst_id) else {
             return SelectionOutcome::None { reason: format!("instance {} is not in the installed plan", inst_id.0) };
@@ -337,11 +353,18 @@ pub fn resolve_selection(
             return SelectionOutcome::None { reason: format!("instance {} missing from source map", inst_id.0) };
         };
         if entry.object != instance.object {
-            return SelectionOutcome::Stale { field: "map".into(), reason: "source map object disagrees with instance".into() };
+            return SelectionOutcome::Stale {
+                field: "map".into(),
+                reason: "source map object disagrees with instance".into(),
+            };
         }
         match &entry.object {
-            ObjectId::Cap(cap) if *cap >= MAX_CAPS => return SelectionOutcome::None { reason: format!("cap {cap} out of range") },
-            ObjectId::Piece(p) if *p >= MAX_PIECES => return SelectionOutcome::None { reason: format!("piece {p} out of range") },
+            ObjectId::Cap(cap) if *cap >= MAX_CAPS => {
+                return SelectionOutcome::None { reason: format!("cap {cap} out of range") }
+            }
+            ObjectId::Piece(p) if *p >= MAX_PIECES => {
+                return SelectionOutcome::None { reason: format!("piece {p} out of range") }
+            }
             _ => {}
         }
         (SelectionTarget::PuzzleObject(entry.object.clone()), entry.source.clone())

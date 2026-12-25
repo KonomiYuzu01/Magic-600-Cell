@@ -26,8 +26,8 @@ use c600_shell_host::panels::pick::{
     hit_test, resolve_selection, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::publication::{
-    build_publication, reconstruct_from_publication, PublicationInputs, SourceAttribution, SourceOrigin, ViewPublication,
-    DISPLAY_LIMIT_MESSAGE, MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
+    build_publication, reconstruct_from_publication, PublicationInputs, SourceAttribution, SourceOrigin,
+    ViewPublication, DISPLAY_LIMIT_MESSAGE, MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
 };
 use c600_shell_host::panels::record::{
     chart_token_table, decode, record_value, resolve_columns, validate, ExactNumber, RefusalKind, ResolvedColumns,
@@ -390,7 +390,9 @@ fn metadata_bounds_preflight_budget_and_shared_hit_stamp() {
     )
     .unwrap();
     let stamp = stamp_for(&overlap_pub, (400, 400));
-    let HitResult::Hits(hits) = hit_test(&overlap_pub, &stamp, &stamp, &PixelPoint::from_px(200, 200), &ExactNumber::from_i64(0)) else {
+    let HitResult::Hits(hits) =
+        hit_test(&overlap_pub, &stamp, &stamp, &PixelPoint::from_px(200, 200), &ExactNumber::from_i64(0))
+    else {
         panic!("expected 100 overlapping hits");
     };
     assert_eq!(hits.len(), 100);
@@ -810,7 +812,8 @@ fn exact_hit_testing_boundaries_rectangular_viewport_and_ties() {
     for col in 1..CAP_COLS {
         // Exact boundary x = 17 + col * 111 / 5 = (85 + 111 * col) / 5.
         let bx = exact_rat(&(85 + 111 * col).to_string(), "5");
-        let HitResult::Hits(hits) = hit_test(&cap_pub, &cap_stamp, &cap_stamp, &PixelPoint::new(bx, mid_y.clone()), &r0)
+        let HitResult::Hits(hits) =
+            hit_test(&cap_pub, &cap_stamp, &cap_stamp, &PixelPoint::new(bx, mid_y.clone()), &r0)
         else {
             panic!("cap vertical internal boundary col={col} left a hole!");
         };
@@ -820,7 +823,8 @@ fn exact_hit_testing_boundaries_rectangular_viewport_and_ties() {
     for row_idx in 1..CAP_ROWS {
         // Exact boundary y = 28 + row_idx * 111 / 5 = (140 + 111 * row_idx) / 5.
         let by = exact_rat(&(140 + 111 * row_idx).to_string(), "5");
-        let HitResult::Hits(hits) = hit_test(&cap_pub, &cap_stamp, &cap_stamp, &PixelPoint::new(mid_x.clone(), by), &r0)
+        let HitResult::Hits(hits) =
+            hit_test(&cap_pub, &cap_stamp, &cap_stamp, &PixelPoint::new(mid_x.clone(), by), &r0)
         else {
             panic!("cap horizontal internal boundary row={row_idx} left a hole!");
         };
@@ -930,17 +934,44 @@ fn exact_hit_testing_boundaries_rectangular_viewport_and_ties() {
     let single_stamp = stamp_for(&single_pub, (1000, 200));
     // Mark sits at exact centre (500, 100) with default mark radius = 2 px. With radius_px = 3, total radius = 5 px!
     let r3 = ExactNumber::from_i64(3);
-    assert!(matches!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(505, 100), &r3), HitResult::Hits(_)));
-    assert!(matches!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 105), &r3), HitResult::Hits(_)));
-    assert!(matches!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(503, 104), &r3), HitResult::Hits(_)));
-    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(506, 100), &r3), HitResult::Miss);
-    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 106), &r3), HitResult::Miss);
+    assert!(matches!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(505, 100), &r3),
+        HitResult::Hits(_)
+    ));
+    assert!(matches!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 105), &r3),
+        HitResult::Hits(_)
+    ));
+    assert!(matches!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(503, 104), &r3),
+        HitResult::Hits(_)
+    ));
+    assert_eq!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(506, 100), &r3),
+        HitResult::Miss
+    );
+    assert_eq!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 106), &r3),
+        HitResult::Miss
+    );
     // Outside panel rejected even with huge radius!
     let r500 = ExactNumber::from_i64(500);
-    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(-1, 100), &r500), HitResult::Miss);
-    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(1001, 100), &r500), HitResult::Miss);
-    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, -1), &r500), HitResult::Miss);
-    assert_eq!(hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 201), &r500), HitResult::Miss);
+    assert_eq!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(-1, 100), &r500),
+        HitResult::Miss
+    );
+    assert_eq!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(1001, 100), &r500),
+        HitResult::Miss
+    );
+    assert_eq!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, -1), &r500),
+        HitResult::Miss
+    );
+    assert_eq!(
+        hit_test(&single_pub, &single_stamp, &single_stamp, &PixelPoint::from_px(500, 201), &r500),
+        HitResult::Miss
+    );
 
     // Exact equal-distance tie between row 0 at x=10 and row 1 at x=990, queried at midpoint x=500 (distance 490 px each):
     let xy_pub = build_publication(
@@ -954,8 +985,7 @@ fn exact_hit_testing_boundaries_rectangular_viewport_and_ties() {
     )
     .unwrap();
     let xy_stamp = stamp_for(&xy_pub, (1000, 200));
-    let HitResult::Hits(tie_hits) =
-        hit_test(&xy_pub, &xy_stamp, &xy_stamp, &PixelPoint::from_px(500, 100), &r500)
+    let HitResult::Hits(tie_hits) = hit_test(&xy_pub, &xy_stamp, &xy_stamp, &PixelPoint::from_px(500, 100), &r500)
     else {
         panic!("expected both marks at equal distance");
     };
@@ -988,7 +1018,13 @@ export view draw(flag: Bool) -> Unit effects [view] {
         fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
             Err(c600_run::meter::code::NOT_GRANTED)
         }
-        fn sink(&mut self, sink: &Sink, value: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        fn sink(
+            &mut self,
+            sink: &Sink,
+            value: &Value,
+            _: &[u8],
+            _: Option<&c600_run::step::Operation>,
+        ) -> Result<(), &'static str> {
             if matches!(sink, Sink::View) {
                 self.published.push(value.clone());
                 Ok(())
@@ -1036,18 +1072,14 @@ export view draw(flag: Bool) -> Unit effects [view] {
     assert_eq!(static_origin.attribution(), SourceAttribution::DeclarationFallback);
     assert_eq!(
         *static_origin.link(),
-        SourceLink::Range {
-            digest: sha256_hex(source),
-            start: decl_span.start as u64,
-            end: decl_span.end as u64,
-        },
+        SourceLink::Range { digest: sha256_hex(source), start: decl_span.start as u64, end: decl_span.end as u64 },
         "ambiguous multi-branch site must use declaration-level span, not arm 1"
     );
 
     // 4. `from_source_at_path` with branch 2's path selects branch 2's EXACT byte range!
     let (ref arm2_path, arm2_start, arm2_end) = pub_paths[1];
-    let exact_origin = SourceOrigin::from_source_at_path(source, "branch_view", "draw", arm2_path)
-        .expect("runtime path attribution");
+    let exact_origin =
+        SourceOrigin::from_source_at_path(source, "branch_view", "draw", arm2_path).expect("runtime path attribution");
     assert_eq!(exact_origin.attribution(), SourceAttribution::ExecutedSite);
     assert_eq!(
         *exact_origin.link(),
@@ -1076,10 +1108,25 @@ export view draw(direct: Bool) -> Unit effects [view] {
         sites: Vec<Option<c600_run::step::Operation>>,
     }
     impl Host for SiteCaptureHost {
-        fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> { Err(c600_run::meter::code::NOT_GRANTED) }
-        fn perform(&mut self, _: &Request) -> Result<Value, &'static str> { Err(c600_run::meter::code::NOT_GRANTED) }
-        fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
-            if matches!(sink, Sink::View) { self.sites.push(site.cloned()); Ok(()) } else { Err(c600_run::meter::code::NOT_GRANTED) }
+        fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> {
+            Err(c600_run::meter::code::NOT_GRANTED)
+        }
+        fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
+            Err(c600_run::meter::code::NOT_GRANTED)
+        }
+        fn sink(
+            &mut self,
+            sink: &Sink,
+            _: &Value,
+            _: &[u8],
+            site: Option<&c600_run::step::Operation>,
+        ) -> Result<(), &'static str> {
+            if matches!(sink, Sink::View) {
+                self.sites.push(site.cloned());
+                Ok(())
+            } else {
+                Err(c600_run::meter::code::NOT_GRANTED)
+            }
         }
     }
     let callee_job = Job {
@@ -1876,11 +1923,29 @@ fn timing_600_caps_max_count_and_near_byte_limit_workloads() {
             ])
         })
         .collect();
-    let comb_val = record_value(Value::int(1), "table", "piece", "", "", "", "", "", "p", "", vec![], vec![], vec![], comb_rows, vec![]);
+    let comb_val = record_value(
+        Value::int(1),
+        "table",
+        "piece",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "p",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        comb_rows,
+        vec![],
+    );
     let t3 = Instant::now();
-    let res_c = resolve_columns(&validate(decode(&comb_val).unwrap(), &SubjectBounds::default(), &ctx.tokens).unwrap()).unwrap();
+    let res_c = resolve_columns(&validate(decode(&comb_val).unwrap(), &SubjectBounds::default(), &ctx.tokens).unwrap())
+        .unwrap();
     let fit_c = fit(&res_c, vp).unwrap();
-    let pub_c = build_publication(ViewId(1), &base, &ctx, &res_c, fit_c, &cap_origin, &PublicationInputs::default()).unwrap();
+    let pub_c =
+        build_publication(ViewId(1), &base, &ctx, &res_c, fit_c, &cap_origin, &PublicationInputs::default()).unwrap();
     let comb_ms = t3.elapsed().as_secs_f64() * 1000.0;
 
     // Also verify the 4,096-row all-escape counterexample exceeds 4 MiB and returns the unified display-limit refusal.
@@ -1888,11 +1953,38 @@ fn timing_600_caps_max_count_and_near_byte_limit_workloads() {
     let overflow_rows: Vec<Value> = (0..4096i64)
         .map(|_| Value::record(vec![("a", Value::text(&esc119)), ("b", Value::text(&esc119)), ("p", Value::int(0))]))
         .collect();
-    let overflow_val = record_value(Value::int(1), "table", "piece", "", "", "", "", "", "p", "", vec![], vec![], vec![], overflow_rows, vec![]);
-    let res_ov = resolve_columns(&validate(decode(&overflow_val).unwrap(), &SubjectBounds::default(), &ctx.tokens).unwrap()).unwrap();
+    let overflow_val = record_value(
+        Value::int(1),
+        "table",
+        "piece",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "p",
+        "",
+        vec![],
+        vec![],
+        vec![],
+        overflow_rows,
+        vec![],
+    );
+    let res_ov =
+        resolve_columns(&validate(decode(&overflow_val).unwrap(), &SubjectBounds::default(), &ctx.tokens).unwrap())
+            .unwrap();
     let mut ctx_4m = ctx.clone();
     ctx_4m.limits.canonical_output_bytes = MAX_PUBLICATION_BYTES;
-    let ov_err = build_publication(ViewId(1), &base, &ctx_4m, &res_ov, fit(&res_ov, vp).unwrap(), &cap_origin, &PublicationInputs::default()).unwrap_err();
+    let ov_err = build_publication(
+        ViewId(1),
+        &base,
+        &ctx_4m,
+        &res_ov,
+        fit(&res_ov, vp).unwrap(),
+        &cap_origin,
+        &PublicationInputs::default(),
+    )
+    .unwrap_err();
     assert_eq!(ov_err.kind, RefusalKind::LimitExceeded);
     assert_eq!(ov_err.message, DISPLAY_LIMIT_MESSAGE);
 

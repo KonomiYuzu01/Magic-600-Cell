@@ -74,7 +74,10 @@ impl SourceOrigin {
         let digest = sha256_hex(source_bytes);
         let parsed = parse(source_bytes);
         if !parsed.diagnostics.is_empty() || !parsed.holes.is_empty() {
-            return Err(ViewRefusal::new(RefusalKind::InvalidSource, "source has syntax diagnostics or recovery holes"));
+            return Err(ViewRefusal::new(
+                RefusalKind::InvalidSource,
+                "source has syntax diagnostics or recovery holes",
+            ));
         }
         let lowered = lower(std::slice::from_ref(&parsed))
             .map_err(|e| ViewRefusal::new(RefusalKind::InvalidSource, format!("source failed lowering: {e}")))?;
@@ -84,7 +87,10 @@ impl SourceOrigin {
                     ViewRefusal::new(RefusalKind::InvalidSource, format!("no lowered source map for `{}`", op.module))
                 })?;
                 let span = smap.span(&op.function, &op.path).ok_or_else(|| {
-                    ViewRefusal::new(RefusalKind::InvalidSource, format!("no lowered span at `{}.{}:{}`", op.module, op.function, op.path))
+                    ViewRefusal::new(
+                        RefusalKind::InvalidSource,
+                        format!("no lowered span at `{}.{}:{}`", op.module, op.function, op.path),
+                    )
                 })?;
                 (span, SourceAttribution::ExecutedSite)
             }
@@ -99,7 +105,8 @@ impl SourceOrigin {
             }
         };
         let link = SourceLink::Range { digest: digest.clone(), start: span.start as u64, end: span.end as u64 };
-        let origin = SourceOrigin { link, sources: BTreeMap::from([(digest, Arc::new(source_bytes.to_vec()))]), attribution };
+        let origin =
+            SourceOrigin { link, sources: BTreeMap::from([(digest, Arc::new(source_bytes.to_vec()))]), attribution };
         origin.validate()?;
         Ok(origin)
     }
@@ -143,34 +150,61 @@ impl SourceOrigin {
         match &self.link {
             SourceLink::Missing { digest, reason } => {
                 if !is_sha256_hex(digest) {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidSource, "missing-source digest must be 64 lowercase hex").in_field("source"));
+                    return Err(ViewRefusal::new(
+                        RefusalKind::InvalidSource,
+                        "missing-source digest must be 64 lowercase hex",
+                    )
+                    .in_field("source"));
                 }
                 if reason.is_empty() {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidSource, "missing-source reason must be non-empty").in_field("source"));
+                    return Err(ViewRefusal::new(
+                        RefusalKind::InvalidSource,
+                        "missing-source reason must be non-empty",
+                    )
+                    .in_field("source"));
                 }
                 if reason.len() > MAX_SOURCE_MISSING_REASON_BYTES {
-                    return Err(ViewRefusal::new(RefusalKind::LimitExceeded, format!("missing-source reason exceeds {MAX_SOURCE_MISSING_REASON_BYTES} bytes"))
-                        .in_field("source")
-                        .over_limit("source_missing_reason_bytes", reason.len() as u64, MAX_SOURCE_MISSING_REASON_BYTES as u64));
+                    return Err(ViewRefusal::new(
+                        RefusalKind::LimitExceeded,
+                        format!("missing-source reason exceeds {MAX_SOURCE_MISSING_REASON_BYTES} bytes"),
+                    )
+                    .in_field("source")
+                    .over_limit(
+                        "source_missing_reason_bytes",
+                        reason.len() as u64,
+                        MAX_SOURCE_MISSING_REASON_BYTES as u64,
+                    ));
                 }
                 if reason.chars().any(char::is_control) {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidControlChar, "control characters refused in missing-source reason").in_field("source"));
+                    return Err(ViewRefusal::new(
+                        RefusalKind::InvalidControlChar,
+                        "control characters refused in missing-source reason",
+                    )
+                    .in_field("source"));
                 }
                 Ok(())
             }
             SourceLink::Range { digest, .. } => {
                 if !is_sha256_hex(digest) {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidSource, "source digest must be 64 lowercase hex").in_field("source"));
+                    return Err(ViewRefusal::new(RefusalKind::InvalidSource, "source digest must be 64 lowercase hex")
+                        .in_field("source"));
                 }
-                source::admit(&self.link, &self.sources)
-                    .map_err(|e| ViewRefusal::new(RefusalKind::InvalidSource, format!("invalid source link: {e}")).in_field("source"))
+                source::admit(&self.link, &self.sources).map_err(|e| {
+                    ViewRefusal::new(RefusalKind::InvalidSource, format!("invalid source link: {e}")).in_field("source")
+                })
             }
         }
     }
 
-    pub fn link(&self) -> &SourceLink { &self.link }
-    pub fn sources(&self) -> &BTreeMap<String, Arc<Vec<u8>>> { &self.sources }
-    pub fn attribution(&self) -> SourceAttribution { self.attribution }
+    pub fn link(&self) -> &SourceLink {
+        &self.link
+    }
+    pub fn sources(&self) -> &BTreeMap<String, Arc<Vec<u8>>> {
+        &self.sources
+    }
+    pub fn attribution(&self) -> SourceAttribution {
+        self.attribution
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -206,14 +240,30 @@ pub struct ViewPublication {
 }
 
 impl ViewPublication {
-    pub fn publication(&self) -> &Publication { &self.publication }
-    pub fn validated(&self) -> &Validated { &self.validated }
-    pub fn record_digest(&self) -> &str { &self.record_digest }
-    pub fn canonical_record(&self) -> &[u8] { &self.canonical_record }
-    pub fn layout(&self) -> &FittedView { &self.layout }
-    pub fn inspections(&self) -> &[RowInspection] { &self.inspections }
-    pub fn source_link(&self) -> &SourceLink { &self.source_link }
-    pub fn extra_dependencies(&self) -> &BTreeMap<String, String> { &self.extra_dependencies }
+    pub fn publication(&self) -> &Publication {
+        &self.publication
+    }
+    pub fn validated(&self) -> &Validated {
+        &self.validated
+    }
+    pub fn record_digest(&self) -> &str {
+        &self.record_digest
+    }
+    pub fn canonical_record(&self) -> &[u8] {
+        &self.canonical_record
+    }
+    pub fn layout(&self) -> &FittedView {
+        &self.layout
+    }
+    pub fn inspections(&self) -> &[RowInspection] {
+        &self.inspections
+    }
+    pub fn source_link(&self) -> &SourceLink {
+        &self.source_link
+    }
+    pub fn extra_dependencies(&self) -> &BTreeMap<String, String> {
+        &self.extra_dependencies
+    }
 }
 
 fn display_limit_refusal(field: &'static str, asked: u64, allowed: u64) -> ViewRefusal {
@@ -252,24 +302,40 @@ fn map_display_error(err: DisplayError) -> ViewRefusal {
 
 fn validate_extra_dependencies(extras: &BTreeMap<String, String>) -> Result<(), ViewRefusal> {
     if extras.len() > MAX_EXTRA_DEPENDENCIES {
-        return Err(ViewRefusal::new(RefusalKind::LimitExceeded, format!("{} extra dependencies exceeds {MAX_EXTRA_DEPENDENCIES}", extras.len()))
-            .in_field("dependencies")
-            .over_limit("extra_dependencies", extras.len() as u64, MAX_EXTRA_DEPENDENCIES as u64));
+        return Err(ViewRefusal::new(
+            RefusalKind::LimitExceeded,
+            format!("{} extra dependencies exceeds {MAX_EXTRA_DEPENDENCIES}", extras.len()),
+        )
+        .in_field("dependencies")
+        .over_limit("extra_dependencies", extras.len() as u64, MAX_EXTRA_DEPENDENCIES as u64));
     }
     for (k, v) in extras {
         let Some(suffix) = k.strip_prefix("input:") else {
-            return Err(ViewRefusal::new(RefusalKind::InvalidDependency, format!("dependency `{k}` must use `input:`")).in_field(k));
+            return Err(ViewRefusal::new(
+                RefusalKind::InvalidDependency,
+                format!("dependency `{k}` must use `input:`"),
+            )
+            .in_field(k));
         };
         if suffix.is_empty() || k.len() > MAX_DEPENDENCY_KEY_BYTES {
-            return Err(ViewRefusal::new(RefusalKind::InvalidDependency, format!("invalid dependency key `{k}`")).in_field(k));
+            return Err(
+                ViewRefusal::new(RefusalKind::InvalidDependency, format!("invalid dependency key `{k}`")).in_field(k)
+            );
         }
         if k.chars().any(char::is_control) || v.chars().any(char::is_control) {
-            return Err(ViewRefusal::new(RefusalKind::InvalidControlChar, "control characters refused in dependencies").in_field(k));
+            return Err(ViewRefusal::new(
+                RefusalKind::InvalidControlChar,
+                "control characters refused in dependencies",
+            )
+            .in_field(k));
         }
         if v.len() > MAX_DEPENDENCY_VALUE_BYTES {
-            return Err(ViewRefusal::new(RefusalKind::LimitExceeded, format!("dependency `{k}` exceeds {MAX_DEPENDENCY_VALUE_BYTES} bytes"))
-                .in_field(k)
-                .over_limit("dependency_value_bytes", v.len() as u64, MAX_DEPENDENCY_VALUE_BYTES as u64));
+            return Err(ViewRefusal::new(
+                RefusalKind::LimitExceeded,
+                format!("dependency `{k}` exceeds {MAX_DEPENDENCY_VALUE_BYTES} bytes"),
+            )
+            .in_field(k)
+            .over_limit("dependency_value_bytes", v.len() as u64, MAX_DEPENDENCY_VALUE_BYTES as u64));
         }
     }
     Ok(())
@@ -277,16 +343,28 @@ fn validate_extra_dependencies(extras: &BTreeMap<String, String>) -> Result<(), 
 
 fn verify_fitted_matches_resolved(resolved: &ResolvedColumns, fitted: &FittedView) -> Result<(), ViewRefusal> {
     let mismatch = |msg| Err(ViewRefusal::new(RefusalKind::LayoutRecordMismatch, msg));
-    if fitted.record_digest != resolved.record_digest { return mismatch("fitted layout record digest mismatch"); }
-    if fitted.token_table_digest != resolved.token_table_digest { return mismatch("fitted layout token table mismatch"); }
-    if fitted.subject_bounds != resolved.bounds || fitted.layout != resolved.layout { return mismatch("fitted layout kind or bounds mismatch"); }
-    if let FitBounds::Table { columns, .. } = &fitted.bounds {
-        if columns != &resolved.column_order { return mismatch("fitted table columns disagree with record"); }
+    if fitted.record_digest != resolved.record_digest {
+        return mismatch("fitted layout record digest mismatch");
     }
-    if resolved.rows.len() != fitted.marks.len() { return mismatch("fitted layout mark count mismatch"); }
+    if fitted.token_table_digest != resolved.token_table_digest {
+        return mismatch("fitted layout token table mismatch");
+    }
+    if fitted.subject_bounds != resolved.bounds || fitted.layout != resolved.layout {
+        return mismatch("fitted layout kind or bounds mismatch");
+    }
+    if let FitBounds::Table { columns, .. } = &fitted.bounds {
+        if columns != &resolved.column_order {
+            return mismatch("fitted table columns disagree with record");
+        }
+    }
+    if resolved.rows.len() != fitted.marks.len() {
+        return mismatch("fitted layout mark count mismatch");
+    }
     for (row, mark) in resolved.rows.iter().zip(&fitted.marks) {
         if mark.row != row.index || mark.link != row.link || mark.status != row.status {
-            return Err(ViewRefusal::new(RefusalKind::LayoutRecordMismatch, "fitted mark identity mismatch").at_row(row.index));
+            return Err(
+                ViewRefusal::new(RefusalKind::LayoutRecordMismatch, "fitted mark identity mismatch").at_row(row.index)
+            );
         }
     }
     Ok(())
@@ -313,7 +391,11 @@ fn preflight_publication_budget(
 ) -> Result<(), ViewRefusal> {
     let ceiling = MAX_PUBLICATION_BYTES.min(ctx.limits.canonical_output_bytes);
     let over = |asked| display_limit_refusal("canonical_publication_bytes", asked, ceiling);
-    let source_bytes: u64 = origin.sources.values().try_fold(0u64, |acc, b| acc.checked_add(b.len() as u64)).ok_or_else(|| over(u64::MAX))?;
+    let source_bytes: u64 = origin
+        .sources
+        .values()
+        .try_fold(0u64, |acc, b| acc.checked_add(b.len() as u64))
+        .ok_or_else(|| over(u64::MAX))?;
     let rev_bytes = revision_bytes(base).saturating_mul(4);
     let subj_bytes = match &inputs.subject {
         Some(StateRef::Snapshot(r)) => revision_bytes(r),
@@ -352,14 +434,30 @@ fn encode_view_envelope(resolved: &ResolvedColumns, fitted: &FittedView) -> Stri
         ("kind", JsonValue::String(resolved.kind.as_str().into())),
         ("record_digest", JsonValue::String(resolved.record_digest.clone())),
         ("token_table", JsonValue::String(resolved.token_table_digest.clone())),
-        ("viewport", JsonValue::Array(vec![JsonValue::Int(vp.width.into()), JsonValue::Int(vp.height.into()), JsonValue::Int(vp.padding.into())])),
-        ("clip", JsonValue::Array(vec![
-            JsonValue::String(clip.min_x().canonical_text()),
-            JsonValue::String(clip.max_x().canonical_text()),
-            JsonValue::String(clip.min_y().canonical_text()),
-            JsonValue::String(clip.max_y().canonical_text()),
-        ])),
-        ("bounds", JsonValue::Array(vec![JsonValue::Int(resolved.bounds.caps.into()), JsonValue::Int(resolved.bounds.pieces.into())])),
+        (
+            "viewport",
+            JsonValue::Array(vec![
+                JsonValue::Int(vp.width.into()),
+                JsonValue::Int(vp.height.into()),
+                JsonValue::Int(vp.padding.into()),
+            ]),
+        ),
+        (
+            "clip",
+            JsonValue::Array(vec![
+                JsonValue::String(clip.min_x().canonical_text()),
+                JsonValue::String(clip.max_x().canonical_text()),
+                JsonValue::String(clip.min_y().canonical_text()),
+                JsonValue::String(clip.max_y().canonical_text()),
+            ]),
+        ),
+        (
+            "bounds",
+            JsonValue::Array(vec![
+                JsonValue::Int(resolved.bounds.caps.into()),
+                JsonValue::Int(resolved.bounds.pieces.into()),
+            ]),
+        ),
     ])
     .canonical()
 }
@@ -375,21 +473,29 @@ fn assemble_publication(
 ) -> Result<(Publication, Vec<RowInspection>), ViewRefusal> {
     verify_fitted_matches_resolved(resolved, fitted)?;
     if fitted.has_clipped_edges() {
-        return Err(ViewRefusal::new(RefusalKind::UnsupportedClippedGeometry, "clipped edges are refused until a host panel draws them").in_field("edges"));
+        return Err(ViewRefusal::new(
+            RefusalKind::UnsupportedClippedGeometry,
+            "clipped edges are refused until a host panel draws them",
+        )
+        .in_field("edges"));
     }
     if resolved.token_table_digest != ctx.tokens.digest {
-        return Err(ViewRefusal::new(RefusalKind::UnknownToken, "token table digest disagrees with display Context").in_field("ink"));
+        return Err(ViewRefusal::new(RefusalKind::UnknownToken, "token table digest disagrees with display Context")
+            .in_field("ink"));
     }
     for (idx, tok) in resolved.ink.iter().enumerate() {
         if !ctx.tokens.names.contains(tok) {
-            return Err(ViewRefusal::new(RefusalKind::UnknownToken, format!("token `{tok}` not in host TokenTable")).in_field("ink").at_row(idx));
+            return Err(ViewRefusal::new(RefusalKind::UnknownToken, format!("token `{tok}` not in host TokenTable"))
+                .in_field("ink")
+                .at_row(idx));
         }
     }
     validate_extra_dependencies(&inputs.extra_dependencies)?;
     origin.validate()?;
     preflight_publication_budget(base, resolved, fitted, origin, inputs, ctx)?;
 
-    let (mut instances, mut map_entries, mut layout_ids, mut layout_coords) = (Vec::new(), BTreeMap::new(), Vec::new(), Vec::new());
+    let (mut instances, mut map_entries, mut layout_ids, mut layout_coords) =
+        (Vec::new(), BTreeMap::new(), Vec::new(), Vec::new());
     let mut row_to_layout: Vec<Option<u32>> = vec![None; resolved.rows.len()];
     let mut inspections = Vec::with_capacity(resolved.rows.len());
     let mut next_inst = 1u64;
@@ -398,13 +504,17 @@ fn assemble_publication(
         let linked = match row.link {
             Some(ResolvedLink::Cap(cap)) => {
                 if cap >= MAX_CAPS || cap >= resolved.bounds.caps {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidLink, format!("cap {cap} out of range")).in_field("link").at_row(row.index));
+                    return Err(ViewRefusal::new(RefusalKind::InvalidLink, format!("cap {cap} out of range"))
+                        .in_field("link")
+                        .at_row(row.index));
                 }
                 Some((ObjectId::Cap(cap), None))
             }
             Some(ResolvedLink::Piece(piece)) => {
                 if piece >= MAX_PIECES || piece >= resolved.bounds.pieces {
-                    return Err(ViewRefusal::new(RefusalKind::InvalidLink, format!("piece {piece} out of range")).in_field("link").at_row(row.index));
+                    return Err(ViewRefusal::new(RefusalKind::InvalidLink, format!("piece {piece} out of range"))
+                        .in_field("link")
+                        .at_row(row.index));
                 }
                 Some((ObjectId::Piece(piece), Some(piece)))
             }
@@ -412,14 +522,23 @@ fn assemble_publication(
         };
         let (instance, node) = if let (Some((object, piece_assoc)), Some([x, y])) = (linked, mark.position) {
             if !x.is_finite() || !y.is_finite() {
-                return Err(ViewRefusal::new(RefusalKind::NonFiniteCoordinate, "non-finite mark position").at_row(row.index));
+                return Err(
+                    ViewRefusal::new(RefusalKind::NonFiniteCoordinate, "non-finite mark position").at_row(row.index)
+                );
             }
             let id = InstanceId(next_inst);
             next_inst += 1;
             row_to_layout[row.index] = Some(layout_ids.len() as u32);
             layout_ids.push(id);
             layout_coords.extend([x, y]);
-            instances.push(DisplayInstance { instance: id, plan: VIEW_PLAN_ID, object: object.clone(), primitive: 0, piece: piece_assoc, interaction: true });
+            instances.push(DisplayInstance {
+                instance: id,
+                plan: VIEW_PLAN_ID,
+                object: object.clone(),
+                primitive: 0,
+                piece: piece_assoc,
+                interaction: true,
+            });
             map_entries.insert(id, MapEntry { object, source: origin.link.clone() });
             (Some(id), None)
         } else {
@@ -443,13 +562,16 @@ fn assemble_publication(
         let mut edge_indices = Vec::new();
         for (idx, edge) in fitted.edges.iter().enumerate() {
             if edge.from_row >= row_to_layout.len() || edge.to_row >= row_to_layout.len() {
-                return Err(ViewRefusal::new(RefusalKind::InvalidEdge, "edge index out of bounds").in_field("edges").at_row(idx));
+                return Err(ViewRefusal::new(RefusalKind::InvalidEdge, "edge index out of bounds")
+                    .in_field("edges")
+                    .at_row(idx));
             }
             if let (Some(a), Some(b)) = (row_to_layout[edge.from_row], row_to_layout[edge.to_row]) {
                 edge_indices.extend([a, b]);
             }
         }
-        let edges = (!edge_indices.is_empty()).then(|| Array::u32s(vec![(edge_indices.len() / 2) as u64, 2], &edge_indices));
+        let edges =
+            (!edge_indices.is_empty()).then(|| Array::u32s(vec![(edge_indices.len() / 2) as u64, 2], &edge_indices));
         primitives.push(Primitive::Layout(LayoutInput {
             instances: layout_ids,
             positions: Array::f32s(vec![(layout_coords.len() / 2) as u64, 2], &layout_coords),
@@ -507,7 +629,14 @@ fn assemble_publication(
         commands: Vec::new(),
         claims: Vec::new(),
     };
-    let publication = Publication { target, base: base.clone(), nodes: vec![root_node], plans: vec![plan], maps: vec![map], sources: origin.sources.clone() };
+    let publication = Publication {
+        target,
+        base: base.clone(),
+        nodes: vec![root_node],
+        plans: vec![plan],
+        maps: vec![map],
+        sources: origin.sources.clone(),
+    };
     Ok((publication, inspections))
 }
 
@@ -524,10 +653,17 @@ pub fn build_publication(
     let (publication, inspections) = assemble_publication(target, base, ctx, resolved, &fitted, origin, inputs)?;
     let validated = validate_display(&publication, ctx).map_err(map_display_error)?;
     if validated.output_bytes > MAX_PUBLICATION_BYTES {
-        return Err(display_limit_refusal("canonical_publication_bytes", validated.output_bytes, MAX_PUBLICATION_BYTES));
+        return Err(display_limit_refusal(
+            "canonical_publication_bytes",
+            validated.output_bytes,
+            MAX_PUBLICATION_BYTES,
+        ));
     }
     if validated.nodes.iter().any(|n| n.content.iter().any(|c| !matches!(c, Shown::Program(_)))) {
-        return Err(ViewRefusal::new(RefusalKind::InvalidEvidenceLabel, "script view node must carry program content only"));
+        return Err(ViewRefusal::new(
+            RefusalKind::InvalidEvidenceLabel,
+            "script view node must carry program content only",
+        ));
     }
     Ok(ViewPublication {
         publication,
@@ -554,7 +690,10 @@ pub fn reconstruct_from_publication(publication: &Publication, ctx: &Context) ->
     let source_link = root.source.clone().ok_or_else(|| bad("root node lacks source link"))?;
     let env = json::parse(env_str.as_bytes()).map_err(|_| bad("malformed view envelope JSON"))?;
     let get_arr = |key: &str, len: usize| -> Result<&[JsonValue], ViewRefusal> {
-        env.get(key).and_then(JsonValue::as_array).filter(|a| a.len() == len).ok_or_else(|| bad("malformed envelope field"))
+        env.get(key)
+            .and_then(JsonValue::as_array)
+            .filter(|a| a.len() == len)
+            .ok_or_else(|| bad("malformed envelope field"))
     };
     let get_u32 = |arr: &[JsonValue], i: usize| -> Result<u32, ViewRefusal> {
         arr[i].as_i64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("invalid envelope integer"))
@@ -562,7 +701,8 @@ pub fn reconstruct_from_publication(publication: &Publication, ctx: &Context) ->
     let vp_arr = get_arr("viewport", 3)?;
     let viewport = Viewport::new(get_u32(vp_arr, 0)?, get_u32(vp_arr, 1)?, get_u32(vp_arr, 2)?)?;
     let clip_arr = get_arr("clip", 4)?;
-    let clip_num = |i: usize| parse_exact_canonical_str(clip_arr[i].as_str().ok_or_else(|| bad("invalid clip"))?, "clip");
+    let clip_num =
+        |i: usize| parse_exact_canonical_str(clip_arr[i].as_str().ok_or_else(|| bad("invalid clip"))?, "clip");
     let clip_rect = ExactRect::new(clip_num(0)?, clip_num(1)?, clip_num(2)?, clip_num(3)?)?;
     let bounds_arr = get_arr("bounds", 2)?;
     let bounds = SubjectBounds { caps: get_u32(bounds_arr, 0)?, pieces: get_u32(bounds_arr, 1)? };
@@ -582,7 +722,11 @@ pub fn reconstruct_from_publication(publication: &Publication, ctx: &Context) ->
     };
     let origin = SourceOrigin { link: source_link, sources: publication.sources.clone(), attribution };
     origin.validate()?;
-    let inputs = PublicationInputs { subject: Some(plan.subject.clone()), derivation: plan.derivation.clone(), extra_dependencies };
+    let inputs = PublicationInputs {
+        subject: Some(plan.subject.clone()),
+        derivation: plan.derivation.clone(),
+        extra_dependencies,
+    };
 
     let (rebuilt_pub, inspections) =
         assemble_publication(publication.target, &publication.base, ctx, &resolved, &fitted, &origin, &inputs)?;
