@@ -17,6 +17,8 @@ benchmark stay as they are. The expert units are two more, long ones: **ES** on 
   findings must be zero.
 - **The program is under test, not only the solver.** Each unit reports, panel by panel and function by function, where time went, what was
   missing and what a change would save. These rows feed the round of changes after run 1.
+- **How it feels in the hands** is judged here too, at the first entry and after a break, as a person would feel it (owner, 25 December 2026):
+  [k2-first-feel.md](k2-first-feel.md).
 - Run 1 plays both units at small scale, run 2 in full (draft).
 
 ## 2. ES: the standard puzzle
