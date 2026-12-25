@@ -190,7 +190,7 @@ internal static partial class Program
         public override bool Quit => quit;
         public override bool Asked => question != null;
         protected override string Host => $"{host.Opening}{host.Solve}{host.Numbers}[{string.Join(' ', host.Docs)}]{string.Join(' ', host.Files)}[{string.Join(' ', host.Kept)}]{string.Join(' ', host.Posted)}{host.Crash}{host.Refuse}";
-        protected override string Window => $"{Now}{active}{refused}{question?.Now}{question?.Unread}{question?.Next?.Opening}[{string.Join(' ', question?.Next?.Unsaved ?? Array.Empty<K2P3Rules.Doc>())}]{file}[{string.Join(' ', question?.Texts ?? Array.Empty<string?>())}]{quit}{string.Join(' ', told.Order(StringComparer.Ordinal))}";
+        protected override string Window => $"{Now}{active}{refused}{question?.Now}{question?.Unread}{question?.Next?.Opening}[{string.Join<K2P3Rules.Doc>(' ', question?.Next?.Unsaved ?? Array.Empty<K2P3Rules.Doc>())}]{file}[{string.Join(' ', question?.Texts ?? Array.Empty<string?>())}]{quit}{string.Join(' ', told.Order(StringComparer.Ordinal))}";
         protected override IEnumerable<string> Documents => host.Docs.Select(doc => doc.Text);
         protected override IEnumerable<string> Files => host.Files.Values;
         protected override IEnumerable<string> Kept => host.Kept;
