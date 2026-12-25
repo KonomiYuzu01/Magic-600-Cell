@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 
 namespace Magic600.Chrome;
@@ -14,8 +16,17 @@ public interface ISessionHost
     bool Open { get; }
     // Answers the keys on their way, so that the newest receipt is of the state the next command meets.
     void SettleKeys();
+    // The same, for a caller that does nothing where it failed: why it did, or null.
+    string? Prepare() { SettleKeys(); return null; }
+    // The command that the answer of the last call named, or null: its receipt has the same.
+    string? Command => null;
+    // What the last call of InvokeOn answered, as JSON text, or null: whoever knows the row reads it.
+    string? Answer => null;
     // m6h_invoke. Job: the job of a command that runs on, else 0.
     (bool Taken, ulong Job, string? Why) Invoke(string row, string args);
+    // m6h_invoke_on: the same against what the window showed (Expect). Where the session shows something else by now nothing
+    // was done, and the reason is SessionGate.Changed.
+    (bool Taken, ulong Job, string? Why) InvokeOn(string row, string args, string expect) => Invoke(row, args);
     // m6h_job_cancel. Ended: the job is live no more. Why: the reason of a refusal.
     (bool Taken, bool Ended, string? Why) Cancel(SessionJob job);
     // Takes the receipts and the jobs into the feed.
@@ -27,11 +38,49 @@ public interface ISessionHost
 public enum SentState { NotSent, Running, Ended }
 
 // What a send learned: not sent, and why; running, with its job, whose receipt comes when it ends; or ended, and then its
-// receipt, which the feed has taken, says how.
-public sealed record SentCall(SentState State, ulong? Job = null, string? Why = null);
+// receipt, which the feed has taken, says how: Receipt, where the call's answer named its command, else the feed's last. An
+// ended call without its receipt is one whose outcome nobody knows.
+public sealed record SentCall(SentState State, ulong? Job = null, string? Why = null)
+{
+    public CommandReceipt? Receipt { get; init; }
+    // The host's answer to a call that says what the solver saw, as JSON text, or null.
+    public string? Answer { get; init; }
+}
+
+// An unsaved document as an exit names it: its id, and the numbers of its opening and of its text.
+public readonly record struct UnsavedMark(string Document, long Number, long Edit)
+{
+    public static UnsavedMark Of(HeldDocument shown) => new(shown.Id, shown.Number, shown.Edit);
+}
+
+// K2 P3: what the window showed when the solver acted, as a call carries it (services.rs, expectation). The host compares it
+// under the admission in which it acts, so nothing is read anew to make a call fit. This is the one writer of its forms.
+public static class Expect
+{
+    // Of a row that concerns no document: the opening of the session. Replace, here and below: the solver said that the file
+    // which is there goes. Only a Save As and an export may say it.
+    public static string Opening(string opening, bool replace = false) =>
+        replace ? JsonSerializer.Serialize(new { opening, replace }) : JsonSerializer.Serialize(new { opening });
+
+    // Of an edit and of a document's row. The live session's log has no text of its own.
+    public static string Document(HeldDocument shown, bool replace = false)
+    {
+        bool own = shown.Kind == DocumentKind.Session; string opening = shown.Opening;
+        var document = new { document = shown.Id, number = own ? (long?)null : shown.Number, edit = own ? (long?)null : shown.Edit, sha256 = own ? null : shown.Digest, file = shown.File };
+        return replace ? JsonSerializer.Serialize(new { opening, document, replace }) : JsonSerializer.Serialize(new { opening, document });
+    }
+
+    // Of an exit: exactly the documents whose text is in no file, in the order of their ids' bytes.
+    public static string Unsaved(string opening, IEnumerable<UnsavedMark> shown) => JsonSerializer.Serialize(new
+    {
+        opening,
+        unsaved = shown.OrderBy(one => Convert.ToHexString(Encoding.UTF8.GetBytes(one.Document)), StringComparer.Ordinal).Select(one => new { document = one.Document, number = one.Number, edit = one.Edit }),
+    });
+}
 
 public sealed class SessionGate
 {
+    public const string Changed = "the session changed meanwhile";
     public const string SolverOnly = "it runs only on the solver's key or click", NotConfirmed = "it needs a second key or click to confirm";
     private readonly CommandRegistry registry;
     private readonly SessionFeed feed;
@@ -42,6 +91,14 @@ public sealed class SessionGate
         this.registry = registry; this.feed = feed; this.host = host;
         feed.Jobs.Stopping += Stop;
     }
+
+    /// <summary>Why a row that would leave the field's text behind (<see cref="Takes"/>) waits for the solver, or null. The field
+    /// may have a text that the session refused.</summary>
+    public Func<string?>? Guard { get; set; }
+
+    /// <summary>Whether a row reads the text that the solver types, or leaves the state that it was typed in: a macro's, and the
+    /// ways back in the history, which may open another session.</summary>
+    public static bool Takes(string row) => row is SessionRows.Undo or SessionRows.Redo or "session.rollback" || row.StartsWith("tool.", StringComparison.Ordinal);
 
     /// <summary>The sends so far, taken or not. A call that came here is echoed from its receipt and by nothing else, so one
     /// that still runs has no echo yet.</summary>
@@ -54,20 +111,38 @@ public sealed class SessionGate
     /// <summary>
     /// Sends a row once. A row that changes the session (<see cref="Changes"/>) goes only with the solver's action behind it:
     /// the program sends none by itself. A confirmation is the solver's second action; no control asks for one yet, so
-    /// none is sent.
+    /// none is sent. It is for the session that the window shows.
     /// </summary>
-    public SentCall Send(string row, string args, UserEvent? asked)
+    public SentCall Send(string row, string args, UserEvent? asked) => Send(row, args, asked, Shown());
+
+    // The opening that the window shows, or null before its first receipt.
+    private string? Shown() => feed.Last is { Opening.Length: > 0 } last ? Expect.Opening(last.Opening) : null;
+
+    /// <summary>The same for a row that concerns a document, and for the exit: <paramref name="expect"/> is what the solver
+    /// saw.</summary>
+    public SentCall Send(string row, string args, UserEvent? asked, string? expect)
     {
         Calls++;
         if ((!host.Open ? SessionRows.NoSession : asked == null && Changes(row) ? SolverOnly : Confirms(args) ? NotConfirmed : null) is { } refused)
             return new SentCall(SentState.NotSent, Why: refused);
-        (bool taken, ulong job, string? why) = host.Invoke(row, args);
-        bool ended = false;
-        void Follow(CommandReceipt receipt) => ended |= receipt.Job == job;
+        if (Takes(row) && Guard?.Invoke() is { } held) return new SentCall(SentState.NotSent, Why: held);
+        (bool taken, ulong job, string? why) = expect == null ? host.Invoke(row, args) : host.InvokeOn(row, args, expect);
+        string? command = taken ? host.Command : null, answer = expect == null ? null : host.Answer;
+        CommandReceipt? own = null;
+        bool ended = false, over = false;
+        // The call's own receipt has its command. A session that opens meanwhile gives the names and the numbers again.
+        void Follow(CommandReceipt receipt)
+        {
+            over |= receipt.Opens;
+            if (over || command != null && receipt.Command != command) return;
+            if (command != null) own = receipt;
+            ended |= receipt.Job == job;
+        }
         feed.Received += Follow;
         try { host.Read(); }
         finally { feed.Received -= Follow; }
-        return !taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job) : new SentCall(SentState.Ended);
+        return (!taken ? new SentCall(SentState.NotSent, Why: why) : job != 0 && !ended ? new SentCall(SentState.Running, job)
+            : new SentCall(SentState.Ended, job != 0 ? job : null) { Receipt = own }) with { Answer = answer };
     }
 
     /// <summary>Whether a row writes to the session: the commits, the history's rows among them, and the rows of the workspace,
@@ -86,13 +161,16 @@ public sealed class SessionGate
     /// way first, so that the row meets the state it names. The answer is why it did not run, or null.</summary>
     public string? Run(string row, string? argument, UserEvent? asked, Func<string, string?, string?> unavailable)
     {
-        host.SettleKeys();
+        // A key on its way may open another session. The row is for the one that the solver saw.
+        string? shown = Shown(), unread = host.Prepare();
         if (unavailable(row, argument) is { } reason) return reason;
+        // The stop of a job and the recovery need no newest receipt.
+        if (row is not (SessionRows.Stop or SessionRows.Reconnect) && unread != null) return unread;
         switch (row)
         {
             case SessionRows.Stop: feed.Jobs.Stop(feed.Jobs.Named(argument)!); return null;
             case SessionRows.Reconnect: return host.Recover();
-            default: return Send(row, feed.Args(row)!, asked).Why;
+            default: return Send(row, feed.Args(row)!, asked, shown).Why;
         }
     }
 

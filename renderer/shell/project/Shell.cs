@@ -180,7 +180,8 @@ public partial class Shell : Control
         {
             Open(core, host, assets);
             // D02-CU-01: a close of the window runs the session's correctness control off this thread (BeginClose).
-            if (ControlOnClose)
+            // K2 P3: every close goes there, the one way out.
+            if (ControlOnClose || ShellAdapters.Services.Missing is null)
             {
                 GetTree().AutoAcceptQuit = false;
             }
@@ -547,6 +548,17 @@ public partial class Shell : Control
             if (!key.Echo)
             {
                 _chrome?.Frame.Say(Magic600.Chrome.ExploreState.CommitRefusal, true);
+            }
+            return;
+        }
+        // K2 P3: a text that the session refused is not left behind by a key that goes back in the history, where another
+        // session may open, or by a macro's key.
+        if ((Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord) || Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)
+            || chord == Editor.EditorPanel.Key) && ShellAdapters.Services.Held() is { } held)
+        {
+            if (!key.Echo)
+            {
+                _chrome?.Frame.Say(held, true);
             }
             return;
         }
@@ -1769,8 +1781,14 @@ public partial class Shell : Control
         {
             return;
         }
+        // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
+        if (!ShellAdapters.Services.Leaves(BeginClose))
+        {
+            return;
+        }
         _closeBegun = true;
-        if (!_session || _hostLibrary is not { } library)
+        // Without a control to run, the quit closes the session (CloseSession).
+        if (!ControlOnClose || _hostLibrary is not { } library)
         {
             GetTree().Quit();
             return;

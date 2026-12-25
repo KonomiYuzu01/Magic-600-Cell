@@ -27,7 +27,12 @@ namespace Magic600.Shell;
 /// <param name="Switched">The host now runs another session, or none (engine revision 0): the shell forgets the keys and
 /// the state it held for the earlier one and reads the new one's receipts.</param>
 internal sealed record AdapterSeat(ChromeFrame Frame, CommandRegistry Registry, SessionFeed Feed, HostLibrary? Library, IntPtr Host,
-    Func<string, string?, string?> Why, Action<string, string?, UserEvent?> Run, Func<string, string, UserEvent?, SentCall> Send, Action<ulong> Switched);
+    Func<string, string?, string?> Why, Action<string, string?, UserEvent?> Run, Func<string, string, UserEvent?, SentCall> Send, Action<ulong> Switched)
+{
+    /// <summary>Answers the keys on their way and reads the receipts (<see cref="ISessionHost.Prepare"/>): why that failed, or
+    /// null. A key may open another session, so a call that is meant for the open one comes directly after it.</summary>
+    public Func<string?> Prepare { get; init; } = () => null;
+}
 
 /// <summary>
 /// The part that every package's adapter shares. Each member has a default, which says "not in this build": a package

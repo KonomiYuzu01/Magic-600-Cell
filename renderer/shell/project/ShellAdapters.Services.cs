@@ -1,3 +1,7 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Godot;
 using Magic600.Chrome;
 
 namespace Magic600.Shell;
@@ -6,17 +10,48 @@ namespace Magic600.Shell;
 /// HostLibrary.Services.cs.</summary>
 internal interface IServicesAdapter : IShellAdapter
 {
-    /// <summary>The session's document store, or null while there is none.</summary>
-    IDocumentStore? Documents => null;
+    /// <summary>The open documents of the session's store, one set for the window's whole life: it is empty but for the
+    /// session while none is open. Sample mode has a set of its own.</summary>
+    DocumentSet Set { get; }
 
-    /// <summary>What reads a document's text as a script or a log, or null while there is none.</summary>
-    IDocumentCompiler? Compiler => null;
+    /// <summary>The open solve's texts, for a switch of the solve, or null before the frame stands.</summary>
+    ISolveTexts? Solve { get; }
 
-    /// <summary>Whether the session's recorder runs, or null while there is none.</summary>
-    bool? Recording => null;
+    /// <summary>The gate stands: the documents' rows go through it with what the solver saw, and it asks <see cref="Held"/>.
+    /// <paramref name="losses"/> is what the window's other parts would lose at a close.</summary>
+    void Follows(SessionGate gate, Func<IReadOnlyList<Loss>> losses);
+
+    /// <summary>Why a step that would leave the field's text behind waits, or null: the session refused a text and the solver has
+    /// not chosen yet.</summary>
+    string? Held();
+
+    /// <summary>Shows another open document (<see cref="SessionServices.Select"/>).</summary>
+    string? Select(string id);
+
+    /// <summary>The one way out: whether the window may close now. It may once the session keeps every text and nothing else would
+    /// be lost, or once the solver decided on exactly what the question named. Until then a question stands in the window, and
+    /// <paramref name="again"/> closes the window anew after that decision. Another close asks anew and decides nothing.</summary>
+    bool Leaves(Action again);
 
     /// <summary>The main views the window draws now. Called when it changes and once at the start.</summary>
-    void Views(bool global, bool local) { }
+    void Views(bool global, bool local);
+
+    /// <summary>The editor's code field, or null when the editor is gone.</summary>
+    void Edits(CodeText? field);
+
+    /// <summary>The solver changed the text of that field.</summary>
+    void Typed();
+
+    /// <summary>What the solver chose for a text that the session refused.</summary>
+    void Copy();
+    void Take();
+
+    /// <summary>Sends a row of the editor's list for the session that the window shows.</summary>
+    SentCall Invoke(string row);
+
+    /// <summary>The solver activated a version of a module of their own: <paramref name="digest"/> is the closure that
+    /// m6e_activate took. A recording names it with each step of the module.</summary>
+    void Activated(string module, string digest);
 }
 
 internal static partial class ShellAdapters
@@ -24,7 +59,388 @@ internal static partial class ShellAdapters
     public static IServicesAdapter Services { get; } = new ServicesAdapter();
 }
 
-/// <summary>Not in this build yet: P3 writes it here.</summary>
+/// <summary>
+/// The session's services in the window (K2 wiring package P3): it carries the rows of <see cref="SessionServices"/> and is
+/// the one place that calls the services' exports.
+/// </summary>
 internal sealed class ServicesAdapter : IServicesAdapter
 {
+    private const string OpenRow = "file.document.open", SaveAsRow = "file.document.save_as";
+    private AdapterSeat? _seat;
+    private SessionGate? _gate;
+    private Func<IReadOnlyList<Loss>>? _losses;
+    private SessionServices? _services;
+    private CodeText? _code;
+    private QuestionSheet? _sheet;
+    // The question that the solver just decided on, until the close that follows from it.
+    private Parting? _decided;
+
+    public string? Missing => null;
+    public DocumentSet Set { get; } = SessionServices.Documents();
+    public ISolveTexts? Solve { get; private set; }
+
+    public bool Handles(string command, string? argument) => SessionServices.Handles(command);
+
+    public string? Unavailable(string command, string? argument) =>
+        _services is { } services ? services.Reason(command, argument) : SessionRows.NoSession;
+
+    public void Follows(SessionGate gate, Func<IReadOnlyList<Loss>> losses)
+    {
+        (_gate, _losses) = (gate, losses);
+        gate.Guard = Held;
+    }
+
+    public void Attach(AdapterSeat seat)
+    {
+        _seat = seat;
+        if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)
+        {
+            return;
+        }
+        var services = _services = new SessionServices(Set, seat.Feed, new ServiceHost(library, seat, _gate!));
+        Solve = new SolveTexts(services);
+        Edits(_code);
+        services.Said += (refused, words) =>
+            seat.Frame.Say(refused == null ? words : $"{seat.Registry.Commands[refused].Label}: {RowWords.Plain(words)}", refused != null);
+        // P2's part, at the join of the two branches:
+        // ShellAdapters.Lifecycle.Texts(Solve);
+    }
+
+    public void Detach() => (_seat, _gate, _services, Solve) = (null, null, null, null);
+
+    public void Execute(string command, string? argument, UserEvent? asked)
+    {
+        if (_services is not { } services)
+        {
+            return;
+        }
+        if (command == OpenRow && services.Searches(argument))
+        {
+            D02.ShellDocuments.Search(argument!);
+            return;
+        }
+        services.Run(command, argument, asked);
+        Show(services, DocumentSet.Handles(command));
+        if (services.Asks)
+        {
+            // The palette that ran the row opens once more with its refusal, and the question comes over it.
+            Callable.From(AskFile).CallDeferred();
+        }
+    }
+
+    public void Step(ulong adopted)
+    {
+        if (_services is { } services)
+        {
+            services.Settle();
+            Show(services, false);
+            // A question that a job's end raised waits for whatever is open.
+            if (services.Asks && _seat?.Frame.OpenOverlay == null)
+            {
+                AskFile();
+            }
+        }
+    }
+
+    // One question for each file that is there. Only the answer that says so writes over it.
+    private void AskFile()
+    {
+        if (_services is { } services && _seat is { } seat && services.TakeQuestion() is { } file)
+        {
+            Sheet(seat).Ask(QuestionSheet.Replace, new[] { $"`{file.File}` is there already." }, Array.Empty<QuestionSheet.Row>(),
+                new(QuestionSheet.ReplaceWord, () => services.Replace(file, UserEvent.Click("replace file"))));
+        }
+    }
+
+    private QuestionSheet Sheet(AdapterSeat seat)
+    {
+        if (_sheet == null)
+        {
+            seat.Frame.Overlays.AddChild(_sheet = new QuestionSheet(() => seat.Frame.Tokens));
+        }
+        return _sheet;
+    }
+
+    public string? Held() => _services?.Field.Held();
+
+    public string? Select(string id) => _services is { } services ? services.Select(id) : SessionRows.NoSession;
+
+    public bool Leaves(Action again)
+    {
+        if (_services is not { } services || _seat is not { } seat)
+        {
+            return true;
+        }
+        var parting = services.Leave(UserEvent.Click("window close"), _losses!(), _decided);
+        _decided = null;
+        if (parting.Goes)
+        {
+            return true;
+        }
+        var saveAs = seat.Registry.Commands[SaveAsRow].Label;
+        Sheet(seat).Ask(QuestionSheet.Leave, parting.Losses.Count > 0 ? parting.Words.Append(QuestionSheet.Lost) : parting.Words, parting.Losses.Select(loss => new QuestionSheet.Row(loss.Words,
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)), new(QuestionSheet.LeaveWord, () =>
+        {
+            _decided = parting;
+            again();
+        }));
+        return false;
+
+        // The line asks for the path; the row's own answer says what became of it.
+        void SaveAs(string document)
+        {
+            if (seat.Frame.Overlays.GetChildren().OfType<CommandPalette>().FirstOrDefault() is { } palette)
+            {
+                palette.Open();
+                palette.Type($"> {SaveAsRow} {document}:");
+                palette.Query.CaretColumn = palette.Query.Text.Length;
+            }
+        }
+    }
+
+    public void Views(bool global, bool local) => _services?.ViewsChanged();
+
+    public void Edits(CodeText? field)
+    {
+        _code = field;
+        if (_services is { } services)
+        {
+            services.Field.Code = field;
+        }
+        else
+        {
+            field?.Show(new ScriptView(field.Empty, SessionRows.NoSession, true, false));
+        }
+    }
+
+    public void Typed() => _services?.Field.Read();
+
+    public void Copy() => _services?.Field.Copy(DisplayServer.ClipboardSet);
+
+    public void Take() => _services?.Take();
+
+    public SentCall Invoke(string row) =>
+        _gate?.Send(row, "{}", UserEvent.Click("editor list")) ?? new SentCall(SentState.NotSent, Why: SessionRows.NoSession);
+
+    public void Activated(string module, string digest) => _services?.Activated(module, digest);
+
+    private static void Show(SessionServices services, bool forward)
+    {
+        if (services.TakeChange())
+        {
+            D02.ShellDocuments.Refresh(forward);
+            D02.ShellSession.Recorded();
+        }
+    }
+
+    /// <summary>The host behind <see cref="SessionServices"/>.</summary>
+    private sealed class ServiceHost : IServiceHost
+    {
+        private readonly HostLibrary _library;
+        private readonly IntPtr _host;
+        private readonly AdapterSeat _seat;
+        private readonly SessionGate _gate;
+
+        public ServiceHost(HostLibrary library, AdapterSeat seat, SessionGate gate) => (_library, _host, _seat, _gate) = (library, seat.Host, seat, gate);
+
+        public string? Prepare() => _seat.Prepare();
+
+        public (bool Taken, string Answer, string Why) Services() => Take("m6h_services", _library.Services(_host));
+
+        public (bool Taken, string Answer, string Why) OpenFolder(string folder) => Take("m6h_open_folder", _library.OpenFolder(_host, folder));
+
+        public (bool Taken, string Answer, string Why) Documents() => Take("m6h_documents", _library.Documents(_host));
+
+        public (bool Taken, string Answer, string Why) Document(string document) => Take("m6h_document", _library.Document(_host, document));
+
+        public (bool Taken, string Answer, string Why) Edit(string expect, string contents)
+        {
+            var code = _library.EditDocumentOn(_host, expect, contents, out var answer);
+            return Done("m6h_edit_document_on", code) with { Answer = answer };
+        }
+
+        public (bool Taken, string Answer, string Why) ActiveModule(string module, string digest) =>
+            Done("m6h_active_module", _library.ActiveModule(_host, module, digest));
+
+        public (bool Taken, string Answer, string Why) Views() => Take("m6h_views", _library.Views(_host));
+
+        public (bool Taken, string Answer, string Why) Result(string command, string request, string digest) =>
+            Take("m6h_job_result", _library.JobResult(_host, command, request, digest));
+
+        public SentCall Send(string row, string args, UserEvent? asked, string expect) => _gate.Send(row, args, asked, expect);
+
+        // The answer is read at once: the next call replaces it.
+        private (bool Taken, string Answer, string Why) Take(string call, int code) =>
+            code == HostLibrary.Ok ? (true, _library.Answer(_host), "") : Done(call, code);
+
+        // A call that has no answer of its own: the last one is another call's and is not read.
+        private (bool Taken, string Answer, string Why) Done(string call, int code)
+        {
+            if (code == HostLibrary.Ok)
+            {
+                return (true, "", "");
+            }
+            var why = _library.LastError(_host);
+            GD.PushWarning($"{call}: {code}: {why}");
+            return (false, "", why);
+        }
+    }
+}
+
+/// <summary>One question to the solver, about a close of the window or about a file that is there: a sheet inside the window in the
+/// form of the consent sheet, with each thing by its name and what can be done for it beside it. Leaving the sheet answers no. The
+/// list of the things scrolls, so the two answers stay in view with any number of them.</summary>
+internal sealed partial class QuestionSheet : ChromeOverlay
+{
+    public const string Leave = "Close the window?", Lost = "This would be lost:", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
+    private const float Share = .36f, Top = .18f;
+
+    /// <summary>What a button of the sheet says and does.</summary>
+    public sealed record Way(string Word, Action Does);
+
+    /// <summary>One thing that the question names, and what can be done for it.</summary>
+    public sealed record Row(string Words, Way? Way);
+
+    private readonly VBoxContainer _column = new(), _rows = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    private readonly ScrollContainer _scroll = new() { FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill };
+    private readonly HFlowContainer _answers = new() { Alignment = FlowContainer.AlignmentMode.End };
+    private readonly Label _title = ChromeWidgets.Text("", "TitleLabel", true);
+
+    public QuestionSheet(Func<TokenSet> tokens) : base(tokens, Share, Top)
+    {
+        Name = "QuestionSheet";
+        Panel.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
+        Panel.AddChild(_column);
+        _column.AddChild(_title);
+        _column.AddChild(_scroll);
+        _scroll.AddChild(_rows);
+        _column.AddChild(new HSeparator());
+        _column.AddChild(_answers);
+        Resized += Place;
+        _rows.MinimumSizeChanged += Place;
+        _column.MinimumSizeChanged += Place;
+    }
+
+    public void Ask(string title, IEnumerable<string> words, IEnumerable<Row> rows, Way yes)
+    {
+        foreach (var child in _rows.GetChildren().Concat(_answers.GetChildren()))
+        {
+            child.GetParent().RemoveChild(child);
+            child.QueueFree();
+        }
+        _title.Text = _title.TooltipText = title;
+        foreach (var line in words)
+        {
+            _rows.AddChild(Line(line));
+        }
+        foreach (var one in rows)
+        {
+            var row = new HBoxContainer();
+            row.AddChild(Line(one.Words));
+            if (one.Way is { } way)
+            {
+                row.AddChild(Answer(way));
+            }
+            _rows.AddChild(row);
+        }
+        var stay = Answer(new(StayWord, () => { }));
+        _answers.AddChild(stay);
+        _answers.AddChild(Answer(yes));
+        Open();
+        Place();
+        _scroll.ScrollVertical = 0;
+        stay.GrabFocus();
+    }
+
+    public override bool Key(string key)
+    {
+        if (key != "Escape")
+        {
+            return false;
+        }
+        Close();
+        return true;
+    }
+
+    // As high as its contents, and no higher than the window: then the list between the title and the answers scrolls. In a narrow
+    // window it is as wide as the help card, or as the window.
+    private void Place()
+    {
+        if (!IsOpen)
+        {
+            return;
+        }
+        var least = Panel.GetCombinedMinimumSize();
+        var (y, height) = FrameFit.Sheet((int)Size.Y, (int)Math.Ceiling(least.Y + _rows.GetCombinedMinimumSize().Y), Top);
+        Panel.Size = new Vector2(Math.Max(least.X, Math.Min(Size.X, Math.Max(Size.X * Share, 15 * Tokens().Px("row.height")))), height);
+        Panel.Position = new Vector2(Math.Max(0, (Size.X - Panel.Size.X) / 2), y);
+    }
+
+    private static Label Line(string words)
+    {
+        var line = ChromeWidgets.Text(words);
+        line.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        line.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        return line;
+    }
+
+    // Each answer ends the question first: what it does may ask another one.
+    private Button Answer(Way way)
+    {
+        var button = ChromeWidgets.Tool(way.Word, way.Word);
+        button.Name = "Answer" + way.Word.Replace(" ", "", StringComparison.Ordinal);
+        button.FocusMode = FocusModeEnum.All;
+        button.Pressed += () =>
+        {
+            Close();
+            way.Does();
+        };
+        return button;
+    }
+}
+
+public partial class Shell
+{
+    // What the last m6h_invoke_on answered.
+    private string? _answer;
+
+    (bool Taken, ulong Job, string? Why) ISessionHost.InvokeOn(string row, string args, string expect)
+    {
+        var library = _hostLibrary!;
+        _command = _answer = null;
+        if (library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok)
+        {
+            return (false, 0, library.LastError(_host));
+        }
+        _answer = library.Answer(_host);
+        if (ServiceAnswers.IsStale(_answer))
+        {
+            return (false, 0, SessionGate.Changed);
+        }
+        _command = CommandReceipt.CommandOf(_answer);
+        return (true, job, null);
+    }
+
+    string? ISessionHost.Answer => _answer;
+
+    /// <summary>What a close of the window would lose beside the documents (K2 P3): each part of the window adds its own here, by
+    /// name. A view's job makes only a picture.</summary>
+    private IReadOnlyList<Loss> Losses()
+    {
+        var lost = new List<Loss>();
+        if (repairPreview is { Pending: true })
+        {
+            lost.Add(new Loss("A preview that is not committed"));
+        }
+        if (_chrome is { } chrome)
+        {
+            lost.AddRange(chrome.Feed.Jobs.Live.Where(job => job.Owner != "view").Select(job =>
+                new Loss("A running job: " + (job.Row is { } row && chrome.Registry.Commands.TryGetValue(row, out var command) ? command.Label : $"{job.Owner} job {job.Job}"))));
+        }
+        if (D02.ShellJumble.TuningHost is { } tuning && IsInstanceValid(tuning) && tuning.Model.Pending)
+        {
+            lost.Add(new Loss("A change of the appearance that was tried and not saved"));
+        }
+        return lost;
+    }
 }
