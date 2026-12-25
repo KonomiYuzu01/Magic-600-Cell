@@ -905,8 +905,22 @@ pub(super) struct Switch {
     outcome: Arc<Mutex<Option<Fate>>>,
 }
 
+/// How the open session's unsaved documents are named to the solver, if it has any: they go with it (K2 P3).
+fn unsaved(shell: &mut ShellHost) -> Option<String> {
+    let count = shell.turns.as_mut().map_or(0, |turns| turns.services().unsaved());
+    (count > 0).then(|| format!("this session has unsaved documents ({count}): save or close them first"))
+}
+
+/// Refuses to end the open session, by its close or for another one, over its unsaved documents.
+pub(super) fn nothing_unsaved(shell: &mut ShellHost) -> Result<(), Failure> {
+    unsaved(shell).map_or(Ok(()), |why| Err(fail(format!("KN5:input.confirmation_required: {why}"))))
+}
+
 fn arm(shell: &mut ShellHost, target: u64) -> Result<Switch, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no durable solve is open"))?;
+    if place.has_previous {
+        nothing_unsaved(shell)?;
+    }
     let ready = place.has_previous.then(|| previous(shell, &place)).transpose()?;
     let epoch = ready.as_ref().and_then(|r| r.pending.epoch_frame()).unwrap_or_default();
     let opening = ready.as_ref().map(|r| (r.pending.clone(), r.turns.position().revision.epoch));
@@ -1028,6 +1042,9 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
         && args.get("confirm") != Some(&Value::Bool(true))
     {
         return Err(fail("KN5:input.confirmation_required: confirm the session action"));
+    }
+    if matches!(row, "session.new" | "session.resume" | "session.practice") {
+        nothing_unsaved(shell)?;
     }
     if shell.lifecycle.suspended.is_some() {
         match row {
@@ -1178,12 +1195,19 @@ fn is_recovery_reason(reason: &str) -> bool {
 
 /// Product close compares the live head and both histories with a second replay
 /// under the still-held lock. A session in read-only recovery is still released
-/// and reports `pass: false, whole: false`.
+/// and reports `pass: false, whole: false`, but no session whose exit saved nothing
+/// goes with unsaved documents.
 pub(super) fn close(shell: &mut ShellHost) -> Result<Value, Failure> {
     let place = shell.lifecycle.active.clone().ok_or_else(|| fail("no solve is open"))?;
     let expected = shell.turns()?.position().clone();
     let digest = text(&expected.revision.digest);
     if let Err((_, reason)) = invoke(shell, "app.exit", json::object([])) {
+        let reason = match unsaved(shell) {
+            Some(why) if !reason.contains(c600_command::code::CONFIRMATION_REQUIRED) => {
+                return Err(fail(format!("{reason}; {why}")))
+            }
+            _ => reason,
+        };
         if is_recovery_reason(&reason) {
             shell.finish_retirement();
             let _ = shell.sync_preview();

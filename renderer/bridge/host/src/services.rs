@@ -1,8 +1,9 @@
 //! The session's services (K2's package P3): the documents, the provenance reader, the recorder, the module versions and
 //! the views that the command layer asks its host for.
 //!
-//! The host calls [`install`] once for every layer it opens, new or reopened, before any command reaches it, and
-//! [`run_jobs`] wherever it runs the layer's jobs: there is no second way in. A service that does not open leaves its rows
+//! The host calls [`install`] once for every layer it opens, new or reopened, before any command reaches it, [`accept`]
+//! once the session is the host's, and [`run_jobs`] wherever it runs the layer's jobs: there is no second way in. A
+//! service that does not open leaves its rows
 //! refused with its own reason, and the session opens without it; [`m6h_services`] names it. The exports of this package
 //! live here, and their C# declarations in `HostLibrary.Services.cs`; each writes its answer for [`crate::m6h_answer`].
 //!
@@ -74,6 +75,11 @@ impl Services {
         self.reader.as_ref()
     }
 
+    /// How many open documents have changes that no file holds. They go with these services.
+    pub fn unsaved(&self) -> usize {
+        self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.unsaved()))
+    }
+
     fn documents(&self) -> Result<&(Folders, SharedDocuments), Failure> {
         self.documents.as_ref().ok_or_else(|| self.failure("documents"))
     }
@@ -95,15 +101,11 @@ pub struct SessionPlace<'a> {
     pub reopened: bool,
 }
 
-/// Installs every service in `layer`, whose store gives the recorder and the history reader.
+/// Installs every service in `layer` but the recorder ([`accept`]). Its store gives the history reader. Nothing is
+/// written: the replay of a session that may still be refused passes here.
 pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>) -> Result<Services, Refusal> {
     let mut services = Services { reader: Some(workspace::install(layer)), ..Services::default() };
     layer.set_module_versions(Box::new(services.versions.clone()));
-    // The recorder comes after the reader and the versions, which the recovery of a playback may ask.
-    let recorder = layer.store().recorder();
-    if let Err(reason) = layer.set_recorder(Box::new(recorder)) {
-        services.absent.insert("recording", reason);
-    }
     match documents(layer, place) {
         Ok((folders, documents)) => {
             let ending = Arc::new(AtomicBool::new(false));
@@ -127,19 +129,28 @@ pub fn install(layer: &mut CommandLayer<JournalStore>, place: &SessionPlace<'_>)
     Ok(services)
 }
 
-/// The document store of the session at `place`, with no folder open yet.
+/// Installs the recorder of `layer`, whose session is now the host's: its journal has the epoch, so the recorder can
+/// write the end of a playback that a lost engine left running. If that is not written, recording is absent.
+pub fn accept(services: &mut Services, layer: &mut CommandLayer<JournalStore>) {
+    let recorder = layer.store().recorder();
+    if let Err(reason) = layer.set_recorder(Box::new(recorder)) {
+        services.absent.insert("recording", reason);
+    }
+}
+
+/// The document store of the session at `place`, with no folder open yet. Nothing is written: the first save makes
+/// [`SAVES`], which is a plain folder in the session's own.
 fn documents(
     layer: &CommandLayer<JournalStore>,
     place: &SessionPlace<'_>,
 ) -> Result<(Folders, SharedDocuments), Error> {
     let failed = |error: std::io::Error| Error::new(DISK_FULL, format!("the session's saves do not open: {error}"));
-    let saves = place.folder.join(SAVES);
-    std::fs::create_dir_all(&saves).map_err(failed)?;
+    let saves = FsFiles::inside(place.folder, SAVES).map_err(failed)?;
     let folders = Folders::new(place.folder).map_err(failed)?;
     let history = layer.store().history_reader();
     let files = Box::new(folders.clone());
     let mut store = DocumentStore::new(place.kernel.clone(), Table::h08(), history, files, SESSION_LOG);
-    store.set_session_files(Box::new(FsFiles::new(&saves)));
+    store.set_session_files(Box::new(saves));
     store.exit_by_journal();
     Ok((folders, SharedDocuments::new(store)))
 }

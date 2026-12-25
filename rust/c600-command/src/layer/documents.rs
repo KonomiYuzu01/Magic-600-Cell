@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use c600_kernel::json::Value;
 use c600_kernel::Derivation;
@@ -31,7 +32,7 @@ use crate::documents::{
     LOG_IMPORT_ROW,
 };
 use crate::forms;
-use crate::receipt::{code, digest, Completion, CompletionKind, Error, ResultRef, Status};
+use crate::receipt::{code, digest, CancelReason, Completion, CompletionKind, Error, ResultRef, Status};
 use crate::store::Store;
 use crate::table::{Lane, Row};
 
@@ -68,7 +69,13 @@ struct Worker {
 struct Run {
     job: u64,
     thread: JoinHandle<Answer>,
+    /// Whether an end waited for it already ([`Worker::wait`]).
+    awaited: bool,
 }
+
+/// How long the end of a session or an epoch waits for a document job's thread, once: about one poll of a host, whose
+/// frame it holds.
+const PATIENCE: Duration = Duration::from_millis(16);
 
 impl Worker {
     /// The answer of job `id` once its thread has ended. A first call starts the thread, after the run of a stopped job
@@ -89,7 +96,7 @@ impl Worker {
         let work = move || answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given);
         match std::thread::Builder::new().name("document-job".to_owned()).spawn(work) {
             Ok(thread) => {
-                self.run = Some(Run { job: id, thread });
+                self.run = Some(Run { job: id, thread, awaited: false });
                 None
             }
             Err(_) => Some(answer(self.service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), row, args)),
@@ -108,15 +115,24 @@ impl Worker {
     fn stop(&self, id: u64) -> bool {
         self.run.as_ref().is_none_or(|run| run.job != id) || !self.ending.swap(true, Ordering::SeqCst)
     }
+
+    /// Waits for the run's thread, [`PATIENCE`] at most and once only.
+    fn wait(&mut self) {
+        let Some(run) = self.run.as_mut().filter(|run| !run.awaited) else { return };
+        run.awaited = true;
+        let end = Instant::now() + PATIENCE;
+        while !run.thread.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl Drop for Worker {
-    /// The thread reads the session's journal and files, so it ends before the layer is gone.
+    /// Cancels the run and leaves a thread that takes longer than [`PATIENCE`] to itself: it ends at its next look at
+    /// the documents or at `ending`, or once the write that it had begun is done.
     fn drop(&mut self) {
         self.keep(|_| false);
-        if let Some(run) = self.run.take() {
-            let _ = run.thread.join();
-        }
+        self.wait();
     }
 }
 
@@ -160,6 +176,31 @@ impl<S: Store> CommandLayer<S> {
     /// it set comes too late, and the job completes.
     pub fn set_document_worker(&mut self, worker: Box<dyn Documents>, ending: Arc<AtomicBool>) {
         self.docs.worker = Some(Worker { service: Arc::new(Mutex::new(worker)), ending, run: None });
+    }
+
+    /// Ends the document jobs, because their session or epoch ends (K2 P3). The worker's own decision is the only one:
+    /// a job that has not begun to write or keep what it made is cancelled at once, one that has is answered as it
+    /// ended, and one that is still at it after a wait of [`PATIENCE`] has an unknown outcome.
+    pub fn end_document_jobs(&mut self) {
+        let (documents, others) =
+            std::mem::take(&mut self.jobs).into_iter().partition(|job| matches!(job.kind, JobKind::Document { .. }));
+        self.jobs = others;
+        for Job { id, scope, command, kind, .. } in documents {
+            let JobKind::Document { row, args } = kind else { continue };
+            let key = (scope, command);
+            if self.stop_document_job(id) {
+                self.settle(&key, Status::Cancelled(CancelReason::ByUser));
+                continue;
+            }
+            if let Some(worker) = &mut self.docs.worker {
+                worker.wait();
+            }
+            self.run_document_job(id, &key, &row, &args);
+            if self.docs.held.take().is_some() {
+                self.settle(&key, Status::UnknownOutcome);
+            }
+        }
+        self.generation += 1;
     }
 
     /// Whether job `id` can still be stopped: every job but a document job that already writes.

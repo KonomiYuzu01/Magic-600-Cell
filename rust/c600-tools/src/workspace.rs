@@ -76,16 +76,31 @@ impl Reader {
     }
 }
 
-/// Refuses a word that a tool-authoring run of the solver's own tool or fork made, or that took one in at any depth. Policy
-/// table version 1 admits the author class, but the boundary's point 1 counts a module as the solver's own tool only
-/// when it calls the base tier alone, which a tool-authoring run does not check, and BND.60 gives such a run no preview.
-/// `store` holds every part: the version's own admission passed before.
-fn base_tier_only(block: &[u8], store: &RunStore) -> Result<(), Error> {
+/// Whether the word of `block`, or one it took in, was picked from a list and `store` has no record of the pick. A
+/// reopened session has none: the journal keeps a word's part blocks, and no frozen record kind has room for a
+/// `c600-pick` record beside them (K2 P3), so such a word is refused until its tool runs and the solver picks again.
+fn pick_lost(block: &[u8], store: &RunStore) -> bool {
+    let (mut seen, mut pending) = (BTreeSet::new(), vec![block]);
+    while let Some(bytes) = pending.pop() {
+        let Ok(read) = provenance::read(bytes) else { continue };
+        if field::pick_record(&read).is_some_and(|record| !store.picks.contains_key(&record)) {
+            return true;
+        }
+        let parts = field::parts(&read).into_iter().filter(|part| seen.insert(*part));
+        pending.extend(parts.filter_map(|part| store.blocks.get(&part).map(Vec::as_slice)));
+    }
+    false
+}
+
+/// Refuses a word that a tool-authoring run made, or that took one in at any depth, whoever wrote the tool. Policy table
+/// version 1 admits the author class, but the boundary's point 1 counts a module as the solver's own tool only when it
+/// calls the base tier alone, which a tool-authoring run does not check, and BND.60 gives such a run no preview, a
+/// built-in tool's included. `store` holds every part: the version's own admission passed before.
+fn no_authoring_run(block: &[u8], store: &RunStore) -> Result<(), Error> {
     let (mut seen, mut pending) = (BTreeSet::new(), vec![("the word's block".to_owned(), block.to_vec())]);
     while let Some((what, bytes)) = pending.pop() {
         let Ok(read) = provenance::read(&bytes) else { continue };
-        let solvers = field::producer(&read) == "program" && field::author(&read) != "built_in";
-        if solvers && field::profile(&read) == "tool_authoring" {
+        if field::producer(&read) == "program" && field::profile(&read) == "tool_authoring" {
             let detail = format!("{what} is the output of a tool-authoring run, which prepares no preview (BND.60)");
             return Err(Error::new(c600_command::code::NOT_GRANTED, detail));
         }
@@ -133,9 +148,11 @@ impl Provenance for Reader {
     /// from either, and a part that neither holds reads `unknown` and fails closed (BND.21, BND.85).
     fn admit_kept(&self, block: &[u8], kept: &BTreeMap<String, String>) -> Result<(), Error> {
         self.over(kept, |store| {
-            admit_preview_under(block, store, &self.pins, &self.policy)
-                .map_err(|refusal| Error::new(refusal.code, refusal.detail))?;
-            base_tier_only(block, store)
+            admit_preview_under(block, store, &self.pins, &self.policy).map_err(|refusal| {
+                let again = if pick_lost(block, store) { "; run its tool and pick again" } else { "" };
+                Error::new(refusal.code, format!("{}{again}", refusal.detail))
+            })?;
+            no_authoring_run(block, store)
         })
     }
 
