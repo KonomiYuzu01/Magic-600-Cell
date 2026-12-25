@@ -15,7 +15,7 @@ use std::ptr;
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_overlay::kernel::{LIST, LIST_PART, RECORD};
-use c600_overlay::{Overlay, WriteStep, FILE, LAST};
+use c600_overlay::{Overlay, WriteStep, FILE, VERSIONS};
 use c600_render::FakeCore;
 use c600_shell_host::overlay::*;
 use c600_shell_host::*;
@@ -278,7 +278,7 @@ fn a_write_is_previewed_confirmed_and_undone_and_the_open_session_follows() {
     assert_eq!(field(&run.state(), "digest"), field(&laid, "digest"));
     assert!(run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"), "the open session has F8");
     assert_eq!(run.commit(id), M6H_E_HOST, "a preview is used once");
-    assert!(run.user().join(FILE).is_file() && run.user().join(LAST).is_file());
+    assert!(run.user().join(FILE).is_file() && run.user().join(VERSIONS).is_dir());
 
     let (code, id) = run.undo();
     run.ok(code);
@@ -460,7 +460,7 @@ fn a_final_sync_failure_after_publication_keeps_live_keys_and_reports_active_wri
     // SAFETY: live handle, single-threaded test.
     let host = unsafe { &mut *run.host };
     let err = commit_with_hook(host, id, &mut |step| {
-        if step == WriteStep::SyncFinalDir {
+        if step == WriteStep::SyncOverlayDir {
             Err(io::Error::new(io::ErrorKind::Other, "sync failed"))
         } else {
             Ok(())
@@ -468,7 +468,7 @@ fn a_final_sync_failure_after_publication_keeps_live_keys_and_reports_active_wri
     })
     .unwrap_err();
     assert_eq!(err.0, M6H_E_HOST);
-    assert!(err.1.contains("saved and are in use"), "{}", err.1);
+    assert!(err.1.contains("saved and are in use") && err.1.contains("power cut"), "{}", err.1);
     assert_eq!(field(&run.state(), "digest"), expected_digest, "host digest stays on published overlay");
     assert!(
         run.palette_keys("display.frame.toggle").iter().any(|k| k == "F8"),
@@ -552,17 +552,11 @@ fn product_mode_refuses_session_when_both_integrity_records_are_missing() {
     let build = built("c1-03-product-missing");
     std::fs::remove_file(build.join(LIST)).unwrap();
     std::fs::remove_file(build.join(RECORD)).unwrap();
-    let run = Run::create("c1-03-run", &build.join("assets"));
-    // Switch this host's overlay checker to explicit product mode.
-    // SAFETY: live handle, single-threaded test.
-    let host = unsafe { &mut *run.host };
     let kernel = c600_kernel::Kernel::load(&build.join("assets")).unwrap();
-    host.overlay = Some(start_with_mode(&build.join("assets"), &kernel, true).unwrap());
-    assert_eq!(
-        run.session_with(M6H_PUZZLE_JUMBLE_OFF, &run.folder.join("session"), &build.join("menu/wj-I_a.json")),
-        M6H_E_SESSION
-    );
-    assert!(run.error().contains("list of kernel files"), "{}", run.error());
+    let ov = start_with_mode(&build.join("assets"), &kernel, true).unwrap();
+    let refusal = gate(&ov).expect_err("product mode must refuse missing integrity records");
+    assert_eq!(refusal.code, KERNEL_CHANGED);
+    assert!(refusal.message.contains("list of kernel files"), "{}", refusal.message);
     let _ = std::fs::remove_dir_all(&build);
 }
 
@@ -590,7 +584,7 @@ fn start_session_requires_a_matching_gate_proof_from_this_host() {
         disk: None,
     };
     let t = turns::Turns::create(opening, turns::Puzzle::JumbleOff).unwrap();
-    let err = bad_host.start_session(t, &session_dir, &foreign_gate).unwrap_err();
+    let err = bad_host.start_session(t, &session_dir).unwrap_err();
     assert_eq!(err.0, M6H_E_SESSION);
     assert!(err.1.contains("does not belong to this host"), "{}", err.1);
     let _ = std::fs::remove_dir_all(&build);
@@ -700,7 +694,7 @@ fn create_and_resume_read_the_menu_through_the_proof() {
             exact: Box::new(|| preload::load_exact(&assets)),
             folder: &session,
             menu_file: &menu,
-            overlay: host.overlay.as_ref().filter(|_| own),
+            overlay: host.overlay().filter(|_| own),
             gate,
             disk: None,
         };
@@ -716,5 +710,148 @@ fn create_and_resume_read_the_menu_through_the_proof() {
     std::fs::write(&menu, changed).unwrap();
     assert!(open(&gate, false, true).unwrap_err().contains("changed"));
     assert_eq!(std::fs::read(session.join("journal")).unwrap(), journal, "a refused menu writes nothing");
+    let _ = std::fs::remove_dir_all(&build);
+}
+
+#[test]
+fn preview_compares_against_the_really_applied_state_after_tool_registration() {
+    let run = Run::create("c1-20-preview-baseline", &checkout().join("assets"));
+    run.open(0);
+    run.ok(run.session());
+    run.lay();
+    // Apply global F8 -> camera.rotate without an argument (window-only binding, leaves router free).
+    let cam = r#"{"format": "magic600-overlay", "version": 1,
+      "keymap": [{"key": "F8", "context": "global", "command": "camera.rotate"}]}"#;
+    let (code, id) = run.preview(cam);
+    run.ok(code);
+    run.ok(run.commit(id));
+
+    // Register a tool on F8; this changes the router without refreshing the applied overlay.
+    let (m, e, l, ch) = ("mod1", "go", "Go", "F8");
+    // SAFETY: live handle and readable bytes.
+    run.ok(unsafe {
+        m6h_register_row(run.host, m.as_ptr(), m.len(), e.as_ptr(), e.len(), l.as_ptr(), l.len(), ch.as_ptr(), ch.len())
+    });
+
+    // Preview an empty overlay: it must report removal of the active F8 window binding.
+    let empty = r#"{"format": "magic600-overlay", "version": 1}"#;
+    let (code, _id) = run.preview(empty);
+    run.ok(code);
+    let preview = run.answer();
+    let changes = field(&preview, "changes");
+    let places: Vec<&str> =
+        changes.as_array().unwrap().iter().filter_map(|c| c.get("place").and_then(Value::as_str)).collect();
+    assert!(places.contains(&"keymap.global.F8"), "preview hid removal of active F8 binding: {places:?}");
+}
+
+#[test]
+fn start_session_refuses_turns_constructed_under_another_checked_hosts_proof() {
+    let build_a = built("c1-04-mixed-a");
+    let build_b = built("c1-04-mixed-b");
+    let run_a = Run::create("c1-04-host-a", &build_a.join("assets"));
+    let run_b = Run::create("c1-04-host-b", &build_b.join("assets"));
+    // SAFETY: live handles, single-threaded test.
+    let (host_a, host_b) = unsafe { (&mut *run_a.host, &mut *run_b.host) };
+    let gate_a = host_a.gate().expect("host A gate succeeds");
+    let _gate_b = host_b.gate().expect("host B gate succeeds");
+    let session_dir = run_b.folder.join("session");
+    let menu_a = build_a.join("menu/wj-I_a.json");
+    let assets_a = build_a.join("assets");
+    let opening = turns::Opening {
+        kernel: std::sync::Arc::new(c600_kernel::Kernel::load(&assets_a).unwrap()),
+        exact: Box::new(|| preload::load_exact(&assets_a)),
+        folder: &session_dir,
+        menu_file: &menu_a,
+        overlay: None,
+        gate: &gate_a,
+        disk: None,
+    };
+    let t = turns::Turns::create(opening, turns::Puzzle::JumbleOff).unwrap();
+    let err = host_b.start_session(t, &session_dir).unwrap_err();
+    assert_eq!(err.0, M6H_E_SESSION);
+    assert!(err.1.contains("does not belong to this host"), "{}", err.1);
+    let _ = std::fs::remove_dir_all(&build_a);
+    let _ = std::fs::remove_dir_all(&build_b);
+}
+
+#[test]
+fn product_build_cannot_disable_product_mode_via_start_with_mode() {
+    let build = built("c1-03-cannot-disable");
+    std::fs::remove_file(build.join(LIST)).unwrap();
+    std::fs::remove_file(build.join(RECORD)).unwrap();
+    let kernel = c600_kernel::Kernel::load(&build.join("assets")).unwrap();
+    let ov = start_with_mode(&build.join("assets"), &kernel, false).unwrap();
+    if PRODUCT_BUILD {
+        let refusal = gate(&ov).expect_err("product build must not allow product=false");
+        assert_eq!(refusal.code, KERNEL_CHANGED);
+    } else {
+        assert!(gate(&ov).is_ok());
+    }
+    let _ = std::fs::remove_dir_all(&build);
+}
+
+#[test]
+fn runtime_restart_after_child_exit_rechecks_executable_bytes() {
+    let build = built("c1-02-worker-restart");
+    // Replace placeholder runtime with the real c600-shell-runtime binary and re-record kernel.json + product.json.
+    let listed_rt = build.join("runtime/c600-runtime.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_c600-shell-runtime"), &listed_rt).unwrap();
+    let old_list = std::fs::read_to_string(build.join(LIST)).unwrap();
+    let old_digest = sha256_hex(b"runtime/c600-runtime.exe");
+    let real_digest = sha256_hex(&std::fs::read(&listed_rt).unwrap());
+    let new_list = old_list.replace(&old_digest, &real_digest);
+    let list_digest = sha256_hex(new_list.as_bytes());
+    let id = format!(
+        "c9-product-{}",
+        &sha256_hex(json::object([(LIST_PART, string(&list_digest))]).canonical().as_bytes())[..16]
+    );
+    let record = json::object([
+        ("format", string("magic600-c9-product-build-v1")),
+        ("identity", string(&id)),
+        ("parts", json::object([(LIST_PART, json::object([("path", string(LIST)), ("sha256", string(&list_digest))]))])),
+    ]);
+    std::fs::write(build.join(LIST), new_list).unwrap();
+    std::fs::write(build.join(RECORD), record.canonical()).unwrap();
+
+    let run = Run::create("c1-02-worker-run", &build.join("assets"));
+    // SAFETY: live handle, single-threaded test.
+    let host = unsafe { &mut *run.host };
+    let gate = host.gate().expect("build with real runtime passes kernel check");
+    // Start the runtime once through the verified path, stop the child so it is dead (Windows releases the exe lock),
+    // then tamper with the executable on disk.
+    let mut rt = start_runtime(&listed_rt, &gate).expect("initial runtime start");
+    rt.stop();
+    let mut tampered = std::fs::read(&listed_rt).unwrap();
+    tampered.push(0);
+    std::fs::write(&listed_rt, tampered).unwrap();
+
+    // Start the view worker with the dead runtime and its proof, then submit a job: it MUST refuse the tampered exe.
+    let worker = view::Worker::start(rt, listed_rt.clone(), gate).unwrap();
+    let source = "edition \"6cs-1\";\nmodule m requires [];\nexport fn one() -> Nat effects [] { return 1; }\n";
+    let job = c600_runtime::Job {
+        sources: vec![source.as_bytes().to_vec()],
+        module: "m".into(),
+        entry: "one".into(),
+        args: Vec::new(),
+        options: c600_runtime::JobOptions { record: false, ..c600_runtime::JobOptions::new(VIEW_LIMITS) },
+    };
+    assert!(worker.submit(view::ViewJob { ticket: 1, job }));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let end = loop {
+        let (mut ends, _) = worker.ends();
+        if let Some((_, end)) = ends.pop() {
+            break end;
+        }
+        assert!(std::time::Instant::now() < deadline, "worker timed out");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    match end {
+        view::JobEnd::Fault(fault) => {
+            assert!(fault.detail.contains("not the file that was built"), "unexpected fault: {fault}");
+        }
+        view::JobEnd::Ended(ended) => panic!("worker spawned tampered runtime and ran job: {ended:?}"),
+        view::JobEnd::Skipped => panic!("job was unexpectedly skipped"),
+    }
+    drop(worker);
     let _ = std::fs::remove_dir_all(&build);
 }

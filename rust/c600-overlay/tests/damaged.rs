@@ -85,6 +85,22 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "expected a version number from 1",
         ),
         ("no version", b"{\"format\": \"magic600-overlay\"}".to_vec(), Damaged, "", "{", "`version` is missing"),
+        (
+            "a previous link that is not a digest",
+            with("\"previous\": \"not-a-digest\""),
+            Damaged,
+            "previous",
+            "\"not-a-digest\"",
+            "expected a SHA-256 digest",
+        ),
+        (
+            "a previous link of the wrong type",
+            with("\"previous\": 7"),
+            Damaged,
+            "previous",
+            "7",
+            "expected a SHA-256 digest",
+        ),
         ("an unknown part", with("\"scripts\": []"), Damaged, "#3", "[]", "unknown field"),
         ("a part of the wrong type", with("\"keymap\": {}"), Damaged, "keymap", "{}", "expected a list"),
         (

@@ -3,7 +3,7 @@
 mod common;
 
 use c600_kernel::json::{self, Value};
-use c600_overlay::form::{BINDING_FIELDS, CONTEXTS, LAYOUT_FIELDS, PARTS, THEME_FIELDS, TOOL_FIELDS};
+use c600_overlay::form::{BINDING_FIELDS, CONTEXTS, FILE_OPTIONAL_FIELDS, LAYOUT_FIELDS, THEME_FIELDS, TOOL_FIELDS};
 use c600_overlay::{Overlay, FORMAT, VERSION};
 use common::FULL;
 
@@ -49,6 +49,33 @@ fn matches_schema_pattern(pattern: &str, text: &str) -> bool {
 
 /// Validates `instance` against Draft 2020-12 `node` with `$defs` from `root`.
 fn validate(root: &Value, node: &Value, instance: &Value, path: &str) -> Result<(), String> {
+    let supported = [
+        "$schema",
+        "title",
+        "description",
+        "$defs",
+        "$ref",
+        "const",
+        "enum",
+        "oneOf",
+        "type",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minimum",
+        "maximum",
+        "minItems",
+        "prefixItems",
+        "items",
+        "required",
+        "properties",
+        "additionalProperties",
+    ];
+    if let Value::Object(map) = node {
+        for key in map.keys() {
+            assert!(supported.contains(&key.as_str()), "unsupported schema keyword at {path}: {key}");
+        }
+    }
     if let Some(reference) = node.get("$ref").and_then(Value::as_str) {
         let def = reference
             .strip_prefix("#/$defs/")
@@ -169,7 +196,7 @@ fn validate(root: &Value, node: &Value, instance: &Value, path: &str) -> Result<
 #[test]
 fn the_schema_has_the_readers_fields_and_required_roots() {
     let schema = json::parse(SCHEMA.as_bytes()).unwrap();
-    assert_eq!(fields(&schema), sorted(PARTS.into_iter().chain(["format", "version"])));
+    assert_eq!(fields(&schema), sorted(FILE_OPTIONAL_FIELDS.into_iter().chain(["format", "version"])));
     let root_required = at(&schema, &["required"]).as_array().unwrap();
     assert_eq!(sorted(root_required.iter().filter_map(Value::as_str)), ["format", "version"]);
     assert_eq!(at(&schema, &["properties", "format", "const"]).as_str(), Some(FORMAT));
@@ -200,9 +227,13 @@ fn the_schema_validates_whole_valid_and_invalid_overlay_documents() {
 
     // Valid whole examples must pass both the schema and Overlay::parse.
     let minimal = r#"{"format": "magic600-overlay", "version": 1}"#;
+    let with_prev_null = Overlay::default().text_with_previous(None);
+    let with_prev_sha = Overlay::default().text_with_previous(Some(&"a".repeat(64)));
     for (name, text) in [
         ("minimal", minimal.to_owned()),
         ("default", Overlay::default().text()),
+        ("with previous null", with_prev_null),
+        ("with previous digest", with_prev_sha),
         ("full", FULL.to_owned()),
     ] {
         let doc = json::parse(text.as_bytes()).unwrap();
@@ -215,6 +246,8 @@ fn the_schema_validates_whole_valid_and_invalid_overlay_documents() {
         ("missing format", r#"{"version": 1}"#),
         ("missing version", r#"{"format": "magic600-overlay"}"#),
         ("wrong version", r#"{"format": "magic600-overlay", "version": 2}"#),
+        ("bad previous digest", r#"{"format": "magic600-overlay", "version": 1, "previous": "not-a-digest"}"#),
+        ("bad previous type", r#"{"format": "magic600-overlay", "version": 1, "previous": 42}"#),
         ("unknown root field", r#"{"format": "magic600-overlay", "version": 1, "scripts": []}"#),
         ("bad binding context", r#"{"format": "magic600-overlay", "version": 1, "keymap": [{"key": "F8", "context": "anywhere", "command": ""}]}"#),
         ("control char in command", r#"{"format": "magic600-overlay", "version": 1, "keymap": [{"key": "F8", "context": "global", "command": "a\nb"}]}"#),

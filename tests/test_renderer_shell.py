@@ -675,6 +675,125 @@ class ProductBuild(unittest.TestCase):
         source = text(SHELL / "build_product.py")
         self.assertIn("host_env(env)", source)
 
+    def test_fixture_executable_is_built_apart_in_dev_mode_and_steps_run_in_order(self):
+        self.assertIn("--lib", self.build_product.host_command())
+        fb = self.build_product.fixture_build_command()
+        self.assertIn("--target-dir", fb)
+        self.assertIn("--bin", fb)
+        self.assertIn("c600-shell-session-fixture", fb)
+        self.assertNotIn("M600_PRODUCT_BUILD", self.build_product.fixture_env({"M600_PRODUCT_BUILD": "1"}))
+        rec = self.build_product.record(self.build, self.godot, "0" * 40, False)
+        self.assertIn("M600_PRODUCT_BUILD=1", rec["commands"]["host"])
+        self.assertIn("--lib", rec["commands"]["host"])
+        self.assertIn("fixture_builder", rec["commands"])
+        self.assertIn("--target-dir", rec["commands"]["fixture_builder"])
+        self.assertNotEqual(Path(self.build_product.fixture_command(self.build)[0]).parent,
+                            self.build_product.BRIDGE / "target" / "release")
+
+        # Exercise build() with mocked subprocess/copy calls to verify exact step order and environments.
+        steps: list[tuple[str, str | None]] = []
+        fake_root = self.temp / "build-order-out"
+        fake_bridge = self.temp / "fake-bridge"
+        fake_rust = self.temp / "fake-rust"
+        fake_fixture_target = fake_bridge / "target" / "fixture-builder"
+        (fake_bridge / "target" / "release").mkdir(parents=True)
+        (fake_rust / "target" / "release").mkdir(parents=True)
+
+        def fake_run_logged(cmd, cwd, env, timeout, log_prefix):
+            name = Path(log_prefix).name
+            steps.append((name, env.get("M600_PRODUCT_BUILD")))
+            if name == "core":
+                native = Path(cmd[-1])
+                (native / "sa2_interop.dll").write_bytes(b"core")
+                (native / "draw_vs.dxil").write_bytes(b"vs")
+            elif name == "host":
+                self.assertIn("--lib", cmd)
+                (fake_bridge / "target" / "release" / "c600_shell_host.dll").write_bytes(b"host")
+            elif name == "lx4":
+                (fake_bridge / "target" / "release" / "c600_shell_lx4.dll").write_bytes(b"lx4")
+            elif name == "editor":
+                (fake_bridge / "target" / "release" / "c600_shell_editor.dll").write_bytes(b"editor")
+            elif name == "runtime":
+                (fake_rust / "target" / "release" / "c600-runtime.exe").write_bytes(b"runtime")
+            elif name == "fixture-builder":
+                self.assertIn("--bin", cmd)
+                self.assertIn("c600-shell-session-fixture", cmd)
+                self.assertIn(str(fake_fixture_target), cmd)
+                (fake_fixture_target / "release").mkdir(parents=True, exist_ok=True)
+                (fake_fixture_target / "release" / "c600-shell-session-fixture.exe").write_bytes(b"dev-fixture")
+            elif name in ("fixture", "fixture-jumble-on"):
+                self.assertEqual(Path(cmd[0]), fake_fixture_target / "release" / "c600-shell-session-fixture.exe")
+                out_dir = Path(cmd[cmd.index("--out") + 1])
+                (out_dir / "session").mkdir(parents=True, exist_ok=True)
+                (out_dir / "fixture.json").write_bytes(b"{}")
+                (out_dir / "session" / "lock").write_bytes(b"")
+                (out_dir / "session" / "journal").write_bytes(b"j")
+
+        def fake_build_shell(_exe, shell_dir):
+            steps.append(("shell", None))
+            proj = Path(shell_dir) / "project"
+            asm = proj / self.build_product.build_shell.ASSEMBLY
+            asm.parent.mkdir(parents=True, exist_ok=True)
+            asm.write_bytes(b"asm")
+            (proj / "Main.tscn").write_bytes(b"scene")
+
+        def fake_copy_assets(target):
+            steps.append(("assets", None))
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "manifest.json").write_bytes(b"{}")
+            return 1
+
+        def fake_copy_menu(target):
+            steps.append(("menu", None))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"{}")
+
+        real_write_new = self.build_product.prepare_host.write_new
+
+        def fake_write_new(path, data):
+            steps.append((Path(path).name, None))
+            return real_write_new(path, data)
+
+        with unittest.mock.patch.object(self.build_product, "BUILD_ROOT", fake_root), \
+             unittest.mock.patch.object(self.build_product, "BRIDGE", fake_bridge), \
+             unittest.mock.patch.object(self.build_product, "FIXTURE_TARGET", fake_fixture_target), \
+             unittest.mock.patch.object(self.build_product, "RUST", fake_rust), \
+             unittest.mock.patch.object(self.build_product.prepare_host, "locate_without_launch",
+                                        return_value=(self.godot, "4.7.2")), \
+             unittest.mock.patch.object(self.build_product.prepare_host, "git",
+                                        side_effect=lambda *a: "0" * 40 if a[0] == "rev-parse" else ""), \
+             unittest.mock.patch.object(self.build_product.prepare_host, "run_logged", side_effect=fake_run_logged), \
+             unittest.mock.patch.object(self.build_product.prepare_host, "write_new", side_effect=fake_write_new), \
+             unittest.mock.patch.object(self.build_product.build_shell, "build", side_effect=fake_build_shell), \
+             unittest.mock.patch.object(self.build_product, "copy_assets", side_effect=fake_copy_assets), \
+             unittest.mock.patch.object(self.build_product, "copy_menu", side_effect=fake_copy_menu), \
+             unittest.mock.patch.dict(self.build_product.os.environ, {"M600_PRODUCT_BUILD": "1"}):
+            out = self.build_product.build(str(self.godot))
+
+        self.assertEqual(
+            steps,
+            [
+                ("core", None),
+                ("host", "1"),
+                ("lx4", None),
+                ("editor", None),
+                ("runtime", None),
+                ("shell", None),
+                ("assets", None),
+                ("menu", None),
+                ("fixture-builder", None),
+                ("fixture", None),
+                ("fixture-jumble-on", None),
+                ("kernel.json", None),
+                ("product.json", None),
+            ],
+        )
+        # Fixture executable must NOT be part of the product or kernel list.
+        product = self.build_product.verify(out)
+        self.assertFalse(any("fixture.exe" in p["path"] for p in product["parts"].values()))
+        listed = json.loads((out / self.build_product.KERNEL_LIST).read_text(encoding="utf-8"))
+        self.assertFalse(any("fixture.exe" in e["path"] for e in listed["files"]))
+
     def test_a_changed_or_added_part_is_refused(self):
         host = self.build / "host" / "c600_shell_host.dll"
         host.write_bytes(b"other host")

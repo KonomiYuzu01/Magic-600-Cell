@@ -766,7 +766,7 @@ fn a_session_replaces_another_and_a_rollback_stopped_part_of_the_way_shows_where
         disk: Some(Box::new(Flaky { inner: FsDisk::new(Path::new(&folder)).expect("the folder"), left: left.clone() })),
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
-    assert_eq!(host.start_session(turns, Path::new(&folder), &gate), Ok(3));
+    assert_eq!(host.start_session(turns, Path::new(&folder)), Ok(3));
     let opened = run.receipt();
     assert_eq!((field(&opened, "source"), field(&opened, "before")), (string("session"), field(&ended, "after")));
     assert_ne!(field(&opened, "after/digest"), field(&opened, "before/digest"), "the solved state again");
@@ -815,7 +815,7 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
         disk: None,
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
-    assert_eq!(host.start_session(turns, Path::new(&folder), &gate), Ok(3));
+    assert_eq!(host.start_session(turns, Path::new(&folder)), Ok(3));
     run.settle();
     run.occupy(4);
     assert_eq!(run.press("KeyK"), (M6H_PRESS_COMMITTED, 4));

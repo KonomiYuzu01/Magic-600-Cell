@@ -1,5 +1,7 @@
-//! The overlay file on the disk: writes behind a preview, the kept version, safe mode, crash recovery over every
-//! write step, per-folder locking, and a start that nothing stops.
+//! The overlay file on the disk: content-addressed `versions/<digest>.json`, single-rename publication of
+//! `overlay.json`, read-only opening, non-blocking locked set-aside, exact-byte undo, post-publication pruning, safe
+//! mode, and the full crash + concurrent second-program + restart table over every write step of save, undo and
+//! setting aside.
 
 mod common;
 
@@ -8,23 +10,42 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Barrier};
 
-use c600_overlay::{Found, Overlay, Reason, Store, WriteStep, FILE, LAST, LOCK};
+use c600_digest::sha256_hex;
+use c600_overlay::{Found, Overlay, Reason, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 use common::{folder, FULL};
 
 fn full() -> Overlay {
     Overlay::parse(FULL.as_bytes()).unwrap()
 }
 
-/// Every file of `folder` with its bytes; a folder's bytes are empty.
-fn files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
-    let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap());
-    entries
+fn with_scale(scale: f64) -> Overlay {
+    let mut o = full();
+    o.theme.scale = Some(scale);
+    o
+}
+
+/// Every entry directly in `folder` with its bytes; a folder's bytes are empty.
+fn entries(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let Ok(dir) = std::fs::read_dir(folder) else { return BTreeMap::new() };
+    dir.map(|entry| entry.unwrap())
         .map(|entry| (entry.file_name().into_string().unwrap(), std::fs::read(entry.path()).unwrap_or_default()))
         .collect()
 }
 
+fn version_names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = entries(&folder.join(VERSIONS)).into_keys().collect();
+    names.sort();
+    names
+}
+
+fn temp_files(folder: &Path) -> Vec<String> {
+    let mut found: Vec<String> = entries(folder).into_keys().filter(|n| n.ends_with(".tmp")).collect();
+    found.extend(entries(&folder.join(VERSIONS)).into_keys().filter(|n| n.ends_with(".tmp")));
+    found
+}
+
 #[test]
-fn a_preview_writes_nothing_and_a_commit_writes_the_overlay_and_keeps_the_one_before() {
+fn a_preview_writes_nothing_and_a_commit_publishes_and_supports_undo() {
     let folder = folder("write").join("not there yet");
     let mut store = Store::open(&folder, false);
     assert_eq!((store.found(), store.found().line()), (&Found::None, None));
@@ -32,28 +53,54 @@ fn a_preview_writes_nothing_and_a_commit_writes_the_overlay_and_keeps_the_one_be
     assert!(!folder.exists() && store.overlay() == &Overlay::default(), "a preview takes no effect");
     store.commit(first).unwrap();
     assert_eq!(store.overlay(), &full());
+    let cur_digest = store.digest().unwrap().to_owned();
+    let prev_digest = store.previous().unwrap().to_owned();
+    let cur_bytes = std::fs::read(folder.join(FILE)).unwrap();
+    assert_eq!(sha256_hex(&cur_bytes), cur_digest);
+    assert_eq!(std::fs::read(folder.join(VERSIONS).join(format!("{cur_digest}.json"))).unwrap(), cur_bytes);
     assert_eq!(
-        files(&folder).keys().collect::<Vec<_>>(),
-        [FILE, LAST, LOCK].map(String::from).iter().collect::<Vec<_>>()
+        std::fs::read(folder.join(VERSIONS).join(format!("{prev_digest}.json"))).unwrap(),
+        Overlay::default().text_with_previous(None).into_bytes()
     );
-    assert_eq!(files(&folder)[FILE], full().text().into_bytes());
+    assert!(temp_files(&folder).is_empty());
 
-    // The next start uses it.
-    let mut store = Store::open(&folder, false);
+    // The next start uses it and reads without taking any lock or writing anything.
+    let mut io_ops = Vec::new();
+    let mut store = Store::open_with_io(&folder, false, &mut |op| io_ops.push(op.to_owned()));
+    assert_eq!(io_ops, ["read"], "opening a healthy file only reads");
     assert_eq!((store.found(), store.overlay()), (&Found::Used, &full()));
 
-    // Undo is a preview of the version before, and undoing twice is a redo.
+    // Undo previews the exact previous version and publishes it as-is; a second undo has no earlier version.
     let back = store.undo().unwrap();
     assert_eq!((back.overlay(), store.overlay()), (&Overlay::default(), &full()));
     store.commit(back).unwrap();
-    assert_eq!(Store::open(&folder, false).overlay(), &Overlay::default());
-    store.commit(store.undo().unwrap()).unwrap();
-    assert_eq!(Store::open(&folder, false).overlay(), &full());
-    assert_eq!(
-        files(&folder).keys().collect::<Vec<_>>(),
-        [FILE, LAST, LOCK].map(String::from).iter().collect::<Vec<_>>(),
-        "no partial or commit file is left"
-    );
+    let reopened = Store::open(&folder, false);
+    assert_eq!(reopened.overlay(), &Overlay::default());
+    assert_eq!(reopened.previous(), None);
+    assert_eq!(reopened.undo().unwrap_err(), "there is no earlier version of your customisations");
+    assert!(temp_files(&folder).is_empty());
+}
+
+#[test]
+fn opening_a_healthy_or_missing_folder_takes_no_lock_and_writes_nothing() {
+    let missing = folder("open-missing").join("does-not-exist");
+    let mut ops = Vec::new();
+    let store = Store::open_with_io(&missing, false, &mut |op| ops.push(op.to_owned()));
+    assert_eq!(ops, ["read"]);
+    assert_eq!(store.found(), &Found::None);
+    assert!(!missing.exists(), "opening a missing folder must create nothing");
+
+    let healthy = folder("open-healthy");
+    std::fs::write(healthy.join(FILE), FULL).unwrap();
+    // Hold overlay.lock externally: opening a healthy file takes no lock and does not block.
+    let lock_file = c600_platform::open_lock_file(&healthy.join(LOCK), true).unwrap();
+    lock_file.try_lock().unwrap();
+    let mut ops = Vec::new();
+    let store = Store::open_with_io(&healthy, false, &mut |op| ops.push(op.to_owned()));
+    drop(lock_file);
+    assert_eq!(ops, ["read"]);
+    assert_eq!((store.found(), store.overlay()), (&Found::Used, &full()));
+    assert!(!healthy.join(VERSIONS).exists(), "opening must not create versions/");
 }
 
 #[test]
@@ -76,24 +123,25 @@ fn safe_mode_attempts_no_filesystem_io_and_changes_nothing() {
     for bytes in [FULL.as_bytes(), b"damaged"] {
         let folder = folder("safe");
         std::fs::write(folder.join(FILE), bytes).unwrap();
-        let before = files(&folder);
+        let before = entries(&folder);
         let mut io_calls = Vec::new();
         let store = Store::open_with_io(&folder, true, &mut |op| io_calls.push(op.to_owned()));
         assert!(io_calls.is_empty(), "safe mode performed filesystem I/O: {io_calls:?}");
         assert_eq!((store.found(), store.overlay()), (&Found::SafeMode, &Overlay::default()));
         assert_eq!(store.found().line(), None);
         assert!(store.prepare(full()).is_err() && store.undo().is_err());
-        assert_eq!(files(&folder), before);
+        assert_eq!(entries(&folder), before, "safe mode left damaged/valid folder completely untouched");
+        assert!(!folder.join(LOCK).exists() && !folder.join(VERSIONS).exists());
     }
-    // Even when no overlay file exists yet, safe mode refuses a prepared write and creates nothing.
-    let empty = folder("safe-empty");
+    // Even when no overlay folder exists yet, safe mode refuses a prepared write and creates nothing.
+    let empty = folder("safe-empty").join("uncreated");
     let prepared = Store::open(&empty, false).prepare(full()).unwrap();
     let mut safe = Store::open(&empty, true);
     assert!(safe.commit(prepared).is_err(), "safe mode refuses commit even when no overlay exists yet");
-    assert!(files(&empty).is_empty());
+    assert!(!empty.exists());
 
-    // The start after it uses the overlay again.
-    let folder = folder("safe");
+    // The start after safe mode uses the overlay again.
+    let folder = folder("safe-after");
     std::fs::write(folder.join(FILE), FULL).unwrap();
     Store::open(&folder, true);
     assert_eq!(Store::open(&folder, false).overlay(), &full());
@@ -134,113 +182,163 @@ fn the_line_that_is_said_names_the_reason_the_place_and_the_file_but_no_folder()
 }
 
 #[test]
-fn damage_does_not_lose_the_kept_version() {
-    let folder = folder("kept");
+fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_prune_only_old_versions() {
+    let folder = folder("c1-versions-rules");
     let mut store = Store::open(&folder, false);
-    store.commit(store.prepare(full()).unwrap()).unwrap();
-    store.commit(store.prepare(Overlay::default()).unwrap()).unwrap();
-    std::fs::write(folder.join(FILE), "{").unwrap();
-    // After the damage the version before it is one undo away.
-    let mut store = Store::open(&folder, false);
-    assert_eq!(store.undo().unwrap().overlay(), &full());
-    // A new write starts from no overlay, so undoing it goes back to none; the older version keeps a name of its own.
-    store.commit(store.prepare(full()).unwrap()).unwrap();
-    assert_eq!(store.undo().unwrap().overlay(), &Overlay::default());
-    assert_eq!(files(&folder)["overlay.set-aside-2.json"], full().text().into_bytes());
-    // A kept version that is damaged is refused with its place, and the overlay in force stays.
-    std::fs::write(folder.join(LAST), "{\n]").unwrap();
-    assert_eq!(store.undo().unwrap_err(), "overlay.last.json cannot be used: line 2, column 1, expected a field name");
-    assert_eq!(store.overlay(), &full());
-}
-
-#[test]
-fn a_failed_commit_does_not_overwrite_the_kept_undo_version() {
-    let folder = folder("c1-05-undo-preserved");
-    let mut store = Store::open(&folder, false);
-    let a = Overlay::default();
-    let mut b = full();
-    b.theme.scale = Some(1.5);
-    let mut c = full();
-    c.theme.scale = Some(2.0);
+    let a = with_scale(1.25);
+    let b = with_scale(1.5);
+    let c = with_scale(2.0);
     store.commit(store.prepare(a.clone()).unwrap()).unwrap();
-    store.commit(store.prepare(b.clone()).unwrap()).unwrap();
-    // A directory at the old fixed partial name is ignored because commits use unique exclusive temporary files.
-    std::fs::create_dir(folder.join(format!("{FILE}.partial"))).unwrap();
-    let prepared = store.prepare(c.clone()).unwrap();
-    store.commit(prepared).unwrap();
-    assert!(folder.join(format!("{FILE}.partial")).is_dir());
-    let reopened = Store::open(&folder, false);
-    assert_eq!(reopened.overlay(), &c);
-    assert_eq!(reopened.undo().unwrap().overlay(), &b);
+    let d_a = store.digest().unwrap().to_owned();
+    let d_empty = store.previous().unwrap().to_owned();
+
+    // Place an unrelated file in versions/: pruning must never touch it.
+    std::fs::write(folder.join(VERSIONS).join("notes.txt"), b"keep me").unwrap();
+    std::fs::write(folder.join(VERSIONS).join("short.json"), b"keep me too").unwrap();
+
+    // Save B: versions/<d_a>.json already exists with right digest -> reused; d_empty is pruned after publication!
+    let mut prev_written = false;
+    let prep_b = store.prepare(b.clone()).unwrap();
+    store
+        .commit_with_hook(prep_b, &mut |step| {
+            if step == WriteStep::WritePrevVersionTemp {
+                prev_written = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(!prev_written, "existing versions/<digest>.json with right digest must be reused");
+    let d_b = store.digest().unwrap().to_owned();
+    assert!(!folder.join(VERSIONS).join(format!("{d_empty}.json")).exists(), "old version was pruned");
+    assert!(folder.join(VERSIONS).join(format!("{d_a}.json")).is_file(), "previous version stays");
+    assert!(folder.join(VERSIONS).join(format!("{d_b}.json")).is_file(), "current version stays");
+    assert_eq!(std::fs::read(folder.join(VERSIONS).join("notes.txt")).unwrap(), b"keep me");
+    assert_eq!(std::fs::read(folder.join(VERSIONS).join("short.json")).unwrap(), b"keep me too");
+
+    // Tampering with the target new version path in versions/ causes save to be refused without touching overlay.json.
+    let prep_c = store.prepare(c.clone()).unwrap();
+    let d_c = sha256_hex(prep_c.bytes());
+    std::fs::write(folder.join(VERSIONS).join(format!("{d_c}.json")), b"corrupted").unwrap();
+    let err = store.commit_checked(prep_c.clone()).unwrap_err();
+    assert!(!err.published);
+    assert!(err.message.contains("does not match its digest"), "{}", err.message);
+    assert_eq!(store.overlay(), &b);
+    assert_eq!(Store::open(&folder, false).overlay(), &b);
+
+    // Removing the corrupt file and failing the prune hook is NOT an error.
+    std::fs::remove_file(folder.join(VERSIONS).join(format!("{d_c}.json"))).unwrap();
+    store
+        .commit_with_hook(prep_c, &mut |step| {
+            if step == WriteStep::PruneOldVersions {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "prune failed"))
+            } else {
+                Ok(())
+            }
+        })
+        .expect("a pruning failure must not fail the save");
+    assert_eq!(store.overlay(), &c);
+    assert_eq!(Store::open(&folder, false).overlay(), &c);
 }
 
 #[test]
-fn every_single_write_step_failure_leaves_the_old_or_new_pair_never_a_mixture() {
-    let a = Overlay::default();
-    let mut b = full();
-    b.theme.scale = Some(1.5);
-    let mut c = full();
-    c.theme.scale = Some(2.0);
+fn missing_or_wrong_previous_version_refuses_undo_and_keeps_current() {
+    let folder = folder("c1-undo-refused");
+    let mut store = Store::open(&folder, false);
+    let a = with_scale(1.5);
+    let b = with_scale(2.0);
+    store.commit(store.prepare(a).unwrap()).unwrap();
+    store.commit(store.prepare(b.clone()).unwrap()).unwrap();
+    let prev_path = folder.join(VERSIONS).join(format!("{}.json", store.previous().unwrap()));
+    let good_bytes = std::fs::read(&prev_path).unwrap();
 
-    for step in WriteStep::ALL {
-        let folder = folder(&format!("c1-05-step-{step:?}"));
-        let mut store = Store::open(&folder, false);
-        let (old_current, old_last) = if step == WriteStep::SetAsideUnrelatedLast {
-            // Exercise the set-aside-unrelated-LAST branch: FILE absent, LAST present with `b`.
-            std::fs::write(folder.join(LAST), b.text()).unwrap();
-            (Overlay::default(), b.clone())
-        } else {
-            store.commit(store.prepare(a.clone()).unwrap()).unwrap();
-            store.commit(store.prepare(b.clone()).unwrap()).unwrap();
-            (b.clone(), a.clone())
-        };
+    // 1) Tampered version file is refused in words at preview, current stays.
+    std::fs::write(&prev_path, b"wrong bytes").unwrap();
+    let err = store.undo().unwrap_err();
+    assert!(err.contains("does not match its digest"), "{err}");
+    assert_eq!(store.overlay(), &b);
 
-        let prepared = store.prepare(c.clone()).unwrap();
-        let err = store
-            .commit_with_hook(prepared, &mut |at| {
-                if at == step {
-                    Err(io::Error::new(io::ErrorKind::Interrupted, format!("injected crash at {step:?}")))
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap_err();
+    // 2) Missing version file is refused in words at preview, current stays.
+    std::fs::remove_file(&prev_path).unwrap();
+    let err = store.undo().unwrap_err();
+    assert!(err.contains("is missing"), "{err}");
+    assert_eq!(store.overlay(), &b);
 
-        let published_step = matches!(
-            step,
-            WriteStep::SyncCommitDir
-                | WriteStep::SetAsideUnrelatedLast
-                | WriteStep::WriteLastTemp
-                | WriteStep::RenameLast
-                | WriteStep::SyncLastDir
-                | WriteStep::WriteFileTemp
-                | WriteStep::RenameFile
-                | WriteStep::SyncFileDir
-                | WriteStep::RemoveCommit
-                | WriteStep::SyncFinalDir
-        );
-        assert_eq!(err.published, published_step, "step {step:?}: {err}");
+    // 3) Tampering between undo preview and commit is also refused under the lock, current stays.
+    std::fs::write(&prev_path, &good_bytes).unwrap();
+    let prep = store.undo().unwrap();
+    std::fs::write(&prev_path, b"tampered after preview").unwrap();
+    let err = store.commit_checked(prep).unwrap_err();
+    assert!(!err.published);
+    assert!(err.message.contains("does not match its digest"), "{}", err.message);
+    assert_eq!(store.overlay(), &b);
+    assert_eq!(Store::open(&folder, false).overlay(), &b);
+}
 
-        // No temporary file created by the failed write may remain.
-        let leftover_temps: Vec<String> = files(&folder)
-            .into_keys()
-            .filter(|name| name.ends_with(".tmp"))
-            .collect();
-        assert!(leftover_temps.is_empty(), "step {step:?} leaked temp files: {leftover_temps:?}");
-
-        let reopened = Store::open(&folder, false);
-        let reopened_last = reopened.undo().unwrap().overlay().clone();
-        if published_step {
-            let expected_last = if step == WriteStep::SetAsideUnrelatedLast { Overlay::default() } else { b.clone() };
-            assert_eq!(reopened.overlay(), &c, "step {step:?} reopen current");
-            assert_eq!(reopened_last, expected_last, "step {step:?} reopen last");
-            assert_eq!(store.overlay(), &c, "step {step:?} live store agrees with disk");
-        } else {
-            assert_eq!(reopened.overlay(), &old_current, "step {step:?} reopen current");
-            assert_eq!(reopened_last, old_last, "step {step:?} reopen last");
-            assert_eq!(store.overlay(), &old_current, "step {step:?} live store agrees with disk");
-        }
+#[test]
+fn c1_19_compact_valid_overlay_can_be_undone_to_without_re_serialization() {
+    let folder = folder("c1-19-compact-undo");
+    let accented = "\u{00e9}".repeat(180);
+    let mut base = full();
+    let arr = base.layouts.remove(0).arrangement.canonical();
+    let mut items = Vec::with_capacity(1000);
+    for i in 0..1000 {
+        items.push(format!("{{\"id\":\"x{i}\",\"name\":\"{accented}{i}\",\"arrangement\":{arr}}}"));
     }
+    let compact = format!("{{\"format\":\"magic600-overlay\",\"version\":1,\"layouts\":[{}]}}", items.join(",")).into_bytes();
+    assert!(compact.len() as u64 <= c600_overlay::file::MAX_BYTES, "compact len {}", compact.len());
+    let parsed = Overlay::parse(&compact).unwrap();
+    assert!(parsed.text().len() as u64 > c600_overlay::file::MAX_BYTES, "expanded len {}", parsed.text().len());
+    std::fs::write(folder.join(FILE), &compact).unwrap();
+
+    let mut store = Store::open(&folder, false);
+    assert_eq!(store.found(), &Found::Used);
+    let small = Overlay { theme: c600_overlay::Theme { scale: Some(1.5), ..Default::default() }, ..Overlay::default() };
+    let prep = store.prepare(small).unwrap();
+    store.commit(prep).unwrap();
+
+    let back = store.undo().expect("undo to compact valid overlay must succeed without re-serializing");
+    assert_eq!(back.bytes(), compact.as_slice());
+    store.commit(back).unwrap();
+    assert_eq!(std::fs::read(folder.join(FILE)).unwrap(), compact);
+    assert_eq!(Store::open(&folder, false).overlay(), &parsed);
+}
+
+#[test]
+fn c1_18_stale_or_foreign_commit_file_is_never_trusted_or_applied() {
+    let folder = folder("c1-18-no-commit-record");
+    let mut store = Store::open(&folder, false);
+    let c = with_scale(2.0);
+    let d = with_scale(2.5);
+    store.commit(store.prepare(c).unwrap()).unwrap();
+    store.commit(store.prepare(d.clone()).unwrap()).unwrap();
+    // Drop a forged or leftover commit record in the folder; opening ignores it completely.
+    std::fs::write(folder.join("overlay.commit.json"), b"{\"format\":\"magic600-overlay-commit\",\"version\":1}")
+        .unwrap();
+    let reopened = Store::open(&folder, false);
+    assert_eq!(reopened.overlay(), &d);
+    assert!(folder.join("overlay.commit.json").exists(), "open writes and deletes nothing");
+}
+
+#[test]
+fn c1_07_open_does_not_block_or_rename_damaged_file_when_lock_is_held() {
+    let folder = folder("c1-07-held-lock");
+    std::fs::write(folder.join(FILE), b"{").unwrap();
+    let lock_file = c600_platform::open_lock_file(&folder.join(LOCK), true).unwrap();
+    lock_file.try_lock().unwrap();
+    let folder_clone = folder.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let mut store = Store::open(&folder_clone, false);
+        let _ = tx.send((store.found().clone(), store.overlay().clone(), store.take_notice()));
+    });
+    let result = rx.recv_timeout(std::time::Duration::from_millis(500));
+    drop(lock_file);
+    let _ = handle.join();
+    let (found, overlay, notice) = result.expect("open must not block on held lock when setting aside damaged file");
+    assert_eq!(overlay, Overlay::default());
+    assert!(matches!(found, Found::SetAside { name: None, .. }), "expected name: None while lock held, got {found:?}");
+    assert!(notice.unwrap().contains("could not be renamed and is still overlay.json"));
+    assert_eq!(std::fs::read(folder.join(FILE)).unwrap(), b"{", "damaged file stays where it is while locked");
 }
 
 #[test]
@@ -249,7 +347,6 @@ fn a_preexisting_partial_file_is_never_truncated_or_removed() {
     let sentinel = folder.join("sentinel.txt");
     std::fs::write(&sentinel, b"sentinel-must-stay-intact").unwrap();
     let partial = folder.join(format!("{FILE}.partial"));
-    // Use a hard link where the host allows it; fall back to an independent preexisting file when restricted.
     if std::fs::hard_link(&sentinel, &partial).is_err() {
         std::fs::write(&partial, b"sentinel-must-stay-intact").unwrap();
     }
@@ -268,10 +365,8 @@ fn two_concurrent_stores_serialize_under_the_folder_lock_and_lose_no_save() {
 
     let mut store_b = Store::open(&folder, false);
     let mut store_c = Store::open(&folder, false);
-    let mut b = full();
-    b.theme.scale = Some(1.5);
-    let mut c = full();
-    c.theme.scale = Some(2.0);
+    let b = with_scale(1.5);
+    let c = with_scale(2.0);
     let prep_b = store_b.prepare(b.clone()).unwrap();
     let prep_c = store_c.prepare(c).unwrap();
 
@@ -279,15 +374,13 @@ fn two_concurrent_stores_serialize_under_the_folder_lock_and_lose_no_save() {
     let locked_other = Arc::clone(&locked);
     let handle_b = std::thread::spawn(move || {
         store_b.commit_with_hook(prep_b, &mut |step| {
-            if step == WriteStep::WriteCommitTemp {
-                // Signal store_c only after store_b holds the folder lock.
+            if step == WriteStep::WriteNewVersionTemp {
                 locked_other.wait();
                 std::thread::sleep(std::time::Duration::from_millis(25));
             }
             Ok(())
         })
     });
-    // Wait until store_b holds the folder lock, then attempt store_c's commit concurrently.
     locked.wait();
     let result_c = store_c.commit_checked(prep_c);
     let result_b = handle_b.join().unwrap();
@@ -321,4 +414,223 @@ fn an_overlay_whose_written_bytes_exceed_the_limit_is_refused_before_preview() {
     assert!(big.text().len() as u64 > c600_overlay::file::MAX_BYTES);
     let err = store.prepare(big).unwrap_err();
     assert!(err.contains("larger than"), "{err}");
+}
+
+/// Complete crash, concurrent second-program, and restart table for every single write step of SAVE.
+#[test]
+fn save_crash_second_program_and_restart_table_covers_every_write_step() {
+    let a = with_scale(1.25);
+    let b = with_scale(1.5);
+    let c = with_scale(2.0);
+    let d = with_scale(2.5);
+
+    for step in WriteStep::SAVE {
+        let folder = folder(&format!("table-save-{step:?}"));
+        let mut store = Store::open(&folder, false);
+        // For WritePrevVersionTemp/RenamePrevVersion/SyncPrevVersionDir, start from a raw overlay.json that is not yet
+        // in versions/ so every single one of the 12 save steps genuinely executes!
+        let (old_current, old_prev) = if matches!(
+            step,
+            WriteStep::WritePrevVersionTemp | WriteStep::RenamePrevVersion | WriteStep::SyncPrevVersionDir
+        ) {
+            std::fs::write(folder.join(FILE), b.text_with_previous(None)).unwrap();
+            store = Store::open(&folder, false);
+            (b.clone(), None)
+        } else {
+            store.commit(store.prepare(a.clone()).unwrap()).unwrap();
+            store.commit(store.prepare(b.clone()).unwrap()).unwrap();
+            (b.clone(), Some(a.clone()))
+        };
+
+        let mut hit = false;
+        let prepared = store.prepare(c.clone()).unwrap();
+        let outcome = store.commit_with_hook(prepared, &mut |at| {
+            if at == step {
+                hit = true;
+                Err(io::Error::new(io::ErrorKind::Interrupted, format!("crash at {step:?}")))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(hit, "save step {step:?} was not exercised");
+
+        let published = matches!(step, WriteStep::SyncOverlayDir | WriteStep::PruneOldVersions);
+        match step {
+            WriteStep::PruneOldVersions => {
+                assert!(outcome.is_ok(), "prune failure must not return Err");
+            }
+            WriteStep::SyncOverlayDir => {
+                let err = outcome.unwrap_err();
+                assert!(err.published);
+                assert!(err.message.contains("saved and are in use") && err.message.contains("power cut"), "{err}");
+            }
+            _ => {
+                let err = outcome.unwrap_err();
+                assert!(!err.published, "step {step:?} must not be published");
+            }
+        }
+        assert!(temp_files(&folder).is_empty(), "step {step:?} leaked temp files");
+
+        // New start right after the crash sees the exact old or new state, never a mixture.
+        let after_crash = Store::open(&folder, false);
+        if published {
+            assert_eq!(after_crash.overlay(), &c, "save {step:?} reopen current");
+            assert_eq!(after_crash.undo().unwrap().overlay(), &old_current, "save {step:?} reopen prev");
+            assert_eq!(store.overlay(), &c, "save {step:?} live store");
+        } else {
+            assert_eq!(after_crash.overlay(), &old_current, "save {step:?} reopen current");
+            assert_eq!(after_crash.undo().ok().map(|p| p.overlay().clone()), old_prev, "save {step:?} reopen prev");
+            assert_eq!(store.overlay(), &old_current, "save {step:?} live store");
+        }
+
+        // A second program runs right after the crash point and saves D cleanly, followed by another fresh start.
+        let mut second = Store::open(&folder, false);
+        let expected_prev_for_d = second.overlay().clone();
+        let prep_d = second.prepare(d.clone()).unwrap();
+        second.commit(prep_d).unwrap_or_else(|e| panic!("second program after save {step:?} failed: {e}"));
+        let final_open = Store::open(&folder, false);
+        assert_eq!(final_open.overlay(), &d, "save {step:?} final start");
+        assert_eq!(final_open.undo().unwrap().overlay(), &expected_prev_for_d, "save {step:?} final undo");
+        assert_eq!(version_names(&folder).len(), 2, "save {step:?} pruned to current + previous");
+    }
+}
+
+/// Complete crash, concurrent second-program, and restart table for every single write step of UNDO.
+#[test]
+fn undo_crash_second_program_and_restart_table_covers_every_write_step() {
+    let a = with_scale(1.25);
+    let b = with_scale(1.5);
+    let d = with_scale(2.5);
+
+    for step in WriteStep::UNDO {
+        let folder = folder(&format!("table-undo-{step:?}"));
+        let mut store = Store::open(&folder, false);
+        store.commit(store.prepare(a.clone()).unwrap()).unwrap();
+        store.commit(store.prepare(b.clone()).unwrap()).unwrap();
+
+        let mut hit = false;
+        let prep_undo = store.undo().unwrap();
+        let outcome = store.commit_with_hook(prep_undo, &mut |at| {
+            if at == step {
+                hit = true;
+                Err(io::Error::new(io::ErrorKind::Interrupted, format!("crash at undo {step:?}")))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(hit, "undo step {step:?} was not exercised");
+
+        let published = matches!(step, WriteStep::SyncOverlayDir | WriteStep::PruneOldVersions);
+        match step {
+            WriteStep::PruneOldVersions => assert!(outcome.is_ok()),
+            WriteStep::SyncOverlayDir => {
+                let err = outcome.unwrap_err();
+                assert!(err.published && err.message.contains("power cut"), "{err}");
+            }
+            _ => assert!(!outcome.unwrap_err().published),
+        }
+        assert!(temp_files(&folder).is_empty(), "undo {step:?} leaked temp files");
+
+        let after_crash = Store::open(&folder, false);
+        if published {
+            assert_eq!(after_crash.overlay(), &a, "undo {step:?} reopen");
+            assert_eq!(store.overlay(), &a, "undo {step:?} live store");
+        } else {
+            assert_eq!(after_crash.overlay(), &b, "undo {step:?} reopen");
+            assert_eq!(after_crash.undo().unwrap().overlay(), &a, "undo {step:?} undo still intact");
+            assert_eq!(store.overlay(), &b, "undo {step:?} live store");
+        }
+
+        // Second program runs cleanly after crash and a new start sees its save.
+        let mut second = Store::open(&folder, false);
+        let expected_prev = second.overlay().clone();
+        second.commit(second.prepare(d.clone()).unwrap()).unwrap();
+        let final_open = Store::open(&folder, false);
+        assert_eq!(final_open.overlay(), &d);
+        assert_eq!(final_open.undo().unwrap().overlay(), &expected_prev);
+    }
+}
+
+/// Complete crash, concurrent second-program, and restart table for every single write step of SETTING ASIDE.
+#[test]
+fn set_aside_crash_second_program_and_restart_table_covers_every_step() {
+    let damaged = b"{damaged-overlay";
+    let fresh_valid = with_scale(1.75);
+
+    let probe_dir = folder("table-aside-probe");
+    std::fs::write(probe_dir.join("a"), b"x").unwrap();
+    let hard_links_supported = std::fs::hard_link(probe_dir.join("a"), probe_dir.join("b")).is_ok();
+
+    for step in SetAsideStep::ALL {
+        if !hard_links_supported && matches!(step, SetAsideStep::SyncAfterLink | SetAsideStep::RemoveOriginal) {
+            continue;
+        }
+        let folder = folder(&format!("table-aside-{step:?}"));
+        std::fs::write(folder.join(FILE), damaged).unwrap();
+
+        let mut hit = false;
+        let store = Store::open_with_hook(&folder, false, &mut |at| {
+            if at == step {
+                hit = true;
+                Err(io::Error::new(io::ErrorKind::Interrupted, format!("crash at set-aside {step:?}")))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(hit, "set-aside step {step:?} was not exercised");
+        assert_eq!(store.overlay(), &Overlay::default());
+
+        let moved = step == SetAsideStep::SyncAfterRemove;
+        match store.found() {
+            Found::SetAside { name: Some(kept), .. } => {
+                assert!(moved, "step {step:?} unexpectedly reported set-aside name {kept}");
+                assert_eq!(std::fs::read(folder.join(kept)).unwrap(), damaged);
+                assert!(!folder.join(FILE).exists());
+            }
+            Found::SetAside { name: None, .. } => {
+                assert!(!moved, "step {step:?} should report live set-aside name");
+                assert_eq!(std::fs::read(folder.join(FILE)).unwrap(), damaged);
+            }
+            other => panic!("unexpected found at {step:?}: {other:?}"),
+        }
+
+        // A second program runs right after the crash: opens cleanly (setting aside if still present) and saves.
+        let mut second = Store::open(&folder, false);
+        assert_eq!(second.overlay(), &Overlay::default());
+        assert!(!folder.join(FILE).exists());
+        assert_eq!(std::fs::read(folder.join("overlay.set-aside-1.json")).unwrap(), damaged);
+        second.commit(second.prepare(fresh_valid.clone()).unwrap()).unwrap();
+
+        // New start afterwards sees the second program's save and keeps the set-aside bytes intact.
+        let final_open = Store::open(&folder, false);
+        assert_eq!(final_open.overlay(), &fresh_valid);
+        assert_eq!(std::fs::read(folder.join("overlay.set-aside-1.json")).unwrap(), damaged);
+    }
+
+    // Hard-crash simulation between LinkAside and RemoveOriginal (both overlay.json and set-aside-1 exist):
+    // next start does not overwrite set-aside-1, moves overlay.json to set-aside-2, and preserves exact bytes.
+    let hard = folder("table-aside-hard-crash");
+    std::fs::write(hard.join(FILE), damaged).unwrap();
+    std::fs::write(hard.join("overlay.set-aside-1.json"), damaged).unwrap();
+    let reopened = Store::open(&hard, false);
+    assert!(matches!(reopened.found(), Found::SetAside { name: Some(n), .. } if n == "overlay.set-aside-2.json"));
+    assert_eq!(std::fs::read(hard.join("overlay.set-aside-1.json")).unwrap(), damaged);
+    assert_eq!(std::fs::read(hard.join("overlay.set-aside-2.json")).unwrap(), damaged);
+    assert!(!hard.join(FILE).exists());
+
+    // Second program replaces damaged overlay.json with a valid one between initial read and TryLock:
+    // re-reading under the lock discovers the valid file and does NOT set it aside!
+    let raced = folder("table-aside-raced-fix");
+    std::fs::write(raced.join(FILE), damaged).unwrap();
+    let valid_bytes = fresh_valid.text_with_previous(None);
+    let raced_clone = raced.clone();
+    let store = Store::open_with_hook(&raced, false, &mut |at| {
+        if at == SetAsideStep::TryLock {
+            std::fs::write(raced_clone.join(FILE), &valid_bytes).unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(store.found(), &Found::Used);
+    assert_eq!(store.overlay(), &fresh_valid);
+    assert!(!raced.join("overlay.set-aside-1.json").exists(), "valid replacement must not be set aside");
 }

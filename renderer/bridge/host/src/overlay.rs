@@ -117,8 +117,10 @@ pub fn start(assets: &Path, kernel: &Kernel) -> Result<Overlay, Refusal> {
     start_with_mode(assets, kernel, PRODUCT_BUILD)
 }
 
-/// Starts the check of the program's files beside `assets` with an explicit `product` mode flag.
+/// Starts the check of the program's files beside `assets` with an explicit `product` mode flag. In a product build
+/// ([`PRODUCT_BUILD`]), product mode cannot be turned off (`product || PRODUCT_BUILD`).
 pub fn start_with_mode(assets: &Path, _kernel: &Kernel, product: bool) -> Result<Overlay, Refusal> {
+    let product = product || PRODUCT_BUILD;
     let overlay = Overlay::default();
     let resolved = std::fs::canonicalize(assets).ok();
     let build = resolved
@@ -218,12 +220,16 @@ impl Overlay {
             .ok_or_else(|| refuse("the overlay is not laid yet"))
     }
 
-    /// Keeps `prepared` as the one preview (pinned to `tools`) and answers what it changes.
+    /// Keeps `prepared` as the one preview (pinned to `tools`) and answers what it changes against the state that was
+    /// really applied (`self.laid`), never recomputing the baseline from today's tools.
     fn preview(&mut self, prepared: Prepared, tools: LiveTools) -> Result<(u64, Value), Failure> {
-        let (now, then) = (self.over(self.store()?.overlay(), &tools)?, self.over(prepared.overlay(), &tools)?);
+        let _ = self.store()?;
+        let now = self.laid.as_ref().ok_or_else(|| refuse("the overlay is not laid yet"))?;
+        let then = self.over(prepared.overlay(), &tools)?;
+        let diff = changes(now, &then);
         self.previews += 1;
         self.prepared = Some((self.previews, prepared, tools));
-        let changes = changes(&now, &then).into_iter().map(|change| {
+        let changes = diff.into_iter().map(|change| {
             json::object([("place", text(&change.place)), ("before", change.before), ("after", change.after)])
         });
         let answer = json::object([
@@ -489,8 +495,7 @@ pub unsafe extern "C" fn m6h_overlay_preview(
     }
 }
 
-/// Prepares the way back to the overlay before the last write, as [`m6h_overlay_preview`] prepares a write. Undoing
-/// twice is a redo.
+/// Prepares the way back to the overlay before the last write, as [`m6h_overlay_preview`] prepares a write.
 ///
 /// # Safety
 ///

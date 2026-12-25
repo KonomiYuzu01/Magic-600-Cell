@@ -303,8 +303,8 @@ fn the_changes_name_each_place_with_what_was_and_what_will_be() {
         [
             "keymap.global.Ctrl+Shift+F",
             "keymap.global.F8",
+            "layouts.#order",
             "layouts.mine",
-            "layouts.order",
             "router[0].Global.Ctrl+Shift+KeyF",
             "router[0].Global.F9",
             "theme.character",
@@ -374,7 +374,7 @@ fn preview_changes_cover_router_arguments_and_layout_order() {
     );
     assert_eq!(diff[1].after, Value::Null);
 
-    // Swapping two user layouts changes order and digest, so changes() must report layouts.order.
+    // Swapping two user layouts changes order and digest, so changes() must report layouts.#order.
     let base_layout = Overlay::parse(FULL.as_bytes()).unwrap().layouts.remove(0);
     let a = c600_overlay::Layout { id: "alpha".into(), name: "Alpha".into(), arrangement: base_layout.arrangement.clone() };
     let b = c600_overlay::Layout { id: "beta".into(), name: "Beta".into(), arrangement: base_layout.arrangement };
@@ -383,7 +383,7 @@ fn preview_changes_cover_router_arguments_and_layout_order() {
     assert_ne!(first.digest, second.digest);
     let diff = changes(&first, &second);
     assert_eq!(diff.len(), 1);
-    assert_eq!(diff[0].place, "layouts.order");
+    assert_eq!(diff[0].place, c600_overlay::LAYOUT_ORDER_PLACE);
     assert_eq!(
         diff[0].before,
         Value::Array(["solve", "learn", "alpha", "beta"].into_iter().map(|s| Value::String(s.into())).collect())
@@ -392,4 +392,41 @@ fn preview_changes_cover_router_arguments_and_layout_order() {
         diff[0].after,
         Value::Array(["solve", "learn", "beta", "alpha"].into_iter().map(|s| Value::String(s.into())).collect())
     );
+}
+
+#[test]
+fn a_layout_named_order_is_not_hidden_by_layout_order_changes() {
+    let base_layout = Overlay::parse(FULL.as_bytes()).unwrap().layouts.remove(0);
+    let first_layout = c600_overlay::Layout {
+        id: "order".into(),
+        name: "Order One".into(),
+        arrangement: base_layout.arrangement.clone(),
+    };
+    let second_layout = c600_overlay::Layout {
+        id: "order".into(),
+        name: "Order Two".into(),
+        arrangement: base_layout.arrangement,
+    };
+    let first = lay(&product(), &Overlay { layouts: vec![first_layout], ..Overlay::default() });
+    let second = lay(&product(), &Overlay { layouts: vec![second_layout], ..Overlay::default() });
+    assert_ne!(first.digest, second.digest);
+    let diff = changes(&first, &second);
+    assert_eq!(diff.len(), 1, "changing layout `order` must produce a change: {diff:?}");
+    assert_eq!(diff[0].place, "layouts.order");
+    assert_eq!(diff[0].before.get("name").and_then(Value::as_str), Some("Order One"));
+    assert_eq!(diff[0].after.get("name").and_then(Value::as_str), Some("Order Two"));
+}
+
+#[test]
+fn file_previous_field_changes_neither_effective_digest_nor_preview() {
+    let base = Overlay::parse(FULL.as_bytes()).unwrap();
+    let with_null = Overlay::parse(base.text_with_previous(None).as_bytes()).unwrap();
+    let with_sha = Overlay::parse(base.text_with_previous(Some(&"a".repeat(64))).as_bytes()).unwrap();
+    let laid_base = lay(&product(), &base);
+    let laid_null = lay(&product(), &with_null);
+    let laid_sha = lay(&product(), &with_sha);
+    assert_eq!(laid_base.digest, laid_null.digest);
+    assert_eq!(laid_base.digest, laid_sha.digest);
+    assert!(changes(&laid_base, &laid_sha).is_empty());
+    assert!(changes(&laid_null, &laid_sha).is_empty());
 }

@@ -89,6 +89,7 @@ def fixture_session(puzzle: str) -> str:
     return FIXTURES[puzzle] + "/session"
 
 BRIDGE = ROOT / "renderer" / "bridge"
+FIXTURE_TARGET = BRIDGE / "target" / "fixture-builder"
 RUST = ROOT / "rust"
 sys.path.insert(0, str(SHELL))
 sys.path.insert(0, str(ROOT / "renderer" / "acceptance"))
@@ -106,12 +107,24 @@ def core_command(native: Path) -> list[str]:
 
 def host_command() -> list[str]:
     return ["cargo", "build", "--locked", "--offline", "--release", "--manifest-path", str(BRIDGE / "Cargo.toml"),
-            "-p", "c600-shell-host"]
+            "--lib", "-p", "c600-shell-host"]
 
 
 def host_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for building the product host library with compile-time product mode enabled."""
     return {**(env or {}), PRODUCT_BUILD_ENV: "1"}
+
+
+def fixture_build_command() -> list[str]:
+    """Build the session-fixture writer as a development build in its own target folder (not part of the product)."""
+    return ["cargo", "build", "--locked", "--offline", "--release", "--target-dir", str(FIXTURE_TARGET),
+            "--manifest-path", str(BRIDGE / "Cargo.toml"), "-p", "c600-shell-host",
+            "--bin", "c600-shell-session-fixture"]
+
+
+def fixture_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for building and running the fixture writer without product mode enabled."""
+    return {k: v for k, v in (env or {}).items() if k != PRODUCT_BUILD_ENV}
 
 
 def lx4_command() -> list[str]:
@@ -131,7 +144,7 @@ def runtime_command() -> list[str]:
 
 def fixture_command(build: Path, puzzle: str = "jumble-off") -> list[str]:
     """The host's fixture writer of `puzzle` over the build's own model, menu and runtime."""
-    return [str(BRIDGE / "target" / "release" / "c600-shell-session-fixture.exe"), "--assets", str(build / ASSETS),
+    return [str(FIXTURE_TARGET / "release" / "c600-shell-session-fixture.exe"), "--assets", str(build / ASSETS),
             "--menu", str(build / MENU), "--out", str(build / FIXTURES[puzzle]), "--puzzle", puzzle,
             "--runtime", str(build / RUNTIME)]
 
@@ -261,8 +274,12 @@ def record(build: Path, executable: Path, head: str, dirty: bool) -> dict:
                   "version_expected": prepare_host.GODOT_VERSION},
         "parts": parts,
         "commands": {"core": "renderer/core/build.cmd <build>/native",
-                     "host": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
-                              "-p c600-shell-host"),
+                     "host": ("M600_PRODUCT_BUILD=1 cargo build --locked --offline --release --manifest-path "
+                              "renderer/bridge/Cargo.toml --lib -p c600-shell-host"),
+                     "fixture_builder": ("cargo build --locked --offline --release --target-dir "
+                                         "renderer/bridge/target/fixture-builder --manifest-path "
+                                         "renderer/bridge/Cargo.toml -p c600-shell-host "
+                                         "--bin c600-shell-session-fixture"),
                      "lx4": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
                              "-p c600-shell-lx4"),
                      "editor": ("cargo build --locked --offline --release --manifest-path renderer/bridge/Cargo.toml "
@@ -330,11 +347,11 @@ def build(godot: str | None) -> Path:
     for folder in (native, host, lx4, editor, runtime, logs):
         folder.mkdir()
     env = os.environ.copy()
-    for name in ("M600_SA2_CPU_CHECK", prepare_host.INJECT):
+    for name in ("M600_SA2_CPU_CHECK", prepare_host.INJECT, PRODUCT_BUILD_ENV):
         env.pop(name, None)
     print(f"core: {native}", flush=True)
     prepare_host.run_logged(core_command(native), ROOT, env, 1200, logs / "core")
-    print("host: cargo build --release -p c600-shell-host", flush=True)
+    print("host: cargo build --release --lib -p c600-shell-host (M600_PRODUCT_BUILD=1)", flush=True)
     # From renderer/bridge, so that cargo reads its .cargo/config.toml: the vendored crates, with no network.
     prepare_host.run_logged(host_command(), BRIDGE, host_env(env), 1800, logs / "host")
     shutil.copy2(BRIDGE / "target" / "release" / "c600_shell_host.dll", host / "c600_shell_host.dll")
@@ -351,9 +368,11 @@ def build(godot: str | None) -> Path:
     build_shell.build(str(executable), out / "shell")
     print(f"assets: {copy_assets(out / ASSETS)} files", flush=True)
     copy_menu(out / MENU)
+    print("fixture-builder: cargo build --release --bin c600-shell-session-fixture (development build)", flush=True)
+    prepare_host.run_logged(fixture_build_command(), BRIDGE, fixture_env(env), 1800, logs / "fixture-builder")
     for puzzle in FIXTURES:
         print(f"fixture: c600-shell-session-fixture --puzzle {puzzle} (starts the runtime once)", flush=True)
-        prepare_host.run_logged(fixture_command(out, puzzle), ROOT, env, 600,
+        prepare_host.run_logged(fixture_command(out, puzzle), ROOT, fixture_env(env), 600,
                                 logs / ("fixture" if puzzle == "jumble-off" else "fixture-" + puzzle))
     prepare_host.write_new(out / KERNEL_LIST, kernel_list(out))
     prepare_host.write_new(out / RECORD, record(out, Path(executable).resolve(), head, dirty))

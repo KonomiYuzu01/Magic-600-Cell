@@ -351,7 +351,11 @@ fn look(
     look
 }
 
-/// What a write changes at one place of the result: `layouts.<id>`, `layouts.order`, `keymap.<context>.<key>`,
+/// The synthetic place key for the layout order in [`changes`]. Uses `#`, which no valid layout ID (`^[a-z0-9_-]+$`)
+/// can contain, so it never collides with a layout named `order`.
+pub const LAYOUT_ORDER_PLACE: &str = "layouts.#order";
+
+/// What a write changes at one place of the result: `layouts.<id>`, `layouts.#order`, `keymap.<context>.<key>`,
 /// `router[<puzzle>].<context>.<sequence>` or `theme.<name>`; null before or after where there is nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
@@ -370,7 +374,7 @@ pub fn changes(before: &Laid, after: &Laid) -> Vec<Change> {
             map.insert(format!("layouts.{}", layout.id), layout.json());
         }
         map.insert(
-            "layouts.order".to_owned(),
+            LAYOUT_ORDER_PLACE.to_owned(),
             Value::Array(laid.layouts.iter().map(|layout| Value::String(layout.id.clone())).collect()),
         );
         for (puzzle, specs) in laid.router.iter().enumerate() {

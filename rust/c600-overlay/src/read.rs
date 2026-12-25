@@ -19,7 +19,7 @@ pub const MAX_TEXT: usize = 200;
 /// Fixed format field names of the overlay and product descriptions; only these names ever appear in a [`Fault`] path.
 /// Any other key in an object is identified by its 1-based ordinal (`#1`, `#2`, ...), so text from the file is never
 /// copied into a fault or notice.
-const KNOWN_FIELDS: [&str; 43] = [
+const KNOWN_FIELDS: [&str; 44] = [
     "a",
     "active",
     "argument",
@@ -50,6 +50,7 @@ const KNOWN_FIELDS: [&str; 43] = [
     "module",
     "name",
     "pair",
+    "previous",
     "ratio",
     "replaces",
     "right",

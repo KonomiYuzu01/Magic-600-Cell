@@ -1,14 +1,19 @@
 //! The overlay file on the disk: read once at the start, and written behind a preview.
 //!
-//! Every file is in one folder of the user zone. [`FILE`] is the overlay in force and [`LAST`] the one before the last
-//! write, for [`Store::undo`]. A file that cannot be used is set aside to `overlay.set-aside-<n>.json`, byte for byte,
-//! without overwriting an existing file, and the program starts without it.
-//!
-//! Writes are serialized per user folder by [`LOCK`] (`c600_platform::open_lock_file` + exclusive OS lock). Each
-//! temporary file has a unique name created exclusively (`create_new(true)`), and only the file created by that
-//! operation is removed on error. The pair `(FILE, LAST)` has a single publication point: renaming a synced commit
-//! record to [`COMMIT`]. A crash before that rename leaves the old pair; a crash at or after that rename is recovered
-//! on the next open, undo, or commit into the exact new pair, never a mixture.
+//! Every file lives in one folder of the user zone:
+//! - [`FILE`] (`overlay.json`) is the current version. It carries a file-level `previous` field (the SHA-256 digest of
+//!   the version before it, or `null`).
+//! - `versions/<digest>.json` holds each version's exact bytes, written once exclusively under a unique temporary name
+//!   and renamed in place. An existing file with the right digest is reused; one with the wrong digest is refused.
+//! - Writes are serialized per folder by [`LOCK`] (`overlay.lock`). Replacing [`FILE`] by one rename is the single
+//!   point of publication: before it nothing has changed, after it everything has. There is no commit record and no
+//!   recovery step.
+//! - Opening only reads: it takes no lock, writes nothing, and recovers nothing. Only setting a damaged file aside
+//!   writes, under a non-blocking folder lock, after reading the file again; if the lock is busy, the damaged file
+//!   stays where it is and the program still starts on the built-in values with the notice.
+//! - An undo takes the exact bytes of `versions/<previous>.json`, verifies their digest, and publishes them as they
+//!   are without re-serializing. Old versions of our own `<64-hex>.json` form (never the current or previous one) are
+//!   pruned only after publication; a pruning failure is not an error.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -17,24 +22,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use c600_digest::sha256_hex;
-use c600_kernel::json::{self, Value};
 use c600_platform::{open_lock_file, sync_directory};
 
-use crate::form::Overlay;
+use crate::form::{is_sha256_hex, Overlay};
 use crate::read::{Fault, Reason};
 
 /// The overlay in force.
 pub const FILE: &str = "overlay.json";
-/// The overlay before the last write.
-pub const LAST: &str = "overlay.last.json";
-/// The per-folder writer and recovery lock.
+/// The subfolder holding content-addressed version snapshots (`versions/<digest>.json`).
+pub const VERSIONS: &str = "versions";
+/// The per-folder writer and set-aside lock.
 pub const LOCK: &str = "overlay.lock";
-/// The single-publication-point commit record for the `(FILE, LAST)` pair.
-pub const COMMIT: &str = "overlay.commit.json";
 /// The largest file that is read or written, in bytes.
 pub const MAX_BYTES: u64 = 1 << 20;
-
-const COMMIT_FORMAT: &str = "magic600-overlay-commit";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -47,7 +47,8 @@ pub enum Found {
     None,
     /// The overlay is in force.
     Used,
-    /// The overlay is not used. `name` is its new name, or none when the system refused to rename it.
+    /// The overlay is not used. `name` is its new name, or none when the system refused to rename it or the lock was
+    /// not free.
     SetAside { fault: Fault, name: Option<String> },
 }
 
@@ -63,51 +64,78 @@ impl Found {
     }
 }
 
-/// Every single write or durability barrier in [`Store::commit_checked`], in order.
+/// Every single write or durability barrier in [`Store::commit_with_hook`], in execution order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteStep {
     CreateDir,
     LockFolder,
-    WriteCommitTemp,
-    /// The single publication point: once this rename succeeds, the new `(FILE, LAST)` pair is published.
-    PublishCommit,
-    SyncCommitDir,
-    SetAsideUnrelatedLast,
-    WriteLastTemp,
-    RenameLast,
-    SyncLastDir,
-    WriteFileTemp,
-    RenameFile,
-    SyncFileDir,
-    RemoveCommit,
-    SyncFinalDir,
+    WritePrevVersionTemp,
+    RenamePrevVersion,
+    SyncPrevVersionDir,
+    WriteNewVersionTemp,
+    RenameNewVersion,
+    SyncNewVersionDir,
+    WriteOverlayTemp,
+    /// The single publication point: once this rename succeeds, the new `overlay.json` is live.
+    PublishOverlay,
+    SyncOverlayDir,
+    PruneOldVersions,
 }
 
 impl WriteStep {
-    /// Every step in execution order.
-    pub const ALL: [WriteStep; 14] = [
+    /// Every write step of a normal save, in order.
+    pub const SAVE: [WriteStep; 12] = [
         WriteStep::CreateDir,
         WriteStep::LockFolder,
-        WriteStep::WriteCommitTemp,
-        WriteStep::PublishCommit,
-        WriteStep::SyncCommitDir,
-        WriteStep::SetAsideUnrelatedLast,
-        WriteStep::WriteLastTemp,
-        WriteStep::RenameLast,
-        WriteStep::SyncLastDir,
-        WriteStep::WriteFileTemp,
-        WriteStep::RenameFile,
-        WriteStep::SyncFileDir,
-        WriteStep::RemoveCommit,
-        WriteStep::SyncFinalDir,
+        WriteStep::WritePrevVersionTemp,
+        WriteStep::RenamePrevVersion,
+        WriteStep::SyncPrevVersionDir,
+        WriteStep::WriteNewVersionTemp,
+        WriteStep::RenameNewVersion,
+        WriteStep::SyncNewVersionDir,
+        WriteStep::WriteOverlayTemp,
+        WriteStep::PublishOverlay,
+        WriteStep::SyncOverlayDir,
+        WriteStep::PruneOldVersions,
+    ];
+
+    /// Every write step of an undo publication, in order.
+    pub const UNDO: [WriteStep; 6] = [
+        WriteStep::CreateDir,
+        WriteStep::LockFolder,
+        WriteStep::WriteOverlayTemp,
+        WriteStep::PublishOverlay,
+        WriteStep::SyncOverlayDir,
+        WriteStep::PruneOldVersions,
+    ];
+}
+
+/// Every single write or durability barrier when setting a damaged [`FILE`] aside during [`Store::open_with_hook`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetAsideStep {
+    TryLock,
+    LinkAside,
+    SyncAfterLink,
+    RemoveOriginal,
+    SyncAfterRemove,
+}
+
+impl SetAsideStep {
+    /// Every step of setting aside a damaged file, in order.
+    pub const ALL: [SetAsideStep; 5] = [
+        SetAsideStep::TryLock,
+        SetAsideStep::LinkAside,
+        SetAsideStep::SyncAfterLink,
+        SetAsideStep::RemoveOriginal,
+        SetAsideStep::SyncAfterRemove,
     ];
 }
 
 /// Why a commit returned an error, and whether the new overlay was already published on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitError {
-    /// True when the commit reached or passed [`WriteStep::PublishCommit`] (so the new overlay is active on disk even
-    /// though a later materialization or sync step failed).
+    /// True when the commit reached or passed [`WriteStep::PublishOverlay`] (so the new overlay is live on disk even
+    /// though the final directory sync failed).
     pub published: bool,
     pub message: String,
 }
@@ -118,14 +146,18 @@ impl fmt::Display for CommitError {
     }
 }
 
-/// A write that waits for the solver's word, carrying the exact checked bytes that would be written.
+/// A write that waits for the solver's word, carrying the exact checked bytes that would be published.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prepared {
     overlay: Overlay,
-    /// The exact serialized bytes validated against [`MAX_BYTES`] before the preview was issued.
+    /// The exact bytes to publish as [`FILE`], validated against [`MAX_BYTES`] before the preview was issued.
     bytes: Vec<u8>,
-    /// The digest of the file that the preview was made over; none for no file.
+    /// The digest of [`FILE`] that the preview was made over; none when no [`FILE`] existed.
     base: Option<String>,
+    /// The `previous` digest carried inside `bytes`, if any.
+    previous: Option<String>,
+    /// True when this preview came from [`Store::undo`] and publishes exact bytes from `versions/`.
+    is_undo: bool,
 }
 
 impl Prepared {
@@ -144,8 +176,10 @@ pub struct Store {
     folder: PathBuf,
     found: Found,
     overlay: Overlay,
-    /// The digest of [`FILE`]'s bytes as this run last read or wrote them.
+    /// The digest of [`FILE`]'s bytes as this run last read or published them.
     base: Option<String>,
+    /// The `previous` digest recorded in the current [`FILE`], if any.
+    previous: Option<String>,
     /// The startup damage notice, delivered at most once by [`Store::take_notice`].
     notice: Option<String>,
 }
@@ -154,59 +188,72 @@ impl Store {
     /// Reads the overlay in `folder`. This never fails: whatever is wrong with the file, the program starts. In safe
     /// mode nothing is read, and nothing can be written.
     pub fn open(folder: &Path, safe_mode: bool) -> Store {
-        Store::open_with_io(folder, safe_mode, &mut |_| {})
+        Store::open_with_hooks(folder, safe_mode, &mut |_| {}, &mut |_| Ok(()))
     }
 
-    /// As [`Store::open`], calling `on_io` before any filesystem access so tests can verify safe mode touches nothing.
+    /// As [`Store::open`], calling `on_io` before any filesystem access so tests can verify safe mode touches nothing
+    /// and healthy opens only read.
     pub fn open_with_io(folder: &Path, safe_mode: bool, on_io: &mut dyn FnMut(&str)) -> Store {
-        let make = |found: Found, overlay, base| {
+        Store::open_with_hooks(folder, safe_mode, on_io, &mut |_| Ok(()))
+    }
+
+    /// As [`Store::open`], invoking `hook` before each [`SetAsideStep`] when setting a damaged file aside.
+    pub fn open_with_hook(
+        folder: &Path,
+        safe_mode: bool,
+        hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>,
+    ) -> Store {
+        Store::open_with_hooks(folder, safe_mode, &mut |_| {}, hook)
+    }
+
+    fn open_with_hooks(
+        folder: &Path,
+        safe_mode: bool,
+        on_io: &mut dyn FnMut(&str),
+        hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>,
+    ) -> Store {
+        let make = |found: Found, overlay, base, previous| {
             let notice = found.line();
-            Store { folder: folder.to_owned(), found, overlay, base, notice }
+            Store { folder: folder.to_owned(), found, overlay, base, previous, notice }
         };
         if safe_mode {
-            return make(Found::SafeMode, Overlay::default(), None);
-        }
-        on_io("check-state");
-        let commit_path = folder.join(COMMIT);
-        let lock_path = folder.join(LOCK);
-        let mut guard = if commit_path.exists() || lock_path.exists() {
-            on_io("lock");
-            FolderLock::acquire(folder).ok()
-        } else {
-            None
-        };
-        if commit_path.exists() {
-            on_io("recover");
-            let _ = recover_locked(folder);
+            return make(Found::SafeMode, Overlay::default(), None, None);
         }
         let path = folder.join(FILE);
         on_io("read");
         let read_result = match read(&path) {
-            Ok(None) => return make(Found::None, Overlay::default(), None),
-            Ok(Some(bytes)) => Overlay::parse(&bytes).map(|overlay| (overlay, sha256_hex(&bytes))),
+            Ok(None) => return make(Found::None, Overlay::default(), None, None),
+            Ok(Some(bytes)) => {
+                Overlay::parse_file(&bytes).map(|(overlay, previous)| (overlay, sha256_hex(&bytes), previous))
+            }
             Err(fault) => Err(fault),
         };
         match read_result {
-            Ok((overlay, digest)) => make(Found::Used, overlay, Some(digest)),
+            Ok((overlay, digest, previous)) => make(Found::Used, overlay, Some(digest), previous),
             Err(fault) => {
-                // Serialize quarantine with any concurrent writer and re-check under the lock.
-                if guard.is_none() {
-                    on_io("lock-quarantine");
-                    guard = FolderLock::acquire(folder).ok();
-                }
-                if commit_path.exists() {
-                    on_io("recover");
-                    let _ = recover_locked(folder);
-                }
-                if let Ok(Some(bytes)) = read(&path) {
-                    if let Ok(overlay) = Overlay::parse(&bytes) {
-                        return make(Found::Used, overlay, Some(sha256_hex(&bytes)));
+                // Only setting a damaged file aside takes the lock, non-blocking, and re-reads under the lock.
+                on_io("try-lock");
+                let guard = hook(SetAsideStep::TryLock).and_then(|()| FolderLock::try_acquire(folder)).ok();
+                let Some(guard) = guard else {
+                    return make(Found::SetAside { fault, name: None }, Overlay::default(), None, None);
+                };
+                on_io("reread");
+                let reread = match read(&path) {
+                    Ok(None) => return make(Found::None, Overlay::default(), None, None),
+                    Ok(Some(bytes)) => {
+                        Overlay::parse_file(&bytes).map(|(overlay, previous)| (overlay, sha256_hex(&bytes), previous))
+                    }
+                    Err(reread_fault) => Err(reread_fault),
+                };
+                match reread {
+                    Ok((overlay, digest, previous)) => make(Found::Used, overlay, Some(digest), previous),
+                    Err(final_fault) => {
+                        on_io("set-aside");
+                        let name = set_aside_locked(folder, FILE, hook);
+                        drop(guard);
+                        make(Found::SetAside { fault: final_fault, name }, Overlay::default(), None, None)
                     }
                 }
-                on_io("set-aside");
-                let name = set_aside_locked(folder, FILE);
-                drop(guard);
-                make(Found::SetAside { fault, name }, Overlay::default(), None)
             }
         }
     }
@@ -225,46 +272,55 @@ impl Store {
         &self.overlay
     }
 
-    /// Prepares a write of `overlay`, enforcing [`MAX_BYTES`] on the exact bytes that would be written before any
-    /// preview is given. Nothing is written before [`Store::commit`].
+    /// The SHA-256 digest of the current [`FILE`] bytes, or none when no file is in force.
+    pub fn digest(&self) -> Option<&str> {
+        self.base.as_deref()
+    }
+
+    /// The `previous` digest recorded in the current [`FILE`], or none.
+    pub fn previous(&self) -> Option<&str> {
+        self.previous.as_deref()
+    }
+
+    /// Prepares a write of `overlay`, enforcing [`MAX_BYTES`] on the exact bytes (including `previous`) that would be
+    /// written before any preview is given. Nothing is written before [`Store::commit`].
     pub fn prepare(&self, overlay: Overlay) -> Result<Prepared, String> {
         if self.found == Found::SafeMode {
             return Err("safe mode does not change your customisations".to_owned());
         }
-        let bytes = overlay.text().into_bytes();
+        let previous = match &self.base {
+            Some(digest) => digest.clone(),
+            None => sha256_hex(Overlay::default().text_with_previous(None).as_bytes()),
+        };
+        let bytes = overlay.text_with_previous(Some(&previous)).into_bytes();
         if bytes.len() as u64 > MAX_BYTES {
             return Err(format!("your customisations are larger than {MAX_BYTES} bytes once written"));
         }
-        Ok(Prepared { overlay, bytes, base: self.base.clone() })
+        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: Some(previous), is_undo: false })
     }
 
-    /// Prepares the way back to the overlay before the last write. Undoing twice is a redo.
+    /// Prepares the way back to the version named by `previous`: reads the exact bytes from `versions/<previous>.json`,
+    /// verifies their SHA-256 digest, and never writes them out anew. Takes no lock and writes nothing.
     pub fn undo(&self) -> Result<Prepared, String> {
         if self.found == Found::SafeMode {
             return Err("safe mode does not change your customisations".to_owned());
         }
-        let _guard = if self.folder.join(COMMIT).exists() || self.folder.join(LOCK).exists() {
-            FolderLock::acquire(&self.folder).ok()
-        } else {
-            None
+        let Some(prev_digest) = self.previous.as_deref() else {
+            return Err("there is no earlier version of your customisations".to_owned());
         };
-        if self.folder.join(COMMIT).exists() {
-            let _ = recover_locked(&self.folder);
-        }
-        match read(&self.folder.join(LAST)).and_then(|bytes| bytes.map(|bytes| Overlay::parse(&bytes)).transpose()) {
-            Ok(Some(overlay)) => self.prepare(overlay),
-            Ok(None) => Err("there is no earlier version of your customisations".to_owned()),
-            Err(fault) => Err(format!("{LAST} cannot be used: {fault}")),
-        }
+        let bytes = read_checked_version(&self.folder, prev_digest)?;
+        let (overlay, prev_prev) = Overlay::parse_file(&bytes)
+            .map_err(|fault| format!("the earlier version of your customisations cannot be used: {fault}"))?;
+        Ok(Prepared { overlay, bytes, base: self.base.clone(), previous: prev_prev, is_undo: true })
     }
 
-    /// Writes `prepared` once the solver has confirmed it, and keeps the overlay before it as [`LAST`].
+    /// Publishes `prepared` once the solver has confirmed it.
     pub fn commit(&mut self, prepared: Prepared) -> Result<(), String> {
         self.commit_checked(prepared).map_err(|error| error.message)
     }
 
-    /// Like [`Store::commit`], returning [`CommitError`] so callers can tell whether the write was already published
-    /// when a later sync or cleanup step failed.
+    /// Like [`Store::commit`], returning [`CommitError`] so callers can tell whether the write is already live on disk
+    /// when the final directory sync fails.
     pub fn commit_checked(&mut self, prepared: Prepared) -> Result<(), CommitError> {
         self.commit_with_hook(prepared, &mut |_| Ok(()))
     }
@@ -284,16 +340,13 @@ impl Store {
         }
         let failed = |error: io::Error| not_written(format!("your customisations were not saved: {}", error.kind()));
 
+        let versions_dir = self.folder.join(VERSIONS);
         hook(WriteStep::CreateDir).map_err(failed)?;
         fs::create_dir_all(&self.folder).map_err(failed)?;
+        fs::create_dir_all(&versions_dir).map_err(failed)?;
 
         hook(WriteStep::LockFolder).map_err(failed)?;
         let _guard = FolderLock::acquire(&self.folder).map_err(failed)?;
-
-        // Complete any crashed prior commit before checking the base on disk.
-        if self.folder.join(COMMIT).exists() {
-            recover_locked(&self.folder).map_err(failed)?;
-        }
 
         let now = read(&self.folder.join(FILE))
             .map_err(|fault| not_written(format!("{FILE} cannot be read: {fault}")))?;
@@ -301,53 +354,65 @@ impl Store {
             return Err(not_written(format!("{FILE} changed after this preview was made")));
         }
 
-        let (last_bytes, set_aside_last) = match now {
-            Some(bytes) => (bytes, None),
-            None => {
-                let existing_last = match read(&self.folder.join(LAST)) {
-                    Ok(Some(bytes)) => Some(sha256_hex(&bytes)),
-                    Ok(None) => None,
-                    Err(_) => Some(String::new()),
-                };
-                (Overlay::default().text().into_bytes(), existing_last)
+        let new_digest = sha256_hex(&prepared.bytes);
+        if prepared.is_undo {
+            // Re-verify that the target version file in `versions/` is still present and intact under the lock.
+            read_checked_version(&self.folder, &new_digest).map_err(not_written)?;
+        } else {
+            let prior_bytes = now.unwrap_or_else(|| Overlay::default().text_with_previous(None).into_bytes());
+            let prior_digest = sha256_hex(&prior_bytes);
+            if prepared.previous.as_deref() != Some(prior_digest.as_str()) {
+                return Err(not_written(format!("{FILE} changed after this preview was made")));
             }
-        };
+            ensure_version(
+                &versions_dir,
+                &prior_digest,
+                &prior_bytes,
+                WriteStep::WritePrevVersionTemp,
+                WriteStep::RenamePrevVersion,
+                WriteStep::SyncPrevVersionDir,
+                hook,
+            )
+            .map_err(not_written)?;
+            ensure_version(
+                &versions_dir,
+                &new_digest,
+                &prepared.bytes,
+                WriteStep::WriteNewVersionTemp,
+                WriteStep::RenameNewVersion,
+                WriteStep::SyncNewVersionDir,
+                hook,
+            )
+            .map_err(not_written)?;
+        }
 
-        let record = CommitRecord {
-            current: prepared.bytes.clone(),
-            current_sha256: sha256_hex(&prepared.bytes),
-            last: last_bytes,
-            last_sha256: String::new(),
-            set_aside_last,
-        };
-        let record = CommitRecord { last_sha256: sha256_hex(&record.last), ..record };
-        let record_bytes = record.encode().map_err(failed)?;
+        // Stage `overlay.json` under its own exclusive temporary name, sync it, then publish by one rename.
+        let mut overlay_temp = create_temp(&self.folder, "overlay").map_err(failed)?;
+        hook(WriteStep::WriteOverlayTemp).map_err(failed)?;
+        write_and_sync(&mut overlay_temp, &prepared.bytes).map_err(failed)?;
 
-        // Stage the commit record to a unique exclusive temp file, sync it, then publish it atomically.
-        let mut commit_temp = create_temp(&self.folder, "commit").map_err(failed)?;
-        hook(WriteStep::WriteCommitTemp).map_err(failed)?;
-        write_and_sync(&mut commit_temp, &record_bytes).map_err(failed)?;
+        hook(WriteStep::PublishOverlay).map_err(failed)?;
+        overlay_temp.persist_as(&self.folder.join(FILE)).map_err(failed)?;
 
-        hook(WriteStep::PublishCommit).map_err(failed)?;
-        commit_temp.persist_as(&self.folder.join(COMMIT)).map_err(failed)?;
-
-        // From this point on, the new pair `(FILE, LAST)` is published via COMMIT.
-        let finish = (|| -> io::Result<()> {
-            hook(WriteStep::SyncCommitDir)?;
-            sync_directory(&self.folder)?;
-            materialize_locked(&self.folder, &record, hook)
-        })();
-
-        self.base = Some(record.current_sha256);
+        // Single publication point passed: the new version is now live on disk.
+        self.base = Some(new_digest.clone());
+        self.previous = prepared.previous;
         self.overlay = prepared.overlay;
         self.found = Found::Used;
 
-        match finish {
+        let sync_result = hook(WriteStep::SyncOverlayDir).and_then(|()| sync_directory(&self.folder));
+
+        // Prune old versions only after publication; a failure here is not an error.
+        if hook(WriteStep::PruneOldVersions).is_ok() {
+            prune_old_versions(&versions_dir, &new_digest, self.previous.as_deref());
+        }
+
+        match sync_result {
             Ok(()) => Ok(()),
             Err(error) => Err(CommitError {
                 published: true,
                 message: format!(
-                    "your customisations were saved and are in use, but syncing the folder failed: {}",
+                    "your customisations were saved and are in use, but may not survive a power cut: {}",
                     error.kind()
                 ),
             }),
@@ -355,7 +420,73 @@ impl Store {
     }
 }
 
-/// Exclusive per-folder lock held for the duration of a write, recovery, or quarantine.
+/// Reads `versions/<digest>.json`, verifying it exists, fits [`MAX_BYTES`], and matches `digest`.
+fn read_checked_version(folder: &Path, digest: &str) -> Result<Vec<u8>, String> {
+    if !is_sha256_hex(digest) {
+        return Err("the earlier version of your customisations does not match its digest".to_owned());
+    }
+    let path = folder.join(VERSIONS).join(format!("{digest}.json"));
+    match read(&path) {
+        Ok(None) => Err("the earlier version of your customisations is missing".to_owned()),
+        Err(fault) => Err(format!("the earlier version of your customisations cannot be used: {fault}")),
+        Ok(Some(bytes)) if sha256_hex(&bytes) == digest => Ok(bytes),
+        Ok(Some(_)) => Err("the earlier version of your customisations does not match its digest".to_owned()),
+    }
+}
+
+/// Ensures `versions/<digest>.json` holds `bytes`. If a file already exists there with the right digest it is reused;
+/// with a wrong digest (or unreadable/directory) it is refused. Otherwise it is written once under an exclusive
+/// temporary name, synced, renamed in place, and the `versions/` directory is synced.
+fn ensure_version(
+    versions_dir: &Path,
+    digest: &str,
+    bytes: &[u8],
+    write_step: WriteStep,
+    rename_step: WriteStep,
+    sync_step: WriteStep,
+    hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
+) -> Result<(), String> {
+    let dest = versions_dir.join(format!("{digest}.json"));
+    match fs::symlink_metadata(&dest) {
+        Ok(_) => match read(&dest) {
+            Ok(Some(existing)) if sha256_hex(&existing) == digest => return Ok(()),
+            _ => return Err(format!("{VERSIONS}/{digest}.json does not match its digest")),
+        },
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("your customisations were not saved: {}", error.kind())),
+    }
+
+    let failed = |error: io::Error| format!("your customisations were not saved: {}", error.kind());
+    let mut temp = create_temp(versions_dir, "ver").map_err(failed)?;
+    hook(write_step).map_err(failed)?;
+    write_and_sync(&mut temp, bytes).map_err(failed)?;
+    hook(rename_step).map_err(failed)?;
+    temp.persist_as(&dest).map_err(failed)?;
+    hook(sync_step).map_err(failed)?;
+    sync_directory(versions_dir).map_err(failed)?;
+    Ok(())
+}
+
+/// Removes old version files of our own `<64-hex>.json` form from `versions_dir`, never touching `current`, `previous`,
+/// or any file not of our own form. Failures are ignored.
+fn prune_old_versions(versions_dir: &Path, current: &str, previous: Option<&str>) {
+    let Ok(entries) = fs::read_dir(versions_dir) else { return };
+    for entry in entries.flatten() {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        let Some(stem) = name.strip_suffix(".json") else { continue };
+        if !is_sha256_hex(stem) || stem == current || previous == Some(stem) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let _ = fs::remove_file(entry.path());
+    }
+    let _ = sync_directory(versions_dir);
+}
+
+/// Exclusive per-folder lock held for the duration of a write or set-aside.
 struct FolderLock {
     _file: File,
 }
@@ -364,6 +495,12 @@ impl FolderLock {
     fn acquire(folder: &Path) -> io::Result<FolderLock> {
         let file = open_lock_file(&folder.join(LOCK), true)?;
         file.lock()?;
+        Ok(FolderLock { _file: file })
+    }
+
+    fn try_acquire(folder: &Path) -> io::Result<FolderLock> {
+        let file = open_lock_file(&folder.join(LOCK), true)?;
+        file.try_lock().map_err(|error| io::Error::new(ErrorKind::WouldBlock, error.to_string()))?;
         Ok(FolderLock { _file: file })
     }
 }
@@ -413,130 +550,6 @@ fn write_and_sync(temp: &mut TempFile, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()
 }
 
-struct CommitRecord {
-    current: Vec<u8>,
-    current_sha256: String,
-    last: Vec<u8>,
-    last_sha256: String,
-    set_aside_last: Option<String>,
-}
-
-impl CommitRecord {
-    fn encode(&self) -> io::Result<Vec<u8>> {
-        let current = std::str::from_utf8(&self.current)
-            .map_err(|_| io::Error::new(ErrorKind::InvalidData, "overlay is not UTF-8"))?;
-        let last = std::str::from_utf8(&self.last)
-            .map_err(|_| io::Error::new(ErrorKind::InvalidData, "last overlay is not UTF-8"))?;
-        let set_aside = match &self.set_aside_last {
-            Some(sha) => Value::String(sha.clone()),
-            None => Value::Null,
-        };
-        let value = json::object([
-            ("format", Value::String(COMMIT_FORMAT.to_owned())),
-            ("version", Value::Int(1)),
-            ("current", Value::String(current.to_owned())),
-            ("current_sha256", Value::String(self.current_sha256.clone())),
-            ("last", Value::String(last.to_owned())),
-            ("last_sha256", Value::String(self.last_sha256.clone())),
-            ("set_aside_last", set_aside),
-        ]);
-        Ok(value.canonical().into_bytes())
-    }
-
-    fn decode(bytes: &[u8]) -> Option<CommitRecord> {
-        let value = json::parse(bytes).ok()?;
-        if value.get("format").and_then(Value::as_str) != Some(COMMIT_FORMAT)
-            || value.get("version").and_then(Value::as_i64) != Some(1)
-        {
-            return None;
-        }
-        let current = value.get("current").and_then(Value::as_str)?.as_bytes().to_vec();
-        let current_sha256 = value.get("current_sha256").and_then(Value::as_str)?.to_owned();
-        let last = value.get("last").and_then(Value::as_str)?.as_bytes().to_vec();
-        let last_sha256 = value.get("last_sha256").and_then(Value::as_str)?.to_owned();
-        if sha256_hex(&current) != current_sha256 || sha256_hex(&last) != last_sha256 {
-            return None;
-        }
-        let set_aside_last = match value.get("set_aside_last") {
-            Some(Value::String(sha)) => Some(sha.clone()),
-            Some(Value::Null) | None => None,
-            _ => return None,
-        };
-        Some(CommitRecord { current, current_sha256, last, last_sha256, set_aside_last })
-    }
-}
-
-/// Completes a published [`COMMIT`] record already on disk while holding [`FolderLock`].
-fn recover_locked(folder: &Path) -> io::Result<()> {
-    let commit_path = folder.join(COMMIT);
-    let bytes = match fs::read(&commit_path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let Some(record) = CommitRecord::decode(&bytes) else {
-        // Ignore a malformed leftover commit file rather than corrupting FILE/LAST.
-        let _ = fs::remove_file(&commit_path);
-        return Ok(());
-    };
-    materialize_locked(folder, &record, &mut |_| Ok(()))
-}
-
-fn file_matches(path: &Path, expected_sha256: &str) -> bool {
-    fs::read(path).ok().is_some_and(|bytes| sha256_hex(&bytes) == expected_sha256)
-}
-
-/// Applies `record` idempotently to `LAST` and `FILE` and removes `COMMIT`.
-fn materialize_locked(
-    folder: &Path,
-    record: &CommitRecord,
-    hook: &mut dyn FnMut(WriteStep) -> io::Result<()>,
-) -> io::Result<()> {
-    if let Some(expected_old) = &record.set_aside_last {
-        let last_path = folder.join(LAST);
-        let should_move = if expected_old.is_empty() {
-            fs::symlink_metadata(&last_path).is_ok() && !file_matches(&last_path, &record.last_sha256)
-        } else {
-            file_matches(&last_path, expected_old)
-        };
-        if should_move {
-            hook(WriteStep::SetAsideUnrelatedLast)?;
-            if set_aside_locked(folder, LAST).is_none() {
-                return Err(io::Error::new(ErrorKind::Other, format!("{LAST} could not be renamed")));
-            }
-        }
-    }
-
-    if !file_matches(&folder.join(LAST), &record.last_sha256) {
-        let mut temp = create_temp(folder, "last")?;
-        hook(WriteStep::WriteLastTemp)?;
-        write_and_sync(&mut temp, &record.last)?;
-        hook(WriteStep::RenameLast)?;
-        temp.persist_as(&folder.join(LAST))?;
-        hook(WriteStep::SyncLastDir)?;
-        sync_directory(folder)?;
-    }
-
-    if !file_matches(&folder.join(FILE), &record.current_sha256) {
-        let mut temp = create_temp(folder, "file")?;
-        hook(WriteStep::WriteFileTemp)?;
-        write_and_sync(&mut temp, &record.current)?;
-        hook(WriteStep::RenameFile)?;
-        temp.persist_as(&folder.join(FILE))?;
-        hook(WriteStep::SyncFileDir)?;
-        sync_directory(folder)?;
-    }
-
-    hook(WriteStep::RemoveCommit)?;
-    match fs::remove_file(folder.join(COMMIT)) {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    hook(WriteStep::SyncFinalDir)?;
-    sync_directory(folder)
-}
-
 /// The bytes of `path`; none when there is no such file.
 fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
     let mut bytes = Vec::new();
@@ -557,20 +570,32 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, Fault> {
 
 /// Moves `name` in `folder` to the first unused `overlay.set-aside-<n>.json` without overwriting any existing entry;
 /// called while holding [`FolderLock`].
-fn set_aside_locked(folder: &Path, name: &str) -> Option<String> {
+fn set_aside_locked(
+    folder: &Path,
+    name: &str,
+    hook: &mut dyn FnMut(SetAsideStep) -> io::Result<()>,
+) -> Option<String> {
     let src = folder.join(name);
     for n in 1u32.. {
         let candidate = format!("overlay.set-aside-{n}.json");
         let dst = folder.join(&candidate);
+        if fs::symlink_metadata(&dst).is_ok() {
+            continue;
+        }
+        hook(SetAsideStep::LinkAside).ok()?;
         match fs::hard_link(&src, &dst) {
             Ok(()) => {
-                let _ = sync_directory(folder);
-                if fs::remove_file(&src).is_ok() {
-                    let _ = sync_directory(folder);
-                    return Some(candidate);
+                if hook(SetAsideStep::SyncAfterLink).and_then(|()| sync_directory(folder)).is_err() {
+                    let _ = fs::remove_file(&dst);
+                    return None;
                 }
-                let _ = fs::remove_file(&dst);
-                return None;
+                if hook(SetAsideStep::RemoveOriginal).and_then(|()| fs::remove_file(&src)).is_err() {
+                    let _ = fs::remove_file(&dst);
+                    return None;
+                }
+                // Original is already removed and set-aside file is live; a sync failure here does not undo it.
+                let _ = hook(SetAsideStep::SyncAfterRemove).and_then(|()| sync_directory(folder));
+                return Some(candidate);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(_) => {
@@ -578,7 +603,7 @@ fn set_aside_locked(folder: &Path, name: &str) -> Option<String> {
                     continue;
                 }
                 fs::rename(&src, &dst).ok()?;
-                let _ = sync_directory(folder);
+                let _ = hook(SetAsideStep::SyncAfterRemove).and_then(|()| sync_directory(folder));
                 return Some(candidate);
             }
         }

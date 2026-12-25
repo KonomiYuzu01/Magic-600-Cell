@@ -18,8 +18,10 @@ pub const VERSION: i64 = 1;
 /// The format of the product's description.
 pub const PRODUCT: &str = "magic600-overlay-product";
 
-/// The parts of the file, beside its format and its version. Each may be left out.
+/// The parts of the file, beside its format, version and optional `previous` link. Each may be left out.
 pub const PARTS: [&str; 4] = ["keymap", "layouts", "theme", "tools"];
+/// Optional root fields accepted in an overlay file, including `previous` (which belongs to the file, not settings).
+pub const FILE_OPTIONAL_FIELDS: [&str; 5] = ["keymap", "layouts", "previous", "theme", "tools"];
 pub const LAYOUT_FIELDS: [&str; 3] = ["arrangement", "id", "name"];
 /// The first three are needed.
 pub const BINDING_FIELDS: [&str; 5] = ["command", "context", "key", "argument", "label"];
@@ -107,13 +109,33 @@ pub struct Tool {
     pub digest: String,
 }
 
+/// Whether `text` is a 64-character lower-case hexadecimal SHA-256 digest.
+pub(crate) fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 impl Overlay {
-    /// Reads the file's `bytes`, whole or not at all.
-    pub fn parse(bytes: &[u8]) -> Result<Overlay, Fault> {
+    /// Reads the file's `bytes`, whole or not at all, returning the solver's settings and the file's `previous` link
+    /// (a SHA-256 digest or none). `previous` belongs to the file and not to the solver's settings.
+    pub fn parse_file(bytes: &[u8]) -> Result<(Overlay, Option<String>), Fault> {
         let document = Document::parse(bytes)?;
         let root = document.root();
         headed(&root, FORMAT, VERSION, "not a customisation overlay")?;
-        let file = root.object(&["format", "version"], &PARTS)?;
+        let file = root.object(&["format", "version"], &FILE_OPTIONAL_FIELDS)?;
+        let previous = match file.get("previous") {
+            None => None,
+            Some(part) => match part.leaf() {
+                Some(Value::Null) => None,
+                Some(Value::String(_)) => {
+                    let digest = part.line()?;
+                    if !is_sha256_hex(&digest) {
+                        return Err(part.fault("expected a SHA-256 digest in lower-case hexadecimal or null"));
+                    }
+                    Some(digest)
+                }
+                _ => return Err(part.fault("expected a SHA-256 digest in lower-case hexadecimal or null")),
+            },
+        };
         let mut overlay = Overlay::default();
         if let Some(part) = file.get("layouts") {
             overlay.layouts = layouts(part)?;
@@ -127,10 +149,15 @@ impl Overlay {
         if let Some(part) = file.get("tools") {
             overlay.tools = tools(part)?;
         }
-        Ok(overlay)
+        Ok((overlay, previous))
     }
 
-    /// The overlay as JSON, with all four parts.
+    /// Reads the file's `bytes`, whole or not at all. Ignores the file's `previous` link after checking its format.
+    pub fn parse(bytes: &[u8]) -> Result<Overlay, Fault> {
+        Overlay::parse_file(bytes).map(|(overlay, _)| overlay)
+    }
+
+    /// The overlay as JSON, with all four parts (no file-level `previous` field).
     pub fn json(&self) -> Value {
         json::object([
             ("format", Value::String(FORMAT.into())),
@@ -142,10 +169,31 @@ impl Overlay {
         ])
     }
 
+    /// The overlay file as JSON, carrying the file-level `previous` digest (or null).
+    pub fn json_with_previous(&self, previous: Option<&str>) -> Value {
+        json::object([
+            ("format", Value::String(FORMAT.into())),
+            ("version", Value::Int(VERSION)),
+            ("previous", previous.map_or(Value::Null, text)),
+            ("layouts", Value::Array(self.layouts.iter().map(Layout::json).collect())),
+            ("keymap", Value::Array(self.keymap.iter().map(Binding::json).collect())),
+            ("theme", self.theme.json()),
+            ("tools", Value::Array(self.tools.iter().map(Tool::json).collect())),
+        ])
+    }
+
     /// The file's text: one value on a line, and the same text for the same overlay.
     pub fn text(&self) -> String {
         let mut text = String::new();
         pretty(&self.json(), 0, &mut text);
+        text.push('\n');
+        text
+    }
+
+    /// The stored file's text, carrying the file-level `previous` digest (or null).
+    pub fn text_with_previous(&self, previous: Option<&str>) -> String {
+        let mut text = String::new();
+        pretty(&self.json_with_previous(previous), 0, &mut text);
         text.push('\n');
         text
     }

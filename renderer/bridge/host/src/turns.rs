@@ -253,6 +253,8 @@ pub struct Turns {
     kernel: Arc<Kernel>,
     exact: Arc<Exact>,
     puzzle: Puzzle,
+    /// The kernel check proof this session was constructed with.
+    gate: overlay::Gate,
     /// The menu record, read again for the reopen and the replay (a `Menu` is not `Clone`).
     record: Value,
     folder: PathBuf,
@@ -664,7 +666,7 @@ impl Turns {
         let Pinned { exact, record, menu, pin } = pinned;
         layer.pin_menu(exact.clone(), menu).map_err(|error| format!("the menu pin: {error:?}"))?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: false };
-        let mut turns = Turns::with(&place, layer, record, pin, specs, secret)?;
+        let mut turns = Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)?;
         turns.opened = Some(0);
         if puzzle == Puzzle::JumbleOn {
             turns.enter()?;
@@ -733,12 +735,18 @@ impl Turns {
         let puzzle = if layer.jumbled().is_some() { Puzzle::JumbleOn } else { Puzzle::JumbleOff };
         let specs = session_specs(overlay, puzzle)?;
         let place = SessionPlace { kernel: &kernel, exact: &exact, folder, puzzle, reopened: true };
-        Turns::with(&place, layer, record, pin, specs, secret)
+        Turns::with(&place, gate.clone(), layer, record, pin, specs, secret)
+    }
+
+    /// The kernel check proof that this session was constructed with.
+    pub fn gate(&self) -> &overlay::Gate {
+        &self.gate
     }
 
     /// The session over an opened layer, with the services installed ([`services::install`]).
     fn with(
         place: &SessionPlace<'_>,
+        gate: overlay::Gate,
         mut layer: CommandLayer<JournalStore>,
         record: Value,
         pin: MenuPin,
@@ -755,6 +763,7 @@ impl Turns {
             kernel: place.kernel.clone(),
             exact: place.exact.clone(),
             puzzle: place.puzzle,
+            gate,
             record,
             folder: place.folder.to_path_buf(),
             at: layer.position(),

@@ -29,7 +29,7 @@ pub mod kernel;
 pub mod lay;
 pub mod read;
 
-pub use file::{CommitError, Found, Prepared, Store, WriteStep, COMMIT, FILE, LAST, LOCK};
+pub use file::{CommitError, Found, Prepared, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
-pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS};
+pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS, LAYOUT_ORDER_PLACE};
 pub use read::{Fault, Reason};

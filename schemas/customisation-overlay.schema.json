@@ -8,6 +8,13 @@
   "properties": {
     "format": { "const": "magic600-overlay" },
     "version": { "const": 1 },
+    "previous": {
+      "description": "The SHA-256 digest of the version before this one in versions/, or null. Belongs to the file, not to the solver's settings.",
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      ]
+    },
     "layouts": {
       "description": "Each id is given once. A layout with a shipped id takes the shipped one's place; any other comes after them.",
       "type": "array",
