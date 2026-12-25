@@ -174,7 +174,10 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - `count` asks the free token counting endpoint about the same body. The USD 100 cap is a guarantee: it never trusts `count`
   and always weighs the full payload-byte bound. A unit's cap (USD 8 for M3, USD 4 for M6) is not a guarantee because it uses
   `count`: a wrong count can take a unit past its cap by one request (at most USD 92 past M3's USD 8 cap and USD 96 past M6's
-  USD 4 cap, reaching USD 100 in one request), never past the USD 100, and the unit then stops. Without `count` a unit that
+  USD 4 cap, reaching USD 100 in one request), never past the USD 100, and the unit then stops. That is the ledger's own
+  bound; a request that fits the model's window of 1,000,000 tokens costs at most USD 5.32 at the five-minute write price.
+  A request without a reply weighs its full bound against its unit too, so no second one follows on a wrong count. A null
+  cache count books the whole reservation and the unit goes on. Without `count` a unit that
   needs twice the planned tokens does not finish under its cap. Under the unchanged unit caps (USD 8 for M3, USD 4 for M6)
   with exact counts and advance reservations, M3 finishes up to 2.54x the plan and M6 up to 2.26x without thinking blocks, or
   up to 2.19x (M3) and 1.91x (M6) when thinking blocks count the unit's prior output; neither finishes at 3x.

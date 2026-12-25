@@ -1170,6 +1170,19 @@ class Spending(unittest.TestCase):
             self.fresh()
             self.refuses("under the cap", unit, body(max_prompt + 1, spend.OUTPUT_LIMIT, unit=unit), count=lambda _, f=floor: f)
         self.assertEqual(overshoots, {"M3": 92, "M6": 96})
+        rates = spend.PRICES[spend.MODEL]
+        self.assertEqual((1_000_000 * rates["write_5m"] + spend.OUTPUT_LIMIT * rates["output"]) / spend.USD, 5.32)
+        self.assertIn("USD 5.32", text("packet.md"))
+        # A request without a reply weighs its full bound against its unit: no second one follows on a wrong count.
+        self.fresh()
+        unit, req = "run1/M6/1", body(900_000, spend.OUTPUT_LIMIT, unit="run1/M6/1")
+        floor = spend.text_bytes(req) // spend.MAX_BYTES_PER_TOKEN
+        def lost(payload):
+            raise TimeoutError("no reply")
+        with self.assertRaises(TimeoutError):
+            spend.send(unit, req, lost, count=lambda _: floor)
+        self.assertEqual(len(self.ledger.status()["open"]), 1)
+        self.refuses("under the cap of a unit", unit, body(1_000, 1, unit=unit))
         module = " ".join((spend.__doc__ or "").split())
         packet = " ".join(text("packet.md").split())
         for doc in (module, packet):
@@ -1232,7 +1245,11 @@ class Spending(unittest.TestCase):
         self.unknown({"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
                       "output_tokens": 10, "cache_creation": {}})
         self.unknown(usage(written=100, output=10) | {"cache_creation": {"ephemeral_5m_input_tokens": 50, "ephemeral_1h_input_tokens": 0}})
-        # A single null read count does not stop the unit; a non-null read resets the streak; two in a row stop the unit.
+        # A breakdown that lacks a part is unknown, not zero: the reservation stays and nothing more is sent (K2-22).
+        for part in spend.WRITES:
+            self.unknown({"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                          "output_tokens": 10, "cache_creation": {part: 0}})
+        # A null read count is no proof of a cache miss: it books the whole reservation and never stops the unit.
         self.fresh()
         null_read = {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
                      "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
@@ -1240,10 +1257,8 @@ class Spending(unittest.TestCase):
         self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40008, "stop": None})
         self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=100, read=500, output=10)))[1]["stop"])
         self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40024, "stop": None})
-        stopped = spend.send("run1/M3/1", body(10_000), Api(null_read))[1]
-        self.assertEqual(stopped["usd"], 0.40032)
-        self.assertIn("two null cache read", stopped["stop"])
-        self.refuses("stopped: two null cache read", "run1/M3/1", body(10_000))
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40032, "stop": None})
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=100, read=500, output=10)))[1]["stop"])
         self.assertIsNone(spend.send("run1/M6/1", body(10_000, unit="run1/M6/1"), Api(usage(written=100, output=10)))[1]["stop"])
 
     def test_k2_18_readonly_status_changes_no_file(self):

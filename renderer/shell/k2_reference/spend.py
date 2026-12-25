@@ -17,8 +17,8 @@ worst case, hands the bytes to the driver's transport once, and books what the r
   bound). A unit's cap (USD 8 for M3, USD 4 for M6, and no other task is paid) is not a guarantee: a wrong count can take a
   unit past its cap by one request, never past the USD 100, and the unit then stops. No argument raises any cap:
   `credit_left` can only make a reservation stricter.
-- From a unit's second request on, a usage with zero cache reads stops the unit; a single null cache read count does not
-  stop the unit, and two in a row do. A null cache count books the whole reservation only if the known charges stay within
+- From a unit's second request on, a usage with zero cache reads stops the unit; a null cache read count is no proof
+  of a miss and never does. A null cache count books the whole reservation only if the known charges stay within
   it; if the known charges alone are more, they are booked and everything stops, as for any bound that failed.
 
 The ledger lies under the home folder, so every checkout of one user shares it, and `create` makes it once. Each of its
@@ -246,8 +246,9 @@ def authorized(body: dict) -> tuple[bytes, dict]:
 
 
 def cache_parts(parts: object, written: int | None) -> tuple[int, int]:
-    """The 5m and 1h cache write counts from `parts`, checked against `written` when given; refuses unknown keys or non-whole values."""
-    if not isinstance(parts, dict) or set(parts) - set(WRITES) or (written is None and not parts):
+    """The 5m and 1h cache write counts from `parts`, checked against `written` when given; refuses unknown keys or
+    non-whole values. Without a sum both parts are needed: a missing one is unknown, not zero."""
+    if not isinstance(parts, dict) or set(parts) - set(WRITES) or (written is None and set(parts) != set(WRITES)):
         raise Refused("the usage is unknown: its cache writes do not add up")
     five, hour = (parts.get(name, 0) for name in WRITES)
     if not whole(five, MAX_TOKENS) or not whole(hour, MAX_TOKENS) or (written is not None and five + hour != written):
@@ -394,7 +395,7 @@ class Books:
 
     def take(self, record: dict) -> None:
         if record["kind"] == "reserve":
-            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": 0, "null_reads": 0, "stopped": None})
+            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": 0, "stopped": None})
             unit["requests"] += 1
             self.requests += 1
             if record["id"] != f"r{self.requests}":
@@ -431,7 +432,6 @@ class Books:
             self.replies.add(record["reply"])
             unit["settled"] += record["nano"]
             unit["output"] += tokens["output_tokens"]
-            unit["null_reads"] = unit["null_reads"] + 1 if tokens["cache_read_input_tokens"] is None else 0
             self.settled += record["nano"]
             unit["stopped"] = unit["stopped"] or record["unit_stopped"]
             self.stopped = self.stopped or record["run_stopped"]
@@ -441,8 +441,9 @@ class Books:
             raise ValueError(f"unknown record {record['kind']!r}")
 
     def reserved(self, unit: str | None = None) -> int:
-        key = "cap_nano" if unit is None else "nano"
-        return sum(row[key] for row in self.open.values() if unit in (None, row["unit"]))
+        """What the requests without a settled reply may still cost: their full bound, for a unit as for the cap, since
+        nobody knows whether their count was right."""
+        return sum(row["cap_nano"] for row in self.open.values() if unit in (None, row["unit"]))
 
 
 class Ledger:
@@ -603,8 +604,6 @@ class Ledger:
             read = tokens["cache_read_input_tokens"]
             if row["request"] > 1 and read == 0:
                 unit_stopped = "no cache read from the second request on"
-            elif read is None and books.units[row["unit"]]["null_reads"] >= 1:
-                unit_stopped = "two null cache read counts in a row"
             else:
                 unit_stopped = None
             record = {"kind": "settle", "id": name, "reply": reply["id"], "nano": nano, "usage": tokens, **extra,
