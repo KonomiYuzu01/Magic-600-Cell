@@ -127,6 +127,7 @@ use c600_kernel::{
 
 use crate::availability::Availability;
 use crate::budget::Budget;
+use crate::customisation::{self, OverlayStep, OVERLAY_PREFIX, OVERLAY_RECORD};
 use crate::filter::{self, FilterPreview, FilterPreviewDeps, FRESH_FILTER_PREVIEW};
 use crate::forms;
 use crate::frame::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
@@ -167,10 +168,12 @@ pub(crate) mod filter_eval;
 mod filter_preview;
 mod filter_writes;
 mod filters;
+pub mod history;
 mod lifecycle;
 mod names;
 mod origins;
 mod playback;
+pub mod solving;
 
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
@@ -343,9 +346,10 @@ pub struct Preview {
     /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
     /// (BND.85), whose `classes` are those of the picked word and its parts too. A word that took in other programs'
     /// words, a typed one too, also lists in `tools` every program that had a part in it, each `{author, program}`
-    /// (K2 P3). `None` for a word that no program had a part in: a typed word, an imported 0.4 macro, an inline recipe,
-    /// and a pick from a fixed object set or one the host does not resolve. The solve record's `AssistanceSummary` is
-    /// apart from it.
+    /// (K2 P3). A draft of several records with different labels has the first program's, `sources` lists every label in
+    /// the draft's order, and `classes` and `tools` are those of all of them (K2 P4). `None` for a word that no program
+    /// had a part in: a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set or one the
+    /// host does not resolve. The solve record's `AssistanceSummary` is apart from it.
     pub source: Option<Value>,
 }
 
@@ -984,6 +988,7 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     nodes: BTreeMap<u64, Node>,
     head: u64,
     changes: BTreeMap<u64, Change>,
+    ledger: history::Ledger,
     undo: Vec<u64>,
     redo: Vec<u64>,
     /// ADR-D01.14's layout history: the undo and redo stacks of the completions whose row's undo class is `layout`
@@ -1080,6 +1085,8 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     rec: playback::Rec,
     /// The document and log rows (LP4-14; [`crate::documents`]): the host's document service and its answers.
     docs: documents::Docs,
+    /// The change of the customisations that waits for the solver, and the last one made ([`crate::customisation`]).
+    desk: customisation::Desk,
     /// Mathematical names, working orbit and `object.copy` answers (K2, N1; [`names`]).
     names: names::NamesState,
     /// The value store of the epoch (T2 draft; [`crate::values`]): the derived and imported values of the runs' kernel
@@ -1129,6 +1136,7 @@ impl<S: Store> CommandLayer<S> {
             nodes: BTreeMap::from([(0, start)]),
             head: 0,
             changes: BTreeMap::new(),
+            ledger: history::Ledger::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1174,6 +1182,7 @@ impl<S: Store> CommandLayer<S> {
             generation: 0,
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
+            desk: customisation::Desk::default(),
             names: names::NamesState::default(),
             values,
         }
@@ -1349,6 +1358,9 @@ impl<S: Store> CommandLayer<S> {
             return Err(unadmitted("a rollback row whose action is not an undo or redo step"));
         }
         let meta = Meta::replay(stored);
+        if solving::row(&stored.row) && stored.kind != TransactionKind::Record {
+            return Err(unadmitted("a solving row must write one record"));
+        }
         let planned = match stored.kind {
             _ if lifecycle::commit_row(&stored.row) => {
                 let plan = self.plan_lifecycle(meta)?;
@@ -1465,6 +1477,11 @@ impl<S: Store> CommandLayer<S> {
                 if stored.records.iter().any(|write| reserved_by_row(&write.name)) {
                     return Err(unadmitted("a job's completion that writes the grip map or the macro base"));
                 }
+                if customisation::change_in(stored).is_err() {
+                    return Err(unadmitted(
+                        "a change of the customisations that the solver did not confirm as it stands",
+                    ));
+                }
                 let writes = self.checked_writes(&stored.row, result, Cow::Borrowed(&stored.records));
                 let writes = writes.map_err(|error| unadmitted(&error.detail))?;
                 self.jobs_issued = self.jobs_issued.max(job);
@@ -1476,7 +1493,7 @@ impl<S: Store> CommandLayer<S> {
             // writes them (EV4.8, EV4.9; B7).
             TransactionKind::Record => match &stored.record {
                 Some(write @ RecordWrite { name, value: Some(value) }) => {
-                    reserved_write(stored, name, value, &self.records).map_err(|detail| unadmitted(&detail))?;
+                    reserved_write(stored, name, value, self).map_err(|detail| unadmitted(&detail))?;
                     self.check_filter_writes(&stored.row, stored.kind, std::slice::from_ref(write), None)
                         .map_err(|error| unadmitted(&error.detail))?;
                     self.plan_record(meta, name.clone(), value.clone())
@@ -2585,6 +2602,7 @@ impl<S: Store> CommandLayer<S> {
         self.retire_filter_transients();
         self.commit_held = false;
         self.explore = None;
+        self.desk.restart();
         if let Some(adoption) = self.limbo.take() {
             match self.store.durable(&adoption.transaction.event) {
                 Some(true) => {
@@ -2664,6 +2682,9 @@ impl<S: Store> CommandLayer<S> {
         self.gates(row)?;
         let named = argument_names(row, args)?;
         forms::check(row, named, &self.revision)?;
+        if solving::row(&row.id) {
+            self.solving_value(&row.id, args)?;
+        }
         if row.id == OBJECT_COPY_ROW {
             names::copy_arguments(named)?;
         }
@@ -2731,6 +2752,13 @@ impl<S: Store> CommandLayer<S> {
         if self.paused(row) {
             return Err(Error::new(code::COMMITS_PAUSED, "the explore state pauses commits (ADR-D01.39)"));
         }
+        self.native_gates(row)?
+            .ok_or_else(|| Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id)))
+    }
+
+    /// None means no native handler. A handler awaiting a host service
+    /// still owns its row, even when its gate returns ROW_NOT_BUILT.
+    fn native_gates(&self, row: &Row) -> Result<Option<()>, Error> {
         match row.id.as_str() {
             "session.new" | "session.reset" | "session.practice" | "session.resume" => self.lifecycle_gate(row),
             "app.exit" if self.journal_only_exit(row) => self.lifecycle_gate(row),
@@ -2784,11 +2812,11 @@ impl<S: Store> CommandLayer<S> {
                 }
                 let direction = if row.id == LAYOUT_UNDO_ROW { Direction::Undo } else { Direction::Redo };
                 match self.layout_hint(direction) {
-                    Some(_) => Ok(()),
+                    Some(_) => self.overlay_steps(direction),
                     None => Err(Error::new(code::UNDO_SUPERSEDED, "no eligible target")),
                 }
             }
-            EXPLORE_ROW | FIND_ROW => Ok(()),
+            EXPLORE_ROW | FIND_ROW | history::ROW => Ok(()),
             OBJECT_COPY_ROW => self.object_copy_gates(),
             ONE_KEY_ROW => {
                 if self.commit_held {
@@ -2867,6 +2895,7 @@ impl<S: Store> CommandLayer<S> {
                 self.exclusive_free()
             }
             "protection.orbit.set" | POLICY_ROW | GRIP_REBIND_ROW | MACRO_SAVE_ROW => Ok(()),
+            id if solving::row(id) => self.solving_gate(id),
             // A live job stops with or without a recorder; a playback is the only one that needs it (K2 P1, draft).
             JOB_STOP_ROW if !self.jobs.is_empty() || !self.running.is_empty() => Ok(()),
             RECORDING_START_ROW | RECORDING_STOP_ROW | RECORDING_PLAY_ROW | RECORDING_CONVERT_ROW | JOB_STOP_ROW => {
@@ -2889,8 +2918,13 @@ impl<S: Store> CommandLayer<S> {
                 None => Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` needs the host's view model", row.id))),
             },
             _ if crate::documents::document_row(&row.id) => self.document_gates(row),
-            _ => Err(Error::new(code::ROW_NOT_BUILT, format!("`{}` is not built in the headless layer", row.id))),
+            _ if customisation::native(row) => match self.desk.is_staged(&row.id) {
+                true => Ok(()),
+                false => Err(customisation::not_staged(&row.id)),
+            },
+            _ => return Ok(None),
         }
+        .map(Some)
     }
 
     /// Whether read-only recovery refuses `row`. The rows of the open documents change nothing of the session, and what
@@ -2963,7 +2997,8 @@ impl<S: Store> CommandLayer<S> {
     /// `worksheet.load`, since a work sheet changes only in a command the solver invokes (LB7.2), and not
     /// `worksheet.compare`, the solver's comparison before a reuse (U6-040; draft), whose job would hold the exclusive
     /// lane the solver's previews take, and not a `recording.*` row: capture and playback are the solver's (EV4.22: RPI.14
-    /// stays true, playback is solver-invoked). Of the rows an entry
+    /// stays true, playback is solver-invoked), and not a row that changes the customisations, which the solver confirms
+    /// ([`crate::customisation`]). Of the rows an entry
     /// runs, an overlay row or a served row, only a query or view row: a run alone causes no durable action, so it
     /// reaches no workspace row, whose completion is a durable write outside the undo order, and no file row (findings
     /// B3 and B4 of the KN5 boundary attack). A run that a solver command started reaches none either: a program
@@ -2974,6 +3009,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != "protection.orbit.set"
             && row.id != POLICY_ROW
             && row.id != RECORD_ROW
+            && !solving::row(&row.id)
             && row.id != GRIP_REBIND_ROW
             && row.id != MACRO_SAVE_ROW
             && row.id != WORKSHEET_SAVE_ROW
@@ -2981,6 +3017,7 @@ impl<S: Store> CommandLayer<S> {
             && row.id != WORKSHEET_COMPARE_ROW
             && !crate::recording::recording_row(&row.id)
             && !crate::documents::document_row(&row.id)
+            && !customisation::native(row)
             && (row.overlay.is_none() || matches!(row.kind, Kind::Query | Kind::View))
     }
 
@@ -3041,6 +3078,9 @@ impl<S: Store> CommandLayer<S> {
     /// request digest covers each block's SHA-256 when there are any, so a retry with other blocks is other content
     /// (KN5.21), and an invocation without blocks keeps its digest.
     pub fn invoke_with_inputs(&mut self, caller: &Caller, invocation: Invocation, inputs: Vec<Vec<u8>>) -> Receipt {
+        // The solver's approval of a customisation is for this press alone, whatever its answer is.
+        let customises = self.table.row(&invocation.row).is_some_and(customisation::native);
+        let approved = customises.then(|| self.desk.approved.take()).flatten();
         let scope = caller.scope();
         let request = self.request(caller, &invocation, &inputs);
         let full = Self::envelope(&invocation, &request);
@@ -3055,7 +3095,7 @@ impl<S: Store> CommandLayer<S> {
         // A manual step's pending entry is dispatched now (EV4.20); capture reads the invocation before it runs.
         self.rec.awaiting.remove(&key);
         let captured = self.capture_begin(caller, &invocation, &request);
-        let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs) {
+        let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs, approved) {
             Ok(answer) => answer,
             Err(error) => (None, Status::Refused(error)),
         };
@@ -3082,6 +3122,7 @@ impl<S: Store> CommandLayer<S> {
         invocation: &Invocation,
         request: &str,
         inputs: &[Vec<u8>],
+        approved: Option<customisation::Reference>,
     ) -> Result<(Option<u64>, Status), Error> {
         if invocation.epoch != self.revision.epoch {
             return refused(code::EPOCH_CHANGED, "the envelope belongs to another engine epoch");
@@ -3153,6 +3194,7 @@ impl<S: Store> CommandLayer<S> {
             "protection.orbit.set" => self.set_orbits(caller, invocation, request),
             POLICY_ROW => self.set_policy(caller, invocation, request),
             RECORD_ROW => self.write_record(caller, invocation, request),
+            id if solving::row(id) => self.write_solving(caller, invocation, request),
             GRIP_REBIND_ROW => self.rebind_grip(caller, invocation, request),
             MACRO_SAVE_ROW => self.save_macro(caller, invocation, request),
             WORKSHEET_SAVE_ROW => self.save_worksheet(caller, invocation, request),
@@ -3166,6 +3208,7 @@ impl<S: Store> CommandLayer<S> {
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
+            history::ROW => Ok((None, Status::Accepted)),
             OBJECT_COPY_ROW => self.copy_object(&row, args),
             RECORDING_START_ROW => self.recording_start(&row, args),
             RECORDING_STOP_ROW => self.recording_stop(&row, args),
@@ -3181,6 +3224,7 @@ impl<S: Store> CommandLayer<S> {
                 result
             }
             _ if crate::documents::document_row(&row.id) => self.document_row(caller, invocation, request, &row, args),
+            _ if customisation::native(&row) => self.customise(caller, invocation, request, &row, args, approved),
             _ if row.overlay.is_some() => {
                 // A language-defined row whose module failed its static check runs nothing: the palette lists it as
                 // unavailable with this diagnostic, and a press by key or palette is refused with it (KN5.4, EV4.2).
@@ -3284,7 +3328,8 @@ impl<S: Store> CommandLayer<S> {
 
     /// Admits a draft: `{"recipe": [...]}`, an inline recipe whose draft digest is the draft's digest, or
     /// `{"record": name}`, a `ResolvedDraftRef` to a workspace record that holds a word's letters, resolved now
-    /// ([`CommandLayer::resolve_record`]). A refused draft takes no job and leaves the slot as it was (KN5.11).
+    /// ([`CommandLayer::resolve_record`]), or the three phases of [`solving::DRAFT`]. A refused draft takes no
+    /// job and leaves the slot as it was (KN5.11).
     fn admit_preview(&mut self, caller: &Caller, invocation: &Invocation) -> Result<(Option<u64>, Status), Error> {
         if let Caller::Runtime { run } = caller {
             self.run_may_preview(run)?;
@@ -3295,8 +3340,13 @@ impl<S: Store> CommandLayer<S> {
         let (recipe, digested, resolved) = if let Some(recipe) = only("recipe") {
             (self.kernel.recipe(recipe)?, digest(draft), None)
         } else if let Some(name) = only("record").and_then(Value::as_str) {
-            let resolved = self.resolve_record(draft, name)?;
-            (self.kernel.word(&resolved.letters)?, resolved.digest(), Some(resolved))
+            let (recipe, resolved) = if name == solving::DRAFT {
+                self.resolve_solving_draft(draft)?
+            } else {
+                let resolved = self.resolve_record(draft, name)?;
+                (self.kernel.word(&resolved.letters)?, resolved)
+            };
+            (recipe, resolved.digest(), Some(resolved))
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
         };
@@ -3357,13 +3407,41 @@ impl<S: Store> CommandLayer<S> {
     /// anyway (KN0.8). A word that took in programs' words is labelled as what it is, with every program that had a part
     /// in it in `tools` ([`CommandLayer::tools_of`]; K2 P3), and `classes` are those of the word's whole composition too:
     /// a picked word's are its own block's with all its parts, as the `AssistanceSummary` counts them, and the producer's.
+    /// A draft of several records with different labels lists them all in `sources` (K2 P4).
     /// `None` for an inline recipe and for a word no program had a part in.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
+        let mut sources: Vec<Value> = Vec::new();
+        let mut tools = BTreeMap::new();
+        for read in resolved?.reads.iter().filter(|read| !solving::reserved(&read.record)) {
+            if let Some((label, made)) = self.record_source(read) {
+                tools.extend(made.into_iter().map(|tool| (tool.canonical(), tool)));
+                if !sources.contains(&label) {
+                    sources.push(label);
+                }
+            }
+        }
+        // One label stays as it is. Several are all listed, and the first program's stands for the word.
+        let program = |source: &&Value| source.get("producer").and_then(Value::as_str) == Some("program");
+        let mut source = sources.iter().find(program).or_else(|| sources.first())?.clone();
+        if sources.len() > 1 {
+            let classes = sources.iter().filter_map(|source| source.get("classes")?.as_array()).flatten();
+            let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
+            let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            if let Value::Object(fields) = &mut source {
+                fields.insert("classes".to_owned(), Value::Array(classes));
+                fields.insert("tools".to_owned(), Value::Array(tools.into_values().collect()));
+                fields.insert("sources".to_owned(), Value::Array(sources));
+            }
+        }
+        Some(source)
+    }
+
+    /// The label of the word that `read` gave, and every program that had a part in it ([`CommandLayer::tools_of`]).
+    fn record_source(&self, read: &RecordRead) -> Option<(Value, Vec<Value>)> {
         let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
-        let read = resolved?.reads.first()?;
         let record = self.records.get(&read.record);
         if RecordRead::of(&read.record, record) != *read {
-            return label("", &BTreeMap::new());
+            return Some((label("", &BTreeMap::new())?, Vec::new()));
         }
         let block = record.and_then(|r| r.value.as_ref())?.provenance.as_str();
         let parsed = json::parse(block.as_bytes()).ok()?;
@@ -3390,15 +3468,13 @@ impl<S: Store> CommandLayer<S> {
         }
         let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
         let made = source.get("program").is_some_and(|program| *program != Value::Null);
-        let alone = tools.len() == 1 && made;
-        match source {
-            _ if tools.is_empty() => None,
-            Value::Object(mut fields) if !alone => {
-                fields.insert("tools".to_owned(), Value::Array(tools));
-                Some(Value::Object(fields))
-            }
-            source => Some(source),
+        if tools.is_empty() {
+            return None;
         }
+        if let (Value::Object(fields), false) = (&mut source, tools.len() == 1 && made) {
+            fields.insert("tools".to_owned(), Value::Array(tools.clone()));
+        }
+        Some((source, tools))
     }
 
     /// The programs that made `blocks`, each once as `{author, program}` in the form of [`crate::assistance::label`], in the
@@ -3883,8 +3959,10 @@ impl<S: Store> CommandLayer<S> {
     /// until the adoption ends, the layer holds the action as one whose fate is unknown, in read-only recovery
     /// (CT-KN5-05, L12 of the KN5 attack leads): a panic that unwinds out of the store's write leaves the action
     /// pending for [`CommandLayer::restart`], which settles it from the store's answer as after an unknown fate, and
-    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store.
+    /// a panic in the adoption leaves the layer read-only until the session is reopened from its store. Every live
+    /// write goes through here, so [`CommandLayer::may_write`] stands before it.
     fn transact(&mut self, mut adoption: Adoption) -> Result<(Option<u64>, Status), Error> {
+        self.may_write(&adoption)?;
         adoption.transaction.blocks = self.parts_to_keep(&adoption.transaction);
         let unfinished = Error::new(code::COMMIT_FATE, "an action's write or adoption did not finish");
         let before = self.recovery.replace(unfinished);
@@ -3892,8 +3970,11 @@ impl<S: Store> CommandLayer<S> {
         match self.store.transact(&pending.transaction) {
             Fate::Durable => {
                 let adoption = self.limbo.take().expect("the action being written");
-                let receipt = self.adopt(adoption);
+                let (receipt, step) = self.adopt(adoption);
                 self.recovery = before;
+                if step.is_some() {
+                    self.desk.live = step;
+                }
                 Ok((receipt.job, receipt.status))
             }
             Fate::RolledBack(error) => {
@@ -3907,6 +3988,39 @@ impl<S: Store> CommandLayer<S> {
                 Ok((None, Status::UnknownOutcome))
             }
         }
+    }
+
+    /// The guards of every live write, whatever row or route it comes from, before anything is written (K2's package
+    /// C2; draft). A record under a reserved prefix is written by the row that owns the prefix alone
+    /// ([`reserved_name`]); an undo or a redo writes what its action wrote before. And while a change of the
+    /// customisations is not in force, no other action drops the entry of the layout history that is its way back.
+    fn may_write(&self, adoption: &Adoption) -> Result<(), Error> {
+        let transaction = &adoption.transaction;
+        let writes = || transaction.record.iter().chain(&transaction.records).map(|write| &write.name);
+        if matches!(transaction.kind, TransactionKind::Record | TransactionKind::Workspace) {
+            for name in writes().filter(|name| !owns_name(transaction, name)) {
+                reserved_name(name)?;
+            }
+        }
+        let Some(action) = self.desk.way_back() else { return Ok(()) };
+        let dropped = match adoption.tree {
+            Tree::LayoutPush(_) => self.layout_redo.contains(&action),
+            Tree::None | Tree::Push { .. } => {
+                let cut = writes().cloned().collect();
+                let stacks = [&self.layout_undo, &self.layout_redo];
+                stacks.into_iter().any(|stack| cut_stack(&self.changes, stack, &cut).contains(&action))
+            }
+            Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => false,
+        };
+        if dropped {
+            self.desk.ready(None)?;
+            // A confirmed replacement starts a new history branch. A served
+            // completion cannot supersede a protected settings step.
+            if !matches!(customisation::change_in(transaction), Ok(Some(c)) if c.base != c.next) {
+                return Err(Error::new(code::REVISION_CHANGED, customisation::BEHIND));
+            }
+        }
+        Ok(())
     }
 
     /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
@@ -3926,7 +4040,7 @@ impl<S: Store> CommandLayer<S> {
     /// Step 10: applies a durable action, stores its durable receipt and returns it. Only an action that moves the
     /// puzzle ends the pending preview (committed when it is the one committed, discarded otherwise) and cancels the
     /// jobs on the replaced revision, except file jobs (KN5.18).
-    fn adopt(&mut self, adoption: Adoption) -> Receipt {
+    fn adopt(&mut self, adoption: Adoption) -> (Receipt, Option<OverlayStep>) {
         let Adoption { transaction, state, protected, head, tree, preview, side } = adoption;
         let moved = state.is_some() || !matches!(side, Side::Stay);
         match side {
@@ -3991,6 +4105,9 @@ impl<S: Store> CommandLayer<S> {
         if let Some(policy) = transaction.policy {
             self.policy = policy;
         }
+        // A change of the customisations, or its undo or redo ([`crate::customisation`]).
+        let step = self.desk.follow(&transaction);
+        self.follow_history(&transaction, &tree);
         match tree {
             Tree::Push { node, change } => {
                 for order in std::mem::take(&mut self.redo) {
@@ -4051,7 +4168,7 @@ impl<S: Store> CommandLayer<S> {
             self.end_revision(preview);
         }
         self.generation += 1;
-        receipt
+        (receipt, step)
     }
 
     /// Drops the actions of `history`'s stacks that a write of `cut` reaches ([`cut_stack`]), with their changes.
@@ -4065,6 +4182,7 @@ impl<S: Store> CommandLayer<S> {
         undo.retain(|order| !dropped.contains(order));
         redo.retain(|order| !dropped.contains(order));
         for order in dropped {
+            self.ledger.end(history, order, "overwritten", self.order);
             self.changes.remove(&order);
         }
     }
@@ -4539,6 +4657,9 @@ impl<S: Store> CommandLayer<S> {
         {
             return self.undo_opening(caller, invocation);
         }
+        if history == History::Layout {
+            self.overlay_steps(direction)?;
+        }
         let protected = self.protected.clone();
         let adoption = self.plan_step(Meta::of(caller, invocation, request), history, direction, &protected)?;
         self.transact(adoption)
@@ -4900,13 +5021,128 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
+    // ----- the customisations ([`crate::customisation`]) -----
+
+    /// What tells this layer from every other one, for a host that keeps something that belongs to one opening of a
+    /// session, whatever the session's name is. Compare it with [`std::sync::Arc::ptr_eq`].
+    pub fn instance(&self) -> &std::sync::Arc<()> {
+        &self.desk.instance
+    }
+
+    /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
+    /// safe mode. An unavailable file cannot release a protected history entry.
+    pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
+        let observed = digest.map(|digest| (digest, behind));
+        if self.desk.overlay != observed {
+            self.desk.overlay = observed;
+            self.generation += 1;
+        }
+    }
+
+    /// Stages `change`, which the host planned from a script's `operations`, in the place of an earlier one. It writes
+    /// nothing and grants nothing.
+    pub fn stage_customisation(
+        &mut self,
+        operations: &[customisation::Operation],
+        change: customisation::Change,
+    ) -> Result<customisation::Staged, Error> {
+        let place = customisation::Place {
+            session: &self.revision.session,
+            epoch: self.revision.epoch,
+            revision: self.records.get(OVERLAY_RECORD).map_or(0, |record| record.version),
+        };
+        let staged = self.desk.stage(operations, change, &place)?;
+        self.generation += 1;
+        if !self.table.row(staged.row).is_some_and(customisation::native) {
+            self.desk.drop_staged();
+            let detail = format!("an entry serves `{}`, so no prepared change uses it", staged.row);
+            return Err(Error::new(code::OVERLAY_ROW_CONFLICT, detail));
+        }
+        Ok(staged)
+    }
+
+    /// Drops the staged change.
+    pub fn drop_customisation(&mut self) {
+        self.desk.drop_staged();
+        self.generation += 1;
+    }
+
+    /// Takes the solver's approval of the staged change that `reference` names, for one invocation. The host calls it
+    /// for the solver's own press alone; no row, run or recording reaches it.
+    pub fn approve_customisation(&mut self, reference: &customisation::Reference) -> Result<(), Error> {
+        self.desk.approve(reference)
+    }
+
+    /// Last event changing settings, independently of layout-only actions.
+    pub fn settings_step(&self) -> Option<&OverlayStep> {
+        self.desk.settings.as_ref()
+    }
+
+    /// Last event selecting a layout, including undo and redo.
+    pub fn selection_step(&self) -> Option<&OverlayStep> {
+        self.desk.selection.as_ref()
+    }
+
+    /// The latest selection, when it is one of a layout alone or its settings are known to have stood in the file: they
+    /// do now, by `digest`, or a later change was made from them. An unpublished selection is not owed.
+    pub fn owed_selection(&self, digest: &str) -> Option<&OverlayStep> {
+        self.selection_step().filter(|s| s.change.layout_only() || s.to() == digest || self.desk.continued(s))
+    }
+
+    /// Whether a step of this run waits for the host to take it.
+    pub fn overlay_waits(&self) -> bool {
+        self.desk.live.is_some()
+    }
+
+    /// Takes the last such step of this run, once it is durable, for the host to publish. A replayed step is none.
+    pub fn take_overlay_step(&mut self) -> Option<OverlayStep> {
+        self.desk.live.take()
+    }
+
+    /// One of the nine rows: the staged change that the solver approved, as one step of the layout history.
+    fn customise(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        request: &str,
+        row: &Row,
+        args: &BTreeMap<String, Value>,
+        approved: Option<customisation::Reference>,
+    ) -> Result<(Option<u64>, Status), Error> {
+        forms::check(row, args, &self.revision)?;
+        let place = customisation::Place {
+            session: &self.revision.session,
+            epoch: self.revision.epoch,
+            revision: self.records.get(OVERLAY_RECORD).map_or(0, |record| record.version),
+        };
+        let change = self.desk.admit(approved, row, args, &place)?;
+        let record = customisation::record(&change);
+        let result = digest(&change.to_payload());
+        let writes = self.checked_writes(&row.id, &result, Cow::Owned(vec![record]))?;
+        let job = self.next_job();
+        let meta = Meta::of(caller, invocation, request);
+        let mut adoption = self.workspace_adoption(meta, job, writes, None);
+        adoption.transaction.confirm = true;
+        let answer = self.transact(adoption)?;
+        if matches!(answer.1, Status::Completed(_)) {
+            self.desk.drop_staged();
+        }
+        Ok(answer)
+    }
+
+    /// Whether the next step of the layout history may be taken: always when it does not change the customisations, and
+    /// otherwise as the desk decides for every step of them.
+    fn overlay_steps(&self, direction: Direction) -> Result<(), Error> {
+        self.stack(History::Layout, direction).last().map_or(Ok(()), |action| self.desk.may_step(*action))
+    }
+
     // ----- workspace.set -----
 
     /// `workspace.set` (M6's record write): writes `payload` with its provenance block under `record` as one durable
     /// action whose receipt is `completed(workspace)`. The host's provenance reader checks the block first (PS1.16); a
-    /// block it refuses, a missing reader or a bad argument writes nothing. A name under `set/`, `grip/` or `macro/`
-    /// is a saved set's, the applied grip map's or the macro base's ([`crate::sets`], [`crate::grip`],
-    /// [`crate::macros`]) and is refused with `KN5:input.argument_form`.
+    /// block it refuses, a missing reader or a bad argument writes nothing. A name under `set/`, `grip/`, `macro/` or
+    /// `overlay/` is a saved set's, the applied grip map's, the macro base's or the customisations' ([`crate::sets`],
+    /// [`crate::grip`], [`crate::macros`], [`crate::customisation`]) and is refused with `KN5:input.argument_form`.
     fn write_record(
         &mut self,
         caller: &Caller,
@@ -5141,8 +5377,9 @@ impl<S: Store> CommandLayer<S> {
     /// analysis (LB7.2). Refused, writing nothing, in this order: no reader (`KN5:input.row_not_built`), Jumble on
     /// (`KN5:input.retained_tool_needs_jumble_off`), a reference of another form (`KN5:input.argument_form`), a record
     /// that is missing or holds no value (`KN2:input.named_object_invalid`), a record at another version
-    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), and
-    /// a block the reader refuses (its error).
+    /// (`KN5:stale.revision_changed`), a record that holds no saved work sheet (`KN2:input.named_object_invalid`), a
+    /// block the reader refuses (its error), and a name that is reserved, which a session from before that may hold
+    /// (`KN5:input.argument_form`; [`reserved_name`]).
     fn load_worksheet(
         &mut self,
         caller: &Caller,
@@ -6347,9 +6584,12 @@ impl<S: Store> CommandLayer<S> {
         program: &ProgramJob,
         mut output: JobOutput,
     ) -> Result<(String, Vec<RecordWrite>), Error> {
-        // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9).
-        if let Some(name) = output.records.keys().find(|name| reserved_by_row(name)) {
-            let detail = format!("the output's record `{name}` is the grip map's or the macro base's");
+        // The applied grip map and the macro base are written by their own rows alone (EV4.8, EV4.9), and a change of the
+        // customisations only by the solver's confirmation.
+        if let Some(name) = output.records.keys().find(|name| reserved_by_row(name) || name.starts_with(OVERLAY_PREFIX))
+        {
+            let detail =
+                format!("the output's record `{name}` is the grip map's, the macro base's or the customisations'");
             return Err(Error::new(code::NAMED_OBJECT_INVALID, detail));
         }
         if let Some((result, write)) = self.filter_row_write(program, &mut output)? {
@@ -6401,10 +6641,19 @@ impl<S: Store> CommandLayer<S> {
     }
 }
 
-/// A record name `workspace.set` and `worksheet.save` refuse: a name under `set/`, which only a `set.save` completion
-/// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), or under
-/// `macro/`, which only `macro.save` writes ([`crate::macros`]).
+/// A record name that no other row writes ([`CommandLayer::may_write`]), and that `workspace.set` and `worksheet.save`
+/// refuse before they read anything: a name under `set/`, which only a `set.save` completion
+/// writes ([`crate::sets`]; draft), under `grip/`, which only `grip.rebind` writes ([`crate::grip`]), under
+/// `macro/`, which only `macro.save` writes ([`crate::macros`]), or under `overlay/`, which only a confirmed
+/// customisation writes ([`crate::customisation`]).
 fn reserved_name(name: &str) -> Result<(), Error> {
+    if solving::reserved(name) {
+        return Err(Error::new(code::ARGUMENT_FORM, "only the solving rows write the current target and draft"));
+    }
+    if name.starts_with(OVERLAY_PREFIX) {
+        let detail = format!("a name under `{OVERLAY_PREFIX}` is reserved; only a confirmed customisation writes it");
+        return Err(Error::new(code::ARGUMENT_FORM, detail));
+    }
     if filter::is_reserved_filter_record(name) {
         return Err(Error::new(code::ARGUMENT_FORM, format!("`{name}` is reserved for its owning filter row")));
     }
@@ -6419,10 +6668,25 @@ fn reserved_name(name: &str) -> Result<(), Error> {
     }
 }
 
+/// Whether `transaction` is a write of the row that owns the reserved record `name` ([`reserved_name`]).
+fn owns_name(transaction: &Transaction, name: &str) -> bool {
+    if filter::is_reserved_filter_record(name) {
+        return filter::filter_record_owner_allows(&transaction.row, name);
+    }
+    if solving::reserved(name) {
+        return solving::row(&transaction.row);
+    }
+    let rows = [(SAVED_SET_PREFIX, SET_SAVE_ROW), (GRIP_PREFIX, GRIP_REBIND_ROW), (MACRO_PREFIX, MACRO_SAVE_ROW)];
+    match rows.into_iter().find(|(prefix, _)| name.starts_with(prefix)) {
+        Some((_, row)) => transaction.row == row,
+        None => name.starts_with(OVERLAY_PREFIX) && matches!(customisation::change_in(transaction), Ok(Some(_))),
+    }
+}
+
 /// Whether record `name` is the applied grip map's or the macro base's, which only `grip.rebind` and `macro.save` write
 /// (EV4.8, EV4.9).
 fn reserved_by_row(name: &str) -> bool {
-    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX)
+    name.starts_with(GRIP_PREFIX) || name.starts_with(MACRO_PREFIX) || solving::reserved(name)
 }
 
 /// Whether a stored record write of `name` with `value` is one the live path makes (EV4.8, EV4.9; B7): a write of
@@ -6435,8 +6699,12 @@ fn reserved_write(
     stored: &Transaction,
     name: &str,
     value: &RecordValue,
-    records: &BTreeMap<String, WorkspaceRecord>,
+    layer: &CommandLayer<impl Store>,
 ) -> Result<(), String> {
+    if solving::reserved(name) || solving::row(&stored.row) {
+        return layer.replay_solving(stored, name, value);
+    }
+    let records = &layer.records;
     let grip = name.starts_with(GRIP_PREFIX) || stored.row == GRIP_REBIND_ROW;
     let saved = name.starts_with(MACRO_PREFIX) || stored.row == MACRO_SAVE_ROW;
     if !grip && !saved {
@@ -6495,6 +6763,20 @@ mod tests {
         layer.register_overlay(TOOL, Kind::Query, &[], overlay).unwrap();
         layer.set_program_capacity(3);
         (layer, Shell::new(Secret::fixed(SECRET), "shell"))
+    }
+
+    #[test]
+    fn every_native_handler_excludes_overlays_even_without_host_services() {
+        let (layer, _) = layer();
+        let mut table = Table::h08().with_drafts();
+        for row in layer.table().rows() {
+            // Customisation handlers are explicitly fallbacks for unserved rows.
+            if customisation::native(row) || layer.native_gates(row) == Ok(None) {
+                continue;
+            }
+            let overlay = Overlay { module: "tools/test".into(), entry: "run".into() };
+            assert!(table.serve_row(&row.id, overlay).is_err(), "native row {} accepted an overlay", row.id);
+        }
     }
 
     /// The tool's row, invoked on `caller`'s channel; the host takes the job.

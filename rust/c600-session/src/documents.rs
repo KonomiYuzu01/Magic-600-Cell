@@ -648,6 +648,9 @@ impl FsFiles {
                 }
             }
         }
+        // A folder that is still being made, or that a stopped making left, holds no documents.
+        crate::fresh::refuse_unfinished(&path)
+            .map_err(|e| Error::new(layer_code::ARGUMENT_FORM, format!("`{file}`: {e}")))?;
         Ok((root, path))
     }
 
@@ -737,6 +740,9 @@ impl Folders {
         };
         if self.session.starts_with(&folder.path) || self.of_session(&folder.path) {
             return refused("a session's folder holds no documents");
+        }
+        if let Err(e) = crate::fresh::refuse_unfinished(&folder.path) {
+            return refused(&e.to_string());
         }
         let mut open = self.open();
         let same = |held: &Root| held.path == folder.path && held.mark == folder.mark;

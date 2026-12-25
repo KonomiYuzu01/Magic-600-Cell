@@ -665,6 +665,7 @@
 pub mod assistance;
 pub mod availability;
 pub mod budget;
+pub mod customisation;
 pub mod disclosure;
 pub mod documents;
 pub mod filter;
@@ -717,6 +718,7 @@ pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm, ExpectedKind,
     FindResult, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock, NameReadError, NameReason, Object,
@@ -768,6 +770,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
     ("c600-command/src/bin/c600-lp3-oracle.rs", include_bytes!("bin/c600-lp3-oracle.rs")),
     ("c600-command/src/budget.rs", include_bytes!("budget.rs")),
+    ("c600-command/src/customisation.rs", include_bytes!("customisation.rs")),
     ("c600-command/src/disclosure.rs", include_bytes!("disclosure.rs")),
     ("c600-command/src/documents.rs", include_bytes!("documents.rs")),
     ("c600-command/src/filter.rs", include_bytes!("filter.rs")),
@@ -788,10 +791,12 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/filter_preview.rs", include_bytes!("layer/filter_preview.rs")),
     ("c600-command/src/layer/filter_writes.rs", include_bytes!("layer/filter_writes.rs")),
     ("c600-command/src/layer/filters.rs", include_bytes!("layer/filters.rs")),
+    ("c600-command/src/layer/history.rs", include_bytes!("layer/history.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
+    ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),

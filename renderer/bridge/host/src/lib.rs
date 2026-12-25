@@ -74,7 +74,8 @@
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
 //!   recovery ([`turns`]); only a changed mechanical state reaches the adoption worker. The [`results`] module holds what
 //!   it finds: a receipt for each command, the jobs with their typed results, and the checker's record. The
-//!   [`lifecycle`] module opens durable solves. Services, research and overlays install separately.
+//!   [`lifecycle`] module opens durable solves and [`research`] is the research session's (K2 P8). Services and
+//!   overlays install separately.
 //!
 //! Calls: a handle is used by one thread at a time, as the core's context is (a `sa2_create` context takes no lock,
 //! and the caller serialises). Every function checks its pointers, catches a panic and answers a status code. A panic
@@ -2562,14 +2563,20 @@ pub unsafe extern "C" fn m6h_open_session(
                 }),
             }
             .map_err(|reason| (M6H_E_SESSION, reason))?;
+            // The session of a direct solve stands from here on, so a failure says that; a fixture's was there before.
+            let stands = |(code, why): Failure| match fixture {
+                None => (code, format!("the session in `{}` was made, but it is not open: {why}", folder.display())),
+                Some(_) => (code, why),
+            };
             let (presses, _) = turns.presses();
             let at = puzzle.opened_at() + presses;
-            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle)).map_err(refused)?;
+            Refusal::optional(lifecycle::opened(&mut shell.lifecycle, folder, puzzle))
+                .map_err(|refusal| stands(refused(refusal)))?;
             if at > ENGINE_REVISION {
-                let head = turns.head().map_err(|e| (M6H_E_SESSION, e))?;
+                let head = turns.head().map_err(|e| stands((M6H_E_SESSION, e)))?;
                 if let Err(failure) = shell.adopt(&head, at) {
                     let _ = lifecycle::closing(&mut shell.lifecycle);
-                    return Err(failure);
+                    return Err(stands(failure));
                 }
             }
             shell.begin_session(turns, at);

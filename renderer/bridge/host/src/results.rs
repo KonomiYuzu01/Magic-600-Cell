@@ -478,6 +478,15 @@ pub struct JobRow {
 }
 
 impl JobRow {
+    /// The row with the solve's opening that the job runs in; a research job runs in none.
+    fn stamped(&self, opening: &str) -> Value {
+        let mut row = self.json();
+        if let Value::Object(fields) = &mut row {
+            fields.insert("opening".to_owned(), text((self.owner != M6H_JOB_RESEARCH).then_some(opening)));
+        }
+        row
+    }
+
     fn json(&self) -> Value {
         json::object([
             ("owner", text(Some(OWNERS[self.owner as usize]))),
@@ -493,6 +502,7 @@ impl JobRow {
 /// A finished job's typed result, as [`m6h_job_result`] answers it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
+    /// The solve's opening that it was made in; empty for a research job's, which no solve has.
     pub opening: String,
     pub owner: u32,
     pub job: u64,
@@ -501,7 +511,9 @@ pub struct ResultRow {
     pub row: Option<String>,
     pub kind: &'static str,
     pub digest: String,
-    /// The mechanical digest of the state it was made for.
+    /// A research completion has a revision as well as its data digest.
+    pub revision: Option<c600_command::Revision>,
+    /// The mechanical state digest or the research data digest.
     pub state: String,
     /// The session and the epoch it was made in; `None` for a view job's of a session that ended.
     pub made: Option<(String, u64)>,
@@ -509,16 +521,30 @@ pub struct ResultRow {
     pub value: Option<Value>,
 }
 
+/// What is open now: the solve's opening and revision, and the research session's data digest and revision.
+struct Now<'a> {
+    opening: &'a str,
+    solve: Option<&'a Revision>,
+    data: Option<String>,
+    research: Option<&'a Revision>,
+}
+
 impl ResultRow {
-    /// The row at the open session's revision `now`.
-    fn json(&self, opening: &str, now: Option<&Revision>, value: bool) -> Value {
+    /// The row beside what is open `now`. A solve's result is of now while its opening, its session and its state are
+    /// open. A research job's belongs to no opening of a solve and is judged against the research session's data.
+    fn json(&self, now: &Now<'_>, value: bool) -> Value {
         let (session, epoch) = self.made.clone().unzip();
-        let current = opening == self.opening
-            && now.is_some_and(|now| {
-                now.digest == self.state && Some(&now.session) == session.as_ref() && Some(now.epoch) == epoch
-            });
+        let research = self.owner == M6H_JOB_RESEARCH;
+        let current = if research {
+            now.data.as_deref() == Some(&self.state) && self.revision.as_ref() == now.research
+        } else {
+            now.opening == self.opening
+                && now.solve.is_some_and(|now| {
+                    now.digest == self.state && Some(&now.session) == session.as_ref() && Some(now.epoch) == epoch
+                })
+        };
         let mut row = json::object([
-            ("opening", text(Some(&self.opening))),
+            ("opening", text((!research).then_some(self.opening.as_str()))),
             ("owner", text(Some(OWNERS[self.owner as usize]))),
             ("job", number(self.job)),
             ("command", text(Some(&self.command))),
@@ -680,6 +706,7 @@ impl ShellHost {
                 row: step.row.clone(),
                 kind: typed.kind,
                 digest: typed.digest.clone(),
+                revision: None,
                 state: typed.state.clone(),
                 made: Some((step.after.revision.session.clone(), step.after.revision.epoch)),
                 value: Some(typed.value.clone()),
@@ -768,6 +795,7 @@ impl ShellHost {
             request: hex_bytes(&record.digest),
             row: None,
             kind: "view",
+            revision: None,
             digest: record.value.map(|digest| hex_bytes(&digest)).unwrap_or_default(),
             state: self.digests.get(&record.revision).cloned().unwrap_or_default(),
             made: now.clone().filter(|_| record.revision >= self.start),
@@ -779,20 +807,34 @@ impl ShellHost {
         Ok(rows)
     }
 
-    /// The open session's revision, which results are judged against.
+    /// The solve's revision and the research session's, which results are judged against.
+    fn now(&self) -> Now<'_> {
+        Now {
+            opening: &self.opening,
+            solve: self.revision_now(),
+            data: crate::research::current(&self.research),
+            research: crate::research::revision(&self.research),
+        }
+    }
+
+    /// The open solve's revision.
     fn revision_now(&self) -> Option<&Revision> {
         self.turns.as_ref().map(|turns| &turns.position().revision)
     }
 
     fn cancel(&mut self, owner: u32, job: u64) -> Result<(bool, Option<Refusal>), Failure> {
         let live = |jobs: Vec<JobRow>| jobs.iter().any(|row| (row.owner, row.job) == (owner, job));
+        if owner == M6H_JOB_RESEARCH {
+            return Ok(match crate::research::cancel(&mut self.research, job) {
+                Ok(()) => (true, None),
+                Err(why) => (false, Some(why)),
+            });
+        }
         if !live(self.jobs()?) {
             let name = OWNERS
                 .get(owner as usize)
                 .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("{owner} is not a job owner of this interface")))?;
-            let absent = (owner == M6H_JOB_RESEARCH).then(|| crate::research::jobs(&self.research).err()).flatten();
-            let not_live = || Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live"));
-            return Ok((false, Some(absent.unwrap_or_else(not_live))));
+            return Ok((false, Some(Refusal::new("m6h:job.not_live", format!("the {name} job {job} is not live")))));
         }
         match owner {
             M6H_JOB_SESSION => {
@@ -808,11 +850,7 @@ impl ShellHost {
                 self.host.cancel(c600_display::plan::CommandId(job));
                 self.settle_views();
             }
-            _ => {
-                if let Err(refusal) = crate::research::cancel(&mut self.research, job) {
-                    return Ok((false, Some(refusal)));
-                }
-            }
+            _ => unreachable!("validated job owner"),
         }
         Ok((!live(self.jobs()?), None))
     }
@@ -877,15 +915,13 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            crate::research::pump(&mut shell.research).map_err(refused)?;
             let jobs = shell.jobs()?;
             let results = shell.finished()?;
-            let results = results.iter().map(|row| row.json(&shell.opening, shell.revision_now(), false)).collect();
+            let results = results.iter().map(|row| row.json(&shell.now(), false)).collect();
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
-                (
-                    "jobs",
-                    Value::Array(jobs.iter().map(|row| crate::services::stamped(row.json(), &shell.opening)).collect()),
-                ),
+                ("jobs", Value::Array(jobs.iter().map(|row| row.stamped(&shell.opening)).collect())),
                 ("results", Value::Array(results)),
             ])
             .canonical();
@@ -924,11 +960,12 @@ pub unsafe extern "C" fn m6h_job_result(
             let request = text(request, request_len, "request digest")?;
             let digest = text(digest, digest_len, "result digest")?;
             shell.settle_keys(true)?;
+            crate::research::pump(&mut shell.research).map_err(refused)?;
             let found = shell.finished()?.into_iter().rev().find(|row| row.named(command, request, digest));
             shell.answer = found.map_or_else(
                 || "null".to_owned(),
                 |row| {
-                    let mut answer = row.json(&shell.opening, shell.revision_now(), true);
+                    let mut answer = row.json(&shell.now(), true);
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }
@@ -943,7 +980,11 @@ pub unsafe extern "C" fn m6h_job_result(
 /// Cancels the live job `job` of `owner` ([`M6H_JOB_SESSION`], [`M6H_JOB_VIEW`] or [`M6H_JOB_RESEARCH`]). A job that is
 /// cancelled publishes nothing, and an earlier result stays. `*out_cancelled`, when not null, gets 1 when the job
 /// ended by this call and 0 otherwise; [`crate::m6h_answer`] gives `{"version", "cancelled", "code", "message"}`, the
-/// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel.
+/// last two null or why it did not end. A cancelled session job's command gets its receipt, and so does the cancel. A
+/// research job that has published its result answers `m6h:job.too_late`, and one that is being published just now
+/// `m6h:job.publishing`: its status or receipt then tells the outcome. The opening of a new research session of which
+/// nobody can say whether it was made answers `m6h:job.uncertain`. One that was cancelled before, or failed, answers
+/// `m6h:job.not_live`, as an unknown one does.
 ///
 /// # Safety
 ///

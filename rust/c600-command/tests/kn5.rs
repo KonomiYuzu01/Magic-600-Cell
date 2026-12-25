@@ -752,6 +752,14 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         // KN5.1's `invoke` with the host's blocks for the arguments (BND.22), beside the envelope.
         ("invoke_with_inputs", false),
         ("run_jobs", false),
+        // K2's C2 (`src/customisation.rs`): what the host prepares for the solver's press. None of them writes or changes
+        // session state; the change itself is an ordinary `invoke`, which a stage without an approval does not pass, and
+        // no run, row or recording reaches one (`tests/layout_history.rs`).
+        ("set_overlay", false),
+        ("stage_customisation", false),
+        ("drop_customisation", false),
+        ("approve_customisation", false),
+        ("take_overlay_step", false),
         ("take_program_job", false),
         ("finish_program_job", false),
         ("finish_program_job_with", false),
@@ -787,6 +795,8 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let names = ["set_exact_context", "set_working_orbit"].map(|name| (name, false));
     // LP4-9: the host's recorder and module versions, and EV4.20's step action.
     let playback = ["set_recorder", "set_module_versions", "begin_step"].map(|name| (name, false));
+    // K2 P4: the piece and the place that the solver picked on the screen. They choose what a row may ask about.
+    let solving = [("set_picked_target", false)];
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("documents.rs", &documents),
@@ -795,10 +805,12 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("filter_preview.rs", &filter_preview),
         ("filter_writes.rs", &filter_writes),
         ("filters.rs", &filters),
+        ("history.rs", &[]),
         ("lifecycle.rs", &lifecycle),
         ("names.rs", &names),
         ("origins.rs", &[]),
         ("playback.rs", &playback),
+        ("solving.rs", &solving),
     ];
     let sources = layer_sources();
     assert_eq!(sources.iter().map(|(file, _)| file.as_str()).collect::<Vec<_>>(), expected.map(|(file, _)| file));

@@ -9,7 +9,7 @@ mod host;
 #[path = "../src/bin/c600-k2-fixtures/mt19937.rs"]
 mod mt19937;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -64,6 +64,20 @@ fn word(value: &Value) -> Vec<i64> {
     value.as_array().unwrap().iter().map(|letter| letter.as_i64().unwrap()).collect()
 }
 
+/// Two makings of a start state are equal, byte for byte: a solve, one with a practice copy beside it, and one that has
+/// Jumble on. What a session draws at random when the program makes it (its name, its epoch) is fixed here.
+#[test]
+fn two_makings_of_a_start_state_are_equal() {
+    let (one, lines) = made(&["M1", "M6", "M8"]);
+    let (two, mut again) = made(&["M8", "M6", "M1"]);
+    again.reverse();
+    assert_eq!(lines, again);
+    let (one, two) = (snapshot_dir(&one.0), snapshot_dir(&two.0));
+    assert_eq!(one.keys().collect::<Vec<_>>(), two.keys().collect::<Vec<_>>());
+    for (name, bytes) in &one {
+        assert!(bytes == &two[name], "{} differs", name.display());
+    }
+}
 /// M3: the setup and the library's seed bring X home from the prepared state, Z is home already, and nothing but the star's
 /// three pieces is away from home.
 #[test]
@@ -123,6 +137,49 @@ fn one_star_of_the_library_brings_the_named_piece_home() {
     assert_eq!(kernel.orbit_buffers(orbit as usize), Some([a as usize, b as usize]));
     let taken = after(&kernel.solved(), &letters);
     assert!([x, a, b].iter().all(|&piece| place(&taken, piece) != piece) && moved(&taken) == 3);
+}
+
+/// M5: no orbit is locked; the named piece is away from home and in the layer that the reference looks at, and the
+/// reference's turn takes it out of there. With any orbit locked that turn would be refused, so the task has no lock.
+#[test]
+fn the_turn_of_the_reference_takes_the_named_piece_out_of_the_layer() {
+    let (_out, lines) = made(&["M5"]);
+    let (line, kernel) = (&lines[0], Kernel::load(&repo().join("assets")).unwrap());
+    let operand = |name: &str| at(line, "operands").get(name).and_then(Value::as_i64).unwrap();
+    let steps = at(line, "prepared").as_array().unwrap();
+    assert_eq!((steps.len(), at(&steps[0], "row").as_str()), (1, Some("operation.execute")));
+    assert_eq!(at(line, "locks"), &Value::Array(vec![]));
+    let after = |state: &Snapshot, letters: &[i64], locks: &[i64]| {
+        kernel.derive(state, &kernel.word(letters).unwrap(), &kernel.protected_set(locks).unwrap()).unwrap()
+    };
+    let derived = |derivation| match derivation {
+        Derivation::Derived(derived) => derived.state,
+        Derivation::Refused(refused) => panic!("{refused:?}"),
+    };
+    let start = derived(after(&kernel.solved(), &word(at(&steps[0], "letters")), &[]));
+    assert_eq!(start.digest(), at(line, "state_digest").as_str().unwrap());
+
+    let script = std::fs::read(repo().join("renderer/shell/k2_reference/scripts/B5.json")).unwrap();
+    let script = json::parse(&script).unwrap();
+    let looked = |name: &str| at(at(&script, "operands").get(name).unwrap(), "value").as_i64().unwrap();
+    let layer = kernel.layer_members(looked("filter.cell"), looked("filter.layer")).unwrap().pieces;
+    let place = |state: &Snapshot| kernel.positions(state, &[operand("Q")]).unwrap()[0].position.unwrap();
+    assert!(layer.contains(&place(&start)) && place(&start) as i64 != operand("Q"));
+
+    let exact = load_exact(&repo().join("assets")).unwrap();
+    let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
+    let menu = Menu::from_record(&exact, at(&file, "menu")).unwrap();
+    let twist = &menu.for_cap(&exact, operand("T.cap") as usize).unwrap()[operand("T.rotation") as usize];
+    let letters = exact.kplus.a4_word(twist.grip, twist.kidx.unwrap()).unwrap();
+    assert_eq!(letters.len(), 1, "one turn");
+    let end = derived(after(&start, &letters, &[]));
+    assert!(!layer.contains(&place(&end)));
+    for orbit in 0..35 {
+        assert!(
+            matches!(after(&start, &letters, &[orbit]), Derivation::Refused(_)),
+            "orbit {orbit} lets the turn pass"
+        );
+    }
 }
 
 /// M6's practice copy opens beside the solve through `session.practice`, which asks first, at the same state. Its history is
@@ -285,6 +342,85 @@ fn the_first_entry_is_an_event_of_the_journal_with_its_recorded_state() {
     host.close().unwrap();
 }
 
+/// M9: the research steps of the reference script, with its own operands, on two copies of the start state: a new research
+/// session beside the solve, granted the files that lie there, imports the claim's archive, finds the claim ready, passes
+/// its check, opens the report and reproduces the run. No file is missing and none is idle, and the solve stays as it is.
+#[test]
+fn the_reference_check_of_the_claim_plays_twice_beside_the_solve() {
+    let (out, lines) = made(&["M9"]);
+    let script = std::fs::read(repo().join("renderer/shell/k2_reference/scripts/B9.json")).unwrap();
+    let script = json::parse(&script).unwrap();
+    let operand = |name: &str| at(&script, "operands").get(name).unwrap().get("value").unwrap().clone();
+    let documents = at(&lines[0], "documents").as_array().unwrap();
+    let mut granted: Vec<&str> = documents.iter().map(|file| at(file, "name").as_str().unwrap()).collect();
+    granted.sort_unstable();
+
+    for unit in ["first", "second"] {
+        let unit = out.0.join(unit);
+        copy_dir(&out.0.join("M9"), &unit);
+        let host = Host::new(&repo().join("assets")).unwrap();
+        host.resume(&unit.join("session"), &menu()).unwrap();
+        let before = host.status().unwrap();
+        assert_eq!(at(&before, "revision/digest"), at(&lines[0], "state_digest"));
+        let journal = || std::fs::read(unit.join("session/journal")).unwrap();
+        let solve = journal();
+
+        let opened = host.research_open(&unit.join("research")).unwrap();
+        assert_eq!(at(&opened, "profile").as_str(), Some("research"), "{}", opened.canonical());
+        assert_eq!(at(&opened, "restored/imports"), &Value::Array(vec![]), "a new session holds nothing");
+        for file in documents {
+            let name = at(file, "name").as_str().unwrap();
+            let grant = host.research_grant(name, &unit.join("files").join(name)).unwrap();
+            assert_eq!((at(&grant, "state").as_str(), at(&grant, "sha256")), (Some("ready"), at(file, "sha256")));
+        }
+
+        let (mut answers, mut run) = (BTreeMap::new(), Value::Null);
+        for step in at(&script, "steps").as_array().unwrap() {
+            let Some(row) = step.get("command").and_then(Value::as_str) else { continue };
+            let Value::Object(mut args) = at(step, "arguments").clone() else { panic!("arguments are an object") };
+            for given in args.values_mut() {
+                *given = match (given.get("operand"), given.get("value")) {
+                    (Some(name), _) => operand(name.as_str().unwrap()),
+                    (None, Some(value)) => value.clone(),
+                    (None, None) => {
+                        assert_eq!(at(given, "from").as_str(), Some("3a.run"));
+                        run.clone()
+                    }
+                };
+            }
+            let read = host.research_row(row, &Value::Object(args)).unwrap();
+            let id = at(step, "id").as_str().unwrap();
+            assert_eq!(at(&read, "state").as_str(), Some("current"), "step {id}: {}", read.canonical());
+            let answer = at(&read, "answer/answer").clone();
+            if id == "3a" {
+                run = at(&answer, "run").clone();
+            }
+            answers.insert(id, answer);
+        }
+
+        assert_eq!(answers.keys().copied().collect::<Vec<_>>(), ["2a", "2b", "3a", "4a", "4b"]);
+        let first = |value: &Value| value.as_array().unwrap()[0].clone();
+        assert_eq!(at(&answers["2a"], "manifest/name"), &operand("manifest"));
+        let preflight = at(&first(at(&answers["2b"], "rows")), "preflight").clone();
+        assert_eq!(at(&preflight, "kind").as_str(), Some("ready"));
+        assert_eq!(at(&answers["3a"], "outcome").as_str(), Some("completed"));
+        assert_eq!(at(&first(at(&answers["3a"], "checks")), "verdict/kind").as_str(), Some("pass"));
+        assert_eq!(at(&answers["4a"], "report/verdict/kind").as_str(), Some("pass"));
+        assert_eq!(at(&answers["4b"], "answer/kind").as_str(), Some("same"));
+
+        let Value::Object(inputs) = operand("inputs") else { panic!("the inputs are a map") };
+        let needed = [vec![operand("manifest")], operand("members").as_array().unwrap().to_vec()].concat();
+        let read_by_claim = at(&preflight, "inputs").as_array().unwrap().iter().map(|input| at(input, "path").clone());
+        let needed = needed.into_iter().chain(inputs.into_values()).chain(read_by_claim);
+        let needed: BTreeSet<String> = needed.map(|name| name.as_str().unwrap().to_owned()).collect();
+        assert_eq!(granted, needed.iter().collect::<Vec<_>>(), "the files are those that the reference needs");
+
+        assert_eq!(host.status().unwrap(), before);
+        assert!(journal() == solve, "the solve's journal is as it was");
+        host.close().unwrap();
+    }
+}
+
 /// CPython MT19937 integer seeding, twist across N=624, `_randbelow`, and the `restore.py` / `heights_k.py` draw.
 #[test]
 fn mt19937_matches_cpython_reference_values() {
@@ -397,12 +533,8 @@ fn first_40_twists_of_7301_agree_between_engine_and_command_layer() {
     let ej_words = repo().join("renderer/shell/k2_reference/ej_words.json");
     if ej_words.is_file() {
         let doc = json::parse(&std::fs::read(&ej_words).unwrap()).unwrap();
-        let ej4 = at(&doc, "states")
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| at(row, "name").as_str() == Some("EJ4"))
-            .unwrap();
+        let ej4 =
+            at(&doc, "states").as_array().unwrap().iter().find(|row| at(row, "name").as_str() == Some("EJ4")).unwrap();
         let prefix: Vec<[usize; 2]> = at(ej4, "word")
             .as_array()
             .unwrap()
@@ -421,8 +553,7 @@ fn first_40_twists_of_7301_agree_between_engine_and_command_layer() {
     let kernel = Arc::new(Kernel::load(&assets).unwrap());
     let exact_open = exact.clone();
     let mut turns =
-        Turns::open_with(kernel, move || Ok(exact_open), &folder.0.join("session"), &menu(), Puzzle::JumbleOn)
-            .unwrap();
+        Turns::open_with(kernel, move || Ok(exact_open), &folder.0.join("session"), &menu(), Puzzle::JumbleOn).unwrap();
     for &[cap, item] in &letters {
         turns.twist_letter(cap as u32, item as u64).unwrap();
     }
@@ -441,8 +572,7 @@ fn make_synthetic_ej_session(
     let exact = load_exact(assets).unwrap();
     let kernel = Arc::new(Kernel::load(assets).unwrap());
     let exact_open = exact.clone();
-    let mut turns =
-        Turns::open_with(kernel, move || Ok(exact_open), folder, &menu(), Puzzle::JumbleOn).unwrap();
+    let mut turns = Turns::open_with(kernel, move || Ok(exact_open), folder, &menu(), Puzzle::JumbleOn).unwrap();
     for &[cap, item] in letters {
         turns.twist_letter(cap as u32, item as u64).unwrap();
     }
@@ -516,10 +646,7 @@ fn equal_product_substitution_fails_before_writing_anything() {
     let file = json::parse(&std::fs::read(menu()).unwrap()).unwrap();
     let pinned = Menu::from_record(&exact, at(&file, "menu")).unwrap();
     // Exact check in Q(sqrt(5)): M[23] * M[12] == M[27] * M[58], both on cap 524 at EJ4 word[71..=72].
-    assert_eq!(
-        matmul(&pinned.items[23].1, &pinned.items[12].1),
-        matmul(&pinned.items[27].1, &pinned.items[58].1)
-    );
+    assert_eq!(matmul(&pinned.items[23].1, &pinned.items[12].1), matmul(&pinned.items[27].1, &pinned.items[58].1));
 
     let real = load_real_ej_words();
     let secrets = hidden_secrets(&real);
@@ -579,57 +706,89 @@ fn strict_ej_loader_rejects_malformed_or_relabelled_entries() {
     };
 
     let cases: Vec<(&str, &str, Value)> = vec![
-        ("changed_height", "height", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let Value::Object(e) = &mut s[0] else { panic!() };
-            e.insert("height".into(), Value::Int(6));
-        })),
-        ("changed_hidden", "hidden", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let Value::Object(e) = &mut s[0] else { panic!() };
-            e.insert("hidden".into(), Value::Bool(true));
-        })),
-        ("changed_seed_to_hidden", "seed", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let Value::Object(e) = &mut s[0] else { panic!() };
-            let Value::Object(h) = e.get_mut("how").unwrap() else { panic!() };
-            h.insert("seed".into(), Value::Int(7401));
-        })),
-        ("duplicate_name", "duplicate", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let dup = s[0].clone();
-            s.push(dup);
-        })),
-        ("short_word", "word length", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let Value::Object(e) = &mut s[0] else { panic!() };
-            let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
-            w.truncate(10);
-        })),
-        ("cap_600", "cap out of range", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let Value::Object(e) = &mut s[0] else { panic!() };
-            let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
-            w[0] = Value::Array(vec![Value::Int(600), Value::Int(12)]);
-        })),
-        ("cap_u32_overflow", "cap out of range", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
-            let Value::Object(e) = &mut s[0] else { panic!() };
-            let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
-            w[0] = Value::Array(vec![Value::Int(1i64 << 32), Value::Int(12)]);
-        })),
-        ("bad_seeds_tried", "seeds_tried", mutate_ej4(&|doc| {
-            let Value::Object(m) = doc else { panic!() };
-            let Value::Array(st) = m.get_mut("seeds_tried").unwrap() else { panic!() };
-            st.truncate(3);
-        })),
+        (
+            "changed_height",
+            "height",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let Value::Object(e) = &mut s[0] else { panic!() };
+                e.insert("height".into(), Value::Int(6));
+            }),
+        ),
+        (
+            "changed_hidden",
+            "hidden",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let Value::Object(e) = &mut s[0] else { panic!() };
+                e.insert("hidden".into(), Value::Bool(true));
+            }),
+        ),
+        (
+            "changed_seed_to_hidden",
+            "seed",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let Value::Object(e) = &mut s[0] else { panic!() };
+                let Value::Object(h) = e.get_mut("how").unwrap() else { panic!() };
+                h.insert("seed".into(), Value::Int(7401));
+            }),
+        ),
+        (
+            "duplicate_name",
+            "duplicate",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let dup = s[0].clone();
+                s.push(dup);
+            }),
+        ),
+        (
+            "short_word",
+            "word length",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let Value::Object(e) = &mut s[0] else { panic!() };
+                let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
+                w.truncate(10);
+            }),
+        ),
+        (
+            "cap_600",
+            "cap out of range",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let Value::Object(e) = &mut s[0] else { panic!() };
+                let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
+                w[0] = Value::Array(vec![Value::Int(600), Value::Int(12)]);
+            }),
+        ),
+        (
+            "cap_u32_overflow",
+            "cap out of range",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(s) = m.get_mut("states").unwrap() else { panic!() };
+                let Value::Object(e) = &mut s[0] else { panic!() };
+                let Value::Array(w) = e.get_mut("word").unwrap() else { panic!() };
+                w[0] = Value::Array(vec![Value::Int(1i64 << 32), Value::Int(12)]);
+            }),
+        ),
+        (
+            "bad_seeds_tried",
+            "seeds_tried",
+            mutate_ej4(&|doc| {
+                let Value::Object(m) = doc else { panic!() };
+                let Value::Array(st) = m.get_mut("seeds_tried").unwrap() else { panic!() };
+                st.truncate(3);
+            }),
+        ),
     ];
 
     for (label, want_err, doc) in cases {

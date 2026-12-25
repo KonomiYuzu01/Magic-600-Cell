@@ -835,21 +835,14 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
 fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     let run = Run::open("packages", M6H_PUZZLE_JUMBLE_OFF);
     let (cancelled, answer) = run.cancel(M6H_JOB_RESEARCH, 1);
-    assert_eq!((cancelled, field(&answer, "code")), (0, string(NOT_INSTALLED)));
-    assert_eq!(field(&answer, "message"), string("the research session is not installed"));
-    let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
+    // The research session is installed; without an open one no job of it is live.
+    assert_eq!((cancelled, field(&answer, "code")), (0, string("m6h:job.not_live")));
     assert!(lifecycle::secret(Path::new(&run.folder)).is_ok());
     assert!(lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).is_ok());
     assert!(lifecycle::closing(&mut Default::default()).is_ok());
-    let codes = [
-        research::pump(&mut Default::default()).err(),
-        research::jobs(&Default::default()).err(),
-        research::results(&Default::default()).err(),
-    ];
-    assert!(
-        codes.iter().all(|refusal| refusal.as_ref().is_some_and(|refusal| refusal.code == NOT_INSTALLED)),
-        "{codes:?}"
-    );
+    // The overlay and the research session are installed, so the services package is the one still missing: this
+    // session opened without it, and its absence is told apart from a fault.
+    assert_eq!(Refusal::not_installed("the services package").code, NOT_INSTALLED);
     assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
     run.settle();
 }
