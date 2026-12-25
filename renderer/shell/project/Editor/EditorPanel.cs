@@ -480,9 +480,15 @@ public sealed class EditorPanel : IShellModule, IRunLane
         Focus(_focused);
     }
 
-    /// <summary>A completed run: its word becomes the draft, which only the solver's preview key previews.</summary>
+    /// <summary>A completed run: its word becomes the draft, which only the solver's preview key previews. The changes of a
+    /// customisation (K2 C2) become a preview in the frame, which only the solver's Apply commits.</summary>
     private void Shown(JsonElement run)
     {
+        if (run.TryGetProperty("customisation", out var changes) && changes.ValueKind == JsonValueKind.Object)
+        {
+            Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));
+            return;
+        }
         var word = run.GetProperty("word");
         if (word.ValueKind != JsonValueKind.Array)
         {

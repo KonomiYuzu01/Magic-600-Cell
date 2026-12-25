@@ -97,6 +97,14 @@ public sealed partial class PaneDragLayer : Control
     // The release, or a cancel. The drop is the model's: one it refuses changes nothing, and the frame says why.
     public bool End(bool drop)
     {
+        frame.DragBegins();
+        bool dropped = Release(drop);
+        frame.DragEnds();
+        return dropped;
+    }
+
+    private bool Release(bool drop)
+    {
         string? pane = Pane, target = Target; DropZone? zone = Zone; PaneDragRules? with = own;
         own = null; Pane = null; Target = null; Zone = null; Reason = null; Visible = false; plate.Visible = false;
         // C21: the drop is the pointer's own step. This layer hears the release before the frame does.

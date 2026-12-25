@@ -229,7 +229,7 @@ public partial class Shell : Control
     /// </summary>
     private void OpenChrome()
     {
-        if (System.Environment.GetEnvironmentVariable("M600_CHROME") != "1" || ShellChrome.DesignFolder() is not { } folder)
+        if (FrameFolder() is not { } folder)
         {
             return;
         }
@@ -281,6 +281,16 @@ public partial class Shell : Control
             GD.PushError($"the frame did not open: {error.Message}");
         }
     }
+
+    /// <summary>The design folder of a window that gets the frame, or null for one that stays bare.</summary>
+    private static string? FrameFolder() =>
+        System.Environment.GetEnvironmentVariable("M600_CHROME") == "1" ? ShellChrome.DesignFolder() : null;
+
+    /// <summary>K2 C1, C2: safe mode, asked for by launch.py --safe-mode or by Shift held from the start on: down when the shell
+    /// is made, and still down when the solver's file would be read, before the first picture.</summary>
+    private readonly bool? _shiftAtStart = PlatformKeys.ShiftHeld();
+    private bool SafeModeAsked() =>
+        OverlaySession.AsksSafeMode(System.Environment.GetEnvironmentVariable(OverlaySession.SafeModeVariable), _shiftAtStart, PlatformKeys.ShiftHeld());
 
     /// <summary>ADR-D01.41: the rotation link the frames mark: none without Local, else whether Local is linked.</summary>
     internal bool? RotationLinked => _localOpen ? D02.ShellLocal.Linked : null;
@@ -435,6 +445,12 @@ public partial class Shell : Control
         if (D02.ShellJumble.On)
         {
             hostLibrary.BindPreviewCore(_host, core);
+        }
+        // K2 C1, C2: the solver's customisations are read before a session opens with its keys. A window without the frame
+        // and sample mode leave them alone.
+        if (FrameFolder() is not null && !ShellChrome.SampleOn)
+        {
+            ShellAdapters.Overlay.Open(hostLibrary, _host, SafeModeAsked(), FollowSolve);
         }
         Require(hostLibrary, "m6h_set_viewport", hostLibrary.SetViewport(_host, (uint)_size.X, (uint)_size.Y));
         // ADR-D02 (owner, 26 November 2026: smaller stickers): with --d02 the view takes the owner's opening shape.
