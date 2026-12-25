@@ -63,11 +63,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use c600_command::receipt::Revision;
 use c600_command::{
     CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
     Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
 };
-use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
 use c600_display::jumble::transform as certified_transform;
 use c600_display::plan::TransformInput;
@@ -847,32 +847,30 @@ impl Turns {
     pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
         self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
-        // Use the router's actual prefix, layout and destination. A relative argument cannot
-        // authorize a document. A key-up or focus loss still goes to the router as usual.
-        let mut sequence = self.router.pending().to_vec();
-        sequence.push(chord);
-        let map = self.router.keymap();
-        let context =
-            c600_input::RoutingContext { class: RoutingClass::Global, destination: self.router.context.destination };
-        if let c600_input::Resolution::Bound(binding) =
-            c600_input::resolve_binding(&sequence, context, map.bindings(), map.layout().id())
-        {
-            self.services.key(&binding.command, &binding.args)?;
-        }
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
-        let (row, args, answer) =
-            match self.router.key(&mut self.shell, layer, KeyEvent::Down { chord, repeat, text: None }) {
-                Routed::Dispatched(dispatch) => {
-                    (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt))
-                }
-                Routed::Refused { row, error } => (row, Value::Null, Err(error)),
-                _ => {
-                    let moved = self.reconcile(None);
-                    self.sync_mode()?;
-                    return Ok(if moved { Press::Other } else { Press::None });
-                }
-            };
+        // The router says what the key does, and the services whether a document's row may be sent (`Services::key`).
+        let (services, mut stale) = (&self.services, None);
+        let mut admits = |binding: &c600_input::Binding| {
+            services.key(&binding.command, &binding.args).map_err(|why| {
+                stale = Some(why.clone());
+                LayerError::new(c600_command::code::REVISION_CHANGED, why)
+            })
+        };
+        let event = KeyEvent::Down { chord, repeat, text: None };
+        let routed = self.router.key_if(&mut self.shell, layer, event, &mut admits);
+        if let Some(why) = stale {
+            return Err(why);
+        }
+        let (row, args, answer) = match routed {
+            Routed::Dispatched(dispatch) => (dispatch.invocation.row, dispatch.invocation.args, Ok(dispatch.receipt)),
+            Routed::Refused { row, error } => (row, Value::Null, Err(error)),
+            _ => {
+                let moved = self.reconcile(None);
+                self.sync_mode()?;
+                return Ok(if moved { Press::Other } else { Press::None });
+            }
+        };
         let twist = row == self.puzzle.twist_row();
         let committed = matches!(&answer, Ok(receipt) if matches!(receipt.status, Status::Committed(_)));
         let input = Some(KeyInput { chord: text.to_owned(), repeat, ticket });
@@ -1132,18 +1130,19 @@ impl Turns {
     }
 
     fn build_grip(&self, cap: usize) -> Result<Grip, String> {
-        let menu = self.layer.as_ref().and_then(CommandLayer::jumbled)
-            .and_then(|jumbled| jumbled.state().menu()).ok_or("Grip frames need Jumble")?;
+        let menu = self
+            .layer
+            .as_ref()
+            .and_then(CommandLayer::jumbled)
+            .and_then(|jumbled| jumbled.state().menu())
+            .ok_or("Grip frames need Jumble")?;
         Grip::build(&self.exact, menu, cap)
     }
 
     /// Sets D02's grip and frame together. The default slot map and the journal are independent of this choice.
     pub fn set_grip(&mut self, cap: usize, frame: usize) -> Result<(), String> {
-        let candidate = if self.grip.as_ref().is_some_and(|grip| grip.cap == cap) {
-            None
-        } else {
-            Some(self.build_grip(cap)?)
-        };
+        let candidate =
+            if self.grip.as_ref().is_some_and(|grip| grip.cap == cap) { None } else { Some(self.build_grip(cap)?) };
         let grip = candidate.as_ref().or(self.grip.as_ref()).expect("a grip candidate");
         let keys = &grip.at(frame)?.keys;
         if candidate.is_none() && grip.selected == frame {
@@ -1241,7 +1240,8 @@ impl Turns {
         }
         let protect = protected_pieces(&self.exact, &head.1);
         let field = self.puzzle.binding_field();
-        let row = twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))?;
+        let row =
+            twist_row(&self.exact, &menu, &self.pin, field, head.0.to_json(), state.clone(), &protect, (cap, item))?;
         let mut rows = kept(&self.rows);
         rows.start(&head);
         rows.rows.insert((cap, item), row.clone());
@@ -1297,7 +1297,10 @@ impl Turns {
             } else {
                 rows.start(&head);
             }
-            wanted.into_iter().take(READ_AHEAD).map(|(_, key)| key)
+            wanted
+                .into_iter()
+                .take(READ_AHEAD)
+                .map(|(_, key)| key)
                 .filter(|key| !rows.rows.contains_key(key))
                 .collect::<Vec<_>>()
         };

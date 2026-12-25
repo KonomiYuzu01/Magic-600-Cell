@@ -30,6 +30,21 @@
 //! `unwritten`, null or the log that was not written and why (`{"file", "code", "message"}`). For the live session,
 //! `document` is `session`, and `number`, `edit` and `readable` are null: it has no text of its own here. A row that was
 //! refused tells the document and the file that it named, with `made` false; the receipt's `code` and `message` say why.
+//!
+//! ## An expectation
+//!
+//! A window sends a row with what it shows ([`m6h_invoke_on`]), and the row runs only while that is so: `{"opening"}` for most
+//! rows; `{"opening", "document": {"document", "number", "edit", "sha256", "file"}}` for a row of one document; and
+//! `{"opening", "unsaved": [{"document", "number", "edit"}, ...]}`, every unsaved document by its id, for `app.exit`. When it
+//! is not so, nothing runs and the answer is `{"code": "KN5:stale.revision_changed", "opening", "current"}`: the opening now,
+//! and in `current` what the expectation would say now, the `document` object (null when it is not open), the `unsaved` list
+//! (empty when nothing is), or null for a row that names neither.
+//!
+//! A Save As and an export that a window sends write over no file by themselves. When the file is there and is not the
+//! document's own, nothing is written, and the answer is the refused receipt with `KN5:input.confirmation_required` in
+//! `status` and `"exists": true` beside it. The window asks the solver, and sends the row again with `"replace": true` in the
+//! expectation, which only these two rows know. A file that another document or operation has is refused in every case, with
+//! another code and without `exists`. A row without an expectation, a key and a program write over the file, as the row says.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -38,7 +53,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use c600_command::code::ENGINE_LOST;
 use c600_command::documents::{
     DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW, DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW,
-    DOCUMENT_SAVE_ROW, EXIT_ROW, SESSION_DOCUMENT,
+    DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_EXPORT_ROW, SESSION_DOCUMENT,
 };
 use c600_command::{CommandLayer, Error, JobEnd, JobOutput, ModuleVersions, Receipt, Recording, Status, Table};
 use c600_jumble::Context as Exact;
@@ -500,11 +515,20 @@ fn numbered(d: &Value) -> bool {
     ["number", "edit"].iter().all(|key| d.get(key).and_then(Value::as_i64).is_some_and(|n| n > 0))
 }
 
-fn expectation(bytes: &str, need: Needs) -> Result<Value, Failure> {
+/// Whether `row` writes to a file that it names, so that its expectation may say `replace` (the module's words).
+fn replaces(row: &str) -> bool {
+    matches!(row, DOCUMENT_SAVE_AS_ROW | LOG_EXPORT_ROW)
+}
+
+fn expectation(bytes: &str, need: Needs, replaces: bool) -> Result<Value, Failure> {
     let v = json::parse(bytes.as_bytes()).map_err(|_| invalid())?;
     name(&v, "opening")?;
+    let whole = |mut names: Vec<&str>| {
+        names.extend((replaces && v.get("replace") == Some(&Value::Bool(true))).then_some("replace"));
+        exact(&v, &names)
+    };
     let valid = match need {
-        Needs::Opening => exact(&v, &["opening"]),
+        Needs::Opening => whole(vec!["opening"]),
         Needs::Document => {
             let d = v.get("document").ok_or_else(invalid)?;
             let live = name(d, "document")? == SESSION_DOCUMENT;
@@ -517,7 +541,7 @@ fn expectation(bytes: &str, need: Needs) -> Result<Value, Failure> {
                     && name(d, "sha256")?.len() == 64
                     && name(d, "sha256")?.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             };
-            exact(&v, &["opening", "document"])
+            whole(vec!["opening", "document"])
                 && exact(d, &["document", "number", "edit", "sha256", "file"])
                 && identity
         }
@@ -535,22 +559,23 @@ fn expectation(bytes: &str, need: Needs) -> Result<Value, Failure> {
                 }
                 previous = id;
             }
-            exact(&v, &["opening", "unsaved"])
+            whole(vec!["opening", "unsaved"])
         }
     };
     valid.then_some(v).ok_or_else(invalid)
 }
 
-/// The only comparison. The host owns the admission from the last drain through the effect.
+/// The only comparison: what the expectation says of the documents, one or all that are unsaved, with the same said now.
+/// The host owns the admission from the last drain through the effect.
 /// Workers read inputs, publish results and release places. None can edit or rebind a document.
 fn compare(opening: &str, store: Option<&DocumentStore>, expect: &Value) -> Option<Value> {
-    let document = expect.get("document");
-    let current = document.and_then(|d| d.get("document")?.as_str()).and_then(|id| store?.mark(id));
-    let matches = expect.get("opening").and_then(Value::as_str) == Some(opening)
-        && document == current.as_ref()
-        && expect.get("unsaved").is_none_or(|list| {
-            store.map_or_else(|| list.as_array().is_some_and(|v| v.is_empty()), |s| &s.unsaved_marks() == list)
-        });
+    let (document, unsaved) = (expect.get("document"), expect.get("unsaved"));
+    let current = match unsaved {
+        Some(_) => Some(store.map_or_else(|| Value::Array(Vec::new()), DocumentStore::unsaved_marks)),
+        None => document.and_then(|d| d.get("document")?.as_str()).and_then(|id| store?.mark(id)),
+    };
+    let matches =
+        expect.get("opening").and_then(Value::as_str) == Some(opening) && unsaved.or(document) == current.as_ref();
     (!matches).then(|| {
         json::object([
             ("code", text(c600_command::code::REVISION_CHANGED)),
@@ -629,7 +654,7 @@ pub unsafe extern "C" fn m6h_edit_document_on(
         };
         let mut copied = crate::M6H_OK;
         let code = with_host(handle, |shell| {
-            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document)?;
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, false)?;
             let id = name(expect.get("document").ok_or_else(invalid)?, "document")?;
             let contents = match (contents.is_null(), contents_len) {
                 (true, 0) => "",
@@ -680,7 +705,9 @@ pub unsafe extern "C" fn m6h_edit_document_on(
     }
 }
 
-/// Invoke a row against the window's picture. The answer is read through m6h_answer.
+/// Invoke a row against the window's picture. The answer is read through m6h_answer: the row's receipt, or what is current
+/// when the picture is stale (for `app.exit` the list of what is unsaved now), or the refused receipt with `"exists": true`
+/// for a Save As or an export onto a file that is there. The module says each form, under "An expectation".
 /// # Safety
 /// Same as m6h_invoke, with readable expectation bytes. Concurrent edit attempts return busy.
 #[no_mangle]
@@ -726,7 +753,7 @@ pub(super) unsafe fn invoke(
             let need = needs(row);
             let expected = match expect {
                 Some((ptr, len)) => {
-                    let expected = expectation(utf8(ptr, len, "expect")?, need.ok_or_else(invalid)?)?;
+                    let expected = expectation(utf8(ptr, len, "expect")?, need.ok_or_else(invalid)?, replaces(row))?;
                     if let Some(d) = expected.get("document") {
                         if args.get("document") != d.get("document") {
                             return Err(invalid());
@@ -736,6 +763,7 @@ pub(super) unsafe fn invoke(
                 }
                 None => None,
             };
+            let asks = replaces(row) && expected.as_ref().is_some_and(|e| e.get("replace").is_none());
             shell.drain_keys()?;
             admission.after_drain(&shell.opening);
             let services = shell.turns.as_mut().map(|turns| turns.services());
@@ -752,7 +780,12 @@ pub(super) unsafe fn invoke(
             if crate::lifecycle::routed(shell, row, &args) {
                 return crate::lifecycle::route(shell, row, &args);
             }
-            let receipt = shell.turns()?.invoke(row, args);
+            let turns = shell.turns()?;
+            let asking = turns.services().documents.as_ref().filter(|_| asks).map(|(_, docs)| docs.clone());
+            let receipt = match asking {
+                Some(docs) => docs.asking(|| turns.invoke(row, args)),
+                None => turns.invoke(row, args),
+            };
             shell.reconcile();
             let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
             if let Status::Running(job) = receipt.status {
@@ -761,6 +794,10 @@ pub(super) unsafe fn invoke(
             let mut answer = stamped(receipt.to_json(), &shell.opening);
             if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
                 fields.insert("document".to_owned(), document.clone());
+            }
+            let exists = |e: &Error| asks && e.code == c600_command::code::CONFIRMATION_REQUIRED;
+            if let (Value::Object(fields), Status::Refused(error)) = (&mut answer, &receipt.status) {
+                fields.extend(exists(error).then(|| ("exists".to_owned(), Value::Bool(true))));
             }
             shell.answer = answer.canonical();
             let _ = shell.sync_preview();
@@ -771,6 +808,7 @@ pub(super) unsafe fn invoke(
 
 /// Bind a document mark for subsequently posted keys. Drain before changing the binding, so no
 /// older key can inherit it. The mark expires on a session switch. No mark authorizes app.exit.
+/// The router takes a key first: only one that would send a document's row is compared with the mark.
 /// # Safety
 /// The handle is exclusive and live, and expect points to readable bytes.
 #[no_mangle]
@@ -778,7 +816,7 @@ pub unsafe extern "C" fn m6h_bind_document_on(handle: *mut ShellHost, expect: *c
     // SAFETY: the contract above.
     unsafe {
         with_host(handle, |shell| {
-            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document)?;
+            let expect = expectation(utf8(expect, expect_len, "expect")?, Needs::Document, false)?;
             shell.drain_keys()?;
             let services = shell.turns.as_mut().map(|t| t.services());
             if let Some(stale) = difference(&shell.opening, services.as_deref(), &expect) {
@@ -793,6 +831,8 @@ pub unsafe extern "C" fn m6h_bind_document_on(handle: *mut ShellHost, expect: *c
 }
 
 impl Services {
+    /// Whether the binding that a key is about to send may be sent: a document's row only on the document that the window
+    /// bound, while it is as the window showed it. The error is the answer of the key's call.
     pub(super) fn key(&self, row: &str, args: &[(String, c600_input::Arg)]) -> Result<(), String> {
         if self.reader.is_none() || !matches!(needs(row), Some(Needs::Document | Needs::Unsaved)) {
             return Ok(());

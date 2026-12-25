@@ -759,6 +759,26 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     // K2 P3: the host's document services, and the end of their jobs with a session.
     let documents =
         ["set_documents", "set_document_worker", "end_document_jobs", "refuse_documents"].map(|name| (name, false));
+    // K2 P5: what the host gives the filters to read against, how it takes and answers their counts, and the solver's one-use
+    // word that a saved filter is replaced. None of them writes a record: the filter rows do, through the store.
+    let filter_preview = [
+        "prepare_filter",
+        "prepare_filter_rules",
+        "retire_filter_transients",
+        "finish_filter_preview",
+        "run_filter_preview",
+    ]
+    .map(|name| (name, false));
+    let filter_writes = [("approve_filter_save_replace", false)];
+    let filters = [
+        "set_filter_context",
+        "set_filter_evaluator",
+        "set_filter_working_orbit",
+        "set_selected_piece",
+        "set_filter_display_policy",
+        "take_program_job_where",
+    ]
+    .map(|name| (name, false));
     // K2 P2: the host arms the undo of a session's opening for one input at a time, whose own row then runs it, and lets a
     // session exit with its journal alone. None of them changes the puzzle, the history or the workspace itself.
     let lifecycle = ["arm_opening_undo", "disarm_opening_undo", "enable_journal_exit"].map(|name| (name, false));
@@ -770,8 +790,14 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     let expected = [
         ("layer.rs", entry_points.as_slice()),
         ("documents.rs", &documents),
+        ("filter_check.rs", &[]),
+        ("filter_eval.rs", &[]),
+        ("filter_preview.rs", &filter_preview),
+        ("filter_writes.rs", &filter_writes),
+        ("filters.rs", &filters),
         ("lifecycle.rs", &lifecycle),
         ("names.rs", &names),
+        ("origins.rs", &[]),
         ("playback.rs", &playback),
     ];
     let sources = layer_sources();

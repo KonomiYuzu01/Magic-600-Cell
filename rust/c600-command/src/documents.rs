@@ -227,7 +227,8 @@ impl Reserved {
     }
 }
 
-/// A subsequent job waits no longer than a document turn.
+/// How long an operation on a document waits for its turn, and a document job for the thread of an earlier one. The job that
+/// is at work has no limit.
 pub const TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub(crate) type Publication = Arc<OnceLock<Result<Value, Error>>>;
@@ -247,7 +248,7 @@ impl JobEnd {
         !self.decided.swap(true, Ordering::SeqCst)
     }
 
-    /// The handle tells the job's answer once what it made has its name, though its thread still works.
+    /// The handle tells the job's answer once what it made has its name and is free, though its thread still works.
     pub fn tell(&self, answer: Value) {
         let _ = self.told.lock().unwrap_or_else(PoisonError::into_inner).set(Ok(answer));
     }
