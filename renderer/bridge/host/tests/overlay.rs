@@ -586,6 +586,7 @@ fn start_session_requires_a_matching_gate_proof_from_this_host() {
         folder: &session_dir,
         menu_file: &menu,
         overlay: None,
+        gate: &foreign_gate,
         disk: None,
     };
     let t = turns::Turns::create(opening, turns::Puzzle::JumbleOff).unwrap();
@@ -679,4 +680,41 @@ fn damage_notice_is_delivered_once_and_never_repeated_by_state() {
     assert!(!notice.as_str().unwrap().contains('/'));
     assert_eq!(field(&run.state(), "line"), Value::Null, "first m6h_overlay_state must not repeat notice");
     assert_eq!(field(&run.state(), "line"), Value::Null, "second m6h_overlay_state must not repeat notice");
+}
+
+/// The menu that a session uses is the one that was checked, on every way in, and a proof of another host opens nothing.
+#[test]
+fn create_and_resume_read_the_menu_through_the_proof() {
+    let build = built("c1-02-menu-through-proof");
+    let run = Run::create("c1-02-menu-run", &build.join("assets"));
+    let other = Run::create("c1-02-menu-other", &checkout().join("assets"));
+    // SAFETY: live handles, single-threaded test.
+    let (host, other) = unsafe { (&mut *run.host, &mut *other.host) };
+    let (gate, foreign) = (host.gate().expect("the build is whole"), other.gate().expect("the checkout"));
+    let (menu, assets) = (build.join("menu/wj-I_a.json"), build.join("assets"));
+    let kernel = std::sync::Arc::new(c600_kernel::Kernel::load(&assets).unwrap());
+    let session = run.folder.join("solve");
+    let open = |gate: &overlay::Gate, own: bool, resume: bool| {
+        let opening = turns::Opening {
+            kernel: kernel.clone(),
+            exact: Box::new(|| preload::load_exact(&assets)),
+            folder: &session,
+            menu_file: &menu,
+            overlay: host.overlay.as_ref().filter(|_| own),
+            gate,
+            disk: None,
+        };
+        if resume { turns::Turns::resume(opening) } else { turns::Turns::create(opening, turns::Puzzle::JumbleOff) }
+            .map(drop)
+    };
+    assert!(open(&foreign, true, false).unwrap_err().contains("another host"));
+    assert!(!session.exists(), "a refused proof writes nothing");
+    open(&gate, true, false).expect("the checked menu");
+    let journal = std::fs::read(session.join("journal")).unwrap();
+    let mut changed = std::fs::read(&menu).unwrap();
+    changed.push(b' ');
+    std::fs::write(&menu, changed).unwrap();
+    assert!(open(&gate, false, true).unwrap_err().contains("changed"));
+    assert_eq!(std::fs::read(session.join("journal")).unwrap(), journal, "a refused menu writes nothing");
+    let _ = std::fs::remove_dir_all(&build);
 }

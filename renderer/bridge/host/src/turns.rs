@@ -207,6 +207,9 @@ pub struct Opening<'a> {
     pub menu_file: &'a Path,
     /// The customisation overlay whose keys the session binds.
     pub overlay: Option<&'a overlay::Overlay>,
+    /// The proof that the program's files were checked. The menu is read through it, so the bytes that are used are the
+    /// bytes that were checked.
+    pub gate: &'a overlay::Gate,
     /// The disk that holds the journal, `None` for the folder's own; a test gives one of the folder that fails.
     pub disk: Option<Box<dyn Disk>>,
 }
@@ -349,14 +352,29 @@ struct Pinned {
 }
 
 impl Pinned {
-    fn read(exact: impl FnOnce() -> Result<Arc<Exact>, String>, menu_file: &Path) -> Result<Pinned, String> {
-        let text = std::fs::read(menu_file).map_err(|error| format!("the twist menu file: {error}"))?;
+    fn read(
+        exact: impl FnOnce() -> Result<Arc<Exact>, String>,
+        menu_file: &Path,
+        gate: &overlay::Gate,
+    ) -> Result<Pinned, String> {
+        let text = match gate.verify_menu(menu_file).map_err(|refusal| refusal.to_string())? {
+            Some(checked) => checked,
+            None => std::fs::read(menu_file).map_err(|error| format!("the twist menu file: {error}"))?,
+        };
         let file = json::parse(&text).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))?;
         let record = file.get("menu").cloned().ok_or("the twist menu file has no `menu` record")?;
         let exact = exact()?;
         let menu = menu(&exact, &record)?;
         let pin = MenuPin { set: menu.identity.clone(), order: menu.order.clone() };
         Ok(Pinned { exact, record, menu, pin })
+    }
+}
+
+/// Refuses a proof that another overlay's check gave.
+fn own_gate(gate: &overlay::Gate, overlay: Option<&overlay::Overlay>) -> Result<(), String> {
+    match overlay {
+        Some(overlay) if !gate.belongs_to(overlay) => Err("the kernel check proof belongs to another host".to_owned()),
+        _ => Ok(()),
     }
 }
 
@@ -617,17 +635,20 @@ impl Turns {
         menu_file: &Path,
         puzzle: Puzzle,
     ) -> Result<Turns, String> {
-        let opening = Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, disk: None };
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let opening =
+            Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, gate: &gate, disk: None };
         Turns::create(opening, puzzle)
     }
 
     /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet.
     pub fn create(opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
-        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
+        let Opening { kernel, exact, folder, menu_file, overlay, gate, disk } = opening;
+        own_gate(gate, overlay)?;
         if disk.is_none() && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
             return Err("the session folder is not empty; a run never reuses a session".to_owned());
         }
-        let pinned = Pinned::read(exact, menu_file)?;
+        let pinned = Pinned::read(exact, menu_file, gate)?;
         let specs = session_specs(overlay, puzzle)?;
         let secret = secret(folder)?;
         let store = JournalStore::create(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
@@ -673,7 +694,9 @@ impl Turns {
         menu_file: &Path,
         fixture: &Fixture,
     ) -> Result<Turns, String> {
-        let opening = Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, disk: None };
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let opening =
+            Opening { kernel, exact: Box::new(exact), folder, menu_file, overlay: None, gate: &gate, disk: None };
         Turns::fixed(Turns::resume(opening)?, fixture)
     }
 
@@ -696,11 +719,12 @@ impl Turns {
     /// The session whose journal `opening`'s folder holds, at its newest head and in the puzzle that head is in. Its
     /// twists before now are not known here, so its close is checked in the journal form.
     pub fn resume(opening: Opening<'_>) -> Result<Turns, String> {
-        let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
+        let Opening { kernel, exact, folder, menu_file, overlay, gate, disk } = opening;
+        own_gate(gate, overlay)?;
         if !folder.is_dir() {
             return Err("the session folder does not exist; a reopen needs the session's folder".to_owned());
         }
-        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file)?;
+        let Pinned { exact, record, menu, pin } = Pinned::read(exact, menu_file, gate)?;
         let secret = secret(folder)?;
         let store = JournalStore::open(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
         let layer =

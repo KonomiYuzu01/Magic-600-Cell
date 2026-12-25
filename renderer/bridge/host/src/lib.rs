@@ -2458,7 +2458,6 @@ pub unsafe extern "C" fn m6h_open_session(
             };
             // A fixture's run leaves the overlay's keys out, never the check of the program's files or its twist menu.
             let gate = shell.gate()?;
-            let _ = gate.verify_menu(menu).map_err(|refusal| (M6H_E_SESSION, refusal.to_string()))?;
             let opening = Opening {
                 kernel: shell.kernel.clone(),
                 exact: Box::new(exact),
@@ -2466,6 +2465,7 @@ pub unsafe extern "C" fn m6h_open_session(
                 menu_file: menu,
                 // A fixture's run is measured on the built-in keys.
                 overlay: shell.overlay.as_ref().filter(|_| fixture.is_none()),
+                gate: &gate,
                 disk: None,
             };
             let mut turns = match fixture {

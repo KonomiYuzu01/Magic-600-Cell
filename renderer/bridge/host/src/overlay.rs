@@ -53,8 +53,8 @@ pub const REFUSED: &str = "m6h:overlay.refused";
 
 type LiveTools = (Option<Puzzle>, Vec<BindingSpec>);
 
-/// Proof that the startup kernel check passed for one [`Overlay`] handle. Only [`gate`] can construct a value of this
-/// type.
+/// Proof that the startup kernel check passed for one [`Overlay`] handle. Only [`gate`] and, outside a product build,
+/// [`checkout_gate`] construct a value of this type.
 #[derive(Clone, Debug)]
 pub struct Gate {
     verified: Option<Verified>,
@@ -152,6 +152,15 @@ pub fn gate(overlay: &Overlay) -> Result<Gate, Refusal> {
             "no session opens, because the check of the program's files did not finish",
         )),
     }
+}
+
+/// The proof for the entry points that open a session without a host handle, which tests and fixtures use. A product
+/// build has no such way in and refuses.
+pub fn checkout_gate() -> Result<Gate, Refusal> {
+    if PRODUCT_BUILD {
+        return Err(Refusal::new(KERNEL_CHANGED, "no session opens without the check of the program's files"));
+    }
+    Ok(Gate { verified: None, owner: Arc::default() })
 }
 
 fn puzzle_index(puzzle: Puzzle) -> usize {

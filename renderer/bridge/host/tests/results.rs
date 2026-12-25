@@ -755,16 +755,17 @@ fn a_session_replaces_another_and_a_rollback_stopped_part_of_the_way_shows_where
     host.retire_session().expect("the session ends");
     let ended = run.receipt();
     assert_eq!((field(&ended, "outcome"), field(&ended, "row")), (string("cancelled"), string("tool.m.go")));
+    let gate = host.gate().expect("the kernel check");
     let opening = Opening {
         kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder: Path::new(&folder),
         menu_file: Path::new(&menu),
         overlay: None,
+        gate: &gate,
         disk: Some(Box::new(Flaky { inner: FsDisk::new(Path::new(&folder)).expect("the folder"), left: left.clone() })),
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
-    let gate = host.gate().expect("the kernel check");
     assert_eq!(host.start_session(turns, Path::new(&folder), &gate), Ok(3));
     let opened = run.receipt();
     assert_eq!((field(&opened, "source"), field(&opened, "before")), (string("session"), field(&ended, "after")));
@@ -803,16 +804,17 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
     // SAFETY: a live handle, used on this thread only and between calls.
     let host = unsafe { &mut *run.host };
     host.retire_session().expect("the session ends");
+    let gate = host.gate().expect("the kernel check");
     let opening = Opening {
         kernel: Arc::new(c600_kernel::Kernel::load(&assets).expect("the model")),
         exact: Box::new(|| load_exact(&assets)),
         folder: Path::new(&folder),
         menu_file: Path::new(&menu),
         overlay: None,
+        gate: &gate,
         disk: None,
     };
     let turns = Turns::create(opening, Puzzle::JumbleOff).expect("the new session");
-    let gate = host.gate().expect("the kernel check");
     assert_eq!(host.start_session(turns, Path::new(&folder), &gate), Ok(3));
     run.settle();
     run.occupy(4);
