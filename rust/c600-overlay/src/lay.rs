@@ -1,0 +1,403 @@
+//! What an overlay makes of the product: a pure function with a digest.
+//!
+//! An entry that does not fit the product is left out alone, with its reason ([`Dropped`]). The keys are checked with
+//! the one key map that the router and the shell share ([`KeyMap`]), under every declared layout, so that the window's
+//! keys and the session's keys stay one set.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use c600_command::keys::{
+    BindingSpec, Chord, ChordIntent, Key, KeyMap, Layout as Keyboard, Mods, RoutingClass, DRAFT_LAYOUT,
+};
+use c600_command::table::{Kind, Table};
+use c600_digest::sha256_hex;
+use c600_kernel::json::{self, Value};
+
+use crate::form::{Binding, Layout, Overlay, Product};
+use crate::read::number;
+
+/// The rows beside the commit rows whose shipped keys no overlay binds: the palette, which reaches every row, and the
+/// settings.
+pub const KEPT_ROWS: [&str; 2] = ["command.find", "settings.show"];
+
+/// The commit rows that an overlay may give one more key. Every other one runs by its shipped keys only.
+pub const HISTORY_ROWS: [&str; 4] = ["session.undo", "session.redo", "layout.undo", "layout.redo"];
+
+/// The keyboard layouts that the session's router declares.
+const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
+
+const GLOBAL: &str = "global";
+
+/// An entry of the overlay that is not in force, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dropped {
+    /// Its place in the file, as a [`Fault`](crate::Fault) names it.
+    pub place: String,
+    pub code: &'static str,
+    pub message: String,
+}
+
+/// The product with the overlay over it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Laid {
+    /// Every layout: the shipped ones in their order, then the solver's own.
+    pub layouts: Vec<Layout>,
+    /// The overlay's bindings that hold, in the file's order.
+    pub keymap: Vec<Binding>,
+    /// Every binding in force by its context and key: the shipped ones with the overlay's over them.
+    pub keys: BTreeMap<(String, String), Binding>,
+    /// The theme values that hold, named as the stored appearance names them (`theme`, `scale`,
+    /// `knob.<family>.<knob>`, `override.<family>.<role>`).
+    pub look: BTreeMap<String, String>,
+    /// The router's bindings, one list for each of the product's.
+    pub router: Vec<Vec<BindingSpec>>,
+    /// What does not hold, in the file's order.
+    pub dropped: Vec<Dropped>,
+    /// The digest of the layouts, the keys and the look: the same product and overlay give the same digest.
+    pub digest: String,
+}
+
+/// Lays `overlay` over `product`.
+pub fn lay(product: &Product, overlay: &Overlay) -> Laid {
+    let mut dropped = Vec::new();
+    let mut drop = |place: String, code: &'static str, message: String| dropped.push(Dropped { place, code, message });
+
+    let mut layouts = product.layouts.clone();
+    for layout in &overlay.layouts {
+        match layouts.iter_mut().find(|shipped| shipped.id == layout.id) {
+            Some(shipped) => *shipped = layout.clone(),
+            None => layouts.push(layout.clone()),
+        }
+    }
+
+    let table = Table::h08().with_drafts();
+    let commits = |row: &str| {
+        product.commands.get(row).is_some_and(|kind| kind == "commit")
+            || table.row(row).is_some_and(|row| row.kind == Kind::Commit)
+    };
+    let kept = kept(product, &commits);
+    let mut keymap: Vec<Binding> = Vec::new();
+    let mut router = product.router.clone();
+    for (i, binding) in overlay.keymap.iter().enumerate() {
+        let taken = keymap.iter().any(|held| (&held.key, &held.context) == (&binding.key, &binding.context));
+        let routed = if taken {
+            Err(("conflict", format!("{} is bound twice in {}; the first binding holds", binding.key, binding.context)))
+        } else {
+            bind(product, &commits, &kept, &router, binding)
+        };
+        match routed {
+            Ok(routed) => {
+                router = routed;
+                keymap.push(binding.clone());
+            }
+            Err((code, message)) => drop(format!("keymap[{i}]"), code, message),
+        }
+    }
+    let place = |binding: &Binding| (binding.context.clone(), binding.key.clone());
+    let mut keys: BTreeMap<_, _> = product.keymap.iter().map(|binding| (place(binding), binding.clone())).collect();
+    for binding in &keymap {
+        match binding.command.is_empty() {
+            true => keys.remove(&place(binding)),
+            false => keys.insert(place(binding), binding.clone()),
+        };
+    }
+
+    let look = look(product, overlay, &mut drop);
+    for (i, tool) in overlay.tools.iter().enumerate() {
+        let message = format!("tool replacements are not in this build; {} stays the built-in tool", tool.replaces);
+        drop(format!("tools[{i}]"), "not-built", message);
+    }
+
+    let list = |values: Vec<Value>| Value::Array(values);
+    let laid = json::object([
+        ("layouts", list(layouts.iter().map(Layout::json).collect())),
+        ("keymap", list(keys.values().map(Binding::json).collect())),
+        (
+            "look",
+            Value::Object(look.iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect()),
+        ),
+        ("router", router_json(&router)),
+    ]);
+    Laid { layouts, keymap, keys, look, router, dropped, digest: sha256_hex(laid.canonical().as_bytes()) }
+}
+
+type Refused = (&'static str, String);
+
+/// The chords that no overlay binds, each with the row that keeps it: those of every commit row and of
+/// [`KEPT_ROWS`], in the product's key map and in the router's under every declared keyboard layout.
+fn kept(product: &Product, commits: &impl Fn(&str) -> bool) -> BTreeMap<Chord, String> {
+    let keeps = |row: &str| KEPT_ROWS.contains(&row) || commits(row);
+    let shipped = product.keymap.iter().filter_map(|binding| Some((chord(&binding.key)?, &binding.command)));
+    let routed = product.router.iter().flatten().flat_map(|spec| {
+        KEYBOARDS
+            .iter()
+            .filter_map(|keyboard| Some((spec.sequence.first()?.resolve(keyboard)?, &spec.command)))
+            .collect::<Vec<_>>()
+    });
+    shipped.chain(routed).filter(|(_, row)| keeps(row)).map(|(chord, row)| (chord, row.clone())).collect()
+}
+
+/// The router's bindings with `binding`, or why it is refused.
+fn bind(
+    product: &Product,
+    commits: &impl Fn(&str) -> bool,
+    kept: &BTreeMap<Chord, String>,
+    router: &[Vec<BindingSpec>],
+    binding: &Binding,
+) -> Result<Vec<Vec<BindingSpec>>, Refused> {
+    let Binding { key, command, .. } = binding;
+    let Some(chord) = chord(key) else {
+        return Err((
+            "unknown-key",
+            format!("{key} is not a key; expected Ctrl, Alt and Shift in that order, then one key"),
+        ));
+    };
+    if let Some(row) = kept.get(&chord) {
+        return Err(("kept-key", format!("{key} stays with {row}")));
+    }
+    if !command.is_empty() && !product.commands.contains_key(command) {
+        return Err(("unknown-row", format!("there is no command {command}")));
+    }
+    if HISTORY_ROWS.contains(&command.as_str()) {
+        if binding.context != GLOBAL {
+            return Err(("global-only", format!("{command} is bound in the global context only")));
+        }
+    } else if commits(command) {
+        return Err(("commit-row", format!("{command} commits, so it keeps its shipped keys")));
+    }
+    if product.router.iter().flatten().any(|spec| spec.command == *command && spec.destination.is_some()) {
+        return Err(("twist-key", format!("{command} keeps its shipped keys")));
+    }
+    if binding.context != GLOBAL {
+        return Ok(router.to_vec());
+    }
+    router.iter().zip(&product.router).map(|(specs, built_in)| route(specs, built_in, chord, binding)).collect()
+}
+
+/// `specs` with `chord` bound as `binding` says. The router runs a row by the arguments that its `built_in` binding
+/// gives; a row that it does not know, or whose argument the key names, is the window's, and the router then leaves the
+/// chord alone.
+fn route(
+    specs: &[BindingSpec],
+    built_in: &[BindingSpec],
+    chord: Chord,
+    binding: &Binding,
+) -> Result<Vec<BindingSpec>, Refused> {
+    let at = |spec: &BindingSpec| {
+        spec.context == RoutingClass::Global
+            && spec.sequence.len() == 1
+            && spec.sequence[0].resolve(&Keyboard::US) == Some(chord)
+    };
+    let mut next: Vec<BindingSpec> = specs.iter().filter(|spec| !at(spec)).cloned().collect();
+    if binding.command.is_empty() {
+        return Ok(next);
+    }
+    let own = built_in.iter().filter(|spec| spec.context == RoutingClass::Global && spec.command == binding.command);
+    let own: Vec<&BindingSpec> = own.collect();
+    let args = own.first().map(|spec| &spec.args);
+    let one = binding.argument.is_none() && own.iter().all(|spec| Some(&spec.args) == args);
+    next.push(BindingSpec {
+        sequence: vec![ChordIntent::Physical(chord)],
+        context: RoutingClass::Global,
+        command: binding.command.clone(),
+        args: args.cloned().unwrap_or_default(),
+        destination: None,
+    });
+    if let Err(findings) = KeyMap::apply(&next, &KEYBOARDS, DRAFT_LAYOUT) {
+        let details: BTreeSet<String> = findings.into_iter().map(|finding| finding.detail).collect();
+        return Err(("conflict", details.into_iter().collect::<Vec<_>>().join("; ")));
+    }
+    if own.is_empty() || !one {
+        next.pop();
+    }
+    Ok(next)
+}
+
+/// The router's chord of a key as the design key map names it: `Ctrl+Shift+Z` is `Ctrl+Shift+KeyZ`. None for a key
+/// that the window does not know, for a modifier out of its order and for a name that only the router uses.
+fn chord(name: &str) -> Option<Chord> {
+    let mut key = name;
+    let mut held = |modifier: &str| {
+        let rest = key.strip_prefix(modifier);
+        key = rest.unwrap_or(key);
+        rest.is_some()
+    };
+    let (ctrl, alt, shift) = (held("Ctrl+"), held("Alt+"), held("Shift+"));
+    let code = match key {
+        "Left" | "Right" | "Up" | "Down" => format!("Arrow{key}"),
+        "QuoteLeft" => "Backquote".to_owned(),
+        "Apostrophe" => "Quote".to_owned(),
+        "BackSlash" => "Backslash".to_owned(),
+        "Menu" => "ContextMenu".to_owned(),
+        "Backquote" | "Quote" | "Backslash" | "ContextMenu" => return None,
+        _ => match key.as_bytes() {
+            [b'A'..=b'Z'] => format!("Key{key}"),
+            [b'0'..=b'9'] => format!("Digit{key}"),
+            _ if ["Key", "Digit", "Arrow"].iter().any(|name| key.starts_with(name)) => return None,
+            _ => key.to_owned(),
+        },
+    };
+    Some(Chord::new(Mods { ctrl, shift, alt, meta: false }, Key::parse(&code)?))
+}
+
+/// The design key map's name for `chord`, inverse of [`chord`].
+fn chord_name(chord: Chord) -> String {
+    let mut name = String::new();
+    if chord.mods.ctrl {
+        name.push_str("Ctrl+");
+    }
+    if chord.mods.alt {
+        name.push_str("Alt+");
+    }
+    if chord.mods.shift {
+        name.push_str("Shift+");
+    }
+    let code = chord.key.code();
+    match code {
+        "Backquote" => name.push_str("QuoteLeft"),
+        "Quote" => name.push_str("Apostrophe"),
+        "Backslash" => name.push_str("BackSlash"),
+        "ContextMenu" => name.push_str("Menu"),
+        _ if code.starts_with("Arrow") => name.push_str(&code["Arrow".len()..]),
+        _ if code.starts_with("Key") => name.push_str(&code["Key".len()..]),
+        _ if code.starts_with("Digit") => name.push_str(&code["Digit".len()..]),
+        _ => name.push_str(code),
+    }
+    name
+}
+
+/// Canonical JSON of the router's specs, so any router-only binding change moves [`Laid::digest`].
+fn router_json(router: &[Vec<BindingSpec>]) -> Value {
+    let intent = |intent: &ChordIntent| match intent {
+        ChordIntent::Physical(chord) => Value::String(chord.to_string()),
+        ChordIntent::Character { mods, character } => Value::String(format!("{mods}'{character}'")),
+    };
+    let spec = |spec: &BindingSpec| {
+        json::object([
+            ("sequence", Value::Array(spec.sequence.iter().map(intent).collect())),
+            ("context", Value::String(format!("{:?}", spec.context))),
+            ("command", Value::String(spec.command.clone())),
+            (
+                "args",
+                Value::Array(
+                    spec.args.iter().map(|(name, arg)| Value::String(format!("{name}={arg:?}"))).collect(),
+                ),
+            ),
+            (
+                "destination",
+                spec.destination.map_or(Value::Null, |destination| Value::String(format!("{destination:?}"))),
+            ),
+        ])
+    };
+    Value::Array(router.iter().map(|specs| Value::Array(specs.iter().map(spec).collect())).collect())
+}
+
+/// The theme values that the product has, in range.
+fn look(
+    product: &Product,
+    overlay: &Overlay,
+    drop: &mut impl FnMut(String, &'static str, String),
+) -> BTreeMap<String, String> {
+    let theme = &overlay.theme;
+    let mut look = BTreeMap::new();
+    let mut put = |place: String, name: String, value: Result<String, Refused>| match value {
+        Ok(value) => {
+            look.insert(name, value);
+        }
+        Err((code, message)) => drop(place, code, message),
+    };
+    let known = |what: &str, value: &String, known: bool| match known {
+        true => Ok(value.clone()),
+        false => Err(("unknown-value", format!("there is no {what} {value}"))),
+    };
+    let within = |value: f64, [low, high]: [f64; 2]| match (low..=high).contains(&value) {
+        true => Ok(number(value).canonical()),
+        false => Err(("out-of-range", format!("expected a number from {low} to {high}"))),
+    };
+    if let Some(family) = &theme.family {
+        let value = known("theme family", family, product.families.contains_key(family));
+        put("theme.family".into(), "theme".into(), value);
+    }
+    if let Some(density) = &theme.density {
+        put("theme.density".into(), "density".into(), known("density", density, product.densities.contains(density)));
+    }
+    if let Some(scale) = theme.scale {
+        put("theme.scale".into(), "scale".into(), within(scale, product.scale));
+    }
+    if let Some(scene) = &theme.scene {
+        put("theme.scene".into(), "scene".into(), known("scene look", scene, product.scenes.contains(scene)));
+    }
+    if let Some(character) = &theme.character {
+        put("theme.character".into(), "character".into(), Ok(character.clone()));
+    }
+    for (family, knobs) in &theme.knobs {
+        for (knob, value) in knobs {
+            let value = match product.families.get(family).and_then(|knobs| knobs.get(knob)) {
+                Some(range) => within(*value, *range),
+                None => Err(("unknown-value", format!("there is no knob {knob} in the theme family {family}"))),
+            };
+            put(format!("theme.knobs.{family}.{knob}"), format!("knob.{family}.{knob}"), value);
+        }
+    }
+    for (family, colours) in &theme.colours {
+        for (role, colour) in colours {
+            let value = match product.families.contains_key(family) && product.roles.contains(role) {
+                true => Ok(colour.map(|value| number(value).canonical()).join(" ")),
+                false => Err(("unknown-value", format!("there is no colour role {role} in the theme family {family}"))),
+            };
+            put(format!("theme.colours.{family}.{role}"), format!("override.{family}.{role}"), value);
+        }
+    }
+    look
+}
+/// What a write changes at one place of the result: `layouts.<id>`, `keymap.<context>.<key>` or `theme.<name>`; null
+/// before or after where there is nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub place: String,
+    pub before: Value,
+    pub after: Value,
+}
+
+/// What differs between two results of the same product, in the order of the places.
+pub fn changes(before: &Laid, after: &Laid) -> Vec<Change> {
+    let places = |laid: &Laid| -> BTreeMap<String, Value> {
+        let mut map = BTreeMap::new();
+        for layout in &laid.layouts {
+            map.insert(format!("layouts.{}", layout.id), layout.json());
+        }
+        // Single-chord Global router bindings that are not in the window's key map still take effect in the session,
+        // so unbinding or overriding them appears in a write preview.
+        if let Some(specs) = laid.router.first() {
+            for spec in specs {
+                if spec.context == RoutingClass::Global && spec.sequence.len() == 1 && spec.destination.is_none() {
+                    if let Some(chord) = spec.sequence[0].resolve(&Keyboard::US) {
+                        let key = chord_name(chord);
+                        let row = Binding {
+                            key: key.clone(),
+                            context: GLOBAL.to_owned(),
+                            command: spec.command.clone(),
+                            argument: None,
+                            label: None,
+                        };
+                        map.entry(format!("keymap.{GLOBAL}.{key}")).or_insert_with(|| row.json());
+                    }
+                }
+            }
+        }
+        for ((context, key), row) in &laid.keys {
+            map.insert(format!("keymap.{context}.{key}"), row.json());
+        }
+        for (name, value) in &laid.look {
+            map.insert(format!("theme.{name}"), Value::String(value.clone()));
+        }
+        map
+    };
+    let (before, after) = (places(before), places(after));
+    let both: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    let at = |places: &BTreeMap<String, Value>, place: &String| places.get(place).cloned().unwrap_or(Value::Null);
+    both.into_iter()
+        .map(|place| Change { place: place.clone(), before: at(&before, place), after: at(&after, place) })
+        .filter(|change| change.before != change.after)
+        .collect()
+}

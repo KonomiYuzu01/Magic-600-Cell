@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Magic 600 Cell customisation overlay",
+  "description": "The solver's customisations (overlay.json in the user zone), laid over the shipped layouts, keys, theme and tools. rust/c600-overlay reads and checks it; a rule that a schema cannot state is in a description.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version"],
+  "properties": {
+    "format": { "const": "magic600-overlay" },
+    "version": { "const": 1 },
+    "layouts": {
+      "description": "Each id is given once. A layout with a shipped id takes the shipped one's place; any other comes after them.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/layout" }
+    },
+    "keymap": {
+      "description": "A binding that conflicts is left out alone. The keys of the rows that commit, of undo and redo, of the palette and of the settings cannot be bound.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/binding" }
+    },
+    "theme": { "$ref": "#/$defs/theme" },
+    "tools": {
+      "description": "Each replaces id is given once. Read and checked, but not used before package C3.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/tool" }
+    }
+  },
+  "$defs": {
+    "words": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+    "layout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "arrangement"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 200, "pattern": "^[a-z0-9_-]+$" },
+        "name": { "$ref": "#/$defs/words" },
+        "arrangement": { "$ref": "#/$defs/arrangement" }
+      }
+    },
+    "arrangement": {
+      "description": "The frame's stored arrangement. The pane `pair` (the Global and Local views) is in the centre once, alone in its tab group, and no pane is given twice.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["docks", "pair", "focus", "centre"],
+      "properties": {
+        "docks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["left", "right", "bottom"],
+          "properties": {
+            "left": { "$ref": "#/$defs/dock" },
+            "right": { "$ref": "#/$defs/dock" },
+            "bottom": { "$ref": "#/$defs/dock" }
+          }
+        },
+        "pair": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["arrangement", "ratio"],
+          "properties": {
+            "arrangement": { "enum": ["side", "stacked"] },
+            "ratio": { "type": "number", "minimum": 0.2, "maximum": 0.8 }
+          }
+        },
+        "focus": { "type": "boolean" },
+        "centre": { "$ref": "#/$defs/pane" }
+      }
+    },
+    "dock": { "description": "The open panel's id, or null.", "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/words" }] },
+    "pane": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["split", "ratio", "a", "b"],
+          "properties": {
+            "split": { "enum": ["horizontal", "vertical"] },
+            "ratio": { "type": "number", "minimum": 0.1, "maximum": 0.9 },
+            "a": { "$ref": "#/$defs/pane" },
+            "b": { "$ref": "#/$defs/pane" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tabs", "active"],
+          "properties": {
+            "tabs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/words" } },
+            "active": { "description": "The index of the shown tab.", "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "context", "command"],
+      "properties": {
+        "key": { "description": "Ctrl+, Alt+ and Shift+ in that order, then one key as the design key map names it.", "$ref": "#/$defs/words" },
+        "context": { "enum": ["global", "global-view", "local-view", "editor", "preview"] },
+        "command": { "description": "The row's id; empty takes the shipped binding away, and has no argument and no label.", "type": "string", "maxLength": 200, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$" },
+        "argument": { "description": "Needs a label, and has no `|`.", "$ref": "#/$defs/words" },
+        "label": { "$ref": "#/$defs/words" }
+      }
+    },
+    "theme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "family": { "$ref": "#/$defs/words" },
+        "density": { "$ref": "#/$defs/words" },
+        "scale": { "description": "In the product's range.", "type": "number" },
+        "scene": { "$ref": "#/$defs/words" },
+        "character": { "const": "other" },
+        "knobs": {
+          "description": "By theme family, then by knob; each in its knob's range.",
+          "type": "object",
+          "additionalProperties": { "type": "object", "additionalProperties": { "type": "number" } }
+        },
+        "colours": {
+          "description": "By theme family, then by role: OkLCH L, C and h.",
+          "type": "object",
+          "additionalProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/colour" } }
+        }
+      }
+    },
+    "colour": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": 0, "maximum": 1 },
+        { "type": "number", "minimum": 0, "maximum": 0.4 },
+        { "type": "number", "minimum": 0, "maximum": 360 }
+      ],
+      "items": false,
+      "minItems": 3
+    },
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replaces", "module", "digest"],
+      "properties": {
+        "replaces": { "description": "The built-in tool's id.", "$ref": "#/$defs/words" },
+        "module": { "$ref": "#/$defs/words" },
+        "digest": { "description": "The SHA-256 of the module's source.", "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

@@ -2440,6 +2440,10 @@ pub unsafe extern "C" fn m6h_open_session(
                 Some(load) => preload::exact_result(load.join()),
                 None => preload::load_exact(&assets),
             };
+            // A fixture's run leaves the overlay's keys out, never the check of the program's files.
+            if let Some(overlay) = shell.overlay.as_ref() {
+                overlay::gate(overlay).map_err(refused)?;
+            }
             let opening = Opening {
                 kernel: shell.kernel.clone(),
                 exact: Box::new(exact),

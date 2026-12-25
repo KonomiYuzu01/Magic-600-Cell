@@ -825,7 +825,7 @@ fn only_twists_after_a_replaced_session_and_a_recovery_still_close_in_the_strict
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// Item 5: the four later packages' modules answer that they are not installed, in one plain sentence, and the host goes
+/// Item 5: the later packages' modules that are not built in yet answer that they are not installed, in one plain sentence, and the host goes
 /// on without them.
 #[test]
 fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
@@ -833,7 +833,6 @@ fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
     let (cancelled, answer) = run.cancel(M6H_JOB_RESEARCH, 1);
     assert_eq!((cancelled, field(&answer, "code")), (0, string(NOT_INSTALLED)));
     assert_eq!(field(&answer, "message"), string("the research session is not installed"));
-    let kernel = c600_kernel::Kernel::load(&checkout().join("assets")).expect("the model");
     let codes = [
         lifecycle::secret(Path::new(&run.folder)).err(),
         lifecycle::opened(&mut Default::default(), Path::new(&run.folder), Puzzle::JumbleOff).err(),
@@ -841,8 +840,6 @@ fn a_package_that_is_not_built_in_answers_so_and_the_host_goes_on() {
         research::pump(&mut Default::default()).err(),
         research::jobs(&Default::default()).err(),
         research::results(&Default::default()).err(),
-        overlay::start(&checkout().join("assets"), &kernel).err(),
-        overlay::specs(&Default::default(), Puzzle::JumbleOff, &[]).err(),
     ];
     assert!(
         codes.iter().all(|refusal| refusal.as_ref().is_some_and(|refusal| refusal.code == NOT_INSTALLED)),

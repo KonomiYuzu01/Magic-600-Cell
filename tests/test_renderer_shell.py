@@ -623,6 +623,8 @@ class ProductBuild(unittest.TestCase):
         self.godot = self.temp / "godot" / self.build_product.prepare_host.GODOT_EXE
         self.godot.parent.mkdir()
         self.godot.write_bytes(b"godot")
+        (self.build / self.build_product.KERNEL_LIST).write_text(
+            json.dumps(self.build_product.kernel_list(self.build)), encoding="utf-8")
         record = self.build_product.record(self.build, self.godot, "0" * 40, False)
         (self.build / "product.json").write_text(json.dumps(record), encoding="utf-8")
         # LX-4's fixture folder as c600-lx4 --out writes it; the launcher reads only its manifest.
@@ -637,7 +639,8 @@ class ProductBuild(unittest.TestCase):
         self.assertEqual(set(product["parts"]), {"core:sa2_interop.dll", "core:draw_vs.dxil", "host:c600_shell_host.dll",
                                                  "lx4:c600_shell_lx4.dll", "editor:c600_shell_editor.dll",
                                                  "shell:assembly", "shell:Main.tscn", "assets:manifest.json",
-                                                 "menu:wj-I_a.json", "runtime:c600-runtime.exe", "fixture:fixture.json",
+                                                 "menu:wj-I_a.json", "kernel:kernel.json",
+                                                 "runtime:c600-runtime.exe", "fixture:fixture.json",
                                                  "fixture:session/lock", "fixture:session/journal",
                                                  "fixture-jumble-on:fixture.json", "fixture-jumble-on:session/lock",
                                                  "fixture-jumble-on:session/journal"})
@@ -650,6 +653,21 @@ class ProductBuild(unittest.TestCase):
         with self.assertRaises(self.build_product.ProductError):
             self.build_product.verify(self.build)
         host.write_bytes(b"host")
+        self.build_product.verify(self.build)
+        # The kernel's own list is held to the files even when product.json was written over the wrong list.
+        listed = self.build / self.build_product.KERNEL_LIST
+        whole = listed.read_bytes()
+        wrong = json.loads(whole)
+        wrong["files"][0]["sha256"] = "0" * 64
+        listed.write_text(json.dumps(wrong), encoding="utf-8")
+        product = self.build / "product.json"
+        recorded = product.read_bytes()
+        product.write_text(json.dumps(self.build_product.record(self.build, self.godot, "0" * 40, False)),
+                           encoding="utf-8")
+        with self.assertRaisesRegex(self.build_product.ProductError, "kernel zone"):
+            self.build_product.verify(self.build)
+        listed.write_bytes(whole)
+        product.write_bytes(recorded)
         self.build_product.verify(self.build)
         (self.build / "shell" / "project" / "Extra.cs").write_bytes(b"extra")
         with self.assertRaises(self.build_product.ProductError):

@@ -46,6 +46,10 @@ SHELL = ROOT / "renderer" / "shell"
 BUILD_ROOT = ROOT / "work" / "build" / "c9-product"
 FORMAT = "magic600-c9-product-build-v1"
 RECORD = "product.json"
+KERNEL_LIST = "kernel.json"
+KERNEL_FORMAT = "magic600-kernel-files"
+KERNEL_PART = "kernel:kernel.json"
+KERNEL_PARTS = ("engine", "host libraries", "language runtime", "model files", "twist menu")
 CORE_DLL = "native/sa2_interop.dll"
 HOST_DLL = "host/c600_shell_host.dll"
 LX4_DLL = "lx4/c600_shell_lx4.dll"
@@ -125,7 +129,7 @@ def part_paths(build: Path) -> dict[str, Path]:
     paths = {"core:sa2_interop.dll": build / CORE_DLL, "host:c600_shell_host.dll": build / HOST_DLL,
              "lx4:" + Path(LX4_DLL).name: build / LX4_DLL, "editor:" + Path(EDITOR_DLL).name: build / EDITOR_DLL,
              "runtime:" + Path(RUNTIME).name: build / RUNTIME, "shell:assembly": project / build_shell.ASSEMBLY,
-             "menu:" + Path(MENU).name: build / MENU}
+             "menu:" + Path(MENU).name: build / MENU, KERNEL_PART: build / KERNEL_LIST}
     for puzzle, prefix in FIXTURE_PARTS.items():
         paths[prefix + "fixture.json"] = build / fixture_record(puzzle)
     if native.is_dir():
@@ -161,6 +165,45 @@ def copy_menu(target: Path) -> None:
         raise ProductError(f"this checkout tracks no {MENU_SOURCE}")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / MENU_SOURCE, target)
+
+
+def kernel_part(name: str) -> str | None:
+    """The kernel-zone part that `part_paths` entry `name` belongs to, or None outside the kernel zone. The checkers
+    and the policy table are compiled into the host libraries and the language runtime."""
+    if name.startswith("core:"):
+        return "engine"
+    if name.startswith(("host:", "lx4:", "editor:")):
+        return "host libraries"
+    if name.startswith("runtime:"):
+        return "language runtime"
+    if name.startswith("assets:"):
+        return "model files"
+    if name.startswith("menu:"):
+        return "twist menu"
+    return None
+
+
+def kernel_list(build: Path) -> dict:
+    """One list of the kernel zone's files (`kernel.json`) with each file's SHA-256; `assets/manifest.json` is only
+    read. Covered by `product.json`'s build identity as `kernel:kernel.json`."""
+    files = []
+    seen = set()
+    has_manifest = False
+    for name, path in sorted(part_paths(build).items()):
+        part = kernel_part(name)
+        if part is None:
+            continue
+        if not path.is_file():
+            raise ProductError(f"kernel part {name} is missing")
+        rel = path.relative_to(build).as_posix()
+        files.append({"part": part, "path": rel, "sha256": prepare_host.sha256(path)})
+        seen.add(part)
+        if part == "model files" and rel == "assets/manifest.json":
+            has_manifest = True
+    missing = [part for part in KERNEL_PARTS if part not in seen]
+    if missing or not has_manifest:
+        raise ProductError(f"the kernel digest list is not whole (missing: {missing}, manifest: {has_manifest})")
+    return {"format": KERNEL_FORMAT, "version": 1, "files": files}
 
 
 def identity(digests: dict[str, str]) -> str:
@@ -230,6 +273,12 @@ def verify(build: Path) -> dict:
             raise ProductError(f"part {name} changed or is missing")
     if identity({name: part["sha256"] for name, part in product["parts"].items()}) != product.get("identity"):
         raise ProductError("the identity does not match the parts")
+    try:
+        listed = json.loads((build / KERNEL_LIST).read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError) as error:
+        raise ProductError(f"{KERNEL_LIST} unreadable: {error}") from None
+    if listed != kernel_list(build):
+        raise ProductError(f"{KERNEL_LIST} does not match the kernel zone files")
     godot = product.get("godot") or {}
     executable = Path(str(godot.get("executable", "")))
     if executable.name != prepare_host.GODOT_EXE or not executable.is_file() \
@@ -285,6 +334,7 @@ def build(godot: str | None) -> Path:
         print(f"fixture: c600-shell-session-fixture --puzzle {puzzle} (starts the runtime once)", flush=True)
         prepare_host.run_logged(fixture_command(out, puzzle), ROOT, env, 600,
                                 logs / ("fixture" if puzzle == "jumble-off" else "fixture-" + puzzle))
+    prepare_host.write_new(out / KERNEL_LIST, kernel_list(out))
     prepare_host.write_new(out / RECORD, record(out, Path(executable).resolve(), head, dirty))
     verify(out)
     return out

@@ -1,0 +1,35 @@
+//! The solver's customisation overlay (owner decision of 11 December 2026; K2, package C1). The product zone's shipped
+//! files are never edited: the solver's layouts, keys, theme values and tool replacements live in one versioned file of
+//! the user zone, which the program lays over the product when it starts.
+//!
+//! - [`read`]: strict JSON that knows the place of every value, so that a refusal says where it is.
+//! - [`form`]: the file's one format ([`Overlay`], [`FORMAT`], [`VERSION`]) and what the program tells of the product
+//!   ([`Product`]). The JSON schema of the file is `schemas/customisation-overlay.schema.json`.
+//! - [`lay`](mod@lay): the pure function of product and overlay, with its digest ([`lay()`]), and what differs between
+//!   two of its results ([`changes`]).
+//! - [`file`](mod@file): the file on the disk ([`Store`]): a damaged one is set aside and never stops the start, safe
+//!   mode reads and writes nothing, and a write is a preview first, atomic, with the last good version kept.
+//! - [`kernel`]: the check of the kernel zone's files against the list that the build wrote.
+//!
+//! Two kinds of fault are kept apart. A file that breaks the format is set aside whole. An entry that is well formed
+//! but does not fit the product (an unknown row, a key that commits, a value outside its range) is left out alone, with
+//! its reason ([`Dropped`]), and the rest of the overlay holds.
+//!
+//! What no overlay changes, by ADR-D01.4: the format has no field for a commit, a preview's checks, a view's content,
+//! the script frame, high contrast, or a role's shape, label or position; [`lay()`] refuses the keys of the rows that
+//! commit, of undo and of the way to the settings ([`KEPT_ROWS`]) in every context, and gives a commit row no key of
+//! its own; an arrangement keeps the Global and Local views in sight. Safe mode has no row and no key binding: it is
+//! decided before this crate reads anything, so nothing in the file can reach it.
+
+#![forbid(unsafe_code)]
+
+pub mod file;
+pub mod form;
+pub mod kernel;
+pub mod lay;
+pub mod read;
+
+pub use file::{Found, Prepared, Store, FILE, LAST};
+pub use form::{Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
+pub use lay::{changes, lay, Change, Dropped, Laid, HISTORY_ROWS, KEPT_ROWS};
+pub use read::{Fault, Reason};
