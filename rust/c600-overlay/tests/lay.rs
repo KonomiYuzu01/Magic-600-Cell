@@ -227,7 +227,7 @@ fn a_conflict_drops_its_binding_alone() {
         dropped(&after),
         [
             ("keymap[1]", "conflict"),
-            ("keymap[2]", "conflict"),
+            ("keymap[2]", "duplicate"),
             ("keymap[4]", "conflict"),
             ("keymap[5]", "unknown-key"),
             ("keymap[6]", "unknown-key"),
@@ -242,6 +242,37 @@ fn a_conflict_drops_its_binding_alone() {
     assert!(routed(&after, "F6").is_empty());
 }
 
+/// A place holds one entry. With two in the file the one that fits first counts, or the first when none fits, and it
+/// keeps its own reason; every other is told as a duplicate, with what is wrong with it besides.
+#[test]
+fn one_entry_counts_for_a_place_and_the_others_are_duplicates() {
+    let overlay = Overlay {
+        keymap: vec![
+            bound("F8", "global", "macro.run"),
+            bound("F8", "global", "help.open"),
+            bound("F8", "global", "help.open"),
+            bound("F7", "global", "macro.run"),
+            bound("F7", "global", "macro.run"),
+            bound("F8", "editor", "help.open"),
+        ],
+        ..Overlay::default()
+    };
+    let after = lay(&product(), &overlay);
+    assert_eq!(
+        dropped(&after),
+        [
+            ("keymap[0]", "duplicate"),
+            ("keymap[2]", "duplicate"),
+            ("keymap[3]", "unknown-row"),
+            ("keymap[4]", "duplicate"),
+        ]
+    );
+    let message = |i: usize| after.dropped[i].message.as_str();
+    assert_eq!(message(0), "F8 is bound twice in global; this binding does not hold: there is no command macro.run");
+    assert_eq!(message(1), "F8 is bound twice in global; the first binding holds");
+    assert_eq!(message(3), "F7 is bound twice in global; the first binding counts");
+    assert_eq!(after.keymap, [overlay.keymap[1].clone(), overlay.keymap[5].clone()]);
+}
 #[test]
 fn registered_tool_bindings_drop_only_the_conflicting_overlay_binding() {
     let mut product = product();

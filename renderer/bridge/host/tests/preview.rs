@@ -147,6 +147,16 @@ fn read_text(
     }
 }
 
+/// The same arguments in the session of `revision`: two sessions never share a name, and all else has to be equal.
+fn in_session(args: &Value, revision: &Value) -> Value {
+    let name =
+        |revision: &Value| revision.get("session").and_then(Value::as_str).expect("the revision's session").to_owned();
+    let own = name(args.get("revision").expect("the arguments' revision"));
+    assert_ne!(own, name(revision), "two sessions share a name");
+    let text = args.canonical().replace(&own, &name(revision));
+    json::parse(text.as_bytes()).unwrap()
+}
+
 /// A folder no other test of this process uses. The tests run on parallel threads and all open a `control` session
 /// in their folder, and two of them can read the same clock tick (Windows counts in 100 ns), so a counter keeps their
 /// folders apart.
@@ -257,8 +267,9 @@ fn three_letters_preview_the_same_prefixes_as_the_menu_row() {
         assert_ne!(m6h_preview_prefix_moved(run.host, id, 1, actual.as_mut_ptr(), actual.len() as u32), M6H_OK);
         let row = b"jumble.twist.menu";
         for (step, expected) in control.committed().iter().enumerate() {
+            let expected = in_session(expected, &layer_revision);
             run.ok(m6h_preview_args(run.host, second, step as u32));
-            assert_eq!(&run.answer(), expected, "the preview's arguments differ from Turns::twist_letter");
+            assert_eq!(run.answer(), expected, "the preview's arguments differ from Turns::twist_letter");
             if step == 0 {
                 assert_eq!(run.answer().get("revision"), Some(&layer_revision), "the preview's layer revision");
             }

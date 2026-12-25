@@ -42,13 +42,16 @@ use c600_module::{
     resolve, Binding, CheckReference, Entry, Files, Identity, Manifest, Modules, Refusal, FULL_MODEL_ID,
 };
 use c600_run::boundary::Store;
-use c600_run::interp::NoHost;
 use c600_run::meter::Amounts;
 use c600_run::provenance::{Author, Profile};
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
 use c600_tools::modules::{run_bound_in_process, ModuleRun};
 use c600_tools::process::{stage_name, Cause, ProcessHost, Stopped, IN_PROCESS, PROCESS};
+
+pub mod customisation;
+
+use customisation::Collector;
 
 /// The version of this C interface. The shell refuses a library that answers another.
 pub const M6E_ABI_VERSION: u32 = 1;
@@ -175,9 +178,10 @@ impl Drop for Worker {
 /// The end of a run: its record's fields, or its stop code and account.
 type Ended = Result<Json, (String, String)>;
 
-/// Runs a bound entry with no host row (the engine host grants nothing) and no argument.
+/// Runs a bound entry with no host row (the engine host grants nothing and only keeps the changes the run stages, see
+/// [`customisation`]) and no argument.
 fn execute(binding: &Binding, run: &ModuleRun, process: Option<&mut ProcessHost>) -> Ended {
-    let (mut engine, mut store) = (NoHost, Store::default());
+    let (mut engine, mut store) = (Collector::default(), Store::default());
     let (route, ended) = match process {
         Some(host) => (PROCESS, host.run_bound(binding, run, &mut engine, &mut store)),
         None => (IN_PROCESS, run_bound_in_process(binding, run, &mut engine, &mut store)),
@@ -188,18 +192,21 @@ fn execute(binding: &Binding, run: &ModuleRun, process: Option<&mut ProcessHost>
         let code = ran.summary.code.unwrap_or(RUNTIME_LOST);
         return Err((code.to_owned(), format!("the run ended {:?} with no output", ran.summary.outcome)));
     };
+    let staged = engine.finish(binding, &output)?;
     let word = match &ran.value {
         Some(Value::Word(letters)) => Some(letters.to_vec()),
         _ => word_of(&output),
     };
     let word = word.map_or(Json::Null, |w| Json::Array(w.into_iter().map(|l| Json::Int(i64::from(l))).collect()));
-    Ok(json::object([
-        ("host", text(route)),
-        ("closure", digest(&bound.closure)),
-        ("source", digest(&bound.source)),
-        ("output", text(String::from_utf8_lossy(&output))),
-        ("word", word),
-    ]))
+    let mut fields = BTreeMap::from([
+        ("host".to_owned(), text(route)),
+        ("closure".to_owned(), digest(&bound.closure)),
+        ("source".to_owned(), digest(&bound.source)),
+        ("output".to_owned(), text(String::from_utf8_lossy(&output))),
+        ("word".to_owned(), word),
+    ]);
+    fields.extend(staged.map(|staged| ("customisation".to_owned(), staged)));
+    Ok(Json::Object(fields))
 }
 
 /// The letters of a run's canonical output when it is a word (`[1,-2,3]`), as `c600_run::encode` writes one.
@@ -219,8 +226,8 @@ fn stopped(stopped: Stopped) -> (String, String) {
     }
 }
 
-/// A run's record: `{"job", "status": "completed", "host", "closure", "source", "output", "word"}` or
-/// `{"job", "status": "refused", "code", "detail"}`.
+/// A run's record: `{"job", "status": "completed", "host", "closure", "source", "output", "word"}`, with `customisation`
+/// when the run staged changes ([`Collector::finish`]), or `{"job", "status": "refused", "code", "detail"}`.
 fn record(job: i64, ended: Ended) -> Json {
     let mut fields = match ended {
         Ok(Json::Object(fields)) => fields,
@@ -839,9 +846,10 @@ pub unsafe extern "C" fn m6e_run(
 /// Reads the run `ticket`: `*out_status` gets [`M6E_RUN_PENDING`], [`M6E_RUN_COMPLETED`] or [`M6E_RUN_REFUSED`], and
 /// [`m6e_answer`] the run's record: `null` while it runs; `{"job", "status": "completed", "host", "closure",
 /// "source", "output", "word"}` (the route, `in-process` or `process`; the bound version's closure and source digests
-/// in hex; the canonical output; the letters of a returned word or null); or `{"job", "status": "refused", "code",
-/// "detail"}`. The host takes `output` as the job's value and `code` with `detail` as its error. A handle keeps the
-/// newest [`RECORDS`] records; an unknown or dropped ticket answers [`M6E_E_INVALID_ARGUMENT`].
+/// in hex; the canonical output; the letters of a returned word or null), with `customisation` when the run staged
+/// changes ([`customisation`]); or `{"job", "status": "refused", "code", "detail"}`. The host takes `output` as the
+/// job's value and `code` with `detail` as its error. A handle keeps the newest [`RECORDS`] records; an unknown or
+/// dropped ticket answers [`M6E_E_INVALID_ARGUMENT`].
 ///
 /// # Safety
 ///
