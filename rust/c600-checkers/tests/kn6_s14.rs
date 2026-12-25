@@ -21,12 +21,14 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use c600_checkers::archive::{self, s14};
 use c600_checkers::gate::Fixture;
 use c600_checkers::{codes, CheckReport, CheckerKind, Verdict};
 use c600_kernel::json::Value;
+use c600_kernel::parallel;
 
 use common::*;
 
@@ -44,9 +46,15 @@ fn record(name: &str) -> Vec<u8> {
     read(&format!("{S14}/{name}"))
 }
 
-/// The stage 13 table with this state digest, through `results/sources.json`.
+/// The stage 13 table with this state digest, through `results/sources.json`, verified and cached once per digest.
 fn table(digest: &str) -> Vec<u8> {
-    let sources = parse(&record("sources.json"));
+    static SOURCES: OnceLock<Value> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<BTreeMap<String, Vec<u8>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(bytes) = cache.lock().unwrap().get(digest) {
+        return bytes.clone();
+    }
+    let sources = SOURCES.get_or_init(|| parse(&record("sources.json")));
     let entry = sources
         .as_array()
         .unwrap()
@@ -56,6 +64,7 @@ fn table(digest: &str) -> Vec<u8> {
     let path = entry.get("table").and_then(Value::as_str).unwrap();
     let bytes = read(path);
     assert_eq!(sha(&bytes), entry.get("table_sha256").and_then(Value::as_str).unwrap(), "{path}");
+    cache.lock().unwrap().insert(digest.to_owned(), bytes.clone());
     bytes
 }
 
@@ -109,47 +118,69 @@ fn archive_fixture(
 
 #[test]
 fn ct_lb5_01_t3p_w3_w5_and_scan_certificates_pass() {
-    for name in ["s7304-w3-certificate.json", "s7304-w5-certificate.json"] {
-        assert_pass(&check_with(T3P, name, S7304_END, &[]), name);
-    }
+    let mut jobs: Vec<(String, &str, bool)> = vec![
+        ("s7304-w3-certificate.json".into(), S7304_END, false),
+        ("s7304-w5-certificate.json".into(), S7304_END, false),
+    ];
     for (seed, digest) in ENDS {
-        let name = format!("{seed}-t3p-scan.certificate.json");
-        let report = check_with(T3P, &name, digest, &[]);
-        assert_pass(&report, &name);
-        assert_eq!(report.checker.id, "s14.t3p");
+        jobs.push((format!("{seed}-t3p-scan.certificate.json"), digest, true));
+    }
+    for result in parallel::map(jobs.len(), |k| {
+        let (name, digest, check_id) = &jobs[k];
+        let report = check_with(T3P, name, digest, &[]);
+        assert_pass(&report, name);
+        if *check_id {
+            assert_eq!(report.checker.id, "s14.t3p");
+        }
+    }) {
+        parallel::taken(result);
     }
 }
 
 #[test]
 fn ct_lb5_01_t3p_checks_match_their_records() {
-    for (check, certificate) in [
+    let pairs = [
         ("s7304-t3p-check-w3.json", "s7304-w3-certificate.json"),
         ("s7304-t3p-check-w5.json", "s7304-w5-certificate.json"),
-    ] {
-        let cert = record(certificate);
-        let report = check_with(T3P, check, S7304_END, &[("certificate", &cert)]);
-        assert_pass(&report, check);
-        // Every stated number was compared: the trace names the per-helper and replay claims.
-        for claim in ["rounds[0].helpers[0].f", "rounds[0].replay[0].digest", "rounds[0].d0", "digest_after"] {
-            assert!(report.trace.iter().any(|s| s.claim == claim && s.held), "{check}: {claim}");
+    ];
+    for result in parallel::map(5, |k| match k {
+        0 | 1 => {
+            let (check, certificate) = pairs[k];
+            let cert = record(certificate);
+            let report = check_with(T3P, check, S7304_END, &[("certificate", &cert)]);
+            assert_pass(&report, check);
+            // Every stated number was compared: the trace names the per-helper and replay claims.
+            for claim in ["rounds[0].helpers[0].f", "rounds[0].replay[0].digest", "rounds[0].d0", "digest_after"] {
+                assert!(report.trace.iter().any(|s| s.claim == claim && s.held), "{check}: {claim}");
+            }
         }
-        // Without the certificate the check record stands on its own.
-        assert_pass(&check_with(T3P, check, S7304_END, &[]), check);
+        2 | 3 => {
+            let (check, _) = pairs[k - 2];
+            // Without the certificate the check record stands on its own.
+            assert_pass(&check_with(T3P, check, S7304_END, &[]), check);
+        }
+        _ => {
+            // A check record against another certificate fails.
+            let other = record("s7304-w5-certificate.json");
+            let report = check_with(T3P, "s7304-t3p-check-w3.json", S7304_END, &[("certificate", &other)]);
+            assert!(report.verdict.is_fail(), "{:?}", report.verdict);
+        }
+    }) {
+        parallel::taken(result);
     }
-    // A check record against another certificate fails.
-    let other = record("s7304-w5-certificate.json");
-    let report = check_with(T3P, "s7304-t3p-check-w3.json", S7304_END, &[("certificate", &other)]);
-    assert!(report.verdict.is_fail(), "{:?}", report.verdict);
 }
 
 #[test]
 fn ct_lb5_01_t3p_chains_reproduce_rounds_and_word() {
-    for (seed, digest) in ENDS {
+    for result in parallel::map(ENDS.len(), |k| {
+        let (seed, digest) = ENDS[k];
         let name = format!("{seed}-t3p-chain.json");
         let report = check_with(T3P, &name, digest, &[]);
         assert_pass(&report, &name);
         let scope = report.trace.iter().find(|s| s.claim == "scope").expect("the chain's scope is traced");
         assert!(scope.computed.contains("14/finite_search"));
+    }) {
+        parallel::taken(result);
     }
 }
 
@@ -228,13 +259,19 @@ fn ct_lb5_01_t3p_changed_helpers_precedence_or_start_fail() {
     let other = w3_with(|d| {
         round_mut(d).insert("helpers".into(), Value::Array(vec![letter(344, 9), letter(451, 43)]));
     });
-    assert!(run(T3P, &other, &inputs).complete());
-    for (what, bytes) in cases {
-        let report = run(T3P, &bytes, &inputs);
-        assert!(report.verdict.is_fail(), "{what}: {:?}", report.verdict);
-        if what == "start digest" {
-            assert_eq!(report.verdict.code(), Some(codes::START_TABLE_MISMATCH), "{what}");
+    for result in parallel::map(cases.len() + 1, |k| {
+        if k == 0 {
+            assert!(run(T3P, &other, &inputs).complete());
+        } else {
+            let (what, bytes) = &cases[k - 1];
+            let report = run(T3P, bytes, &inputs);
+            assert!(report.verdict.is_fail(), "{what}: {:?}", report.verdict);
+            if *what == "start digest" {
+                assert_eq!(report.verdict.code(), Some(codes::START_TABLE_MISMATCH), "{what}");
+            }
         }
+    }) {
+        parallel::taken(result);
     }
     // A changed precedence: a check record stating an edge the images do not give, or an order that is not one. No
     // stored round of the stage has a precedence edge (W3, W5 and every chain round: their digraphs are empty, and the
@@ -277,7 +314,8 @@ fn ct_lb5_01_literal_rows_keep_their_chronological_observables() {
     names.push(("s7304-peel-522-replay.json".into(), S7304_END));
     names.push(("s7304-w5-replay.json".into(), S7304_END));
     names.push(("s7307-516-14-replay.json".into(), ENDS[5].1));
-    for (name, digest) in &names {
+    for result in parallel::map(names.len(), |i| {
+        let (name, digest) = &names[i];
         let report = check_with(LITERAL, name, digest, &[]);
         assert_pass(&report, name);
         let rows = parse(&record(name)).get("rows").and_then(Value::as_array).unwrap().len();
@@ -285,6 +323,8 @@ fn ct_lb5_01_literal_rows_keep_their_chronological_observables() {
         for k in 0..rows {
             assert!(report.trace.iter().any(|s| s.claim == format!("rows[{k}].digest") && s.held), "{name}: row {k}");
         }
+    }) {
+        parallel::taken(result);
     }
     // Rows out of chronological order fail: the W5 replay with its two middle rows swapped.
     let mut doc = parse(&record("s7304-w5-replay.json"));
