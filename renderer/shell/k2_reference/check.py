@@ -19,11 +19,13 @@ name, an `act` that no command row names, or a `type` of an operand's text. An a
 A UserActionToken is never written: the solver's act makes it (as the layer's own check of names leaves it out).
 `expect` holds the outcome, the state after the step, and for each history its undo and its redo target after the step.
 The checker plays the histories by the command's undo class and compares; a rollback names its entry with `to`. The start's
-`moves` name every entry that is prepared. A session with `opened_by` begins at that step, and its `moves` are what it holds
-right after it. `answer` is the solver's to a confirmation. `mark` is the benchmark text's: ok, S (engine code without its
-route), R (a table row without code), D (a draft row), 0 (no row), - (the text gives none); `needs` is the package that
-brings what is missing, and `awaits` says that a result is one that P4 has yet to bring. `disagrees` says by field where the
-text and the source differ; the text is kept, and only that field's check is left out.
+`moves` name every entry that is prepared. A session with `opened_by` is a practice copy that begins at that step, and its
+`moves` are what it holds right after it; until the way back the solve is suspended. `orbit_not` is an orbit that must not be
+the working one at the start; the player checks it before the first command. `answer` is the solver's to a confirmation.
+`mark` is the benchmark text's: ok, S (engine code without its route), R (a table row without code), D (a draft row), 0 (no
+row), - (the text gives none); `needs` is the package that brings what is missing, and `awaits` says that a result is one
+that P4 has yet to bring. `disagrees` says by field where the text and the source differ; the text is kept, and only that
+field's check is left out.
 
     python -B renderer/shell/k2_reference/check.py
 
@@ -110,10 +112,11 @@ LIVES = {
 # (rust/c600-command/tests/settle.rs).
 SPARED = ("KN5:busy.preview_settling",)
 # The steps whose confirmation the benchmark is about: each script has them, with these commands.
-CONFIRMED = (("B3", "2a", "orbit.switch"), ("B3", "2b", "orbit.switch"), ("B6", "1", "session.practice"))
-# A switch of the working orbit asks only when it would unset a role (package P0, R1), whatever the table's gate says. These
-# commands set one. No script takes a role back by an undo, so none is followed there.
+CONFIRMED = (("B3", "2a", "orbit.switch"), ("B3", "2b", "orbit.switch"), ("B6", "1", "session.practice"),
+             ("B6", "6", "session.practice"))
+# The commands that set a role of the working orbit. No script takes a role back by an undo, so none is followed there.
 ROLES = ("target.current.set", "buffer.assign")
+RAIL = "the orbit rail"
 DISAGREEING = ("answer", "key", "undo")
 # The layout history's own two rows are commits that change no state; exploration does not pause them.
 LAYOUT_ROWS = ("layout.undo", "layout.redo")
@@ -122,6 +125,7 @@ PROGRAM = {
     "hint": ("ActionHint",), "revision": ("RevisionRef",), "snapshot": ("StateRef",),
     "chunk": ("PositiveNat", "PositiveNat<letters>"), "fields": ("Set<PrefixField>",), "session": ("SessionRef",),
     "present state": ("FixtureRef",), "practice session": ("PracticeSessionRef",), "focus": ("TermOrCommandId",),
+    "practice fixture": ("FixtureRef",), "suspended solve": ("PracticeSessionRef",),
     "new view": ("ViewId",),
 }
 FREE = ("DisplayRotation", "DisplayScale", "DensityPresetId")
@@ -146,7 +150,7 @@ SEEN = {
     "M3": "a2f7a11f362a66c7609ee9ff8ba73af5c8df95b6ab7b0f5232a27b1a970d97b8",
     "M4": "39f6a5321dfb4e6e84ff812b25e811daa2503c26d5acd8c7d16e8a5c93f6cdb0",
     "M5": "496834d1159708e0bd97e7cf7c5dd1eb2a72c58c577bab2eab317fd8b78f504d",
-    "M6": "f8b2f056ef118944b9081d9cbe8316e06947af60fdd42abb38a4aceb8c748dbd",
+    "M6": "7eeb75f01c422973d18cd423529b21c6db6beb93e85dbc0eb32551fb44cd8804",
     "M7": "ea8971b00b1ffc84f24a652308376c228f81e295e4812e827679413e09641b5d",
     "M8": "148c7a91a32f2acf8b7d0b0f09555b5f1d0839177b48c46956e23497bfdfd261",
     "M9": "48cd970629f6de9c46e10ec0be3bea14b6221487cfb1baf767e64a614049a2f1",
@@ -199,7 +203,8 @@ def form(ty: str, value: object) -> bool:
     if limit or ty == "Nat":
         return type(value) is int and 0 <= value and (not limit or value < limit)
     if ty == "JournalEntry":  # rust/c600-command/src/journal.rs, event_order
-        return isinstance(value, str) and re.fullmatch(r"e(0|[1-9][0-9]*)", value) is not None
+        order = re.fullmatch(r"e(0|[1-9][0-9]{0,19})", value) if isinstance(value, str) else None
+        return order is not None and int(order[1]) < 2**64
     if ty == "SetupRow":
         return setup_row(value) is not None
     if ty == "WordRef":
@@ -382,9 +387,14 @@ class Script:
             name: {"state": start["state"], "moves": [(entry, None) for entry in start["moves"]], "moves redo": [],
                    "layout": [(entry, None) for entry in start["layout"]], "layout redo": [], "exploring": False}
             for name, start in doc["start"]["sessions"].items()}
-        # The step that opens a session, None once it is open or for one that the start state holds.
-        self.opener = {name: start.get("opened_by") for name, start in doc["start"]["sessions"].items()}
-        self.roles: set[str] = set()  # the sessions where a role is set
+        # The sessions where nothing can be done now, with the reason; the open practice copy with the solve that it suspended;
+        # and the session of the last completed step.
+        self.shut = {name: "is not open" for name, start in doc["start"]["sessions"].items() if "opened_by" in start}
+        self.copy: tuple[str, str] | None = None
+        self.at = next(iter(self.sessions))
+        # For each session its working orbit, None for the one of the start, and the roles that each orbit keeps.
+        self.orbit: dict[str, int | None] = dict.fromkeys(self.sessions)
+        self.roles: dict[str, dict[int | None, set[str]]] = {name: {} for name in self.sessions}
 
     def check(self) -> list[str]:
         name = self.doc.get("id")
@@ -555,14 +565,23 @@ class Script:
         named = [spec["from"].split(".")[0] for spec in arguments.values() if isinstance(spec, dict) and "from" in spec]
         if outcome(step) == "refused" and step["expect"].get("code") not in SPARED:
             self.end("its use was refused", lambda result, _, maker: maker in PREVIEWS and result.split(".")[0] in named)
-        if outcome(step) != "done":
+        if outcome(step) != "done" or here not in self.sessions:
             return
-        if command == "session.practice":
-            self.opener[here] = None
+        if command == "session.practice" and self.copy is None:
+            self.copy = here, self.at
+            self.shut.pop(here, None)
+            self.shut[self.at] = "is suspended"
+        elif command == "session.practice":
+            copy, solve = self.copy
+            self.copy = None
+            self.shut.pop(solve, None)
+            self.shut[copy] = "is not open"
+        self.at = here
         if command in ROLES:
-            self.roles.add(here)
+            role = self.known(arguments.get("role")) or "target"
+            self.roles[here].setdefault(self.orbit[here], set()).add(role)
         elif command == "orbit.switch":
-            self.roles.discard(here)
+            self.orbit[here] = self.known(arguments.get("orbit"))
         if "type" in step:
             self.typed.append(str(self.operands.get(step["type"], {}).get("value")))
         if command == "operation.preview.cancel":
@@ -610,7 +629,11 @@ class Script:
         if "undo" in step and "undo" not in disagrees:
             errors.append("a step states an undo class for a draft row, or says how it disagrees with the table")
         gate = "confirm" in row["gates"]
-        due = self.where(step) in self.roles if command == "orbit.switch" else gate
+        due = gate
+        if command == "orbit.switch":
+            due, to = self.unsets(step), self.known(step.get("arguments", {}).get("orbit"))
+            if self.orbit.get(self.where(step)) is None and to != self.start(step).get("orbit_not"):
+                errors.append("the start does not say that its working orbit is another one")
         if due != gate and "answer" not in disagrees:
             errors.append(f"{command}: the table's confirm gate and the text differ, and the step does not say so")
         if outcome(step) != "refused" and due != (step.get("answer") is not None):
@@ -618,6 +641,19 @@ class Script:
                           "no confirmation is due, and the step answers one")
         arguments = {name: NARROWER.get((command, name), ty) for name, ty in row["arguments"].items() if ty != "UserActionToken"}
         return row | {"undo": step.get("undo", row["undo"])}, arguments, errors
+
+    def start(self, step: dict) -> dict:
+        """What the start state says of the step's session."""
+        return self.doc["start"]["sessions"].get(self.where(step), {})
+
+    def unsets(self, step: dict) -> bool:
+        """Whether the product asks before this switch of the working orbit: one to another orbit, made on the rail, that would
+        leave a role unset which is set now. The host has no such row yet, so the condition is the shell's: `UnsetBy` in
+        tools/looklab/app/Chrome/Model/Solving.cs, line 299, which `Choose` in Chrome/Ui/OrbitRail.cs, line 74, asks by. A
+        switch that is typed is not asked."""
+        now, to = self.orbit.get(self.where(step)), self.known(step.get("arguments", {}).get("orbit"))
+        kept = self.roles.get(self.where(step), {})
+        return step.get("on") == RAIL and to != now and bool(kept.get(now, set()) - kept.get(to, set()))
 
     def missing(self, step: dict, arguments: dict) -> list[str]:
         omits = step.get("omits", [])
@@ -696,18 +732,35 @@ class Script:
         session = self.sessions.get(self.where(step))
         if session is None:
             return [f"unknown session {step['in']!r}"]
-        opener = self.opener[self.where(step)]
-        if step.get("command") == "session.practice":
-            if opener != step.get("id"):
-                return ["session.practice opens a session whose start names this step"]
-        elif opener is not None:
-            return [f"the session {self.where(step)!r} is not open"]
+        here = self.where(step)
+        if step.get("command") == "session.practice" and expect["outcome"] == "done":
+            wrong = self.practice(step)
+        else:
+            wrong = f"the session {here!r} {self.shut[here]}" if here in self.shut else None
+        if wrong:
+            return [wrong]
         errors = self.play(session, step, row) if row and expect["outcome"] == "done" else []
         after = {"state": session["state"]} | {
             name: [session[name][-1][0] if session[name] else None, session[f"{name} redo"][-1][0] if session[f"{name} redo"] else None]
             for name in ("moves", "layout")}
         return errors + [f"expects {name} {expect[name]}, but the steps so far leave {now}" for name, now in after.items()
                          if expect[name] != now]
+
+    def practice(self, step: dict) -> str | None:
+        """What is wrong with a completed session.practice. It opens a practice copy beside the session of the last step; while
+        one is open it goes back to the solve that the copy suspended, by the two names that the host's status gives under
+        `practice` (`leave` in renderer/bridge/host/src/lifecycle.rs). The solve rested, so its histories are as they were."""
+        given = {name: spec.get("program") for name, spec in step.get("arguments", {}).items()}
+        if self.copy is None:
+            if self.start(step).get("opened_by") != step.get("id"):
+                return "session.practice opens a session whose start names this step"
+            if given != {"fixture": "present state", "session": "practice session"}:
+                return "an opening names the present state and a new practice session"
+        elif self.where(step) != self.copy[1]:
+            return f"the way back leads to {self.copy[1]!r}"
+        elif given != {"fixture": "practice fixture", "session": "suspended solve"}:
+            return "the way back names the suspended solve and the practice fixture"
+        return None
 
     def play(self, session: dict, step: dict, row: dict) -> list[str]:
         """Plays a completed command on its session. An entry is (name, (state before, state after)); an entry of the start
@@ -717,7 +770,7 @@ class Script:
             session["exploring"] = self.known(step.get("arguments", {}).get("on")) is not False
             return []
         if command == "session.practice":
-            return []  # its entry is the first one of the session that it opens, below the prepared turns
+            return []  # an opening's entry is the copy's first one, below the prepared turns; the way back leaves the solve's alone
         if session["exploring"] and row["kind"] == "commit" and command not in LAYOUT_ROWS:
             return ["commits are paused while exploration is on"]
         history = "layout" if row["undo"] == "layout" else "moves"
@@ -822,7 +875,7 @@ def patterns(name: str, value: object, ty: str = "") -> list[str]:
             found.append(rf"(?i)\b{angles()[value]}[\s-]*(?:degrees?\b|deg\b|\u00b0)")
         return found
     if isinstance(value, list) and all(isinstance(item, int) for item in value):
-        numbers = r"\s*(?:,|and|then|\s)\s*".join(str(item) for item in value)
+        numbers = r"\s*(?:,|and|then|\s)\s*".join(rf"\+?{item}" if item > 0 else str(item) for item in value)
         return [rf"(?i)(?:\[\s*|\b(?:{nouns}|word|letter|move|turn|twist)s?{JOIN}){numbers}(?!\w)"]
     if isinstance(value, (list, dict)):
         return [found for item in (value.values() if isinstance(value, dict) else value) for found in patterns(name, item)]

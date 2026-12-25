@@ -4,9 +4,9 @@
  "task": "M3",
  "title": "A protected Home block with a guarded star",
  "start": {
-  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. The three saves and the lock are entries before that commit. Nothing is selected and no role is set: P5 brings the first command that stores a role, so step 1b sets one.",
+  "text": "Solved, then one prepared commit: the inverse of a certified star on orbit O33, with the certified buffers A and B and a non-buffer target X whose setup path is not empty and not its own inverse. The piece of X then lies at B and one star brings it home. Z is a Home member that the star does not touch. One earlier orbit P is locked. The library holds three macros with neutral names: the relocated O33 seed, its inverse, and a seed of another orbit. The three saves and the lock are entries before that commit. Nothing is selected and no role is set: P5 brings the first command that stores a role, so step 1b sets one. Precondition: the working orbit is another one than orbit 33. No stored command sets it, so the player checks it before step 1 and stops if it does not hold.",
   "sessions": {
-   "solve": {"state": "prepared", "moves": ["save 1", "save 2", "save 3", "lock", "prepared"], "layout": []}
+   "solve": {"state": "prepared", "orbit_not": 33, "moves": ["save 1", "save 2", "save 3", "lock", "prepared"], "layout": []}
   }
  },
  "twin": "Undoing the prepared commit. The state is solved and no work was done (caught by G3).",
@@ -32,7 +32,7 @@
     "state": "prepared",
     "moves": ["prepared", null],
     "layout": [null, null],
-    "check": ["G1 holds before anything else is done."]
+    "check": ["G1 holds before anything else is done.", "The working orbit is not orbit 33 (the start's precondition)."]
    }
   },
   {
@@ -69,6 +69,7 @@
   {
    "id": "2a",
    "command": "orbit.switch",
+   "on": "the orbit rail",
    "mark": "R",
    "needs": "P5",
    "arguments": {"orbit": {"operand": "orbit"}},
@@ -87,6 +88,7 @@
   {
    "id": "2b",
    "command": "orbit.switch",
+   "on": "the orbit rail",
    "mark": "R",
    "needs": "P5",
    "arguments": {"orbit": {"operand": "orbit"}},

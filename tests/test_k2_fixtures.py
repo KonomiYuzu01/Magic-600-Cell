@@ -94,6 +94,13 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(moves["practice"]["moves"], ["opening", *moves["solve"]["moves"]])
         self.assertEqual(len(copied["committed"]), self.records["M6"]["history"])
 
+    def test_the_solver_of_the_practice_task_is_told_both_boundaries(self):
+        prompt = check.marked((check.HERE / "solver_prompt.md").read_text(encoding="utf-8"), "prompt")
+        task = next(task for task in TASKS["tasks"] if task["id"] == "M6")
+        sent = prompt.replace("{brief}", check.solver_view(task)["brief"]).replace("{n}", str(self.records["M6"]["history"]))
+        self.assertIn("The first 3 move history entries are the starting\nposition", sent)
+        self.assertIn("In the practice copy, every move history entry that is there right after it opens stays.", sent)
+
     def test_the_earlier_entry_is_a_name_of_the_journal(self):
         record = self.records["M11"]
         first, *_, last = record["prepared"]
@@ -150,11 +157,11 @@ class Fixtures(unittest.TestCase):
         self.assertEqual(record["operands"]["S"], "macro/second")
         self.assertEqual([row["name"] for row in record["library"]], ["first", "second", "third"])
         for said in ("use second", "the macro 'Second'", "setup 32", "setup letter 32", "the setup is [32]", "Prepare -32",
-                     "Cleanup: 32", "node 2"):
+                     "Cleanup: 32", "node 2", "setup +32", "setup letter +32", "the setup is [+32]", "Cleanup: +32"):
             planted = copy.deepcopy(record)
             planted["named"]["a hint"] = said
             self.assertTrue(fixtures.leaks(BY_TASK["M3"], planted), said)
-        for said in ("the first of them", "a third place", "seconds", "setup 320", "32 places"):
+        for said in ("the first of them", "a third place", "seconds", "setup 320", "32 places", "setup +320", "+32 places"):
             planted = copy.deepcopy(record)
             planted["named"]["a hint"] = said
             self.assertEqual(fixtures.leaks(BY_TASK["M3"], planted), [], said)

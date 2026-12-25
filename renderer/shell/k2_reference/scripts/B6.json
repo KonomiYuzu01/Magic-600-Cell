@@ -193,17 +193,22 @@
   },
   {
    "id": "6",
-   "act": "go back to the original session",
-   "mark": "-",
+   "command": "session.practice",
+   "mark": "R",
    "needs": "P2",
+   "arguments": {"fixture": {"program": "practice fixture"}, "session": {"program": "suspended solve"}},
+   "answer": "confirm",
    "expect": {
     "outcome": "done",
     "state": "o0",
     "moves": ["prepared", null],
     "layout": [null, null],
-    "check": ["Digest and histories are unchanged."]
+    "check": [
+     "A confirmation appears.",
+     "The original session is open again; its digest and both histories are as they were before step 1."
+    ]
    },
-   "note": "The text names no command and gives no mark; P2 brings the second session."
+   "note": "The text says only to go back. The row that opened the copy does it, with the solve and the fixture that the host's status names under practice."
   }
  ],
  "companions": [

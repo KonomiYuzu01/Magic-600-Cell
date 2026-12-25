@@ -283,15 +283,36 @@ class Checker(unittest.TestCase):
         self.refuses("B3", renumbered, "B3 step 2b: the text's step with orbit.switch is missing")
 
     def test_a_switch_asks_only_while_it_would_unset_a_role(self):
-        # K2F-03: no command on main stores a role, so M3 starts without one, and a switch has nothing to ask about.
+        # K2F-03 and K2F-11: the product compares the roles of the working orbit with those that the other orbit kept (UnsetBy).
+        due, none = "a confirmation is due, and the step has no answer to it", "no confirmation is due, and the step answers one"
+
         def unnamed(script):
             script["steps"].remove(step(script, "1b"))
-        self.refuses("B3", unnamed, "B3 step 2a: no confirmation is due, and the step answers one")
-        # The cancelled switch keeps the role and the confirmed one unsets it.
-        self.refuses("B3", lambda script: put(script, "2b", "2c", "2b", expect={"moves": ["orbit again", None]}),
-                     "B3 step 2c: no confirmation is due, and the step answers one")
-        self.refuses("B3", lambda script: put(script, "3a", "3a2", "2b", expect={"moves": ["orbit again", None]}, answer=None),
-                     "B3 step 3a2: a confirmation is due, and the step has no answer to it")
+        self.refuses("B3", unnamed, f"B3 step 2a: {none}")
+
+        def switched(*orbits, after="3b", last=None):
+            """The script with switches to `orbits` after a step; the last one answers `last`, the others confirm if they are asked."""
+            def change(script):
+                script["operands"]["other"] = {"type": "OrbitId", "given_by": "brief", "value": 6}
+                for n, (orbit, answer) in enumerate(orbits):
+                    put(script, after if not n else f"3b{n}", f"3b{n + 1}", "2b", expect={"moves": [f"orbit {n}", None]}, answer=answer,
+                        arguments={"orbit": {"operand": orbit}})
+            return change
+        # The same orbit again: nothing to lose, whatever its roles are.
+        self.assertFalse([error for error in broken("B3", switched(("orbit", None))) if "confirmation" in error])
+        self.refuses("B3", switched(("orbit", "confirm")), f"B3 step 3b1: {none}")
+        # Another orbit with no roles: the two buffers would be unset. The way back keeps them, and has none to lose.
+        self.refuses("B3", switched(("other", None)), f"B3 step 3b1: {due}")
+        self.assertFalse([error for error in broken("B3", switched(("other", "confirm"), ("orbit", None))) if "confirmation" in error])
+        self.refuses("B3", switched(("other", "confirm"), ("orbit", "confirm")), f"B3 step 3b2: {none}")
+        self.refuses("B3", lambda script: step(script, "2b").update({"in": "nowhere"}), "B3 step 2b: unknown session 'nowhere'")
+        # The rail asks; the typed forms of the row do not (OrbitRail.cs).
+        self.refuses("B3", lambda script: step(script, "2b").update(on="the palette"), f"B3 step 2b: {none}")
+        # Whether the first switch is one to another orbit is a precondition of the start, which the player checks.
+        self.assertEqual(BY_ID["B3"]["start"]["sessions"]["solve"]["orbit_not"], BY_ID["B3"]["operands"]["orbit"]["value"])
+        self.assertTrue(any("working orbit is not orbit 33" in line for line in step(BY_ID["B3"], "0")["expect"]["check"]))
+        self.refuses("B3", lambda script: script["start"]["sessions"]["solve"].pop("orbit_not"),
+                     "B3 step 2a: the start does not say that its working orbit is another one")
 
     def test_a_practice_copy_is_there_from_its_opening_on(self):
         # K2F-01: the opening asks, it is an entry of its own, and all that the copy holds right after it is prepared.
@@ -307,6 +328,27 @@ class Checker(unittest.TestCase):
                      "B6 step 0b: the session 'practice' is not open")
         self.refuses("B6", lambda script: script["start"]["sessions"]["practice"].update(opened_by="2a"),
                      "B6 step 1: session.practice opens a session whose start names this step")
+
+    def test_the_way_back_from_practice_is_a_confirmed_action(self):
+        # K2F-10: the same row goes back, bound to the solve that it suspended and to the copy's fixture (`leave` in lifecycle.rs).
+        back = step(BY_ID["B6"], "6")
+        self.assertEqual((back["command"], back["answer"], back.get("in", "solve")), ("session.practice", "confirm", "solve"))
+        self.assertEqual(back["arguments"], {"fixture": {"program": "practice fixture"}, "session": {"program": "suspended solve"}})
+        self.refuses("B6", lambda script: step(script, "6").pop("answer"), "B6 step 6: a confirmation is due")
+        self.refuses("B6", lambda script: script["steps"].remove(step(script, "6")), "B6 step 6: the text's step with session.practice is missing")
+        self.refuses("B6", lambda script: step(script, "6").update(arguments=step(script, "1")["arguments"]),
+                     "B6 step 6: the way back names the suspended solve and the practice fixture")
+        self.refuses("B6", lambda script: step(script, "1").update(arguments=step(script, "6")["arguments"]),
+                     "B6 step 1: an opening names the present state and a new practice session")
+        self.refuses("B6", lambda script: step(script, "6").update({"in": "practice"}), "B6 step 6: the way back leads to 'solve'")
+        # Both histories of the solve are as they were, the solve rests while the copy is open, and the copy after it.
+        for changed in ({"moves": ["own word", None]}, {"moves": ["turn 2", "prepared"]}, {"layout": ["panel", None]}, {"state": "o1"}):
+            self.refuses("B6", lambda script, changed=changed: step(script, "6")["expect"].update(changed), "B6 step 6: expects ")
+        self.refuses("B6", lambda script: step(script, "2a").pop("in"), "B6 step 2a: the session 'solve' is suspended")
+        self.refuses("B6", lambda script: put(script, "6", "7", "2a"), "B6 step 7: the session 'practice' is not open")
+        # A return that the solver cancels leaves the copy open.
+        self.assertEqual(broken("B6", lambda script: put(script, "5", "5b", "6", **{"in": "practice"}, answer="cancel", expect={
+            "outcome": "cancelled", "state": "o1", "moves": ["own word", None]})), [])
 
     def test_a_rollback_is_undo_and_redo_steps(self):
         def rolled(state, moves, **to):
@@ -393,7 +435,8 @@ class Checker(unittest.TestCase):
     def test_a_history_entry_is_named_by_its_order(self):
         # K2F-02: the journal names an entry e<order>; a digest names a state, which several entries can share.
         for value, right in (("e1", True), ("e0", True), ("e12", True), ("e01", False), ("e", False), ("1", False), (1, False),
-                             ("entry 1", False), ("e1 ", False), ("88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6", False)):
+                             ("e18446744073709551615", True), ("e18446744073709551616", False), ("e99999999999999999999", False),
+                             ("e1" + "0" * 20, False), ("e1" + "0" * 5000, False), ("entry 1", False), ("e1 ", False), ("88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6", False)):
             errors = broken("B11", lambda script, value=value: script["operands"]["earlier"].update(value=value))
             self.assertEqual(any(f"{value!r} is not a JournalEntry" in error for error in errors), not right, value)
 
@@ -736,6 +779,19 @@ class Leaks(unittest.TestCase):
             self.assertIsNone(re.search(r"(?i)\borbit (O?\d|with)|\bcap \d|\bR\d\d\b|\bcell \d|\bword\[|\bletter \d", text(name)), name)
             for task in TASKS["tasks"]:
                 self.assertNotIn(task["brief"], text(name))
+
+    def test_a_brief_names_every_boundary_of_its_sessions(self):
+        # K2F-12: {n} counts the start state's entries only; a copy that the program opens later has more of them.
+        said = "In the practice copy, every move history entry that is there right after it opens stays."
+        opened = {script["task"] for script in SCRIPTS for start in script["start"]["sessions"].values()
+                  if start["moves"] and "opened_by" in start}
+        self.assertEqual(opened, {"M6"})
+        for task in TASKS["tasks"]:
+            self.assertEqual(said in task["brief"], task["id"] in opened, task["id"])
+        # Every other session with prepared entries is the one that {n} counts.
+        for script in SCRIPTS:
+            others = [start for start in list(script["start"]["sessions"].values())[1:] if start["moves"]]
+            self.assertEqual(bool(others), script["task"] in opened, script["id"])
 
     def test_the_prompt_is_one_marked_text_with_three_gaps(self):
         prompt = check.marked(text("solver_prompt.md"), "prompt")
