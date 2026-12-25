@@ -143,6 +143,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_solve_test.py"],
     # K2's fixed benchmark: tasks, reference scripts, the leak check and the spending guard (renderer/shell/k2_reference).
     ["tests/test_k2_reference.py"],
+    # The driver of K2's solver-agent runs, on fakes: no window, network or model.
+    ["tests/test_k2_driver.py"],
     # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
     ["tests/test_k2_fixtures.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
@@ -679,6 +681,7 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
+    "tests/test_k2_driver.py": 90,  # an estimate: 83 s locally beside other builds
     "tests/test_k2_fixtures.py": 900,  # full tier: 12-word release replay + 3 visible and 1 height-8 EJ sessions
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
