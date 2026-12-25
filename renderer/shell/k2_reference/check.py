@@ -30,7 +30,7 @@ field's check is left out.
     python -B renderer/shell/k2_reference/check.py
 
 prints each script's waiting list and exits with 1 when anything is wrong. What a solver sees is pinned: a changed brief,
-prompt or reminder fails until somebody has read it for a hint and renewed its digest in SEEN. No search of the wording can
+prompt or message fails until somebody has read it for a hint and renewed its digest in SEEN. No search of the wording can
 do that. It calls no model and opens no window.
 Standard library only.
 """
@@ -61,6 +61,7 @@ LEVELS = ("newcomer", "practitioner", "solver", "expert", "researcher")
 # All that a solver sees of its task (benchmark, C.3). `named` holds the names that the generator gives beside the brief.
 SOLVER_FIELDS = ("level", "brief", "named", "limits")
 PACKAGES = tuple([f"P{n}" for n in range(11)] + [f"C{n}" for n in range(1, 6)])
+MESSAGES = ("prompt", "reminder", "continued", "entry", "greeting", "moment", "whole", "questions")  # of solver_prompt.md
 MARKS = ("ok", "S", "R", "D", "0", "-")
 OUTCOMES = ("done", "refused", "cancelled")
 UNDO = ("journal", "workspace", "layout", "none")
@@ -159,7 +160,12 @@ SEEN = {
     "prompt": "a33511e763dba0e57c1be3be0202de9761aefdb5028c8f035e78e61407233034",
     "reminder": "73212f6d9dba90f04d2459447bb83586225a43d74e9dd1c8bb94a373a8f4c762",
     "continued": "6e45fc0b65e9be00b9dd9c91a10910c8aad62b2873f7205d5ae4ccf493affae0",
-    "tools": "c187855f0466003f153024d63c8732049660d40257e255bd40938454a56d4960",
+    "entry": "ccc276f42523521a15ee1d830833c2448af228167a238c3ee3689c0da09d2a1c",
+    "greeting": "fc61460ea9e6735c2d291684953670ed29b5eebb358d617f744817dc76f15ace",
+    "moment": "b7d06498b9972f63d6c70717977967af51fe3fc9d11833ceccf0be22c0b7a766",
+    "whole": "ed98655a8488a02145dad755e86be95d814f82e363e7cd93d9dd386a0b17ff06",
+    "questions": "657c6e19b480a5fbe4d22e87d5b098451a8858ea9ea89f595edc7046eb347d78",
+    "tools": "281a686a978c4afd22e80c91d9c65d85112c4128b1dd13c6878b02c1bc74ac86",
 }
 
 
@@ -329,7 +335,7 @@ def marked(text: str, name: str) -> str:
 def digests(tasks: dict, prompt: str) -> dict[str, str]:
     """The digest of each text that a solver sees: its task's part, the prompt, the driver's other messages and the tools."""
     texts = {task["id"]: json.dumps(solver_view(task), sort_keys=True) for task in tasks["tasks"]}
-    texts |= {name: marked(prompt, name) for name in ("prompt", "reminder", "continued")}
+    texts |= {name: marked(prompt, name) for name in MESSAGES}
     texts["tools"] = json.dumps(load(HERE / "tools.json"), sort_keys=True)
     return {name: hashlib.sha256(text.encode()).hexdigest() for name, text in texts.items()}
 

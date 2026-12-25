@@ -3,8 +3,12 @@
 
 The client starts the server itself, as MCP's stdio transport wants it. That process is relay.py, which only carries the lines, so
 window, evidence and counts stay in the one process that plays the unit. The client's own reports, one JSON object a line, tell
-the driver what no server could know: which tools the solver has, which reply a call stands in, a reply without a call, and the
-end.
+the driver what no server could know: which tools the solver has, and its replies, which are put together here from the events of
+the API's stream. Only a reply that came to its end goes to the unit. A call names the block of the reply that it stands in, and
+waits here for that reply.
+
+Before anything of a unit reaches a client, `prove` has seen one that has exactly the unit's tools, the right model and the
+subscription, and that names its calls. The client that plays shows the same again before the first picture.
 
 Written after the specification of 2026-07-28 (every request names its version) with the handshake of the versions before it,
 read on 24 December 2026 as the client's reference was. Standard library only.
@@ -19,31 +23,38 @@ import secrets
 import subprocess
 import sys
 import threading
+import time
+from contextlib import contextmanager
 from multiprocessing.connection import Listener
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from driver import Stop, Unit  # noqa: E402
+import check  # noqa: E402
+from driver import MESSAGES, PREPARE, Stop, Unit  # noqa: E402
 from paid import EFFORT, MODEL, blocks  # noqa: E402
 
 SERVER = "k2"
 PREFIX = f"mcp__{SERVER}__"  # what the client puts before a tool's name
 MODERN, LEGACY = "2026-07-28", ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 META = "io.modelcontextprotocol/"
+CALL = "claudecode/toolUseId"  # where the client's call names the block that it comes from
 INFO = {"name": SERVER, "version": "1"}
-PATIENCE = 120  # seconds until the client has to show its tools, or the reply that a call stands in
+PATIENCE = 120  # seconds without a word until the client has to show its tools, a reply for a call, or a call for a reply
 # Beside the unit's tools a client may have this one, which only ends its own conversation.
 HARMLESS = "EndConversation"
+# What a client is asked before any unit: its prompt, its message, and the one call that has to come back.
+TRIAL = ("You help to check a connection.", "Call the tool `finish` once, with the statement `ready`. Then answer with one word.", ["finish"])
+DELTAS = {"text_delta": "text", "thinking_delta": "thinking", "signature_delta": "signature"}
 
 
-def flags(unit: Unit, folder: Path) -> list[str]:
+def flags(tools: list[dict], folder: Path) -> list[str]:
     """What the client is started with: no tool, setting, command or server but ours, and nothing kept of the conversation."""
-    return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", MODEL, "--effort", EFFORT,
-            "--system-prompt-file", str(folder / "prompt.txt"), "--tools", "", "--strict-mcp-config",
-            "--mcp-config", str(folder / "server.json"), "--allowedTools", ",".join(PREFIX + tool["name"] for tool in unit.tools),
+    return ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+            "--model", MODEL, "--effort", EFFORT, "--system-prompt-file", str(folder / "prompt.txt"), "--tools", "", "--strict-mcp-config",
+            "--mcp-config", str(folder / "server.json"), "--allowedTools", ",".join(PREFIX + tool["name"] for tool in tools),
             "--permission-mode", "dontAsk", "--setting-sources", "user", "--disable-slash-commands", "--no-chrome",
             "--no-session-persistence"]
 
@@ -63,49 +74,98 @@ def short(value: object) -> object:
     return [short(one) for one in value] if isinstance(value, list) else value
 
 
-class Server:
-    """Answers the messages of one client, and keeps what its reports say of the solver's replies."""
+class Words:
+    """A port like the unit's for what is no part of its work: the trial and the questions. It keeps what the solver says, does
+    nothing and counts nothing. `in_time` raises when its time is over."""
 
-    def __init__(self, unit: Unit) -> None:
-        self.unit, self.proven, self.cancelled = unit, False, set()
-        self.calls, self.last = [], None  # the calls that are reported and not yet here, and the last reply that was counted
+    def __init__(self, in_time: Callable[[], None], ids: set[str]) -> None:
+        self.in_time, self.ids, self.waiting, self.said, self.called = in_time, set(ids), [], [], []
+
+    def decide(self, reply: dict) -> str | None:
+        found = [block for block in reply["content"] if block["type"] == "tool_use"]
+        self.said += [block["text"] for block in reply["content"] if block["type"] == "text"]
+        self.called += [block["name"] for block in found]
+        self.ids |= {block["id"] for block in found}
+        return None if found else ""
+
+    def ready(self, name: str) -> bool:
+        return name in self.ids
+
+    def serve(self, name: str) -> tuple[list, bool]:
+        return ["This part is over, and nothing more has to be done."], False
+
+    def drop(self, name: str, why: str) -> None:
+        pass
+
+    def tell(self, text: str) -> None:
+        pass
+
+
+class Talk:
+    """One conversation with a running client: it answers the client's requests, puts the solver's replies together, and hands both
+    to a port, which is the unit or Words."""
+
+    def __init__(self, tools: list[dict], inbox: queue.Queue, messages: queue.Queue, answers: queue.Queue, keep: Callable, clock) -> None:
+        self.tools, self.inbox, self.messages, self.answers, self.keep, self.clock = tools, inbox, messages, answers, keep, clock
+        self.proven, self.turning, self.asked, self.cancelled, self.foreign = False, False, [], set(), set()
+        self.reply, self.parts = None, ""  # the reply that is on its way, and the input of its last call as text
 
     # -- what the client reports --
 
     def begins(self, report: dict) -> None:
-        """The client has to show that the solver has the unit's tools and no other, that it is the right model, and that the
-        subscription pays."""
+        """The client has to show that the solver has the unit's tools and no other, that it is the right model, and that no key
+        pays for it."""
         tools, servers = set(report.get("tools", ())), [(one.get("name"), one.get("status")) for one in report.get("mcp_servers", ())]
-        if tools - {HARMLESS} != {PREFIX + tool["name"] for tool in self.unit.tools} or servers != [(SERVER, "connected")] \
+        if tools - {HARMLESS} != {PREFIX + tool["name"] for tool in self.tools} or servers != [(SERVER, "connected")] \
                 or report.get("model") != MODEL or report.get("apiKeySource") not in ("none", "oauth"):
             raise Stop("channel failure", f"the client is not alone with the unit's tools: {sorted(tools)}, {servers}, "
                                           f"{report.get('model')}, {report.get('apiKeySource')}")
         self.proven = True
 
-    def replied(self, message: dict) -> None:
-        """One block of a reply; all blocks of a reply have its id."""
-        for block in message.get("content", ()):
-            if block.get("type") != "tool_use":
-                continue
-            if block["name"].startswith(PREFIX):
-                self.calls.append((message["id"], block["name"][len(PREFIX):], block["input"]))
-            elif message["id"] != self.last:  # the client itself answers that there is no such tool
-                self.last = message["id"]
-                self.unit.spend("call", name=block["name"], given=block["input"])
+    def event(self, event: dict) -> dict | None:
+        """Takes the next event of the API's stream, and answers the reply that is whole with it."""
+        kind = event["type"]
+        if kind == "message_start":  # what came of one before that did not end is gone
+            if event["message"]["model"] != MODEL:
+                raise Stop("channel failure", f"a reply of {event['message']['model']}")
+            self.reply = {"id": event["message"]["id"], "stop_reason": None, "content": []}
+        elif kind == "content_block_start":
+            self.reply["content"].append(dict(event["content_block"]))
+            self.parts = ""
+        elif kind == "content_block_delta":
+            delta, block = event["delta"], self.reply["content"][event["index"]]
+            if delta["type"] == "input_json_delta":
+                self.parts += delta["partial_json"]
+            elif delta["type"] in DELTAS:
+                name = DELTAS[delta["type"]]
+                block[name] = block.get(name, "") + delta[name]
+        elif kind == "content_block_stop" and self.reply["content"][-1]["type"] == "tool_use":
+            try:
+                self.reply["content"][-1]["input"] = json.loads(self.parts or "{}")
+            except ValueError:  # it may be cut off; no unit takes a call without input
+                self.reply["content"][-1]["input"] = None
+        elif kind == "message_delta":
+            self.reply["stop_reason"] = event["delta"]["stop_reason"]
+        elif kind == "message_stop":
+            whole, self.reply = self.reply, None
+            return whole
+        return None
+
+    def own(self, reply: dict) -> dict:
+        """The reply with the tools' names as the unit knows them. The client itself answers a call of any other tool."""
+        content = []
+        for block in reply["content"]:
+            if block["type"] == "tool_use":
+                if block["name"].startswith(PREFIX):
+                    block = block | {"name": block["name"][len(PREFIX):]}
+                else:
+                    self.foreign.add(block["id"])
+            content.append(block)
+        return reply | {"content": content}
 
     # -- what the client asks --
 
-    def found(self, message: object) -> tuple | None:
-        """The reported call that this message brings."""
-        params = message.get("params") if isinstance(message, dict) else None
-        return next((call for call in self.calls if isinstance(params, dict)
-                     and call[1:] == (params.get("name"), params.get("arguments", {}))), None)
-
-    def waits(self, message: object) -> bool:
-        """Whether this is a call and the client has not reported yet the reply that it stands in."""
-        return isinstance(message, dict) and message.get("method") == "tools/call" and not self.found(message)
-
-    def answer(self, message: object) -> dict | None:
+    def answer(self, message: object, port: Unit | Words) -> dict | None:
         if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or not isinstance(message.get("method"), str):
             return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
         if "id" not in message:
@@ -116,11 +176,13 @@ class Server:
         if version not in (None, MODERN):
             return head | {"error": {"code": -32022, "message": "Unsupported protocol version",
                                      "data": {"supported": [MODERN, *LEGACY], "requested": version}}}
-        result = self.call(message) if message["method"] == "tools/call" else self.result(message["method"], params, version)
+        if message["method"] == "tools/call":
+            said, refused = port.serve(self.block(message))
+            result = {"content": content(said), "isError": refused}
+        else:
+            result = self.result(message["method"], params, version)
         if result is None:
             return head | {"error": {"code": -32601, "message": "Method not found"}}
-        if message["id"] in self.cancelled:  # nothing more is said about it
-            return None
         return head | {"result": result | ({"resultType": "complete"} if version else {})}
 
     def result(self, method: str, params: dict, version: str | None) -> dict | None:
@@ -132,28 +194,93 @@ class Server:
             return {"supportedVersions": [MODERN, *LEGACY], "capabilities": {"tools": {}}, "_meta": {META + "serverInfo": INFO}} | kept
         if method == "tools/list":
             return {"tools": [{"name": tool["name"], "description": tool["description"], "inputSchema": tool["input_schema"]}
-                              for tool in self.unit.tools]} | kept
+                              for tool in self.tools]} | kept
         return {} if method == "ping" else None
 
-    def call(self, message: dict) -> dict:
-        """A call, of which `found` has the reply. The client sends the calls of one reply one after another, so only the reply's
-        id tells that a call is not its first."""
-        self.calls.remove(found := self.found(message))
-        reply, name, given = found
-        refused, again, self.last = self.unit.refused, reply == self.last, reply
-        if message["id"] in self.cancelled:
-            if not again:
-                self.unit.spend("cancelled", name=name, given=given)
-            return {}
-        answer = self.unit.refuse("a reply has one call") if again else self.unit.call(name, given)
-        return {"content": content(answer), "isError": self.unit.refused > refused}
+    def block(self, message: object) -> str | None:
+        """The id of the block that a call comes from; None if this is no call."""
+        if not isinstance(message, dict) or message.get("method") != "tools/call":
+            return None
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        name = (params.get("_meta") or {}).get(CALL)
+        if not self.proven or not isinstance(name, str) or not name:
+            raise Stop("channel failure", "the client calls a tool before it has shown which tools it has, or without the call's id")
+        return name
+
+    def serve(self, port: Unit | Words) -> None:
+        """Answers all that can be answered now: a call as soon as it is the next one of a whole reply."""
+        while True:
+            while port.waiting and port.waiting[0]["id"] in self.foreign:
+                port.drop(port.waiting[0]["id"], "there is no such tool")
+            message = next((one for one in self.asked if (name := self.block(one)) is None or port.ready(name)), None)
+            if message is None:
+                return
+            if isinstance(message, dict) and message.get("id") in self.cancelled:
+                if name := self.block(message):
+                    port.drop(name, "the client took the call back")
+                answer = None
+            else:
+                answer = self.answer(message, port)  # a call at which the unit ends stays asked, and gets its answer with the questions
+            self.asked.remove(message)
+            if answer is not None and message.get("id") not in self.cancelled:
+                self.answers.put(json.dumps(answer).encode())
+
+    # -- the conversation --
+
+    def say(self, answer: list) -> None:
+        self.turning = True
+        self.messages.put(json.dumps({"type": "user", "message": {"role": "user", "content": blocks(answer)},
+                                      "parent_tool_use_id": None}).encode() + b"\n")
+
+    def until(self, port: Unit | Words) -> None:
+        """Carries everything between client and port, until the port raises something or has no more to tell."""
+        text, since = None, self.clock.monotonic()  # what the port says to the last reply, if that had no call
+        while True:
+            try:
+                kind, what = self.inbox.get(timeout=0.2)
+            except queue.Empty:
+                kind = what = ""
+            port.in_time()
+            if kind == "gone":
+                raise Stop("no reply", what)
+            if kind == "asked":
+                self.asked.append(what)
+            elif kind == "report" and what.get("type") == "stream_event":
+                try:
+                    whole = self.event(what["event"])
+                except (KeyError, TypeError, IndexError, AttributeError) as error:
+                    raise Stop("channel failure", f"the client's stream is not the API's: {error!r}") from None
+                if self.reply:
+                    text = None
+                if whole:
+                    self.keep("reply", reply=whole)
+                    text = port.decide(self.own(whole))
+            elif kind == "report":
+                self.keep("client", report=short(what))
+                if what.get("type") == "system" and what.get("subtype") == "init":
+                    self.begins(what)
+                elif what.get("type") == "result":  # the client stops when a reply has no call
+                    self.turning = False
+                    if text is None:
+                        raise Stop("no reply", f"{what.get('subtype')}: {what.get('api_error_status')}")
+                    answer, text = port.tell(text), None
+                    if answer is None:
+                        return
+                    self.say(answer)
+            self.serve(port)
+            if kind or not (self.asked or port.waiting or self.turning and not self.proven):
+                since = self.clock.monotonic()
+            elif self.clock.monotonic() - since > PATIENCE:
+                raise Stop("channel failure", "the client does not show its tools, a reply for its call, or a call for its reply")
 
 
-def talk(unit: Unit, client: list[str], environment: dict[str, str], folder: Path) -> None:
-    """Plays the unit with a client that is started for it, in the `folder` of its own."""
-    prompt, first = unit.begin()
-    key, server = secrets.token_hex(32), Server(unit)
+@contextmanager
+def client(command: list[str], environment: dict[str, str], folder: Path, tools: list[dict], prompt: str, keep: Callable,
+           clock=time) -> Iterator[Talk]:
+    """A client that is started for one conversation, in the `folder` of its own. `keep` writes down what it reports."""
+    key = secrets.token_hex(32)
     inbox, messages, answers = queue.Queue(), queue.Queue(), queue.Queue()
+    talk = Talk(tools, inbox, messages, answers, keep, clock)
     with Listener(authkey=bytes.fromhex(key)) as door:
         (folder / "prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
         (folder / "server.json").write_text(json.dumps({"mcpServers": {SERVER: {
@@ -176,7 +303,7 @@ def talk(unit: Unit, client: list[str], environment: dict[str, str], folder: Pat
                     while True:
                         message = json.loads(line.recv_bytes())
                         if isinstance(message, dict) and message.get("method") == "notifications/cancelled":
-                            server.cancelled.add((message.get("params") or {}).get("requestId"))
+                            talk.cancelled.add((message.get("params") or {}).get("requestId"))
                         inbox.put(("asked", message))
             except Exception as error:
                 inbox.put(("gone", f"the server's line: {error!r}"))
@@ -194,52 +321,14 @@ def talk(unit: Unit, client: list[str], environment: dict[str, str], folder: Pat
             process.stdin.write(data)
             process.stdin.flush()
 
-        def say(answer: list) -> None:
-            text = json.dumps({"type": "user", "message": {"role": "user", "content": blocks(answer)}, "parent_tool_use_id": None})
-            messages.put(text.encode() + b"\n")
-
         with open(folder / "client.log", "ab") as log:
             process = subprocess.Popen(  # in a group of its own, so that a person's Ctrl+C reaches the driver alone
-                [*client, *flags(unit, folder)], env=environment, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [*command, *flags(tools, folder)], env=environment, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=log, creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
         try:
             for work, *given in ((asks,), (reports,), (writes, messages, hand)):
                 threading.Thread(target=work, args=given, daemon=True).start()
-            say(first)
-            waiting, since = [], unit.clock.monotonic()
-            while True:
-                try:
-                    kind, what = inbox.get(timeout=0.2)
-                except queue.Empty:
-                    kind = what = ""
-                unit.in_time()
-                if kind == "gone":
-                    raise Stop("no reply", what)
-                if kind == "asked":
-                    waiting.append(what)
-                elif kind == "report":
-                    unit.note("client", report=short(what))
-                    if what.get("type") == "assistant":
-                        server.replied(what["message"])
-                    elif what.get("type") == "system" and what.get("subtype") == "init":
-                        server.begins(what)
-                    elif what.get("type") == "result":  # the client stops when a reply has no call
-                        if what.get("is_error") or what.get("subtype") != "success":
-                            raise Stop("no reply", f"{what.get('subtype')}: {what.get('api_error_status')}")
-                        if what.get("stop_reason") == "refusal":
-                            raise Stop("refusal by the model")
-                        say(unit.cut() if what.get("stop_reason") == "max_tokens" else unit.silent())
-                while waiting and not server.waits(waiting[0]):
-                    message = waiting.pop(0)
-                    if isinstance(message, dict) and message.get("method") == "tools/call" and not server.proven:
-                        raise Stop("channel failure", "the client calls a tool before it has shown which tools it has")
-                    answer = server.answer(message)
-                    if answer is not None:
-                        answers.put(json.dumps(answer).encode())
-                if server.proven and not waiting:
-                    since = unit.clock.monotonic()
-                elif unit.clock.monotonic() - since > PATIENCE:
-                    raise Stop("channel failure", "the client does not show its tools, or the reply that a call stands in")
+            yield talk
         finally:  # the threads end with their pipes
             messages.put(None)
             answers.put(None)
@@ -251,6 +340,41 @@ def talk(unit: Unit, client: list[str], environment: dict[str, str], folder: Pat
                 pass
 
 
-def play(unit: Unit, client: list[str], environment: dict[str, str], folder: Path) -> dict:
-    """Plays the unit, and answers how it ended."""
-    return unit.played(lambda: talk(unit, client, environment, folder))
+def prove(command: list[str], environment: dict[str, str], folder: Path, tools: list[dict]) -> list[dict]:
+    """Shows with a conversation about nothing that such a client is fit for a unit, and answers what it reported."""
+    kept, end = [], time.monotonic() + PREPARE
+
+    def in_time() -> None:
+        if time.monotonic() >= end:
+            raise Stop("no reply", "the trial took too long")
+    with client(command, environment, folder, tools, TRIAL[0], lambda kind, **fields: kept.append(fields)) as talk:
+        words = Words(in_time, set())
+        talk.say([TRIAL[1]])
+        talk.until(words)
+    if words.called != TRIAL[2]:
+        raise Stop("channel failure", f"the trial's calls were {words.called}")
+    return kept
+
+
+def play(unit: Unit, command: list[str], environment: dict[str, str], folder: Path, trial: list[dict]) -> dict:
+    """Plays the unit, and answers how it ended. `trial` is what `prove` answered."""
+    with client(command, environment, folder, unit.tools, unit.prompt, unit.note, unit.clock) as talk:
+        def plays() -> None:
+            unit.note("trial", reports=trial)
+            words = Words(unit.in_time, set())
+            talk.say([check.marked(MESSAGES, "greeting")])
+            talk.until(words)
+            if not talk.proven or words.called:
+                raise Stop("channel failure", "the client did not show its tools before the first picture, or used one")
+            talk.say(unit.begin())
+            talk.until(unit)
+
+        def asks(message: list) -> str:
+            words = Words(unit.in_time, unit.ids)
+            if talk.turning:  # the reply to the last answer
+                talk.until(words)
+                words.said.clear()
+            talk.say(message)
+            talk.until(words)
+            return "\n".join(words.said)
+        return unit.played(plays, asks)

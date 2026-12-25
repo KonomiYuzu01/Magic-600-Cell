@@ -1,9 +1,16 @@
-"""Plays one unit, or goes on with a paused one, as its file says.
+"""Plays one unit, or goes on with a paused one, as its file says: first the entry, the free time without a task on a copy of the same
+session, and then the task. When a long unit goes on, the entry comes again.
 
+    python -B renderer/shell/k2_reference/play.py seal RUN PROGRAM
     python -B renderer/shell/k2_reference/play.py UNIT.json
 
-The file lies in the unit's own folder, outside of every checkout and of the program's reach. The evidence and the client's files
-go beside it. It holds:
+`seal` comes once before the first unit of a run: it writes down every file of the program's folder with its size and digest, beside
+the ledger, which holds the digest of this list from then on. Before each entry and each task the folder is compared with the list. A
+file that is changed, new or gone stops the run.
+
+The file lies in the unit's own folder, outside of every checkout and of the program's reach. The evidence (`entry-1` and `evidence`)
+and the client's files go beside it, and the entry's world beside the unit's. The ledger of spend.py has to be there for every unit,
+because it holds the marks of the evidence. It holds:
 
     unit          the name, <run>/<task>/<number>
     channel       "paid" (M3 and M6, with ANTHROPIC_API_KEY in the environment) or "subscription"
@@ -11,7 +18,8 @@ go beside it. It holds:
     start         the folder that fixtures.py wrote
     world         the folder in which the program runs, empty before the unit begins
     program       the program's folder
-    command       how the program starts, and in `environment` what it needs besides what surroundings.py gives it
+    command       how the program starts, with a file of its own folder first, and in `environment` what it needs besides what
+                  surroundings.py gives it
     ready         what the program has to say of itself: build, session and services
     private       the list of the person's private texts (surroundings.py)
     client        the command of Claude Code, and in `login` the folder with the sign-in made for these runs (subscription)
@@ -27,10 +35,13 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import shutil
 import signal
 import sys
 import threading
+import time
 from pathlib import Path
+from typing import Callable
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -43,56 +54,178 @@ import serve  # noqa: E402
 import spend  # noqa: E402
 import surroundings  # noqa: E402
 import window  # noqa: E402
-from driver import Stop, Unit  # noqa: E402
+from driver import ENTRY, Stop, Unit  # noqa: E402
 
 KEY = "ANTHROPIC_API_KEY"
+SEAL = "m600-k2-program/1"  # the format of the list of a program's files
 FIELDS = {"unit": str, "channel": str, "long": bool, "start": str, "world": str, "program": str, "command": list,
           "environment": dict, "ready": dict, "private": str, "client": list, "login": str}
 # What keeps the client from any tool, connector or page of its own, from asking for ours one by one, and from cutting off an answer
 # with a picture.
 CLIENT = {"ENABLE_TOOL_SEARCH": "false", "ENABLE_CLAUDEAI_MCP_SERVERS": "false", "CLAUDE_CODE_DISABLE_ARTIFACT": "1",
-          "MAX_MCP_OUTPUT_TOKENS": "200000"}
+          "MAX_MCP_OUTPUT_TOKENS": "200000", "CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK": "1"}
 
 
-def made(path: Path, rest=bool, api=None) -> tuple[Unit, dict]:
-    """The unit of this file, with its world, its window and its evidence; and the file's fields."""
+def read(path: Path) -> tuple[dict, dict, dict]:
+    """The unit's file, its task and the record of its start state, if they hold what they have to."""
     config = check.load(path)
     if {name: type(value) for name, value in config.items()} != FIELDS or config["channel"] not in ("paid", "subscription") \
             or not (named := spend.UNIT.fullmatch(config["unit"])):
         raise Stop("fixture", "the unit's file does not hold what it has to")
-    start, world, program = (Path(config[name]) for name in ("start", "world", "program"))
     task = next((task for task in check.load(HERE / "tasks.json")["tasks"] if task["id"] == named[1]), None)
-    if task is None or not all(one.is_absolute() for one in (start, world, program)):
+    if task is None or not all(Path(config[name]).is_absolute() for name in ("start", "world", "program")):
         raise Stop("fixture", "there is no such task, or a folder has no whole path")
+    if not config["command"] or not str(config["command"][0]).startswith("{program}/") or ".." in Path(config["command"][0]).parts:
+        raise Stop("fixture", "the command does not start a file of the program's folder")
     if config["channel"] == "paid" and not os.environ.get(KEY):
         raise Stop("fixture", f"{KEY} is not set")
-    state, evidence = check.load(start / f"{named[1]}.json"), record.Evidence(path.parent / "evidence", world)
-    if not evidence.rows:
-        surroundings.prepare(world, start / named[1], state)
-
-    def filled(events: Path) -> tuple[list[str], dict[str, str]]:
-        def fill(text: str) -> str:
-            return text.replace("{world}", str(world)).replace("{program}", str(program)).replace("{events}", str(events))
-        return [fill(text) for text in config["command"]], {name: fill(text) for name, text in config["environment"].items()}
-
-    def started() -> tuple[list[str], dict[str, str], Path, Path]:
-        events = next(one for number in itertools.count(1) if not (one := world / "events" / str(number)).exists())
-        events.mkdir(parents=True)
-        command, added = filled(events)
-        return command, surroundings.environment(world, added), world, events / "ready.json"
-    search = surroundings.Search(surroundings.private(Path(config["private"])), world, program, *filled(world / "events"))
-    known = {name: state.get(name) for name in ("named", "history", "practice_fixture", "state_digest", "files_digest")}
-    return Unit(config["unit"], check.solver_view(task), cards.cards(task["level"]), known | {"ready": config["ready"]},
-                window.Window(started, api), evidence, search, config["long"], rest), config
+    if config["channel"] == "subscription":
+        surroundings.signed(Path(config["login"]))
+    state = check.load(Path(config["start"]) / f"{task['id']}.json")
+    practice = state.get("practice_fixture")  # the program opens it inside the unit's own copy, and it has to be part of that
+    if practice and not (practice.startswith(f"{task['id']}/") and ".." not in Path(practice).parts
+                         and (Path(config["start"]) / practice).is_file()):
+        raise Stop("fixture", "the practice copy does not lie in the start state")
+    return config, task, state
 
 
-def play(path: Path, rest=bool) -> dict:
-    unit, config = made(path, rest)
+def seal(run: str, program: Path) -> dict:
+    """Writes down once for a run what files its program has. Until the mark is there too, nothing is sealed, and it can be done again."""
+    if not spend.UNIT.fullmatch(f"{run}/M1/1") or not program.is_absolute():
+        raise Stop("fixture", "this is no name of a run, or the folder has no whole path")
+    place, mark = (spend.LEDGER.with_name(folder) / name for folder, name in (("programs", f"{run}.json"), ("units", f"{run}.program.json")))
+    with spend.locked(spend.LEDGER.with_name("driver"), 0):
+        spend.Ledger().carry()
+        if mark.exists():
+            raise Stop("fixture", "the program of this run is sealed already")
+        listed = {"format": SEAL, "run": run, "files": surroundings.contents(program)}
+        for folder in (place.parent, mark.parent):
+            folder.mkdir(exist_ok=True)
+        spend.replaced(place, listed)
+        spend.replaced(mark, {"rows": 1, "head": record.sha(place.read_bytes())})
+        spend.Ledger().carry()
+    return {"class": "sealed", "run": run, "files": len(listed["files"]), "digest": record.sha(place.read_bytes()), "stops_run": False}
+
+
+def sealed(run: str, program: Path) -> str:
+    """The digest of the run's list, if the program's folder holds exactly the files that stand in it."""
+    rows, digest = spend.Ledger().marked(f"{run}.program")
+    if not rows:
+        raise Stop("fixture", "nobody has sealed the program of this run")
+    data = spend.LEDGER.with_name("programs").joinpath(f"{run}.json").read_bytes()
+    if rows != 1 or record.sha(data) != digest:
+        raise Stop("damaged evidence", "the list of the program's files is not the one that was sealed")
+    listed, found = json.loads(data)["files"], surroundings.contents(program)
+    if other := sorted(name for name in {*listed, *found} if listed.get(name) != found.get(name)):
+        raise Stop("wrong identity", f"files of the program that are not as they were sealed: {len(other)}, the first is {other[0]}")
+    return digest
+
+
+class Parts:
+    """The parts of one unit, each with a world, a window and an evidence of its own: the entries, and the task."""
+
+    def __init__(self, path: Path, config: dict, task: dict, state: dict, api, clock) -> None:
+        self.folder, self.config, self.task, self.state, self.api, self.clock = path.parent, config, task, state, api, clock
+        self.start, self.world, self.program = (Path(config[name]) for name in ("start", "world", "program"))
+        self.ledger = spend.Ledger()
+        texts = [*surroundings.private(Path(config["private"])), str(self.start)]  # nothing of the start state but the unit's copy
+        self.search = surroundings.Search(texts, self.program, {
+            "the start state's record": (self.start / f"{task['id']}.json").read_text(encoding="utf-8")})
+        self.known = {name: state.get(name) for name in ("named", "history", "practice_fixture", "state_digest", "files_digest")} | {
+            "ready": config["ready"], "program": self.ledger.marked(f"{config['unit'].split('/')[0]}.program")[1]}
+
+    def named(self, part: str) -> str:
+        """The name of the part's mark beside the ledger."""
+        return f"{self.config['unit'].replace('/', '.')}.{part}"
+
+    def begun(self, part: str) -> bool:
+        return (self.folder / part).exists() or self.ledger.marked(self.named(part))[0] > 0
+
+    def evidence(self, part: str, world: Path) -> record.Evidence:
+        name = self.named(part)
+        return record.Evidence(self.folder / part, world, spend.LEDGER.with_name("units") / f"{name}.json", self.ledger.marked(name))
+
+    def unit(self, task: dict, world: Path, evidence: record.Evidence, back: str | None = None, long: bool = False, rest=bool) -> Unit:
+        def filled(events: Path) -> tuple[list[str], dict[str, str]]:
+            def fill(text: str) -> str:
+                return text.replace("{world}", str(world)).replace("{program}", str(self.program)).replace("{events}", str(events))
+            return [fill(text) for text in self.config["command"]], {name: fill(text) for name, text in self.config["environment"].items()}
+
+        def started() -> tuple[list[str], dict[str, str], Path, Path]:
+            events = next(one for number in itertools.count(1) if not (one := world / "events" / str(number)).exists())
+            events.mkdir(parents=True)
+            command, added = filled(events)
+            return command, surroundings.environment(world, added), world, events / "ready.json"
+        unit = Unit(self.config["unit"], task, cards.cards(self.task["level"]), self.known, window.Window(started, self.api, self.clock),
+                    evidence, long=long, rest=rest, clock=self.clock)
+        unit.back = unit.back if back is None else back
+        unit.search = self.search.at(world, *filled(world / "events"), {"the prompt": unit.prompt, "the note": unit.back or ""})
+        return unit
+
+
+def channel(path: Path, config: dict, tools: list[dict]) -> Callable[[Unit], dict]:
+    """What plays a part. The subscription's client has shown before that, without anything of the unit, that it is the right one."""
     if config["channel"] == "paid":
-        return paid.play(unit, paid.channel(unit, os.environ[KEY]))
+        return lambda unit: paid.play(unit, paid.channel(unit, os.environ[KEY]))
     folder = path.parent / "client"
     folder.mkdir(exist_ok=True)
-    return serve.play(unit, config["client"], surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": config["login"]}), folder)
+    given = config["client"], surroundings.environment(folder, CLIENT | {"CLAUDE_CONFIG_DIR": config["login"]}), folder
+    trial = serve.prove(*given, tools)
+    return lambda unit: serve.play(unit, *given, trial)
+
+
+def both(path: Path, config: dict, task: dict, state: dict, rest, api, clock) -> dict:
+    """The entry and then the task. A unit that was killed in between, or in one of them, gets its end; a long one goes on."""
+    parts, long = Parts(path, config, task, state, api, clock), config["long"]
+    whole = parts.unit(check.solver_view(task), parts.world, parts.evidence("evidence", parts.world), long=long, rest=rest)
+    asked = set()  # the moments about which an entry was asked already
+    for number in itertools.count(1):
+        part, place = f"entry-{number}", parts.world.with_name(f"{parts.world.name}-entry-{number}")
+        if not parts.begun(part):
+            break
+        kept = parts.evidence(part, place)
+        asked |= {row["moment"] for row in kept.rows if row["kind"] == "answer"}
+        if kept.rows and kept.rows[-1]["kind"] != "result":
+            parts.unit(ENTRY, place, kept).played(None)
+        elif kept.rows and kept.rows[-1]["stops_run"] and not (long and kept.rows[-1]["reason"] in ("interrupted", "driver died")):
+            raise Stop("incomplete evidence", "the unit has ended")
+        if kept.rows and not long and not whole.dead:
+            whole.dead = Stop("driver died", "in the entry or right after it")
+    if whole.dead:
+        return whole.played(None)
+    run = config["unit"].split("/")[0]
+    sealed(run, parts.program)
+    plays = channel(path, config, whole.tools)
+    if whole.evidence.rows:
+        shutil.copytree(parts.world, place)
+    else:  # an entry that was there before had its own world, and nobody has played in the unit's
+        for world in (parts.world, place)[number > 1:]:
+            surroundings.prepare(world, parts.start / task["id"], state)
+    first = plays(parts.unit(ENTRY, place, parts.evidence(part, place), whole.back))
+    if first["stops_run"]:
+        return first | ({"class": "paused", "stops_run": False} if long and first["reason"] == "interrupted" else {})
+    asked |= {row["moment"] for row in record.read(path.parent / part)[0] if row["kind"] == "answer"}
+    whole.moments |= dict.fromkeys(asked)
+    try:
+        sealed(run, parts.program)  # the program ran since the last time
+    except Stop as changed:
+        whole.dead = changed
+        return whole.played(None) | {"entry": first}
+    return plays(whole) | {"entry": first}
+
+
+def play(path: Path, rest=bool, api=None, clock=time) -> dict:
+    """Plays a unit as far as it goes. One driver at a time plays on a machine, and the ledger holds the last row of all evidence."""
+    given = read(path)
+    with spend.locked(spend.LEDGER.with_name("driver"), 0):
+        spend.Ledger().carry()
+        result = both(path, *given, rest, api, clock)
+        try:
+            spend.Ledger().carry()
+        except (spend.Refused, OSError) as error:
+            result |= {"class": "infrastructure", "reason": "damaged evidence", "stops_run": True, "note": str(error),
+                       "also": [*result["also"], [result["reason"], result["note"]]]}
+    return result
 
 
 def main(argv: list[str]) -> int:
@@ -102,15 +235,18 @@ def main(argv: list[str]) -> int:
         if asked.is_set():
             raise KeyboardInterrupt
         asked.set()
-    path = Path(argv[0]).resolve()
     try:
-        if check.load(path).get("long"):
-            signal.signal(signal.SIGINT, rest)
-        result = play(path, asked.is_set)
-    except (Stop, record.Damaged, OSError, ValueError, KeyError) as error:
+        if argv[0] == "seal":
+            result = seal(argv[1], Path(argv[2]))
+        else:
+            path = Path(argv[0]).resolve()
+            if check.load(path).get("long"):
+                signal.signal(signal.SIGINT, rest)
+            result = play(path, asked.is_set)
+    except (Stop, record.Damaged, spend.Refused, OSError, ValueError, KeyError) as error:
         result = {"class": "not begun", "reason": str(error), "stops_run": getattr(error, "stops_run", True)}
     print(json.dumps(result, indent=1))
-    return 2 if result["stops_run"] else 0 if result["class"] in ("finished", "paused") else 1
+    return 2 if result["stops_run"] else 0 if result["class"] in ("finished", "paused", "sealed") else 1
 
 
 if __name__ == "__main__":

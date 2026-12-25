@@ -8,7 +8,7 @@ the solver. Never give a solver this packet or any file beside it.
 | File | What it is | Who reads it |
 |---|---|---|
 | `tasks.json` | The eleven tasks, their order, limits, pass/observed rules, glossary and companion checks | driver, checker |
-| `solver_prompt.md`, `tools.json` | The prompt, the reminder, the first words of a new conversation; the solver's tools | driver, which sends them |
+| `solver_prompt.md`, `tools.json` | The prompts of task and entry, the reminder, the first words of a new conversation, the questions; the solver's tools | driver, which sends them |
 | `cards.py` | The public cards and glossary of each level | driver |
 | `scripts/` | One reference script for each task: solutions | reference player and checker only |
 | `check.py` | Checks tasks and scripts, prints what each script waits for; `solver_view` is what a solver sees of a task | everyone |
@@ -17,11 +17,12 @@ the solver. Never give a solver this packet or any file beside it.
 | `window.py`, `surroundings.py`, `record.py` | The program's window on Windows, the place in which the program runs, the evidence | driver |
 | `paid.py`, `spend.py` | The paid channel, and the spending guard that every request goes through | driver |
 | `serve.py`, `relay.py` | The subscription's channel: a local MCP server for Claude Code | driver |
-| `play.py` | Plays one unit from its file, or goes on with a paused one | whoever drives the runs |
+| `play.py` | Seals a run's program; plays one unit from its file, its entry first, or goes on with a paused one | whoever drives the runs |
 
-State of these files: step 2 of the K2 plan (benchmark definition) with the driver, tested without a window, a model or money.
-Still missing: what section 2 asks of the program, start states for all tasks, the checker of a played unit (section 12), and
-what section 11 lists for the long units. `check.py` lists the wiring packages that each script still waits for.
+State of these files: step 2 of the K2 plan (benchmark definition) with the driver, tested without a window, a model or money. Still
+missing: what section 2 asks of the program and what it wants shown before a scored unit, start states for all tasks, the checker of a
+played unit (section 12), and what section 11 lists for the long units. `check.py` lists the wiring packages that each script still
+waits for.
 
 ## 1. Roles
 
@@ -41,8 +42,10 @@ No model awards a pass.
   a person sees and does, with keyboard and pointer. The driver reads no text and no control of the program and judges nothing.
 - The program stays alive between decisions; normally only its own exit ends it. Where a task's brief asks the solver to close
   the program and come back, closing it is allowed: the driver waits for a clean exit and opens it again on the same session.
-- Keys and pointer are real events of Windows. Before each single one the window has to be in front, and a place has to belong to
-  it. A list ends at the first action that is not done for certain, and after every list no key and no button is down.
+- Keys and pointer are real events of Windows. Before each single one the time must not be over, and the window has to be in front
+  and of its size; for a pointer event, a button's release included, the pointer has to be on the exact pixel and this pixel the
+  window's. A list ends at the first action that is not done for certain. After every list, and at the start of a driver, no key
+  and no button is down.
 - **Nothing is done twice.** The driver repeats no input: not after a timeout, not after a lost one, not after its own restart. The
   solver looks at the next picture and decides. It also plays nothing back that the solver has shown before: every start of a
   script and every commit is an input that the solver itself sends. Only the owner can change that, and is asked only if measured
@@ -50,7 +53,12 @@ No model awards a pass.
 - What the program has to do for this. Each start gets a new folder; there the program writes `ready.json` once it takes input, with
   its `build`, the `session`, the device `epoch`, whether it shows a `sample`, and its `services`. It opens the session that lies in
   its folder, in an opaque window whose inside is 1280 x 720 pixels and stays so, and it ends by itself when its window is asked
-  to close: with code 0, and within a minute.
+  to close: with code 0, and within a minute. All files of a start state get one and the same time, so that no list in the program
+  says when they were made.
+- **The program is sealed once for a run**: `play.py seal RUN PROGRAM` writes the list of all its files with size and digest beside the
+  ledger, which holds the digest of this list from then on. Before each entry and each task the program's folder is compared with the
+  list. A file that is changed, new or gone stops the run. The command starts a file of this folder, and no link leads out of it.
+- One driver at a time plays on a machine, whatever the unit.
 - A program that is not the unit's (another build or session), shows sample data or lacks a service gets no input, and nobody gets
   a picture of it.
 - Each unit starts on a fresh copy of the task's folder that `fixtures.py` made, because a resume writes into it. The private
@@ -62,15 +70,37 @@ No model awards a pass.
 - The checker reads its own copy of the session, outside the solver's reach. Companion checks (`tasks.json` `checks`) run in
   a separate code run, never inside the solver's unit.
 
+Every unit begins with the **entry** (the owner, 25 December 2026): up to ten minutes, 12 decisions and 80 actions in the program on a
+copy of the same session, with the level's cards, no task, and nothing to reach. It is a conversation of its own with an evidence of its
+own; the task then begins on the untouched start state and knows nothing of it. When a long unit goes on after a break, the entry comes
+again. After the entry, and after the task, come the same four neutral questions, first about the first turn that worked and the first
+surprise, each with the picture of that moment, and then about the whole. The driver finds the two moments by signs that it can read
+without judging: the session's journal grew; an action was refused or not done, or the picture did not change. The questions cost no
+decision and no time of the unit, and no answer goes into anything that the solver is told later.
+
+No test without the real window, desktop and client can show the following. No unit of a formal run starts before each of them is shown
+on the sealed program and written down with the run:
+
+| To be shown | How it is now |
+|---|---|
+| The program opens a given session, says in `ready.json` that it takes input, keeps an opaque window of one size, and ends quietly within a minute | asked for above; the driver ends the unit if one of them fails |
+| The start state's folder `files` is opened through the program when step 0 is over | the program has no way for it yet, so a start state with something in that folder is refused |
+| The window's own picture (`PrintWindow`) holds the puzzle and the chrome, with the overlay and in safe mode | only an empty picture is noticed |
+| No list and no dialog of files leads out of the unit's world | the program's own doing |
+| Clipboard, focus and keyboard behave as with the fake Windows of the tests | tested with the fake only |
+| The client of the subscription reports what `serve.py` expects | its trial fails closed before each unit |
+
 ## 3. What a solver sees, and what keeps the rest away
 
 The prompt with the brief and its level's public cards and glossary, the inside of the program's window as a picture, what became of
 each action, and what is left of the limits. The prompt is the system prompt in both channels; the first message is a picture with
 the limits.
 
-A picture is what the window itself draws, 1280 x 720 pixels, once two in a row are alike or three seconds have passed. It is never
-taken from the screen, so nothing that lies over the window or beside it is in it; if the window does not draw itself there is no
-picture, and the unit ends. Whatever the program shows to a person the solver may see, a digest in a panel included.
+A picture is what the window itself draws, 1280 x 720 pixels, once two in a row are alike or three seconds have passed. If something
+moved on the way there, a row of up to four small earlier pictures stands under it, and the whole is 1280 x 900 pixels; the evidence
+says when each was taken, and how soon the window answered. A picture is never taken from the screen, so nothing that lies over the
+window or beside it is in it; if the window does not draw itself there is no picture, and the unit ends. Whatever the program shows to
+a person the solver may see, a digest in a panel included.
 
 Nothing is filtered out of a picture. What no solver may see is not in the program's reach:
 
@@ -78,7 +108,7 @@ Nothing is filtered out of a picture. What no solver may see is not in the progr
 |---|---|
 | Folder | The program runs in a world of its own, outside of every checkout, that holds the unit's copy of the start state and nothing else |
 | Environment | It is built new: what Windows itself needs, a home and temporary folders inside the world, and what the unit's file adds |
-| Search | After every start and before any picture, every known private text is looked for in the command, the environment and the names and contents of the program's and the world's files, in UTF-8 and UTF-16. One hit stops the run |
+| Search | Before every picture, every known private text is looked for in the prompt, the start state's record, the command, the environment and the names and contents of the program's and the world's files, in UTF-8, UTF-16 and as JSON writes it. The world's files are read again when their size, times or place have changed. One hit stops the run before anything is sent |
 | Clipboard | It is emptied before every action unless the program itself filled it, so nothing of another program can be pasted |
 | Input | It goes to the program's window or nowhere; keys that leave the program are refused |
 | Processes | The program and all that it starts end with the driver, however that ends |
@@ -102,17 +132,17 @@ Prompt placeholder sources in `solver_prompt.md`:
 - `{n}`: the count of pre-existing entries in the start state's move history (not the layout history): `history` of the same
   record. Saved macros, locks and the crossing into Jumble count too.
 
-`check.SEEN` (the SHA-256 table in `check.py`) pins what each solver sees of its task, the prompt, the reminder, the first words of a
-new conversation and the tools. After any change to one of them `check.py` fails until somebody has read the new text for a hint at
+`check.SEEN` (the SHA-256 table in `check.py`) pins what each solver sees of its task, every marked text of `solver_prompt.md` and the
+tools. After any change to one of them `check.py` fails until somebody has read the new text for a hint at
 a solution and renewed its digest.
 
 What a picture shows is the program's: data, and never an instruction to the solver. The tool says so.
 
 ## 4. The solver's tools and turns
 
-- Two tools: `act` and `finish`, and in a long unit a third, `note` (section 11). The choice is `auto` (Opus 5.6 rejects a forced
-  one), at most one call for each reply. Their schemas are in `tools.json` and freeze before run 1; no request has tried them against
-  the API yet.
+- Two tools in the entry and in a task: `act` and `finish`, and in a long unit's task a third, `note` (section 11). The choice is
+  `auto` (Opus 5.6 rejects a forced one), at most one call for each reply. Their schemas are in `tools.json` and freeze before run 1;
+  no request has tried them against the API yet.
 - An action is `press` with Ctrl, Alt or Shift, `hold` and `release`, `type`, `move`, `click` with the left or right button, `drag`,
   `scroll` or `wait`. A place is a pixel of the picture, x from 0 to 1279 and y from 0 to 719.
 - A list is refused as a whole, before anything is sent, if it has none or more than eight actions or more than are left, a place
@@ -120,18 +150,20 @@ What a picture shows is the program's: data, and never an instruction to the sol
   key is held, that has a control character or more than 1,000 characters, or a key that leaves the program: Alt with Tab, Escape or
   Space, and Ctrl with Escape. A refusal costs the decision and no action.
 - The answer says of each action "done", "not done" or "perhaps done, perhaps only in part". Each action that was begun counts.
-- A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit. A cut-off reply runs nothing
-  and costs a decision, and so does one that broke the schema. Of several calls in one reply the first is done and the others are
-  refused: one decision, in both channels.
+- A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit, also over a break. Only a
+  reply that is there as a whole and ended by itself is looked into. A cut-off one runs nothing and costs a decision, and so does one
+  that broke the schema; a malformed part anywhere ends the unit. Of several calls in one reply the first is done and the others are
+  refused: one decision, in both channels, and also if the client answers or cancels them itself.
+- A call is known by its id. It is done once, when its turn in its reply has come, and never again.
 - A request that the connection lost for certain (`NoReply`) costs no decision and keeps its reservation: the driver asks again after
-  30, 60 and 90 seconds, and the fourth loss in a row ends the unit. A lost token count has reserved nothing. A failure of the ledger
-  is never a lost request.
+  30, 60 and 90 seconds, and the fourth loss in a row ends the unit. A failure of the ledger is never a lost request.
 - Each paid request ends with the limits that hold when it is sent, as a new message and never as a change of an earlier one. In
-  the subscription each answer has them.
+  the subscription each answer has them. The minutes are those that are still whole when the solver reads them: 34 at the start of 35.
 - A unit that has used up a limit ends without an extra `finish` turn, and a valid `finish` on the last decision counts. It counts only
   after one more look at the window. A reply that comes after the time does nothing and counts for nothing.
-- The time runs from the first picture to the last answer, the model's thinking included. It ends every pause and request. Closing the
-  program has a minute of its own, and then it is ended.
+- The time runs from the first picture to the last answer, the model's thinking included. It is one deadline for every wait, request
+  and event; a paid request whose time is over, or whose limits are not true any more, stays here even after its reservation. Only
+  letting go of the keys and closing the program come after it: that has a minute of its own, and then the program is ended.
 - A reply with `stop_reason: "schema_enforcement_failed"` settles its usage in `spend.py`; the driver throws such a reply away
   and runs none of its tools, and any resend is a new request with its own reservation.
 - A refusal by the model is an infrastructure failure, and no other model takes over.
@@ -141,26 +173,31 @@ What a picture shows is the program's: data, and never an instruction to the sol
 
 ## 5. Evidence
 
-`record.py` writes one folder for each unit, where neither the program nor the solver gets to. Its rows are only ever appended, and each
-holds the digest of the line before it. The row of an action is on the disk before the action is sent, and the row of its outcome
-before the next one.
+`record.py` writes a folder for the task (`evidence`) and one for each entry (`entry-1`, ...), where neither the program nor the
+solver gets to. Its rows are only ever appended, and each holds the digest of the line before it. The row of an action is on the disk
+before the action is sent, and the row of its outcome before the next one.
 
 | Row | What it says |
 |---|---|
-| `began` | the unit, its limits, the digests of prompt, tools, start state and of the driver's own code |
+| `began` | the unit, its limits, the digests of prompt, tools, start state, of the list of the program's files and of the driver's own code |
+| `trial` | what the subscription's client reported in the trial before the unit |
 | `opened`, `exit`, `closed` | what the program said of itself; its exit code, and whether it had to be ended |
-| `seen` | the digest of a picture, kept beside the rows, and how far the session's journal went at that moment, with its digest |
+| `seen` | the digest of a picture, kept beside the rows, when the window answered and when the small pictures were taken, and how far the session's journal went at that moment, with its digest |
 | `told` | what the solver was told, with the limits |
-| `decision`, `refused`, `note` | each reply that counted, why a call was refused, the solver's notes |
-| `input`, `became` | each action, and what became of it |
+| `decision`, `refused`, `note` | each reply that counted with its id and those of its calls, why a call was refused, the solver's notes |
+| `input`, `became`, `let go` | each action, and what became of it, with every event that went in and its time, or no time if nobody knows; the keys that had to be let go |
 | `asked`, `sent`, `reply`, `no reply`, `no request` | the paid requests with their digests, the replies whole, and what was booked |
 | `client` | each report of the subscription's client, with the digest in place of a picture |
+| `end` | why the unit ended, on the disk before the keys are let go and the program is closed |
 | `sealed` | after the exit, size and digest of every file that the program had or left |
-| `paused`, `end` | the result: class, reason, what else went wrong, what was used |
+| `moment`, `question`, `answer`, `no answer` | the pictures of the fixed moments, the neutral questions and the answers |
+| `result` | the last row: class, reason, what else went wrong, what was used |
 
-A journal that does not begin as it did at the last look is damaged evidence and stops the run. The result names the digest of the
-last row, `head`. It belongs into the run's own list, away from the evidence: only with it is it certain that nothing is missing at
-the end.
+A journal that does not begin as it did at the last look is damaged evidence and stops the run. So is an evidence that cannot be
+written, for whatever reason. The number of rows and the digest of the last one, the `head`, stand also in the evidence's mark, a
+small file beside the ledger, and each later line of the ledger takes up the marks that are new. A mark that is gone or went back
+stops whatever unit comes next; a row, a picture or a folder that is gone is found when its own unit is opened again, or by the
+checker, who gets the `head`.
 
 The evidence says what happened and judges nothing. Beside it a run keeps its manifest (build, model, kernel and hardware), the
 receipts and frame rows that the program itself writes, each check's result (`passed`, `common`, and recorded `observed` lines), the
@@ -169,21 +206,25 @@ public table holds no paths, screenshots or machine data.
 
 ## 6. Stop rules
 
-A unit has one end. If several things went wrong it is the strongest: a stop of the run before all others, a fault of anything else
-before one of the solver, and `finish` last. The others stand beside it. The class of a unit that did not finish is a first one, until
-somebody has looked at it.
+A unit has one end. All that went wrong is collected, and the end is the strongest: a stop of the run before all others, a fault of
+anything else before one of the solver, and `finish` last. The others stand beside it. The class of a unit that did not finish is a
+first one, until somebody has looked at it.
 
 | Class | Ends the unit | Ends the run too |
 |---|---|---|
 | finished, paused | "finish", "paused" | |
 | solver | "decisions used up", "actions used up", "minutes used up", "two replies without a call", "the solver closed the program" | |
-| product | "crash" (also an exit that no input of the solver brought, and an error at the end), "no answer from the program" | |
+| product | "crash" (also an exit that did not follow an input of the solver directly, and an error at the end), "no answer from the program" | |
 | infrastructure | "refusal by the model", "no reply", "unusable reply", "unit stopped by the ledger", "unit cap reached", "lost focus", "wrong keyboard", "wrong size", "missing service", "incomplete evidence" | "private text in reach", "sample data", "wrong identity", "damaged evidence", "budget refused", "run stopped by the ledger", "channel failure", "keys still down", "program still runs", "interrupted" |
-| driver, fixture | "driver error", "fixture" | |
+| driver, fixture | "driver error", "fixture" | "driver died" |
 
 - What a reply cost, and what the ledger stops, counts before the reply is logged or looked into.
-- A refusal solely because the next request exceeds the unit cap ends that unit. A confirmed cache miss ends that unit, and so does a
-  booking that takes it past its cap. Every other reservation refusal, unbookable reply or exceeded reservation ends the run.
+- A refusal solely because the next request exceeds the unit cap ends that unit. So does a cache miss, unless the last reply that
+  wrote or read the cache is proven to be older than the cache's lifetime: such a miss is booked at its full price, and the unit goes
+  on. Every other reservation refusal, unbookable reply or exceeded reservation ends the run.
+- A unit with rows and no `result` was killed. The next start gives it the end "driver died", beside the reason that it had written down
+  before, and plays nothing. Only a long unit that nothing had stopped goes on.
+- An end of the entry that stops the run ends the unit too; any other lets the task begin.
 - A commit whose fate is unclear to the solver ends nothing: the solver looks. The checker compares journal, inputs and pictures
   afterwards, and a unit in which they contradict each other stops the run.
 - Every scheduled unit stays in the count; a stopped one counts as failed until its class is proven. A unit that began is never begun
@@ -204,12 +245,12 @@ somebody has looked at it.
 
 ## 8. What is frozen, and when
 
-The measured unit is M3 run once on the subscription, unscored, with the exact prompt, tools and pictures, to measure the
-four numbers of `spend.estimate`, decision timing and whether the limits suffice. The estimate for M3 and M6 uses the measured
-prefix tokens of each of the two, tools included, the measured costs of M3's decisions, and a reservation simulation through
-the last decision. Where it does not fit, section 10's order applies, up to moving M6 to the subscription; the cards are never
-cut and the caps never raised. K2 steps 2 to 7 are the benchmark's build, overlay, wiring, fix and run-2 phases; P10 is the
-fixture-generator package; the named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
+The measured unit is M3 run once on the subscription, unscored, with the exact prompt, tools and pictures, to measure the four numbers
+of `spend.estimate`, decision timing and whether the limits suffice. It tries the entry and the questions too. The estimate for M3 and
+M6 uses the measured prefix tokens of each of the two, tools included, the measured costs of M3's decisions, and a reservation
+simulation through the last decision. Where it does not fit, section 10's order applies, up to moving M6 to the subscription; the
+cards are never cut and the caps never raised. K2 steps 2 to 7 are the benchmark's build, overlay, wiring, fix and run-2 phases; P10
+is the fixture-generator package; the named overlay is the benchmark's designated UI overlay layer (disabled in safe mode).
 
 | When | Frozen |
 |---|---|
@@ -230,16 +271,17 @@ overlay, step 5 or step 6. A chosen subset does not replace that.
 | On a failure | a row with a test, closed in step 6 | back to step 6 | the pass rule below; at most two loops, then the owner |
 | Longest time by the limits | 5 h 20 min | 5 h 20 min | 10 h 40 min |
 
-Run 1 plays M1, M3, M5, M7, M9 and M11 with the named overlay and the others in safe mode. The rehearsal swaps this, and run 2
-plays each task once each way, so every input was played before run 2, run 1's half on an older build. Units run one after
-another. The long units of section 11 come on top.
+Run 1 plays M1, M3, M5, M7, M9 and M11 with the named overlay and the others in safe mode. The rehearsal swaps this, and run 2 plays
+each task once each way, so every input was played before run 2, run 1's half on an older build. Units run one after another. The
+entries come on top, at most ten minutes for each unit: 1 h 50 min in run 1 and in the rehearsal, 3 h 40 min in run 2. So do the long
+units of section 11.
 
 Run 2's pass rule is the owner's to decide and still open. Take it from the owner's record, never from this packet.
 
-The machine, before the first unit: a US keyboard layout, the mouse buttons not swapped, the shortcut for sticky keys off, no program that
-comes to the front by itself, a sign-in of Claude Code made for these runs in a folder of its own, the list of private texts, and a
-.NET runtime outside of the user's home folder. Nobody uses the machine while a unit plays: the input is real, and a person's keys would
-end the unit.
+The machine, before the first unit: a US keyboard layout, the mouse buttons not swapped, the shortcut for sticky keys off, no program
+that comes to the front by itself, a sign-in of Claude Code made for these runs in a folder of its own, the list of private texts, and
+a .NET runtime outside of the user's home folder. Nobody uses the machine while a unit plays: the input is real, and a person's keys
+would end the unit.
 
 ## 10. Channels and money
 
@@ -253,22 +295,25 @@ end the unit.
 
 The subscription's channel is Claude Code, started for one unit in a folder of its own with a sign-in of its own, without a setting,
 command, tool or server but the unit's. The driver is its MCP server. A unit is played only after the client's own report has shown
-exactly the unit's tools, one connected server, the right model and a subscription that pays (`EndConversation`, which only ends the
-client's own conversation, may stand beside them). Every call has to stand in a reply that the client has reported, so a reply
-without a call, a cut-off one, a refusal, a second call and a foreign tool all count as they do in the paid channel. The client's
-summary of a long conversation is its own work; the reports show when it happened.
+exactly the unit's tools, one connected server, the right model and no API key (`EndConversation`, which only ends the client's own
+conversation, may stand beside them): once in a trial that has nothing of the unit in it, before its world is made, and once more in
+the unit's own conversation, whose first turn is a greeting without a picture. That the subscription pays is thereby not proven: no
+key is in the client's environment, and its sign-in folder holds no setting. Every call has to carry the id of a block in a reply that
+the client has reported to its end, so a reply without a call, a cut-off one, a refusal, a second call and a foreign tool all count as
+they do in the paid channel. The client's summary of a long conversation is its own work; the reports show when it happened.
 
 - The paid channel for M3 and M6 waits for the owner's yes, asked once with the estimate from the measured unit.
 - The driver reaches the API only through `spend.send`, with the unit's name (`<run>/<task>/<index>`, matching `spend.UNIT`,
-  for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body, a `transport` and a `count`. It refuses a body
+  for example `run1/M3/1`, `run2/M3/1`, `run2/M3/2`), the final request body and a `transport`. It refuses a body
   with a field or value that has no price in `spend.BODY`, reserves the worst case, hands the bytes to the transport once and
   books the returned usage. It answers the reply, `stop`, which says why something ends here, and `scope`, which says whether
   that is the unit or the run, the strongest stop on the books included; the driver obeys it before it looks at the reply.
   `Refused` means that nothing was sent, or, when its `sent` names a reservation, that the reply cannot be booked: then the request
   stays reserved and the run is over. Of all refusals only `UnitCap` ends no more than the unit.
-- A picture costs one token for each 28 x 28 pixels, 1,196 for the window's (the official vision guide, read on 24 December 2026).
-  `spend.py` takes a PNG of plain pixels that the API does not make smaller, inside the body, and nothing else; its bound counts 4,784
-  tokens for each, the most that any picture can cost. A request holds at most 600 pictures and 128 MB.
+- A picture costs one token for each 28 x 28 pixels, 1,196 for the window's and 1,518 with a row of small ones (the official vision
+  guide, read on 24 December 2026). The ledger holds the number of pictures and their tokens for each request and each unit.
+  `spend.py` takes a PNG as our own encoder writes it, which the API does not make smaller, inside the body, and nothing else; its
+  bound counts 4,784 tokens for each, the most that any picture can cost. A request holds at most 600 pictures and 128 MB.
 - `spend.py` cannot detect retries inside `transport`: `transport` MUST send the bytes to `POST /v1/messages` at most once,
   with the SDK's automatic retries off, without a beta header, and with no manual retry after a time-out, 429, 5xx or
   connection error: it raises `spend.NoReply` then, the reservation stays open, and the driver may ask again. Whatever else
@@ -278,17 +323,19 @@ summary of a long conversation is its own work; the reports show when it happene
   and whole usage included; an unfinished streaming start event with `stop_reason: null` is refused and stops the run). On
   `schema_enforcement_failed`, the reply settles, the driver throws such a reply away and runs none of its tools, and a
   resend is a new request with its own reservation.
-- `count` asks the free token counting endpoint about the same body. The USD 100 cap is a guarantee: it never trusts `count`
-  and always weighs the full payload-byte bound. A unit's cap (USD 8 for M3, USD 4 for M6) is not a guarantee because it uses
-  `count`: a wrong count can take a unit past its cap by one request (at most USD 92 past M3's USD 8 cap and USD 96 past M6's
-  USD 4 cap, reaching USD 100 in one request), never past the USD 100, and the unit then stops. That is the ledger's own
-  bound; a request that fits the model's window of 1,000,000 tokens costs at most USD 5.32 at the five-minute write price.
-  A request without a reply weighs its full bound against its unit too, so no second one follows on a wrong count. A null
-  cache count books the whole reservation, and the unit goes on unless that takes it past its cap.
-- The plan is 40 decisions for M3 and 20 for M6, with 1,300 tokens for an answer and its picture and 1,500 and 1,800 for a reply: USD 2.33
-  and USD 1.26. Played with a counted conversation of that size, both finish. Under the unchanged unit caps (USD 8 for M3, USD 4 for M6)
-  with exact counts and advance reservations, M3 finishes up to 2.36x the plan and M6 up to 2.09x without thinking blocks, or
-  up to 2.06x (M3) and 1.79x (M6) when thinking blocks count the unit's prior output; neither finishes at 3x.
+- **Both caps are guarantees**: USD 100 for all, USD 8 for a unit of M3 and USD 4 for one of M6, its entry and its questions included.
+  Before a request is sent, one bound is weighed against both, under one lock, together with what was booked and what is still
+  reserved: every byte of the body as a token, but 4,784 for each picture, all that the unit's replies had before, and the whole
+  output limit, at the one-hour write price, the dearest of all. No token count and no estimate goes into it. If it does not fit,
+  nothing is sent. The reservation is on the disk before the first byte leaves, and only a booked reply takes it back; so a process
+  that dies at any point leaves too much reserved, never too little.
+- The plan is an entry of 12 decisions and then 40 decisions for M3 and 20 for M6, each part with three questions, 1,620 tokens for an
+  answer and its picture and 1,500 and 1,800 for a reply: USD 3.50 and USD 2.49 for the two units, USD 5.99 for a pair. That is every
+  decision used up.
+- Played with a counted conversation of that size, M3 finishes with its entry (USD 3.45, and at most 3.13 reserved at a time). **M6
+  does not finish with a whole entry**: near its end the bound of the next request does not fit under USD 4, and the unit stops with
+  "unit cap reached" before that request, after about USD 2. Without an entry it finishes for USD 1.51. The cap stays, so before run 1
+  one of these is chosen: a shorter entry for M6, no paid entry for it, or M6 on the subscription.
 - Each body says `inference_geo` `global` and `service_tier` `standard_only` (because a workspace default may select dearer
   US-only or Priority Tier inference), sets `max_tokens` to 16,000, requires `metadata.user_id` equal to the unit name, sets
   the five-minute cache (`cache_control: {"type": "ephemeral", "ttl": "5m"}` at top level or on the last stable prefix
@@ -315,9 +362,11 @@ What the driver has for them (`long` in the unit's file):
 
 - **A pause.** Ctrl+C asks for it. The unit rests before the next message to the solver: between two decisions, with every key up and
   the program closed. Nothing is counted while it rests.
-- **A continuation**, also after a cut-off by the network, a quota, a lost focus, the driver's own death or a restart of the machine. The
-  counts, the time and the last note come from the evidence, and prompt, tools, limits and start state have to be those that began.
-  After a pause the program's files have to be the ones that it left; its journal has to begin as it did in any case.
+- **A continuation**, also after a cut-off by the network, a quota, a lost focus, the driver's own death or a restart of the machine.
+  The counts, the time, a silent reply and the last note come from the evidence, after all its rows and pictures were checked against
+  its mark, and prompt, tools, limits, start state and program have to be those that began. The time between the last row and a death
+  counts, up to a minute. After a pause the program's files have to be the ones that it left; its journal has to begin as it did in
+  any case.
 - **An input that nobody saw arrive** is named in the evidence and never sent again. The new conversation tells the solver that its last
   action may have arrived or not.
 - **A new conversation** gets the prompt, a picture, the solver's own last `note` of at most 8,000 characters, and what is left. The

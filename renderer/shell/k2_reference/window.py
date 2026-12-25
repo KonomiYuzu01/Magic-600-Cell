@@ -2,9 +2,11 @@
 window, sends keys and pointer as a person's keyboard and mouse do, and lets go of all of them.
 
 Nothing is ever taken from the screen. A picture is what the window itself draws, so whatever lies over it or behind it is in no
-picture, and without such a picture there is none. Before each single event the window has to be in front and the place has to
-belong to it, so no event is meant for another program. The program runs in a job of its own, which ends with the driver in
-whatever way that ends.
+picture, and without such a picture there is none. If something moved on the way to rest, a row of small pictures of it stands
+under the picture. Before each single event the window has to be in front; before each one of the pointer it has to have its size
+too, and its exact place has to belong to it. So no event is meant for another program. `went` answers every event that Windows
+took, and names one of which nobody knows. The program runs in a job of its own, which ends with the driver in whatever way that
+ends.
 
 `Api` holds every call of Windows; the tests put a fake in its place, and so they open no window and send nothing. Standard
 library only.
@@ -25,10 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from driver import DONE, NOTHING, PART, SIZE, Exited, Stop  # noqa: E402
 
-# Seconds: until the program is ready, until it has closed by itself, for one step of ending it, until a window may be at rest,
-# from the last input to the first picture, from one picture to the next, from one event to the next, and between characters.
-OPEN, CLOSE, STEP, REST, FIRST, NEXT, GAP, LETTER = 120, 60, 10, 3, 0.4, 0.2, 0.02, 0.002
+# Seconds: until the program is ready, until it has closed by itself, for one step of ending it, the longest and the shortest look
+# at a window, without a change until it is at rest, from one look to the next, from one event to the next, and between characters.
+OPEN, CLOSE, STEP, REST, FIRST, STILL, NEXT, GAP, LETTER = 120, 60, 10, 3, 0.4, 0.2, 0.1, 0.02, 0.002
 DRAG = 10  # the moves of one drag
+ROW = 4  # the small pictures in a row, and how much smaller each is
 US = 0x0409
 # The scan codes of a US keyboard, as runs of keys from a first code; 0xE0.. are the extended ones.
 RUNS = ((0x01, "Escape 1 2 3 4 5 6 7 8 9 0 Minus Equal Backspace Tab Q W E R T Y U I O P BracketLeft BracketRight Enter Ctrl "
@@ -37,6 +40,7 @@ RUNS = ((0x01, "Escape 1 2 3 4 5 6 7 8 9 0 Minus Equal Backspace Tab Q W E R T Y
         (0xE04B, "Left"), (0xE04D, "Right"), (0xE04F, "End Down PageDown Insert Delete"))
 SCAN = {name: first + number for first, names in RUNS for number, name in enumerate(names.split())}
 BUTTONS = {"left": (0x0002, 0x0004, 1), "right": (0x0008, 0x0010, 2)}  # the flags for down and up, and the virtual key
+POINTER = ("move", "button", "wheel")
 
 
 def events(action: dict) -> list[tuple]:
@@ -91,13 +95,23 @@ def png(pixels: bytes, width: int, height: int) -> bytes:
         struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data)) for kind, data in chunks)
 
 
+def side_by_side(frames: list[bytes]) -> bytes:
+    """Up to ROW pictures in one row of pixels, each of every fourth pixel of every fourth line; black where there is none."""
+    width, height = SIZE
+    views = [memoryview(frame).cast("I") for frame in frames]
+    rest = bytes(width * (ROW - len(frames)))  # a pixel has as many bytes as a row has pictures
+    return b"".join(part for line in range(0, width * height, ROW * width)
+                    for part in (*(view[line:line + width:ROW].tobytes() for view in views), rest))
+
+
 class Window:
     """`program` answers for each start the command, the whole environment, the folder, and the file in which the program says that
     it is ready."""
 
     def __init__(self, program: Callable[[], tuple[list[str], dict, Path, Path]], api=None, clock=time) -> None:
         self.program, self.api, self.clock = program, api or Api(), clock
-        self.process, self.handle, self.down = None, None, []
+        self.process, self.handle, self.down, self.sent = None, None, [], []
+        self.touched, self.shown = 0.0, None  # when the last event went in, and the last picture's pixels
 
     def alive(self) -> None:
         code = self.process.poll()
@@ -114,9 +128,6 @@ class Window:
     def open(self) -> dict:
         if self.process is not None:
             self.close()
-        self.down = [name for name in ("Shift", "Ctrl", "Alt", *BUTTONS) if self.api.is_down(name)]  # a killed driver's
-        if self.neutral():
-            raise Stop("keys still down", ", ".join(self.down))
         command, environment, folder, ready = self.program()
         self.clean()
         self.process = self.api.start(command, environment, folder)
@@ -137,6 +148,7 @@ class Window:
         self.api.bring_to_front(self.handle)
         if not self.until(STEP, lambda: self.api.front() == self.handle):
             raise Stop("lost focus", "the window does not come to the front")
+        self.touched, self.shown = self.clock.monotonic(), None
         return found[1]
 
     def clean(self, pid: int | None = None) -> None:
@@ -162,52 +174,85 @@ class Window:
             raise Stop("no answer from the program", "its window does not draw itself")
         return pixels
 
-    def see(self) -> bytes:
-        self.clock.sleep(FIRST)
-        end, last, before = self.clock.monotonic() + REST, self.shot(), None
-        while last != before and self.clock.monotonic() < end:
+    def see(self) -> tuple[bytes, dict]:
+        """The window at rest, with the row under it, and in seconds after the last input: when the window first looked different
+        from the picture before (`answer`), and the moment of each small picture (`row`)."""
+        began = self.clock.monotonic()
+        steps = [(began, self.shot())]  # each look that differs from the one before
+        while (now := self.clock.monotonic()) < began + REST and now < max(began + FIRST, steps[-1][0] + STILL):
             self.clock.sleep(NEXT)
-            last, before = self.shot(), last
+            pixels = self.shot()
+            if pixels != steps[-1][1]:
+                steps.append((self.clock.monotonic(), pixels))
+        last = steps[-1][1]
         if last == last[:4] * (len(last) // 4):
             raise Stop("no answer from the program", "its window is empty")
-        return png(last, *SIZE)
+        fresh = [step for step in steps if step[1] != self.shown] if self.shown else []
+        way = [step for step in fresh if step[1] != last]
+        if len(way) > ROW:
+            way = [way[number * (len(way) - 1) // (ROW - 1)] for number in range(ROW)]
+        self.shown, (width, height) = last, SIZE
+        if way:
+            last, height = last + side_by_side([pixels for _, pixels in way]), height + height // ROW
+        times = [round(at - self.touched, 3) for at, _ in [*fresh[:1], *way]]
+        return png(last, width, height), {"answer": times[0] if times else None, "row": times[1:]}
 
     # -- input --
 
-    def do(self, action: dict) -> str:
+    def put(self, event: tuple) -> bool:
+        """Hands one event to Windows. While nobody knows whether it went in, its time is None, and its key may be down."""
+        self.sent.append([*event, None])
+        down = event[0] in ("key", "button") and event[2]
+        if down:
+            self.down.append(event[1])
+        taken = self.api.send(event)
+        if taken:
+            self.sent[-1][-1], self.touched = round(time.time(), 3), self.clock.monotonic()
+        else:
+            self.sent.pop()
+        if event[0] in ("key", "button") and taken != down and event[1] in self.down:
+            self.down.remove(event[1])
+        return taken
+
+    def went(self) -> list[list]:
+        """The events that went in since the last time that somebody asked, each with its time."""
+        sent, self.sent = self.sent, []
+        return sent
+
+    def do(self, action: dict, until: float) -> str:
+        """Does an action as far as it goes until the moment `until` of the clock."""
         self.alive()
         self.clean(self.process.pid)
-        sent = 0
-        for event in events(action):
-            before = PART if sent else NOTHING
+        for number, event in enumerate(events(action)):
+            before = PART if number else NOTHING
+            if self.clock.monotonic() >= until:
+                return before
             if self.api.front() != self.handle:
                 if self.process.poll() is not None or not self.api.exists(self.handle):  # `see` finds out what became of it
                     return before
-                raise Stop("lost focus", f"after {sent} events of {action['do']}")
+                raise Stop("lost focus", f"after {number} events of {action['do']}")
             if event[0] == "move":
-                event = ("move", *self.api.on_screen(self.handle, *event[1:]))
-                if self.api.under(*event[1:]) != self.handle:
+                target = event[1:]
+            if event[0] in POINTER:
+                place = self.api.on_screen(self.handle, *target)
+                if self.api.size(self.handle) != SIZE or self.api.under(*place) != self.handle \
+                        or event[0] != "move" and self.api.pointer() != place:
                     return before
-            elif event[0] == "wheel" or event[0] == "button" and event[2]:
-                if self.api.under(*self.api.pointer()) != self.handle:
-                    return before
-            if event[0] in ("key", "button") and event[2]:  # before it is sent: from then on it may be down
-                self.down.append(event[1])
-            if not self.api.send(event):
+                event = ("move", *place) if event[0] == "move" else event
+            if not self.put(event):
                 return before
-            if event[0] in ("key", "button") and not event[2]:
-                self.down.remove(event[1])
-            sent += 1
             self.clock.sleep(LETTER if event[0] == "letter" else GAP)
-            if event[0] == "move" and max(abs(there - to) for there, to in zip(self.api.pointer(), event[1:])) > 1:
+            if event[0] == "move" and self.api.pointer() != place:
                 return PART  # somebody else moves the pointer
         return DONE
 
     def neutral(self) -> list[str]:
-        for name in reversed(self.down):
-            self.api.send(("button" if name in BUTTONS else "key", name, False))
+        """Lets go of what this driver holds and of whatever else is down: a driver that was killed may have left it."""
+        keys = (*SCAN, *BUTTONS)
+        for name in dict.fromkeys([*reversed(self.down), *(name for name in keys if self.api.is_down(name))]):
+            self.put(("button" if name in BUTTONS else "key", name, False))
         self.clock.sleep(GAP)
-        self.down = [name for name in self.down if self.api.is_down(name)]
+        self.down = [name for name in keys if self.api.is_down(name)]
         return list(self.down)
 
     def close(self) -> dict:
