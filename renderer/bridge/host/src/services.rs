@@ -10,14 +10,16 @@
 //! The documents lie in the folders the solver opened ([`m6h_open_folder`]) and nowhere else. The live session's log and
 //! its recovery checkpoints lie in [`SAVES`] in the session's own folder, which no document names. All sessions of the
 //! program share one table of the files that a document, a save, an export or a session's log has ([`Places`]), and the
-//! unsaved documents that a session's last exit kept in its log are open again when the session is.
+//! unsaved documents that a session's last exit kept in its log are open again when the session is. An export has its file
+//! from the moment that its row is admitted, so one whose file is another's is refused at once, and no job begins.
 //!
 //! ## A document in an answer
 //!
 //! Every answer names a document by the same object, `{"document", "number", "kind", "file", "sha256", "edit", "dirty",
 //! "readable"}`: its id; the number of this opening of it, which no other opening in the session has; `script` or `log`; its
 //! file as `file.document.open` takes it, or null while it is untitled; the SHA-256 and the number of its text (`edit`, new
-//! with every change of the text); whether no file holds that text; and whether the text is UTF-8. What is not known is null.
+//! with every change of the text); whether no file holds that text for certain, which is so while a save of it is under
+//! way; and whether the text is UTF-8. What is not known is null.
 //! [`m6h_documents`] lists one for each open document, [`m6h_document`] adds the text, and [`m6h_edit_document`] answers the
 //! new one.
 //!
@@ -101,7 +103,7 @@ impl Services {
         self.reader.as_ref()
     }
 
-    /// How many open documents have changes that no file holds. They go with these services.
+    /// How many open documents have changes that no file holds for certain. They go with these services.
     pub fn unsaved(&self) -> usize {
         self.documents.as_ref().map_or(0, |(_, documents)| documents.with(|store| store.unsaved()))
     }
@@ -336,10 +338,12 @@ pub unsafe extern "C" fn m6h_open_folder(handle: *mut ShellHost, folder: *const 
 }
 
 /// The session's documents: `{"version", "session", "epoch", "folders", "session_file", "active", "documents", "drafts",
-/// "recordings"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
+/// "moved", "recordings"}`. `session` and `epoch` name the opening of the session that the answer is of, as a receipt's revisions do;
 /// `folders` are the names of the open folders; `session_file` is where the live session's log is saved, a document's name
 /// only after a save as; `active` is the document that the last `file.document.new` or `.open` gave, or null when it is
-/// closed; each document is the module's object; `drafts` is [`Services::drafts`]. `recordings` are the session's, by name:
+/// closed; each document is the module's object; `drafts` is [`Services::drafts`]. `moved` lists the files that
+/// an export wrote and whose folder was found moved after that (`{"file", "code", "message"}`); the export is completed all
+/// the same, and this can come after its receipt. `recordings` are the session's, by name:
 /// `{"name", "steps", "playable", "why"}`, with the number of steps, whether `recording.play` plays it now, and null or why
 /// not (`{"code", "message"}`); null while recording is absent, which [`m6h_services`] explains.
 ///
@@ -368,6 +372,7 @@ pub unsafe extern "C" fn m6h_documents(handle: *mut ShellHost) -> i32 {
                     ("active", store.active().map_or(Value::Null, text)),
                     ("documents", Value::Array(rows)),
                     ("drafts", store.drafts()),
+                    ("moved", store.moved()),
                     ("recordings", recordings.unwrap_or(Value::Null)),
                 ])
             });

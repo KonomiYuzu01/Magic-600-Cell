@@ -334,10 +334,11 @@ pub struct Preview {
     /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
     /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
     /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
-    /// (BND.85). A word that took in other programs' words, a typed one too, also lists in `tools` every program that
-    /// had a part in it, each `{author, program}` (K2 P3). `None` for a word that no program had a part in: a typed
-    /// word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set or one the host does not
-    /// resolve. The solve record's `AssistanceSummary` is apart from it.
+    /// (BND.85), whose `classes` are those of the picked word and its parts too. A word that took in other programs'
+    /// words, a typed one too, also lists in `tools` every program that had a part in it, each `{author, program}`
+    /// (K2 P3). `None` for a word that no program had a part in: a typed word, an imported 0.4 macro, an inline recipe,
+    /// and a pick from a fixed object set or one the host does not resolve. The solve record's `AssistanceSummary` is
+    /// apart from it.
     pub source: Option<Value>,
 }
 
@@ -492,10 +493,11 @@ enum JobKind {
         cap: i64,
     },
     /// A document or log job (`file.document.compile`, `file.log.check`, `file.log.export`; LP4-14): its row and the
-    /// invocation's arguments, which the host's document service runs.
+    /// invocation's arguments, which the host's document service runs, and what an export's admission took for it.
     Document {
         row: String,
         args: Value,
+        reserved: crate::documents::Reserved,
     },
 }
 
@@ -3348,8 +3350,9 @@ impl<S: Store> CommandLayer<S> {
     /// picked word, as the host's reader resolves it ([`Provenance::pick_origin`]). A record that changed since the draft
     /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
     /// anyway (KN0.8). A word that took in programs' words is labelled as what it is, with every program that had a part
-    /// in it in `tools` ([`CommandLayer::tools_of`]; K2 P3). `None` for an inline recipe and for a word no program had
-    /// a part in.
+    /// in it in `tools` ([`CommandLayer::tools_of`]; K2 P3), and `classes` are those of the word's whole composition too:
+    /// a picked word's are its own block's with all its parts, as the `AssistanceSummary` counts them, and the producer's.
+    /// `None` for an inline recipe and for a word no program had a part in.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
         let label = |block: &str, parts| json::parse(crate::assistance::label(block.as_bytes(), parts).as_bytes()).ok();
         let read = resolved?.reads.first()?;
@@ -3369,8 +3372,17 @@ impl<S: Store> CommandLayer<S> {
             Some(PickOrigin::Producer(text)) => text,
             _ => block,
         };
-        let parts = self.parts_of(&[block, maker]);
-        let source = label(maker, &parts)?;
+        let mut parts = self.parts_of(&[block, maker]);
+        // The producer's block is known here even where the reader gives no parts.
+        parts.insert(sha256_hex(maker.as_bytes()), maker.to_owned());
+        let mut source = label(maker, &parts)?;
+        let labels = [label(block, &parts)?, source.clone()];
+        let classes = labels.iter().filter_map(|label| label.get("classes")?.as_array()).flatten();
+        let classes: BTreeSet<&str> = classes.filter_map(Value::as_str).collect();
+        if let Value::Object(fields) = &mut source {
+            let classes = classes.into_iter().map(|class| Value::String(class.to_owned())).collect();
+            fields.insert("classes".to_owned(), Value::Array(classes));
+        }
         let tools = Self::tools_of([block, maker].into_iter().chain(parts.values().map(String::as_str)));
         let made = source.get("program").is_some_and(|program| *program != Value::Null);
         let alone = tools.len() == 1 && made;
@@ -3453,8 +3465,8 @@ impl<S: Store> CommandLayer<S> {
                     self.build_repair(job.id, &(job.scope, job.command), cap);
                     ran += 1;
                 }
-                JobKind::Document { row, args } => {
-                    self.run_document_job(job.id, &(job.scope, job.command), &row, &args);
+                JobKind::Document { row, args, reserved } => {
+                    self.run_document_job(job.id, &(job.scope, job.command), &row, &args, &reserved);
                     ran += 1;
                 }
             }

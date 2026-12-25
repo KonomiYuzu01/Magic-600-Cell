@@ -579,7 +579,8 @@ fn a_picked_words_preview_names_the_lists_producer() {
 
 /// Point 3 of the boundary for a mixed word (K2 P3): a hand-entered word, a conversion's draft or a tool's word that took
 /// in other tools' words names every one of them with its author, however deep, each once; and the program that made the
-/// word itself stays the label's own.
+/// word itself stays the label's own. The classes are those of all of them, also where a picked word's other parts are not
+/// the list producer's (R3-08).
 #[test]
 fn a_mixed_words_preview_names_every_tool_that_had_a_part_in_it() {
     use Author::{BuiltIn, ForkedBuiltIn, Own};
@@ -615,6 +616,10 @@ fn a_mixed_words_preview_names_every_tool_that_had_a_part_in_it() {
         let listed = source.get("tools").and_then(Json::as_array).unwrap_or_default();
         let classes: Vec<&str> = listed.iter().filter_map(|tool| tool.get("author")?.as_str()).collect();
         assert_eq!(classes, tools, "{record}: {source:?}");
+        // Alone it lists no tools, and a hand-entered word and a pick are the solver's own.
+        let classes: BTreeSet<&str> = tools.iter().copied().chain([author]).collect();
+        let classes = classes.into_iter().map(|class| Json::String(class.into())).collect();
+        assert_eq!(source.get("classes"), Some(&Json::Array(classes)), "{record}: {source:?}");
         for author in [BuiltIn, ForkedBuiltIn, Own] {
             let found = listed.iter().find(|tool| tool.get("author").and_then(Json::as_str) == Some(author.name()));
             assert!(found.is_none_or(|tool| tool.get("program") == Some(&named(author))), "{record}: {source:?}");
@@ -625,6 +630,13 @@ fn a_mixed_words_preview_names_every_tool_that_had_a_part_in_it() {
     assert_eq!(f.layer.preview().expect("the preview").source, None, "a word no tool had a part in");
 }
 
+/// `f`'s session opened again, with a host that has no block yet.
+fn reopened(f: Fixture, shell: &str) -> Fixture {
+    let store = f.layer.store().clone();
+    let mut layer = CommandLayer::open(kernel(), workspace::table(), secret(), store).expect("the session opens");
+    let reader = workspace::install(&mut layer);
+    Fixture { layer, reader, shell: Shell::new(secret(), shell) }
+}
 /// K2 P3, R2-08: a label is made over the graph that admission reads, the blocks that the host and the session keep together.
 /// Here the session keeps a part that the host has no more, and behind it lies the word of a tool that the host ran again:
 /// the preview names that tool and the class of its author. A record written now keeps that word's block too, so the session
@@ -635,13 +647,6 @@ fn a_label_reaches_through_the_blocks_of_the_host_and_the_session() {
         let made = made(author, Profile::Solving, true, &[]);
         let between = typed_with(&[sha256(&made)]);
         let word = text(&typed_with(&[sha256(&between)]));
-        let reopened = |f: Fixture, shell: &str| {
-            let store = f.layer.store().clone();
-            let mut layer =
-                CommandLayer::open(kernel(), workspace::table(), secret(), store).expect("the session opens");
-            let reader = workspace::install(&mut layer);
-            Fixture { layer, reader, shell: Shell::new(secret(), shell) }
-        };
         let labelled = |f: &mut Fixture, record: &str| {
             f.preview_with(record_draft(record));
             let source = f.layer.preview().expect("the preview").source.clone();
@@ -665,4 +670,32 @@ fn a_label_reaches_through_the_blocks_of_the_host_and_the_session() {
         labelled(&mut f, "word");
         labelled(&mut f, "again");
     }
+}
+
+/// R3-08 over both stores: a picked word names the list's producer, and its tools and classes take in the word of a sibling
+/// tool that lies behind a part which only the session keeps, while the host has that tool's word and the pick alone.
+#[test]
+fn a_picked_label_counts_the_programs_of_both_stores() {
+    let fork = made(Author::ForkedBuiltIn, Profile::Solving, true, &[]);
+    let between = typed_with(&[sha256(&fork)]);
+    let mut store = RunStore::default();
+    let own = store.keep(&made(Author::Own, Profile::Solving, true, &[]));
+    let list = provenance::list_identity(&tool_of(Author::Own, Profile::Solving));
+    let word = text(&picked_from(&mut store, list, false, &[own, sha256(&between)]));
+    let mut f = fixture();
+    f.reader.keep_run(&store);
+    f.reader.keep(&between);
+    assert!(completed(&f.write("picked", &WORD, &word)));
+
+    let mut f = reopened(f, "second");
+    f.reader.keep_run(&store);
+    f.reader.keep(&fork);
+    f.preview_with(record_draft("picked"));
+    let source = f.layer.preview().expect("the preview").source.clone().expect("the producer");
+    assert_eq!(source.get("author").and_then(Json::as_str), Some("own"), "the producer comes first: {source:?}");
+    let tools = source.get("tools").and_then(Json::as_array).unwrap_or_default();
+    let tools: Vec<&str> = tools.iter().filter_map(|tool| tool.get("author")?.as_str()).collect();
+    assert_eq!(tools, ["forked_built_in", "own"], "{source:?}");
+    let classes = ["forked_built_in", "own"].map(|class| Json::String(class.into())).to_vec();
+    assert_eq!(source.get("classes"), Some(&Json::Array(classes)), "{source:?}");
 }

@@ -792,6 +792,28 @@ fn a_file_has_one_document_in_the_whole_program() {
     assert_eq!(field(&run.document(&name), "contents"), string("// theirs\n"));
 }
 
+/// R3-01: an export has its file from the moment that its row is admitted, so one to a document's file is refused at once and
+/// begins no job. R3-06: what the folder's last check finds after an export is told apart from it, and here there is nothing.
+#[test]
+fn an_export_to_the_file_of_a_document_begins_no_job() {
+    let run = Run::open("reserved");
+    let file = format!("{}/a.c600log", run.docs());
+    let document = word(&run.told("file.document.new", args([("kind", "log")])), "document");
+    run.done("file.document.save_as", args([("destination", &file), ("document", &document)]));
+    let written = std::fs::read(run.docs.join("a.c600log")).expect("the file");
+    let export = |file: &str| args([("history", "session"), ("format", "c600log"), ("destination", file)]);
+    let (command, job) = run.send("file.log.export", export(&file));
+    let receipt = run.ended(&command);
+    assert_eq!(job, 0, "{}", receipt.canonical());
+    assert_eq!(
+        (word(&receipt, "outcome"), word(&receipt, "code")),
+        ("refused".into(), "KN5:input.argument_form".into())
+    );
+    assert_eq!(std::fs::read(run.docs.join("a.c600log")).expect("the file"), written);
+    run.done("file.log.export", export(&format!("{}/b.c600log", run.docs())));
+    assert_eq!(field(&run.documents(), "moved"), Value::Array(vec![]));
+}
+
 /// K2 P3, rule 11: the inventory lists the session's recordings, with their steps and whether each plays now, or why not.
 #[test]
 fn the_inventory_lists_the_recordings_and_whether_they_play() {

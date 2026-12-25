@@ -10,7 +10,9 @@
 //!   [`CommandLayer::run_jobs`] runs through the service. A commit does not cancel it: it reads documents and files,
 //!   not the state the commit replaced (LI.25's file jobs finish). With a second handle of the service
 //!   ([`CommandLayer::set_document_worker`]) the job runs on a thread of its own and each `run_jobs` looks after it; until
-//!   it ends it is a live job, which `job.stop` ends (K2 P3).
+//!   it ends it is a live job, which `job.stop` ends (K2 P3). An export takes its destination when its row is admitted, so
+//!   the row is refused at once when another operation or a document has the file, and gives it back when it has told its
+//!   outcome or is cancelled ([`Documents::reserve`]).
 //! - `file.log.import` is the explicit commit (ADR-D01.82): its confirm gate and its file check come before the token
 //!   is spent, then the commit steps run as `twist.apply`'s do. Before the commit the recovery checkpoint is written
 //!   and every playback state is stopped; the commit is one retained move whose word is the legal witness from the
@@ -26,7 +28,7 @@ use c600_kernel::Derivation;
 
 use super::{kernel_error, refused, steps_json, Caller, CommandLayer, Invocation, Job, JobKind, Key, Meta};
 use crate::documents::{
-    CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
+    CheckedFile, DocumentKind, Documents, JobEnd, LogFormat, Reserved, DOCUMENT_CLOSE_ROW, DOCUMENT_COMPILE_ROW,
     DOCUMENT_NEW_ROW, DOCUMENT_OPEN_ROW, DOCUMENT_SAVE_AS_ROW, DOCUMENT_SAVE_ROW, EXIT_ROW, LOG_CHECK_ROW,
     LOG_EXPORT_ROW, LOG_IMPORT_ROW,
 };
@@ -68,6 +70,8 @@ struct Worker {
 struct Run {
     job: u64,
     thread: JoinHandle<Answer>,
+    /// What the job's admission took: the thread's, unless the job is cancelled first.
+    reserved: Reserved,
     /// Whether an end waited for it already ([`Worker::wait`]).
     awaited: bool,
 }
@@ -80,7 +84,7 @@ impl Worker {
     /// The answer of job `id` once its handle told it or its thread has ended. A first call starts the thread, after an
     /// earlier run that is still under way, of a stopped job or of one that told its answer, has ended. Where no thread
     /// starts, the job runs here.
-    fn answer(&mut self, id: u64, row: &str, args: &Value) -> Option<Answer> {
+    fn answer(&mut self, id: u64, row: &str, args: &Value, reserved: &Reserved) -> Option<Answer> {
         if self.run.as_ref().is_some_and(|run| run.job == id) {
             if let Some(answer) = self.end.told().take() {
                 return Some((kind(row), Ok(answer)));
@@ -97,28 +101,42 @@ impl Worker {
             return None;
         }
         self.end.begin();
-        let (service, name, given) = (self.service.clone(), row.to_owned(), args.clone());
-        let work = move || answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given);
+        let (service, name, given, owned) = (self.service.clone(), row.to_owned(), args.clone(), reserved.clone());
+        let work =
+            move || answer(service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), &name, &given, &owned);
         match std::thread::Builder::new().name("document-job".to_owned()).spawn(work) {
             Ok(thread) => {
-                self.run = Some(Run { job: id, thread, awaited: false });
+                self.run = Some(Run { job: id, thread, reserved: reserved.clone(), awaited: false });
                 None
             }
-            Err(_) => Some(answer(self.service.lock().unwrap_or_else(PoisonError::into_inner).as_mut(), row, args)),
+            Err(_) => {
+                let mut service = self.service.lock().unwrap_or_else(PoisonError::into_inner);
+                Some(answer(service.as_mut(), row, args, reserved))
+            }
         }
+    }
+
+    /// Cancels the run, if its handle has not begun to write or keep what it made, and answers whether it did. The file
+    /// that the job had is free then, though its thread still works: it writes nothing any more.
+    fn cancel(&self) -> bool {
+        let first = self.end.decide();
+        if let Some(run) = self.run.as_ref().filter(|_| first) {
+            drop(run.reserved.take());
+        }
+        first
     }
 
     /// Cancels the run unless `live` holds for its job.
     fn keep(&self, live: impl Fn(u64) -> bool) {
         if self.run.as_ref().is_some_and(|run| !live(run.job)) {
-            self.end.decide();
+            self.cancel();
         }
     }
 
     /// Whether job `id` can still be stopped, and stops its run if so; it cannot once the handle began to write or keep
     /// what it made.
     fn stop(&self, id: u64) -> bool {
-        self.run.as_ref().is_none_or(|run| run.job != id) || self.end.decide()
+        self.run.as_ref().is_none_or(|run| run.job != id) || self.cancel()
     }
 
     /// Waits for the run's answer or its thread's end, [`PATIENCE`] at most and once only.
@@ -149,14 +167,14 @@ fn kind(row: &str) -> CompletionKind {
     }
 }
 
-/// What `service` answers a document job.
-fn answer(service: &mut dyn Documents, row: &str, args: &Value) -> Answer {
+/// What `service` answers a document job, whose admission took `reserved`.
+fn answer(service: &mut dyn Documents, row: &str, args: &Value, reserved: &Reserved) -> Answer {
     let field = |name: &str| args.get(name).and_then(Value::as_str).unwrap_or_default();
     let answer = match row {
         DOCUMENT_COMPILE_ROW => service.compile(field("document")),
         LOG_CHECK_ROW => service.check(field("file")),
         _ => match LogFormat::named(field("format")) {
-            Some(format) => service.export(format, field("destination")),
+            Some(format) => service.export_reserved(format, field("destination"), reserved),
             None => Err(Error::new(code::ARGUMENT_FORM, "`format` is a LogFormat")),
         },
     };
@@ -202,7 +220,7 @@ impl<S: Store> CommandLayer<S> {
             std::mem::take(&mut self.jobs).into_iter().partition(|job| matches!(job.kind, JobKind::Document { .. }));
         self.jobs = others;
         for Job { id, scope, command, kind, .. } in documents {
-            let JobKind::Document { row, args } = kind else { continue };
+            let JobKind::Document { row, args, reserved } = kind else { continue };
             let key = (scope, command);
             if self.stop_document_job(id) {
                 self.settle(&key, Status::Cancelled(CancelReason::ByUser));
@@ -211,7 +229,7 @@ impl<S: Store> CommandLayer<S> {
             if let Some(worker) = &mut self.docs.worker {
                 worker.wait();
             }
-            self.run_document_job(id, &key, &row, &args);
+            self.run_document_job(id, &key, &row, &args, &reserved);
             if self.docs.held.take().is_some() {
                 self.settle(&key, Status::UnknownOutcome);
             }
@@ -268,7 +286,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// Admits a document or log row. Refused, writing nothing, in this order: no service (`KN5:input.row_not_built`),
     /// an argument of another form (`KN5:input.argument_form`), a held exclusive lane for a job (`KN7:busy.lane_full`),
-    /// and the service's own refusal.
+    /// and the service's own refusal, which for an export is that its destination is not to be had.
     pub(super) fn document_row(
         &mut self,
         caller: &Caller,
@@ -284,8 +302,13 @@ impl<S: Store> CommandLayer<S> {
         }
         if document_job(&row.id) {
             self.exclusive_free()?;
+            let service = self.docs.service.as_mut().expect("checked above");
+            let reserved = match LogFormat::named(text(args, "format")).filter(|_| row.id == LOG_EXPORT_ROW) {
+                Some(format) => service.reserve(format, text(args, "destination"))?,
+                None => Reserved::default(),
+            };
             let id = self.next_job();
-            let kind = JobKind::Document { row: row.id.clone(), args: invocation.args.clone() };
+            let kind = JobKind::Document { row: row.id.clone(), args: invocation.args.clone(), reserved };
             let (command, scope) = (invocation.command.clone(), caller.scope());
             self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind });
             self.generation += 1;
@@ -324,17 +347,17 @@ impl<S: Store> CommandLayer<S> {
     /// Runs a document job and settles its receipt: `completed(query)` for a compile or a check, `completed(file)` for
     /// an export, or `failed` with the service's error. A job that the worker still runs stays in the queue
     /// ([`CommandLayer::keep_document_job`]).
-    pub(super) fn run_document_job(&mut self, id: u64, key: &Key, row: &str, args: &Value) {
+    pub(super) fn run_document_job(&mut self, id: u64, key: &Key, row: &str, args: &Value, reserved: &Reserved) {
         if let Err(error) = self.documents_needed(row) {
             self.settle(key, Status::Failed(error));
             return;
         }
         let answered = match (&mut self.docs.worker, &mut self.docs.service) {
-            (Some(worker), _) => worker.answer(id, row, args),
-            (None, service) => service.as_mut().map(|service| answer(service.as_mut(), row, args)),
+            (Some(worker), _) => worker.answer(id, row, args, reserved),
+            (None, service) => service.as_mut().map(|service| answer(service.as_mut(), row, args, reserved)),
         };
         let Some((kind, answer)) = answered else {
-            let kind = JobKind::Document { row: row.to_owned(), args: args.clone() };
+            let kind = JobKind::Document { row: row.to_owned(), args: args.clone(), reserved: reserved.clone() };
             let (scope, command) = key.clone();
             self.docs.held = Some(Job { id, command, scope, lane: Lane::Exclusive, kind });
             return;

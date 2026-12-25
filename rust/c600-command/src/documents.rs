@@ -18,8 +18,9 @@
 //! - `file.log.check`'s result names the file and the SHA-256 of the bytes it checked ([`CheckedFile`]), which
 //!   `file.log.import` names as its `checked` argument (the `file_check` gate: the same checked file digest).
 
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use c600_kernel::json::{self, Value};
 
@@ -185,6 +186,16 @@ pub trait Documents: Send {
     fn check(&mut self, file: &str) -> Result<Value, Error>;
     /// `file.log.export`'s job: writes the live session in `format` to `destination`.
     fn export(&mut self, format: LogFormat, destination: &str) -> Result<Value, Error>;
+    /// `file.log.export`'s admission (K2 P3): takes `destination` for the export, before anything is converted, so that
+    /// nothing else gets the file until the export has told its outcome or was cancelled. Refused when a document or
+    /// another operation has it. A service whose files have no owners reserves nothing.
+    fn reserve(&mut self, _format: LogFormat, _destination: &str) -> Result<Reserved, Error> {
+        Ok(Reserved::default())
+    }
+    /// [`Documents::export`] to the destination that its admission reserved.
+    fn export_reserved(&mut self, format: LogFormat, destination: &str, _reserved: &Reserved) -> Result<Value, Error> {
+        self.export(format, destination)
+    }
     /// `file.log.import`'s file check: the plan of a passed check of `checked`, refused when there is none for that
     /// file and digest, when it did not pass (with its first problem's code), or when the file's bytes are no longer
     /// the checked ones (`PS1:input.digest_mismatch`). Reading it changes nothing.
@@ -194,6 +205,23 @@ pub trait Documents: Send {
     fn checkpoint(&mut self) -> Result<String, Error>;
     /// `app.exit`: saves the live session, with every open document's contents, without a prompt.
     fn exit(&mut self) -> Result<Value, Error>;
+}
+
+/// What an export owns from its admission on ([`Documents::reserve`]; K2 P3). Clones are one. Whoever decides how the job
+/// ends ([`JobEnd::decide`]) takes it: the service to write there, or the layer to give it back at once. Otherwise it is
+/// given back with the last clone.
+#[derive(Clone, Default)]
+pub struct Reserved(Arc<Mutex<Option<Box<dyn Any + Send>>>>);
+
+impl Reserved {
+    pub fn new(owned: impl Any + Send) -> Reserved {
+        Reserved(Arc::new(Mutex::new(Some(Box::new(owned)))))
+    }
+
+    /// What was reserved, for the first who asks.
+    pub fn take(&self) -> Option<Box<dyn Any + Send>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
 }
 
 /// How the job on a document worker ends ([`crate::CommandLayer::set_document_worker`]; K2 P3). The layer and the worker's

@@ -5,6 +5,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -16,7 +17,9 @@ use c600_command::{
 use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::disk::MemDisk;
-use c600_session::documents::{DocumentStore, FilePlace, Files, Folders, MemFiles, Places, SharedDocuments};
+use c600_session::documents::{
+    on_points, DocumentStore, FilePlace, Files, Folders, FsFiles, MemFiles, Places, Point, SharedDocuments,
+};
 use c600_session::JournalStore;
 
 const SECRET: [u8; 32] = [7; 32];
@@ -210,6 +213,471 @@ fn script(docs: &mut SharedDocuments, contents: &[u8]) -> String {
 
 fn field(docs: &SharedDocuments, document: &str, name: &str) -> Value {
     docs.with(|store| store.document(document)).unwrap().get(name).cloned().unwrap_or(Value::Null)
+}
+
+/// From now on this thread stops at `gate` when the document service passes `point` on it.
+fn stop_at(point: Point, gate: &Gate) {
+    let gate = gate.clone();
+    on_points(Some(Box::new(move |at| {
+        if at == point {
+            gate.pass();
+        }
+        true
+    })));
+}
+
+/// What `work` answers on a thread of its own, or `None` when it does not end while the test holds its gate.
+fn ends<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, answer) = channel();
+    std::thread::spawn(move || done.send(work()));
+    answer.recv_timeout(Duration::from_secs(20)).ok()
+}
+
+/// A session of the command layer over `files`, whose document jobs run on a thread of their own.
+struct Served {
+    layer: CommandLayer<JournalStore>,
+    docs: SharedDocuments,
+    shell: Shell,
+}
+
+impl Served {
+    fn new(files: impl Files + 'static) -> Served {
+        let mut layer = layer();
+        let mut store = store(&layer, files);
+        store.set_session_files(Box::new(MemFiles::new()));
+        let docs = SharedDocuments::new(store);
+        layer.set_documents(Box::new(docs.clone()));
+        let end = Arc::default();
+        layer.set_document_worker(Box::new(docs.worker(Arc::clone(&end))), end);
+        Served { layer, docs, shell: Shell::new(Secret::fixed(SECRET), "shell") }
+    }
+
+    fn export(&mut self, file: &str) -> c600_command::Receipt {
+        let args =
+            [("destination", text(file)), ("format", text(LogFormat::Log.name())), ("history", text(WHOLE_SESSION))];
+        self.shell.invoke(&mut self.layer, LOG_EXPORT_ROW, json::object(args)).unwrap()
+    }
+
+    fn outcome(&self, started: &c600_command::Receipt) -> Status {
+        self.layer.kernel_outcome(&Caller::Shell, &started.command, &started.request).status
+    }
+
+    /// The service's answer of a completed job.
+    fn answer(&self, started: &c600_command::Receipt) -> Value {
+        let Status::Completed(done) = self.outcome(started) else { panic!("{:?}", self.outcome(started)) };
+        self.layer.document_result(&done.result.as_ref().unwrap().digest).unwrap().clone()
+    }
+
+    /// Runs the layer's jobs until `started` has its outcome.
+    fn finish(&mut self, started: &c600_command::Receipt) -> Status {
+        for _ in 0..5000 {
+            self.layer.run_jobs();
+            match self.outcome(started) {
+                Status::Running(_) => std::thread::sleep(Duration::from_millis(2)),
+                status => return status,
+            }
+        }
+        panic!("the job does not end");
+    }
+}
+
+/// R3-01: an export has its file from the moment that its row is admitted until it has told its outcome, under every name of
+/// the file and however long its job waits. A save cannot take the file meanwhile and be written over once its document is
+/// closed. An export whose file is another's is refused at once, and one that was stopped gives its file back at once.
+#[test]
+fn an_export_has_its_file_from_its_admission() {
+    for name in ["logs/deep/x.c600log", "deep/x.c600log"] {
+        let disk = Disk::new(if name.starts_with("logs") { "admitted" } else { "admitted-alias" });
+        let mut f = Served::new(disk.folders.clone());
+        let log = id(&f.docs.create(DocumentKind::Log).unwrap());
+        f.docs.with(|store| store.edit(&log, b"the newer text")).unwrap();
+        let export = f.export("logs/deep/x.c600log");
+        assert!(matches!(export.status, Status::Running(_)), "{:?}", export.status);
+        // The job has not begun.
+        let saved = f.docs.save_as(&log, name);
+        if saved.is_ok() {
+            f.docs.close(&log, false).unwrap();
+            let _ = f.finish(&export);
+            assert_eq!(disk.get("logs/deep/x.c600log"), b"the newer text", "an older export wrote over a saved text");
+        }
+        assert_eq!(refusal(saved), code::ARGUMENT_FORM, "{name}: the export has the file");
+        assert!(matches!(f.finish(&export), Status::Completed(_)));
+        let exported = disk.get("logs/deep/x.c600log");
+        assert_eq!(f.answer(&export).get("sha256"), Some(&text(&c600_digest::sha256_hex(&exported))));
+
+        // Its outcome was told, so the file is free; and then it is the document's, and no export is admitted to it.
+        f.docs.save_as(&log, name).unwrap();
+        let refused = f.export("logs/deep/x.c600log");
+        assert!(matches!(&refused.status, Status::Refused(e) if e.code == code::ARGUMENT_FORM), "{:?}", refused.status);
+        assert!(f.layer.live_jobs().is_empty(), "nothing is converted for it");
+        assert_eq!(disk.get("logs/deep/x.c600log"), b"the newer text");
+
+        // A stopped export.
+        let export = f.export("logs/y.c600log");
+        let Status::Running(job) = export.status else { panic!("{:?}", export.status) };
+        assert_eq!(refusal(f.docs.save_as(&log, "logs/y.c600log")), code::ARGUMENT_FORM);
+        f.shell.invoke(&mut f.layer, "job.stop", json::object([("job", Value::Int(job as i64))])).unwrap();
+        f.docs.save_as(&log, "logs/y.c600log").unwrap();
+        f.layer.run_jobs();
+        assert_eq!(disk.get("logs/y.c600log"), b"the newer text");
+        drop(f);
+        disk.end();
+    }
+}
+
+/// R3-01 for the live session: its Save As has the destination before the session is converted, so a document that is saved
+/// there meanwhile is refused and not written over after its close.
+#[test]
+fn a_save_of_the_session_has_its_destination_before_it_converts() {
+    let docs = alone(MemFiles::new());
+    let (placed, mut saving) = (Gate::default(), docs.clone());
+    let gate = placed.clone();
+    let save = placed.stop(move || {
+        stop_at(Point::Taken, &gate);
+        saving.save_as(SESSION_DOCUMENT, "x.c600log")
+    });
+    let mut docs = docs;
+    let log = id(&docs.create(DocumentKind::Log).unwrap());
+    assert_eq!(refusal(docs.save_as(&log, "x.c600log")), code::ARGUMENT_FORM, "the session's Save As has the file");
+    placed.go();
+    save.join().unwrap().unwrap();
+}
+
+/// R3-02: while a save of a document is under way no file has its text for certain, though the text is again the one that
+/// was saved last: a close asks, and an exit keeps the text. Afterwards the bytes in the file say it.
+#[test]
+fn a_document_is_unsaved_while_a_save_of_it_is_under_way() {
+    for what in ["close", "exit"] {
+        let (disk, own) = (Disk::new(&format!("revert-{what}")), MemFiles::new());
+        disk.put("logs/a.6cs", b"one");
+        let files = Gated::new(disk.folders.clone());
+        let mut docs = session(files.clone(), &own, &Places::default());
+        let a = id(&docs.open("logs/a.6cs").unwrap());
+        docs.with(|store| store.edit(&a, b"two")).unwrap();
+        let (mut saving, document) = (docs.clone(), a.clone());
+        let save = files.writing.stop(move || saving.save(&document));
+        docs.with(|store| store.edit(&a, b"one")).unwrap();
+        assert_eq!(field(&docs, &a, "dirty"), Value::Bool(true), "the save takes these bytes out of the file");
+        assert_eq!(docs.with(|store| store.unsaved()), 1);
+        if what == "close" {
+            assert_eq!(refusal(docs.close(&a, false)), code::CONFIRMATION_REQUIRED);
+        } else {
+            docs.exit().unwrap();
+        }
+        files.writing.go();
+        save.join().unwrap().unwrap();
+        assert_eq!(disk.get("logs/a.6cs"), b"two");
+        assert_eq!(field(&docs, &a, "dirty"), Value::Bool(true), "the file has the other text");
+        docs.with(|store| store.edit(&a, b"two")).unwrap();
+        assert_eq!(field(&docs, &a, "dirty"), Value::Bool(false));
+        drop((docs, files));
+        if what == "exit" {
+            let next = session(MemFiles::new(), &own, &Places::default());
+            next.restore().unwrap();
+            assert_eq!(field(&next, &a, "contents"), text("one"), "the text comes back");
+        }
+        disk.end();
+    }
+}
+
+/// Files that take no write while the gate is armed, and keep what they have.
+#[derive(Clone)]
+struct Full {
+    files: MemFiles,
+    full: Gate,
+}
+
+impl Files for Full {
+    fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
+        self.files.read(file)
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
+        match *self.full.at() {
+            At::Open => self.files.write(file, bytes),
+            _ => Err(Error::new(c600_session::code::DISK_FULL, format!("`{file}` was not written: the disk is full"))),
+        }
+    }
+
+    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(file, bytes)
+    }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.files.exists(file)
+    }
+}
+
+/// R3-02: after a save that failed the bytes that are in the file say whether the document is saved, not the ones that were
+/// there before.
+#[test]
+fn a_save_that_failed_leaves_the_file_to_say_what_is_saved() {
+    let files = Full { files: MemFiles::new(), full: Gate::default() };
+    files.files.put("a.6cs", b"one");
+    let mut docs = alone(files.clone());
+    let a = id(&docs.open("a.6cs").unwrap());
+    let dirty = |docs: &SharedDocuments, contents: &[u8]| {
+        docs.with(|store| store.edit("a.6cs", contents)).unwrap();
+        field(docs, "a.6cs", "dirty") == Value::Bool(true)
+    };
+    assert!(dirty(&docs, b"two"));
+    files.full.set(At::Armed);
+    assert_eq!(refusal(docs.save(&a)), c600_session::code::DISK_FULL);
+    assert!(dirty(&docs, b"two"));
+    assert!(!dirty(&docs, b"one"), "the file still has it");
+    // Another program changed the file.
+    files.files.put("a.6cs", b"another's");
+    assert_eq!(refusal(docs.save(&a)), c600_session::code::DISK_FULL);
+    assert!(dirty(&docs, b"one"), "no file has it any more");
+    files.full.go();
+    docs.save(&a).unwrap();
+    assert!(!dirty(&docs, b"one"));
+}
+
+/// R3-03: the session's own log is written by the session's save and exit alone, which bring back what it holds first. No
+/// Save As and no export takes it, the live session's own Save As included, also where the session's files lie with the
+/// documents, before the session has looked at its log, and under another name of it.
+#[test]
+fn nothing_but_the_sessions_own_save_writes_its_log() {
+    let mut log = c600_log::read(&{
+        let own = MemFiles::new();
+        session(MemFiles::new(), &own, &Places::default()).exit().unwrap();
+        own.get(SESSION_FILE).unwrap()
+    })
+    .unwrap();
+    let identity = c600_log::DocumentIdentity::Untitled("untitled-7".to_owned());
+    let contents = b"only here".to_vec();
+    let draft = c600_log::OpenDocument { identity, kind: "script".to_owned(), saved: None, dirty: true, contents };
+    log.documents.push(draft);
+    let bytes = c600_log::write(&log).unwrap();
+
+    // It is there and does not read, and nobody set files of the session's own.
+    for looked in [false, true] {
+        let held = Held { files: MemFiles::new(), held: Gate::default() };
+        held.files.put(SESSION_FILE, &bytes);
+        held.held.set(At::Armed);
+        let mut docs = SharedDocuments::new(store(&layer(), held.clone()));
+        if looked {
+            assert_eq!(refusal(docs.restore()), code::ARGUMENT_FORM);
+        }
+        let other = id(&docs.create(DocumentKind::Log).unwrap());
+        for what in ["session", "document", "export", "save"] {
+            let answer = match what {
+                "session" => docs.save_as(SESSION_DOCUMENT, SESSION_FILE),
+                "document" => docs.save_as(&other, SESSION_FILE),
+                "export" => docs.export(LogFormat::Log, SESSION_FILE),
+                _ => docs.save(SESSION_DOCUMENT),
+            };
+            assert_eq!(held.files.get(SESSION_FILE), Some(bytes.clone()), "{what}, looked at: {looked}");
+            assert_eq!(refusal(answer), code::ARGUMENT_FORM, "{what}, looked at: {looked}");
+        }
+        held.held.go();
+        docs.exit().unwrap();
+        assert_eq!(
+            field(&docs, "untitled-7", "contents"),
+            text("only here"),
+            "it came back before it was written over"
+        );
+    }
+
+    // On a disk its folder is open under two names, and Windows reads a name in either case.
+    let disk = Disk::new("own-log");
+    disk.put("logs/deep/s.c600log", &bytes);
+    let history = layer().store().history_reader();
+    let files = Box::new(disk.folders.clone());
+    let mut docs =
+        SharedDocuments::new(DocumentStore::new(common::kernel(), Table::h08(), history, files, "logs/deep/s.c600log"));
+    let mut names = vec!["logs/deep/s.c600log", "deep/s.c600log"];
+    if cfg!(windows) {
+        names.push("deep/S.c600log");
+    }
+    for name in names {
+        let answer = docs.save_as(SESSION_DOCUMENT, name);
+        assert_eq!(disk.get("logs/deep/s.c600log"), bytes, "{name}");
+        assert_eq!(refusal(answer), code::ARGUMENT_FORM, "{name}");
+    }
+    docs.exit().unwrap();
+    assert_eq!(field(&docs, "untitled-7", "contents"), text("only here"));
+    drop(docs);
+    disk.end();
+}
+
+/// R3-04: a document that was never saved is a draft, whatever else a log says of it: the frozen reader accepts one that is
+/// not `dirty`, and its text is nowhere else. One of a kind that this version does not know stays in a copy of the log.
+#[test]
+fn a_document_that_was_never_saved_comes_back_whatever_the_log_calls_it() {
+    let own = MemFiles::new();
+    session(MemFiles::new(), &own, &Places::default()).exit().unwrap();
+    let mut log = c600_log::read(&own.get(SESSION_FILE).unwrap()).unwrap();
+    for (id, kind) in [("untitled-1", "script"), ("untitled-2", "sketch")] {
+        let identity = c600_log::DocumentIdentity::Untitled(id.to_owned());
+        let (kind, contents) = (kind.to_owned(), id.as_bytes().to_vec());
+        log.documents.push(c600_log::OpenDocument { identity, kind, saved: None, dirty: false, contents });
+    }
+    let bytes = c600_log::write(&log).unwrap();
+    assert_eq!(c600_log::read(&bytes).unwrap().documents.len(), 2, "the reader accepts them");
+    own.put(SESSION_FILE, &bytes);
+    for cycle in 1..=2 {
+        let mut docs = session(MemFiles::new(), &own, &Places::default());
+        docs.restore().unwrap();
+        let open = docs.with(|store| store.open_documents().iter().map(|id| (*id).to_owned()).collect::<Vec<_>>());
+        assert_eq!(open, ["untitled-1"], "opening {cycle}");
+        assert_eq!(field(&docs, "untitled-1", "contents"), text("untitled-1"));
+        assert_eq!(field(&docs, "untitled-1", "dirty"), Value::Bool(true));
+        assert_eq!(own.get("session.unread-1.c600log"), Some(bytes.clone()), "the copy keeps the other one");
+        docs.exit().unwrap();
+    }
+}
+
+/// R3-05: a file that is getting its name holds up the files of its own folder, by whatever name that is reached, and no
+/// others: an exit ends while an export hangs in another folder. In the same folder it waits a while and goes without.
+#[test]
+fn an_exit_waits_for_no_other_folder_and_never_without_a_limit() {
+    let disk = Disk::new("naming");
+    let mut store = store(&layer(), disk.folders.clone());
+    store.set_session_files(Box::new(FsFiles::inside(&disk.root.join("session"), "saves").unwrap()));
+    let mut docs = SharedDocuments::new(store);
+    docs.save_as(SESSION_DOCUMENT, "deep/mine.c600log").unwrap();
+    let (names, mut exporting) = (Gate::default(), docs.clone());
+    for (file, held) in [("logs/x.c600log", false), ("logs/deep/x.c600log", true)] {
+        let gate = names.clone();
+        let mut export = exporting.clone();
+        let export = names.stop(move || {
+            stop_at(Point::Names, &gate);
+            export.export(LogFormat::Log, file)
+        });
+        let mut leaving = docs.clone();
+        let answer = ends(move || leaving.exit()).expect("the exit ends while the export hangs").unwrap();
+        let unwritten = answer.get("unwritten").and_then(|unwritten| unwritten.get("code")).cloned();
+        assert_eq!(unwritten, held.then(|| text(code::LANE_FULL)), "{file}");
+        assert!(disk.root.join("session/saves").join(SESSION_FILE).is_file());
+        names.go();
+        export.join().unwrap().unwrap();
+    }
+    assert_eq!(docs.exit().unwrap().get("unwritten"), Some(&Value::Null));
+    exporting.close("none", false).unwrap_err();
+    drop((docs, exporting));
+    disk.end();
+}
+
+/// The files of a disk whose jobs stop when a file has its name and its folder is about to be looked at once more.
+#[derive(Clone)]
+struct Checked {
+    files: Folders,
+    checks: Gate,
+}
+
+impl Files for Checked {
+    fn read(&self, file: &str) -> Result<Vec<u8>, Error> {
+        self.files.read(file)
+    }
+
+    fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
+        self.files.write(file, bytes)
+    }
+
+    fn create(&self, file: &str, bytes: &[u8]) -> Result<bool, Error> {
+        self.files.create(file, bytes)
+    }
+
+    fn exists(&self, file: &str) -> Result<bool, Error> {
+        self.files.exists(file)
+    }
+
+    fn place(&self, file: &str, make: bool) -> Result<FilePlace, Error> {
+        self.files.place(file, make)
+    }
+
+    fn write_at(&self, file: &str, place: &FilePlace, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        stop_at(Point::Checks, &self.checks);
+        self.files.write_at(file, place, bytes, published)
+    }
+}
+
+/// R3-06: an export's outcome is told as soon as its file has its name. A session that ends while the thread still looks at
+/// the folder has the answer, with the digest of what is in the file. What that look finds is said apart, and later.
+#[test]
+fn an_export_is_told_at_its_name_and_a_moved_folder_later() {
+    let disk = Disk::new("told");
+    // Only `logs` is open here, so that nothing but the work holds `deep`.
+    drop(disk.folders);
+    let folders = Folders::new(&disk.root.join("session")).unwrap();
+    folders.grant(&disk.root.join("logs")).unwrap();
+    let files = Checked { files: folders.clone(), checks: Gate::default() };
+    let mut f = Served::new(files.clone());
+    files.checks.set(At::Armed);
+    let export = f.export("logs/deep/x.c600log");
+    f.layer.run_jobs();
+    assert!(files.checks.wait(At::Stopped, true, Duration::from_secs(30)), "the thread came to the folder's check");
+    f.layer.end_document_jobs();
+    let answer = f.answer(&export);
+    let (deep, moved) = (disk.root.join("logs/deep"), disk.root.join("moved"));
+    assert_eq!(
+        answer.get("sha256"),
+        Some(&text(&c600_digest::sha256_hex(&std::fs::read(deep.join("x.c600log")).unwrap())))
+    );
+    let went = std::fs::rename(&deep, &moved);
+    assert_eq!(went.is_ok(), cfg!(unix), "{went:?}");
+    assert_eq!(f.docs.with(|store| store.moved()), Value::Array(Vec::new()), "nothing was found yet");
+    files.checks.go();
+    let expected = usize::from(went.is_ok());
+    let found = |f: &Served| f.docs.with(|store| store.moved()).as_array().unwrap().len();
+    for _ in 0..500 {
+        if found(&f) == expected && f.docs.save_as("none", "logs/z.c600log").is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(found(&f), expected);
+    assert_eq!(f.answer(&export), answer, "the outcome stays what it was");
+    drop((f, files, folders));
+    std::fs::remove_dir_all(disk.root).unwrap();
+
+    // The same where the folder does move, on every system.
+    let files = MemFiles::new();
+    let mut docs = alone(Moving(files.clone()));
+    let answer = docs.export(LogFormat::Log, "x.c600log").expect("the file has its name");
+    assert_eq!(answer.get("sha256"), Some(&text(&c600_digest::sha256_hex(&files.get("x.c600log").unwrap()))));
+    let moved = docs.with(|store| store.moved());
+    let [moved] = moved.as_array().unwrap() else { panic!("{moved:?}") };
+    assert_eq!(moved.get("file"), Some(&text("x.c600log")));
+    assert_eq!(moved.get("code"), Some(&text(c600_session::code::DISK_FULL)));
+    assert!(moved.get("message").and_then(Value::as_str).unwrap().contains("a folder that has been moved"));
+}
+
+/// R3-07: whoever holds the store does not wait for a turn: the save that has it needs the store to end. It is refused as
+/// busy, and the save that is under way ends.
+#[test]
+fn a_save_that_holds_the_store_waits_for_no_other() {
+    let (files, own) = (Gated::new(MemFiles::new()), Gated::new(MemFiles::new()));
+    files.files.put("a.6cs", b"one");
+    let mut store = store(&layer(), files.clone());
+    store.set_session_files(Box::new(own.clone()));
+    let mut docs = SharedDocuments::new(store);
+    let a = id(&docs.open("a.6cs").unwrap());
+    docs.with(|store| store.edit(&a, b"two")).unwrap();
+    for (document, gate) in [(a.as_str(), &files.writing), (SESSION_DOCUMENT, &own.writing)] {
+        for what in ["save", "save_as", "exit"] {
+            if (what == "exit") != (document == SESSION_DOCUMENT) && what != "save" {
+                continue;
+            }
+            let (mut saving, named) = (docs.clone(), document.to_owned());
+            let first = gate.stop(move || saving.save(&named));
+            let (busy, named) = (docs.clone(), document.to_owned());
+            let answer = ends(move || {
+                busy.with(|store| match what {
+                    "save" => store.save(&named),
+                    "save_as" => store.save_as(&named, "b.6cs"),
+                    _ => store.exit(),
+                })
+            });
+            let answer = answer.unwrap_or_else(|| panic!("{what} of {document} waits for a turn and holds the store"));
+            assert_eq!(refusal(answer), code::LANE_FULL, "{what} of {document}");
+            gate.go();
+            first.join().unwrap().unwrap();
+        }
+    }
+    docs.exit().unwrap();
 }
 
 /// Rule 1, R2-01: an export has its file from before the write until its thread has ended. No save takes the file
@@ -414,7 +882,7 @@ fn the_folder_of_a_file_is_the_same_until_the_work_has_ended() {
     std::fs::remove_dir_all(disk.root).unwrap();
 }
 
-/// Files whose writes go through and are then told as gone to a folder that has been moved.
+/// Files whose writes go through, get their name, and are then found to have gone to a folder that has been moved.
 #[derive(Clone)]
 struct Moving(MemFiles);
 
@@ -424,7 +892,11 @@ impl Files for Moving {
     }
 
     fn write(&self, file: &str, bytes: &[u8]) -> Result<(), Error> {
-        self.0.write(file, bytes)?;
+        self.0.write(file, bytes)
+    }
+
+    fn write_at(&self, file: &str, place: &FilePlace, bytes: &[u8], published: &mut dyn FnMut()) -> Result<(), Error> {
+        self.0.write_at(file, place, bytes, published)?;
         let detail = format!("`{file}` was written to a folder that has been moved");
         Err(Error::new(c600_session::code::DISK_FULL, detail))
     }
