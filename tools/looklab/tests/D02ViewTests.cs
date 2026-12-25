@@ -21,7 +21,7 @@ internal static partial class Program
         var slice = new CutSlice();
         Check(!slice.Press(0, null), "a blocked cap started a preview");
         Check(!slice.Ghost && slice.Release() == null && slice.Named == null, "a blocked cap drew a ghost or named a twist");
-        Equal(slice.Refusal, "Cap 0 is blocked: no turn preview, only its straddlers.", "the blocked cap's words");
+        Equal(slice.Refusal, "Cap C1 is blocked: no turn preview, only its straddlers.", "the blocked cap's words");
         Check(slice.Line(0, true).Contains("straddlers only, no ghost"), "the blocked cap's line");
     }
 

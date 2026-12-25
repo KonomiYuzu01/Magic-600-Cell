@@ -10,7 +10,7 @@ namespace Magic600.Chrome;
 public sealed partial class CapPromptOverlay : ChromeOverlay
 {
     public CapPrompt Model { get; }
-    public LineEdit Query { get; } = new() { PlaceholderText = "Type a cap number, or choose a row", ClearButtonEnabled = true, Name = "CapPromptQuery" };
+    public LineEdit Query { get; } = new() { PlaceholderText = "Type a cap (C1 to C600), or choose a row", ClearButtonEnabled = true, Name = "CapPromptQuery" };
     private readonly Label head = new() { ThemeTypeVariation = "DimLabel", Name = "CapPromptHead" };
     private readonly Label help = new() { ThemeTypeVariation = "MicroLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart, Name = "CapPromptHelp" };
     private readonly VBoxContainer list = new() { Name = "CapPromptRows" };
@@ -69,7 +69,7 @@ public sealed partial class CapPromptOverlay : ChromeOverlay
     private void Refresh()
     {
         TokenSet t = Tokens();
-        head.Text = "Name a cap" + (named() is int cap ? " · cap " + cap.ToString(CultureInfo.InvariantCulture) + " is named now" : "");
+        head.Text = "Name a cap" + (named() is int cap ? " · cap " + CapNaming.Cell(cap) + " is named now" : "");
         foreach (Node child in list.GetChildren()) { list.RemoveChild(child); child.QueueFree(); }
         for (int i = Model.First; i < Math.Min(Model.Rows.Count, Model.First + CapPrompt.Shown); i++)
         {

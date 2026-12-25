@@ -109,7 +109,7 @@ public sealed class KeptChecks
     // The list as the screen shows it, one line per entry, for the screen-identity test.
     public IReadOnlyList<string> Screen() => entries.Select(Line).ToArray();
 
-    public static string Glyph(int cap, int item) => cap.ToString(CultureInfo.InvariantCulture) + "·" + item.ToString(CultureInfo.InvariantCulture);
+    public static string Glyph(int cap, int item) => CapNaming.Cell(cap) + "·" + item.ToString(CultureInfo.InvariantCulture);
 
     public static string Line(KeptEntry entry) => entry switch
     {

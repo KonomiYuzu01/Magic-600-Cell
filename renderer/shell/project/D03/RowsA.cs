@@ -171,9 +171,11 @@ public sealed class RowsA : IShellRows
                 if (!Frame!.SelectWorkspace(layout)) Frame.Say("No layout is named " + layout, true);
                 break;
             // A15: the radial is made from the present frame each time it opens, so its sectors and digits follow it. A
-            // path runs the table's grip.select with the cap and the frame it stands for now, as the grip's own rows do.
+            // path carries out the table's grip.select: it hands over the cap and the frame it stands for now as numbers.
             case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;
-            case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;
+            case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } to:
+                if (ShellGrip.Select(to.Cap, to.Frame) is { } refused && GodotObject.IsInstanceValid(Frame)) Frame!.Say(refused, true);
+                break;
             // A16: each entry runs the table's operation.phase.append_twist with its twist, as a twist key's row does.
             case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;
             // A17: one layout-history step on the sample store, which says what the edit did.

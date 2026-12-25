@@ -23,7 +23,7 @@ internal static partial class Program
         list.Down(UserEvent.Key("Down"));
         Check(model.Pending == null, "focusing a row staged a preview");
         stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
-        Check(model.Pending is { Id: 1, WholeOnly: true } p && p.Moves.SequenceEqual(new[] { "150·1", "215·21", "150·1" })
+        Check(model.Pending is { Id: 1, WholeOnly: true } p && p.Moves.SequenceEqual(new[] { "C151·1", "C216·21", "C151·1" })
             && model.Scrub == 3 && preview.Facts?.Id == 1, "the pick did not build the staged word");
         stage.Stage(list, list.Rows[0], steps, UserEvent.Key("1"), Origin.Solver);
         Check(model.Pending is { Id: 2, WholeOnly: true } && model.Replaced && preview.Facts?.Id == 2
