@@ -98,7 +98,7 @@ public sealed partial class CapCoversList : VBoxContainer
                 for (int k = 0; k < row.Count; k++)
                 {
                     Label cell = Cell(row[k], "ReadoutLabel", t.C(row[k] == "undefined" ? "text.dim" : "text"), k);
-                    if (k == 0) Hoverable(cell, int.Parse(row[0], System.Globalization.CultureInfo.InvariantCulture));
+                    if (k == 0 && CapNaming.Typed(row[0]) is int cap) Hoverable(cell, cap);
                     grid.AddChild(cell);
                 }
             AddChild(grid);
@@ -123,7 +123,7 @@ public sealed partial class CapCoversList : VBoxContainer
         flow.AddChild(head);
         foreach (int cap in line.Caps)
         {
-            Label id = ChromeWidgets.Text(cap.ToString(System.Globalization.CultureInfo.InvariantCulture), "ReadoutLabel");
+            Label id = ChromeWidgets.Text(CapNaming.Cell(cap), "ReadoutLabel");
             id.Name = name + "_" + cap;
             Hoverable(id, cap);
             flow.AddChild(id);
@@ -135,7 +135,7 @@ public sealed partial class CapCoversList : VBoxContainer
     private void Hoverable(Label id, int cap)
     {
         id.MouseFilter = MouseFilterEnum.Pass;
-        id.TooltipText = "Hover to inspect cap " + cap + "; the cap map gets no mark";
+        id.TooltipText = "Hover to inspect cap " + CapNaming.Cell(cap) + "; the cap map gets no mark";
         id.MouseEntered += () => inspect.Hover(cap);
         id.MouseExited += () => { if (inspect.Inspected == cap) inspect.Hover(null); };
     }
@@ -150,13 +150,13 @@ public sealed partial class CapCoversList : VBoxContainer
     }
 }
 
-// The repair list under the named-cap cell (ADR-D02.32, .34; build step B12): the columns `# | x d | y z | ΔN` in the
-// result's order, no row focused on open, arrow keys to focus, digits 1 to 9 to pick in this list's focused context,
-// Enter for the focused row, and the preview's scrub keys for the focused row's steps. The solver picks; the list never
-// picks, orders or stages a row itself.
+// The repair list under the named-cap cell (ADR-D02.32, .34; build step B12): the columns `# | first turn |
+// neighbour's turn | last turn | ΔN` in the result's order, no row focused on open, arrow keys to focus, digits 1 to 9
+// to pick in this list's focused context, Enter for the focused row, and the preview's scrub keys for the focused
+// row's steps. The solver picks; the list never picks, orders or stages a row itself.
 public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
 {
-    private static readonly int[] Widths = { 34, 72, 72, 64 };
+    private static readonly int[] Widths = { 34, 128, 128, 128, 64 };
     private readonly RepairListModel list;
     private readonly RepairSteps steps;
     private readonly RepairScrub scrub;
@@ -193,7 +193,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
         {
             AddChild(Row(RepairListModel.Columns, "MicroLabel", t.C("text.dim"), "RepairColumns"));
             GetNode<HBoxContainer>("RepairColumns").AddChild(ScriptList.StateGlyph(t, list.CheckState));
-            foreach (RepairRow row in list.Rows) rows.AddChild(Row(RepairListModel.Cells(row), "ReadoutLabel", t.C("text"), "RepairRow" + row.Number));
+            foreach (RepairRow row in list.Rows) rows.AddChild(Row(list.Cells(row), "ReadoutLabel", t.C("text"), "RepairRow" + row.Number));
             scroll.AddChild(rows);
             scroll.CustomMinimumSize = new Vector2(0, (float)(Math.Min(list.Rows.Count, 10) * (t.TypeSize("ui", "micro") + 6)));
             AddChild(scroll);
@@ -224,7 +224,7 @@ public sealed partial class RepairListControl : VBoxContainer, IOwnKeys
             Label cell = ChromeWidgets.Text(cells[k], variation);
             cell.AddThemeColorOverride("font_color", colour);
             cell.CustomMinimumSize = new Vector2(Widths[Math.Min(k, Widths.Length - 1)], 0);
-            cell.HorizontalAlignment = k is 0 or 3 ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            cell.HorizontalAlignment = k is 0 or 4 ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             cell.MouseFilter = MouseFilterEnum.Pass;
             line.AddChild(cell);
         }

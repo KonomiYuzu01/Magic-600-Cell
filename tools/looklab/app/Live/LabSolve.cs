@@ -367,7 +367,7 @@ internal sealed class LabSolve
                 string twist = argument ?? SampleTwists[sample++ % SampleTwists.Length];
                 // In Direct a twist key commits its twist; a typed line only stages it (ADR-D01.58).
                 if (Draft.Route == InputRoute.Direct) { if (CommitPaths.DirectTwistCommits(session.Surface)) session.CommitDirect(twist); else session.StageTwist(twist); return true; }
-                Draft.Append(twist); said = $"{OperationDraft.Phases[Draft.Active]}: {twist}"; break;
+                Draft.Append(twist); said = $"{OperationDraft.Phases[Draft.Active]}: {CapNaming.Beside(twist)}"; break;
             default: return false;
         }
         frame.Say(why != null ? $"{label}: {why}" : said, why != null); return true;

@@ -2234,11 +2234,11 @@ class D02NameCap(unittest.TestCase):
         blocked = sum(1 for r in rows if r["status"] == "blocked")
         counts = f"members {members} · non-members {len(admissible) - members} · blocked {blocked} · pending 0"
         panel = "panel:jumble.cap_map"
-        steps = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name 30", "chord Enter", "wait 1500 ms", "chord F1",
+        steps = ["start", "wait 2000 ms", "chord F1", "text > jumble.cap.name C31", "chord Enter", "wait 1500 ms", "chord F1",
                  "text > jumble.capmap.threshold.set N_c >= 50", "chord Enter", "wait 3000 ms"]
-        # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap 0 and says so.
+        # Local is never empty (owner, 26 November 2026): before the naming it draws the default cap C1 and says so.
         unnamed = [[panel, "no cap named"], ["view:Local", "▸ Named cap · 0"], ["view:Local", run.LOCAL_DEFAULT]]
-        tier1 = [[panel, f"cap 30 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
+        tier1 = [[panel, f"cap C31 · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"], ["view:Local", "▸ Named cap · 1"]]
         tier1 += [["view:Local", str(row[key])] for key in ("In_c", "Out_c", "A_c", "N_c")]
 
         def dumps(count=counts, empty=False, kept=30):
@@ -2259,7 +2259,7 @@ class D02NameCap(unittest.TestCase):
 
 
 class D02CapPrompt(unittest.TestCase):
-    """The owner's bug report of 26 November 2026: jumble.cap.name without a number opens the cap prompt, its caps in
+    """The owner's bug report of 26 November 2026: jumble.cap.name without a cap opens the cap prompt, its caps in
     cap-id order with nothing highlighted, and the run's expectation sees each part it checks."""
 
     def test_the_row_without_a_number_opens_the_prompt(self):
@@ -2284,35 +2284,35 @@ class D02CapPrompt(unittest.TestCase):
                             "click_control": f"click {value}"}[kind])
         self.assertEqual(["start"] + written, run.CAP_PROMPT_STEPS)
         rows = {row["cap"]: row for row in json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "ia-40" / "rim.json"))["rows"]}
-        self.assertEqual(run.prompt_label(rows[0]), "cap 0 · blocked · N_c undefined")
-        self.assertEqual(run.prompt_label(rows[1]), "cap 1 · closed · N_c 0")
+        self.assertEqual(run.prompt_label(rows[0]), "cap C1 · blocked · N_c undefined")
+        self.assertEqual(run.prompt_label(rows[1]), "cap C2 · closed · N_c 0")
         panel = "panel:jumble.cap_map"
 
         def dumps(first=None, window=None):
             out = []
             for index, do in enumerate(run.CAP_PROMPT_STEPS):
-                prompt = {"open": index in (4, 5, 6, 7, 12, 17), "rows": 600, "highlighted": -1, "window": list(range(12))}
+                prompt = {"open": index in (4, 5, 6, 7, 8, 13, 18), "rows": 600, "highlighted": -1, "window": list(range(12))}
                 named, lines = -1, []
-                if index in (4, 12, 17):
+                if index in (4, 13, 18):
                     lines = [["overlay:CapPrompt", run.prompt_label(rows[cap])] for cap in range(12)]
-                    lines.append(["overlay:CapPrompt", "Name a cap · cap 150 is named now" if index == 12 else "Name a cap"])
+                    lines.append(["overlay:CapPrompt", "Name a cap · cap C151 is named now" if index == 13 else "Name a cap"])
                 if index == 4 and first is not None:
                     prompt["highlighted"] = first
                 if index == 5:
-                    prompt.update(rows=11, window=window or [15] + list(range(150, 160)))
-                if index in (6, 7):
-                    prompt.update(rows=11, window=[15] + list(range(150, 160)), highlighted=15 if index == 6 else 150)
-                if 8 <= index < 13:
+                    prompt.update(rows=11, window=window or [14] + list(range(149, 159)))
+                if index in (6, 7, 8):
+                    prompt.update(rows=11, window=[14] + list(range(149, 159)), highlighted={6: 14, 7: 149, 8: 150}[index])
+                if 9 <= index < 14:
                     named = 150
-                    lines.append([panel, "cap 150 · N_c 0 · floor 0 · u 0 · 80 meeting caps"])
-                if index >= 13:
+                    lines.append([panel, "cap C151 · N_c 0 · floor 0 · u 0 · 80 meeting caps"])
+                if index >= 14:
                     named = 7
                 out.append({"do": do, "lines": lines, "cap_prompt": prompt, "named": named})
             return out
         self.assertEqual(run.expect_cap_prompt(dumps(), {}, "ia-40"), [])
         self.assertEqual(len(run.expect_cap_prompt(dumps(first=0), {}, "ia-40")), 1)
-        self.assertEqual(len(run.expect_cap_prompt(dumps(window=list(range(150, 160)) + [15]), {}, "ia-40")), 1)
-        self.assertTrue(run.expect_cap_prompt(dumps()[:8], {}, "ia-40"))
+        self.assertEqual(len(run.expect_cap_prompt(dumps(window=list(range(149, 159)) + [14]), {}, "ia-40")), 1)
+        self.assertTrue(run.expect_cap_prompt(dumps()[:9], {}, "ia-40"))
         self.assertTrue(run.expect_cap_prompt(dumps(), {}, "on-zero"))
 
 
@@ -2353,7 +2353,7 @@ class D02CapHover(unittest.TestCase):
             (kind, value), = step.items()
             written.append({"wait_ms": f"wait {value} ms", "cap_hover": f"cap hover {value}", "cap_click": f"cap click {value}"}[kind])
         self.assertEqual(["start"] + written, run.CAP_HOVER_STEPS)
-        refused = "cap 1 is already named; F1 › jumble.cap.unname un-names it"
+        refused = "cap C2 is already named; F1 › jumble.cap.unname un-names it"
         panel = "panel:jumble.cap_map"
 
         def dumps(cursor="PointingHand", said=True, tip=run.HINT):
@@ -2363,10 +2363,10 @@ class D02CapHover(unittest.TestCase):
                 named = {3: 1, 4: 1, 5: 1, 6: 0}.get(index, -1)
                 first = refused if index == 4 else tip
                 cell = {"hovered": hovered, "cursor": cursor if hovered >= 0 else "Arrow",
-                        "tooltip": f"{first}\ncap {hovered} · ring 1" if hovered >= 0 else ""}
-                lines = [[panel, "no cap named"]] if named < 0 else [[panel, f"cap {named} · N_c 0"]]
+                        "tooltip": f"{first}\ncap C{hovered + 1} · ring 1" if hovered >= 0 else ""}
+                lines = [[panel, "no cap named"]] if named < 0 else [[panel, f"cap C{named + 1} · N_c 0"]]
                 if index == 6:
-                    lines = [[panel, "cap 0 · N_c undefined · floor undefined · u 231 · 80 meeting caps"],
+                    lines = [[panel, "cap C1 · N_c undefined · floor undefined · u 231 · 80 meeting caps"],
                              ["view:Local", "231"]]
                     lines += [["view:Local", f"▸ {section} · unavailable"] for section in ("Twist check", "Cap covers", "Repair list")]
                 if index == 4 and said:
@@ -2561,7 +2561,7 @@ class D02Q3b(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         kept = run.q3b_kept(record)
         self.assertEqual([line.startswith("not checked:") for line in kept], [True, False, True, False, True, False, True, False])
-        self.assertEqual(kept[0], "not checked: 150·1 150·2")
+        self.assertEqual(kept[0], "not checked: C151·1 C151·2")
         lines = [["view:Local", f"▾ Twist check · {len(kept)}"]] + [["view:Local", line] for line in kept if line.startswith("not")]
 
         closed = [["view:Local", f"▸ Twist check · {len(kept)}"]]
@@ -2613,10 +2613,10 @@ class D02Covers(unittest.TestCase):
         samples = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300"
         record = json.loads(text(samples / "cap-150.json"))
         lines = run.covers_lines(record)
-        self.assertEqual(lines[0], "The 80 caps that meet cap 150 · at least 10 aligned face pieces a side")
-        self.assertTrue(lines[1].startswith("covered by · 36 of 80 answered: 8 10 14 "))
+        self.assertEqual(lines[0], "The 80 caps that meet cap C151 · at least 10 aligned face pieces a side")
+        self.assertTrue(lines[1].startswith("covered by · 36 of 80 answered: C9 C11 C15 "))
         self.assertEqual(lines[2], "covers · 0 of 3 answered")
-        self.assertTrue(lines[3].startswith("undefined · 77 (blocked): covers · 8 10 14 "))
+        self.assertTrue(lines[3].startswith("undefined · 77 (blocked): covers · C9 C11 C15 "))
         style = json.loads(text(samples / "style.json"))
         lattice = style["lattice_domain"]
         n4 = sum(r["count"] for r in style["rows"] if r["heights"][0] >= 4)
@@ -2626,7 +2626,7 @@ class D02Covers(unittest.TestCase):
         def dumps(hover_marks=marks, straddlers="Straddlers · 0"):
             out = [{"do": do, "lines": []} for do in run.COVERS_STEPS]
             out[7].update(covers=lines, map_marks=marks, lines=[["view:Local", "▾ Cap covers · 80"], ["view:Local", lines[0]]])
-            out[9].update(inspect="cap 8 · blocked · N_c undefined", map_marks=hover_marks)
+            out[9].update(inspect="cap C9 · blocked · N_c undefined", map_marks=hover_marks)
             for step, key, focused in ((13, f"Height ≥ 4 · {n4:,}", "jumble.height"),
                                        (17, f"Domain {lattice} (lattice) · {nd:,}", "jumble.domain"),
                                        (21, straddlers, "jumble.straddlers")):
@@ -2662,13 +2662,14 @@ class D02Repair(unittest.TestCase):
         record = json.loads(text(ROOT / "tools" / "looklab" / "data" / "samples" / "jumble" / "wj-ia-300" / "cap-150.json"))
         rows = record["repair_list"]["completed"]["rows"]
         moving = {s["row"]: s for s in record["repair_steps"]}[2]["moving_sets"][1]["count"]
-        first = rows[0]
         local = [["view:Local", f"▾ Repair list · {len(rows)}"]] + [["view:Local", c] for c in
-                 ("#", "x d", "y z", "ΔN", f"{first[0]} {first[1]}", f"{first[2]} {first[3]}", str(first[4]))]
+                 ("#", "first turn", "neighbour's turn", "last turn", "ΔN", "1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434")]
 
-        staged = "[" + " ".join(f"{c}·{i}" for c, i in {s["row"]: s for s in record["repair_steps"]}[2]["letters"]) + "]"
+        letters = {s["row"]: s for s in record["repair_steps"]}[2]["letters"]
+        # The dump's word holds the caps' IDs; Local shows the same letters by their cells.
+        staged, shown = ("[" + " ".join(f"{c}·{i}" for c, i in ((write(cap), item) for cap, item in letters)) + "]" for write in (str, run.cell_name))
 
-        def dumps(picks=(2,), opened_focus=0, unasked=0):
+        def dumps(picks=(2,), opened_focus=0, unasked=0, said=shown):
             out = [{"do": do, "lines": []} for do in run.REPAIR_STEPS]
             out[7].update(lines=local, repair={"rows": len(rows), "focused": opened_focus, "step": "", "picks": []},
                           stage={"word": "", "bar": "", "spans": 0, "records": 0, "asked": 0, "unasked": 0})
@@ -2677,7 +2678,7 @@ class D02Repair(unittest.TestCase):
                            lines=[["view:Local", f"Repair 2 of 3 · moving {moving:,}"]])
             out[16]["repair"] = {"rows": len(rows), "focused": 2, "step": "Repair 2 of 3", "picks": list(picks)}
             out[16]["stage"] = {"word": staged, "bar": "Whole repair only", "spans": 1, "records": 1, "asked": 3, "unasked": unasked}
-            out[16]["lines"] = [["view:Local", "Whole repair only"], ["view:Local", "Staged: " + staged]]
+            out[16]["lines"] = [["view:Local", "Whole repair only"], ["view:Local", "Staged: " + said]]
             out[16]["status_patterns"] = {"sample": False, "statuses": {"preview": {"source": "fed", "count": moving}}}
             out[run.REPAIR_STEPS.index("wait 801 ms")].update(
                 repair={"focused": 10, "step": "Repair 2 of 3"}, overlay={"layer": "None", "outline_entries": 0},
@@ -2693,20 +2694,26 @@ class D02Repair(unittest.TestCase):
         wrong = dumps()
         wrong[run.REPAIR_STEPS.index("wait 801 ms")]["overlay"]["trace_cap"] = 150
         self.assertEqual(len(run.expect_repair(wrong, {}, "wj-ia-300")), 1)
-        self.assertEqual(staged, "[150·1 215·21 150·1]")
+        self.assertEqual((staged, shown), ("[150·1 215·21 150·1]", "[C151·1 C216·21 C151·1]"))
+        self.assertEqual(len(run.expect_repair(dumps(said=staged), {}, "wj-ia-300")), 1)
 
     def test_the_repair_key_route_expectation(self):
         """B32 findings: repair-keys opens the list by its palette row, with the keys and no row focused or staged."""
         run = shell_module("d02_run")
         self.assertIn("repair-keys", run.ON_FIXTURE)
-        rows = json.loads(text(run.SAMPLES / "wj-ia-300" / "cap-150.json"))["repair_list"]["completed"]["rows"]
+        result = json.loads(text(run.SAMPLES / "wj-ia-300" / "cap-150.json"))["repair_list"]["completed"]
+        rows, cells = result["rows"], run.repair_cells(result)
+        # A menu that is not the pinned one, or its items in another order, keeps the items' numbers.
+        self.assertEqual(cells[0], ["1", "C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)", "-434"])
+        other = {**result, "parameters": {**result["parameters"], "order_digest": "0" * 64}}
+        self.assertEqual(run.repair_cells(other)[0], ["1", "C151 item 1", "C92 item 50", "C151 item 1", "-434"])
         script = json.loads(text(SHELL / "d02_scripts" / "repair-keys.json"))
         self.assertEqual(len(script["steps"]), max(run.REPAIR_KEYS_AT.values()))
 
         def dumps(key_focus="LocalBody_repair_list", picks_early=()):
             out = [{"lines": [], "repair": {}, "stage": {"spans": 0, "unasked": 0}} for _ in range(len(script["steps"]) + 1)]
             at = run.REPAIR_KEYS_AT
-            local = [["view:Local", f"▾ Repair list · {len(rows)}"]] + [["view:Local", f"{r[0]} {r[1]}"] for r in rows]
+            local = [["view:Local", f"▾ Repair list · {len(rows)}"]] + [["view:Local", cell] for row in cells for cell in row]
             out[at["opened"]].update(lines=local, repair={"rows": len(rows), "focused": 0, "key_focus": key_focus,
                                                           "picks": list(picks_early)})
             out[at["arrowed"]]["repair"] = {"rows": len(rows), "focused": 2, "picks": []}
@@ -2991,7 +2998,7 @@ class D02FocusLayer(unittest.TestCase):
                     {"do": "wait 806 ms", "lines": palette, "focus_layer": layer()},
                     {"do": "wait 807 ms", "focus_layer": layer(f"{inside:,} of {total:,} pieces")},
                     {"do": "wait 808 ms", "focus_layer": layer(f"{inside:,} of {total:,} pieces")},
-                    {"do": "wait 809 ms", "focus_layer": layer("rim 150 unavailable for this sample")}]
+                    {"do": "wait 809 ms", "focus_layer": layer("rim C151 unavailable for this sample")}]
         self.assertEqual(run.expect_focus_layer(dumps(), {}, "wj-ia-300"), [])
         self.assertEqual(len(run.expect_focus_layer(dumps(first_line="120,000 of 177,120 pieces"), {}, "wj-ia-300")), 1)
         self.assertEqual(len(run.expect_focus_layer(dumps(final="= height >= 4 · 3,128"), {}, "wj-ia-300")), 1)
@@ -3230,11 +3237,13 @@ class D02TrackJ0(unittest.TestCase):
         start one cell later; read past it, and still read no rows behind anything else."""
         track = shell_module("track_j")
         want = track.repair_record("wj-ia-300", 150)
+        self.assertEqual(want[0], (("C151(ad)(bc)", "C92(0ca) 120°", "C151(ad)(bc)"), -434))
+        self.assertEqual(len({turns for turns, _ in want}), len(want), "the shown turns tell the rows apart")
 
         def dump(after_columns):
-            lines = ["▾ Repair list · %d" % len(want), "#", "x d", "y z", "ΔN", *after_columns]
-            for n, ((x, d), (y, z), dn) in enumerate(want, 1):
-                lines += [str(n), f"{x} {d}", f"{y} {z}", str(dn)]
+            lines = ["▾ Repair list · %d" % len(want), "#", "first turn", "neighbour's turn", "last turn", "ΔN", *after_columns]
+            for n, (turns, dn) in enumerate(want, 1):
+                lines += [str(n), *turns, str(dn)]
             return {"lines": [["view:Local", text] for text in lines], "repair": {"rows": len(want), "focused": 0}}
 
         for glyph in ("", "ok", "~", "x", "r", None):
@@ -3632,7 +3641,7 @@ class D02TrackJ0Reach(unittest.TestCase):
     def test_a_key_script_takes_key_steps_only(self):
         track = shell_module("track_j")
         names = {"state": "wj-ia-300"}
-        good = [{"chord": "Space"}, {"text": "> jumble.cap.name 150"}, {"chord": "Enter"}, {"wait_ms": 500},
+        good = [{"chord": "Space"}, {"text": "> jumble.cap.name C151"}, {"chord": "Enter"}, {"wait_ms": 500},
                 {"hold": "Down"}, {"release": "Down"}]
         with workspace_fixture("d02-j0-script-") as temp:
             path = Path(temp) / "script.json"
@@ -3654,13 +3663,13 @@ class D02TrackJ0Reach(unittest.TestCase):
 
     def test_a_name_counts_only_when_the_palette_lists_its_row_alone(self):
         track = shell_module("track_j")
-        steps = [{"chord": "Space"}, {"text": "> jumble.cap.name 150"}, {"chord": "Enter"},
+        steps = [{"chord": "Space"}, {"text": "> jumble.cap.name C151"}, {"chord": "Enter"},
                  {"chord": "Space"}, {"text": "tint"}, {"chord": "Enter"},
                  {"chord": "Space"}, {"text": "> jumble.cap.unname"}, {"chord": "Enter"}, {"chord": "Escape"},
                  {"chord": "Space"}, {"text": "> view.preset.global.hopf_rings"}, {"chord": "Enter"},
                  {"chord": "Space"}, {"text": "> research.runs"}, {"chord": "Enter"}, {"wait_ms": 100}]
         all_rows = self.palette_lines(track, "", ["Undo", "Redo"])
-        screens = {1: all_rows, 2: self.palette_lines(track, "> jumble.cap.name 150", ["Name a cap: 150"]),
+        screens = {1: all_rows, 2: self.palette_lines(track, "> jumble.cap.name C151", ["Name a cap: C151"]),
                    4: all_rows, 5: self.palette_lines(track, "tint", ["Tint mode", "Cap map: set threshold"]),
                    7: all_rows,
                    8: self.palette_lines(track, "> jumble.cap.unname", ["Un-name the cap"],
@@ -3692,14 +3701,14 @@ class D02TrackJ0Reach(unittest.TestCase):
         reached, _ = track.reach_names(played(), steps, names, set())
         self.assertIn("Global chart", reached, "without the known labels the Hopf rings row reads as Global chart")
         # A typed line with "(" runs as a script line (CommandPalette.Accept), even with one row listed.
-        call = {2: {"lines": self.palette_lines(track, "> jumble.cap.name 150 (", ["Name a cap: 150 ("])}}
-        called = [steps[0], {"text": "> jumble.cap.name 150 ("}] + steps[2:]
+        call = {2: {"lines": self.palette_lines(track, "> jumble.cap.name C151 (", ["Name a cap: C151 ("])}}
+        called = [steps[0], {"text": "> jumble.cap.name C151 ("}] + steps[2:]
         self.assertEqual(track.reach_names(played(call), called, names, known)[1]["Name a cap"],
                          "step 3: a typed line with \"(\" runs as a script line, not as the row")
         with self.assertRaises(ValueError):
             track.reach_names(played()[:-1], steps, names, known)
         # The query line must be what the script typed after opening the palette with a key, and Enter must close it.
-        typo = {2: {"lines": self.palette_lines(track, "> jumble.cap.nam 150", ["Name a cap: 150"])}}
+        typo = {2: {"lines": self.palette_lines(track, "> jumble.cap.nam C151", ["Name a cap: C151"])}}
         self.assertIn("not the typed", track.reach_names(played(typo), steps, names, known)[1]["Name a cap"])
         stays = {3: {"lines": screens[2]}}
         self.assertEqual(track.reach_names(played(stays), steps, names, known)[1]["Name a cap"],
@@ -3725,10 +3734,10 @@ class D02TrackJ0Reach(unittest.TestCase):
             return []
 
         def rows_for(query):
-            if query == "> jumble.cap.name 150":
-                return ["Name a cap: 150"], None
+            if query == "> jumble.cap.name C151":
+                return ["Name a cap: C151"], None
             if query == "> jumble.cap.name":
-                return ["Name a cap"], "name a cap by its number"
+                return ["Name a cap"], "name a cap by its cell"
             return ["Undo", "Redo"], None
 
         def broken(names, steps, out, build):
@@ -3762,14 +3771,14 @@ class D02TrackJ0Reach(unittest.TestCase):
                 mode = mode or ("--j0", str(out / j0))
                 return track.main(["--reach", script(argument), "--names", str(names), "--out", str(out / folder),
                                    *mode])
-            self.assertEqual(reach("150", "neither", "--build", str(out)), 2, "--j0 or --trial")
-            self.assertEqual(reach("150", "both", "--trial", "--j0", str(out / "j")), 2)
-            self.assertEqual(reach("150", "trial", "--trial"), 0, "a trial runs on its own and counts for no J0")
+            self.assertEqual(reach("C151", "neither", "--build", str(out)), 2, "--j0 or --trial")
+            self.assertEqual(reach("C151", "both", "--trial", "--j0", str(out / "j")), 2)
+            self.assertEqual(reach("C151", "trial", "--trial"), 0, "a trial runs on its own and counts for no J0")
             trial = json.loads((out / "trial" / track.REACH_RECORD).read_text(encoding="utf-8"))
             self.assertEqual((trial["passed"], trial["trial"], trial["reached_at"], trial["names_sha256"]),
                              (True, True, {"Name a cap": 3}, sha))
             self.assertTrue(track.line_reach(trial).endswith(" trial"))
-            self.assertEqual(reach("150", "undrawn"), 2, "J0 takes a result only for names drawn for it")
+            self.assertEqual(reach("C151", "undrawn"), 2, "J0 takes a result only for names drawn for it")
             self.assertFalse((out / "undrawn").exists(), "refused before the run")
             track.record_names(out / "j", names.name, sha, 1)
             with self.assertRaises(ValueError):
@@ -3787,9 +3796,9 @@ class D02TrackJ0Reach(unittest.TestCase):
             record = track.load_j0_record(out / "j")
             self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], record["reach"]["missed"],
                               record["reach"]["revision_open"]),
-                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its number"}, True))
+                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its cell"}, True))
             self.assertIn(" reach=revision ", track.line_j0(record), "a failed first script leaves its revision open")
-            self.assertEqual(reach("150", "second"), 0)
+            self.assertEqual(reach("C151", "second"), 0)
             record = track.load_j0_record(out / "j")
             self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], len(record["reach_attempts"])),
                              (True, 2, 2))
@@ -3797,22 +3806,22 @@ class D02TrackJ0Reach(unittest.TestCase):
             report = (out / "j" / "j0" / track.J0_REPORT).read_text(encoding="utf-8")
             self.assertIn("Attempt 2 of 2 (second, build unknown): pass, 1 of 1 names reached", report)
             self.assertIsNone(record["reach"]["build"], "the fake player writes no launch record")
-            self.assertEqual(reach("150", "third"), 2, "nothing to revise after a pass")
+            self.assertEqual(reach("C151", "third"), 2, "nothing to revise after a pass")
             with self.assertRaisesRegex(ValueError, "not the ones drawn"):
                 track.reach_attempt(out / "j", "0" * 64)
             # An attempt is opened before the window: a run that ends without a result still spends it.
             track.record_names(out / "k", names.name, sha, 1)
             with unittest.mock.patch.object(track, "play_reach", broken):
-                self.assertEqual(reach("150", "k1", j0="k"), 2)
+                self.assertEqual(reach("C151", "k1", j0="k"), 2)
                 record = track.load_j0_record(out / "k")
                 self.assertEqual((record["reach"]["attempt"], record["reach"]["passed"], record["reach"]["problems"]),
                                  (1, False, ["the run did not finish: no result was attached"]))
                 self.assertIn(" reach=revision ", track.line_j0(record))
-                self.assertEqual(reach("150", "k2", j0="k"), 2)
+                self.assertEqual(reach("C151", "k2", j0="k"), 2)
             record = track.load_j0_record(out / "k")
             self.assertEqual((record["reach"]["attempt"], record["reach"]["revision_open"]), (2, False))
             self.assertIn(" reach=fail ", track.line_j0(record))
-            self.assertEqual(reach("150", "k3", j0="k"), 2, "one script and one revision")
+            self.assertEqual(reach("C151", "k3", j0="k"), 2, "one script and one revision")
             self.assertFalse((out / "k3").exists())
             for result, folder in ((trial, "late"), (trial, "k2"), (dict(trial, trial=False), "late")):
                 with self.assertRaises(ValueError, msg=folder):
@@ -3896,9 +3905,9 @@ class D02TrackJ(unittest.TestCase):
 
     def test_an_op_is_typed_in_the_palette_and_a_refusal_is_closed(self):
         track = shell_module("track_j")
-        script, ops = track.expand([{"wait_ms": 100}, {"op": "jumble.cap.name", "argument": "150", "wait_ms": 500},
+        script, ops = track.expand([{"wait_ms": 100}, {"op": "jumble.cap.name", "argument": "C151", "wait_ms": 500},
                                     {"op": "jumble.on"}], {"jumble.on": {"palette": "not in this build yet"}})
-        self.assertEqual(script, [{"wait_ms": 100}, {"chord": "Space"}, {"text": "> jumble.cap.name 150"},
+        self.assertEqual(script, [{"wait_ms": 100}, {"chord": "Space"}, {"text": "> jumble.cap.name C151"},
                                   {"chord": "Enter"}, {"wait_ms": 500}, {"chord": "Space"}, {"text": "> jumble.on"},
                                   {"chord": "Enter"}, {"chord": "Escape"}])
         self.assertEqual([(op["open"], op["text"], op["enter"], op["last"], op["refused"]) for op in ops],
@@ -3910,7 +3919,7 @@ class D02TrackJ(unittest.TestCase):
     def test_reach_tells_a_run_from_a_refusal_and_a_miss(self):
         track = shell_module("track_j")
         named = {"jumble.cap.name": "Name a cap", "jumble.on": "Jumble on"}
-        script, ops = track.expand([{"op": "jumble.cap.name", "argument": "150"}, {"op": "jumble.on"}],
+        script, ops = track.expand([{"op": "jumble.cap.name", "argument": "C151"}, {"op": "jumble.on"}],
                                    {"jumble.on": {"palette": "not in this build yet"}})
         dumps = self.screens(track, script, ops, {"jumble.on": "not in this build yet"}, named)
         until = ops[1]["open"] - 1
@@ -3918,10 +3927,10 @@ class D02TrackJ(unittest.TestCase):
         self.assertEqual(track.reach(dumps, ops[1], named["jumble.on"], len(dumps) - 1),
                          ("refused", "not in this build yet"))
         self.assertIn("does not list", track.reach(dumps, ops[0], "Another label", until)[1])
-        other = self.screens(track, script, ops, {"jumble.cap.name": "no cap is numbered 150", "jumble.on": "Jumble is off"},
+        other = self.screens(track, script, ops, {"jumble.cap.name": "no cap is named C151", "jumble.on": "Jumble is off"},
                              named)
         self.assertEqual(track.reach(other, ops[0], named["jumble.cap.name"], until),
-                         ("missed", "the palette refuses it: no cap is numbered 150"))
+                         ("missed", "the palette refuses it: no cap is named C151"))
         self.assertIn("not 'not in this build yet'", track.reach(other, ops[1], named["jumble.on"], len(dumps) - 1)[1])
         ran = self.screens(track, script, ops, {}, named)
         self.assertEqual(track.reach(ran, ops[1], named["jumble.on"], len(dumps) - 1), ("ran", None),

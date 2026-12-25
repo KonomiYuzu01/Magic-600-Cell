@@ -311,3 +311,45 @@ pub fn contact_graph(engine: &Engine, state: &State) -> Result<ContactGraph, Str
         tests,
     })
 }
+
+/// ADR-D02.21's deterministic first contact-class assignment (empty memory): DSatur over the off-lattice domains and
+/// their mutual contacts. Lattice is neutral (0); off-lattice domains take the lowest class in `1..=6` left by
+/// neighbours, or `7` (overflow). Bounds are checked before allocating.
+pub fn contact_classes(domains: usize, lattice: Option<usize>, edges: &[Contact]) -> Result<Vec<u8>, String> {
+    if lattice.is_some_and(|l| l >= domains) {
+        return Err(format!("lattice domain {} outside 0..{domains}", lattice.unwrap()));
+    }
+    for e in edges {
+        let (a, b) = (e.a as usize, e.b as usize);
+        if a >= domains || b >= domains || a == b {
+            return Err(format!("contact edge ({a}, {b}) outside 0..{domains}"));
+        }
+    }
+    let mut adj = vec![Vec::new(); domains];
+    for e in edges {
+        let (a, b) = (e.a as usize, e.b as usize);
+        if lattice != Some(a) && lattice != Some(b) && !adj[a].contains(&b) {
+            adj[a].push(b);
+            adj[b].push(a);
+        }
+    }
+    let mut classes = vec![0u8; domains];
+    let mut todo: Vec<usize> = (0..domains).filter(|&d| lattice != Some(d)).collect();
+    while !todo.is_empty() {
+        let mask = |d: usize, hi: u8| {
+            adj[d]
+                .iter()
+                .fold(0u8, |m, &x| if (1..=hi).contains(&classes[x]) { m | (1 << (classes[x] - 1)) } else { m })
+        };
+        let best = (0..todo.len())
+            .min_by_key(|&i| {
+                let d = todo[i];
+                (std::cmp::Reverse(mask(d, 7).count_ones()), std::cmp::Reverse(adj[d].len()), d)
+            })
+            .unwrap();
+        let d = todo.swap_remove(best);
+        let taken = mask(d, 6);
+        classes[d] = (1u8..=6).find(|&c| taken & (1 << (c - 1)) == 0).unwrap_or(7);
+    }
+    Ok(classes)
+}

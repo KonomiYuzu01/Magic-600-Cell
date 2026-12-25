@@ -338,7 +338,7 @@ def cut_trace(dumps: list[dict], ops: list[dict], rule: dict, state: str) -> lis
     problems = []
     blocked = at(dumps, ops, rule["blocked"]).get("slice") or {}
     if blocked.get("ghost") or blocked.get("inside") != 0 or blocked.get("named") is not None or \
-            not (blocked.get("refusal") or "").startswith(f"Cap {rule['blocked_cap']} is blocked"):
+            not (blocked.get("refusal") or "").startswith(f"Cap {d02_run.cell_name(rule['blocked_cap'])} is blocked"):
         problems.append(f"{rule['blocked']}: the blocked cap's slice is {blocked}")
     cap = rule["cap"]
     inside = sum(d02_run.overlay_mask(d02_run.load(d02_run.SAMPLES / state / f"cap-{cap}.json")["masks"]["inside"],
@@ -484,7 +484,8 @@ HARNESS_KEYS = ("window",)
 LEGEND = (("blocked", "blocked"), ("closed", "closed"), ("at_floor", "at floor (N_c = F_c > 0)"),
           ("above_floor", "above floor"), ("pending", "pending"))
 OFF_LATTICE_BAND = "ν band: undefined (pieces off the lattice)"
-PAIR = re.compile(r"^-?\d+ -?\d+$")
+# A turn as the Repair list names it, one at a cell or none (RepairListModel.Cells, d02_run.repair_cells).
+TURN = re.compile(r"^(C[1-9]\d{0,2}((\([0a-d]+\)){1,2}( \d+°)?| item \d+)|no third turn)$")
 SIGNED = re.compile(r"^[+\-−]?\d+$")
 # ScriptList.StateGlyph's icons for the pending, ok, failed and stale check states.
 STATE_ICONS = ("task.running", "task.ok", "severity.error", "script.rerun")
@@ -730,8 +731,8 @@ def sample(state: str, name: str):
 def tier1(row: dict) -> str:
     """The cap map panel's line for a named cap (as expect_name_cap reads it)."""
     if row["status"] == "admissible":
-        return f"cap {row['cap']} · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"
-    return f"cap {row['cap']} · N_c undefined · floor undefined"
+        return f"cap {d02_run.cell_name(row['cap'])} · N_c {row['N_c']} · floor {row['F_c']} · u 0 · 80 meeting caps"
+    return f"cap {d02_run.cell_name(row['cap'])} · N_c undefined · floor undefined"
 
 
 def said(lines: list[str], head: str) -> list[str]:
@@ -790,7 +791,7 @@ def j0_cap_readouts(dumps: list[dict], ops: list[dict], entry: dict, state: str)
             raise ValueError(f"j0-session.json reads cap {cap}'s readouts, but the sample does not admit it")
         panel, local = d02_run.texts(dump, "panel:jumble.cap_map"), d02_run.texts(dump, "view:Local")
         if not any(text.startswith(tier1(row)) for text in panel):
-            problems.append(f"{ref}: the cap map's panel reads {said(panel, f'cap {cap} ·')}, not {tier1(row)!r}")
+            problems.append(f"{ref}: the cap map's panel reads {said(panel, f'cap {d02_run.cell_name(cap)} ·')}, not {tier1(row)!r}")
         missing = [key for key in ("In_c", "Out_c", "A_c", "N_c") if str(row[key]) not in local]
         if missing:
             problems.append(f"{ref}: Local's readout does not show cap {cap}'s {', '.join(missing)} "
@@ -868,9 +869,9 @@ def j0_blocked(dumps: list[dict], ops: list[dict], entry: dict, state: str) -> l
             raise ValueError(f"j0-session.json names cap {cap} as blocked, but the sample admits it")
         panel, local = d02_run.texts(dump, "panel:jumble.cap_map"), d02_run.texts(dump, "view:Local")
         if not any(text.startswith(tier1(row)) for text in panel):
-            problems.append(f"{ref}: the cap map's panel reads {said(panel, f'cap {cap} ·')}, not {tier1(row)!r}")
-        if f"cap {cap} is blocked or uncertain" not in local:
-            problems.append(f"{ref}: Local does not say that cap {cap} is blocked or uncertain")
+            problems.append(f"{ref}: the cap map's panel reads {said(panel, f'cap {d02_run.cell_name(cap)} ·')}, not {tier1(row)!r}")
+        if f"cap {d02_run.cell_name(cap)} is blocked or uncertain" not in local:
+            problems.append(f"{ref}: Local does not say that cap {d02_run.cell_name(cap)} is blocked or uncertain")
         repair = dump.get("repair") or {}
         if repair.get("rows") != 0 or not any(text in local for text in ("▾ Repair list · 0", "▸ Repair list · 0")):
             problems.append(f"{ref}: the repair list counts {repair.get('rows')} rows at the blocked cap "
@@ -910,28 +911,29 @@ def state_glyph(text: str) -> bool:
 
 
 def repair_shown(dump: dict) -> tuple[int | None, list[tuple]]:
-    """Local's open Repair list: its header's count and its rows (#, (x, d), (y, z), ΔN) as the screen lists them,
-    read past the column row's check-state glyph."""
+    """Local's open Repair list: its header's count and its rows (#, the three turns, ΔN) as the screen lists them, read
+    past the column row's check-state glyph."""
     local = d02_run.texts(dump, "view:Local")
     head = next((i for i, text in enumerate(local) if text.startswith("▾ Repair list · ")), None)
     if head is None:
         return None, []
     count = int(local[head].rsplit(" ", 1)[1].replace(",", ""))
-    i, rows = head + 5, []
-    if local[head + 1:head + 5] != ["#", "x d", "y z", "ΔN"]:
+    columns = d02_run.REPAIR_COLUMNS
+    i, rows = head + 1 + len(columns), []
+    if local[head + 1:i] != columns:
         return count, rows
     if i < len(local) and state_glyph(local[i]):
         i += 1
-    while i + 3 < len(local) and local[i].isdigit() and PAIR.match(local[i + 1]) and PAIR.match(local[i + 2]) \
-            and SIGNED.match(local[i + 3]):
-        rows.append((int(local[i]), tuple(map(int, local[i + 1].split())), tuple(map(int, local[i + 2].split())),
-                     int(local[i + 3].replace("−", "-"))))
-        i += 4
+    while i + 4 < len(local) and local[i].isdigit() and all(map(TURN.match, local[i + 1:i + 4])) and SIGNED.match(local[i + 4]):
+        rows.append((int(local[i]), tuple(local[i + 1:i + 4]), int(local[i + 4].replace("−", "-"))))
+        i += len(columns)
     return count, rows
 
 
 def repair_record(state: str, cap: int) -> list[tuple]:
-    return [((x, d), (y, z), dn) for x, d, y, z, dn in sample(state, f"cap-{cap}.json")["repair_list"]["completed"]["rows"]]
+    """The record's rows in its order: the three turns as the screen names them, which tell any two rows apart, and ΔN."""
+    result = sample(state, f"cap-{cap}.json")["repair_list"]["completed"]
+    return [(tuple(cells[1:4]), row[4]) for cells, row in zip(d02_run.repair_cells(result), result["rows"])]
 
 
 @j0_check("repair-rows")
@@ -943,10 +945,9 @@ def j0_repair_rows(dumps: list[dict], ops: list[dict], entry: dict, state: str) 
         if count != len(want) or (dump.get("repair") or {}).get("rows") != len(want):
             problems.append(f"{ref}: the repair list counts {count} rows ({(dump.get('repair') or {}).get('rows')} in "
                             f"the list), the record {len(want)}")
-        got = sorted((xd, yz) for _, xd, yz, _ in shown)
-        if got != sorted((xd, yz) for xd, yz, _ in want):
-            extra = sorted(set(got) - {(xd, yz) for xd, yz, _ in want})[:3]
-            lost = sorted({(xd, yz) for xd, yz, _ in want} - set(got))[:3]
+        got, turns = sorted(turns for _, turns, _ in shown), sorted(turns for turns, _ in want)
+        if got != turns:
+            extra, lost = sorted(set(got) - set(turns))[:3], sorted(set(turns) - set(got))[:3]
             problems.append(f"{ref}: the list shows {len(got)} rows, not the record's {len(want)} (not in the record: "
                             f"{extra}; not shown: {lost})")
     return problems
@@ -964,9 +965,9 @@ def j0_repair_order(dumps: list[dict], ops: list[dict], entry: dict, state: str)
             problems.append(f"{ref}: the shell refused the repair list: {refused[:160]}")
         if (dump.get("repair") or {}).get("focused") != 0:
             problems.append(f"{ref}: row {(dump.get('repair') or {}).get('focused')} is focused on open")
-        if [n for n, _, _, _ in shown] != list(range(1, len(shown) + 1)):
+        if [n for n, _, _ in shown] != list(range(1, len(shown) + 1)):
             problems.append(f"{ref}: the # column does not count 1 to {len(shown)}")
-        got, order = [(xd, yz) for _, xd, yz, _ in shown], [(xd, yz) for xd, yz, _ in want]
+        got, order = [turns for _, turns, _ in shown], [turns for turns, _ in want]
         if sorted(got) == sorted(order) and got != order:
             first = next(i for i, (a, b) in enumerate(zip(got, order)) if a != b)
             problems.append(f"{ref}: row {first + 1} shows {got[first]}, the record's row {first + 1} is {order[first]}")
@@ -977,12 +978,12 @@ def j0_repair_order(dumps: list[dict], ops: list[dict], entry: dict, state: str)
 def j0_delta_n(dumps: list[dict], ops: list[dict], entry: dict, state: str) -> list[str]:
     problems = []
     for ref, cap in entry["at"]:
-        want = {(xd, yz): dn for xd, yz, dn in repair_record(state, cap)}
+        want = dict(repair_record(state, cap))
         _, shown = repair_shown(at(dumps, ops, ref))
-        wrong = [(n, xd, yz, dn, want[(xd, yz)]) for n, xd, yz, dn in shown if (xd, yz) in want and want[(xd, yz)] != dn]
+        wrong = [(n, turns, dn, want[turns]) for n, turns, dn in shown if turns in want and want[turns] != dn]
         if wrong:
-            n, xd, yz, dn, value = wrong[0]
-            problems.append(f"{ref}: {len(wrong)} rows show another ΔN (row {n}, x d {xd}, y z {yz}: {dn}, the record "
+            n, turns, dn, value = wrong[0]
+            problems.append(f"{ref}: {len(wrong)} rows show another ΔN (row {n}, {', '.join(turns)}: {dn}, the record "
                             f"{value})")
     return problems
 

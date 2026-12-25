@@ -3,7 +3,7 @@
  "steps": [
   {"wait_ms": 3000},
   {"chord": "Space"},
-  {"text": "> jumble.cap.name 150"},
+  {"text": "> jumble.cap.name C151"},
   {"chord": "Enter"},
   {"wait_ms": 1000},
   {"chord": "Space"},

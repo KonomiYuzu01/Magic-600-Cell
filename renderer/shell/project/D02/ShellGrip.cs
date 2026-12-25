@@ -1,7 +1,6 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -79,7 +78,8 @@ public static partial class ShellGrip
         }
         else
         {
-            if (!ParseSelection(argument, out var selected, out frame)) return "Use a cap and optional frame";
+            (int? selected, frame, string? error) = GripFrame.Chosen(argument);
+            if (error != null) return error;
             if (selected is not int)
             {
                 if (ShellPick.Selection is not { } selection || selection.Revision != _adopted())
@@ -98,38 +98,22 @@ public static partial class ShellGrip
             if (report.RootElement.GetProperty("revision").GetUInt64() != revision)
                 return "Pick a sticker at the current revision";
         }
+        return Take(library, cap, frame);
+    }
+
+    /// <summary>
+    /// Takes the grip to a cap and a frame that the product already holds as numbers (a path of the Grip frame radial):
+    /// the act of grip.select, without a text to read. Returns why the grip did not follow, or null.
+    /// </summary>
+    public static string? Select(int cap, int frame) =>
+        _library is not { } library || !Model.Ready ? GripFrame.NeedsSession : Take(library, cap, frame);
+
+    private static string? Take(HostLibrary library, int cap, int frame)
+    {
         if (library.GripSet(_host, (uint)cap, (uint)frame) != HostLibrary.Ok) return library.LastError(_host);
         using var answer = JsonDocument.Parse(library.Answer(_host));
         Model.Set(answer.RootElement);
         return null;
-    }
-
-    private static bool ParseSelection(string? argument, out int? cap, out int frame)
-    {
-        cap = null;
-        frame = 0;
-        if (string.IsNullOrWhiteSpace(argument)) return true;
-        if (argument.TrimStart().StartsWith('{'))
-        {
-            try
-            {
-                using var json = JsonDocument.Parse(argument);
-                foreach (var field in json.RootElement.EnumerateObject())
-                {
-                    if (field.Value.ValueKind != JsonValueKind.Number || !field.Value.TryGetInt32(out var value)) return false;
-                    if (field.Name == "cap" && value is >= 0 and < CorePlaces.Cells) cap = value;
-                    else if (field.Name == "frame" && value is >= 0 and < 12) frame = value;
-                    else return false;
-                }
-                return true;
-            }
-            catch (JsonException) { return false; }
-        }
-        var parts = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length > 2 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int id) ||
-            id is < 0 or >= CorePlaces.Cells) return false;
-        cap = id;
-        return parts.Length == 1 || (int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out frame) && frame is >= 0 and < 12);
     }
 
     public static void Follow(InputEventKey key)

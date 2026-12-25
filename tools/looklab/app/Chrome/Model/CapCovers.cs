@@ -69,12 +69,12 @@ public sealed class CapCovers
         throw new FormatException("covers: an answer is neither a yes, a no nor not applicable");
     }
 
-    private static string Ids(IEnumerable<int> caps) => string.Join(" ", caps.Select(c => c.ToString(CultureInfo.InvariantCulture)));
+    private static string Ids(IEnumerable<int> caps) => string.Join(" ", caps.Select(CapNaming.Cell));
 
     // The domain line: what the answer covers and on what terms (JI.12, ENG-0J's M4 definition). The three heads are
     // the word record's (jumble-words.json: covers.covered_by, covers.covers, covers.undefined).
     public string DomainLine() =>
-        "The " + Domain.Count.ToString(CultureInfo.InvariantCulture) + " caps that meet cap " + Cap.ToString(CultureInfo.InvariantCulture)
+        "The " + Domain.Count.ToString(CultureInfo.InvariantCulture) + " caps that meet cap " + CapNaming.Cell(Cap)
         + " · at least " + Threshold.ToString(CultureInfo.InvariantCulture) + " aligned face pieces a side";
 
     // The three lists in cap-id order, each with how many of the 80 it answered, so an empty list never reads "no"
@@ -114,12 +114,12 @@ public sealed class CapCovers
         line.Head + (line.Caps.Count > 0 ? ":" : "") + (direction.Length > 0 ? " " + direction + " ·" : "");
 
     // The expanded form: the 80 meeting caps in cap-id order, both directions, each yes, no or undefined.
-    public IReadOnlyList<string> Columns() => new[] { "cap", "covers " + Cap.ToString(CultureInfo.InvariantCulture), Cap.ToString(CultureInfo.InvariantCulture) + " covers" };
+    public IReadOnlyList<string> Columns() => new[] { "cap", "covers " + CapNaming.Cell(Cap), CapNaming.Cell(Cap) + " covers" };
 
     public static string Word(CoverAnswer answer) => answer switch { CoverAnswer.Yes => "yes", CoverAnswer.No => "no", _ => "undefined" };
 
     public IReadOnlyList<IReadOnlyList<string>> Table() =>
-        Rows.Select(r => (IReadOnlyList<string>)new[] { r.Cap.ToString(CultureInfo.InvariantCulture), Word(r.CoveredBy), Word(r.Covers) }).ToArray();
+        Rows.Select(r => (IReadOnlyList<string>)new[] { CapNaming.Cell(r.Cap), Word(r.CoveredBy), Word(r.Covers) }).ToArray();
 }
 
 // Hovering an id in Cap covers inspects that cap (ADR-D02.38): it changes only this line, never the named cap, the

@@ -470,6 +470,8 @@ internal static partial class Program
         // K2 wiring package P3: the session's documents, recorder and views in the window.
         tests.AddRange(K2P3ModelTests());
         tests.AddRange(K2P3Tests());
+        // K2 wiring package P7-05: cap cell notation and named repair columns.
+        tests.AddRange(K2P7NameTests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {
