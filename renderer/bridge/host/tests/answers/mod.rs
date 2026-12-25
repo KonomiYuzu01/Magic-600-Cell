@@ -33,11 +33,16 @@ impl Answers {
         }
     }
 
-    /// The lists that do not depend on how a session is made, by their digest alone.
+    /// The lists that do not depend on how a session is made, by their digest alone, and the names of the palette's rows.
     fn host(&mut self, run: &Run, call: &str) {
         unsafe {
             run.ok(m6h_palette(run.0));
-            self.0.insert(format!("{call} palette"), sha256_hex(run.answer().canonical().as_bytes()));
+            let palette = run.answer();
+            self.0.insert(format!("{call} palette"), sha256_hex(palette.canonical().as_bytes()));
+            let entries = palette.get("entries").and_then(Value::as_array).unwrap();
+            let mut rows: Vec<&str> = entries.iter().map(|entry| entry.get("row").unwrap().as_str().unwrap()).collect();
+            rows.sort_unstable();
+            self.0.insert(format!("{call} rows"), rows.join(" "));
             run.ok(overlay::m6h_overlay_state(run.0));
             self.0.insert(format!("{call} overlay"), sha256_hex(run.answer().canonical().as_bytes()));
         }
