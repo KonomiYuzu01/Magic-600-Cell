@@ -162,11 +162,11 @@ pub fn rim_summary_until(
 }
 
 /// The rim of cap c on a state, counted over [`cap_cells`]; it is the cap's rim when c is admissible there.
-fn cap_rim(ctx: &Context, t: &Tables, state: &State, c: usize) -> Result<Rim, String> {
-    let facts = pose_facts(ctx, t, state)?;
-    let dom = domains(ctx, t, state, &facts)?;
+fn cap_rim_until(ctx: &Context, t: &Tables, state: &State, c: usize, cancel: Cancel) -> Result<Rim, Halt> {
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
     let mut rim = Rim::default();
-    for (_, _, occ) in cap_cells(ctx, t, &dom, c) {
+    for (_, _, occ) in cap_cells_until(ctx, t, &dom, c, cancel)? {
         rim.add(occ);
     }
     Ok(rim)
@@ -186,7 +186,20 @@ pub fn release_check(
     cap: Option<i64>,
     eval_budget: Option<u64>,
 ) -> Result<Value, String> {
-    let checked = word_check(ctx, start, std::slice::from_ref(letter), None, cap, eval_budget)?;
+    Ok(release_check_until(ctx, start, letter, cap, eval_budget, Cancel::NEVER)?)
+}
+
+/// [`release_check`], which `cancel` ends before the first item and between its steps without changing `start`.
+pub fn release_check_until(
+    ctx: &Context,
+    start: &State,
+    letter: &([i64; 2], Twist),
+    cap: Option<i64>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
+    let (checked, end) =
+        word_check_state_until(ctx, start, std::slice::from_ref(letter), None, cap, eval_budget, cancel)?;
     let Value::Object(mut fields) = checked else {
         return Err("a word check answers with an object".into());
     };
@@ -198,16 +211,11 @@ pub fn release_check(
     let rim: Vec<(&str, Value)> = match fields.get("failing_status").and_then(Value::as_str) {
         None => {
             let t = tables(ctx)?;
-            let before = cap_rim(ctx, t, start, c)?;
-            let mut end = start.clone();
-            let outcome = end.apply(ctx, twist, eval_budget, &[]).map_err(|e| e.0)?;
-            if outcome.status != Status::Admissible {
-                let status = outcome.status.as_str();
-                return Err(format!("cap {c}: the admissible letter is {status} on a second application"));
-            }
-            let after = cap_rim(ctx, t, &end, c)?;
+            let before = cap_rim_until(ctx, t, start, c, cancel)?;
+            let end = end.ok_or_else(|| Halt::Failed(format!("cap {c}: an admissible letter produced no end state")))?;
+            let after = cap_rim_until(ctx, t, &end, c, cancel)?;
             if after.floor() != before.floor() {
-                return Err(format!("cap {c}: the floor changed under a twist at the cap"));
+                return Err(format!("cap {c}: the floor changed under a twist at the cap").into());
             }
             vec![
                 ("rim_before", obj(before.fields())),
@@ -347,6 +355,18 @@ fn rim_of(cells: &[(u32, u32, u8)]) -> Rim {
 /// refused (JI.45). When the classification budget leaves a cap uncertain, the job is cut off with
 /// `KN7:budget.kernel_cost` and has no answers (KN7.4). The state never changes.
 pub fn covers(ctx: &Context, state: &mut State, cap: i64, eval_budget: Option<u64>) -> Result<Value, String> {
+    Ok(covers_until(ctx, state, cap, eval_budget, Cancel::NEVER)?)
+}
+
+/// [`covers`], which `cancel` ends before the first item and between meeting caps and their classifications.
+pub fn covers_until(
+    ctx: &Context,
+    state: &mut State,
+    cap: i64,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
+    cancel.check()?;
     let c = match cap_index("cap", cap) {
         Ok(c) => c,
         Err(refused) => return Ok(refused),
@@ -377,16 +397,16 @@ pub fn covers(ctx: &Context, state: &mut State, cap: i64, eval_budget: Option<u6
         let message = format!("cap {x}: the classification budget ends before the cap is classified");
         result("cut_off", Vec::new(), Some(message), Some(KERNEL_COST))
     };
-    let named = state.classify(ctx, c, true, false, eval_budget).map_err(|e| e.0)?;
+    let named = state.classify_until(ctx, c, true, false, eval_budget, cancel)?;
     if named.uncertain > 0 {
         return Ok(cut_off(c));
     }
     if named.straddle.is_some() {
         return Ok(result("error", Vec::new(), Some(format!("cap {c}: blocked")), None));
     }
-    let facts = pose_facts(ctx, t, state)?;
-    let dom = domains(ctx, t, state, &facts)?;
-    let cells_c = cap_cells(ctx, t, &dom, c);
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
+    let cells_c = cap_cells_until(ctx, t, &dom, c, cancel)?;
     if rim_of(&cells_c).n() == 0 {
         return Ok(result("error", Vec::new(), Some(format!("cap {c}: closed (not misaligned)")), None));
     }
@@ -395,13 +415,14 @@ pub fn covers(ctx: &Context, state: &mut State, cap: i64, eval_budget: Option<u6
     let face_c = face(t, &holder, &cells_c)?;
     let mut answers = Vec::with_capacity(domain.len());
     for &d in &domain {
-        let cl = state.classify(ctx, d, true, false, eval_budget).map_err(|e| e.0)?;
+        cancel.check()?;
+        let cl = state.classify_until(ctx, d, true, false, eval_budget, cancel)?;
         if cl.uncertain > 0 {
             return Ok(cut_off(d));
         }
         let blocked = cl.straddle.is_some();
         let straddlers = if blocked {
-            let set = state.straddler_set(ctx, d, eval_budget).map_err(|e| e.0)?;
+            let set = state.straddler_set_until(ctx, d, eval_budget, cancel)?;
             if set.uncertain > 0 {
                 return Ok(cut_off(d));
             }
@@ -413,7 +434,7 @@ pub fn covers(ctx: &Context, state: &mut State, cap: i64, eval_budget: Option<u6
         let c_covers_d = if blocked {
             obj(vec![("reason", text("blocked")), ("status", text("not_applicable"))])
         } else {
-            let cells_d = cap_cells(ctx, t, &dom, d);
+            let cells_d = cap_cells_until(ctx, t, &dom, d, cancel)?;
             if rim_of(&cells_d).n() == 0 {
                 obj(vec![("reason", text("closed")), ("status", text("not_applicable"))])
             } else {
@@ -589,18 +610,31 @@ fn score(
     twists: &[Twist],
     budget: Option<u64>,
 ) -> Result<Score, String> {
-    match trial.state.classify(ctx, c, true, true, budget).map_err(|e| e.0)?.status() {
+    Ok(score_until(ctx, t, ix, trial, c, twists, budget, Cancel::NEVER)?)
+}
+
+fn score_until(
+    ctx: &Context,
+    t: &Tables,
+    ix: &CellIndex,
+    trial: &mut Trial,
+    c: usize,
+    twists: &[Twist],
+    budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Score, Halt> {
+    match trial.state.classify_until(ctx, c, true, true, budget, cancel)?.status() {
         Status::Admissible => {}
         Status::Blocked => return Ok(Score::Blocked),
         Status::Uncertain => return Ok(Score::Uncertain),
-        other => return Err(format!("cap {c}: a classification has status {}", other.as_str())),
+        other => return Err(format!("cap {c}: a classification has status {}", other.as_str()).into()),
     }
     if trial.dom.is_none() {
-        let facts = pose_facts(ctx, t, &trial.state)?;
-        trial.dom = Some(domains(ctx, t, &trial.state, &facts)?);
+        let facts = pose_facts_until(ctx, t, &trial.state, cancel)?;
+        trial.dom = Some(domains_until(ctx, t, &trial.state, &facts, cancel)?);
     }
     let dom = trial.dom.as_ref().ok_or("a trial state without domains")?;
-    let cells = cap_cells(ctx, t, dom, c);
+    let cells = cap_cells_until(ctx, t, dom, c, cancel)?;
     let rim = rim_of(&cells);
     let now = rim.n();
     if now == 0 {
@@ -616,6 +650,7 @@ fn score(
     let identity = identity4();
     let mut after = Vec::with_capacity(twists.len());
     for g in twists {
+        cancel.check()?;
         if *g.matrix == identity {
             after.push(now);
             continue;
@@ -717,11 +752,21 @@ impl RepairJob {
 /// Plays a twist on a trial state: `None` once it is applied, the stop when the classification budget leaves its cap
 /// uncertain. Any other refusal is an engine error, since the cap was just read admissible on this state.
 fn play(ctx: &Context, state: &mut State, twist: &Twist, budget: Option<u64>) -> Result<Option<Stop>, String> {
-    let outcome = state.apply(ctx, twist, budget, &[]).map_err(|e| e.0)?;
+    Ok(play_until(ctx, state, twist, budget, Cancel::NEVER)?)
+}
+
+fn play_until(
+    ctx: &Context,
+    state: &mut State,
+    twist: &Twist,
+    budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Option<Stop>, Halt> {
+    let outcome = state.apply_until(ctx, twist, budget, &[], cancel)?;
     match outcome.status {
         Status::Admissible => Ok(None),
         Status::Uncertain => Ok(Some(Stop::Uncertain(twist.grip))),
-        other => Err(format!("cap {}: a twist read admissible is {} when played", twist.grip, other.as_str())),
+        other => Err(format!("cap {}: a twist read admissible is {} when played", twist.grip, other.as_str()).into()),
     }
 }
 
@@ -869,4 +914,387 @@ pub fn repair_list(
         None => job.answer("completed", None, None),
         Some(stop) => job.stopped(stop),
     })
+}
+
+/// One chunk of a [`RepairSearch`]: up to `max_chunk` pairs `(x, d)` in pinned order, with the negative-delta rows
+/// they yielded and the cumulative progress.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RepairChunk {
+    pub outcomes: Vec<Value>,
+    pub rows: Vec<Value>,
+    pub pairs_done: u64,
+    pub total_pairs: u64,
+    pub finished: bool,
+}
+
+struct ActiveRepair {
+    cap: usize,
+    eval_budget: Option<u64>,
+    ix: CellIndex,
+    twists_c: Vec<Twist>,
+    now_c: i64,
+    after_c: Vec<i64>,
+    base: Trial,
+    neighbours: Vec<(usize, Vec<Twist>)>,
+    items: Vec<usize>,
+    item_pos: usize,
+    nbr_pos: usize,
+    current_sx: Option<Trial>,
+}
+
+/// A resumable repair search at a named cap, stepped in caller-chosen chunks of `(x, d)` pairs with live cancellation
+/// and progress reporting (JI.12, K2 P7-06). Nothing is ranked, preselected or omitted.
+pub struct RepairSearch {
+    job: Option<RepairJob>,
+    active: Option<ActiveRepair>,
+    terminal: Option<Value>,
+    total_pairs: u64,
+    pairs_done: u64,
+}
+
+impl RepairSearch {
+    /// Prepares a repair search at `cap` on a copy of `state` (which is never changed). A live `cancel` asked in
+    /// advance ends before setup work and yields `"cancelled"` with empty coverage and no negative claim.
+    pub fn new(
+        ctx: &Context,
+        state: &State,
+        cap: i64,
+        max_pairs: Option<u64>,
+        eval_budget: Option<u64>,
+        cancel: Cancel,
+    ) -> Result<RepairSearch, String> {
+        let c = match cap_index("cap", cap) {
+            Ok(c) => c,
+            Err(refused) => {
+                return Ok(RepairSearch {
+                    job: None,
+                    active: None,
+                    terminal: Some(refused),
+                    total_pairs: 0,
+                    pairs_done: 0,
+                });
+            }
+        };
+        let menu = state.menu_arc();
+        let pin = |value: Option<&String>| value.map_or(Value::Null, |s| text(s));
+        let parameters = obj(vec![
+            ("cap", int(c as i64)),
+            ("menu_identity", pin(menu.as_ref().map(|m| &m.identity))),
+            ("order_digest", pin(menu.as_ref().map(|m| &m.order))),
+            ("tie_rule", text(TIE_RULE)),
+            ("contract_revision", text(crate::CONTRACT_REVISION)),
+        ]);
+        let mut job = RepairJob {
+            digest: state.digest(ctx),
+            parameters,
+            meeting: Vec::new(),
+            max_pairs,
+            cancel_after: None,
+            checks: 0,
+            outcomes: Vec::new(),
+            rows: Vec::new(),
+            done: Vec::new(),
+        };
+        let ended = |value: Value| RepairSearch {
+            job: None,
+            active: None,
+            terminal: Some(value),
+            total_pairs: 0,
+            pairs_done: 0,
+        };
+        if cancel.check().is_err() {
+            return Ok(ended(job.stopped(Stop::Cancelled)));
+        }
+        let Some(menu) = menu else {
+            let message = "free mode pins no menu, so a repair list has no pinned order".to_owned();
+            return Ok(ended(job.answer("error", Some(message), None)));
+        };
+        let t = tables(ctx)?;
+        let ix = CellIndex::build(ctx, t)?;
+        let twists_c = menu.for_cap(ctx, c).map_err(|e| e.to_string())?;
+        let mut base = Trial::new(state.clone());
+        let (now_c, after_c) = match score_until(ctx, t, &ix, &mut base, c, &twists_c, eval_budget, cancel) {
+            Ok(Score::Uncertain) => return Ok(ended(job.stopped(Stop::Uncertain(c)))),
+            Ok(Score::Blocked) => {
+                return Ok(ended(job.answer("error", Some(format!("cap {c} is blocked or uncertain")), None)));
+            }
+            Ok(Score::Open { now: 0, .. }) => {
+                let message = format!("cap {c} is closed (N_c = 0), not misaligned");
+                return Ok(ended(job.answer("error", Some(message), None)));
+            }
+            Ok(Score::Open { now, after }) => (now, after),
+            Err(Halt::Cancelled) => return Ok(ended(job.stopped(Stop::Cancelled))),
+            Err(Halt::Failed(e)) => return Err(e),
+        };
+        let mut neighbours = Vec::new();
+        for d in meeting_caps(ctx, c)? {
+            match base.state.classify_until(ctx, d, true, true, eval_budget, cancel) {
+                Ok(cl) => match cl.status() {
+                    Status::Admissible => {}
+                    Status::Blocked => continue,
+                    Status::Uncertain => return Ok(ended(job.stopped(Stop::Uncertain(d)))),
+                    other => return Err(format!("cap {d}: a classification has status {}", other.as_str())),
+                },
+                Err(Halt::Cancelled) => return Ok(ended(job.stopped(Stop::Cancelled))),
+                Err(Halt::Failed(e)) => return Err(e),
+            }
+            let dom = base.dom.as_ref().ok_or("the input state without domains")?;
+            let cells_d = match cap_cells_until(ctx, t, dom, d, cancel) {
+                Ok(cells) => cells,
+                Err(Halt::Cancelled) => return Ok(ended(job.stopped(Stop::Cancelled))),
+                Err(Halt::Failed(e)) => return Err(e),
+            };
+            if rim_of(&cells_d).n() > 0 {
+                neighbours.push((d, menu.for_cap(ctx, d).map_err(|e| e.to_string())?));
+            }
+        }
+        job.meeting = neighbours.iter().map(|(d, _)| *d).collect();
+        let identity = identity4();
+        let items: Vec<usize> = (0..twists_c.len()).filter(|&x| *twists_c[x].matrix != identity).collect();
+        let total_pairs = (items.len() as u64) * (neighbours.len() as u64);
+        Ok(RepairSearch {
+            job: Some(job),
+            active: Some(ActiveRepair {
+                cap: c,
+                eval_budget,
+                ix,
+                twists_c,
+                now_c,
+                after_c,
+                base,
+                neighbours,
+                items,
+                item_pos: 0,
+                nbr_pos: 0,
+                current_sx: None,
+            }),
+            terminal: None,
+            total_pairs,
+            pairs_done: 0,
+        })
+    }
+
+    pub fn total_pairs(&self) -> u64 {
+        self.total_pairs
+    }
+
+    pub fn pairs_done(&self) -> u64 {
+        self.pairs_done
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    /// Evaluates up to `max_chunk` pairs `(x, d)` in pinned order, asking `cancel` between items, before each pair and
+    /// inside every exact classification, and reporting `(pairs_done, total_pairs)` to `progress` after each pair.
+    pub fn next_chunk(
+        &mut self,
+        ctx: &Context,
+        max_chunk: usize,
+        cancel: Cancel,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<RepairChunk, String> {
+        if max_chunk == 0 {
+            return Err("max_chunk must be at least 1".to_owned());
+        }
+        if self.terminal.is_some() {
+            return Ok(RepairChunk {
+                outcomes: Vec::new(),
+                rows: Vec::new(),
+                pairs_done: self.pairs_done,
+                total_pairs: self.total_pairs,
+                finished: true,
+            });
+        }
+        let t = tables(ctx)?;
+        let (Some(job), Some(run)) = (self.job.as_mut(), self.active.as_mut()) else {
+            return Err("repair search missing active state".to_owned());
+        };
+        let mut chunk_outcomes = Vec::new();
+        let mut chunk_rows = Vec::new();
+        let mut tried = 0usize;
+        let mut stop: Option<Stop> = None;
+
+        'items: while tried < max_chunk && run.item_pos < run.items.len() {
+            let x = run.items[run.item_pos];
+            if run.neighbours.is_empty() {
+                if cancel.check().is_err() {
+                    stop = Some(Stop::Cancelled);
+                    break;
+                }
+                job.done.push(int(x as i64));
+                run.item_pos += 1;
+                continue;
+            }
+            if run.current_sx.is_none() {
+                if cancel.check().is_err() {
+                    stop = Some(Stop::Cancelled);
+                    break;
+                }
+                if job.max_pairs.is_some_and(|m| job.outcomes.len() as u64 >= m) {
+                    stop = Some(Stop::Pairs);
+                    break;
+                }
+                let mut sx = Trial::new(run.base.state.clone());
+                match play_until(ctx, &mut sx.state, &run.twists_c[x], run.eval_budget, cancel) {
+                    Ok(None) => run.current_sx = Some(sx),
+                    Ok(Some(s)) => {
+                        stop = Some(s);
+                        break;
+                    }
+                    Err(Halt::Cancelled) => {
+                        stop = Some(Stop::Cancelled);
+                        break;
+                    }
+                    Err(Halt::Failed(e)) => return Err(e),
+                }
+            }
+            while tried < max_chunk && run.nbr_pos < run.neighbours.len() {
+                if cancel.check().is_err() {
+                    stop = Some(Stop::Cancelled);
+                    break 'items;
+                }
+                if job.max_pairs.is_some_and(|m| job.outcomes.len() as u64 >= m) {
+                    stop = Some(Stop::Pairs);
+                    break 'items;
+                }
+                let (d, twists_d) = &run.neighbours[run.nbr_pos];
+                let sx = run.current_sx.as_mut().expect("opened item has trial state");
+                let scored = match score_until(ctx, t, &run.ix, sx, *d, twists_d, run.eval_budget, cancel) {
+                    Ok(s) => s,
+                    Err(Halt::Cancelled) => {
+                        stop = Some(Stop::Cancelled);
+                        break 'items;
+                    }
+                    Err(Halt::Failed(e)) => return Err(e),
+                };
+                let (delta, info) = match scored {
+                    Score::Uncertain => {
+                        stop = Some(Stop::Uncertain(*d));
+                        break 'items;
+                    }
+                    Score::Blocked | Score::Open { now: 0, .. } => (None, text("d_blocked_or_closed")),
+                    Score::Open { now: n_d, after: a_d } => {
+                        let y = lowest(&a_d)?;
+                        if a_d[y] >= n_d {
+                            (None, text("d_no_drop"))
+                        } else {
+                            let mut sxy = Trial::new(sx.state.clone());
+                            match play_until(ctx, &mut sxy.state, &twists_d[y], run.eval_budget, cancel) {
+                                Ok(None) => {}
+                                Ok(Some(s)) => {
+                                    stop = Some(s);
+                                    break 'items;
+                                }
+                                Err(Halt::Cancelled) => {
+                                    stop = Some(Stop::Cancelled);
+                                    break 'items;
+                                }
+                                Err(Halt::Failed(e)) => return Err(e),
+                            }
+                            let scored_c = match score_until(
+                                ctx,
+                                t,
+                                &run.ix,
+                                &mut sxy,
+                                run.cap,
+                                &run.twists_c,
+                                run.eval_budget,
+                                cancel,
+                            ) {
+                                Ok(s) => s,
+                                Err(Halt::Cancelled) => {
+                                    stop = Some(Stop::Cancelled);
+                                    break 'items;
+                                }
+                                Err(Halt::Failed(e)) => return Err(e),
+                            };
+                            match scored_c {
+                                Score::Uncertain => {
+                                    stop = Some(Stop::Uncertain(run.cap));
+                                    break 'items;
+                                }
+                                Score::Open { now: n_c, after: a_c } if n_c > 0 => {
+                                    let z = lowest(&a_c)?;
+                                    let delta = (run.after_c[x] - run.now_c) + (a_d[y] - n_d) + (a_c[z] - n_c);
+                                    if delta < 0 {
+                                        let row = Value::Array(
+                                            [x as i64, *d as i64, y as i64, z as i64, delta]
+                                                .into_iter()
+                                                .map(int)
+                                                .collect(),
+                                        );
+                                        job.rows.push(row.clone());
+                                        chunk_rows.push(row);
+                                    }
+                                    (Some(delta), pair(y as i64, z as i64))
+                                }
+                                _ => (None, text("c_blocked_or_closed")),
+                            }
+                        }
+                    }
+                };
+                let outcome = Value::Array(vec![int(x as i64), int(*d as i64), delta.map_or(Value::Null, int), info]);
+                job.outcomes.push(outcome.clone());
+                chunk_outcomes.push(outcome);
+                run.nbr_pos += 1;
+                tried += 1;
+                self.pairs_done = job.outcomes.len() as u64;
+                progress(self.pairs_done, self.total_pairs);
+            }
+            if run.nbr_pos == run.neighbours.len() {
+                job.done.push(int(x as i64));
+                run.item_pos += 1;
+                run.nbr_pos = 0;
+                run.current_sx = None;
+            }
+        }
+
+        let completed = stop.is_none() && run.item_pos >= run.items.len();
+        if let Some(stop) = stop {
+            let job = self.job.take().expect("job");
+            self.active = None;
+            self.terminal = Some(job.stopped(stop));
+        } else if completed {
+            let job = self.job.take().expect("job");
+            self.active = None;
+            self.terminal = Some(job.answer("completed", None, None));
+        }
+        Ok(RepairChunk {
+            outcomes: chunk_outcomes,
+            rows: chunk_rows,
+            pairs_done: self.pairs_done,
+            total_pairs: self.total_pairs,
+            finished: self.terminal.is_some(),
+        })
+    }
+
+    /// Consumes the search and returns the JSON answer (`completed`, `cancelled`, `cut_off`, `error`, or refusal).
+    /// Finishing an incomplete search returns `"cancelled"` with its coverage and makes no negative claim.
+    pub fn finish(self) -> Value {
+        if let Some(value) = self.terminal {
+            return value;
+        }
+        self.job.expect("unfinished search holds its job").stopped(Stop::Cancelled)
+    }
+}
+
+/// [`repair_list`], with a live [`Cancel`] asked before the first item, between items, before each pair and inside
+/// every exact classification, and a `progress` callback called with `(pairs_done, total_pairs)` after each pair.
+/// Stopped, it answers `"cancelled"` with its coverage and makes no negative claim (`"rows": null`).
+pub fn repair_list_until(
+    ctx: &Context,
+    state: &State,
+    cap: i64,
+    max_pairs: Option<u64>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Value, String> {
+    let mut search = RepairSearch::new(ctx, state, cap, max_pairs, eval_budget, cancel)?;
+    while !search.is_finished() {
+        search.next_chunk(ctx, usize::MAX, cancel, progress)?;
+    }
+    Ok(search.finish())
 }

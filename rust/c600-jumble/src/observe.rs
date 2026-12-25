@@ -703,7 +703,11 @@ fn left_stats(facts: &[Arc<Facts>], counts: &[i64]) -> LeftStats {
 }
 
 fn stats_of(ctx: &Context, t: &Tables, state: &State) -> Result<LeftStats, String> {
-    Ok(left_stats(&pose_facts(ctx, t, state)?, &pose_counts(state)))
+    Ok(stats_of_until(ctx, t, state, Cancel::NEVER)?)
+}
+
+fn stats_of_until(ctx: &Context, t: &Tables, state: &State, cancel: Cancel) -> Result<LeftStats, Halt> {
+    Ok(left_stats(&pose_facts_until(ctx, t, state, cancel)?, &pose_counts(state)))
 }
 
 /// `observations.left_counts`: X5's bins and maximum, with sparse odd bins kept.
@@ -809,10 +813,6 @@ struct Domains {
     reps: Vec<Mat4>,
     cham: Vec<u32>,
     members: Vec<Vec<u32>>,
-}
-
-fn domains(ctx: &Context, t: &Tables, state: &State, facts: &[Arc<Facts>]) -> Result<Domains, String> {
-    Ok(domains_until(ctx, t, state, facts, Cancel::NEVER)?)
 }
 
 /// [`domains`], which `cancel` ends between two poses or two blocks of pieces.
@@ -923,10 +923,14 @@ fn seam_scan(t: &Tables, dom: &Domains, cancel: Cancel, mut visit: impl FnMut(u3
 
 /// N: the mismatched cut cells of every domain.
 fn total_n(ctx: &Context, t: &Tables, state: &State) -> Result<i64, String> {
-    let facts = pose_facts(ctx, t, state)?;
-    let dom = domains(ctx, t, state, &facts)?;
+    Ok(total_n_until(ctx, t, state, Cancel::NEVER)?)
+}
+
+fn total_n_until(ctx: &Context, t: &Tables, state: &State, cancel: Cancel) -> Result<i64, Halt> {
+    let facts = pose_facts_until(ctx, t, state, cancel)?;
+    let dom = domains_until(ctx, t, state, &facts, cancel)?;
     let mut n = 0i64;
-    seam_scan(t, &dom, Cancel::NEVER, |_, _, occ| n += (occ != 0) as i64)?;
+    seam_scan(t, &dom, cancel, |_, _, occ| n += (occ != 0) as i64)?;
     Ok(n)
 }
 
@@ -1121,9 +1125,14 @@ impl<'a> RowWriter<'a> {
 /// frame carries n_c to a pole e, the cells at e that the domain holds on at least one side. They lie on c's
 /// hyperplane, so they are on-grip.
 fn cap_cells(ctx: &Context, t: &Tables, dom: &Domains, c: usize) -> Vec<(u32, u32, u8)> {
+    cap_cells_until(ctx, t, dom, c, Cancel::NEVER).expect("Cancel::NEVER never halts")
+}
+
+fn cap_cells_until(ctx: &Context, t: &Tables, dom: &Domains, c: usize, cancel: Cancel) -> Result<Vec<(u32, u32, u8)>, Halt> {
     let mut cells = Vec::new();
     let mut mark = vec![0u32; NP + 1];
     for (d, members) in dom.members.iter().enumerate() {
+        cancel.check()?;
         if members.is_empty() {
             continue;
         }
@@ -1149,7 +1158,7 @@ fn cap_cells(ctx: &Context, t: &Tables, dom: &Domains, c: usize) -> Vec<(u32, u3
             cells.push((d as u32, ti, occ));
         }
     }
-    cells
+    Ok(cells)
 }
 
 /// JI.8 seam facts, one batch of cells in chunks (selection 5). Scope all: the occupied cells of every domain;
@@ -1449,10 +1458,20 @@ fn straddler_count(
     cap: Option<usize>,
     eval_budget: Option<u64>,
 ) -> Result<Option<i64>, String> {
+    Ok(straddler_count_until(ctx, state, cap, eval_budget, Cancel::NEVER)?)
+}
+
+fn straddler_count_until(
+    ctx: &Context,
+    state: &mut State,
+    cap: Option<usize>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Option<i64>, Halt> {
     let Some(c) = cap else { return Ok(None) };
-    let set = state.straddler_set(ctx, c, eval_budget).map_err(|e| e.0)?;
+    let set = state.straddler_set_until(ctx, c, eval_budget, cancel)?;
     if set.uncertain > 0 {
-        return Err(format!("cap {c}: the straddler set is uncertain under the budget"));
+        return Err(Halt::Failed(format!("cap {c}: the straddler set is uncertain under the budget")));
     }
     Ok(Some(set.pieces.len() as i64))
 }
@@ -1596,26 +1615,52 @@ pub fn word_check(
     cap: Option<i64>,
     eval_budget: Option<u64>,
 ) -> Result<Value, String> {
+    Ok(word_check_until(ctx, start, letters, unit, cap, eval_budget, Cancel::NEVER)?)
+}
+
+/// [`word_check`], which `cancel` ends before the first item and between its steps without changing `start`.
+pub fn word_check_until(
+    ctx: &Context,
+    start: &State,
+    letters: &[([i64; 2], Twist)],
+    unit: Option<&[i64]>,
+    cap: Option<i64>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<Value, Halt> {
+    Ok(word_check_state_until(ctx, start, letters, unit, cap, eval_budget, cancel)?.0)
+}
+
+fn word_check_state_until(
+    ctx: &Context,
+    start: &State,
+    letters: &[([i64; 2], Twist)],
+    unit: Option<&[i64]>,
+    cap: Option<i64>,
+    eval_budget: Option<u64>,
+    cancel: Cancel,
+) -> Result<(Value, Option<State>), Halt> {
+    cancel.check()?;
     let t = tables(ctx)?;
     let unit = match unit.map(|u| named_unit(start, "unit", u)).transpose() {
         Ok(unit) => unit,
-        Err(refused) => return Ok(refused),
+        Err(refused) => return Ok((refused, None)),
     };
     let cap = match cap.map(|c| cap_index("cap", c)).transpose() {
         Ok(cap) => cap,
-        Err(refused) => return Ok(refused),
+        Err(refused) => return Ok((refused, None)),
     };
     let lattice_before: Vec<bool> = (0..NP).map(|p| start.is_lattice_piece(p)).collect();
     let off0: Vec<u32> = (0..NP as u32).filter(|&p| !lattice_before[p as usize]).collect();
-    let stats0 = stats_of(ctx, t, start)?;
-    let n_before = total_n(ctx, t, start)?;
+    let stats0 = stats_of_until(ctx, t, start, cancel)?;
+    let n_before = total_n_until(ctx, t, start, cancel)?;
     let mut end = start.clone();
-    let u_before = straddler_count(ctx, &mut end, cap, eval_budget)?;
+    let u_before = straddler_count_until(ctx, &mut end, cap, eval_budget, cancel)?;
     let mut counts = vec![off0.len() as i64];
     let (mut failed, mut failing_status, mut applied) = (None, None, 0usize);
     let (mut peak, mut max_phi, mut tame, mut phi_prev) = (stats0.max, stats0.phi, true, stats0.phi);
     for (index, (_, twist)) in letters.iter().enumerate() {
-        let outcome = end.apply(ctx, twist, eval_budget, &[]).map_err(|e| e.0)?;
+        let outcome = end.apply_until(ctx, twist, eval_budget, &[], cancel)?;
         if outcome.status != Status::Admissible {
             failed = Some(index);
             failing_status = Some(outcome.status.as_str());
@@ -1623,7 +1668,7 @@ pub fn word_check(
         }
         applied += 1;
         counts.push(end.off_lattice_count() as i64);
-        let s = stats_of(ctx, t, &end)?;
+        let s = stats_of_until(ctx, t, &end, cancel)?;
         tame &= s.phi <= phi_prev;
         phi_prev = s.phi;
         peak = peak.max(s.max);
@@ -1686,8 +1731,9 @@ pub fn word_check(
             ("step_flag", if unit.is_some() { Value::Bool(false) } else { Value::Null }),
             ("end_state_undefined", text("refused_prefix")),
         ]);
-        return Ok(obj(fields));
+        return Ok((obj(fields), None));
     }
+    cancel.check()?;
     let lattice_after: Vec<bool> = (0..NP).map(|p| end.is_lattice_piece(p)).collect();
     // Exact poses are compared, never pose-table indices (JI.11).
     let changed: Vec<u32> = off0
@@ -1702,8 +1748,8 @@ pub fn word_check(
     let collateral: Vec<u32> =
         (0..NP as u32).filter(|&p| lattice_before[p as usize] && !lattice_after[p as usize]).collect();
     let restored = off0.iter().filter(|&&p| lattice_after[p as usize]).count() as i64;
-    let stats1 = stats_of(ctx, t, &end)?;
-    let u_after = straddler_count(ctx, &mut end, cap, eval_budget)?;
+    let stats1 = stats_of_until(ctx, t, &end, cancel)?;
+    let u_after = straddler_count_until(ctx, &mut end, cap, eval_budget, cancel)?;
     let on_lattice = unit.as_ref().map(|u| u.iter().filter(|&&p| lattice_after[p as usize]).count() as i64);
     let step_flag = match (&unit, on_lattice) {
         (Some(u), Some(on)) => {
@@ -1711,6 +1757,7 @@ pub fn word_check(
         }
         _ => Value::Null,
     };
+    let n_after = total_n_until(ctx, t, &end, cancel)?;
     fields.extend([
         ("end_digest", text(&end.digest(ctx))),
         ("unit_on_lattice", opt_int(on_lattice)),
@@ -1726,7 +1773,7 @@ pub fn word_check(
         ("off_pieces_landed", int(restored)),
         ("pose_changed", int(changed.len() as i64)),
         ("pose_changed_ids", ids(&changed)),
-        ("delta_N", int(total_n(ctx, t, &end)? - n_before)),
+        ("delta_N", int(n_after - n_before)),
         ("heights_after", counts_value(&stats1.counts)),
         ("delta_n_h", delta_counts(&stats0.counts, &stats1.counts)),
         ("u_after", opt_int(u_after)),
@@ -1737,7 +1784,7 @@ pub fn word_check(
         ("tame", Value::Bool(tame)),
         ("end_state_undefined", Value::Null),
     ]);
-    Ok(obj(fields))
+    Ok((obj(fields), Some(end)))
 }
 
 /// The exact rotation of a Cayley parameter at a grip, as a twist record (free-mode tests).
