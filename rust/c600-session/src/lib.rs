@@ -32,7 +32,7 @@ mod types;
 mod wire;
 
 pub use c600_platform::{random_bytes, sessions_root, sync_directory};
-pub use command_store::JournalStore;
+pub use command_store::{JournalStore, NOTES};
 pub use session::{Options, Session, Shell};
 pub use token::{hmac_sha256, Binding, PreviewBinding, Token};
 pub use types::*;

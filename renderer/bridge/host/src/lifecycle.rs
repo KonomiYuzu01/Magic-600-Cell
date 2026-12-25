@@ -16,7 +16,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::disk::FsDisk;
-use c600_session::{sessions_root, sync_directory, JournalStore};
+use c600_session::{sessions_root, sync_directory, JournalStore, NOTES};
 
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, Head, Opening, Puzzle, Turns};
@@ -300,7 +300,7 @@ impl Drop for Creating {
 }
 
 // No file name supplied by an editor or a session record becomes a write grant.
-// Copy just the journal, immutable objects and inventory, never logs or earlier backups.
+// Copy just the journal, immutable objects, inventory and notes, never logs or earlier backups.
 fn checkpoint(source: &Path, destination: &Path) -> Result<(), Failure> {
     let mut guard = Creating::new(destination)?;
     let objects = destination.join("objects");
@@ -328,6 +328,10 @@ fn checkpoint(source: &Path, destination: &Path) -> Result<(), Failure> {
     }
     if source.join(INVENTORY).try_exists().map_err(fail)? {
         exclusive(&destination.join(INVENTORY), &fs::read(source.join(INVENTORY)).map_err(fail)?).map_err(fail)?;
+    }
+    // The notes decide nothing: a copy without them is still the whole solve, with times and origins not recorded.
+    if let Ok(notes) = fs::read(source.join(NOTES)) {
+        let _ = fs::write(destination.join(NOTES), notes);
     }
     exclusive(&destination.join("journal"), &fs::read(source.join("journal")).map_err(fail)?).map_err(fail)?;
     let backup = SessionDisk::read_only(destination).map_err(store_error)?;
@@ -780,6 +784,8 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
         practice(&mut ready.turns, f)?;
         // Reopen at the actual puzzle for its router, then verify the durable fixture.
         drop(ready);
+        // The fixture's steps are no actions of the solver, so the copy begins without notes.
+        let _ = fs::remove_file(folder.join(NOTES));
         ready = prepare(shell, &folder, menu, disk, false)?;
         if ready.turns.puzzle() != f.puzzle || ready.head.digest() != f.digest {
             return Err(fail("the practice journal did not replay to its fixture"));

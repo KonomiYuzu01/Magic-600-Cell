@@ -1,0 +1,350 @@
+#![forbid(unsafe_code)]
+//! The notes of time and origin beside the journal (P4, part 2). They decide nothing: whatever stands in the file, the
+//! session opens as its journal says, and an action whose note does not fit is an action without a note.
+
+mod common;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use c600_command::{CommandLayer, Secret, Shell, Status, Store, Table};
+use c600_digest::sha256_hex;
+use c600_kernel::json::{self, Value};
+use c600_kernel::ProtectedSet;
+use c600_session::disk::{Disk, Fault, FsDisk, MemDisk};
+use c600_session::{journal, JournalStore, NOTES};
+
+const ACTION: &str = "command_action";
+
+fn noon() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_798_196_584)
+}
+
+/// The arguments of the shortest durable action: `orbit` alone is protected.
+fn protect(orbit: i64) -> Value {
+    json::object([("orbits", Value::Array(vec![Value::Int(orbit)])), ("confirm", Value::Bool(true))])
+}
+
+struct Session {
+    disk: MemDisk,
+    layer: CommandLayer<JournalStore>,
+    shell: Shell,
+}
+
+impl Session {
+    fn over(disk: &MemDisk, store: JournalStore, open: bool) -> Session {
+        let secret = Secret::fixed([7; 32]);
+        let (kernel, table) = (common::kernel(), Table::h08());
+        let mut layer = match open {
+            true => CommandLayer::open(kernel, table, secret.clone(), store).unwrap(),
+            false => CommandLayer::new(
+                kernel.clone(),
+                table,
+                secret.clone(),
+                store,
+                "s",
+                kernel.solved(),
+                ProtectedSet::none(),
+            ),
+        };
+        assert!(layer.recovery().is_none(), "{:?}", layer.recovery());
+        layer.set_wall_clock(noon);
+        Session { disk: disk.clone(), layer, shell: Shell::new(secret, "solver") }
+    }
+
+    /// A new session with one durable action for each of `n` protected sets.
+    fn new(n: i64) -> Session {
+        let disk = MemDisk::new();
+        let mut session = Session::over(&disk, JournalStore::create(Box::new(disk.clone())).unwrap(), false);
+        (1..=n).for_each(|orbit| session.act(orbit));
+        session
+    }
+
+    fn act(&mut self, orbit: i64) {
+        let receipt = self.shell.invoke(&mut self.layer, "protection.orbit.set", protect(orbit)).unwrap();
+        assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    }
+
+    fn reopen(self) -> Session {
+        let disk = self.disk.clone();
+        drop(self);
+        Session::over(&disk, JournalStore::open(Box::new(disk.clone())).unwrap(), true)
+    }
+
+    fn noted(&self) -> (Vec<i64>, i64) {
+        noted(&self.layer)
+    }
+}
+
+/// The orders of the entries that have a time, and how many could not be noted.
+fn noted(layer: &CommandLayer<JournalStore>) -> (Vec<i64>, i64) {
+    let request = json::object([
+        ("history", Value::String("moves".into())),
+        ("limit", Value::Int(100)),
+        ("before", Value::Null),
+        ("at", Value::Null),
+    ]);
+    let page = layer.history_page(&request).unwrap();
+    let entries = page.get("entries").and_then(Value::as_array).unwrap();
+    let noted = entries.iter().filter(|e| e.get("utc") != Some(&Value::Null));
+    let mut orders: Vec<i64> = noted.map(|e| e.get("entry").and_then(Value::as_i64).unwrap()).collect();
+    orders.sort_unstable();
+    (orders, page.get("unrecorded").and_then(|u| u.get("entries")).and_then(Value::as_i64).unwrap_or(0))
+}
+
+fn file(disk: &MemDisk) -> Option<String> {
+    disk.clone().read(NOTES).unwrap().map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
+/// The line that belongs to each action of the journal, computed from the journal's own frames.
+fn lines(disk: &MemDisk) -> Vec<String> {
+    let payloads = journal::scan(&disk.clone().read("journal").unwrap().unwrap()).payloads;
+    let actions = payloads
+        .into_iter()
+        .filter(|payload| json::parse(payload).unwrap().get("record").and_then(Value::as_str) == Some(ACTION));
+    let line = |(index, payload): (usize, Vec<u8>)| {
+        let (digest, order) = (sha256_hex(&payload), index + 1);
+        let origin = r#"{"kind":"workspace"}"#;
+        format!(r#"{{"digest":"{digest}","order":{order},"origin":{origin},"utc":"2026-12-25T11:03:04Z","v":1}}"#)
+            + "\n"
+    };
+    actions.enumerate().map(line).collect()
+}
+
+#[test]
+fn each_durable_action_has_its_line_beside_the_journal_and_a_reopening_reads_it() {
+    let session = Session::new(0);
+    assert_eq!(file(&session.disk), None, "a new session has no notes");
+    let mut session = Session::new(3);
+    assert_eq!(file(&session.disk).unwrap(), lines(&session.disk).concat());
+    let hint = session.layer.undo_hint(c600_command::Direction::Undo).unwrap().to_json();
+    session
+        .shell
+        .invoke(&mut session.layer, "session.undo", json::object([("hint", hint), ("confirm", Value::Bool(true))]))
+        .unwrap();
+    assert_eq!(file(&session.disk).unwrap(), lines(&session.disk).concat(), "an undo is an action too");
+    assert_eq!(lines(&session.disk).len(), 4);
+    let before = session.noted();
+    let session = session.reopen();
+    assert_eq!((session.noted(), before.1), (before, 0));
+    assert_eq!(file(&session.disk).unwrap(), lines(&session.disk).concat(), "an opening writes no note");
+}
+
+#[test]
+fn a_line_that_does_not_fit_the_journal_is_an_entry_without_a_note() {
+    let session = Session::new(3);
+    let disk = session.disk.clone();
+    drop(session);
+    let good = lines(&disk);
+    let [a, b, c] = good.as_slice() else { panic!("three lines") };
+    let foreign = b.replace(&b[11..75], &"0".repeat(64));
+    let moved = b.replace(r#""order":2"#, r#""order":3"#);
+    let long = b.replace(
+        r#"{"kind":"workspace"}"#,
+        &format!(r#"{{"document":"{}","kind":"script","source":"{}"}}"#, "x".repeat(4_096), "0".repeat(64)),
+    );
+    let loose = b.replace(r#","v":1"#, r#", "v":1"#);
+    let other = b.replace("11:03:04", "12:00:00");
+    for (name, bytes, noted) in [
+        ("no file is needed", String::new(), vec![]),
+        ("a missing line", [a.as_str(), c].concat(), vec![1, 3]),
+        ("another order of lines", [c.as_str(), a, b].concat(), vec![1, 2, 3]),
+        ("a cut last line", [a, &b[..40]].concat(), vec![1]),
+        ("a cut line with a line after it", [a.as_str(), &b[..40], "\n", c].concat(), vec![1, 3]),
+        ("a last line without its end", [a.as_str(), b.trim_end()].concat(), vec![1, 2]),
+        ("a foreign line", [a.as_str(), &foreign, c].concat(), vec![1, 3]),
+        ("a line of another entry", [a.as_str(), &moved, c].concat(), vec![1, 3]),
+        ("a doubled line", [a.as_str(), b, b, c].concat(), vec![1, 3]),
+        ("two lines for one entry", [a.as_str(), b, &other, c].concat(), vec![1, 3]),
+        ("a line longer than 4 KiB", [a.as_str(), &long, c].concat(), vec![1, 3]),
+        ("a line that is not canonical", [a.as_str(), &loose, c].concat(), vec![1, 3]),
+        ("no notes at all", "\u{0}\u{1}\n[]\n{}\nnull\n\n".to_owned(), vec![]),
+    ] {
+        disk.overwrite(NOTES, bytes.as_bytes());
+        let mut session = Session::over(&disk, JournalStore::open(Box::new(disk.clone())).unwrap(), true);
+        assert_eq!(session.noted(), (noted.clone(), 0), "{name}");
+        assert_eq!(session.layer.position().order, 3, "{name}");
+        // The next note stands on a line of its own and is read again.
+        session.act(9);
+        let session = session.reopen();
+        assert_eq!(session.noted().0, [noted, vec![4]].concat(), "{name}");
+        drop(session);
+        // The journal without the action of this turn, for the next one.
+        let bytes = disk.clone().read("journal").unwrap().unwrap();
+        let mut payloads = journal::scan(&bytes).payloads;
+        while !json::parse(payloads.last().unwrap())
+            .unwrap()
+            .get("transaction")
+            .is_some_and(|t| t.get("order") == Some(&Value::Int(3)))
+        {
+            payloads.pop();
+        }
+        disk.overwrite("journal", &payloads.iter().flat_map(|p| journal::frame(p)).collect::<Vec<_>>());
+    }
+    // A file that is no text is no damage either.
+    disk.overwrite(NOTES, &[0xff, b'\n', 0xfe]);
+    let session = Session::over(&disk, JournalStore::open(Box::new(disk.clone())).unwrap(), true);
+    assert_eq!(session.noted(), (vec![], 0));
+}
+
+/// A power cut takes the notes that the system had not written yet, and may cut the last one. The journal keeps every
+/// action, and the next note starts a line of its own.
+#[test]
+fn a_crash_loses_notes_and_no_action() {
+    for kept in [0, 1, 200, usize::MAX] {
+        let session = Session::new(3);
+        let disk = session.disk.clone();
+        drop(session);
+        let all = lines(&disk).concat();
+        // The notes were never synced, so a cut can leave any part of them, or no file.
+        disk.crash();
+        assert_eq!(file(&disk), None);
+        if kept > 0 {
+            disk.overwrite(NOTES, &all.as_bytes()[..kept.min(all.len())]);
+        }
+        let mut session = Session::over(&disk, JournalStore::open(Box::new(disk.clone())).unwrap(), true);
+        assert_eq!(session.layer.position().order, 3);
+        let whole = all[..kept.min(all.len())].matches('\n').count() as i64;
+        assert_eq!(session.noted(), ((1..=whole).collect(), 0));
+        session.act(9);
+        assert_eq!(session.reopen().noted(), ((1..=whole).chain([4]).collect(), 0));
+    }
+}
+
+/// A frame that the journal loses leaves a line that fits nothing. The action that takes its order has its own.
+#[test]
+fn a_rolled_back_frame_leaves_a_line_that_fits_nothing() {
+    let session = Session::new(3);
+    let disk = session.disk.clone();
+    drop(session);
+    let mut bytes = disk.clone().read("journal").unwrap().unwrap();
+    bytes.pop();
+    disk.overwrite("journal", &bytes);
+    let mut session = Session::over(&disk, JournalStore::open(Box::new(disk.clone())).unwrap(), true);
+    assert_eq!((session.layer.position().order, session.noted()), (2, (vec![1, 2], 0)));
+    session.act(9);
+    assert_eq!(session.noted(), (vec![1, 2, 3], 0));
+    assert_eq!(session.reopen().noted(), (vec![1, 2, 3], 0));
+}
+
+#[test]
+fn a_note_that_fails_changes_no_answer_and_is_counted() {
+    for fault in [Fault::Error, Fault::Partial(7), Fault::Partial(400), Fault::Persisted] {
+        let mut session = Session::new(1);
+        // An action writes its frame, syncs it and then appends its note.
+        let note = session.disk.writes() + 2;
+        session.disk.fail_write(note, fault);
+        session.act(8);
+        assert_eq!(session.disk.writes(), note + 1);
+        assert_eq!(session.noted(), (vec![1], 1), "{fault:?}");
+        assert!(session.layer.recovery().is_none());
+        session.act(9);
+        assert_eq!(session.noted(), (vec![1, 3], 1), "{fault:?}");
+        let written = matches!(fault, Fault::Persisted | Fault::Partial(400));
+        let noted = if written { vec![1, 2, 3] } else { vec![1, 3] };
+        assert_eq!(session.reopen().noted(), (noted, 0), "{fault:?}");
+    }
+}
+
+/// A session that is still being made takes no other file, so its first notes are held in memory and make one file.
+#[test]
+fn held_notes_are_the_file_that_the_disk_would_have_got() {
+    let disk = MemDisk::new();
+    let store = JournalStore::create(Box::new(disk.clone())).unwrap();
+    store.hold_notes();
+    let mut session = Session::over(&disk, store, false);
+    session.act(1);
+    session.act(2);
+    assert_eq!(session.noted(), (vec![1, 2], 0));
+    assert_eq!(file(&disk), None);
+    let held = session.layer.store().held_notes();
+    assert_eq!(String::from_utf8(held.clone()).unwrap(), lines(&disk).concat());
+    drop(session);
+    disk.overwrite(NOTES, &held);
+    let mut session = Session::over(&disk, JournalStore::open(Box::new(disk.clone())).unwrap(), true);
+    assert_eq!(session.noted(), (vec![1, 2], 0));
+    session.act(3);
+    assert_eq!(file(&disk).unwrap(), lines(&disk).concat());
+}
+
+/// The note of an action that the journal does not hold is refused, and nothing is written.
+#[test]
+fn only_an_action_of_the_journal_can_be_noted() {
+    let session = Session::new(1);
+    let disk = session.disk.clone();
+    drop(session);
+    let mut store = JournalStore::open(Box::new(disk.clone())).unwrap();
+    let before = file(&disk);
+    let mut note = store.notes().remove(&1).unwrap();
+    note.order = 2;
+    assert!(!store.note(&note));
+    note.order = 0;
+    assert!(!store.note(&note));
+    assert_eq!(file(&disk), before);
+}
+
+/// The same on a folder, whose file a second opening reads as text, line by line.
+#[test]
+fn the_notes_stand_in_the_session_folder() {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("notes-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let secret = Secret::launch();
+    let kernel = common::kernel();
+    let store = JournalStore::create(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
+    let start = kernel.solved();
+    let mut layer = CommandLayer::new(kernel, Table::h08(), secret.clone(), store, "s", start, ProtectedSet::none());
+    let mut shell = Shell::new(secret, "solver");
+    for orbit in [1, 2] {
+        assert!(matches!(
+            shell.invoke(&mut layer, "protection.orbit.set", protect(orbit)).unwrap().status,
+            Status::Completed(_)
+        ));
+    }
+    drop(layer);
+    let text = std::fs::read_to_string(folder.join("notes")).unwrap();
+    assert_eq!((text.lines().count(), text.ends_with('\n')), (2, true));
+    let mut store = JournalStore::open(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
+    assert_eq!(store.notes().len(), 2);
+    drop(store);
+    // A name that is no file is an unreadable one: the session opens, and each later note is one that was not written.
+    std::fs::remove_file(folder.join("notes")).unwrap();
+    std::fs::create_dir(folder.join("notes")).unwrap();
+    let store = JournalStore::open(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
+    let secret = Secret::launch();
+    let mut layer = CommandLayer::open(common::kernel(), Table::h08(), secret.clone(), store).unwrap();
+    let receipt = Shell::new(secret, "solver").invoke(&mut layer, "protection.orbit.set", protect(3)).unwrap();
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    assert_eq!(noted(&layer), (vec![], 1));
+    drop(layer);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "10,000 notes measured in a release build")]
+fn ten_thousand_notes_on_a_disk() {
+    use std::time::Instant;
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("notes-time-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let store = JournalStore::create(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
+    let (secret, kernel) = (Secret::launch(), common::kernel());
+    let start = kernel.solved();
+    let mut layer = CommandLayer::new(kernel, Table::h08(), secret.clone(), store, "s", start, ProtectedSet::none());
+    let mut shell = Shell::new(secret, "solver");
+    let actions = Instant::now();
+    for orbit in 0..200 {
+        shell.invoke(&mut layer, "protection.orbit.set", protect(orbit % 30)).unwrap();
+    }
+    println!("an action with its sync and its note: {:?}", actions.elapsed() / 200);
+    drop(layer);
+    let mut store = JournalStore::open(Box::new(FsDisk::new(&folder).unwrap())).unwrap();
+    let note = store.notes().remove(&200).unwrap();
+    let writes = Instant::now();
+    for _ in 0..9_800 {
+        assert!(store.note(&note));
+    }
+    println!("a note alone: {:?}", writes.elapsed() / 9_800);
+    let read = Instant::now();
+    assert_eq!(store.notes().len(), 199);
+    println!("reading 10,000 lines: {:?}", read.elapsed());
+    drop(store);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

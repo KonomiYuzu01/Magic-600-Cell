@@ -283,6 +283,7 @@ fn practice_isolated_and_return_requires_confirmation() {
     run.key();
     let before = run.status();
     let journal = fs::read(folder.join("journal")).unwrap();
+    let noted = notes(&folder);
     let practice = tmp.0.join("practice");
     let args = json::object([
         ("session", path(&practice)),
@@ -308,7 +309,10 @@ fn practice_isolated_and_return_requires_confirmation() {
     assert_ne!(run.finish(practice_job), Value::Null);
     assert_ne!(at(&copy, "session"), at(&before, "session"));
     assert_eq!(at(&copy, "revision/digest"), at(&copy, "practice/fixture"));
+    assert_eq!(notes(&practice), [""; 0], "a practice copy begins without notes");
     run.key();
+    assert_eq!(notes(&practice).len(), 1);
+    assert_eq!(notes(&folder), noted);
     assert_eq!(fs::read(folder.join("journal")).unwrap(), journal);
     assert!(c600_session::command_store::SessionDisk::existing(&folder).is_err());
     let mut leave = at(&copy, "practice").clone();
@@ -355,6 +359,51 @@ fn jumble_journal_exits_and_reopens_in_its_own_mode() {
     run.invoke("session.undo", step(&run.status(), "undo"));
     assert_eq!(at(&run.status(), "revision/mode"), &text("jumble_off"));
     run.invoke("app.exit", json::object([]));
+    run.close();
+}
+
+/// The notes of time and origin beside a session's journal, as lines; none without a file.
+fn notes(folder: &Path) -> Vec<String> {
+    let text = fs::read_to_string(folder.join("notes")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// Every copy of a solve carries its notes. A solve that starts, and a practice copy, begin without those of the solve
+/// before them, and a copy whose notes cannot be read or are missing is still a whole copy of the solve.
+#[test]
+fn the_copies_of_a_solve_carry_its_notes_and_no_new_solve_inherits_them() {
+    let tmp = Temp::new("notes");
+    let (a, b) = (tmp.0.join("a"), tmp.0.join("b"));
+    let run = Run::new();
+    run.create(&a);
+    run.key();
+    let first = notes(&a);
+    assert_eq!(first.len(), 2, "the start of the solve and one turn");
+    assert!(first[1].contains(r#""origin":{"kind":"turn"}"#), "{}", first[1]);
+    let start = run.create(&b);
+    assert_eq!(notes(&b.join("previous")), first);
+    let own = notes(&b);
+    assert_eq!(own.len(), 1);
+    assert_eq!(notes(&a), first);
+    let reset = || json::object([("session", at(&start, "session").clone()), ("confirm", Value::Bool(true))]);
+    run.key();
+    let before = notes(&b);
+    let recoveries = || {
+        let entries = fs::read_dir(&b).unwrap().map(|entry| entry.unwrap().path());
+        entries.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("recovery-")).collect::<Vec<_>>()
+    };
+    run.row("session.reset", reset());
+    let copy = recoveries().pop().unwrap();
+    assert_eq!((before.len(), notes(&copy)), (2, before.clone()));
+    assert_eq!(notes(&b).len(), 3, "the reset has its own note");
+    // Without the file the reset and its recovery copy are made as before.
+    fs::remove_file(b.join("notes")).unwrap();
+    fs::create_dir(b.join("notes")).unwrap();
+    run.row("session.reset", reset());
+    let bare = recoveries().into_iter().find(|p| *p != copy).unwrap();
+    assert!(!bare.join("notes").exists());
+    run.close();
+    run.resume(&bare);
     run.close();
 }
 

@@ -506,7 +506,7 @@ fn a_menu_word_journals_as_one_record_and_replays_on_reopen() {
     let writes = disk.writes();
     let receipt = f.word(&letters);
     assert!(committed(&receipt), "{:?}", receipt.status);
-    assert_eq!(disk.writes() - writes, 2, "one append and its sync");
+    assert_eq!(disk.writes() - writes, 3, "one append and its sync, then the note");
     assert_eq!(poses(&f.layer), separate, "the word reaches the poses its letters reach one by one");
     let on = kept(&f.layer);
     drop(f);
@@ -601,7 +601,7 @@ fn clean((what, prefix, step): Step) -> (String, String, usize) {
     assert!(committed(&step(&mut f)), "{what}");
     let after = kept(&f.layer);
     assert_ne!(after, before, "{what}");
-    assert_eq!(disk.writes() - writes, 2, "{what}: one append and its sync");
+    assert_eq!(disk.writes() - writes, 3, "{what}: one append and its sync, then the note");
     (before, after, disk.durable("journal").expect("a journal").len() - length)
 }
 

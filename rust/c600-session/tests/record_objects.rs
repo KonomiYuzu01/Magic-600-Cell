@@ -217,7 +217,7 @@ fn a_power_loss_between_an_object_and_its_frame_keeps_the_previous_record() {
 
     let writes = disk.writes();
     assert!(completed(&g.write("w", &b)));
-    assert_eq!(disk.writes(), writes + 3, "the object's sync, then the frame's append and sync");
+    assert_eq!(disk.writes(), writes + 4, "the object's sync, the frame's append and sync, then the note");
     let kept = g.layer.records().clone();
     drop(g);
     let h = reopen(&disk);
@@ -296,12 +296,12 @@ fn a_value_already_stored_is_cited_again_and_written_once() {
     assert!(completed(&f.write("w", &a)));
     let writes = disk.writes();
     assert!(completed(&f.write("v", &a)));
-    assert_eq!(disk.writes(), writes + 2, "only the frame's append and sync");
+    assert_eq!(disk.writes(), writes + 3, "only the frame's append and sync, then the note");
     assert!(matches!(f.step(Direction::Undo).status, Status::Committed(_)));
     assert_eq!(f.layer.record("v"), None);
     let writes = disk.writes();
     assert!(matches!(f.step(Direction::Redo).status, Status::Committed(_)));
-    assert_eq!(disk.writes(), writes + 2, "only the frame's append and sync");
+    assert_eq!(disk.writes(), writes + 3, "only the frame's append and sync, then the note");
     let written = actions(&disk);
     assert_eq!(written.len(), 4);
     let cites: Vec<&Value> = written.iter().map(cited).collect();

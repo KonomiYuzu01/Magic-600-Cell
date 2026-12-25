@@ -123,6 +123,11 @@ impl Store {
         }
     }
 
+    /// Appends to a file beside the journal, without a sync: what stands there decides nothing.
+    pub(crate) fn append_beside(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.disk.append(name, bytes)
+    }
+
     /// Writes and syncs an object. A failure leaves the journal untouched, so the action that needed the object
     /// is proved absent; an uncited partial object is harmless and is written again when it is next needed.
     pub(crate) fn put_object(&mut self, name: &str, bytes: &[u8]) -> Result<(), Fate> {

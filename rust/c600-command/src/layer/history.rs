@@ -16,6 +16,8 @@ pub const PAGE_LIMIT: u64 = 200;
 pub const PAGE_BYTES: usize = 128 * 1024;
 const NO_SAVE: &str = "Saving a history entry as a macro is not built.";
 const NO_BRANCH: &str = "session.branch.select is not built.";
+/// What the page says when an action of this opening has no note because the note could not be written.
+const NO_TIME: &str = "Time not recorded.";
 
 #[derive(Default)]
 pub(super) struct Ledger {
@@ -25,9 +27,19 @@ pub(super) struct Ledger {
     // Release edges on the current branch, indexed in durable action order.
     undo_releases: BTreeSet<u64>,
     redo_releases: BTreeSet<u64>,
+    /// The notes that the store holds, by the order of their actions ([`notes`]).
+    pub(super) notes: BTreeMap<u64, notes::Note>,
+    /// The note of the action being written.
+    pub(super) noting: Option<notes::Note>,
+    /// How many actions of this opening have no note because it could not be written.
+    pub(super) unnoted: u64,
+    pub(super) clock: Option<fn() -> std::time::SystemTime>,
+    pub(super) states: earlier::States,
 }
 
 struct Entry {
+    /// The node of the move tree that the head stood at after it.
+    head: u64,
     class: &'static str,
     row: String,
     caller: Caller,
@@ -68,6 +80,15 @@ fn class(t: &Transaction) -> &'static str {
 }
 
 impl Ledger {
+    pub(super) fn at(start: &Snapshot) -> Ledger {
+        Ledger { states: earlier::States::at(start), ..Ledger::default() }
+    }
+
+    /// Where the head stood after entry `order` of either history; `None` for a number that is no entry.
+    pub(super) fn head_after(&self, order: u64) -> Option<u64> {
+        self.moves.get(&order).or_else(|| self.layout.get(&order)).map(|entry| entry.head)
+    }
+
     fn entries(&self, history: History) -> &BTreeMap<u64, Entry> {
         match history {
             History::Moves => &self.moves,
@@ -123,7 +144,13 @@ impl<S: Store> CommandLayer<S> {
             pre: t.pre.clone(),
             post: t.post.clone(),
         });
+        if let Tree::Push { node: Some((key, node)), .. } = tree {
+            if node.exit.is_some() {
+                self.ledger.states.keep(*key, &self.current);
+            }
+        }
         let entry = Entry {
+            head: self.head,
             class: class(t),
             row: t.row.clone(),
             caller: t.caller.clone(),
@@ -230,8 +257,13 @@ impl<S: Store> CommandLayer<S> {
         if reading.get("session_digest").is_some() {
             omit_text(&mut revision, "session", "The session name is too long to list.");
         }
+        let unrecorded = match self.ledger.unnoted {
+            0 => Value::Null,
+            entries => object([("entries", number(entries)), ("notice", text(NO_TIME))]),
+        };
         let mut page = object([
             ("version", number(1)),
+            ("unrecorded", unrecorded),
             ("history", request.get("history").unwrap().clone()),
             ("reading", reading),
             ("revision", revision),
@@ -320,6 +352,8 @@ impl<S: Store> CommandLayer<S> {
             None if order <= head => "applied",
             None => "undone",
         };
+        let note = self.ledger.notes.get(&order);
+        let origin = note.and_then(|note| note.origin.as_ref());
         let node = self.nodes.get(&order);
         let letters = node.map_or(0, |n| n.recipe.as_ref().map_or(n.twists.len(), Recipe::primitive_count));
         let event = text(&format!("e{order}"));
@@ -349,8 +383,8 @@ impl<S: Store> CommandLayer<S> {
             ("class", text(entry.class)),
             ("row", text(&entry.row)),
             ("caller", entry.caller.to_json()),
-            ("time", text("not recorded")),
-            ("origin", text("not recorded")),
+            ("utc", note.map_or(Value::Null, |note| text(&note.utc))),
+            ("origin", origin.map_or(Value::Null, notes::Origin::to_json)),
             ("aids", text("not recorded")),
             ("state", text(state)),
             ("ended_by", entry.ended.map_or(Value::Null, |(_, by)| number(by))),
@@ -516,7 +550,7 @@ fn place(inside: Option<(u64, usize)>) -> Value {
         .map_or(Value::Null, |(entry, applied)| object([("entry", number(entry)), ("applied", number(applied as u64))]))
 }
 
-fn natural(request: &Value, field: &str) -> Option<u64> {
+pub(super) fn natural(request: &Value, field: &str) -> Option<u64> {
     u64::try_from(request.get(field)?.as_i64()?).ok()
 }
 
@@ -532,11 +566,11 @@ fn unavailable(reason: &str) -> Value {
     object([("unavailable", text(reason))])
 }
 
-fn form() -> Error {
+pub(super) fn form() -> Error {
     Error::new(code::ARGUMENT_FORM, "invalid history request")
 }
 
-fn gone() -> Error {
+pub(super) fn gone() -> Error {
     Error::new(code::REVISION_GONE, "no such entry in this history")
 }
 
