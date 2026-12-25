@@ -7,6 +7,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use c600_jumble::q5::Mat4;
+
 use super::*;
 use crate::documents::LOG_IMPORT_ROW;
 
@@ -309,24 +311,29 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Whether `word` is a row of the repair list that the solver asked for at this state: x at the cap of the list, y
-    /// at the row's cap d, and z at the cap of the list.
+    /// at the row's cap d, and z at the cap of the list. A row whose z is the identity is the word x, y.
     pub(super) fn is_repair(&self, word: &[Twist]) -> bool {
-        let (Some(twists), Some((_, list)), [x, y, z]) = (&self.twists, &self.repairs, word) else { return false };
+        let (x, y, z) = match word {
+            [x, y, z] if x.grip == z.grip => (x, y, (*z.matrix).clone()),
+            [x, y] => (x, y, identity4()),
+            _ => return false,
+        };
+        let (Some(twists), Some((_, list))) = (&self.twists, &self.repairs) else { return false };
         let at = |cap: usize| twists.menu.for_cap(&twists.context, cap).ok();
-        let Some(meeting) = at(x.grip).filter(|_| x.grip == z.grip) else { return false };
+        let Some(meeting) = at(x.grip) else { return false };
         let cap = list.get("parameters").and_then(|parameters| parameters.get("cap")).and_then(Value::as_i64);
         let (Some(cut), Some(rows)) = (at(y.grip), list.get("rows").and_then(Value::as_array)) else { return false };
-        let item = |items: &[Twist], index: &Value, twist: &Twist| {
+        let item = |items: &[Twist], index: &Value, matrix: &Mat4| {
             let index = index.as_i64().and_then(|index| usize::try_from(index).ok());
-            index.and_then(|index| items.get(index)).is_some_and(|item| item.matrix == twist.matrix)
+            index.and_then(|index| items.get(index)).is_some_and(|item| *item.matrix == *matrix)
         };
         cap == Some(x.grip as i64)
             && rows.iter().filter_map(Value::as_array).any(|row| match row {
                 [first, d, second, third, ..] => {
                     d.as_i64() == Some(y.grip as i64)
-                        && item(&meeting, first, x)
-                        && item(&cut, second, y)
-                        && item(&meeting, third, z)
+                        && item(&meeting, first, &x.matrix)
+                        && item(&cut, second, &y.matrix)
+                        && item(&meeting, third, &z)
                 }
                 _ => false,
             })

@@ -424,7 +424,7 @@ fn in_a_solving_session_a_run_lists_only_inside_a_command_the_solver_invoked() {
 #[test]
 fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
     let ctx = ctx();
-    let commit = |f: &mut Fixture, word: &[Twist]| {
+    let commit_as = |f: &mut Fixture, kind: &str, word: &[Twist]| {
         let menu = Arc::new(pinned());
         let solved = levels::Snapshot::solved(&ctx, Some(menu.clone()));
         let path = [journal(2), word.to_vec()].concat();
@@ -437,7 +437,7 @@ fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
             json::object([("cap", cap), ("letter", Value::Object(fields))])
         };
         let letters = Value::Array(word.iter().map(letter).collect());
-        let draft = json::object([("draft", json::object([("letters", letters.clone())]))]);
+        let draft = json::object([("draft", json::object([(kind, letters.clone())]))]);
         let preview = f.shell.invoke(&mut f.layer, "operation.preview", draft).unwrap().job.expect("a preview's job");
         assert_eq!(f.layer.run_jobs(), 1);
         HeadlessFrames::after(&f.layer).present(&mut f.shell, &mut f.layer, preview).unwrap();
@@ -452,6 +452,7 @@ fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
         assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
         f.layer.store().notes.last_key_value().unwrap().1.origin.clone()
     };
+    let commit = |f: &mut Fixture, word: &[Twist]| commit_as(f, "letters", word);
     let mut f = after(2, Profile::Solving);
     let (_, list) = f.listed(57);
     let row: Vec<usize> = field(&list, "rows").as_array().unwrap()[0].as_array().unwrap()[..4]
@@ -467,4 +468,19 @@ fn a_word_is_a_repair_only_as_a_row_of_the_list_at_this_state() {
     f.step(Direction::Undo);
     f.listed(57);
     assert_eq!(commit(&mut f, &word[..1]), Some(Origin::Turn), "a part of a row is another word");
+    f.step(Direction::Undo);
+    f.listed(57);
+    let other = [word[0].clone(), word[1].clone(), word[0].clone()];
+    assert_eq!(commit_as(&mut f, "repair", &other), Some(Origin::Typed), "a word is no repair because a draft says so");
+    // A row whose third turn is the identity is a word of two turns.
+    f.step(Direction::Undo);
+    let (_, list) = f.listed(57);
+    let still = |index: usize| *item(57, index).matrix == c600_jumble::q5::identity4();
+    let mut rows = field(&list, "rows").as_array().unwrap().iter().map(|row| {
+        let row = row.as_array().unwrap()[..4].iter().map(|n| n.as_i64().unwrap() as usize).collect::<Vec<_>>();
+        (row[0], row[1], row[2], row[3])
+    });
+    let (x, d, y, _) = rows.find(|row| still(row.3)).expect("a row of two turns");
+    let word = [item(57, x), item(d, y)];
+    assert_eq!(commit(&mut f, &word), Some(Origin::Repair));
 }

@@ -85,6 +85,8 @@ pub struct WordPreview {
     pub letters: Vec<Value>,
     pub word: Vec<Twist>,
     rotations: Vec<Value>,
+    /// Whether it commits only as a whole, as a repair does.
+    whole: bool,
     /// The pose digests before and after the word.
     pub base: String,
     pub post: String,
@@ -280,6 +282,7 @@ pub(super) struct WordDraft {
     origin: Option<Origin>,
     source: Option<Value>,
     prepared: bool,
+    whole: bool,
 }
 
 /// The kind of a draft that is neither a recipe nor a record, with what it gives.
@@ -548,13 +551,16 @@ impl<S: Store> CommandLayer<S> {
             return form("a repair has two or three turns");
         }
         let (word, rotations) = self.menu_word(letters)?;
-        // The same letters are the same repair, whichever kind of draft names them.
-        let origin = match kind == "repair" || self.is_repair(&word) {
+        // The list alone says what a repair is, whichever kind of draft names the letters; a word that the caller calls
+        // one is not cut either.
+        let listed = self.is_repair(&word);
+        let whole = kind == "repair" || listed;
+        let origin = match listed {
             true => Some(Origin::Repair),
             false => self.inline_origin(caller, &levels::word_digest(&word), word.len()),
         };
         let (digest, letters) = (digest(draft), letters.to_vec());
-        let draft = WordDraft { digest, letters, word, rotations, origin, source: None, prepared: false };
+        let draft = WordDraft { digest, letters, word, rotations, origin, source: None, prepared: false, whole };
         Ok(Some(JobKind::Word(Box::new(draft))))
     }
 
@@ -571,7 +577,7 @@ impl<S: Store> CommandLayer<S> {
         if !self.slot_fresh(slot) {
             return Err(Error::new(code::REVISION_CHANGED, format!("preview {id} is out of date")));
         }
-        if slot.origin == Some(Origin::Repair) {
+        if matches!(slot, Slot::Word(preview) if preview.whole) {
             return form("a repair commits only as a whole: a part of it does not repair the pieces".to_owned());
         }
         let letters = match slot {
@@ -596,6 +602,7 @@ impl<S: Store> CommandLayer<S> {
                 origin,
                 source: preview.source.clone(),
                 prepared: preview.prepared,
+                whole: false,
             })),
             Slot::Retained(preview) => {
                 // The part reads what the whole read, so a record written since makes it stale too, and its label is
@@ -676,7 +683,7 @@ impl<S: Store> CommandLayer<S> {
             refused =
                 protect.iter().copied().filter(|&p| start.pose_of(p as usize) != state.pose_of(p as usize)).collect();
         }
-        let WordDraft { digest: draft, letters, word, rotations, origin, source, prepared } = draft;
+        let WordDraft { digest: draft, letters, word, rotations, origin, source, prepared, whole } = draft;
         Ok(Ok(WordPreview {
             head: PreviewHead {
                 id,
@@ -693,6 +700,7 @@ impl<S: Store> CommandLayer<S> {
             letters,
             word,
             rotations,
+            whole,
             base: head.digest.clone(),
             post: state.digest(ctx),
             revision: self.revision.to_json(),

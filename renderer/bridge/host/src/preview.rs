@@ -622,8 +622,8 @@ pub unsafe extern "C" fn m6h_preview_bind(
     }
 }
 
-/// Builds and draws a fresh repair preview at its end, which is the command layer's pending preview with the origin
-/// `repair` and the layer's number. The answer contains the adopted revision, the witness, its prefix digests, its
+/// Builds and draws a fresh repair preview at its end, which is the command layer's pending preview with the layer's
+/// number. Its origin is `repair` when the word is a row of the repair list of this state. The answer contains the adopted revision, the witness, its prefix digests, its
 /// complete effect and `commit_args`, the arguments that `jumble.word.commit` takes for it. Refusals are available
 /// through m6h_last_error.
 ///

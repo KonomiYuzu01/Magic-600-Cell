@@ -505,7 +505,8 @@ fn the_layer_cuts_the_first_letters_of_a_menu_word() {
 
     let mut f = on(&[]);
     let repair = f.preview(json::object([("repair", letters(&word[..3]))]));
-    assert_eq!(at(&f.summary(), &["origin", "kind"]), &text("repair"));
+    // No list was asked for, so the word is the solver's own, and it is still not cut.
+    assert_eq!(at(&f.summary(), &["origin", "kind"]), &text("typed"));
     let Status::Refused(error) = f.draft(part(repair, 2)).status else { panic!("a repair was cut") };
     assert_eq!(error.code, code::ARGUMENT_FORM);
     assert!(error.detail.contains("only as a whole"), "{}", error.detail);
@@ -714,7 +715,7 @@ fn the_note_of_each_word_says_the_origin_that_its_preview_said() {
         (word("letters", &back(&items([12, 30, 45]))), None, Some(Origin::Typed)),
         (word("letters", &items([12, 30, 45])), Some(2), Some(Origin::Typed.part(2, 3))),
         (word("letters", &back(&items([12, 30]))), None, Some(Origin::Typed)),
-        (word("repair", &journal(3)), None, Some(Origin::Repair)),
+        (word("repair", &journal(3)), None, Some(Origin::Typed)),
     ] {
         expected.push(commit(&mut f, JUMBLE_WORD_ROW, draft, cut, origin));
     }
