@@ -23,7 +23,8 @@ The notes:
 - The program's icon is drawn anew: paper-like ground, one corner of the puzzle, a mathematical number, a code terminal for the script editor, big pixels, in balance.
 - While solving, side light and similar parts of the other light options may be mixed in.
 - Words in scripts keep eight classes, coloured by what they mean on the puzzle. The key map can be moved and zoomed.
-- The sentence after a whole solve: "A true milestone in human capabilities, congratulations".
+- The sentence after a whole solve: "A true milestone in human capabilities, congratulations". Whole means that every labelled sticker is home; when only the colours are restored, a smaller congratulation says how many pieces are left, and they are
+  marked ([decision](../../wiki/decisions/owner-decisions-2026-12-25-solved-by-labels.md)).
 - There is no website; the project page is the GitHub README.
 
 ## 2. Behaviour, for the wiring
