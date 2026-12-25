@@ -906,7 +906,7 @@ fn loop_cancel_checks_rims_cap_cells_per_piece_domains_later_pairs() {
     assert_eq!(text(&search.finish(), "status"), Some("cancelled"));
 }
 
-/// Part A.3: `Tables::build_until` (discarded on cancel, built once under concurrent callers),
+/// `Tables::build_until` (discarded on cancel, built once under concurrent callers),
 /// `CellIndex::build_until`, and `State::groups_until` stop cleanly without leaving partial state.
 #[test]
 fn tables_cell_index_and_groups_stop_cleanly_and_shared_tables_build_once() {

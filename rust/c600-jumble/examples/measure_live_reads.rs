@@ -1,5 +1,5 @@
-//! Release-build timing of the live kernel reads (K2 P7-04, P7-06, TASK-2) on the crate's test state
-//! (`wj-I_a.json`, 3 records), on the visible height-8 start (`EJ8`), and of `rotation::resolve` (Part B.3).
+//! Release-build timing of the live kernel reads on the crate's test state
+//! (`wj-I_a.json`, 3 records), on the visible height-8 start (`EJ8`), and of `rotation::resolve`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -365,7 +365,7 @@ fn measure_rotation_resolve(menu_record: &Value) {
         total_500_new / 500.0
     );
 
-    // 3. 500-letter word from EJ4 (repeated to 500 letters, fresh Context + Menu, matches Part B.1 baseline).
+    // 3. 500-letter word from EJ4 (repeated to 500 letters, fresh Context + Menu).
     let (ej4, _) = load_ej_word("EJ4");
     let ej_ctx = Context::load(&repository().join("assets")).expect("ej context");
     let fresh_menu_ej = Menu::from_record(&ej_ctx, menu_record).expect("fresh menu");
