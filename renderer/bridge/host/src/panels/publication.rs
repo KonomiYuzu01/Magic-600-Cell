@@ -1,7 +1,8 @@
 //! Publication builder and canonical reconstructor for script-drawn views (V1-05):
 //!
 //! - Rules 4 and 12: [`ViewPublication::drawing`] returns the display plan and the [`FreeGeometry`] that no plan holds
-//!   together. Every fitted mark with a position and every fitted edge is in exactly one of the two parts.
+//!   together. Every row and every edge of the record is in exactly one place: in the plan, in the free part with a
+//!   position, or in its list of what has none.
 //! - Rule 8: one pinned source and one revision stand in the publication; rows refer to them by index, source
 //!   invariants are admitted once, and expanded size is preflight-checked before copying.
 //! - Rule 9: source origin comes from the run's executed `Operation` site; without it, the origin is the entry
@@ -31,7 +32,8 @@ use c600_syntax::{lower, parse};
 use super::layout::{fit_clipped, ClippedEdge, ExactRect, FitBounds, FittedView, PlacedMark, ScaleEncoding, Viewport};
 use super::record::{
     decode_canonical, parse_exact_canonical_str, resolve_columns, validate as validate_record, CellValue, RefusalKind,
-    ResolvedColumns, ResolvedLink, RowStatus, SubjectBounds, ViewRefusal, MAX_CAPS, MAX_PIECES, MAX_PUBLICATION_BYTES,
+    ResolvedColumns, ResolvedLink, RowStatus, SubjectBounds, ViewLayout, ViewRefusal, MAX_CAPS, MAX_PIECES,
+    MAX_PUBLICATION_BYTES,
 };
 
 pub const VIEW_PLAN_ID: PlanId = PlanId(1);
@@ -262,7 +264,8 @@ pub struct FreeMark {
     pub position: [f32; 2],
 }
 
-/// The end mark of an incomplete part, on the last complete row, `anchor`, whose position it has.
+/// The end mark of an incomplete row. `anchor` is the last complete row before it, and the mark has its position: the
+/// row from which the fewest edges lead here through incomplete rows, and the lowest of several.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EndMark {
     pub row: usize,
@@ -270,19 +273,46 @@ pub struct EndMark {
     pub position: [f32; 2],
 }
 
-/// What the fit has placed and the display plan cannot hold: the free marks, the edges with an end that is not in the
-/// plan, and the end marks with the coverage that the producer states. Positions are normalized, as in the plan.
+/// A row that the drawing has no position for: a blocked or an uncertain one, one without its coordinates, or an
+/// incomplete one that no complete row leads to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnplacedRow {
+    pub row: usize,
+    pub status: Option<RowStatus>,
+    pub label: Option<String>,
+}
+
+/// What the record publishes and the drawing has no place for, by name: the rows without a position, and by their two
+/// row numbers the edges at such a row and all edges of a table, which draws none.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unplaced {
+    pub rows: Vec<UnplacedRow>,
+    pub edges: Vec<[usize; 2]>,
+}
+
+/// How far an incomplete drawing goes: the number of its incomplete rows, placed or not, and the coverage that the
+/// producer states as [`COVERAGE_DEPENDENCY`], if it states one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DrawnCoverage {
+    pub incomplete_rows: usize,
+    pub stated: Option<String>,
+}
+
+/// What the display plan cannot hold: the free marks, the edges with an end that is not in the plan, the end marks, and
+/// the list of what has no position. Positions are normalized, as in the plan. The coverage is there whenever the
+/// record has an incomplete row. The edge from a row to the end mark on it stands among the edges, without length.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FreeGeometry {
     pub marks: Vec<FreeMark>,
     pub edges: Vec<ClippedEdge>,
     pub ends: Vec<EndMark>,
-    pub coverage: Option<String>,
+    pub unplaced: Unplaced,
+    pub coverage: Option<DrawnCoverage>,
 }
 
 impl FreeGeometry {
     pub fn is_empty(&self) -> bool {
-        self.marks.is_empty() && self.edges.is_empty() && self.ends.is_empty()
+        *self == FreeGeometry::default()
     }
 
     /// The text that the root node carries, so that the publication's digest and byte limit cover this part.
@@ -297,12 +327,24 @@ impl FreeGeometry {
             let ([sx, sy], [ex, ey]) = (e.start, e.end);
             JsonValue::Array(vec![row(e.from_row), row(e.to_row), num(sx), num(sy), num(ex), num(ey)])
         };
+        let text = |t: Option<&str>| t.map_or(JsonValue::Null, |t| JsonValue::String(t.to_owned()));
+        let unplaced = |r: &UnplacedRow| {
+            JsonValue::Array(vec![row(r.row), text(r.status.map(RowStatus::as_str)), text(r.label.as_deref())])
+        };
+        let coverage = self.coverage.as_ref().map_or(JsonValue::Null, |c| {
+            json::object([("incomplete_rows", row(c.incomplete_rows)), ("stated", text(c.stated.as_deref()))])
+        });
         json::object([
             ("v", JsonValue::Int(1)),
             ("marks", JsonValue::Array(self.marks.iter().map(mark).collect())),
             ("edges", JsonValue::Array(self.edges.iter().map(edge).collect())),
             ("ends", JsonValue::Array(self.ends.iter().map(end).collect())),
-            ("coverage", self.coverage.clone().map_or(JsonValue::Null, JsonValue::String)),
+            ("unplaced_rows", JsonValue::Array(self.unplaced.rows.iter().map(unplaced).collect())),
+            (
+                "unplaced_edges",
+                JsonValue::Array(self.unplaced.edges.iter().map(|e| JsonValue::Array(e.map(row).to_vec())).collect()),
+            ),
+            ("coverage", coverage),
         ])
         .canonical()
     }
@@ -485,46 +527,58 @@ fn plan_holds(mark: &PlacedMark) -> bool {
         && matches!(mark.link, Some(ResolvedLink::Cap(_) | ResolvedLink::Piece(_)))
 }
 
-/// Every fitted mark with a position and every fitted edge is in exactly one of the plan and the free part.
+/// Every row and every edge of the record is in exactly one place, and there as the fit has placed it: in the plan, in
+/// the free part with a position, or in its list of what has none. The record itself is counted, so nothing that the
+/// fit leaves out can go unnoticed, and the edges of the fit itself, which [`ViewPublication::layout`] shows, are held
+/// against it as well.
 fn check_partition(
+    resolved: &ResolvedColumns,
     fitted: &FittedView,
     plan: &DisplayPlan,
     free: &FreeGeometry,
     inspections: &[RowInspection],
 ) -> Result<(), ViewRefusal> {
     let bits = |p: [f32; 2]| p.map(f32::to_bits);
-    let edge = |e: &ClippedEdge| (e.from_row, e.to_row, bits(e.start), bits(e.end));
-    let mut marks: Vec<_> = free.marks.iter().map(|m| (m.row, None, bits(m.position))).collect();
-    marks.extend(free.ends.iter().map(|m| (m.row, Some(m.anchor), bits(m.position))));
-    let mut edges: Vec<_> = free.edges.iter().map(edge).collect();
+    let mut rows: Vec<_> = free.marks.iter().map(|m| (m.row, None, Some(bits(m.position)))).collect();
+    rows.extend(free.ends.iter().map(|m| (m.row, Some(m.anchor), Some(bits(m.position)))));
+    rows.extend(free.unplaced.rows.iter().map(|r| (r.row, None, None)));
+    let placed = |e: &ClippedEdge| ([e.from_row, e.to_row], Some((bits(e.start), bits(e.end))));
+    let unplaced = |&edge: &[usize; 2]| (edge, None);
+    let mut edges: Vec<_> = free.edges.iter().map(placed).chain(free.unplaced.edges.iter().map(unplaced)).collect();
+    let mut drawn: Vec<_> = fitted.edges.iter().map(placed).chain(fitted.edges_unplaced.iter().map(unplaced)).collect();
 
-    let rows: BTreeMap<_, _> = inspections.iter().filter_map(|i| Some((i.instance?, i.row))).collect();
+    let row_of: BTreeMap<_, _> = inspections.iter().filter_map(|i| Some((i.instance?, i.row))).collect();
     let lost = || ViewRefusal::new(RefusalKind::InvalidPublication, "a plan mark or edge names no row");
     for primitive in &plan.primitives {
         let Primitive::Layout(sheet) = primitive else { continue };
         let (coords, ends) = (sheet.positions.as_f32(), sheet.edges.as_ref().map_or(Vec::new(), Array::as_u32));
         let held = sheet.instances.iter().zip(coords.chunks_exact(2));
-        let held = held.map(|(id, xy)| rows.get(id).map(|&row| (row, bits([xy[0], xy[1]]))));
+        let held = held.map(|(id, xy)| row_of.get(id).map(|&row| (row, bits([xy[0], xy[1]]))));
         let held: Vec<_> = held.collect::<Option<_>>().ok_or_else(lost)?;
-        marks.extend(held.iter().map(|&(row, at)| (row, None, at)));
+        rows.extend(held.iter().map(|&(row, at)| (row, None, Some(at))));
         for pair in ends.chunks_exact(2) {
             let end = |i: u32| held.get(i as usize).copied().ok_or_else(lost);
             let ((from, start), (to, stop)) = (end(pair[0])?, end(pair[1])?);
-            edges.push((from, to, start, stop));
+            edges.push(([from, to], Some((start, stop))));
         }
     }
 
-    let mut placed: Vec<_> = fitted.marks.iter().filter_map(|m| Some((m.row, m.anchor, bits(m.position?)))).collect();
-    let mut drawn: Vec<_> = fitted.edges.iter().map(edge).collect();
-    marks.sort_unstable();
-    placed.sort_unstable();
+    let place = |row: usize| fitted.marks.get(row).and_then(|m| m.position).map(bits);
+    let anchor = |row: usize| fitted.marks.get(row).and_then(|m| m.anchor);
+    let mut published: Vec<_> = resolved.rows.iter().map(|r| (r.index, anchor(r.index), place(r.index))).collect();
+    let draws_edges = resolved.layout != ViewLayout::Table;
+    let ends = |[a, b]: [usize; 2]| place(a).zip(place(b)).filter(|_| draws_edges);
+    let mut joined: Vec<_> = resolved.edges.iter().map(|&edge| (edge, ends(edge))).collect();
+    rows.sort_unstable();
+    published.sort_unstable();
     edges.sort_unstable();
     drawn.sort_unstable();
-    for (what, whole) in [("mark", marks == placed), ("edge", edges == drawn)] {
+    joined.sort_unstable();
+    for (what, whole) in [("row", rows == published), ("edge", edges == joined && drawn == joined)] {
         if !whole {
             return Err(ViewRefusal::new(
                 RefusalKind::InvalidPublication,
-                format!("a fitted {what} is not in exactly one part of the publication"),
+                format!("the drawing does not hold each {what} of the record exactly once and in its place"),
             ));
         }
     }
@@ -557,10 +611,12 @@ fn preflight_publication_budget(
         SourceLink::Missing { digest, reason } => (digest.len() as u64).saturating_add(reason.len() as u64) + 32,
     };
     let linked = fitted.marks.iter().filter(|m| plan_holds(m)).count() as u64;
-    // The least text of the free part: `[0,0.5,0.5],` for a mark and `[0,1,0.5,0.5,0.5,0.5],` for an edge.
+    // The free part has at least `[0,0.5,0.5],` for a mark, as many bytes for a row without a position,
+    // `[0,1,0.5,0.5,0.5,0.5],` for an edge and `[0,1],` for one without a place.
     let in_plan = |row: usize| fitted.marks.get(row).is_some_and(plan_holds);
-    let free_marks = fitted.marks.iter().filter(|m| m.position.is_some() && !plan_holds(m)).count() as u64;
+    let free_rows = fitted.marks.iter().filter(|m| !plan_holds(m)).count() as u64;
     let free_edges = fitted.edges.iter().filter(|e| !in_plan(e.from_row) || !in_plan(e.to_row)).count() as u64;
+    let free_bytes = 12 * free_rows + 22 * free_edges + 6 * fitted.edges_unplaced.len() as u64;
     let dep_bytes: u64 = inputs.extra_dependencies.iter().map(|(k, v)| (k.len() + v.len() + 8) as u64).sum();
     let est = source_bytes
         .checked_add(rev_bytes)
@@ -568,7 +624,7 @@ fn preflight_publication_budget(
         .and_then(|v| v.checked_add(resolved.canonical_bytes.len() as u64))
         .and_then(|v| v.checked_add(linked.checked_mul(link_bytes)?))
         .and_then(|v| v.checked_add(dep_bytes))
-        .and_then(|v| v.checked_add(12 * free_marks + 22 * free_edges))
+        .and_then(|v| v.checked_add(free_bytes))
         .ok_or_else(|| over(u64::MAX))?;
     if est > ceiling {
         return Err(over(est));
@@ -697,7 +753,10 @@ fn assemble_publication(
             match (mark.position, mark.anchor) {
                 (Some(position), Some(anchor)) => free.ends.push(EndMark { row: row.index, anchor, position }),
                 (Some(position), None) => free.marks.push(FreeMark { row: row.index, position }),
-                (None, _) => {}
+                (None, _) => {
+                    let (status, label) = (row.status, row.label.clone());
+                    free.unplaced.rows.push(UnplacedRow { row: row.index, status, label });
+                }
             }
             (None, Some(ROOT_NODE_ID))
         };
@@ -726,9 +785,12 @@ fn assemble_publication(
             _ => free.edges.push(edge.clone()),
         }
     }
-    if !free.ends.is_empty() {
-        free.coverage = inputs.extra_dependencies.get(COVERAGE_DEPENDENCY).cloned();
-    }
+    free.unplaced.edges = fitted.edges_unplaced.clone();
+    let incomplete_rows = resolved.rows.iter().filter(|r| r.status == Some(RowStatus::Incomplete)).count();
+    free.coverage = (incomplete_rows > 0).then(|| DrawnCoverage {
+        incomplete_rows,
+        stated: inputs.extra_dependencies.get(COVERAGE_DEPENDENCY).cloned(),
+    });
 
     let mut primitives = Vec::new();
     if !layout_ids.is_empty() {
@@ -770,7 +832,7 @@ fn assemble_publication(
         precision: "binary32".into(),
         dependencies,
     };
-    check_partition(fitted, &plan, &free, &inspections)?;
+    check_partition(resolved, fitted, &plan, &free, &inspections)?;
     let map = SourceMap {
         map: VIEW_MAP_ID,
         plan: VIEW_PLAN_ID,
@@ -941,7 +1003,8 @@ mod tests {
         (ctx, base)
     }
 
-    /// Two pieces with an edge between them, a junction with an edge to the first, and an end mark on the second.
+    /// Two pieces with an edge between them, a junction with an edge to the first, an end mark on the second, and a
+    /// blocked row that the junction leads to.
     fn drawn() -> (ResolvedColumns, FittedView) {
         let list = |n: &[i64]| Value::list(n.iter().map(|&n| Value::int(n)).collect());
         let row = |piece: &[i64], status: &str, x: &[i64]| {
@@ -953,8 +1016,9 @@ mod tests {
             row(&[2], "admissible", &[1]),
             row(&[], "admissible", &[2]),
             row(&[], "incomplete", &[]),
+            row(&[], "blocked", &[]),
         ];
-        let edges = vec![list(&[0, 1]), list(&[2, 0]), list(&[1, 3])];
+        let edges = vec![list(&[0, 1]), list(&[2, 0]), list(&[1, 3]), list(&[2, 4])];
         let none = Vec::new;
         let record = record_value(
             Value::int(1),
@@ -980,44 +1044,56 @@ mod tests {
         (resolved, fitted)
     }
 
-    /// Each fitted mark and each fitted edge is in one part, once, at its place: a part that lacks one, has one twice
-    /// or has it elsewhere is refused.
+    /// Each row and each edge of the record is in one place, once: a drawing that lacks one, has one twice or has it
+    /// elsewhere is refused, also when the fit is what lacks it.
     #[test]
-    fn a_mark_or_an_edge_that_is_not_in_exactly_one_part_is_refused() {
+    fn a_row_or_an_edge_that_is_not_in_exactly_one_place_is_refused() {
         let ((ctx, base), (resolved, fitted)) = (env(), drawn());
         let origin = SourceOrigin::missing(sha256_hex(b"partition"), "test").unwrap();
         let inputs = PublicationInputs::default();
         let (publication, free, inspections) =
             assemble_publication(ViewId(1), &base, &ctx, &resolved, &fitted, &origin, &inputs).unwrap();
         let plan = &publication.plans[0];
-        assert_eq!((plan.instances.len(), free.marks.len(), free.edges.len(), free.ends.len()), (2, 1, 1, 1));
-        check_partition(&fitted, plan, &free, &inspections).unwrap();
+        assert_eq!((plan.instances.len(), free.marks.len(), free.edges.len(), free.ends.len()), (2, 1, 2, 1));
+        assert_eq!((free.unplaced.rows.len(), free.unplaced.edges.as_slice()), (1, [[2, 4]].as_slice()));
+        check_partition(&resolved, &fitted, plan, &free, &inspections).unwrap();
 
-        let whole = |what: &str| format!("a fitted {what} is not in exactly one part of the publication");
+        let whole =
+            |what: &str| format!("the drawing does not hold each {what} of the record exactly once and in its place");
         let refused = |what: &str, change: &dyn Fn(&mut FreeGeometry)| {
             let mut free = free.clone();
             change(&mut free);
-            let refusal = check_partition(&fitted, plan, &free, &inspections).unwrap_err();
+            let refusal = check_partition(&resolved, &fitted, plan, &free, &inspections).unwrap_err();
             assert_eq!((refusal.kind, refusal.message), (RefusalKind::InvalidPublication, whole(what)));
         };
-        refused("mark", &|free| free.marks.clear());
-        refused("mark", &|free| free.ends.clear());
-        refused("mark", &|free| free.marks.push(free.marks[0].clone()));
-        refused("mark", &|free| free.marks[0].position[0] += 0.25);
+        refused("row", &|free| free.marks.clear());
+        refused("row", &|free| free.ends.clear());
+        refused("row", &|free| free.marks.push(free.marks[0].clone()));
+        refused("row", &|free| free.marks[0].position[0] += 0.25);
         let in_plan = fitted.marks[0].position.unwrap();
-        refused("mark", &|free| free.marks.push(FreeMark { row: 0, position: in_plan }));
-        refused("mark", &|free| {
+        refused("row", &|free| free.marks.push(FreeMark { row: 0, position: in_plan }));
+        refused("row", &|free| {
             let end = free.ends.remove(0);
             free.marks.push(FreeMark { row: end.row, position: end.position });
         });
         refused("edge", &|free| free.edges.clear());
         refused("edge", &|free| free.edges.push(free.edges[0].clone()));
         refused("edge", &|free| free.edges.push(fitted.edges[0].clone()));
+        refused("row", &|free| free.unplaced.rows.clear());
+        refused("row", &|free| free.unplaced.rows.push(free.unplaced.rows[0].clone()));
+        refused("row", &|free| free.unplaced.rows[0].row = 0);
+        refused("edge", &|free| free.unplaced.edges.clear());
+        refused("edge", &|free| free.unplaced.edges.push([0, 1]));
 
-        // The publication is made only when the check has passed: here an edge of the fit leaves the mark it starts at.
-        let mut torn = fitted.clone();
-        torn.edges[0].start[0] += 0.25;
-        let refusal = build_publication(ViewId(1), &base, &ctx, &resolved, torn, &origin, &inputs).unwrap_err();
-        assert_eq!((refusal.kind, refusal.message), (RefusalKind::InvalidPublication, whole("edge")));
+        // The publication is made only when the check has passed: here the fit moves an edge off its mark, loses one that
+        // it has placed, and loses one that it has no place for.
+        let torn: [&dyn Fn(&mut FittedView); 3] =
+            [&|fit| fit.edges[0].start[0] += 0.25, &|fit| drop(fit.edges.pop()), &|fit| fit.edges_unplaced.clear()];
+        for tear in torn {
+            let mut fitted = fitted.clone();
+            tear(&mut fitted);
+            let refusal = build_publication(ViewId(1), &base, &ctx, &resolved, fitted, &origin, &inputs).unwrap_err();
+            assert_eq!((refusal.kind, refusal.message), (RefusalKind::InvalidPublication, whole("edge")));
+        }
     }
 }

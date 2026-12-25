@@ -30,13 +30,13 @@ use c600_shell_host::panels::pick::{
     hit_test, resolve_selection, HitCandidate, HitResult, PickStamp, PixelPoint, SelectionOutcome, SelectionTarget,
 };
 use c600_shell_host::panels::publication::{
-    build_publication, reconstruct_from_publication, EndMark, FreeMark, PublicationInputs, SourceAttribution,
-    SourceOrigin, ViewPublication, COVERAGE_DEPENDENCY, DISPLAY_LIMIT_MESSAGE, MAX_SOURCE_MISSING_REASON_BYTES,
-    VIEW_MAP_ID, VIEW_PLAN_ID,
+    build_publication, reconstruct_from_publication, DrawnCoverage, EndMark, FreeMark, PublicationInputs,
+    SourceAttribution, SourceOrigin, UnplacedRow, ViewPublication, COVERAGE_DEPENDENCY, DISPLAY_LIMIT_MESSAGE,
+    MAX_SOURCE_MISSING_REASON_BYTES, VIEW_MAP_ID, VIEW_PLAN_ID,
 };
 use c600_shell_host::panels::record::{
     chart_token_table, decode, record_value, resolve_columns, validate, ExactNumber, RefusalKind, ResolvedColumns,
-    ResolvedLink, SubjectBounds, MAX_PUBLICATION_BYTES,
+    ResolvedLink, RowStatus, SubjectBounds, MAX_PUBLICATION_BYTES,
 };
 use c600_shell_host::VIEW_LIMITS;
 use c600_syntax::{lower, parse};
@@ -2143,8 +2143,7 @@ fn a_view_of_linked_rows_keeps_its_plan() {
     assert_eq!(plans_digest(publication), "75f149106ab91ea32cc8d7f3935c56b1a7d50d8b3903888aaf8ce537e1bfeac9");
 }
 
-/// Four rows of a script: two pieces, a junction, and an incomplete row that names a piece and hangs on the second.
-/// The first piece leads to the incomplete row too.
+/// Four rows of a script: two pieces, a junction, and an incomplete row that names a piece, to which both pieces lead.
 fn mixed_record() -> Value {
     let some = |n: i64| Value::list(vec![Value::int(n)]);
     let none = || Value::list(vec![]);
@@ -2176,7 +2175,7 @@ fn mixed_record() -> Value {
 }
 
 /// An end mark is an end mark whether its row names a piece or not: it stands in the free part, and picking it still
-/// gives the piece. An edge from another row to an end mark is drawn like any other.
+/// gives the piece. The edges to it are drawn like any other, also the one from its anchor, which has no length.
 #[test]
 fn an_end_mark_that_names_a_piece_stands_in_the_free_part() {
     let mut inputs = PublicationInputs::default();
@@ -2186,17 +2185,17 @@ fn an_end_mark_that_names_a_piece_stands_in_the_free_part() {
     assert_eq!(publication.plans[0].instances.len(), 2);
     let at = |row: usize| view.layout().marks()[row].position.unwrap();
     assert_eq!(free.marks, [FreeMark { row: 2, position: at(2) }]);
-    assert_eq!(free.ends, [EndMark { row: 3, anchor: 1, position: at(1) }]);
+    assert_eq!(free.ends, [EndMark { row: 3, anchor: 0, position: at(0) }]);
     let ends = free.edges.iter().map(|e| (e.from_row, e.to_row, e.end)).collect::<Vec<_>>();
-    assert_eq!(ends, [(0, 2, at(2)), (0, 3, at(1))]);
-    assert_eq!(free.coverage.as_deref(), Some("3/4"));
+    assert_eq!(ends, [(0, 2, at(2)), (1, 3, at(0)), (0, 3, at(0))]);
+    assert_eq!(free.coverage, Some(DrawnCoverage { incomplete_rows: 1, stated: Some("3/4".into()) }));
 
     let stamp = stamp_for(&view, (800, 600));
-    let point = PixelPoint::from_px((at(1)[0] * 800.0).round() as i64, (at(1)[1] * 600.0).round() as i64);
+    let point = PixelPoint::from_px((at(0)[0] * 800.0).round() as i64, (at(0)[1] * 600.0).round() as i64);
     let HitResult::Hits(hits) = hit_test(&view, &stamp, &stamp, &point, &ExactNumber::from_i64(0)) else {
         panic!("no hit on the end mark");
     };
-    assert_eq!(hits.iter().map(|h| (h.row, h.instance)).collect::<Vec<_>>(), [(1, Some(InstanceId(2))), (3, None)]);
+    assert_eq!(hits.iter().map(|h| (h.row, h.instance)).collect::<Vec<_>>(), [(0, Some(InstanceId(1))), (3, None)]);
     let SelectionOutcome::Selected(end) = resolve_selection(&view, &hits[1], &stamp, None) else {
         panic!("the end mark is not selected");
     };
@@ -2228,6 +2227,18 @@ fn a_publication_with_another_free_part_is_refused() {
         assert_ne!(validate_display(forged, &ctx).unwrap().digest, view.validated().digest);
         assert_eq!(reconstruct_from_publication(forged, &ctx).unwrap_err().kind, RefusalKind::InvalidPublication);
     }
+
+    let named =
+        publish_record(&drawn_record("xy", &[piece_at(0, 0), BLOCKED], &[[0, 1]]), &PublicationInputs::default());
+    let Content::Text(names) = &named.drawing().0.nodes[0].content[2] else { panic!("nothing is named") };
+    assert_eq!(reconstruct_from_publication(named.drawing().0, &ctx).unwrap().drawing(), named.drawing());
+    for (from, to) in [("\"blocked\"", "\"uncertain\""), ("[[0,1]]", "[]"), ("\"row 1\"", "null")] {
+        let mut forged = named.drawing().0.clone();
+        forged.nodes[0].content[2] = Content::Text(names.replacen(from, to, 1));
+        assert_ne!(validate_display(&forged, &ctx).unwrap().digest, named.validated().digest, "{from}");
+        assert_eq!(reconstruct_from_publication(&forged, &ctx).unwrap_err().kind, RefusalKind::InvalidPublication);
+    }
+
     let whole = publish_record(&linked_record(), &PublicationInputs::default());
     let mut added = whole.drawing().0.clone();
     added.nodes[0].content.push(Content::Text(free.clone()));
@@ -2331,4 +2342,277 @@ fn a_source_above_the_display_limit_is_refused_by_that_limit_first() {
     let at = vec![b'?'; allowed as usize];
     assert_eq!(SourceOrigin::from_source(&at, "m", "draw").unwrap_err().kind, RefusalKind::InvalidSource);
     SourceOrigin::from_pinned_bytes(at, 0, 1).unwrap();
+}
+
+/// One row of a drawn record: whether it names a piece or a cap, its status, and where it is, if that is known.
+type Row = (bool, &'static str, Option<(i64, i64)>);
+
+const BLOCKED: Row = (true, "blocked", None);
+const UNCERTAIN: Row = (true, "uncertain", None);
+const INCOMPLETE: Row = (false, "incomplete", None);
+
+fn piece_at(x: i64, y: i64) -> Row {
+    (true, "admissible", Some((x, y)))
+}
+
+/// A record of `layout` whose rows carry their own number as their label.
+fn drawn_record(layout: &str, rows: &[Row], edges: &[[usize; 2]]) -> Value {
+    let some = |n: Option<i64>| Value::list(n.into_iter().map(Value::int).collect());
+    let row = |(i, &(linked, status, at)): (usize, &Row)| {
+        Value::record(vec![
+            ("link", some(linked.then_some(i as i64 + 1))),
+            ("name", Value::text(&format!("row {i}"))),
+            ("status", Value::text(status)),
+            ("x", some(at.map(|p| p.0))),
+            ("y", some(at.map(|p| p.1))),
+        ])
+    };
+    let kind = if layout == "caps" { "cap" } else { "piece" };
+    let (x, y) = if layout == "xy" { ("x", "y") } else { ("", "") };
+    let edges = edges.iter().map(|e| edge(e[0] as i64, e[1] as i64)).collect();
+    let rows = rows.iter().enumerate().map(row).collect();
+    let none = Vec::new;
+    record_value(
+        Value::int(1),
+        layout,
+        kind,
+        x,
+        y,
+        "",
+        "",
+        "name",
+        "link",
+        "status",
+        none(),
+        vec![],
+        none(),
+        rows,
+        edges,
+    )
+}
+
+/// The rows and the edges that a drawing holds or names, each as often as it does, sorted.
+fn held(view: &ViewPublication) -> (Vec<usize>, Vec<[usize; 2]>) {
+    let (publication, free) = view.drawing();
+    let (mut rows, mut edges) = (Vec::new(), free.unplaced.edges.clone());
+    for primitive in &publication.plans[0].primitives {
+        let Primitive::Layout(sheet) = primitive else { continue };
+        let row = |id: &InstanceId| view.inspections().iter().find(|i| i.instance == Some(*id)).unwrap().row;
+        let held: Vec<usize> = sheet.instances.iter().map(row).collect();
+        let ends = sheet.edges.as_ref().map(|e| e.as_u32()).unwrap_or_default();
+        edges.extend(ends.chunks_exact(2).map(|e| [held[e[0] as usize], held[e[1] as usize]]));
+        rows.extend(held);
+    }
+    rows.extend(free.marks.iter().map(|m| m.row));
+    rows.extend(free.ends.iter().map(|m| m.row));
+    rows.extend(free.unplaced.rows.iter().map(|r| r.row));
+    edges.extend(free.edges.iter().map(|e| [e.from_row, e.to_row]));
+    rows.sort_unstable();
+    edges.sort_unstable();
+    (rows, edges)
+}
+
+fn unplaced(row: usize, status: RowStatus) -> UnplacedRow {
+    UnplacedRow { row, status: Some(status), label: Some(format!("row {row}")) }
+}
+
+fn with_coverage() -> PublicationInputs {
+    let mut inputs = PublicationInputs::default();
+    inputs.extra_dependencies.insert(COVERAGE_DEPENDENCY.into(), "incomplete:2/3".into());
+    inputs
+}
+
+/// A blocked or an uncertain row has no position. The drawing names it and its edges, so it does not look like a
+/// smaller one that is finished.
+#[test]
+fn a_blocked_node_and_its_edges_are_named() {
+    for (node, status) in [(BLOCKED, RowStatus::Blocked), (UNCERTAIN, RowStatus::Uncertain)] {
+        let rows = [piece_at(0, 0), node, piece_at(0, 2)];
+        let view = publish_record(&drawn_record("xy", &rows, &[[0, 1], [1, 2]]), &with_coverage());
+        assert_eq!(held(&view), (vec![0, 1, 2], vec![[0, 1], [1, 2]]), "{status:?}");
+        let (publication, free) = view.drawing();
+        assert_eq!(publication.plans[0].instances.len(), 2);
+        assert_eq!(free.unplaced.rows, [unplaced(1, status)]);
+        assert_eq!(free.unplaced.edges, [[0, 1], [1, 2]]);
+        assert_eq!(free.coverage, None, "no row is incomplete");
+    }
+}
+
+/// An incomplete row that no complete row leads to has no place for its end mark. It is named, and the coverage is
+/// there, also when nothing at all has a position.
+#[test]
+fn an_incomplete_row_that_nothing_placed_leads_to_is_named_with_the_coverage() {
+    for (first, edges) in [(piece_at(0, 0), vec![]), (piece_at(0, 0), vec![[1, 0]]), (BLOCKED, vec![[0, 1]])] {
+        let view = publish_record(&drawn_record("xy", &[first, INCOMPLETE], &edges), &with_coverage());
+        assert_eq!(held(&view), (vec![0, 1], edges.clone()));
+        let (_, free) = view.drawing();
+        assert_eq!(free.unplaced.rows.last(), Some(&unplaced(1, RowStatus::Incomplete)));
+        assert_eq!((&free.unplaced.edges, free.ends.len()), (&edges, 0));
+        assert_eq!(free.coverage, Some(DrawnCoverage { incomplete_rows: 1, stated: Some("incomplete:2/3".into()) }));
+    }
+}
+
+/// The end marks of a chain of incomplete rows stand on the complete row before it, whatever the order of the edges.
+#[test]
+fn the_end_marks_of_a_chain_do_not_depend_on_the_order_of_the_edges() {
+    let rows = [piece_at(0, 0), INCOMPLETE, INCOMPLETE];
+    for edges in [[[0, 1], [1, 2]], [[1, 2], [0, 1]]] {
+        let view = publish_record(&drawn_record("xy", &rows, &edges), &with_coverage());
+        let ends: Vec<_> = view.drawing().1.ends.iter().map(|e| (e.row, e.anchor)).collect();
+        assert_eq!(ends, [(1, 0), (2, 0)], "{edges:?}");
+        assert_eq!(held(&view), (vec![0, 1, 2], vec![[0, 1], [1, 2]]));
+    }
+}
+
+/// A table draws no edges, so it names them.
+#[test]
+fn a_table_names_the_edges_that_it_does_not_draw() {
+    let view =
+        publish_record(&drawn_record("table", &[piece_at(0, 0), INCOMPLETE], &[[0, 1], [1, 0]]), &with_coverage());
+    assert_eq!(held(&view), (vec![0, 1], vec![[0, 1], [1, 0]]));
+    let (_, free) = view.drawing();
+    assert_eq!((free.unplaced.rows.len(), free.unplaced.edges.as_slice()), (0, [[0, 1], [1, 0]].as_slice()));
+    assert_eq!(free.coverage.as_ref().map(|c| c.incomplete_rows), Some(1));
+}
+
+/// Publishes a small record and checks it against the record alone: each row and each edge is there exactly once, one
+/// without a position is named and gets none, and an end mark stands where the shortest way through incomplete rows
+/// comes from.
+fn assert_holds_the_record(env: &(Context, RevisionRef), layout: &str, rows: &[Row], edges: &[[usize; 2]]) {
+    let what = format!("{layout} {rows:?} {edges:?}");
+    let resolved = resolve_ok(&drawn_record(layout, rows, edges));
+    let fitted = fit(&resolved, Viewport::new(800, 600, 40).unwrap()).unwrap();
+    let origin = SourceOrigin::missing(sha256_hex(b"small"), "synthetic").unwrap();
+    let inputs = PublicationInputs::default();
+    let view = build_publication(ViewId(1), &env.1, &env.0, &resolved, fitted, &origin, &inputs).expect(&what);
+    let (_, free) = view.drawing();
+    let mut sorted = edges.to_vec();
+    sorted.sort_unstable();
+    assert_eq!(held(&view), ((0..rows.len()).collect(), sorted), "{what}");
+
+    // How many edges a row is from a complete one, and which one that is.
+    let incomplete = |row: usize| rows[row].1 == "incomplete";
+    let has_place = |row: usize| layout != "xy" || rows[row].2.is_some();
+    let mut from: Vec<_> = (0..rows.len()).map(|row| has_place(row).then_some((0, row))).collect();
+    for _ in rows {
+        for &[a, b] in edges {
+            let Some((steps, complete)) = from[a] else { continue };
+            if incomplete(b) && from[b].is_none_or(|known| (steps + 1, complete) < known) {
+                from[b] = Some((steps + 1, complete));
+            }
+        }
+    }
+    let position = |row: usize| view.layout().marks()[row].position;
+    let ends = (0..rows.len()).filter(|&row| !has_place(row)).filter_map(|row| Some((row, from[row]?.1)));
+    let ends = ends.map(|(row, anchor)| EndMark { row, anchor, position: position(anchor).unwrap() });
+    assert_eq!(free.ends, ends.collect::<Vec<_>>(), "{what}");
+    let nowhere = (0..rows.len()).filter(|&row| from[row].is_none());
+    let statuses = [RowStatus::Admissible, RowStatus::Blocked, RowStatus::Uncertain, RowStatus::Incomplete];
+    let nowhere = nowhere.map(|row| unplaced(row, *statuses.iter().find(|s| s.as_str() == rows[row].1).unwrap()));
+    assert_eq!(free.unplaced.rows, nowhere.collect::<Vec<_>>(), "{what}");
+    let loose = |e: &&[usize; 2]| layout == "table" || from[e[0]].is_none() || from[e[1]].is_none();
+    assert_eq!(free.unplaced.edges, edges.iter().filter(loose).copied().collect::<Vec<_>>(), "{what}");
+    let open = (0..rows.len()).filter(|&row| incomplete(row)).count();
+    let coverage = (open > 0).then_some(DrawnCoverage { incomplete_rows: open, stated: None });
+    assert_eq!(free.coverage, coverage, "{what}");
+
+    let rebuilt = reconstruct_from_publication(view.drawing().0, &env.0).expect(&what);
+    assert_eq!(rebuilt.drawing(), view.drawing(), "{what}");
+}
+
+/// Numbers for the small records, the same in every run (xorshift64*).
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 33) as usize % n
+    }
+
+    fn row(&mut self) -> Row {
+        let linked = self.below(2) == 0;
+        match self.below(6) {
+            0 | 1 => (linked, "admissible", Some((self.below(3) as i64, self.below(3) as i64))),
+            2 => (linked, "admissible", None),
+            3 => (linked, "blocked", None),
+            4 => (linked, "uncertain", None),
+            _ => (linked, "incomplete", None),
+        }
+    }
+
+    fn shuffled<T>(&mut self, mut items: Vec<T>) -> Vec<T> {
+        for i in (1..items.len()).rev() {
+            items.swap(i, self.below(i + 1));
+        }
+        items
+    }
+}
+
+/// Every order of every set of `pairs`.
+fn orders(pairs: &[[usize; 2]]) -> Vec<Vec<[usize; 2]>> {
+    let mut all: Vec<Vec<[usize; 2]>> = vec![vec![]];
+    let mut last = 0;
+    while last < all.len() {
+        let longer: Vec<Vec<_>> = pairs
+            .iter()
+            .filter(|pair| !all[last].contains(pair))
+            .map(|&pair| all[last].iter().copied().chain([pair]).collect())
+            .collect();
+        all.extend(longer);
+        last += 1;
+    }
+    all
+}
+
+/// A drawing holds each row and each edge of its record exactly once. All records of up to two rows are tried, with
+/// every status, placed or not, linked or not, and every set of edges in every order; of three to six rows, trees and
+/// records with any edges, some of them twice, as the dice give them.
+#[test]
+fn every_row_and_every_edge_of_a_small_record_is_held_exactly_once() {
+    let env = display_env();
+    let mut cases: Vec<(&str, Vec<Row>, Vec<[usize; 2]>)> = Vec::new();
+    let states = [("admissible", Some((0, 0))), ("admissible", Some((2, 1))), ("admissible", None)];
+    let states = states.into_iter().chain(["blocked", "uncertain", "incomplete"].map(|status| (status, None)));
+    let states: Vec<Row> = states.flat_map(|(status, at)| [(true, status, at), (false, status, at)]).collect();
+    let mut records = vec![vec![]];
+    records.extend(states.iter().map(|&a| vec![a]));
+    records.extend(states.iter().flat_map(|&a| states.iter().map(move |&b| vec![a, b])));
+    for rows in records {
+        let pairs: Vec<_> = (0..rows.len()).flat_map(|a| (0..rows.len()).map(move |b| [a, b])).collect();
+        for edges in orders(&pairs) {
+            for layout in ["xy", "table", "caps"] {
+                if layout != "caps" || rows.iter().all(|row| row.0) {
+                    cases.push((layout, rows.clone(), edges.clone()));
+                }
+            }
+        }
+    }
+    let small = cases.len();
+    let mut dice = Dice(0x600C_E11);
+    for i in 0..6000 {
+        let count = 3 + dice.below(4);
+        let layout = ["xy", "xy", "xy", "xy", "table", "caps"][i % 6];
+        let mut rows: Vec<Row> = (0..count).map(|_| dice.row()).collect();
+        if layout == "caps" {
+            rows.iter_mut().for_each(|row| row.0 = true);
+        }
+        let edges = if i % 2 == 0 {
+            (1..count).map(|child| [dice.below(child), child]).collect()
+        } else {
+            (0..dice.below(3 * count)).map(|_| [dice.below(count), dice.below(count)]).collect()
+        };
+        cases.push((layout, rows, dice.shuffled(edges)));
+    }
+    println!("{small} of up to two rows, {} in all", cases.len());
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for part in cases.chunks(cases.len().div_ceil(threads)) {
+            let env = &env;
+            scope.spawn(move || {
+                part.iter().for_each(|(layout, rows, edges)| assert_holds_the_record(env, layout, rows, edges))
+            });
+        }
+    });
 }

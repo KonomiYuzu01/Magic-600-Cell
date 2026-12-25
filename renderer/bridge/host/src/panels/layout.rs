@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use c600_run::value::{add, compare, mul, q5_of, q5_parts, to_approx, Value};
@@ -283,7 +284,8 @@ pub fn encode_scale(resolved: &ResolvedColumns) -> Result<Vec<ScaleEncoding>, Vi
 pub struct PlacedMark {
     pub row: usize,
     pub position: Option<[f32; 2]>,
-    /// For the end mark of an incomplete part: the row it hangs on, whose position it has taken (Rule 4).
+    /// For an incomplete row that stands as an end mark: the last complete row before it, whose position it has taken
+    /// (Rule 4).
     pub anchor: Option<usize>,
     pub cap_cell: Option<(usize, usize)>,
     pub link: Option<ResolvedLink>,
@@ -353,6 +355,8 @@ pub struct FittedView {
     pub(crate) legend: ScaleLegend,
     pub(crate) marks: Vec<PlacedMark>,
     pub(crate) edges: Vec<ClippedEdge>,
+    /// The edges with an end that has no position, and every edge of a table.
+    pub(crate) edges_unplaced: Vec<[usize; 2]>,
     pub(crate) edges_outside: usize,
     pub(crate) table_rows: Vec<TableRow>,
     pub(crate) cap_cell_size: Option<[f32; 2]>,
@@ -595,6 +599,7 @@ fn empty_fitted(
         legend,
         marks,
         edges: Vec::new(),
+        edges_unplaced: resolved.edges.clone(),
         edges_outside: 0,
         table_rows: Vec::new(),
         cap_cell_size: None,
@@ -719,23 +724,34 @@ fn fit_xy(
         });
     }
 
-    // Rule 4 (V1C-03): anchor incomplete end marks visibly and pickably on their last complete pose.
+    // Rule 4 (V1C-03): an incomplete row stands as an end mark, visible and pickable, on the last complete row before
+    // it: the one from which the fewest edges lead to it through incomplete rows, and the lowest of several. The rows
+    // are reached edge by edge from the complete ones, so the order of the edges makes no difference.
+    let mut incomplete_after = vec![Vec::new(); marks.len()];
     for &[a, b] in &resolved.edges {
-        if a < resolved.rows.len()
-            && b < resolved.rows.len()
-            && a != b
-            && resolved.rows[b].status == Some(RowStatus::Incomplete)
-            && marks[b].position.is_none()
-            && marks[a].position.is_some()
-        {
-            exact_norm[b] = exact_norm[a].clone();
-            exact_marks[b] = exact_marks[a].clone();
-            marks[b].position = marks[a].position;
-            marks[b].anchor = Some(a);
+        if resolved.rows[b].status == Some(RowStatus::Incomplete) {
+            incomplete_after[a].push(b);
         }
     }
+    let mut reached: Vec<usize> = (0..marks.len()).filter(|&row| marks[row].position.is_some()).collect();
+    while !reached.is_empty() {
+        let mut next: BTreeMap<usize, usize> = BTreeMap::new();
+        for &a in &reached {
+            let complete = marks[a].anchor.unwrap_or(a);
+            for &b in incomplete_after[a].iter().filter(|&&b| marks[b].position.is_none()) {
+                next.entry(b).and_modify(|least| *least = complete.min(*least)).or_insert(complete);
+            }
+        }
+        for (&b, &complete) in &next {
+            exact_norm[b] = exact_norm[complete].clone();
+            exact_marks[b] = exact_marks[complete].clone();
+            marks[b].position = marks[complete].position;
+            marks[b].anchor = Some(complete);
+        }
+        reached = next.into_keys().collect();
+    }
 
-    let (edges, edges_outside) = clip_edges(&resolved.edges, &exact_norm, &marks, clip_rect)?;
+    let (edges, edges_unplaced, edges_outside) = clip_edges(&resolved.edges, &exact_norm, clip_rect)?;
     Ok(FittedView {
         record_digest: resolved.record_digest.clone(),
         token_table_digest: resolved.token_table_digest.clone(),
@@ -756,6 +772,7 @@ fn fit_xy(
         legend,
         marks,
         edges,
+        edges_unplaced,
         edges_outside,
         table_rows: Vec::new(),
         cap_cell_size: None,
@@ -820,7 +837,7 @@ fn fit_caps(
         exact_norm.push(Some([nx, ny]));
         exact_marks.push(Some([px, py]));
     }
-    let (edges, edges_outside) = clip_edges(&resolved.edges, &exact_norm, &marks, clip_rect)?;
+    let (edges, edges_unplaced, edges_outside) = clip_edges(&resolved.edges, &exact_norm, clip_rect)?;
     Ok(FittedView {
         record_digest: resolved.record_digest.clone(),
         token_table_digest: resolved.token_table_digest.clone(),
@@ -833,6 +850,7 @@ fn fit_caps(
         legend,
         marks,
         edges,
+        edges_unplaced,
         edges_outside,
         table_rows: Vec::new(),
         cap_cell_size: Some([cell_w, cell_h]),
@@ -896,6 +914,7 @@ fn fit_table(
         legend,
         marks,
         edges: Vec::new(),
+        edges_unplaced: resolved.edges.clone(),
         edges_outside: 0,
         table_rows,
         cap_cell_size: None,
@@ -905,15 +924,14 @@ fn fit_table(
     })
 }
 
-/// The edges between placed rows inside `clip_rect`, and how many edges between placed rows lie wholly outside it. The
-/// edge by which an end mark hangs on its anchor has no length: the mark carries it as [`PlacedMark::anchor`].
+/// The edges between placed rows inside `clip_rect`, the edges with an end that has no position, and how many edges
+/// between placed rows lie wholly outside `clip_rect`. The edge from a row to an end mark that stands on it has no length.
 fn clip_edges(
     edges: &[[usize; 2]],
     exact_positions: &[Option<[Value; 2]>],
-    marks: &[PlacedMark],
     clip_rect: &ExactRect,
-) -> Result<(Vec<ClippedEdge>, usize), ViewRefusal> {
-    let (mut out, mut outside) = (Vec::new(), 0);
+) -> Result<(Vec<ClippedEdge>, Vec<[usize; 2]>, usize), ViewRefusal> {
+    let (mut out, mut unplaced, mut outside) = (Vec::new(), Vec::new(), 0);
     for (idx, &[a, b]) in edges.iter().enumerate() {
         let pa = exact_positions.get(a).ok_or_else(|| {
             ViewRefusal::new(RefusalKind::InvalidEdge, format!("edge [{a},{b}] start out of range"))
@@ -925,10 +943,10 @@ fn clip_edges(
                 .in_field("edges")
                 .at_row(idx)
         })?;
-        if marks[b].anchor == Some(a) {
+        let (Some([ax, ay]), Some([bx, by])) = (pa, pb) else {
+            unplaced.push([a, b]);
             continue;
-        }
-        let (Some([ax, ay]), Some([bx, by])) = (pa, pb) else { continue };
+        };
         let Some(([sx, sy], [ex, ey], clipped)) = clip_segment_values((ax, ay), (bx, by), clip_rect) else {
             outside += 1;
             continue;
@@ -941,5 +959,5 @@ fn clip_edges(
             clipped,
         });
     }
-    Ok((out, outside))
+    Ok((out, unplaced, outside))
 }

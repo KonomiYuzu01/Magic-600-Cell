@@ -31,7 +31,9 @@ use c600_shell_host::panels::pose_input::{
     PoseTrace, PoseTreeAnswer, PoseTreeJobs, PoseTreeRequest, TreeData, TreeFactor, ALGORITHM_VERSION,
     MAX_DISTINCT_POSES, MAX_PREFIXES,
 };
-use c600_shell_host::panels::publication::{reconstruct_from_publication, SourceOrigin, ViewPublication};
+use c600_shell_host::panels::publication::{
+    reconstruct_from_publication, DrawnCoverage, SourceOrigin, ViewPublication,
+};
 use c600_shell_host::panels::record::{
     chart_token_table, decode, decode_canonical, resolve_columns, validate, ExactNumber, ObjectKind, ResolvedLink,
     RowStatus, SubjectBounds, ViewLayout,
@@ -204,7 +206,7 @@ fn assert_part_a_roundtrip(s: &Setup, tree: &TreeData) {
         );
         let rebuilt = reconstruct_from_publication(pub_view.drawing().0, &s.display_ctx).unwrap();
         assert_eq!(rebuilt.validated().digest, pub_view.validated().digest);
-        assert_published_whole(s, &pub_view);
+        assert_published_whole(s, tree, &pub_view);
     } else {
         assert!(matches!(tree.height_record_value(), Err(PoseInputRefusal::IncompleteCoverage { .. })));
         let partial_val = tree.partial_height_record_value().expect("partial_height_record_value");
@@ -225,7 +227,7 @@ fn assert_part_a_roundtrip(s: &Setup, tree: &TreeData) {
         assert_eq!(run_rec.get("record_digest").and_then(Value::as_str), Some(pub_view.record_digest()));
         let rebuilt = reconstruct_from_publication(pub_view.drawing().0, &s.display_ctx).unwrap();
         assert_eq!(rebuilt.validated().digest, pub_view.validated().digest);
-        assert_published_whole(s, &pub_view);
+        assert_published_whole(s, tree, &pub_view);
     }
 }
 
@@ -1291,9 +1293,10 @@ fn plan_parts(view: &ViewPublication) -> (Vec<Mark>, Vec<Edge>) {
     (marks, edges)
 }
 
-/// What the fit has placed is in the publication, mark for mark and edge for edge, and so it is in the
-/// reconstruction. Returns the number of marks and edges of the plan and of free marks, free edges and end marks.
-fn assert_published_whole(s: &Setup, view: &ViewPublication) -> [usize; 5] {
+/// The tree is in the publication, row for row and edge for edge where the fit has placed them, with one row and one
+/// edge more for its end, and so it is in the reconstruction. Returns the number of marks and edges of the plan and of
+/// free marks, free edges and end marks.
+fn assert_published_whole(s: &Setup, tree: &TreeData, view: &ViewPublication) -> [usize; 5] {
     let (publication, free) = view.drawing();
     let (mut marks, mut edges) = plan_parts(view);
     let counts = [marks.len(), edges.len(), free.marks.len(), free.edges.len(), free.ends.len()];
@@ -1302,12 +1305,21 @@ fn assert_published_whole(s: &Setup, view: &ViewPublication) -> [usize; 5] {
     edges.extend(free.edges.iter().map(|e| (e.from_row, e.to_row, e.start, e.end)));
     marks.sort_by_key(|m| m.0);
     edges.sort_by_key(|e| (e.0, e.1));
-    let fitted = view.layout();
-    let placed: Vec<Mark> = fitted.marks().iter().filter_map(|m| Some((m.row, m.anchor, m.position?))).collect();
-    let mut drawn: Vec<Edge> = fitted.edges().iter().map(|e| (e.from_row, e.to_row, e.start, e.end)).collect();
-    drawn.sort_by_key(|e| (e.0, e.1));
-    assert_eq!((marks.len(), edges.len()), (placed.len(), drawn.len()), "marks and edges");
+    let (rows, tree_edges, coverage) = tree.drawing();
+    let mut joined = tree_edges.to_vec();
+    if !coverage.complete {
+        let last = *tree.visit_sequence().last().unwrap();
+        joined.push([rows.iter().position(|r| r.pose_index == Some(last)).unwrap(), rows.len()]);
+    }
+    joined.sort_unstable();
+    let count = rows.len() + usize::from(!coverage.complete);
+    assert_eq!((marks.len(), edges.len()), (count, joined.len()), "marks and edges");
+    let fitted = view.layout().marks();
+    let at = |row: usize| fitted[row].position.expect("each row of a tree has a place");
+    let placed: Vec<Mark> = (0..count).map(|row| (row, fitted[row].anchor, at(row))).collect();
+    let drawn: Vec<Edge> = joined.iter().map(|&[a, b]| (a, b, at(a), at(b))).collect();
     assert_eq!((marks, edges), (placed, drawn));
+    assert!(free.unplaced.rows.is_empty() && free.unplaced.edges.is_empty());
 
     let rebuilt = reconstruct_from_publication(publication, &s.display_ctx).unwrap();
     assert_eq!(rebuilt.drawing(), view.drawing());
@@ -1328,17 +1340,19 @@ fn a_partial_tree_from_an_unsolved_start_is_published_whole() {
     let s = setup();
     let tree = tree_from_an_unsolved_start(s, true);
     let (view, record) = publish_tree(s, &tree);
-    let counts = assert_published_whole(s, &view);
-    assert_eq!(counts, [2, 0, 2, 3, 1]);
+    let counts = assert_published_whole(s, &tree, &view);
+    assert_eq!(counts, [2, 0, 2, 4, 1]);
     let drawing = record.get("drawing").expect("the run's record counts both parts");
     let counted = ["plan_marks", "plan_edges", "free_marks", "free_edges", "end_marks"];
-    assert_eq!(counted.map(|name| drawing.get(name).and_then(Value::as_i64)), counts.map(|n| Some(n as i64)));
+    let recorded = |name| drawing.get(name).and_then(Value::as_i64);
+    assert_eq!(counted.map(recorded), counts.map(|n| Some(n as i64)));
+    assert_eq!(["unplaced_rows", "unplaced_edges"].map(recorded), [Some(0), Some(0)]);
     let (_, free) = view.drawing();
     let end = &free.ends[0];
     let last = *tree.visit_sequence().last().unwrap();
     assert_eq!(tree.drawing().0[end.anchor].pose_index, Some(last), "on the last complete pose");
     assert_eq!(view.inspections()[end.row].status, Some(RowStatus::Incomplete));
-    assert_eq!(free.coverage, Some(tree.drawing().2.tag()));
+    assert_eq!(free.coverage, Some(DrawnCoverage { incomplete_rows: 1, stated: Some(tree.drawing().2.tag()) }));
 }
 
 #[test]
@@ -1346,8 +1360,8 @@ fn a_complete_tree_with_a_junction_for_its_root_is_published_whole() {
     let s = setup();
     let tree = tree_from_an_unsolved_start(s, false);
     let (view, _) = publish_tree(s, &tree);
-    assert_eq!(assert_published_whole(s, &view), [2, 0, 2, 3, 0]);
-    assert_eq!(view.drawing().1.coverage, None, "no end mark, no coverage beside it");
+    assert_eq!(assert_published_whole(s, &tree, &view), [2, 0, 2, 3, 0]);
+    assert_eq!(view.drawing().1.coverage, None, "no incomplete row, no coverage beside it");
 }
 
 /// Two poses on one vertex hang on a junction, which has no piece.
@@ -1362,7 +1376,7 @@ fn a_tree_with_coincident_vertices_is_published_whole() {
     let tree = tree_rows(&s.ctx, &trace, TreeFactor::Left, PoseBudget::unlimited()).unwrap();
     let rows = tree.drawing().0;
     assert_eq!((rows.len(), rows[1].vertex_id), (3, rows[2].vertex_id));
-    assert_eq!(assert_published_whole(s, &publish_tree(s, &tree).0), [2, 0, 1, 2, 0]);
+    assert_eq!(assert_published_whole(s, &tree, &publish_tree(s, &tree).0), [2, 0, 1, 2, 0]);
 }
 
 /// Every mark is found by the one hit test at the place where the publication puts it, a free mark and an end mark

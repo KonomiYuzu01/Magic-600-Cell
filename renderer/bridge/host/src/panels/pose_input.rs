@@ -676,6 +676,8 @@ impl TreeData {
             ("free_marks", free.marks.len()),
             ("free_edges", free.edges.len()),
             ("end_marks", free.ends.len()),
+            ("unplaced_rows", free.unplaced.rows.len()),
+            ("unplaced_edges", free.unplaced.edges.len()),
         ];
         Ok(json::object([
             ("algorithm_version", JsonValue::String(self.algorithm_version.into())),
