@@ -862,10 +862,10 @@ class Surroundings(Case):
 
     def test_the_search_finds_a_private_text_wherever_it_stands(self):
         listed, program = self.folder / "private.txt", self.folder / "program"
-        listed.write_text(f"{SECRET}\nD:\\w\\Secret Project\n", encoding="utf-8")
+        listed.write_text(f"{SECRET}\nX:\\work\\Secret Project\n", encoding="utf-8")
         texts = surroundings.private(listed, self.MACHINE)
-        self.assertLessEqual({"ada", "ENGINE-1", "C:\\Users\\ada", SECRET, "X:\\Secret Project", str(Path.home()), str(ROOT)}, set(texts))
-        texts = [SECRET, "X:\\Secret Project", "Zo\u00eb"]
+        self.assertLessEqual({"ada", "ENGINE-1", "C:\\Users\\ada", SECRET, "X:\\work\\Secret Project", str(Path.home()), str(ROOT)}, set(texts))
+        texts = [SECRET, "X:\\work\\Secret Project", "Zo\u00eb"]
         program.mkdir()
         (self.world / "session").mkdir(parents=True)
         (program / "game.exe").write_bytes(b"\0" * 100)
@@ -874,7 +874,7 @@ class Surroundings(Case):
             with mock.patch.object(surroundings.os, "environ", self.MACHINE):
                 return surroundings.Search(texts, program, given or {}).at(self.world, list(command), added, {})()
         self.assertEqual(search(["game.exe"], NAME="x"), [])
-        for data in (b"by ada lovelace.", SECRET.encode("utf-16-le"), b'"D:\\\\w\\\\Secret Project\\\\x"', b"file:///d:/w/secret project/x",
+        for data in (b"by ada lovelace.", SECRET.encode("utf-16-le"), b'"X:\\\\work\\\\Secret Project\\\\x"', b"file:///x:/work/secret project/x",
                      b"by Zo\\u00eb", "Zo\u00eb".encode()):
             for place in (self.world / "session" / "layout", program / "data.pck"):
                 place.write_bytes(b"\1" + data)
