@@ -718,6 +718,7 @@ pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
+pub use layer::notes::{Note, Origin, NOTE_BYTES};
 pub use layer::solving;
 pub use layer::{
     object_copy_args, rollback_step, Caller, CanonicalObjectRef, Clock, CommandLayer, CopyForm, ExpectedKind,
@@ -786,6 +787,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
+    ("c600-command/src/layer/earlier.rs", include_bytes!("layer/earlier.rs")),
     ("c600-command/src/layer/filter_check.rs", include_bytes!("layer/filter_check.rs")),
     ("c600-command/src/layer/filter_eval.rs", include_bytes!("layer/filter_eval.rs")),
     ("c600-command/src/layer/filter_preview.rs", include_bytes!("layer/filter_preview.rs")),
@@ -794,6 +796,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/history.rs", include_bytes!("layer/history.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/names.rs", include_bytes!("layer/names.rs")),
+    ("c600-command/src/layer/notes.rs", include_bytes!("layer/notes.rs")),
     ("c600-command/src/layer/origins.rs", include_bytes!("layer/origins.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/layer/solving.rs", include_bytes!("layer/solving.rs")),

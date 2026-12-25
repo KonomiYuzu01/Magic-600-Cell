@@ -163,6 +163,7 @@ use crate::workspace::{
 };
 
 mod documents;
+mod earlier;
 mod filter_check;
 pub(crate) mod filter_eval;
 mod filter_preview;
@@ -171,6 +172,7 @@ mod filters;
 pub mod history;
 mod lifecycle;
 mod names;
+pub mod notes;
 mod origins;
 mod playback;
 pub mod solving;
@@ -1108,6 +1110,7 @@ impl<S: Store> CommandLayer<S> {
         let solved = kernel.solved();
         let full_witnessed = initial.model_id() == solved.model_id() && initial.digest() == solved.digest();
         let values = ValueStore::new(revision.epoch);
+        let ledger = history::Ledger::at(&initial);
         let start = Node {
             parent: 0,
             recipe: None,
@@ -1136,7 +1139,7 @@ impl<S: Store> CommandLayer<S> {
             nodes: BTreeMap::from([(0, start)]),
             head: 0,
             changes: BTreeMap::new(),
-            ledger: history::Ledger::default(),
+            ledger,
             undo: Vec::new(),
             redo: Vec::new(),
             layout_undo: Vec::new(),
@@ -1336,6 +1339,7 @@ impl<S: Store> CommandLayer<S> {
         if layer.recovery.is_none() {
             layer.recovery = history.damaged.clone();
         }
+        layer.ledger.notes = layer.store.notes();
         layer.next_epoch();
         Ok(layer)
     }
@@ -2608,6 +2612,7 @@ impl<S: Store> CommandLayer<S> {
                 Some(true) => {
                     self.recovery = None;
                     self.adopt(adoption);
+                    self.write_note();
                 }
                 Some(false) => self.recovery = None,
                 None => self.limbo = Some(adoption),
@@ -3966,12 +3971,14 @@ impl<S: Store> CommandLayer<S> {
         adoption.transaction.blocks = self.parts_to_keep(&adoption.transaction);
         let unfinished = Error::new(code::COMMIT_FATE, "an action's write or adoption did not finish");
         let before = self.recovery.replace(unfinished);
+        self.begin_note(&adoption);
         let pending = self.limbo.insert(adoption);
         match self.store.transact(&pending.transaction) {
             Fate::Durable => {
                 let adoption = self.limbo.take().expect("the action being written");
                 let (receipt, step) = self.adopt(adoption);
                 self.recovery = before;
+                self.write_note();
                 if step.is_some() {
                     self.desk.live = step;
                 }

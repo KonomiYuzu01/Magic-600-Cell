@@ -416,6 +416,7 @@ fn practice_isolated_and_return_requires_confirmation() {
     run.key();
     let before = run.status();
     let journal = fs::read(folder.join("journal")).unwrap();
+    let noted = notes(&folder);
     let practice = tmp.0.join("practice");
     let args = json::object([
         ("session", path(&practice)),
@@ -441,7 +442,10 @@ fn practice_isolated_and_return_requires_confirmation() {
     assert_ne!(run.finish(practice_job), Value::Null);
     assert_ne!(at(&copy, "session"), at(&before, "session"));
     assert_eq!(at(&copy, "revision/digest"), at(&copy, "practice/fixture"));
+    assert_eq!(notes(&practice), [""; 0], "a practice copy begins without notes");
     run.key();
+    assert_eq!(notes(&practice).len(), 1);
+    assert_eq!(notes(&folder), noted);
     assert_eq!(fs::read(folder.join("journal")).unwrap(), journal);
     assert!(c600_session::command_store::SessionDisk::existing(&folder).is_err());
     let mut leave = at(&copy, "practice").clone();
@@ -488,6 +492,57 @@ fn jumble_journal_exits_and_reopens_in_its_own_mode() {
     run.invoke("session.undo", step(&run.status(), "undo"));
     assert_eq!(at(&run.status(), "revision/mode"), &text("jumble_off"));
     run.invoke("app.exit", json::object([]));
+    run.close();
+}
+
+/// The notes of time and origin beside a session's journal, as lines; none without a file.
+fn notes(folder: &Path) -> Vec<String> {
+    let text = fs::read_to_string(folder.join("notes")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// Every copy of a solve carries its notes. A solve that starts, and a practice copy, begin without those of the solve
+/// before them, and a copy whose notes cannot be read or are missing is still a whole copy of the solve.
+#[test]
+fn the_copies_of_a_solve_carry_its_notes_and_no_new_solve_inherits_them() {
+    let tmp = Temp::new("notes");
+    let (a, b) = (tmp.0.join("a"), tmp.0.join("b"));
+    let run = Run::new();
+    run.create(&a);
+    run.key();
+    let first = notes(&a);
+    assert_eq!(first.len(), 2, "the start of the solve and one turn");
+    assert!(first[1].contains(r#""origin":{"kind":"turn"}"#), "{}", first[1]);
+    let start = run.create(&b);
+    assert_eq!(notes(&b.join("previous")), first);
+    let own = notes(&b);
+    assert_eq!(own.len(), 1);
+    assert_eq!(notes(&a), first);
+    let reset = || json::object([("session", at(&start, "session").clone()), ("confirm", Value::Bool(true))]);
+    run.key();
+    let before = notes(&b);
+    let recoveries = || {
+        let entries = fs::read_dir(&b).unwrap().map(|entry| entry.unwrap().path());
+        entries.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("recovery-")).collect::<Vec<_>>()
+    };
+    run.row("session.reset", reset());
+    let copy = recoveries().pop().unwrap();
+    assert_eq!((before.len(), notes(&copy)), (2, before.clone()));
+    assert_eq!(notes(&b).len(), 3, "the reset has its own note");
+    // Without the file the reset and its recovery copy are made as before.
+    fs::remove_file(b.join("notes")).unwrap();
+    fs::create_dir(b.join("notes")).unwrap();
+    run.row("session.reset", reset());
+    let bare = recoveries().into_iter().find(|p| *p != copy).unwrap();
+    assert!(!bare.join("notes").exists());
+    // The file is gone, as in a solve from before there were notes: the copy is made, and the reset begins a new file.
+    fs::remove_dir(b.join("notes")).unwrap();
+    run.row("session.reset", reset());
+    let gone = recoveries().into_iter().find(|p| *p != copy && *p != bare).unwrap();
+    assert!(!gone.join("notes").exists());
+    assert_eq!(notes(&b).iter().filter(|line| !line.is_empty()).count(), 1);
+    run.close();
+    run.resume(&bare);
     run.close();
 }
 
@@ -1873,7 +1928,7 @@ fn every_step_of_the_copy_before_a_reset() {
         },
         still: &|what| assert_eq!(at(&run.status(), "folder"), &path(&folder), "{what}"),
         nested: true,
-        steps: "Barrier 3, Check 4, File 5, Folder 3, Publish 1, Sync 5, Write 5",
+        steps: "Barrier 3, Check 4, File 6, Folder 3, Publish 1, Sync 6, Write 6",
         part: (0, 1),
     }
     .walk();
@@ -2052,6 +2107,29 @@ fn a_solve_whose_journal_has_another_name_is_not_opened() {
     run.close();
 }
 
+/// The notes are written in place too. A file with another name outside stays as it is: the times and origins are not
+/// recorded, and the solve goes on.
+#[test]
+fn notes_that_have_another_name_are_not_written() {
+    let tmp = Temp::new("notes-names");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.key();
+    run.close();
+    let (before, outside) = (notes(&folder), tmp.0.join("outside"));
+    fs::hard_link(folder.join("notes"), &outside).unwrap();
+    run.resume(&folder);
+    let journal = fs::read(folder.join("journal")).unwrap();
+    run.key();
+    assert_ne!(fs::read(folder.join("journal")).unwrap(), journal);
+    assert_eq!(notes(&folder), before);
+    fs::remove_file(outside).unwrap();
+    run.key();
+    assert_eq!(notes(&folder).iter().filter(|line| !line.is_empty()).count(), before.len() + 1);
+    run.close();
+}
+
 /// Rule 5: every field that a caller gets is the one that it got when a session was still built in its own folder. What
 /// is different is listed here.
 #[test]
@@ -2082,6 +2160,16 @@ fn a_caller_gets_what_it_got_before() {
         ("reset/recovery_folder", "<varies>"),
         ("reset by a row/recovery_folder", "<varies>"),
         ("close/recovery_folder", "<varies>"),
+        // The times and origins of a solve's actions stand beside its journal, and a copy takes them along (K2 P4).
+        ("direct files", "journal lock notes objects/<object>"),
+        ("direct jumble files", "journal lock notes objects/<object>"),
+        (
+            "new after another files",
+            concat!(
+                "journal lock notes objects/<object> objects/<object> previous/journal previous/notes ",
+                "previous/objects/<object> previous/objects/<object> previous/workspace.json workspace.json",
+            ),
+        ),
         // The state of the customisations says more than it did (K2 C2).
         ("direct overlay", OVERLAY),
         ("direct jumble overlay", OVERLAY),

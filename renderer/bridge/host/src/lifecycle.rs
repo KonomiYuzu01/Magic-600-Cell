@@ -16,7 +16,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::ProtectedSet;
 use c600_session::command_store::{PendingOpen, SessionDisk};
 use c600_session::fresh::{self, barrier, step, Own};
-use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen};
+use c600_session::{admission, sessions_root, sync_directory, Fresh, JournalStore, NotOpen, NOTES};
 
 use crate::results::{Refusal, Step};
 use crate::turns::{checked_menu, head_digest, Head, Opening, Puzzle, Turns};
@@ -270,7 +270,7 @@ fn keep_copy(
 }
 
 // No file name supplied by an editor or a session record becomes a write grant.
-// Copy just the journal, immutable objects and inventory, never logs or earlier backups. The copy is `name` in the
+// Copy just the journal, immutable objects, inventory and notes, never logs or earlier backups. The copy is `name` in the
 // folder that `fresh` builds, or, with no name, that whole folder.
 fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
     let inner = |file: &str| if name.is_empty() { file.to_owned() } else { format!("{name}/{file}") };
@@ -298,6 +298,11 @@ fn checkpoint(source: &Path, fresh: &Fresh, name: &str) -> Result<(), Failure> {
         if file == "journal" || source.join(file).try_exists().map_err(fail)? {
             fresh.file(&inner(file), &fs::read(source.join(file)).map_err(fail)?).map_err(fail)?;
         }
+    }
+    // The notes decide nothing: a copy without them is still the whole solve, with times and origins not recorded. So
+    // they come last, and notes that are missing or do not read fail no copy.
+    if let Ok(notes) = fs::read(source.join(NOTES)) {
+        fresh.file(&inner(NOTES), &notes).map_err(fail)?;
     }
     intact(&fresh.view(name)).map(drop)
 }
@@ -813,6 +818,10 @@ fn fill(
     }
     let workspace = workspace_of(layer.revision(), (&pins.0, &pins.1), initial)?;
     fresh.file(INVENTORY, workspace.canonical().as_bytes()).map_err(fail)?;
+    // The fixture's steps are no actions of the solver, so a practice copy begins without notes.
+    if fixture.is_none() {
+        fresh.file(NOTES, &layer.store().held_notes()).map_err(fail)?;
+    }
     let digest = head_digest(&layer);
     drop(layer);
     intact(&fresh.view(""))?;

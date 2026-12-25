@@ -1415,6 +1415,39 @@ fn ct_ev4_14_crash_points_recover_by_lookup_first() {
     assert_eq!(g.recorder.held().playbacks["m"], rewound, "the explicit `from` is saved");
 }
 
+/// The word that a playback proposes, as the draft of its word step or by its own preview step, is not one that the
+/// solver entered now, so the note of its commit does not say so (P4, `src/layer/notes.rs`).
+#[test]
+fn a_word_that_a_playback_proposed_is_not_typed() {
+    let mut f = fixture();
+    let origins = |f: &F| -> Vec<Value> {
+        let start =
+            [("history", text("moves")), ("limit", Value::Int(9)), ("before", Value::Null), ("at", Value::Null)];
+        let page = f.layer.history_page(&json::object(start)).unwrap();
+        let entries = page.get("entries").and_then(Value::as_array).unwrap();
+        entries.iter().rev().map(|entry| entry.get("origin").unwrap().clone()).collect()
+    };
+    f.put(vec![recording("word", vec![word_step(&[1, 2], 1, None)])]);
+    f.start("both");
+    f.commit(&[4, 5]);
+    assert_eq!(f.stop("both").steps.len(), 2, "the preview and the commit");
+    f.commit(&[1, 2]);
+    for name in ["word", "both"] {
+        f.play(name, None);
+        f.drive();
+        let fresh = match name {
+            "word" => f.shell.step_preview(&mut f.layer, name),
+            _ => f.shell.step(&mut f.layer, name, false),
+        };
+        let Status::Running(id) = fresh.unwrap().status else { panic!("{name}") };
+        f.layer.run_jobs();
+        f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
+        assert!(matches!(f.shell.step(&mut f.layer, name, false).unwrap().status, Status::Committed(_)), "{name}");
+    }
+    let typed = c600_command::Origin::Typed.to_json();
+    assert_eq!(origins(&f), [typed.clone(), typed, Value::Null, Value::Null]);
+}
+
 // ----- CT-EV4-17 and CT-EV4-18: conversion
 
 /// The letters of the draft record a conversion of `name` wrote.

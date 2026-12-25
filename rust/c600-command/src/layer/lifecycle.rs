@@ -117,6 +117,8 @@ impl<S: Store> CommandLayer<S> {
             Fate::Durable => {
                 for t in &transactions {
                     self.replay(t)?;
+                    self.ledger.noting = self.note(t.order, t.target.and_then(|target| self.origin_at(target)));
+                    self.write_note();
                 }
                 transactions.last().expect("opening action").receipt().status
             }

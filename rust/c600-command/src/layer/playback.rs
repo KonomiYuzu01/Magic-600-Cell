@@ -243,8 +243,9 @@ impl<S: Store> CommandLayer<S> {
 
     /// The draft for the fresh whole-word preview of the word step that playback `name` waits at (EV4.18): the stored
     /// word's recipe, never the recorded preview. In a solving session the word's provenance block, when it has one,
-    /// must pass the host's reader as a record's word does (KN5.26, BND.84), or the draft is refused with its error.
-    pub fn step_draft(&self, name: &str) -> Result<Value, Error> {
+    /// must pass the host's reader as a record's word does (KN5.26, BND.84), or the draft is refused with its error. The
+    /// word is remembered as one that the solver did not enter (`src/layer/notes.rs`).
+    pub fn step_draft(&mut self, name: &str) -> Result<Value, Error> {
         let (_, _, step) = self.waiting_step(name)?;
         let recipe = step.word.as_ref().and_then(|word| word.get("recipe")).cloned();
         let Some(recipe) = recipe.filter(|_| step.row == "operation.execute") else {
@@ -255,7 +256,9 @@ impl<S: Store> CommandLayer<S> {
             let unread = || Error::new(code::NOT_GRANTED, "a recorded word's block needs the host's provenance reader");
             self.provenance.as_ref().ok_or_else(unread)?.admit_kept(block.as_bytes(), &self.blocks)?;
         }
-        Ok(json::object([("recipe", recipe)]))
+        let draft = json::object([("recipe", recipe)]);
+        self.propose(&draft);
+        Ok(draft)
     }
 
     /// EV4.20's step action, the layer's half: checks `invocation`, which the shell prepared with its own command ID
@@ -325,6 +328,10 @@ impl<S: Store> CommandLayer<S> {
         let key = (Caller::Shell.scope(), invocation.command.clone());
         self.rec.children.insert(key.clone(), Child { unattended: false, module: step.module.clone() });
         self.rec.awaiting.insert(key);
+        // A recorded preview proposes its draft as the draft of a word step does ([`CommandLayer::step_draft`]).
+        if let Some(draft) = given.get("draft").filter(|_| step.row == "operation.preview") {
+            self.propose(draft);
+        }
         Ok(())
     }
 
