@@ -82,12 +82,14 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot};
+use c600_session::command_store::SessionDisk;
 use c600_session::disk::{Disk, FsDisk};
 use c600_session::JournalStore;
 
 use crate::fixture::Fixture;
 use crate::grip::Grip;
 use crate::preload::load_exact;
+use crate::research::Reserved;
 use crate::results::{moved, JobRow, KeyInput, Refusal, Source, Step, Typed, M6H_JOB_SESSION};
 use crate::services::{self, Services, SessionPlace};
 use crate::{lifecycle, overlay, ENGINE_REVISION};
@@ -377,11 +379,14 @@ fn router(specs: &[BindingSpec], pin: &MenuPin) -> Result<Router, String> {
     Ok(Router::new(checked(specs)?, keys))
 }
 
-/// `disk`, or the disk of `folder`.
+/// `disk`, or the disk of the session that `folder` holds. A refusal adds nothing to the folder.
 fn disk_of(disk: Option<Box<dyn Disk>>, folder: &Path) -> Result<Box<dyn Disk>, String> {
     match disk {
         Some(disk) => Ok(disk),
-        None => Ok(Box::new(FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?)),
+        None => {
+            let folder = std::path::absolute(folder).map_err(|error| format!("the session folder: {error}"))?;
+            Ok(Box::new(SessionDisk::existing(&folder).map_err(|error| format!("the journal: {error:?}"))?))
+        }
     }
 }
 
@@ -624,14 +629,12 @@ impl Turns {
     /// A new session of `puzzle` ([`Turns::open`]) from `opening`, whose folder must hold nothing yet.
     pub fn create(opening: Opening<'_>, puzzle: Puzzle) -> Result<Turns, String> {
         let Opening { kernel, exact, folder, menu_file, overlay, disk } = opening;
-        if disk.is_none() && std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
-            return Err("the session folder is not empty; a run never reuses a session".to_owned());
-        }
         crate::research::outside_research(folder)?;
+        let place = Reserved::new(folder, disk).map_err(|error| format!("the session folder: {error}"))?;
         let pinned = Pinned::read(exact, menu_file)?;
         let specs = session_specs(overlay, puzzle)?;
         let secret = secret(folder)?;
-        let store = JournalStore::create(disk_of(disk, folder)?).map_err(|error| format!("the journal: {error:?}"))?;
+        let store = JournalStore::create(place.begin(folder)?).map_err(|error| format!("the journal: {error:?}"))?;
         let mut layer = CommandLayer::new(
             kernel.clone(),
             Table::h08(),

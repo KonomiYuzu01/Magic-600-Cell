@@ -705,6 +705,9 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
             return Err(fail("choose a separate session folder"));
         }
     }
+    // The place is taken before anything slow, and the folders above are looked at again before the first write.
+    let mut guard = Creating::new(&folder)?;
+    let disk = SessionDisk::lock_disk(Box::new(FsDisk::new(&folder).map_err(fail)?)).map_err(store_error)?;
     let fixture = if row == "session.practice" {
         if source.is_none() {
             return Err(fail("practice requires an open solve"));
@@ -738,8 +741,7 @@ fn create(shell: &mut ShellHost, row: &str, args: &Value, menu: &Path) -> Result
         invoke(shell, row, press.clone())?;
     }
 
-    let mut guard = Creating::new(&folder)?;
-    let disk = SessionDisk::lock_disk(Box::new(FsDisk::new(&folder).map_err(fail)?)).map_err(store_error)?;
+    research::outside_research(&folder).map_err(fail)?;
     let store = JournalStore::create(Box::new(disk.clone())).map_err(store_error)?;
     let launch = secret(&folder).map_err(fail)?;
     let mut layer = CommandLayer::new(

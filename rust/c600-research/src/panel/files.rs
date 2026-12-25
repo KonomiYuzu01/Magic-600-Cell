@@ -51,6 +51,87 @@ pub fn enclosing_sessions(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+type Watch = Box<dyn FnMut(&Path) -> io::Result<()>>;
+thread_local! {
+    static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test hook: on this thread, `watch` sees every folder just before the names in it are made durable, and can fail it.
+#[doc(hidden)]
+pub fn watch_barrier(watch: Option<Watch>) {
+    WATCH.set(watch);
+}
+
+/// Makes the names in `folder` durable, with the session store's own barrier.
+fn barrier(folder: &Path) -> io::Result<()> {
+    WATCH.with_borrow_mut(|watch| watch.as_mut().map_or(Ok(()), |watch| watch(folder)))?;
+    c600_session::sync_directory(folder)
+}
+
+/// What one attempt put on disk: a new session's opening, or a job's publication. Unless it is kept, dropping it takes
+/// back exactly that, newest first: what the attempt made is removed, and what it replaced is put back.
+#[derive(Debug, Default)]
+pub struct Made(Vec<(PathBuf, Option<PathBuf>)>);
+
+impl Made {
+    /// Makes `dir` and the missing folders above it, each with a durable name. A folder that is there, or that another
+    /// attempt makes meanwhile, is not this one's.
+    pub fn folder(&mut self, dir: &Path) -> io::Result<()> {
+        let missing: Vec<&Path> =
+            dir.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists()).collect();
+        for dir in missing.into_iter().rev() {
+            match fs::create_dir(dir) {
+                Ok(()) => self.0.push((dir.to_owned(), None)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+            barrier(dir.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
+        }
+        Ok(())
+    }
+
+    /// Makes the file `at`, which must not be there.
+    pub fn file(&mut self, at: &Path) -> io::Result<File> {
+        let file = File::create_new(at)?;
+        self.0.push((at.to_owned(), None));
+        Ok(file)
+    }
+
+    /// Gives `from`, a file of this attempt, the name `to`. A file that has the name stays beside it until the end.
+    fn name(&mut self, from: &Path, to: &Path) -> io::Result<()> {
+        let mut replaced = None;
+        if to.try_exists()? {
+            let token = c600_command::token::fresh_epoch(&Default::default());
+            let old = to.with_file_name(format!(".{token:x}.replaced"));
+            let mut copy = self.file(&old)?;
+            io::copy(&mut File::open(to)?, &mut copy)?;
+            copy.sync_all()?;
+            replaced = Some(old);
+        }
+        fs::rename(from, to)?;
+        self.0.push((to.to_owned(), replaced));
+        Ok(())
+    }
+
+    /// The attempt succeeded.
+    pub fn keep(&mut self) {
+        for old in std::mem::take(&mut self.0).into_iter().filter_map(|(_, old)| old) {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        while let Some((at, replaced)) = self.0.pop() {
+            let _ = match replaced {
+                Some(old) => fs::rename(old, at),
+                None => fs::remove_file(&at).or_else(|_| fs::remove_dir(&at)),
+            };
+        }
+    }
+}
+
 /// Resolve the enclosing directory once. Never follow a final link or allow an alternate stream.
 fn destination(path: &Path) -> io::Result<PathBuf> {
     let leaf = path.file_name().and_then(|s| s.to_str()).ok_or_else(denied)?;
@@ -120,17 +201,11 @@ pub(super) struct Staged {
     destination: Destination,
 }
 
-impl Drop for Staged {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temp);
-    }
-}
-
 impl Staged {
-    pub(super) fn publish(self) -> Result<(), Error> {
+    pub(super) fn publish(self, made: &mut Made) -> Result<(), Error> {
         self.destination
             .validate()
-            .and_then(|()| fs::rename(&self.temp, &self.destination.target))
+            .and_then(|()| made.name(&self.temp, &self.destination.target))
             .map_err(|e| Error::new(code::NOT_GRANTED, format!("the granted file was not replaced: {e}")))
     }
 }
@@ -276,21 +351,20 @@ impl Grant {
     }
 
     /// Staging is reversible. Only finish may publish the sibling by an in-place rename.
-    pub(super) fn stage(&self, name: &str, bytes: &[u8], cancel: &Cancel) -> Result<Staged, Error> {
+    pub(super) fn stage(&self, name: &str, bytes: &[u8], cancel: &Cancel, made: &mut Made) -> Result<Staged, Error> {
         self.writable(name)?;
         let destination = self.writes[name].clone();
         let temp = destination
             .target
             .with_file_name(format!(".m6-export-{:x}.partial", c600_command::token::fresh_epoch(&Default::default())));
         let failure = |e: io::Error| Error::new(code::NOT_GRANTED, format!("the granted file was not staged: {e}"));
-        let mut file = File::create_new(&temp).map_err(failure)?;
-        let staged = Staged { temp, destination };
+        let mut file = made.file(&temp).map_err(failure)?;
         for block in bytes.chunks(64 * 1024) {
             checkpoint(cancel)?;
             file.write_all(block).map_err(failure)?;
         }
         file.sync_all().map_err(failure)?;
-        Ok(staged)
+        Ok(Staged { temp, destination })
     }
 
     /// The grant as research data: each read's name and digest, and each write's name (never a path).
@@ -307,7 +381,8 @@ impl Grant {
 
 /// What a research session keeps in its own folder beside its journal, so that a reopen finds its evidence again: the
 /// bytes of every published import and of every check's certificate and inputs, by SHA-256, and the list of the
-/// imports. Every byte read back is checked against its digest; bytes that are gone or changed are never used.
+/// imports. Every byte read back is checked against its digest; bytes that are gone or changed are never used. A saved
+/// file that is there but damaged, or that does not read, is never replaced: a job that needs its place is refused.
 ///
 /// | File | What it holds |
 /// | --- | --- |
@@ -316,12 +391,14 @@ impl Grant {
 /// | `published.json` | Independent published list. A mismatch disables replacement until recovery. |
 /// | `occurrences/<sha256>` | Ordered occurrences of a run, selected by its journal wrapper. |
 ///
-/// Each file is written and synced under a temporary name and named only when its job is published. The empty indexes
-/// come before the first saved file, so saved files without an index always mean a loss. A crash between index renames
-/// leaves both copies for recovery.
+/// Each file is written and synced under a temporary name and named only when its job is published; its name is durable
+/// before an index or the journal refers to it. The empty indexes come before the first saved file, so saved files
+/// without an index always mean a loss. A crash between index renames leaves both copies for recovery. A job that does
+/// not succeed takes every name back ([`Made`]).
 pub(super) mod saved {
-    use super::{capture, checkpoint, Cancel, File};
-    use std::io::{ErrorKind, Write};
+    use super::{barrier, capture, checkpoint, Cancel, File, Made};
+    use std::collections::BTreeSet;
+    use std::io::{self, ErrorKind, Write};
     use std::path::{Path, PathBuf};
 
     use c600_archive::import::{GrantedFile, GrantedFiles};
@@ -343,36 +420,14 @@ pub(super) mod saved {
         imports: Vec<Json>,
     }
 
-    /// A file that its job wrote, first under a temporary name. Unless it is kept, dropping it removes it again.
-    pub(crate) struct Part {
-        at: Option<PathBuf>,
-        target: PathBuf,
+    /// The files of one job: what it made so far, and the temporary files that wait for their names.
+    #[derive(Default)]
+    pub(crate) struct Parts {
+        pub(crate) made: Made,
+        waiting: Vec<(PathBuf, PathBuf)>,
     }
 
-    impl Part {
-        fn place(&mut self) -> Result<(), Error> {
-            if let Some(at) = &self.at {
-                let folder = self.target.parent().unwrap_or(&self.target);
-                std::fs::create_dir_all(folder).and_then(|()| std::fs::rename(at, &self.target)).map_err(unsaved)?;
-                self.at = Some(self.target.clone());
-            }
-            Ok(())
-        }
-
-        pub(crate) fn keep(&mut self) {
-            self.at = None;
-        }
-    }
-
-    impl Drop for Part {
-        fn drop(&mut self) {
-            if let Some(at) = &self.at {
-                let _ = std::fs::remove_file(at);
-            }
-        }
-    }
-
-    fn unsaved(e: std::io::Error) -> Error {
+    fn unsaved(e: io::Error) -> Error {
         Error::new(c600_session::code::DISK_FULL, format!("research data was not saved: {e}"))
     }
 
@@ -500,21 +555,33 @@ pub(super) mod saved {
         }
 
         /// Writes and syncs `bytes` under a temporary name for `target`.
-        fn write(&self, target: PathBuf, bytes: &[u8]) -> Result<Part, Error> {
-            std::fs::create_dir_all(&self.folder).map_err(unsaved)?;
+        fn write(&self, parts: &mut Parts, target: PathBuf, bytes: &[u8]) -> Result<(), Error> {
+            parts.made.folder(&self.folder).map_err(unsaved)?;
             let at = self.folder.join(format!(".{:x}.partial", c600_command::token::fresh_epoch(&Default::default())));
-            let mut out = File::create_new(&at).map_err(unsaved)?;
-            let part = Part { at: Some(at), target };
+            let mut out = parts.made.file(&at).map_err(unsaved)?;
             for block in bytes.chunks(65536) {
                 checkpoint(&self.cancel)?;
                 out.write_all(block).map_err(unsaved)?;
             }
             out.sync_all().map_err(unsaved)?;
-            Ok(part)
+            parts.waiting.push((at, target));
+            Ok(())
         }
 
-        /// Adds `bytes` to `parts` as `folder`'s file of their SHA-256, unless that file is there already, whole.
-        fn stage(&self, parts: &mut Vec<Part>, folder: &str, bytes: &[u8]) -> Result<String, Error> {
+        /// Gives the waiting files their names and makes those durable.
+        fn place(&self, parts: &mut Parts) -> Result<(), Error> {
+            let mut folders = BTreeSet::new();
+            for (at, target) in std::mem::take(&mut parts.waiting) {
+                let folder = target.parent().unwrap_or(&self.folder);
+                parts.made.folder(folder).and_then(|()| parts.made.name(&at, &target)).map_err(unsaved)?;
+                folders.insert(folder.to_owned());
+            }
+            folders.iter().try_for_each(|folder| barrier(folder)).map_err(unsaved)
+        }
+
+        /// Adds `bytes` to `parts` as `folder`'s file of their SHA-256, unless that file is there already, whole. One
+        /// that is there and not whole stays as it is: the job is refused.
+        fn stage(&self, parts: &mut Parts, folder: &str, bytes: &[u8]) -> Result<String, Error> {
             let mut hash = c600_digest::Sha256::new();
             for block in bytes.chunks(65536) {
                 checkpoint(&self.cancel)?;
@@ -522,77 +589,91 @@ pub(super) mod saved {
             }
             let sha256 = c600_digest::hex(&hash.finish());
             let target = self.folder.join(folder).join(&sha256);
-            if parts.iter().all(|part| part.target != target) && self.whole(folder, &sha256).is_none() {
-                parts.push(self.write(target, bytes)?);
+            if parts.waiting.iter().all(|(_, waiting)| *waiting != target) {
+                match self.whole(folder, &sha256) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => self.write(parts, target, bytes)?,
+                    Err(e) => {
+                        checkpoint(&self.cancel)?;
+                        let what = format!("the saved file `{folder}/{sha256}` is damaged or does not read ({e})");
+                        let rest = "it stays as it is and nothing was saved; move it away to save it anew";
+                        return Err(Error::new(code::PERSISTENCE_FORMAT, format!("{what}; {rest}")));
+                    }
+                }
             }
             Ok(sha256)
         }
 
         /// Prepares `bytes`, an input to keep.
-        pub(crate) fn input(&self, parts: &mut Vec<Part>, bytes: &[u8]) -> Result<(), Error> {
+        pub(crate) fn input(&self, parts: &mut Parts, bytes: &[u8]) -> Result<(), Error> {
             self.stage(parts, "files", bytes).map(drop)
         }
 
-        /// Gives the prepared files their names, and lists `import`, whose bytes are among them, as the newest one.
-        pub(crate) fn publish(&mut self, parts: &mut [Part], import: Option<&Json>) -> Result<(), Error> {
-            if self.writable && !parts.is_empty() && self.copies()?.contains(&None) {
+        /// Gives the prepared files their names, and lists `import`, whose bytes are among them, as the newest one. The
+        /// caller says with [`Saved::keep`] that the job succeeded; until then dropping `parts` takes all of it back.
+        pub(crate) fn publish(&self, parts: &mut Parts, import: Option<&Json>) -> Result<(), Error> {
+            let files = std::mem::take(&mut parts.waiting);
+            if self.writable && !files.is_empty() && self.copies()?.contains(&None) {
                 self.load()?;
-                self.list(&[])?;
+                self.list(parts, &[])?;
             }
             if import.is_some() && (!self.writable || self.load()? != self.imports) {
                 return Err(unread());
             }
-            for part in parts {
-                part.place()?;
-            }
+            parts.waiting = files;
+            self.place(parts)?;
+            import.map_or(Ok(()), |entry| self.list(parts, &self.with(entry)))
+        }
+
+        pub(crate) fn keep(&mut self, parts: &mut Parts, import: Option<&Json>) {
+            parts.made.keep();
             if let Some(entry) = import {
-                let mut imports: Vec<Json> = self.imports.iter().filter(|listed| *listed != entry).cloned().collect();
-                imports.push(entry.clone());
-                self.list(&imports)?;
-                self.imports = imports;
+                self.imports = self.with(entry);
             }
-            Ok(())
         }
 
-        /// Replaces both index copies, or neither.
-        fn list(&mut self, imports: &[Json]) -> Result<(), Error> {
-            let copy = |name: &str, imports: &[Json]| self.write(self.folder.join(name), &index(imports));
-            let mut first = copy(IMPORTS, imports)?;
-            let mut second = copy(PUBLISHED, imports)?;
-            first.place()?;
-            first.keep();
-            if let Err(error) = second.place() {
-                // The first says again what the second still does. If that fails too, the record is damaged.
-                let back = copy(IMPORTS, &self.imports).and_then(|mut old| old.place().map(|()| old.keep()));
-                self.writable = back.is_ok();
-                return Err(error);
-            }
-            second.keep();
-            Ok(())
+        /// The listed imports with `entry` as the newest one, which replaces an earlier one that is the same.
+        fn with(&self, entry: &Json) -> Vec<Json> {
+            self.imports.iter().filter(|listed| *listed != entry).chain([entry]).cloned().collect()
         }
 
-        /// The bytes of a saved file, if they are the ones its name states.
-        fn whole(&self, folder: &str, sha256: &str) -> Option<Vec<u8>> {
-            if !valid_hash(sha256) || self.cancel.is_cancelled() {
-                return None;
+        /// Replaces both index copies.
+        fn list(&self, parts: &mut Parts, imports: &[Json]) -> Result<(), Error> {
+            for name in [IMPORTS, PUBLISHED] {
+                self.write(parts, self.folder.join(name), &index(imports))?;
             }
-            let file = File::open(self.folder.join(folder).join(sha256)).ok()?;
-            let held = capture(file, &self.cancel).ok()?;
-            (held.sha256 == sha256).then_some(held.bytes)
+            self.place(parts)
+        }
+
+        /// The bytes of a saved file, none when it is not there. One whose bytes are not the ones its name states is an
+        /// error, as one that does not read.
+        fn whole(&self, folder: &str, sha256: &str) -> io::Result<Option<Vec<u8>>> {
+            if !valid_hash(sha256) {
+                return Err(ErrorKind::InvalidInput.into());
+            }
+            let file = match File::open(self.folder.join(folder).join(sha256)) {
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                file => file?,
+            };
+            let held = capture(file, &self.cancel)?;
+            if held.sha256 != sha256 {
+                return Err(io::Error::new(ErrorKind::InvalidData, "its bytes changed"));
+            }
+            Ok(Some(held.bytes))
         }
 
         /// The bytes of a kept input, whole and unchanged.
         pub(crate) fn bytes(&self, sha256: &str) -> Option<Vec<u8>> {
-            self.whole("files", sha256)
+            self.whole("files", sha256).ok()?
         }
 
         /// Prepares a run's list of occurrences. Only a journal wrapper that names it publishes it.
-        pub(crate) fn occurrences(&self, parts: &mut Vec<Part>, entries: &Json) -> Result<String, Error> {
+        pub(crate) fn occurrences(&self, parts: &mut Parts, entries: &Json) -> Result<String, Error> {
             self.stage(parts, "occurrences", &canonical(entries))
         }
 
         pub(crate) fn history(&self, sha: &str) -> Option<Vec<Json>> {
-            let Json::List(entries) = read_canonical(&self.whole("occurrences", sha)?).ok()? else { return None };
+            let Json::List(entries) = read_canonical(&self.whole("occurrences", sha).ok()??).ok()? else { return None };
             Some(entries)
         }
 

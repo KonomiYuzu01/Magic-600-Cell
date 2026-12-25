@@ -417,18 +417,17 @@ impl Drop for Run {
     }
 }
 
-/// Every file below `dir` with its bytes, but the lock file, which nobody but its holder may read.
+/// Every file and folder below `dir`, a file with its bytes, but for the lock file, which only its holder may read.
 fn contents(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     let mut open = vec![dir.to_owned()];
     while let Some(at) = open.pop() {
         for entry in std::fs::read_dir(at).into_iter().flatten() {
             let path = entry.unwrap().path();
+            let silent = path.is_dir() || path.ends_with("lock");
+            found.insert(path.clone(), if silent { Vec::new() } else { std::fs::read(&path).unwrap() });
             if path.is_dir() {
                 open.push(path);
-            } else if path.file_name().unwrap() != "lock" {
-                let bytes = std::fs::read(&path).unwrap();
-                found.insert(path, bytes);
             }
         }
     }
@@ -494,6 +493,16 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
             assert!(refused.contains("LG3:capability.grant_mismatch"), "{refused}");
         }
     }
+    // P8-22: nor does a refused resume complete a folder that lacks its objects.
+    let incomplete = fresh("p801-incomplete");
+    std::fs::create_dir_all(&incomplete).unwrap();
+    for name in ["journal", "lock"] {
+        std::fs::copy(res_folder.join(name), incomplete.join(name)).unwrap();
+    }
+    let before = contents(&incomplete);
+    assert!(resume(&incomplete).is_some());
+    assert!(contents(&incomplete) == before, "a refused resume added {:?}", contents(&incomplete).keys());
+    let _ = std::fs::remove_dir_all(&incomplete);
     // Nor does a new solving session start inside the research folder, by either way in.
     let before = contents(&res_folder);
     let inside = res_folder.join("objects/deeper/new");
@@ -525,6 +534,114 @@ fn audit_p8_01_neither_profile_opens_or_changes_the_others_journal() {
     assert_eq!(resume(&free), None);
     let _ = std::fs::remove_dir_all(&free);
     let _ = std::fs::remove_dir_all(&res_folder);
+}
+
+/// Why a new solving session does not start in `folder`, where `meanwhile` happens while its model loads.
+fn solve_refused(folder: &Path, meanwhile: &dyn Fn()) -> Option<String> {
+    let assets = checkout().join("assets");
+    let exact = || {
+        meanwhile();
+        c600_shell_host::preload::load_exact(&assets)
+    };
+    let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+    let (kernel, exact) = (Arc::new(Kernel::load(&assets).unwrap()), Box::new(exact));
+    let opening = Opening { kernel, exact, folder, menu_file: &menu, overlay: None, disk: None };
+    Turns::create(opening, c600_shell_host::turns::Puzzle::JumbleOff).err()
+}
+
+/// P8-16: a research folder is known by its journal when its marker is gone, and refused when neither tells what it is.
+#[test]
+fn audit_p8_16_no_solve_starts_inside_a_damaged_research_folder() {
+    let mut run = Run::new();
+    let research = fresh("p816-research");
+    run.research_open(&research, false);
+    run.research_close();
+    let menu = checkout().join("research/jumbling/fixtures/wj-I_a.json");
+    let mismatch = "LG3:capability.grant_mismatch";
+
+    // First only the marker is gone, then the journal is damaged too, and then the marker is back.
+    let whole = contents(&research);
+    let inside = research.join("objects/solve");
+    std::fs::remove_file(research.join("research/session")).unwrap();
+    for (step, kind) in ["a research session", "does not say which kind", "a research session"].into_iter().enumerate()
+    {
+        if step == 1 {
+            let mut bytes = whole[&research.join("journal")].clone();
+            bytes[60] ^= 1;
+            std::fs::write(research.join("journal"), bytes).unwrap();
+        }
+        if step == 2 {
+            std::fs::write(research.join("research/session"), &whole[&research.join("research/session")]).unwrap();
+        }
+        let before = contents(&research);
+        let refused = solve_refused(&inside, &|| ()).expect("refused");
+        assert!(refused.contains(mismatch) && refused.contains(kind), "{refused}");
+        let args = json::object([
+            ("session", s(inside.to_str().unwrap())),
+            ("menu", s(menu.to_str().unwrap())),
+            ("confirm", Value::Bool(true)),
+        ]);
+        let request = json::object([("row", s("session.new")), ("args", args)]).canonical();
+        // SAFETY: a live handle and readable bytes.
+        let code = unsafe { c600_shell_host::lifecycle::m6h_lifecycle(run.host, request.as_ptr(), request.len()) };
+        assert_ne!(code, M6H_OK);
+        assert!(run.error().contains(mismatch), "{}", run.error());
+        assert!(contents(&research) == before);
+    }
+
+    // A folder with a file that is only called journal is no session.
+    let above = fresh("p816-diary");
+    std::fs::create_dir_all(&above).unwrap();
+    run.temp_dirs.push(above.clone());
+    std::fs::write(above.join("journal"), b"Dear diary").unwrap();
+    assert_eq!(solve_refused(&above.join("solve"), &|| ()), None);
+}
+
+/// P8-16: when a research session opens in the folder above while a new solve loads its model, only one of the two gets
+/// its place.
+#[test]
+fn audit_p8_16_a_solve_and_the_research_above_it_do_not_both_open() {
+    let mut run = Run::new();
+    let above = fresh("p816-above");
+    std::fs::create_dir_all(&above).unwrap();
+    run.temp_dirs.push(above.clone());
+    let opened = std::cell::Cell::new(false);
+    let refused = solve_refused(&above.join("solve"), &|| {
+        run.ok(run.research_open_raw(&above, 0));
+        opened.set(field(&run.await_open(), "state") == s("open"));
+        run.research_close();
+    });
+    assert_eq!(opened.get(), refused.is_some(), "{refused:?}");
+    assert_eq!(above.join("research").exists(), opened.get());
+}
+
+/// P8-16: when a research session arrives in the folder above from elsewhere while a new solve loads its model, the
+/// solve is refused at its first write and leaves nothing.
+#[test]
+fn audit_p8_16_a_new_solve_looks_above_again_before_it_writes() {
+    let mut run = Run::new();
+    let research = fresh("p816-elsewhere");
+    run.research_open(&research, false);
+    run.research_close();
+    let whole = contents(&research);
+    let above = fresh("p816-arrives");
+    std::fs::create_dir_all(&above).unwrap();
+    run.temp_dirs.push(above.clone());
+    let refused = solve_refused(&above.join("new/solve"), &|| {
+        for (path, bytes) in &whole {
+            let to = above.join(path.strip_prefix(&research).unwrap());
+            if path.is_dir() {
+                std::fs::create_dir_all(to).unwrap();
+            } else {
+                std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+                std::fs::write(to, bytes).unwrap();
+            }
+        }
+    });
+    assert!(refused.expect("refused").contains("LG3:capability.grant_mismatch"));
+    let moved =
+        |(path, bytes): (&PathBuf, &Vec<u8>)| (above.join(path.strip_prefix(&research).unwrap()), bytes.clone());
+    assert!(contents(&above) == whole.iter().map(moved).collect());
 }
 
 /// P8-02 bridge attacks: path forms, folder becoming solving session after grant_write,
@@ -602,9 +719,9 @@ fn audit_p8_02_bridge_paths_post_grant_session_and_nested_open() {
     // 4. NEW-3: no research session opens below the solving session, at any depth or by another spelling, whether its
     // folder exists or not, and nothing appears there. No refusal needs a close before the next opening.
     run.research_close();
-    let before = contents(&solve);
     let empty = solve.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
+    let before = contents(&solve);
     let verbatim = PathBuf::from(format!(r"\\?\{}\deep", canon.to_str().unwrap().trim_start_matches(r"\\?\")));
     for nested in [
         solve.join("objects/nested-research"),

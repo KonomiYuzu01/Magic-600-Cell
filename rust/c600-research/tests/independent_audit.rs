@@ -11,7 +11,7 @@ use c600_archive::bindings::Bindings;
 use c600_archive::import::CORPUS_MANIFEST_FORMAT;
 use c600_command::{code, CommandLayer, MemoryStore, Profile, Receipt, Secret, Shell, Status};
 use c600_digest::sha256_hex;
-use c600_research::panel::{self, invoke, Grant, Host, Loaded, D2};
+use c600_research::panel::{self, files, invoke, Grant, Host, Loaded, D2};
 use c600_research::Cancel;
 use c600_session::disk::{Disk, FsDisk};
 use c600_session::persist::codec::{canonical, parse as fp5_parse, Json};
@@ -709,14 +709,12 @@ fn audit_an_import_that_is_not_listed_whole_changes_nothing() {
     let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
     p.answer(panel::rows::CHECK, r01_check(false));
     let saved = dir.join("session/research");
-    let before = files_below(&saved);
-    let index = std::fs::read(saved.join("imports.json")).unwrap();
+    let before = contents(&saved);
     // Another program reads the second copy and lets nobody replace it.
     let reader = std::fs::OpenOptions::new().read(true).share_mode(1).open(saved.join("published.json")).unwrap();
     p.failed(panel::rows::IMPORT, four_members());
     drop(reader);
-    assert_eq!(files_below(&saved), before);
-    assert_eq!(std::fs::read(saved.join("imports.json")).unwrap(), index);
+    assert!(contents(&saved) == before);
     p.answer(panel::rows::IMPORT, four_members());
     drop(p);
     let p = DiskPanel::open(&dir, true, Grant::new());
@@ -763,7 +761,181 @@ fn audit_a_check_that_is_not_recorded_leaves_no_file() {
     let before = p.host.research();
     p.failed(panel::rows::CHECK, r01_check(false));
     assert_eq!(p.host.research(), before);
+    assert_eq!(files_below(&dir.join("session/research")), Vec::<String>::new());
+}
+
+/// Every file and folder below `dir`, a file with its bytes.
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![dir.to_owned()];
+    while let Some(at) = open.pop() {
+        for entry in std::fs::read_dir(at).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            // Nobody but its holder may read the lock.
+            found.insert(
+                path.clone(),
+                (path.is_file() && !path.ends_with("lock")).then(|| std::fs::read(&path).unwrap()),
+            );
+            if path.is_dir() {
+                open.push(path);
+            }
+        }
+    }
+    found
+}
+
+fn archived(p: &mut DiskPanel) -> Vec<Json> {
+    items(at(&p.answer(panel::rows::RUNS, obj(&[])).1, &["archived"])).to_vec()
+}
+
+/// P8-19: the loss of a captured input that the claim's binding does not list costs the grouped run its claim too.
+#[test]
+fn audit_p8_19_a_lost_captured_input_costs_the_claim() {
+    let dir = scratch("p8-19");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, true));
+    p.answer(panel::rows::CHECK, r01_check(true));
+    p.answer(panel::rows::CHECK, r01_check(false));
+    drop(p);
+    let menu = std::fs::read(dir.join("menu.json")).unwrap();
+    let kept = dir.join("session/research/files").join(sha256_hex(&menu));
+    std::fs::remove_file(&kept).unwrap();
+
+    let mut p = DiskPanel::open(&dir, true, Grant::new());
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+    let rows = items(at(&runs, &["rows"]));
+    assert_eq!(rows.len(), 2, "both occurrences stay");
+    let restored = items(at(p.host.restored(), &["runs"]));
+    let lost: Vec<Option<&str>> = restored.iter().map(|run| run.get("lost_claim").and_then(Json::as_text)).collect();
+    assert_eq!(lost, [Some(R01_GROUP), None]);
+    assert!(rows.iter().all(|row| at(row, &["group"]) == &Json::Null));
+    let (_, claims) = p.answer(panel::rows::CLAIMS, obj(&[("group", t(R01_GROUP))]));
+    assert_eq!(at(&items(at(&claims, &["rows"]))[0], &["latest_check"]), &Json::Null);
+    drop(p);
+
+    std::fs::write(&kept, menu).unwrap();
+    let mut p = DiskPanel::open(&dir, true, Grant::new());
+    let (_, runs) = p.answer(panel::rows::RUNS, obj(&[]));
+    assert_eq!(at(&items(at(&runs, &["rows"]))[0], &["group"]), &t(R01_GROUP), "with the file the claim is back");
+}
+
+/// P8-20: a saved file that is damaged, or does not read just now, is not absent. The import is refused with its name,
+/// and every byte stays.
+#[test]
+fn audit_p8_20_a_damaged_saved_file_is_never_replaced() {
+    let dir = scratch("p8-20");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    p.answer(panel::rows::CHECK, r01_check(false));
     let saved = dir.join("session/research");
-    let left: Vec<String> = files_below(&saved).into_iter().filter(|name| !name.ends_with(".json")).collect();
-    assert_eq!(left, Vec::<String>::new());
+    let whole = contents(&saved);
+    let name_of = |path: &str| format!("files/{}", sha256_hex(&std::fs::read(repo().join(path)).unwrap()));
+    let refused = |p: &mut DiskPanel, name: &str| {
+        let receipt = invoke(&mut p.shell, &mut p.layer, panel::rows::IMPORT, &four_members()).unwrap();
+        p.host.run_pending(&mut p.layer);
+        let status = p.layer.outcome(&receipt.command, &receipt.request).unwrap().status;
+        let Status::Failed(error) = status else { panic!("{name} was replaced: {status:?}") };
+        assert_eq!(error.code, code::PERSISTENCE_FORMAT);
+        assert!(error.detail.contains(name), "{}", error.detail);
+    };
+
+    let r01 = saved.join(name_of(R01));
+    let bytes = std::fs::read(&r01).unwrap();
+    std::fs::write(&r01, b"damaged").unwrap();
+    let before = contents(&saved);
+    refused(&mut p, &name_of(R01));
+    assert!(contents(&saved) == before);
+    std::fs::write(&r01, bytes).unwrap();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let alone = std::fs::OpenOptions::new().read(true).share_mode(0).open(saved.join(name_of(JAMS))).unwrap();
+        refused(&mut p, &name_of(JAMS));
+        drop(alone);
+    }
+    assert!(contents(&saved) == whole);
+    p.answer(panel::rows::IMPORT, four_members());
+}
+
+/// P8-21: the journal names a saved file only once that name is durable, and an index lists it only then. When a
+/// barrier fails, the job fails and the session's folder is as it was.
+#[test]
+fn audit_p8_21_names_are_durable_before_anything_refers_to_them() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let dir = scratch("p8-21");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    let session = dir.join("session");
+    let saved = session.join("research");
+    let start = contents(&session);
+    let journal = std::fs::read(session.join("journal")).unwrap();
+    for (row, args) in [(panel::rows::CHECK, r01_check(false)), (panel::rows::IMPORT, four_members())] {
+        let before = contents(&session);
+        let mut fail_at = 0;
+        loop {
+            // What each barrier found: its folder's names, the index and the journal.
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let (log, on) = (seen.clone(), session.clone());
+            files::watch_barrier(Some(Box::new(move |folder| {
+                let index = std::fs::read(on.join("research/imports.json")).ok();
+                let journal = std::fs::read(on.join("journal")).unwrap();
+                log.borrow_mut().push((folder.to_owned(), contents(folder), index, journal));
+                if log.borrow().len() == fail_at + 1 {
+                    Err(std::io::Error::other("no barrier"))
+                } else {
+                    Ok(())
+                }
+            })));
+            let receipt = invoke(&mut p.shell, &mut p.layer, row, &args).unwrap();
+            p.host.run_pending(&mut p.layer);
+            files::watch_barrier(None);
+            let status = p.layer.outcome(&receipt.command, &receipt.request).unwrap().status;
+            if seen.borrow().len() > fail_at {
+                assert!(matches!(status, Status::Failed(_)), "{row}, barrier {fail_at}: {status:?}");
+                assert!(contents(&session) == before, "{row}, barrier {fail_at}");
+                fail_at += 1;
+                continue;
+            }
+            assert!(matches!(status, Status::Completed(_)), "{row}: {status:?}");
+            let after = contents(&session);
+            let index = after[&saved.join("imports.json")].clone();
+            for (path, bytes) in after.iter().filter(|(path, _)| path.starts_with(&saved)) {
+                if before.get(path) == Some(bytes) {
+                    continue;
+                }
+                type Seen = (PathBuf, BTreeMap<PathBuf, Option<Vec<u8>>>, Option<Vec<u8>>, Vec<u8>);
+                let safe = |(folder, found, listed, written): &Seen| {
+                    path.parent() == Some(folder)
+                        && found.get(path) == Some(bytes)
+                        && Some(written) == before[&session.join("journal")].as_ref()
+                        && (path.extension().is_some() || row != panel::rows::IMPORT || *listed != index)
+                };
+                assert!(seen.borrow().iter().any(safe), "{row}: {path:?} had no barrier in time");
+            }
+            break;
+        }
+        assert!(fail_at > 1, "{row}: {fail_at} barriers");
+    }
+    assert!(start.len() < contents(&session).len() && std::fs::read(session.join("journal")).unwrap() != journal);
+}
+
+/// P8-23: an import that repeats another counts once, before a reopen as after it; and when the repetition fails, the
+/// first one stays.
+#[test]
+fn audit_p8_23_a_repeated_import_counts_once() {
+    let dir = scratch("p8-23");
+    let mut p = DiskPanel::open(&dir, false, make_grant(&dir, false));
+    p.answer(panel::rows::IMPORT, four_members());
+    let once = archived(&mut p);
+    assert!(!once.is_empty());
+    let research = p.host.research();
+    p.answer(panel::rows::IMPORT, four_members());
+    assert_eq!(archived(&mut p), once);
+
+    files::watch_barrier(Some(Box::new(|_| Err(std::io::Error::other("no barrier")))));
+    p.failed(panel::rows::IMPORT, four_members());
+    files::watch_barrier(None);
+    assert_eq!((archived(&mut p), p.host.research()), (once.clone(), research));
+    drop(p);
+    let mut p = DiskPanel::open(&dir, true, Grant::new());
+    assert_eq!(archived(&mut p), once);
 }

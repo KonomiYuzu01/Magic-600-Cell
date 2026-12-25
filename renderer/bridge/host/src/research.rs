@@ -7,7 +7,9 @@
 //! - [`panel::Host::serve`]'s profile check (`Profile::Research`) is not relaxed: reopening a solving session folder
 //!   here is refused with `LG3:capability.grant_mismatch`, and so is a folder inside another session's. The solver's
 //!   session refuses a research one the same way ([`check_solving`]).
-//! - An opening writes to disk only once everything else is done and no cancel can win any more ([`Held`]).
+//! - A new session of either kind takes its folder before anything slow and gives it back if nothing comes of it
+//!   ([`Reserved`]). An opening writes its session only once everything else is done and no cancel can win any more
+//!   ([`Held`]).
 //! - The eleven built rows ([`panel::ROWS`]) run off the frame thread as jobs with cooperative cancellation; earlier
 //!   valid results stay until a newer run completes. Each answer carries its command revision and research-data
 //!   digest, and is marked stale whenever either moves. Rows that are not built say so plainly; solving and Jumble
@@ -33,10 +35,10 @@ use c600_command::{
     JOB_STOP_ROW,
 };
 use c600_kernel::json::{self, Value};
-use c600_research::panel::{self, files, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS};
+use c600_research::panel::files::{self, Made};
+use c600_research::panel::{self, Grant, Host, Loaded, Read, ANSWERS, D2, H08_ROWS, ROWS};
 use c600_research::Cancel;
 use c600_session::disk::{Disk, FsDisk, LOCK};
-use c600_session::documents::{Files, FsFiles};
 use c600_session::persist::codec::Json as Fp5;
 use c600_session::JournalStore;
 
@@ -44,11 +46,12 @@ use crate::results::{JobRow, Refusal, ResultRow, M6H_JOB_RESEARCH, RESULTS, RESU
 use crate::{lifecycle, utf8, with_host, Failure, ShellHost, M6H_E_HOST, M6H_E_INVALID_ARGUMENT, M6H_E_SESSION};
 
 const RESEARCH_SUBDIR: &str = "research";
-/// The research folder's file that names the session; no other session has one.
-const MARKER: &str = "session";
+/// The file that names a research session; no other session has one.
+const MARKER: &str = "research/session";
 const JOURNAL: &str = "journal";
 const WORKER_STOPPED: &str = "m6h:research.worker_stopped";
 const JOB_NOT_LIVE: &str = "m6h:job.not_live";
+const JOB_PUBLISHING: &str = "m6h:job.publishing";
 const TOO_LATE: &str = "m6h:job.too_late";
 const GRANT_MISMATCH: &str = "LG3:capability.grant_mismatch";
 
@@ -63,43 +66,57 @@ fn new_identity() -> Result<String, Failure> {
     Ok(format!("research-{}", &lifecycle::id()?[..32]))
 }
 
-/// Check the checksum and profile of the very first frame while holding the lock
-/// that JournalStore::open will retain. No settlement, object load or epoch yet.
-pub(crate) fn checked_session(disk: &mut dyn Disk, expected: Profile) -> Result<String, Failure> {
-    let invalid = || (M6H_E_SESSION, "invalid command session first frame".to_owned());
-    disk.lock().map_err(|e| match e.kind() {
-        io::ErrorKind::WouldBlock => (M6H_E_SESSION, format!("{}: {e}", c600_session::code::SESSION_LOCKED)),
-        _ => (M6H_E_SESSION, e.to_string()),
-    })?;
-    let bytes = disk.read(JOURNAL).map_err(|e| (M6H_E_SESSION, e.to_string()))?.ok_or_else(invalid)?;
-    let n = u32::from_le_bytes(bytes.get(..4).ok_or_else(invalid)?.try_into().unwrap()) as usize;
-    let end = n.checked_add(8 + 32).ok_or_else(invalid)?;
-    let scan = c600_session::journal::scan(bytes.get(..end).ok_or_else(invalid)?);
-    let payload = scan.payloads.first().ok_or_else(invalid)?;
-    let first = json::parse(payload).map_err(|_| invalid())?;
+/// The session and the profile that a journal's first frame names, if that frame is whole.
+fn first_frame(journal: &[u8]) -> Option<(String, Profile)> {
+    let n = u32::from_le_bytes(journal.get(..4)?.try_into().ok()?) as usize;
+    let scan = c600_session::journal::scan(journal.get(..n.checked_add(8 + 32)?)?);
+    let payload = scan.payloads.first()?;
+    let first = json::parse(payload).ok()?;
     let text = |key: &str| first.get(key).and_then(Value::as_str);
     if first.canonical().as_bytes() != payload
         || text("record") != Some("command_session")
         || text("format") != Some(c600_session::command_store::FORMAT)
     {
-        return Err(invalid());
+        return None;
     }
-    let profile = match (first.as_object().ok_or_else(invalid)?.len(), first.get("profile")) {
+    let profile = match (first.as_object()?.len(), first.get("profile")) {
         (7, None) => Profile::Solving,
-        (8, Some(v)) => Profile::from_name(v.as_str().ok_or_else(invalid)?).ok_or_else(invalid)?,
-        _ => return Err(invalid()),
+        (8, Some(v)) => Profile::from_name(v.as_str()?)?,
+        _ => return None,
     };
-    if profile != expected {
-        return Err((M6H_E_HOST, format!("{GRANT_MISMATCH}: the session has another profile")));
-    }
-    Ok(text("session").ok_or_else(invalid)?.to_owned())
+    Some((text("session")?.to_owned(), profile))
 }
 
-/// Refuses a folder for the solver's session that lies inside a research session's, at any depth.
+/// Check the checksum and profile of the very first frame while holding the lock
+/// that JournalStore::open will retain. No settlement, object load or epoch yet.
+pub(crate) fn checked_session(disk: &mut dyn Disk, expected: Profile) -> Result<String, Failure> {
+    disk.lock().map_err(|e| match e.kind() {
+        io::ErrorKind::WouldBlock => (M6H_E_SESSION, format!("{}: {e}", c600_session::code::SESSION_LOCKED)),
+        _ => (M6H_E_SESSION, e.to_string()),
+    })?;
+    let journal = disk.read(JOURNAL).map_err(|e| (M6H_E_SESSION, e.to_string()))?.unwrap_or_default();
+    match first_frame(&journal) {
+        None => Err((M6H_E_SESSION, "invalid command session first frame".to_owned())),
+        Some((session, profile)) if profile == expected => Ok(session),
+        Some(_) => Err((M6H_E_HOST, format!("{GRANT_MISMATCH}: the session has another profile"))),
+    }
+}
+
+/// Refuses a folder for the solver's session that lies inside a research session's, at any depth, or inside one that
+/// does not tell what it is.
 pub(crate) fn outside_research(folder: &Path) -> Result<(), String> {
-    let around = files::enclosing_sessions(folder).map_err(|e| format!("the session folder: {e}"))?;
-    if around.iter().any(|dir| dir.join(RESEARCH_SUBDIR).join(MARKER).exists()) {
-        return Err(format!("{GRANT_MISMATCH}: the folder lies inside a research session's folder"));
+    for dir in files::enclosing_sessions(folder).map_err(|e| format!("the session folder: {e}"))? {
+        let first = std::fs::read(dir.join(JOURNAL)).ok().and_then(|journal| first_frame(&journal));
+        let kind = match first.map(|(_, profile)| profile) {
+            _ if dir.join(MARKER).exists() => "a research session's folder",
+            Some(Profile::Research) => "a research session's folder",
+            // Without a lock and objects, a file that is only called journal is no session.
+            None if dir.join(LOCK).exists() || dir.join("objects").exists() => {
+                "a session's folder whose journal does not say which kind it is"
+            }
+            _ => continue,
+        };
+        return Err(format!("{GRANT_MISMATCH}: the folder lies inside {kind}"));
     }
     Ok(())
 }
@@ -109,16 +126,57 @@ pub(crate) fn check_solving(disk: &mut dyn Disk) -> Result<(), String> {
     checked_session(disk, Profile::Solving).map(drop).map_err(|(_, why)| format!("the journal: {why}"))
 }
 
-/// Whether a research session may open in `folder`: not inside another session's, and a new one only where nothing is.
-fn check_place(folder: &Path, fresh: bool) -> Result<(), Failure> {
-    let failed = |e: io::Error| (M6H_E_SESSION, e.to_string());
+/// Refuses a folder for a research session that lies inside another session's.
+fn check_place(folder: &Path) -> Result<(), Failure> {
     if !files::enclosing_sessions(folder).map_err(failed)?.is_empty() {
         return Err((M6H_E_HOST, format!("{GRANT_MISMATCH}: the folder lies inside another session's folder")));
     }
-    if fresh && folder.exists() && std::fs::read_dir(folder).map_err(failed)?.next().is_some() {
-        return Err((M6H_E_SESSION, "the research session folder is not empty".to_owned()));
-    }
     Ok(())
+}
+
+/// The place of a new session of either kind, taken before anything slow: a folder that was missing or empty, with the
+/// lock that only one opener can make, which the disk holds. Dropping it gives the place back.
+pub(crate) struct Reserved {
+    disk: Box<dyn Disk>,
+    made: Made,
+}
+
+impl Reserved {
+    /// `given` is the disk of a place that the caller already has.
+    pub(crate) fn new(folder: &Path, given: Option<Box<dyn Disk>>) -> io::Result<Reserved> {
+        let mut made = Made::default();
+        if let Some(disk) = given {
+            return Ok(Reserved { disk, made });
+        }
+        let taken = || io::Error::new(io::ErrorKind::AlreadyExists, "the session folder is not empty");
+        let only = |own: usize| match std::fs::read_dir(folder) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            entries => {
+                if entries?.count() > own {
+                    Err(taken())
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        only(0)?;
+        made.folder(folder)?;
+        made.file(&folder.join(LOCK))
+            .map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { taken() } else { e })?;
+        made.folder(&folder.join("objects"))?;
+        let mut disk = Box::new(FsDisk::new(folder)?);
+        disk.lock()?;
+        // Another session that began further down either is seen here, or sees this one before it writes.
+        only(2)?;
+        Ok(Reserved { disk, made })
+    }
+
+    /// The disk for the solver's session, whose first write follows: the last look at the folders above.
+    pub(crate) fn begin(mut self, folder: &Path) -> Result<Box<dyn Disk>, String> {
+        outside_research(folder)?;
+        self.made.keep();
+        Ok(self.disk)
+    }
 }
 
 /// The session's disk while it opens. Until [`Held::commit`] every write stays in memory, so an opening that fails or
@@ -127,30 +185,34 @@ fn check_place(folder: &Path, fresh: bool) -> Result<(), Failure> {
 struct Held(Arc<Mutex<HeldDisk>>);
 
 struct HeldDisk {
-    /// None for a new session until the commit, and after a commit that failed.
+    /// None after a commit that failed. It goes before `made`, since it puts its lock file back when it is dropped.
     disk: Option<Box<dyn Disk>>,
+    /// What a new session has made on disk until its commit; none for an existing one.
+    made: Option<Made>,
     /// The files written so far, whole; none once they are on disk.
     files: Option<BTreeMap<String, Vec<u8>>>,
 }
 
 impl Held {
-    fn new(disk: Option<Box<dyn Disk>>) -> Held {
-        Held(Arc::new(Mutex::new(HeldDisk { disk, files: Some(BTreeMap::new()) })))
+    fn new(disk: Box<dyn Disk>, made: Option<Made>) -> Held {
+        Held(Arc::new(Mutex::new(HeldDisk { disk: Some(disk), made, files: Some(BTreeMap::new()) })))
     }
 
     fn state(&self) -> MutexGuard<'_, HeldDisk> {
         self.0.lock().expect("the held disk")
     }
 
-    /// Writes the held files: the new session `fresh` in `folder`, or an existing one's additions. A failure takes back
-    /// what this call wrote and releases the session's lock.
-    fn commit(&self, folder: &Path, fresh: Option<&str>) -> Result<(), Failure> {
+    /// Writes the held files: a new session's into its place, `folder`, or an existing one's additions. A failure takes
+    /// back what the opening made and releases the session's lock.
+    fn commit(&self, folder: &Path) -> Result<(), Failure> {
         let mut state = self.state();
         let files = state.files.take().unwrap_or_default();
-        let written = match fresh {
-            Some(id) => check_place(folder, true).and_then(|()| state.create(folder, id, &files).map_err(unwritten)),
+        let unwritten = |e| (M6H_E_SESSION, format!("the research session was not written: {e}"));
+        let mut made = state.made.take();
+        let written = check_place(folder).and_then(|()| match &mut made {
+            Some(made) => state.create(folder, made, &files).map(|()| made.keep()).map_err(unwritten),
             None => state.extend(&files).map_err(unwritten),
-        };
+        });
         if written.is_err() {
             state.disk = None;
         }
@@ -158,8 +220,8 @@ impl Held {
     }
 }
 
-fn unwritten(e: io::Error) -> Failure {
-    (M6H_E_SESSION, format!("the research session was not written: {e}"))
+fn failed(e: io::Error) -> Failure {
+    (M6H_E_SESSION, e.to_string())
 }
 
 impl HeldDisk {
@@ -167,39 +229,16 @@ impl HeldDisk {
         self.disk.as_mut().ok_or_else(|| io::ErrorKind::NotConnected.into())
     }
 
-    fn create(&mut self, folder: &Path, id: &str, files: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
-        let data = folder.join(RESEARCH_SUBDIR);
-        let mut dirs = vec![folder.join("objects")];
-        dirs.extend(data.ancestors().take_while(|dir| !dir.exists()).map(Path::to_owned));
-        let mut own = Vec::new();
-        let written = (|| {
-            let disk = self.disk.insert(Box::new(FsDisk::new(folder)?));
-            disk.lock()?;
-            if disk.read(JOURNAL)?.is_some() {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            // The folder is this session's from here on.
-            own.extend(files.keys().map(|name| folder.join(name)));
-            own.extend([folder.join(LOCK), data.join(MARKER), data.join(format!("{MARKER}.partial"))]);
-            FsFiles::new(&data).write(MARKER, id.as_bytes()).map_err(|e| io::Error::other(e.detail))?;
-            // Backwards, so that the journal comes after the objects it names.
-            for (name, bytes) in files.iter().rev() {
-                disk.create(name, bytes)?;
-                disk.sync(name)?;
-            }
-            Ok(())
-        })();
-        if written.is_err() {
-            // The disk goes first: it puts its lock file back when it is dropped.
-            self.disk = None;
-            for file in own {
-                let _ = std::fs::remove_file(file);
-            }
-            for dir in dirs {
-                let _ = std::fs::remove_dir(dir);
-            }
+    fn create(&mut self, folder: &Path, made: &mut Made, files: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
+        made.folder(&folder.join(RESEARCH_SUBDIR))?;
+        let disk = self.real()?;
+        // Backwards, so that the journal comes after the marker and the objects it names.
+        for (name, bytes) in files.iter().rev() {
+            made.file(&folder.join(name))?;
+            disk.create(name, bytes)?;
+            disk.sync(name)?;
         }
-        written
+        Ok(())
     }
 
     fn extend(&mut self, files: &BTreeMap<String, Vec<u8>>) -> io::Result<()> {
@@ -240,7 +279,7 @@ impl Disk for Held {
         if let Some(bytes) = state.files.as_ref().and_then(|files| files.get(name)) {
             return Ok(Some(bytes.clone()));
         }
-        state.disk.as_mut().map_or(Ok(None), |disk| disk.read(name))
+        state.real()?.read(name)
     }
     fn append(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
         if self.state().files.is_none() {
@@ -276,14 +315,14 @@ impl Disk for Held {
         state.real()?.sync(name)
     }
     fn lock(&mut self) -> io::Result<()> {
-        self.state().disk.as_mut().map_or(Ok(()), |disk| disk.lock())
+        self.state().real()?.lock()
     }
 }
 
 const WAITING: u8 = 0;
 const RUNNING: u8 = 1;
 const CANCELLED: u8 = 2;
-/// Its result is being published, or was.
+/// Its result is being published, or was: until the worker reports, that can still fail.
 const PUBLISHING: u8 = 3;
 /// It ended with nothing published.
 const FAILED: u8 = 4;
@@ -350,36 +389,33 @@ enum Snapshot {
 
 type Ready = (Opened, Host<'static>, Shell);
 
-/// Prepares the session and writes nothing: the caller commits the disk it gets back, for a new session with its name.
+/// Prepares the session and writes nothing but a new one's empty place: the caller commits the disk it gets back.
 fn load(
     assets: &Path,
     cache: &OnceLock<Loaded>,
     folder: &Path,
     reopen: bool,
     ticket: &Ticket,
-) -> Result<(Ready, Held, Option<String>), Failure> {
+) -> Result<(Ready, Held), Failure> {
     let cancelled = || (M6H_E_HOST, cmd_code::BY_USER.to_owned());
     let check = || if ticket.stop.is_cancelled() { Err(cancelled()) } else { Ok(()) };
     check()?;
-    check_place(folder, !reopen)?;
-    let data = folder.join(RESEARCH_SUBDIR);
-    let (mut disk, fresh) = if reopen {
+    check_place(folder)?;
+    let (disk, id) = if reopen {
         if !folder.join("objects").is_dir() || !folder.join("journal").is_file() || !folder.join("lock").is_file() {
             return Err((M6H_E_SESSION, "incomplete research session folder".to_owned()));
         }
-        (Held::new(Some(Box::new(FsDisk::new(folder).map_err(|e| (M6H_E_SESSION, e.to_string()))?))), None)
-    } else {
-        (Held::new(None), Some(new_identity()?))
-    };
-    let id = match &fresh {
-        Some(id) => id.clone(),
-        None => {
-            let id = checked_session(&mut disk, Profile::Research)?;
-            if FsFiles::new(&data).read(MARKER).ok().as_deref() != Some(id.as_bytes()) {
-                return Err((M6H_E_SESSION, "research session identity missing or inconsistent".into()));
-            }
-            id
+        let mut disk = Held::new(Box::new(FsDisk::new(folder).map_err(failed)?), None);
+        let id = checked_session(&mut disk, Profile::Research)?;
+        if disk.read(MARKER).ok().flatten().as_deref() != Some(id.as_bytes()) {
+            return Err((M6H_E_SESSION, "research session identity missing or inconsistent".into()));
         }
+        (disk, id)
+    } else {
+        let Reserved { disk, made } = Reserved::new(folder, None).map_err(failed)?;
+        let (mut disk, id) = (Held::new(disk, Some(made)), new_identity()?);
+        disk.create(MARKER, id.as_bytes()).map_err(failed)?;
+        (disk, id)
     };
     check()?;
     let loaded = match cache.get() {
@@ -421,7 +457,7 @@ fn load(
     let mut host = Host::owned(loaded, Grant::new());
     host.serve(&mut layer).map_err(|e| (M6H_E_HOST, format!("{}: {}", e.code, e.detail)))?;
     host.set_stopper(ticket.stop.clone());
-    host.restore(&layer, &data);
+    host.restore(&layer, &folder.join(RESEARCH_SUBDIR));
     check()?;
     let opened = Opened {
         revision: layer.revision().clone(),
@@ -430,7 +466,7 @@ fn load(
         layer: Arc::new(Mutex::new(layer)),
         shell: Shell::new(secret.clone(), &id),
     };
-    Ok(((opened, host, Shell::new(secret, &format!("{id}-stop"))), disk, fresh))
+    Ok(((opened, host, Shell::new(secret, &format!("{id}-stop"))), disk))
 }
 
 // Windows stable Rust does not expose link count on Metadata. Keep the native
@@ -615,8 +651,8 @@ impl Session {
                 if !ticket.publish(result.is_ok()) {
                     return;
                 }
-                let result = result.and_then(|(ready, disk, fresh)| {
-                    disk.commit(&folder, fresh.as_deref()).inspect_err(|_| ticket.fail())?;
+                let result = result.and_then(|(ready, disk)| {
+                    disk.commit(&folder).inspect_err(|_| ticket.fail())?;
                     Ok(ready)
                 });
                 let (opened, mut host, mut control) = match result {
@@ -807,8 +843,10 @@ impl Session {
             // the receipt, after job.stop releases the command lane for a retry.
             self.refresh();
             Ok(())
-        } else if ticket.is_some_and(|ticket| ticket.phase() == PUBLISHING) || self.published.contains(&id) {
-            Err(Refusal::new(TOO_LATE, "the research job has already reached publication"))
+        } else if self.published.contains(&id) {
+            Err(Refusal::new(TOO_LATE, "the research job has published its result"))
+        } else if ticket.is_some_and(|ticket| ticket.phase() == PUBLISHING) {
+            Err(Refusal::new(JOB_PUBLISHING, "the research job is being published; its outcome follows"))
         } else {
             Err(Refusal::new(JOB_NOT_LIVE, format!("the research job {id} is not live")))
         }
@@ -1380,27 +1418,38 @@ mod tests {
         let dir = scratch("new");
         let empty = dir.join("empty");
         std::fs::create_dir(&empty).unwrap();
+        let open = |folder: &Path| {
+            let Reserved { disk, made } = Reserved::new(folder, None)?;
+            let mut held = Held::new(disk, Some(made));
+            held.create(MARKER, b"id")?;
+            io::Result::Ok(held)
+        };
         for folder in [empty.clone(), dir.join("missing/deeper")] {
-            let mut held = Held::new(None);
+            // One that is cancelled before its commit.
+            drop(open(&folder).unwrap());
+            assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
+            assert!(!dir.join("missing").exists());
+
+            let mut held = open(&folder).unwrap();
             held.append(JOURNAL, b"first").unwrap();
             held.create("objects/aa", b"state").unwrap();
             // It is written after the journal, and its folder does not exist.
             held.create("a/b", b"").unwrap();
-            assert!(held.commit(&folder, Some("id")).is_err());
+            assert!(held.commit(&folder).is_err());
             assert!(held.append(JOURNAL, b"more").is_err(), "a failed session takes no write");
             assert_eq!(std::fs::read_dir(&empty).unwrap().count(), 0);
             assert!(!dir.join("missing").exists());
 
-            let mut held = Held::new(None);
+            let mut held = open(&folder).unwrap();
             held.append(JOURNAL, b"first").unwrap();
             held.create("objects/aa", b"state").unwrap();
             assert!(!folder.join(JOURNAL).exists());
-            held.commit(&folder, Some("id")).unwrap();
+            held.commit(&folder).unwrap();
             held.append(JOURNAL, b" second").unwrap();
             assert_eq!(std::fs::read(folder.join(JOURNAL)).unwrap(), b"first second");
             assert_eq!(std::fs::read(folder.join("research/session")).unwrap(), b"id");
             // Another opening finds it there and takes nothing of it away.
-            assert!(Held::new(None).commit(&folder, Some("other")).is_err());
+            assert!(open(&folder).is_err());
             assert_eq!(std::fs::read(folder.join("research/session")).unwrap(), b"id");
             drop(held);
             for file in ["journal", "lock", "objects/aa", "research/session"] {
@@ -1413,9 +1462,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Its first sync fails, after the bytes were written.
-    struct FirstSyncFails(FsDisk, bool);
-    impl Disk for FirstSyncFails {
+    type OnSync = Box<dyn FnMut(&str) -> io::Result<()> + Send>;
+    /// Tells its function of every sync, after the bytes were written, and fails when that does.
+    struct Watched(FsDisk, OnSync);
+    impl Disk for Watched {
         fn read(&mut self, name: &str) -> io::Result<Option<Vec<u8>>> {
             self.0.read(name)
         }
@@ -1429,9 +1479,7 @@ mod tests {
             self.0.truncate(name, len)
         }
         fn sync(&mut self, name: &str) -> io::Result<()> {
-            if std::mem::replace(&mut self.1, false) {
-                return Err(io::Error::other("no sync"));
-            }
+            (self.1)(name)?;
             self.0.sync(name)
         }
         fn lock(&mut self) -> io::Result<()> {
@@ -1446,17 +1494,127 @@ mod tests {
         let mut disk = FsDisk::new(&dir).unwrap();
         disk.lock().unwrap();
         disk.create(JOURNAL, b"whole torn").unwrap();
-        let mut held = Held::new(Some(Box::new(FirstSyncFails(disk, true))));
+        let mut first = true;
+        let fails = move |_: &str| if std::mem::take(&mut first) { Err(io::Error::other("no sync")) } else { Ok(()) };
+        let mut held = Held::new(Box::new(Watched(disk, Box::new(fails))), None);
         held.truncate(JOURNAL, 6).unwrap();
         held.append(JOURNAL, b"epoch").unwrap();
         assert_eq!(held.read(JOURNAL).unwrap().unwrap(), b"whole epoch");
         assert_eq!(std::fs::read(dir.join(JOURNAL)).unwrap(), b"whole torn");
-        assert!(held.commit(&dir, None).is_err());
+        assert!(held.commit(&dir).is_err());
         assert_eq!(std::fs::read(dir.join(JOURNAL)).unwrap(), b"whole torn");
         // The lock is free again although the held disk still lives.
         let mut disk = FsDisk::new(&dir).unwrap();
         disk.lock().unwrap();
         drop(disk);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P8-18: a cancel that comes while a job is being published is told just that, and never that it is too late: the
+    /// publication can still fail, as this one does.
+    #[test]
+    fn a_cancel_during_a_publication_is_not_told_its_outcome() {
+        let dir = scratch("publishing");
+        let mut disk = FsDisk::new(&dir).unwrap();
+        disk.create(JOURNAL, b"old").unwrap();
+        let (began, begun) = channel();
+        let (go, wait) = channel::<()>();
+        let fails = move |_: &str| {
+            let _ = began.send(());
+            let _ = wait.recv();
+            Err(io::Error::other("no sync"))
+        };
+        let mut held = Held::new(Box::new(Watched(disk, Box::new(fails))), None);
+        held.append(JOURNAL, b" new").unwrap();
+
+        let mut session = Session::start(PathBuf::new(), Arc::default(), dir.join("none"), true, None).unwrap();
+        let ticket = Ticket::new(7);
+        let row = JobRow {
+            owner: M6H_JOB_RESEARCH,
+            job: 7,
+            command: String::new(),
+            request: String::new(),
+            row: None,
+            running: true,
+        };
+        session.live.insert(7, Job { ticket: ticket.clone(), row });
+        assert!(ticket.start() && ticket.publish(true));
+        let folder = dir.clone();
+        let commit = std::thread::spawn(move || held.commit(&folder).inspect_err(|_| ticket.fail()).is_err());
+        begun.recv().unwrap();
+        assert_eq!(session.cancel(7).unwrap_err().code, "m6h:job.publishing");
+        drop(go);
+        assert!(commit.join().unwrap());
+        assert_eq!(session.cancel(7).unwrap_err().code, JOB_NOT_LIVE);
+        assert_eq!(std::fs::read(dir.join(JOURNAL)).unwrap(), b"old");
+        drop(session);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P8-17: of two openers of one new folder the first gets it. The second, which comes while the first has its place
+    /// and has written nothing yet, is refused and takes nothing of it away; the first session is whole and reopens.
+    #[test]
+    fn one_of_two_openers_gets_a_new_folder() {
+        let dir = scratch("two");
+        let folder = dir.join("above/session");
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3).unwrap().join("assets");
+        let cache = OnceLock::new();
+        let open = |reopen: bool| {
+            let ticket = Ticket::new(1);
+            assert!(ticket.start());
+            load(&assets, &cache, &folder, reopen, &ticket)
+        };
+        let (ready, held) = open(false).unwrap();
+        assert!(open(false).is_err());
+        assert!(Reserved::new(&folder, None).is_err());
+        assert!(folder.join("objects").is_dir() && folder.join(LOCK).is_file() && !folder.join(JOURNAL).exists());
+        held.commit(&folder).unwrap();
+        drop((ready, held));
+        assert!(open(false).is_err());
+        drop(open(true).unwrap());
+
+        // Two that come at the same moment.
+        for round in 0..20 {
+            let folder = dir.join(format!("race-{round}"));
+            let gate = std::sync::Barrier::new(2);
+            let one = || {
+                gate.wait();
+                let place = Reserved::new(&folder, None);
+                gate.wait();
+                place.is_ok()
+            };
+            let won = std::thread::scope(|scope| {
+                let (a, b) = (scope.spawn(one), scope.spawn(one));
+                (a.join().unwrap(), b.join().unwrap())
+            });
+            assert!(won.0 != won.1, "{won:?}");
+            // At most the empty folder stays, when one of them made it and the other had the lock.
+            let left = std::fs::read_dir(&folder).map_or(0, |entries| entries.count());
+            assert_eq!(left, 0, "both gave back what they made");
+            drop(Reserved::new(&folder, None).expect("the place is free again"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P8-21: the marker is written like everything else in the folder, durably and before the journal.
+    #[test]
+    fn a_new_sessions_marker_is_durable_before_its_journal() {
+        let dir = scratch("marker");
+        let folder = dir.join("session");
+        let Reserved { disk, made } = Reserved::new(&folder, None).unwrap();
+        drop(disk);
+        let synced = Arc::new(Mutex::new(Vec::new()));
+        let log = synced.clone();
+        let watch = move |name: &str| {
+            log.lock().unwrap().push(name.to_owned());
+            Ok(())
+        };
+        let mut held = Held::new(Box::new(Watched(FsDisk::new(&folder).unwrap(), Box::new(watch))), Some(made));
+        for name in [JOURNAL, "objects/aa", MARKER] {
+            held.create(name, b"bytes").unwrap();
+        }
+        held.commit(&folder).unwrap();
+        assert_eq!(*synced.lock().unwrap(), [MARKER, "objects/aa", JOURNAL]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

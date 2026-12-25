@@ -1160,7 +1160,9 @@ fn p8_04_export_and_cancel_have_one_winner() {
         assert_eq!(field(&run.research_status(), "live_jobs"), int(0));
         assert!(!path.exists());
     } else {
-        assert_eq!(field(&why, "code"), string("m6h:job.too_late"));
+        // While it was being published nobody could say so yet; the outcome does.
+        let code = field(&why, "code");
+        assert!([string("m6h:job.publishing"), string("m6h:job.too_late")].contains(&code), "{code:?}");
         assert_eq!(field(&run.settled_row(&receipt), "state"), string("current"));
         assert!(path.exists());
     }

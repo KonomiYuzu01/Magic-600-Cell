@@ -21,7 +21,7 @@ use c600_session::persist::codec::{canonical, Json};
 use c600_session::persist::record::identity_json;
 use c600_session::persist::run::{codes as run_codes, Record, Reproduction};
 
-use super::files::saved::{self, Lost, Part, Saved};
+use super::files::saved::{self, Lost, Parts, Saved};
 use super::files::{checkpoint, Grant};
 use super::rows::{self, MODULE, ROWS};
 use super::wire::{
@@ -420,7 +420,7 @@ impl<'a> Host<'a> {
             done = Err(Error::new(code::NOT_GRANTED, "research grant changed before publication"));
         }
         let mut staged = None;
-        let mut parts = Vec::new();
+        let mut parts = Parts::default();
         if let Ok(result) = &mut done {
             let prepare = (|| {
                 checkpoint(&self.cancel)?;
@@ -447,7 +447,7 @@ impl<'a> Host<'a> {
                     }
                 }
                 if let (Some(export), Some(bytes)) = (&pending.export, &pending.bytes) {
-                    staged = Some(self.grant.stage(&export.destination, bytes, &self.cancel)?);
+                    staged = Some(self.grant.stage(&export.destination, bytes, &self.cancel, &mut parts.made)?);
                 }
                 Ok::<_, Error>(())
             })();
@@ -463,7 +463,9 @@ impl<'a> Host<'a> {
             self.set_stopper(Cancel::new());
             return layer.finish_program_job_with(job.job, Err(Error::new(code::BY_USER, "research job stopped")));
         }
-        let marks = (self.imports.len(), self.runs.len(), self.reproductions.len(), self.exports.len());
+        let marks = (self.runs.len(), self.reproductions.len(), self.exports.len());
+        // Whether an import was added, and the same one from before that it took the place of, as in the saved list.
+        let mut imported = None;
         if let Some(export) = pending.export {
             if done.is_ok() || export.result.is_err() {
                 self.exports.push(export);
@@ -479,6 +481,8 @@ impl<'a> Host<'a> {
                 self.reproductions.push(entry);
             }
             if let Some(entry) = pending.import {
+                let same = self.imports.iter().position(|import| import.entry == entry.entry);
+                imported = Some(same.map(|at| (at, self.imports.remove(at))));
                 self.imports.push(entry);
             }
             research = self.research();
@@ -496,20 +500,27 @@ impl<'a> Host<'a> {
             let output = JobOutput { value: kernel_value!(value)?, views: Vec::new(), records };
             kept = Some((value, output.digest()));
             if let Some(file) = staged {
-                file.publish()?;
+                file.publish(&mut parts.made)?;
             }
-            if let Some(saved) = &mut self.saved {
-                saved.publish(&mut parts, self.imports.get(marks.0).map(|import| &import.entry))?;
+            if let Some(saved) = &self.saved {
+                let import = self.imports.last().filter(|_| imported.is_some());
+                saved.publish(&mut parts, import.map(|import| &import.entry))?;
             }
             Ok(output)
         });
         let receipt = layer.finish_program_job_with(job.job, output);
         // A record whose fate is unknown may be in the journal, and then it names these files.
         if matches!(receipt.as_ref().map(|r| &r.status), Some(Status::Completed(_) | Status::UnknownOutcome)) {
-            parts.iter_mut().for_each(Part::keep);
+            match &mut self.saved {
+                Some(saved) => {
+                    let import = self.imports.last().filter(|_| imported.is_some());
+                    saved.keep(&mut parts, import.map(|import| &import.entry));
+                }
+                None => parts.made.keep(),
+            }
         }
         if let (Some(Status::Completed(_)), Some((value, digest))) = (receipt.as_ref().map(|r| &r.status), kept) {
-            if self.runs.len() > marks.1 {
+            if self.runs.len() > marks.0 {
                 self.next_run = self.next_run.saturating_add(1);
             }
             if let Some((sha, live)) = pending.revive {
@@ -529,11 +540,16 @@ impl<'a> Host<'a> {
                 self.answers.remove(&id);
             }
         } else {
-            self.imports.truncate(marks.0);
-            self.runs.truncate(marks.1);
-            self.reproductions.truncate(marks.2);
+            if let Some(same) = imported {
+                self.imports.pop();
+                if let Some((at, import)) = same {
+                    self.imports.insert(at, import);
+                }
+            }
+            self.runs.truncate(marks.0);
+            self.reproductions.truncate(marks.1);
             if self.exports.last().is_some_and(|e| e.result.is_ok()) {
-                self.exports.truncate(marks.3);
+                self.exports.truncate(marks.2);
             }
         }
         receipt
@@ -705,8 +721,8 @@ impl<'a> Host<'a> {
 
     /// The run that a workspace record of an earlier launch holds, with the number it was recorded under and what is not
     /// there ([`Evidence::Recorded`]). The record must be this host's (its provenance block) and its bytes the ones its
-    /// name and its outputs state. An occurrence whose claim group does not stand ([`Host::claim_stands`]) loses that
-    /// claim and nothing else.
+    /// name and its outputs state. An occurrence whose claim group does not stand ([`Host::claim_stands`]), or whose
+    /// run lacks a captured input, loses that claim and nothing else.
     fn recorded(&self, saved: &Saved, sha: &str, value: &RecordValue) -> Result<Vec<RunEntry>, &'static str> {
         if value.provenance.as_bytes() != canonical(&provenance()) {
             return Err(code::PROVENANCE_INCOMPATIBLE);
@@ -747,7 +763,9 @@ impl<'a> Host<'a> {
             previous = *n;
             let (group, lost) = match item.get("group") {
                 Some(Json::Null) => (None, None),
-                Some(Json::Text(group)) if self.claim_stands(saved, group, &record) => (Some(group.clone()), None),
+                Some(Json::Text(group)) if whole && self.claim_stands(saved, group, &record) => {
+                    (Some(group.clone()), None)
+                }
                 Some(Json::Text(group)) => (None, Some(group.clone())),
                 _ => return Err(code::PERSISTENCE_FORMAT),
             };
