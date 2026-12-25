@@ -87,9 +87,11 @@ fn ps1_44_recordings_and_states_are_workspace_records_of_the_session_journal() {
 }
 
 /// Reset, import and checkpoint on the command layer's path (AGENTS.md: reset and import transactional and
-/// recoverable). The layer builds none of `session.reset`, `session.checkpoint.save`, `session.checkpoint.restore`,
-/// `file.log.import` and `file.macro.import`: each is refused with `KN5:input.row_not_built` and writes nothing, so the
-/// journal, and the recordings and states in it, stay byte for byte. A reset that starts a new session needs a disk
+/// recoverable). K2 P2 built `session.reset`: unconfirmed it writes nothing, and confirmed it is one more action of the
+/// same session, which leaves the recordings and states as they are. The layer builds none of
+/// `session.checkpoint.save`, `session.checkpoint.restore`, `file.log.import` and `file.macro.import`: each is refused
+/// with `KN5:input.row_not_built` and writes nothing, so the journal, and the recordings and states in it, stay byte
+/// for byte. A new session needs a disk
 /// with no journal: the old session's disk is refused before anything is written, and a new session on an empty disk
 /// holds no recording and no playback state, so no `actions` map of the old session's action numbers can apply to it.
 #[test]
@@ -98,7 +100,20 @@ fn reset_import_and_checkpoint_leave_the_recorder_as_it_was() {
     let mut f = played(&disk);
     let journal = disk.durable(JOURNAL);
     let held = f.layer.store().recorder().load().unwrap();
-    for row in ["session.reset", "session.checkpoint.save", "session.checkpoint.restore", "file.log.import"] {
+    let reset = |confirm| {
+        let args = [("session", text("s1")), ("confirm", Value::Bool(confirm))];
+        json::object(args)
+    };
+    assert!(f.layer.availability("session.reset").is_ok());
+    let receipt = press(&mut f, "session.reset", reset(false));
+    assert_eq!(receipt.status.code(), Some(code::CONFIRMATION_REQUIRED));
+    assert_eq!(disk.durable(JOURNAL), journal, "an unconfirmed reset wrote nothing");
+    let receipt = press(&mut f, "session.reset", reset(true));
+    // The two writes left the puzzle at Solved, so the reset is a record of the session and no turn.
+    assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
+    assert_eq!(f.layer.store().recorder().load().unwrap(), held, "a reset keeps the recordings and states");
+    let journal = disk.durable(JOURNAL);
+    for row in ["session.checkpoint.save", "session.checkpoint.restore", "file.log.import"] {
         assert_eq!(f.layer.availability(row).unwrap_err().code, code::ROW_NOT_BUILT, "{row}");
         if let Ok(receipt) = f.shell.invoke(&mut f.layer, row, json::object([])) {
             assert!(receipt.status.code().is_some(), "{row}: {:?}", receipt.status);
