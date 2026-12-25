@@ -534,7 +534,8 @@ public sealed class PaletteModel
         if (text.StartsWith('>') || CallLine.Read(text, registry) is not { } call) return null;
         bool begun = Form(call.Command)?.Begun(call.Argument) is { Count: > 0 };
         if (!CallLine.IsForm(text) && !begun && (call.Argument == null || Rows(text).Count > 0)) return null;
-        return "> " + call.Command + (call.Argument == null ? "" : " " + call.Argument);
+        // A recording's name keeps its quotes.
+        return "> " + (call.Argument != null && RecordingCall.Is(call.Command) ? CallLine.Echo(call.Command, call.Argument) : call.Command + (call.Argument == null ? "" : " " + call.Argument));
     }
 
     // The palette's list for the text in its field (ADR-D01.18): a search, or typed mode's rows.
@@ -602,64 +603,40 @@ public sealed class PaletteModel
 // It reads; it never runs a row and never guesses a command from a label.
 public sealed record TypedCall(string Command, string? Argument);
 
-// K2 P3: what recording.play is asked for: a recording by its exact name, and the step to play from, or null to go on where its
-// playback stands. A name may end in a colon and digits, as an older call wrote the step, so the two are never joined:
-//   recording.play("corner");         the recording corner
-//   recording.play("corner",3);       corner, from its step 3
-//   recording.play("corner:3",null);  the recording corner:3
-// A row's handler takes one string. A name that can be nothing else is that string; any other call is a JSON object with the
-// host's own fields. This record writes both and is the one that reads them.
-public sealed record RecordingCall(string Name, long? From)
+// K2 P3: what a row about a recording is asked for. Names are data: a name goes from the typed call to the host as it is
+// written, and the value beside it, the step of recording.play or the target of recording.convert, never joins it:
+//   recording.play("corner",3);           corner, from its step 3
+//   recording.play("corner:3");           the recording corner:3, from where its playback stands
+//   recording.convert("corner","draft");  corner, to a draft
+// A row's handler takes one string. It is the name alone, or the value and the name with Mark before each: what follows the
+// second Mark is the name, whatever it holds.
+public sealed record RecordingCall(string Name, string? Beside = null)
 {
-    public const string Row = "recording.play";
-    public const string NoStep = "a step is a whole number, counted from 0";
-    // Why a single argument that ends in a colon and digits is not run: it may be either.
-    public static string Unclear(string argument)
-    {
-        int cut = argument.LastIndexOf(':');
-        return $"write {new RecordingCall(argument[..cut], Step(argument[(cut + 1)..])).Line} or {new RecordingCall(argument, null).Line}";
-    }
+    public const string Start = "recording.start", Stop = "recording.stop", Play = "recording.play", Convert = "recording.convert";
+    private const char Mark = '\u001f';
 
-    private static bool EndsInStep(string text) => text.LastIndexOf(':') is >= 0 and var cut && cut < text.Length - 1 && text.AsSpan(cut + 1).IndexOfAnyExceptInRange('0', '9') < 0;
-    private static bool IsObject(string text) => text.TrimStart().StartsWith('{');
-    private static long? Step(string text) => long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out long step) ? step : null;
+    public static bool Is(string row) => row is Start or Stop or Play or Convert;
+
+    public string Argument => Beside == null && !Name.StartsWith(Mark) ? Name : $"{Mark}{Beside}{Mark}{Name}";
+
+    public static RecordingCall Of(string argument) => argument.StartsWith(Mark) && argument.IndexOf(Mark, 1) is > 0 and var end
+        ? new RecordingCall(argument.Substring(end + 1), end == 1 ? null : argument.Substring(1, end - 1)) : new RecordingCall(argument);
+
+    // The words of a typed call. The value is one word of the row's own, so an empty one, or one that holds Mark, makes no call.
+    internal static RecordingCall? Of(string row, IReadOnlyList<string> words) => words.Count == 1 ? new RecordingCall(words[0])
+        : words.Count == 2 && row is Play or Convert && words[1].Length > 0 && !words[1].Contains(Mark) ? new RecordingCall(words[0], words[1]) : null;
+
+    // What a receipt says of a row about a recording, or null for any other row.
+    public static RecordingCall? Of(string row, JsonElement args) =>
+        Is(row) && args.TryGetProperty(row == Start ? "name" : "recording", out JsonElement name) && name.ValueKind == JsonValueKind.String
+            ? new RecordingCall(name.GetString()!, args.TryGetProperty(row == Play ? "from" : "target", out JsonElement beside) && beside.ValueKind is JsonValueKind.Number or JsonValueKind.String ? beside.ToString() : null) : null;
+
+    // The step to play from, or null where the value is none.
+    public long? Step => long.TryParse(Beside, NumberStyles.None, CultureInfo.InvariantCulture, out long step) ? step : null;
 
     // The words between the call's brackets, and the call as the console echoes it.
-    public string Words => "\"" + CallLine.Escape(Name) + "\"" + (From is { } step ? "," + step.ToString(CultureInfo.InvariantCulture) : EndsInStep(Name) || IsObject(Name) ? ",null" : "");
-    public string Line => Row + "(" + Words + ");";
-
-    // The row's one argument, which Read takes back. A name goes alone where it reads as itself after a row id too, with no quotes
-    // around it: so not one that looks like a call's brackets, a quoted word or the end of a line.
-    public string Argument => From == null && Bare(Name) ? Name : Object(Name, From);
-    private static bool Bare(string name) => name.Length > 0 && name == name.Trim() && name[0] is not ('(' or '"' or '{') && name[^1] != ';' && !EndsInStep(name);
-    private static string Object(string name, object? from) => JsonSerializer.Serialize(from == null ? (object)new { recording = name } : new { recording = name, from });
-
-    // The argument of a typed call of two words. A second word that is no step stays as it was typed, and Read refuses it.
-    internal static string Typed(string name, string step) => step == "null" ? new RecordingCall(name, null).Argument : Object(name, Step(step) is { } from ? from : step);
-
-    // What an argument asks for, or null and why it is not run.
-    public static RecordingCall? Read(string argument, out string? why)
-    {
-        why = null;
-        if (IsObject(argument))
-        {
-            try
-            {
-                using JsonDocument document = JsonDocument.Parse(argument);
-                JsonElement root = document.RootElement; bool step = root.TryGetProperty("from", out JsonElement from);
-                if (root.TryGetProperty("recording", out JsonElement name) && name.ValueKind == JsonValueKind.String && root.EnumerateObject().Count() == (step ? 2 : 1))
-                {
-                    if (!step) return new RecordingCall(name.GetString()!, null);
-                    if (from.ValueKind == JsonValueKind.Number && from.TryGetInt64(out long at) && at >= 0) return new RecordingCall(name.GetString()!, at);
-                    why = NoStep;
-                    return null;
-                }
-            }
-            catch (JsonException) { }
-        }
-        if (EndsInStep(argument)) { why = Unclear(argument); return null; }
-        return new RecordingCall(argument, null);
-    }
+    public string Words => "\"" + CallLine.Escape(Name) + "\"" + (Beside == null ? "" : Step != null ? "," + Beside : ",\"" + CallLine.Escape(Beside) + "\"");
+    public string Line(string row) => row + "(" + Words + ");";
 }
 
 public static class CallLine
@@ -681,16 +658,16 @@ public static class CallLine
         if (!registry.Commands.TryGetValue(head, out ChromeCommand? command)) return null;
         string rest = line.Substring(end).Trim();
         if (rest.Length == 0) return new TypedCall(head, null);
-        IReadOnlyList<string>? parts;
+        IReadOnlyList<string>? parts; bool named = RecordingCall.Is(head);
         if (rest[0] == '(')
         {
             if (rest[^1] != ')') return null;
             parts = Split(rest.Substring(1, rest.Length - 2), ',', int.MaxValue);
         }
-        else parts = Split(rest, ' ', BareWords(command));
+        // A recording's name without quotes is all that is left of the line.
+        else parts = named ? rest[0] == '"' ? Split(rest, ' ', int.MaxValue) : new[] { rest } : Split(rest, ' ', BareWords(command));
         if (parts == null) return null;
-        if (head == RecordingCall.Row && parts.Count > 1) return parts.Count == 2 ? new TypedCall(head, RecordingCall.Typed(parts[0], parts[1])) : null;
-        if (head == RecordingCall.Row && parts.Count == 1 && RecordingCall.Read(parts[0], out _) is { } played) return new TypedCall(head, played.Argument);
+        if (named && parts.Count > 0) return RecordingCall.Of(head, parts) is { } asked ? new TypedCall(head, asked.Argument) : null;
         return new TypedCall(head, parts.Count == 0 ? null : string.Join(Join, parts));
     }
 
@@ -698,11 +675,11 @@ public static class CallLine
     public static string Echo(string command, string? argument)
     {
         if (argument == null) return command + "();";
-        return command == RecordingCall.Row && RecordingCall.Read(argument, out _) is { } call ? call.Line : command + "(\"" + Escape(argument) + "\");";
+        return RecordingCall.Is(command) ? RecordingCall.Of(argument).Line(command) : command + "(\"" + Escape(argument) + "\");";
     }
 
-    // The argument as a row's label shows it: as it is, or as it stands in a call whose argument is an object.
-    internal static string Words(string command, string argument) => command == RecordingCall.Row && RecordingCall.Read(argument, out _) is { } call && call.Argument != call.Name ? call.Words : argument;
+    // The argument as a row's label shows it: as it is, or as it stands in the call of a recording with a value beside its name.
+    internal static string Words(string command, string argument) => RecordingCall.Is(command) && RecordingCall.Of(argument) is { Beside: not null } call ? call.Words : argument;
 
     // Inside a quoted argument a quote and a backslash are written with a backslash before them, as the language's
     // strings write them, so that the echo of any argument reads back to it.

@@ -34,6 +34,7 @@
 //! | `job` | int or null | The job it started. |
 //! | `result` | `{type, digest}` or null | The typed result [`m6h_job_result`] reads. |
 //! | `rollback` | `{of, landed, stop}` or null | A rollback's steps: how many it planned, how many landed, and `{status, code, message}` of the one that stopped it, or null. |
+//! | `document` | object or null | The document that a row of the documents was about, answered or refused ([`crate::services`]); null for every other row. |
 //! | `display` | `{state, engine_revision}` | `state` is `current`, `pending` or `awaiting_recovery` when it is read; the first frame at `engine_revision` or later shows the state after the command. |
 //!
 //! `history.changed` is `mechanical` (`session.undo`'s history), `workspace` (`layout.undo`'s) or `none`; `how` is `step`,
@@ -197,6 +198,8 @@ pub struct Step {
     pub job: Option<u64>,
     pub result: Option<Typed>,
     pub rollback: Option<Value>,
+    /// The document that the command was about ([`crate::services`]).
+    pub document: Option<Value>,
     pub before: Option<Position>,
     pub after: Position,
     /// The session's head, on the last step of a reconciliation that moved it: what the display adopts.
@@ -227,6 +230,7 @@ impl Step {
             job: None,
             result: None,
             rollback: None,
+            document: None,
             before,
             after,
             head: None,
@@ -363,6 +367,7 @@ fn history_json(before: Option<&Position>, after: &Position) -> Value {
 
 /// A receipt the handle keeps: the step, and what the display did for it.
 pub(crate) struct Entry {
+    opening: String,
     sequence: u64,
     step: Step,
     /// The first engine revision whose frames show the state after the command.
@@ -386,6 +391,7 @@ impl Entry {
         json::object([
             ("version", Value::Int(RESULTS_VERSION)),
             ("sequence", number(self.sequence)),
+            ("opening", text(Some(&self.opening))),
             ("source", text(Some(step.source.name()))),
             ("ticket", count(step.input.as_ref().and_then(|input| input.ticket))),
             ("command", text(step.command.as_deref())),
@@ -404,6 +410,7 @@ impl Entry {
             ("job", count(step.job)),
             ("result", result),
             ("rollback", step.rollback.clone().unwrap_or(Value::Null)),
+            ("document", step.document.clone().unwrap_or(Value::Null)),
             (
                 "display",
                 json::object([("state", text(Some(state))), ("engine_revision", number(self.engine_revision))]),
@@ -411,13 +418,14 @@ impl Entry {
         ])
     }
 
-    /// The checker's line: the receipt without its message and arguments, the input event, the adopted revision and the
-    /// first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
+    /// The checker's line: the receipt without its message, arguments and document, the input event, the adopted revision
+    /// and the first confirmed frame that showed it, or null when none did. A user module's row reads `tool`.
     fn line(&self, state: &str, shown: Option<(&M6hPresented, u64)>) -> Value {
         let mut receipt = self.json(state);
         if let Value::Object(fields) = &mut receipt {
             fields.remove("message");
             fields.remove("args");
+            fields.remove("document");
             if self.step.row.as_deref().is_some_and(|row| row.starts_with("tool.")) {
                 fields.insert("row".to_owned(), Value::String("tool".to_owned()));
             }
@@ -485,6 +493,7 @@ impl JobRow {
 /// A finished job's typed result, as [`m6h_job_result`] answers it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultRow {
+    pub opening: String,
     pub owner: u32,
     pub job: u64,
     pub command: String,
@@ -502,12 +511,14 @@ pub struct ResultRow {
 
 impl ResultRow {
     /// The row at the open session's revision `now`.
-    fn json(&self, now: Option<&Revision>, value: bool) -> Value {
+    fn json(&self, opening: &str, now: Option<&Revision>, value: bool) -> Value {
         let (session, epoch) = self.made.clone().unzip();
-        let current = now.is_some_and(|now| {
-            now.digest == self.state && Some(&now.session) == session.as_ref() && Some(now.epoch) == epoch
-        });
+        let current = opening == self.opening
+            && now.is_some_and(|now| {
+                now.digest == self.state && Some(&now.session) == session.as_ref() && Some(now.epoch) == epoch
+            });
         let mut row = json::object([
+            ("opening", text(Some(&self.opening))),
             ("owner", text(Some(OWNERS[self.owner as usize]))),
             ("job", number(self.job)),
             ("command", text(Some(&self.command))),
@@ -539,6 +550,7 @@ impl ResultRow {
 /// A handle's receipts, typed results and checker's record.
 #[derive(Default)]
 pub(crate) struct Results {
+    pub(super) view_openings: std::collections::BTreeMap<u64, String>,
     latest: u64,
     entries: VecDeque<Entry>,
     /// The typed results, oldest first.
@@ -569,6 +581,12 @@ impl Results {
     fn entry(&self, sequence: u64) -> Option<&Entry> {
         let first = self.entries.front()?.sequence;
         self.entries.get(usize::try_from(sequence.checked_sub(first)?).ok()?)
+    }
+
+    /// The document that `command` was about, once it has its receipt.
+    pub(crate) fn document(&self, command: &str) -> Option<&Value> {
+        let entry = self.entries.iter().rev().find(|entry| entry.step.command.as_deref() == Some(command));
+        entry.and_then(|entry| entry.step.document.as_ref())
     }
 
     fn write(&mut self, line: Value) {
@@ -654,6 +672,7 @@ impl ShellHost {
     pub(crate) fn receive(&mut self, step: Step, engine_revision: u64) {
         if let (Some(typed), Some(job)) = (&step.result, step.job) {
             self.results.keep(ResultRow {
+                opening: self.opening.clone(),
                 owner: M6H_JOB_SESSION,
                 job,
                 command: step.command.clone().unwrap_or_default(),
@@ -674,7 +693,14 @@ impl ShellHost {
         if self.results.record && step.row.is_some() {
             self.results.waiting.push_back(sequence);
         }
-        self.results.entries.push_back(Entry { sequence, step, engine_revision, after_frame, adopted });
+        self.results.entries.push_back(Entry {
+            opening: self.opening.clone(),
+            sequence,
+            step,
+            engine_revision,
+            after_frame,
+            adopted,
+        });
         if self.results.entries.len() > RECEIPTS {
             if self.results.waiting.front() == self.results.entries.front().map(|entry| &entry.sequence) {
                 self.write_unshown();
@@ -735,6 +761,7 @@ impl ShellHost {
             .filter(|(_, record)| record.kind == M6H_VIEW_KIND_RUN && record.status == M6H_VIEW_STATUS_PUBLISHED);
         let now = self.revision_now().map(|now| (now.session.clone(), now.epoch));
         rows.extend(views.map(|(&ticket, record)| ResultRow {
+            opening: self.results.view_openings.get(&ticket).cloned().unwrap_or_else(|| self.opening.clone()),
             owner: M6H_JOB_VIEW,
             job: ticket,
             command: view_command(ticket),
@@ -852,10 +879,13 @@ pub unsafe extern "C" fn m6h_jobs(handle: *mut ShellHost) -> i32 {
         with_host(handle, |shell| {
             let jobs = shell.jobs()?;
             let results = shell.finished()?;
-            let results = results.iter().map(|row| row.json(shell.revision_now(), false)).collect();
+            let results = results.iter().map(|row| row.json(&shell.opening, shell.revision_now(), false)).collect();
             shell.answer = json::object([
                 ("version", Value::Int(RESULTS_VERSION)),
-                ("jobs", Value::Array(jobs.iter().map(JobRow::json).collect())),
+                (
+                    "jobs",
+                    Value::Array(jobs.iter().map(|row| crate::services::stamped(row.json(), &shell.opening)).collect()),
+                ),
                 ("results", Value::Array(results)),
             ])
             .canonical();
@@ -898,7 +928,7 @@ pub unsafe extern "C" fn m6h_job_result(
             shell.answer = found.map_or_else(
                 || "null".to_owned(),
                 |row| {
-                    let mut answer = row.json(shell.revision_now(), true);
+                    let mut answer = row.json(&shell.opening, shell.revision_now(), true);
                     if let Value::Object(fields) = &mut answer {
                         fields.insert("version".to_owned(), Value::Int(RESULTS_VERSION));
                     }

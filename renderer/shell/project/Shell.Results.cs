@@ -38,8 +38,8 @@ public partial class Shell : ISessionHost
     private void AttachResults(ShellChrome chrome)
     {
         Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
-        // K2 P3: the session has the solver's text before a macro runs or the history goes back.
-        Gate.Guard = ShellAdapters.Services.HandOver;
+        // K2 P3: a text that the session refused is not left behind, and the documents' rows go through this gate.
+        ShellAdapters.Services.Follows(Gate, Losses);
         chrome.Feed.Jobs.ViewEnd = ViewEnded;
         TakeReceipts();
         if (_startWords is { } words)

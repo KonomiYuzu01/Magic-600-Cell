@@ -2448,31 +2448,32 @@ class D02Documents(unittest.TestCase):
         rust = {name: given.count(":") for name, given in
                 re.findall(r'extern "C" fn (m6h_[a-z_]+)\(\s*(.*?)\s*\) -> i32', module, re.S)}
         self.assertEqual(set(rust), set(csharp_list("ServicesExports", "HostLibrary.Services.cs")))
-        calls = re.findall(r'<IntPtr, int>\)_exports\["(m6h_[a-z_]+)"\]\)\(host\)', partial)
-        forms = {**{name: 1 for name in calls}, **{name: {"Named": 3, "Pair": 5}[form] for form, name in
-                                                   re.findall(r'=> (Named|Pair)\(host, "(m6h_[a-z_]+)"', partial)}}
+        forms = {**{name: types.count(",") + 1 for types, name in re.findall(r'<([^<>]*), int>\)_exports\["(m6h_[a-z_]+)"\]', partial)},
+                 **{name: 3 for name in re.findall(r'=> Named\(host, "(m6h_[a-z_]+)"', partial)}}
         self.assertEqual(forms, rust)
 
     def test_the_session_owns_the_documents_outside_sample_mode(self):
         # K2 P3: the services' adapter answers for the rows, keeps the documents and says which are unsaved.
         adapter = text(PROJECT / "ShellAdapters.Services.cs")
         self.assertIn("public string? Missing => null;", adapter)
-        self.assertIn("Solve = new SolveTexts(_texts, Set, () => _services);", adapter)
+        self.assertIn("Solve = new SolveTexts(services);", adapter)
         self.assertIn("if (ShellChrome.SampleOn || seat.Library is not { } library || seat.Host == IntPtr.Zero)", adapter)
         documents = text(PROJECT / "D02" / "ShellDocuments.cs")
         self.assertIn("var set = documents = demo != null ? SampleSet(frame, demo.States) : ShellAdapters.Services.Set;", documents)
         # A change of the documents that no row of the solver's made leaves the panes where they are.
         refresh = documents[documents.index("internal static void Refresh(bool forward)"):documents.index("internal static void Search(")]
         self.assertLess(refresh.index("if (forward || PaneOf(set.Active) != shownPane)"), refresh.index("ShowActive(frame, set);"))
-        # A closed document's pane goes before the document shown is, and a switch of the tab hands the editor's text over.
+        # A closed document's pane goes before the document shown is, and a switch of the tab waits for a text that the session refused.
         self.assertLess(refresh.index("forward |= DropClosed(frame, set);"), refresh.index("if (forward || "))
         switch = documents[documents.index("tabs.Activated += "):documents.index("tabs.TabMade = ")]
         self.assertIn("if (sampleOn && !set.Activate(id)) return;", switch)
         self.assertLess(switch.index("ShellAdapters.Services.Select(id) is { } why"), switch.index("ShowActive(frame, set);"))
-        self.assertIn("public string? HandOver() => _services?.HandOver();", adapter)
+        self.assertIn("public string? Held() => _services?.Field.Held();", adapter)
+        # The session has each change of the field in the same event.
         editor = text(PROJECT / "Editor" / "EditorPanel.cs")
         self.assertIn("ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));", editor)
-        self.assertIn("ShellAdapters.Services.Field(_edited)", editor)
+        self.assertIn("_code.TextChanged += ShellAdapters.Services.Typed;", editor)
+        self.assertIn("public void Typed() => _services?.Field.Read();", adapter)
 
     def test_the_run_uses_sample_mode_and_the_document_expectation(self):
         run = shell_module("d02_run")

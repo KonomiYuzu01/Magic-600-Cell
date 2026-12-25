@@ -21,7 +21,6 @@
     <Compile Include="../app/LL8/ShotManifest.cs" Link="LL8ShotManifest.cs" />
     <Compile Include="../../../renderer/shell/project/SessionServices.cs" Link="SessionServices.cs" />
     <Compile Include="../../../renderer/shell/project/ServiceAnswers.cs" Link="ServiceAnswers.cs" />
-    <Compile Include="../../../renderer/shell/project/PendingTexts.cs" Link="PendingTexts.cs" />
     <Compile Include="../../../renderer/shell/project/ScriptField.cs" Link="ScriptField.cs" />
     <Compile Include="../../../renderer/shell/project/SolveTexts.cs" Link="SolveTexts.cs" />
   </ItemGroup>

@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using Godot;
+using Magic600.Chrome;
 
 namespace Magic600.Shell.Editor;
 
@@ -54,10 +55,11 @@ public sealed class EditorPanel : IShellModule
     private readonly HashSet<string> _registered = new();
     private readonly List<(ulong Job, ulong Ticket)> _runs = new();
     private readonly List<(int Line, int Column)> _places = new();
-    // K2 P3: the code field is an open script of the session's store (ScriptField). Whether it changed since the last frame, and
-    // why it has no text to edit, or null.
-    private bool _edited;
+    // K2 P3: the code field is an open script of the session's store (ScriptField). Why it takes no change, or null, and the
+    // choice for a change that the session refused.
     private string? _unavailable;
+    private readonly VBoxContainer _choice;
+    private readonly Label _refused;
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
     private sealed record Checked(string Module, string Entry, string Candidate, string Reference, string? Active);
@@ -100,13 +102,21 @@ public sealed class EditorPanel : IShellModule
                 + "    return word[];\n}\n",
         };
         _code.TextChanged += () => _dirty = true;
-        _code.TextChanged += () => _edited = true;
         _code.TextChanged += ShellAdapters.Services.Typed;
-        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () => Focus(false);
         column.AddChild(_code);
+        _choice = new VBoxContainer { Visible = false };
+        _refused = new Label { CustomMinimumSize = new Vector2(700, 0), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        _choice.AddChild(_refused);
+        var copy = new Button { Text = ScriptField.CopyLabel };
+        copy.Pressed += ShellAdapters.Services.Copy;
+        _choice.AddChild(copy);
+        var take = new Button { Text = ScriptField.TakeLabel };
+        take.Pressed += ShellAdapters.Services.Take;
+        _choice.AddChild(take);
+        column.AddChild(_choice);
         column.AddChild(new Label { Text = "Diagnostics" });
         _diagnostics = new ItemList { CustomMinimumSize = new Vector2(700, 140) };
         _diagnostics.ItemSelected += index => GoTo((int)index);
@@ -128,6 +138,7 @@ public sealed class EditorPanel : IShellModule
         column.AddChild(_status);
         Context.Root.AddChild(_panel);
         RefreshPalette();
+        ShellAdapters.Services.Edits(new CodeText(() => _code.Text, Show, _code.Text));
     }
 
     /// <summary>The window, the root control, the log and the host the shell gave this panel.</summary>
@@ -293,17 +304,14 @@ public sealed class EditorPanel : IShellModule
             Say($"{row}: {held}");
             return;
         }
-        var code = Context.Host.Invoke(Context.HostHandle, row, string.Empty, out var job);
-        if (code != HostLibrary.Ok)
-        {
-            Say($"{row} was not invoked: {Context.Host.LastError(Context.HostHandle)}");
-            return;
-        }
-        Say(job == 0 ? $"{row}: {Context.Host.Answer(Context.HostHandle)}" : $"{row}: job {job} is running");
+        // K2 P3: the one way of a row to the session, for the session that the window shows.
+        var call = ShellAdapters.Services.Invoke(row);
+        Say(call.State == SentState.NotSent ? $"{row} was not invoked: {call.Why}" : call.Job is { } job ? $"{row}: job {job} is running"
+            : $"{row}: {(call.Receipt is { } receipt ? receipt.Message ?? receipt.Outcome.ToString() : SessionFeed.OutcomeUnknown)}");
     }
 
-    // K2 P3: why the panel's rows cannot run, or null: the field has no text to edit, or the open solve does not have it.
-    private string? Held() => _unavailable ?? ShellAdapters.Services.Solve.HandOver();
+    // K2 P3: why the panel's rows cannot run, or null: the session does not have the field's text, or the field has none of it.
+    private string? Held() => ShellAdapters.Services.Held() ?? _unavailable;
 
     private void Check()
     {
@@ -439,33 +447,24 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
-        var unwritten = FollowScript();
         Sync();
-        if (unwritten is { } why)
-        {
-            Say(why);
-        }
         Pump();
     }
 
-    /// <summary>K2 P3: a change of the field goes to the session's script, and the script's text to the field. What became of a
-    /// change that is not in its script, or null.</summary>
-    private string? FollowScript()
-    {
-        var why = ShellAdapters.Services.Field(_edited);
-        _edited = false;
-        return why;
-    }
-
-    // The field shows a text of the session's scripts, or none and why. The way back in the field's own history ends there,
-    // and what was found in another script goes with that one.
+    // K2 P3: the field shows a text of the session's scripts, or none and why. The way back in the field's own history ends
+    // where another text comes, and what was found in another script goes with that one.
     private void Show(ScriptView view)
     {
-        _code.Text = view.Text;
-        _code.ClearUndoHistory();
+        if (_code.Text != view.Text)
+        {
+            _code.Text = view.Text;
+            _code.ClearUndoHistory();
+            _dirty = true;
+        }
         _code.Editable = view.Unavailable == null;
         _unavailable = view.Unavailable;
-        _dirty = true;
+        _refused.Text = view.Unavailable ?? "";
+        _choice.Visible = view.Refused;
         if (view.Other)
         {
             _checked = null;

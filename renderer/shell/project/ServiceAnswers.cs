@@ -1,60 +1,77 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Magic600.Chrome;
 
 namespace Magic600.Shell;
 
-/// <summary>One opening of a solve, as every answer of the host names it: the session and its engine's epoch, whose number is
-/// kept as it is written. The host gives no epoch twice, so a solve that is opened again has another opening.</summary>
-internal readonly record struct Opening(string Session, string Epoch);
-
-/// <summary>What the host says of one document (rust/c600-session/src/documents.rs, DocumentStore::told). Instance is this
-/// opening of the document: one that takes its name later has another. Edit is the number of its text, which no other text
-/// of the same opening has. The live session has no text of its own, so it has neither. Made, in a row's own answer alone:
-/// the row made the document and did not find it open.</summary>
-internal sealed record ToldDocument(string Id, string Instance, DocumentKind Kind, string? File, string Digest, long Edit, bool Dirty, bool Readable, bool Made);
-
 /// <summary>A recording of the session: how many steps it has, and why it does not play now, or null.</summary>
 internal sealed record ToldRecording(string Name, long Steps, string? Why);
 
-/// <summary>The session's documents, all from one answer. Recordings is null while the session has no recorder.</summary>
-internal sealed record ToldInventory(Opening Of, string? Active, IReadOnlyList<ToldDocument> Documents, IReadOnlyList<ToldRecording>? Recordings);
+/// <summary>The session's documents, all from one answer. Session is the live session's own log. Recordings is null while the
+/// session has no recorder. Back: the documents that came back from the last exit's log; Kept: the files beside it that keep
+/// what could not.</summary>
+internal sealed record ToldInventory(HeldDocument Session, string? Active, IReadOnlyList<HeldDocument> Documents, IReadOnlyList<ToldRecording>? Recordings,
+    IReadOnlyList<string> Back, IReadOnlyList<string> Kept);
 
-/// <summary>What an exit answered: the log of the session that it could not write, and why, or null for both. Every unsaved
-/// document is in the other one then.</summary>
-internal sealed record ToldExit(string? Unwritten, string? Why);
+/// <summary>What a row's own receipt says of the document that it was about: whether the row made it, and whether a close
+/// dropped an unsaved text.</summary>
+internal sealed record ToldRow(HeldDocument Of, bool Made, bool Discarded);
+
+/// <summary>What an exit kept: the log that has every unsaved document, or null where only the journal is certain, how many
+/// documents were open, and the log that it could not write, with the reason.</summary>
+internal sealed record ToldExit(string? File, long Documents, string? Unwritten, string? Why);
+
+/// <summary>What an edit came to: the document as it is now, or the code of why nothing was done.</summary>
+internal sealed record ToldEdit(HeldDocument? Made, string? Code);
 
 /// <summary>A finished job's result as the host keeps it. Value is null where the host dropped it.</summary>
-internal sealed record ToldResult(string Owner, ulong Job, string Row, string Command, string Request, string Type, string Digest, Opening Of, JsonElement? Value);
+internal sealed record ToldResult(string Owner, ulong Job, string Row, string Command, string Request, string Type, string Digest, string Opening, JsonElement? Value);
+
+/// <summary>What a compile or a check found: the document or the file, the digest and, of a document, the number of the text
+/// that it read, the problems and, for a log, the checks that failed.</summary>
+internal sealed record ToldFinding(string Of, string Digest, long? Edit, string? State, IReadOnlyList<string> Problems, IReadOnlyList<LogGate> Gates);
 
 /// <summary>
 /// The one reader of what the services' exports and rows answer (renderer/bridge/host/src/services.rs and results.rs, version
-/// 1): the names of the host's fields are here and nowhere else in the window. An answer that has not every field it needs
-/// reads as null, and nobody then acts on a part of it.
+/// 1): the names of the host's fields are here and nowhere else in the window. An answer that has not every field it needs, or
+/// whose text is not the one of its digest, reads as null, and nobody then acts on a part of it.
 /// </summary>
 internal static class ServiceAnswers
 {
-    public const string Unreadable = "the session's answer does not read", NoText = "its bytes are no text";
+    public const string Unreadable = SessionFeed.Unreadable, NoText = "its bytes are no text";
+    public const string Stale = "KN5:stale.revision_changed", Busy = "KN7:busy.lane_full";
     private const int Version = 1;
     // The code before a reason of the host, which is no word for the screen.
     private static readonly Regex Code = new(@"\A(?:[A-Z]{2}\d+:)?[a-z_]+(?:\.[a-z_]+)+:\s*", RegexOptions.CultureInvariant);
 
     public static string Plain(string? why) => Code.Replace(why ?? "", "");
 
-    /// <summary>The opening that a receipt leaves the session at.</summary>
-    public static Opening Of(CommandReceipt receipt) => new(receipt.Session, receipt.Epoch);
+    /// <summary>Whether the host did nothing, because the session shows something else by now than the call said.</summary>
+    public static bool IsStale(string answer) => Read(answer, NoneOf) == Stale;
 
-    /// <summary>The document that a row was about, by its own receipt, or null where the receipt names none.</summary>
-    public static ToldDocument? Outcome(CommandReceipt? receipt) => receipt?.Document is { } json ? Read(json, Document) : null;
+    /// <summary>What a row's own receipt says of its document, or null where it names none.</summary>
+    public static ToldRow? Row(CommandReceipt? receipt) => receipt?.Document is not { } json ? null
+        : Read(json, of => new ToldRow(Document(of, receipt.Opening), IsTrue(of, "made"), IsTrue(of, "discarded")));
 
-    /// <summary>What an exit wrote, by its own receipt, or null where that is not the answer of one.</summary>
+    /// <summary>What an exit kept, by its own receipt, or null where that is not the answer of one.</summary>
     public static ToldExit? Exited(CommandReceipt? receipt) => receipt?.Document is not { } json ? null : Read(json, of =>
-        of.GetProperty("document").GetString() != SessionServices.SessionId || of.GetProperty("documents").GetInt64() < 0 ? null
-        : of.GetProperty("unwritten") is { ValueKind: JsonValueKind.Object } left ? new ToldExit(left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString())) : new ToldExit(null, null));
+    {
+        var file = of.GetProperty("file").GetString();
+        // A log that was written has a digest, and nothing in it is unsaved.
+        if (of.GetProperty("document").GetString() != SessionServices.SessionId || file != null && (Digest(of) == null || of.GetProperty("dirty").GetBoolean()))
+        {
+            return null;
+        }
+        return of.GetProperty("unwritten") is { ValueKind: JsonValueKind.Object } left
+            ? new ToldExit(file, of.GetProperty("documents").GetInt64(), left.GetProperty("file").GetString()!, Plain(left.GetProperty("message").GetString())) : new ToldExit(file, of.GetProperty("documents").GetInt64(), null, null);
+    });
+
+    /// <summary>What became of an edit.</summary>
+    public static ToldEdit? Edited(string answer) => Read(answer, root => NoneOf(root) is { } code ? new ToldEdit(null, code) : new ToldEdit(Document(Checked(root), Opening(root)), null));
 
     /// <summary>An argument that a receipt's row was given as a text, or null.</summary>
     public static string? Given(CommandReceipt receipt, string name) =>
@@ -67,26 +84,34 @@ internal static class ServiceAnswers
     /// <summary>The session's name of a folder that was opened to it.</summary>
     public static string? Folder(string answer) => Read(answer, root => Checked(root).GetProperty("folder").GetString());
 
-    /// <summary>The session's documents and recordings. Two documents of one name or one instance are no answer.</summary>
+    /// <summary>The session's documents and recordings. Two documents of one name or one number are no answer.</summary>
     public static ToldInventory? Inventory(string answer) => Read(answer, root =>
     {
-        var documents = Checked(root).GetProperty("documents").EnumerateArray().Select(Document).ToArray();
-        if (documents.Any(one => one is null or { Kind: DocumentKind.Session })
-            || documents.DistinctBy(one => one!.Id).Count() < documents.Length || documents.DistinctBy(one => one!.Instance).Count() < documents.Length)
+        var opening = Opening(Checked(root));
+        var documents = root.GetProperty("documents").EnumerateArray().Select(one => Document(one, opening)).ToArray();
+        if (documents.Any(one => one.Kind == DocumentKind.Session) || documents.DistinctBy(one => one.Id).Count() < documents.Length || documents.DistinctBy(one => one.Number).Count() < documents.Length)
         {
             return null;
         }
         var recordings = root.GetProperty("recordings") is { ValueKind: JsonValueKind.Array } rows ? rows.EnumerateArray().Select(row => new ToldRecording(row.GetProperty("name").GetString()!,
             row.GetProperty("steps").GetInt64(), row.GetProperty("playable").GetBoolean() ? null : Plain(row.GetProperty("why").GetProperty("message").GetString()))).ToArray() : null;
-        return new ToldInventory(OpeningOf(root), root.GetProperty("active").GetString(), documents!, recordings);
+        string[] Names(string of) => root.GetProperty("drafts").GetProperty(of).EnumerateArray().Select(name => name.GetString()!).ToArray();
+        return new ToldInventory(Session(opening, root.GetProperty("session_file").GetString()), root.GetProperty("active").GetString(), documents, recordings, Names("back"), Names("kept"));
     });
 
-    /// <summary>One document and its text, which is null when its bytes are none.</summary>
-    public static (ToldDocument Document, string? Text)? Contents(string answer) =>
-        Read(answer, root => Document(Checked(root)) is { } told && root.GetProperty("contents").GetString() is var text && told.Readable == (text != null) ? new Pair(told, text) : null) is { } pair
-            ? (pair.Document, pair.Text) : null;
+    /// <summary>The live session's own log, as a call about it names it.</summary>
+    public static HeldDocument Session(string opening, string? file) => new(SessionServices.SessionId, DocumentKind.Session, file, null, "", false) { Opening = opening };
 
-    private sealed record Pair(ToldDocument Document, string? Text);
+    /// <summary>A listed document with its text, or null where the answer is of another state of it, or its text is not the one of
+    /// its digest.</summary>
+    public static HeldDocument? Contents(string answer, HeldDocument listed) => Read(answer, root =>
+    {
+        var text = Checked(root).GetProperty("contents").GetString();
+        return Document(root, Opening(root)) == listed && (text != null) == (listed.Unreadable == null) && (text == null || Hash(text) == listed.Digest) ? listed with { Text = text } : null;
+    });
+
+    /// <summary>The digest of a text's bytes.</summary>
+    public static string Hash(string text) => Magic600.Chrome.Document.Hash(Encoding.UTF8.GetBytes(text));
 
     /// <summary>The names of the views that have a source. Global and Local have none and always stay.</summary>
     public static IReadOnlyList<string>? Views(string answer) => Read(answer, root => Checked(root).GetProperty("views").EnumerateArray()
@@ -95,64 +120,65 @@ internal static class ServiceAnswers
     /// <summary>The result that a job's receipt names, or null where the host has none.</summary>
     public static ToldResult? Result(string answer) => Read(answer, root => root.ValueKind != JsonValueKind.Object ? null : new ToldResult(Checked(root).GetProperty("owner").GetString()!,
         root.GetProperty("job").GetUInt64(), root.GetProperty("row").GetString()!, root.GetProperty("command").GetString()!, root.GetProperty("request").GetString()!, root.GetProperty("type").GetString()!,
-        root.GetProperty("digest").GetString()!, OpeningOf(root), !root.GetProperty("dropped").GetBoolean() && root.GetProperty("value") is { ValueKind: JsonValueKind.Object } value ? value.Clone() : null));
+        root.GetProperty("digest").GetString()!, Opening(root), !root.GetProperty("dropped").GetBoolean() && root.GetProperty("value") is { ValueKind: JsonValueKind.Object } value ? value.Clone() : null));
 
-    /// <summary>What a compile or a check found: the document or the file, the digest of the bytes that it read, the problems
-    /// and, for a log, the checks that failed. One that did not pass says so even when it names no problem.</summary>
-    public static (string Of, string Digest, string? State, IReadOnlyList<string> Problems, IReadOnlyList<LogGate> Gates)? Found(JsonElement value, string of) =>
-        Read(value.GetRawText(), root =>
+    /// <summary>What a compile or a check found. One that did not pass says so even when it names no problem.</summary>
+    public static ToldFinding? Found(JsonElement value, string of) => Read(value.GetRawText(), root =>
+    {
+        var problems = new List<string>();
+        var gates = new List<LogGate>();
+        foreach (var problem in root.GetProperty("problems").EnumerateArray())
         {
-            var problems = new List<string>();
-            var gates = new List<LogGate>();
-            foreach (var problem in root.GetProperty("problems").EnumerateArray())
+            var message = Plain(problem.GetProperty("message").GetString());
+            if (problem.TryGetProperty("gate", out var gate))
             {
-                var message = Plain(problem.GetProperty("message").GetString());
-                if (problem.TryGetProperty("gate", out var gate))
-                {
-                    gates.Add(new LogGate(gate.GetString()!, false, message));
-                }
-                else
-                {
-                    problems.Add(message);
-                }
+                gates.Add(new LogGate(gate.GetString()!, false, message));
             }
-            if (problems.Count + gates.Count == 0 && !root.GetProperty("passed").GetBoolean())
+            else
             {
-                problems.Add(CompileLamp.Problems.Word());
+                problems.Add(message);
             }
-            return IsDigest(root.GetProperty("sha256").GetString()) is { } digest
-                ? new Finding(root.GetProperty(of).GetString()!, digest, root.GetProperty("state").GetString(), problems, gates) : null;
-        }) is { } found ? (found.Of, found.Digest, found.State, found.Problems, found.Gates) : null;
-
-    private sealed record Finding(string Of, string Digest, string? State, IReadOnlyList<string> Problems, IReadOnlyList<LogGate> Gates);
+        }
+        if (problems.Count + gates.Count == 0 && !root.GetProperty("passed").GetBoolean())
+        {
+            problems.Add(CompileLamp.Problems.Word());
+        }
+        return Digest(root) is { } digest ? new ToldFinding(root.GetProperty(of).GetString()!, digest, root.TryGetProperty("edit", out var edit) ? edit.GetInt64() : null, root.GetProperty("state").GetString(), problems, gates) : null;
+    });
 
     /// <summary>The file that an export wrote, with its format.</summary>
     public static (string Format, string File)? Exported(JsonElement value) =>
         Read(value.GetRawText(), root => new[] { root.GetProperty("format").GetString()!, root.GetProperty("file").GetString()! }) is [var format, var file] ? (format, file) : null;
 
-    // The live session has a name and a file, and no text.
-    private static ToldDocument? Document(JsonElement of)
+    // The live session has a name and a file, and a digest only where its log was written.
+    private static HeldDocument Document(JsonElement of, string opening)
     {
-        var id = of.GetProperty("document").GetString();
+        var id = of.GetProperty("document").GetString() ?? throw new FormatException("no document");
         var file = of.GetProperty("file").GetString();
-        var made = of.TryGetProperty("made", out var given) && given.GetBoolean();
-        if (id == null)
+        if (id == SessionServices.SessionId)
         {
-            return null;
+            return Session(opening, file) with { Digest = Digest(of) ?? "", Dirty = IsTrue(of, "dirty") };
         }
-        return id == SessionServices.SessionId ? new ToldDocument(id, "", DocumentKind.Session, file, "", 0, false, true, made)
-            : new ToldDocument(id, of.GetProperty("number").GetInt64().ToString(CultureInfo.InvariantCulture), of.GetProperty("kind").GetString() switch
-            {
-                "log" => DocumentKind.Log,
-                "script" => DocumentKind.Script,
-                _ => throw new FormatException("no kind of document"),
-            }, file, IsDigest(of.GetProperty("sha256").GetString()) ?? throw new FormatException("no digest"), of.GetProperty("edit").GetInt64(), of.GetProperty("dirty").GetBoolean(),
-                of.GetProperty("readable").GetBoolean(), made);
+        var kind = of.GetProperty("kind").GetString() switch
+        {
+            "log" => DocumentKind.Log,
+            "script" => DocumentKind.Script,
+            _ => throw new FormatException("no kind of document"),
+        };
+        return new HeldDocument(id, kind, file, null, Digest(of) ?? throw new FormatException("no digest"), of.GetProperty("dirty").GetBoolean())
+        {
+            Opening = opening, Number = of.GetProperty("number").GetInt64(), Edit = of.GetProperty("edit").GetInt64(), Unreadable = of.GetProperty("readable").GetBoolean() ? null : NoText,
+        };
     }
 
-    private static Opening OpeningOf(JsonElement of) => new(of.GetProperty("session").GetString() ?? throw new FormatException("no session"), of.GetProperty("epoch").GetRawText());
+    private static string Opening(JsonElement of) => of.GetProperty("opening").GetString() is { Length: > 0 } opening ? opening : throw new FormatException("no opening");
 
-    private static string? IsDigest(string? text) => text is { Length: 64 } && text.All(char.IsAsciiHexDigitLower) ? text : null;
+    // The code of an answer that says that nothing was done, or null.
+    private static string? NoneOf(JsonElement root) => root.TryGetProperty("code", out var code) ? code.GetString() : null;
+
+    private static bool IsTrue(JsonElement of, string field) => of.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.True;
+
+    private static string? Digest(JsonElement of) => of.GetProperty("sha256").GetString() is { Length: 64 } text && text.All(char.IsAsciiHexDigitLower) ? text : null;
 
     private static JsonElement Checked(JsonElement root) => root.GetProperty("version").GetInt32() == Version ? root : throw new FormatException("another version");
 

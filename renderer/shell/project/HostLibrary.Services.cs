@@ -16,7 +16,9 @@ public sealed unsafe partial class HostLibrary
         "m6h_open_folder",
         "m6h_documents",
         "m6h_document",
-        "m6h_edit_document",
+        "m6h_edit_document_on",
+        "m6h_invoke_on",
+        "m6h_bind_document_on",
         "m6h_active_module",
         "m6h_views",
     };
@@ -32,22 +34,80 @@ public sealed unsafe partial class HostLibrary
     /// </summary>
     public int OpenFolder(IntPtr host, string folder) => Named(host, "m6h_open_folder", folder);
 
-    /// <summary>Reads the open documents; <see cref="Answer"/> gives {"version", "folders", "session_file", "documents"}.
-    /// </summary>
+    /// <summary>Reads the open documents; <see cref="Answer"/> gives {"version", "opening", "folders", "session_file",
+    /// "documents", "drafts"}.</summary>
     public int Documents(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_documents"])(host);
 
-    /// <summary>Reads the open document <paramref name="document"/>; <see cref="Answer"/> gives {"version", "document",
-    /// "kind", "file", "sha256", "dirty", "contents"}, with null contents when its bytes are no text.</summary>
+    /// <summary>Reads the open document <paramref name="document"/>; <see cref="Answer"/> gives {"version", "opening",
+    /// "document", "number", "kind", "file", "sha256", "edit", "dirty", "readable", "contents"}, with null contents when its
+    /// bytes are no text.</summary>
     public int Document(IntPtr host, string document) => Named(host, "m6h_document", document);
 
-    /// <summary>Makes <paramref name="contents"/> the contents of the open document <paramref name="document"/>. Nothing is
-    /// written to a file.</summary>
-    public int EditDocument(IntPtr host, string document, string contents) => Pair(host, "m6h_edit_document", document, contents);
+    /// <summary>
+    /// Makes <paramref name="contents"/> the contents of the open document that <paramref name="expect"/> describes as the
+    /// solver saw it (<see cref="Magic600.Chrome.Expect"/>). Nothing is written to a file. <paramref name="answer"/> gives the
+    /// document as it is then, or the code of why nothing was done. The host makes no change that it has no room to answer, so
+    /// an answer that did not fit is asked for again with the same expectation.
+    /// </summary>
+    public int EditDocumentOn(IntPtr host, string expect, string contents, out string answer)
+    {
+        var e = Encoding.UTF8.GetBytes(expect);
+        var c = Encoding.UTF8.GetBytes(contents);
+        var room = new byte[4096];
+        int code;
+        uint size;
+        do
+        {
+            size = 0;
+            fixed (byte* eb = e)
+            fixed (byte* cb = c)
+            fixed (byte* rb = room)
+            {
+                code = ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, uint, uint*, int>)_exports["m6h_edit_document_on"])(host, eb,
+                    (nuint)e.Length, c.Length == 0 ? null : cb, (nuint)c.Length, rb, (uint)room.Length, &size);
+            }
+        }
+        while (code == InvalidArgument && size > room.Length && (room = new byte[size]).Length > 0);
+        answer = code == Ok && size > 0 && size <= room.Length ? Encoding.UTF8.GetString(room, 0, (int)size - 1) : "";
+        return code;
+    }
+
+    /// <summary>Invokes a row as <see cref="Invoke"/> does, where the session and the document are as
+    /// <paramref name="expect"/> says. Else <see cref="Answer"/> gives a code and no command, and nothing was done.</summary>
+    public int InvokeOn(IntPtr host, string expect, string row, string args, out ulong job)
+    {
+        var e = Encoding.UTF8.GetBytes(expect);
+        var r = Encoding.UTF8.GetBytes(row);
+        var a = Encoding.UTF8.GetBytes(args);
+        job = 0;
+        fixed (byte* eb = e)
+        fixed (byte* rb = r)
+        fixed (byte* ab = a)
+        fixed (ulong* jb = &job)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, nuint, ulong*, int>)_exports["m6h_invoke_on"])(host, eb,
+                (nuint)e.Length, rb, (nuint)r.Length, a.Length == 0 ? null : ab, (nuint)a.Length, jb);
+        }
+    }
+
+    /// <summary>Says which document a posted key's row is about, as the solver sees it. No key of the present map has such a
+    /// row, so nothing calls it yet.</summary>
+    public int BindDocumentOn(IntPtr host, string expect) => Named(host, "m6h_bind_document_on", expect);
 
     /// <summary>Says that the active version of the user module <paramref name="module"/> is the closure
     /// <paramref name="digest"/> (64 lowercase hexadecimal digits), or none when it is empty. The versions are the open
     /// session's, so another session needs them again.</summary>
-    public int ActiveModule(IntPtr host, string module, string digest) => Pair(host, "m6h_active_module", module, digest);
+    public int ActiveModule(IntPtr host, string module, string digest)
+    {
+        var m = Encoding.UTF8.GetBytes(module);
+        var d = Encoding.UTF8.GetBytes(digest);
+        fixed (byte* mb = m)
+        fixed (byte* db = d)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, int>)_exports["m6h_active_module"])(host, mb,
+                (nuint)m.Length, d.Length == 0 ? null : db, (nuint)d.Length);
+        }
+    }
 
     /// <summary>Reads the session's views; <see cref="Answer"/> gives {"version", "views"}, Global and Local first.</summary>
     public int Views(IntPtr host) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6h_views"])(host);
@@ -58,18 +118,6 @@ public sealed unsafe partial class HostLibrary
         fixed (byte* nb = n)
         {
             return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)_exports[export])(host, nb, (nuint)n.Length);
-        }
-    }
-
-    private int Pair(IntPtr host, string export, string name, string value)
-    {
-        var n = Encoding.UTF8.GetBytes(name);
-        var v = Encoding.UTF8.GetBytes(value);
-        fixed (byte* nb = n)
-        fixed (byte* vb = v)
-        {
-            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, int>)_exports[export])(host, nb,
-                (nuint)n.Length, v.Length == 0 ? null : vb, (nuint)v.Length);
         }
     }
 }

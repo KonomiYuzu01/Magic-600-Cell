@@ -4,206 +4,138 @@ using Magic600.Chrome;
 
 namespace Magic600.Shell;
 
-/// <summary>What the code field has to show: a text, or why there is none to edit. Other: it is not the script that the field
-/// showed before, so nothing that was found in that one is of it.</summary>
-internal sealed record ScriptView(string Text, string? Unavailable, bool Other);
+/// <summary>What the code field has to show: a text, and why it takes no change, or null. Other: it is not the script that the
+/// field showed before, so nothing that was found in that one is of it. Refused: it is a change that the session did not take,
+/// and the solver copies it or takes the session's text.</summary>
+internal sealed record ScriptView(string Text, string? Unavailable, bool Other, bool Refused);
 
-/// <summary>The editor's code field: what it has now, how it takes a view, and what it shows with no script open.</summary>
-internal sealed record CodeText(Func<string> Typed, Action<ScriptView> Show, string Empty);
+/// <summary>The editor's code field: the text that it has, how it takes a view, and what it shows with no script open.</summary>
+internal sealed record CodeText(Func<string> Text, Action<ScriptView> Show, string Empty);
 
 /// <summary>
-/// The editor's code field as a view of the session's scripts. It owns no text: what the solver types is at once an entry of
-/// <see cref="PendingTexts"/>, over the script that the field shows. The script that the window shows decides what the field
-/// has, also when its bytes are no text or were not read: the field is then empty and takes nothing. While the session or a
-/// log is shown, the field keeps its script for as long as that is open. With none it has the starter, which is no script
-/// until the solver changes it.
+/// The editor's code field as a view of the session's scripts. The session owns every text: each change goes to it in the same
+/// event, against the text that the field showed (<see cref="SessionServices.Edit"/>). The one text that is only here is a
+/// change that the session refused. The field then stops and keeps it until the solver chose. While the session or a log is
+/// shown, the field keeps its script for as long as that is open. With no script it shows the starter, which takes no change.
 /// </summary>
 internal sealed class ScriptField
 {
-    // What the field has to show. Script: an open one. Own: the text that it has, which has no script yet. Neither: the starter.
-    private sealed record Due(Document? Script, bool Own, string? Unavailable);
+    public const string NoScript = "no script is open · New document makes one", CopyLabel = "Copy", TakeLabel = "Take the session's text";
+
+    // A change that the session refused: the script as the field showed it, the text and why. Copied: the solver has it elsewhere too.
+    private sealed record Refusal(HeldDocument Of, string Name, string Text, string Why, bool Copied);
 
     private readonly SessionServices _services;
-    private readonly CodeText _code;
-    // What the field shows: the script at this text of it, in this opening of the session, and the text that was typed over it.
-    // The script stays known while the field is unavailable, so that it comes back with it.
-    private TextBase? _base;
-    private Opening? _of;
-    private PendingText? _own;
-    private string _name = PendingTexts.Unnamed;
+    private CodeText? _code;
+    // The script that the field shows, at that text of it, or null, and why the field takes no change, or null.
+    private HeldDocument? _shown;
+    private string? _why = SessionRows.NoSession;
+    private Refusal? _refused;
+    // The field's own form of the text that it was given or that was read from it last: what differs from it, the solver typed.
+    // A field has one form of line end; the script keeps its own.
+    private string _read = "";
     private bool _crlf;
-    private string? _unavailable;
-    // Whether the text that the field has was discarded.
-    private bool _over;
-    // While the field is given a text, a change of it is not the solver's.
-    private bool _given;
-    // The text as the field had it when it was last shown or read.
-    private string _text;
 
-    public ScriptField(SessionServices services, CodeText code)
+    public ScriptField(SessionServices services) => _services = services;
+
+    /// <summary>The field itself, or null without an editor.</summary>
+    public CodeText? Code
     {
-        // What the solver typed before the session's services were there is a change of the text that the field began with.
-        (_services, _code, _text) = (services, code, code.Empty);
-        services.Field = this;
+        set
+        {
+            Read();
+            _code = value;
+            Give(true);
+        }
     }
 
-    /// <summary>Whether the field shows this text.</summary>
-    public bool Shows(PendingText text) => _own == text;
+    /// <summary>The refused text that is nowhere but here, or null: nothing may replace it, and nobody leaves without a question that
+    /// names it.</summary>
+    public (string Name, string Text)? Kept => _refused is { Copied: false } text ? (text.Name, text.Text) : null;
 
-    /// <summary>Takes what the solver typed: at each change, and before the field shows another text or goes.</summary>
-    public void Capture()
+    /// <summary>The same as a reason, or null. A change that the field has not told of yet goes to the session first: a field tells of
+    /// it at the end of the step, and a key or a click may come before that.</summary>
+    public string? Held()
     {
-        if (_unavailable != null || _given)
+        Read();
+        return Kept == null ? null : Words;
+    }
+
+    private string Words => $"the session does not have what was typed in {_refused!.Name}: {_refused.Why}" + (_refused.Copied ? " · copied" : " · copy it or take the session's text");
+
+    /// <summary>Gives the session what the solver typed.</summary>
+    public void Read()
+    {
+        if (_refused != null || _why != null || _shown is not { } shown || _code?.Text() is not { } typed || typed == _read)
         {
             return;
         }
-        Rest();
-        var typed = _code.Typed();
-        if (typed == _text)
-        {
-            return;
-        }
-        _text = typed;
-        // A text field has one form of line end; the script keeps its own.
+        _read = typed;
         var text = _crlf ? typed.Replace("\n", "\r\n", StringComparison.Ordinal) : typed;
-        var texts = _services.Texts;
-        if (_own is not { } own)
+        // The text is kept here from the start, and goes only once the session has said that it has it.
+        var name = _services.Set.Documents.FirstOrDefault(document => shown.Is(document.Held))?.Name ?? shown.Id;
+        _refused = new Refusal(shown, name, text, SessionFeed.OutcomeUnknown, false);
+        var (made, why) = _services.Edit(shown, text);
+        if (made != null)
         {
-            // The script may be gone, with its session or without it. The text is then of no open script, and of the same solve.
-            var over = _base is { } shown && _of == _services.At && texts.Over(shown.Document, shown.Instance) == null ? shown : null;
-            _own = texts.Add(_name, (_base == null ? _services.At : _of)?.Session, over, _crlf, _base != null && over == null, text);
+            (_shown, _refused) = (made, null);
+            return;
         }
-        else if (own is { Base: null, Apart: false, Unanswered: false } && typed == _code.Empty)
+        _refused = _refused with { Why = why! };
+        Give(false);
+    }
+
+    /// <summary>The solver copies the refused text. It stays in view, and anything may replace it from here on.</summary>
+    public void Copy(Action<string> clipboard)
+    {
+        if (_refused is { } text)
         {
-            texts.End(own, TextState.Dropped);
-            _own = null;
-        }
-        else
-        {
-            texts.Type(own, text);
+            clipboard(text.Text);
+            _refused = text with { Copied = true };
+            Give(false);
         }
     }
 
-    /// <summary>One step: the session gets what was typed, and the field shows what it has to. The answer is why the session
-    /// does not have a text, once for each change of it and each opening, or null.</summary>
-    public string? Follow(bool edited)
+    /// <summary>The solver gives the refused text up for the session's.</summary>
+    public void Take()
     {
-        if (edited)
+        if (_refused != null)
         {
-            Capture();
+            _refused = null;
+            Bind(true);
         }
-        var why = _services.Try();
-        Bind();
-        return why;
     }
 
     /// <summary>Shows what the field has to show now, where that is another text than it has.</summary>
-    public void Bind()
+    public void Bind(bool again = false)
     {
-        Rest();
-        if (Changed() == null)
+        Read();
+        var active = _services.Set.Active is { Kind: DocumentKind.Script } script ? script : null;
+        var due = (active ?? _services.Set.Documents.FirstOrDefault(document => _shown?.Is(document.Held) == true))?.Held;
+        // A refused text goes for another script once the solver has a copy of it, or where the session has it after all and only its
+        // answer did not read.
+        if (_refused is { } refused && (due == null || (refused.Of.Is(due) ? due.Text != refused.Text : !refused.Copied)))
         {
             return;
         }
-        Capture();
-        if (Changed() is { } due)
+        var why = _services.Unread ?? (due == null ? NoScript : due.Unreadable);
+        var other = !(due?.Is(_shown) ?? _shown == null);
+        again |= _refused != null || other || why != _why || due?.Edit != _shown?.Edit;
+        (_shown, _why, _refused) = (due, why, null);
+        if (again)
         {
-            Show(due);
+            _crlf = due?.Text?.Contains("\r\n", StringComparison.Ordinal) == true;
+            Give(other);
         }
     }
 
-    // The field's text has ended: the session has it, and the field goes on from there, or the solver discarded it.
-    private void Rest()
+    private void Give(bool other)
     {
-        if (_own is not { State: not TextState.Pending } ended)
+        if (_code is { } code)
         {
-            return;
+            var text = _refused?.Text ?? (_shown == null ? code.Empty : _shown.Text ?? "");
+            code.Show(new ScriptView(text.Replace("\r\n", "\n", StringComparison.Ordinal), _refused != null ? Words : _why, other, _refused != null));
+            _read = code.Text();
         }
-        _own = null;
-        if (ended.State == TextState.Dropped)
-        {
-            _over = true;
-            return;
-        }
-        (_base, _of) = (ended.Base, _services.At);
-        _name = Open(ended.Base)?.Name ?? _name;
-    }
-
-    private Document? Open(TextBase? shown) =>
-        shown == null ? null : _services.Set.Documents.FirstOrDefault(document => document.Held is { } held && (held.Id, held.Instance) == (shown.Document, shown.Instance));
-
-    private Due Next()
-    {
-        var active = _services.Set.Active is { Kind: DocumentKind.Script } shown ? shown : null;
-        var script = active ?? (_own != null ? Open(_own.Base) : _of == _services.At ? Open(_base) : null);
-        var own = script == null && _own is { Base: null } text && text.Solve == _services.At?.Session;
-        if (!own && _services.Unread is { } unread)
-        {
-            return new Due(null, false, unread);
-        }
-        // Another script than the one shown is no reason to keep the field from the solver.
-        return script?.Held?.Unreadable is { } unreadable ? new Due(null, false, active != null ? unreadable : null) : new Due(script, own, null);
-    }
-
-    // What the field has to show, or null where it does already. A document whose text is the one shown may have another number
-    // or another name.
-    private Due? Changed()
-    {
-        var due = Next();
-        if (due.Unavailable != null || _unavailable != null || _over)
-        {
-            return due.Unavailable != null && due.Unavailable == _unavailable ? null : due;
-        }
-        if (due.Script is not { Held: { } held } script)
-        {
-            return due.Own || _base == null && _own == null ? null : due;
-        }
-        var over = _services.Texts.Of(script);
-        if (over != _own || over == null && (_base == null || _of != _services.At || (_base.Document, _base.Instance, _base.Digest) != (held.Id, held.Instance, held.Digest)))
-        {
-            return due;
-        }
-        (_base, _of, _name) = (over?.Base ?? TextBase.Of(held), _services.At, script.Name);
-        return null;
-    }
-
-    private void Show(Due due)
-    {
-        _over = false;
-        _unavailable = due.Unavailable;
-        if (_unavailable != null)
-        {
-            _own = null;
-            Give(new ScriptView("", _unavailable, true));
-            return;
-        }
-        var before = _base;
-        if (due.Script is { Held: { } held } script)
-        {
-            _own = _services.Texts.Of(script);
-            (_base, _of, _name) = (_own?.Base ?? TextBase.Of(held), _services.At, script.Name);
-            _crlf = _own?.Crlf ?? held.Text?.Contains("\r\n", StringComparison.Ordinal) == true;
-            Give(new ScriptView(script.Text, null, (before?.Document, before?.Instance) != (held.Id, held.Instance)));
-        }
-        else
-        {
-            (_own, _base, _of, _name, _crlf) = (null, null, null, PendingTexts.Unnamed, false);
-            Give(new ScriptView(_code.Empty, null, true));
-        }
-    }
-
-    private void Give(ScriptView view)
-    {
-        _given = true;
-        try
-        {
-            _code.Show(view);
-        }
-        finally
-        {
-            _given = false;
-        }
-        // As the field has it, which is with its own line ends.
-        _text = _code.Typed();
     }
 }
