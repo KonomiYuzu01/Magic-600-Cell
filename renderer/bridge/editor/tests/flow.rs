@@ -223,7 +223,7 @@ fn operations(result: &Value) -> Vec<String> {
     assert_eq!(field(result, "state"), "staged", "{}", result.canonical());
     for name in ["module", "entry"] {
         let named = result.get("customisation").and_then(|staged| staged.get(name)).and_then(Value::as_str);
-        assert_eq!(named, Some(field(result, name).as_str()), "{}", result.canonical());
+        assert_eq!(named, Some(field(result, name)), "{}", result.canonical());
     }
     let staged = result.get("customisation").and_then(|staged| staged.get("operations")).and_then(Value::as_array);
     staged.expect("the operations").iter().map(Value::canonical).collect()
