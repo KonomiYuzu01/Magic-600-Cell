@@ -524,9 +524,9 @@ class Checker(unittest.TestCase):
         self.assertEqual(broken("B5", lambda script: put(script, "4a", "4a2", "2b", expect={"state": "q1", "moves": ["T", None]})), [])
 
     def test_a_note_cites_the_test_that_shows_it(self):
-        # filter_apply.rs runs structure.layer a second time; no saved filter is in it.
+        # filter_apply.rs runs structure.layer a second time: B5 cites it for that and for nothing else.
         rust = (ROOT / "rust" / "c600-command" / "tests" / "filter_apply.rs").read_text(encoding="utf-8")
-        self.assertNotIn("filter.save", rust)
+        self.assertGreaterEqual(rust.count("structure.layer"), 2)
         citing = [row["command"] for row in BY_ID["B5"]["steps"] if "filter_apply.rs" in row.get("note", "")]
         self.assertEqual(citing, ["structure.layer"])
 
