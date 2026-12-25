@@ -1008,14 +1008,17 @@ fn notice(mut answer: Value, folder: &Path) -> String {
 
 fn notice_error(shell: &mut ShellHost, recovery: Option<&Path>, error: Failure) -> Failure {
     let Some(folder) = recovery else { return error };
-    shell.answer = notice(json::object([("error", text(&error.1))]), folder);
+    let answer = json::object([("error", text(&error.1)), ("opening", text(&shell.opening))]);
+    shell.answer = notice(answer, folder);
     (error.0, format!("{}; an unfinished step was dropped, recovery folder {}", error.1, folder.display()))
 }
 
 /// The error of an action after its copy was made: it names the copy.
 fn kept(shell: &mut ShellHost, copy: &Path, error: Failure) -> Failure {
     let folder = copy.to_string_lossy();
-    shell.answer = json::object([("error", text(&error.1)), ("recovery_folder", text(&folder))]).canonical();
+    let opening = text(&shell.opening);
+    let answer = [("error", text(&error.1)), ("opening", opening), ("recovery_folder", text(&folder))];
+    shell.answer = json::object(answer).canonical();
     (error.0, format!("{}; recovery folder {folder}", error.1))
 }
 
