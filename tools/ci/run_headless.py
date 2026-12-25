@@ -137,6 +137,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_solve_test.py"],
     # K2's fixed benchmark: tasks, reference scripts, the leak check and the spending guard (renderer/shell/k2_reference).
     ["tests/test_k2_reference.py"],
+    ["tests/test_k2_played.py"],
     # The judge of a played solve: a person's time, and the share that the solver's own scripts prepared.
     ["tests/test_k2_time_model.py"],
     ["tests/test_k2_share.py"],
