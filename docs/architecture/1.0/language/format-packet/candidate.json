@@ -36,7 +36,7 @@
   "inputs": [
     {
       "path": "AGENTS.md",
-      "sha256": "bade61a2907788935b2be81b6b67cf72c7f9780397e35d8c9c65f8b3bde40af2"
+      "sha256": "0601640f26a4bc070de541226a4107585385d6ff35664dc1500fa50367c4cea6"
     },
     {
       "path": "assets/execution_trees.json.gz",
@@ -108,7 +108,7 @@
     },
     {
       "path": "docs/development-guide/AGENT_BRIEFING.md",
-      "sha256": "276ddaf5b3c205b7a18a345489300bd8c71ef2744a6d28f34f996e2e3ee80b1b"
+      "sha256": "0eccf04eaa5fb0b1df8c3eec1644ec0a8c689b78990115285b3c5cee07565102"
     },
     {
       "path": "docs/progress/1.0/command-aliases.json",

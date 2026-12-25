@@ -23,6 +23,7 @@ dependencies = [
  "c600-digest",
  "c600-jumble",
  "c600-kernel",
+ "c600-names",
 ]
 
 [[package]]
@@ -136,6 +137,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-names"
+version = "0.0.0"
+dependencies = [
+ "c600-jumble",
+ "c600-kernel",
+]
+
+[[package]]
+name = "c600-overlay"
+version = "0.0.0"
+dependencies = [
+ "c600-command",
+ "c600-digest",
+ "c600-kernel",
+ "c600-platform",
+]
+
+[[package]]
 name = "c600-platform"
 version = "0.0.0"
 
@@ -231,6 +250,7 @@ dependencies = [
  "c600-input",
  "c600-jumble",
  "c600-kernel",
+ "c600-overlay",
  "c600-render",
  "c600-render-ffi",
  "c600-run",
