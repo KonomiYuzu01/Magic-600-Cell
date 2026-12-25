@@ -644,7 +644,8 @@ fn a_twist_undoes_redoes_and_replays_without_a_menu() {
 
 /// The journal form (draft): a twist's commit carries `rotation`, its resolution's record, as an 18th key, and reads
 /// back to itself; no other transaction carries one. A twist without its rotation, a rotation on a word commit or on
-/// an undo, and a rotation that is not a record of a menu resolution on 600-cell-Full do not read.
+/// an undo, and a rotation that is not a record of a menu resolution on 600-cell-Full do not read. A twist and an undo
+/// name no `block`, which only a word's commit has.
 #[test]
 fn a_twist_journals_its_rotation() {
     let mut f = fixture(&[]);
@@ -706,6 +707,18 @@ fn a_twist_journals_its_rotation() {
     }
     let other = carrying(&log[1], Some(with_choice(&rotation, choice("menu_direct", 59))));
     assert!(Transaction::from_json(&other).is_some(), "the journal form does not check the item against a menu");
+
+    for (transaction, reads, what) in [
+        (&log[0], true, "a word commit"),
+        (&log[1], false, "a twist"),
+        (&log[2], false, "an undo"),
+        (&log[3], false, "a redo"),
+    ] {
+        let mut fields = object_of(transaction);
+        fields.insert("block".to_owned(), text("{}\n"));
+        assert_eq!(Transaction::from_json(&Value::Object(fields)).is_some(), reads, "{what} with a block");
+        assert_eq!(transaction.commits_word(), reads, "{what}");
+    }
 }
 
 fn with_choice(rotation: &Value, choice: Value) -> Value {

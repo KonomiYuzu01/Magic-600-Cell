@@ -17,7 +17,9 @@
 //! twists reads unchanged. A crossing (`jumble.on`) carries its crossing record and an exit (`jumble.off`) its exit
 //! record, both as [`Transaction::crossing`], and only they name `crossing` (draft). A word commit (`jumble_word`,
 //! `jumble.word.commit`) carries its letters' rotation records in order ([`Transaction::rotations`]), and only it names
-//! `rotations` (draft), so a journal without word commits reads unchanged.
+//! `rotations` (draft), so a journal without word commits reads unchanged. A commit of a word whose origin the host has
+//! carries that word's provenance block ([`Transaction::block`]), and only a word's commit names `block` (draft), so a
+//! journal written before commits kept their blocks reads unchanged.
 
 use std::collections::VecDeque;
 
@@ -27,10 +29,15 @@ use c600_kernel::{IdentityBlock, ProtectionMode, Puzzle};
 
 use crate::budget::Budget;
 use crate::jumble::{crossing_reads, exit_reads, JUMBLE_TWIST_ROW};
-use crate::layer::Caller;
+use crate::layer::{Caller, PARTIAL_UNDO_ROW};
 use crate::receipt::{CommitRecord, Completion, CompletionKind, Error, Receipt, ResultRef, Revision, Status};
 use crate::twist::{record_reads, TWIST_ROW};
 use crate::workspace::RecordWrite;
+
+/// The most bytes that a commit's block has: FP.9's `record_decoded`, which bounds a record's value and so its block.
+const BLOCK_BYTES: usize = 67_108_864;
+/// FP.5's largest integer, 2^53 - 1.
+const MAX_INTEGER: u64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransactionKind {
@@ -163,17 +170,59 @@ pub struct Transaction {
     /// `Digest<literal word>`; for an exit, the episode it ends, the identity block, the jumbling journal, the pose
     /// and label digests and A5's certificate ([`crate::jumble`]; draft). `None` for every other action.
     pub crossing: Option<Value>,
-    /// The part blocks a record write or a workspace row's completion keeps for the session, as the host's reader gave
-    /// them for the blocks it writes ([`crate::Provenance::parts`]): each block's text, those the session did not keep
-    /// yet, in the order of the SHA-256 of their bytes (BND.24, BND.85, CT-BND-27; draft). Empty for every other
-    /// action.
+    /// A word's commit: the word's own provenance block, the exact FP.17 text that the host's reader checked before the
+    /// commit was written (BND.35, PS1.16, PS1.32; draft). It is not one of `blocks`, whose order cannot say which block
+    /// is the word's. `None` for every other action, for a word whose origin nothing states and for a commit journaled
+    /// before commits kept their blocks: such a commit reads `unknown` (BND.21), never `own`.
+    pub block: Option<String>,
+    /// The part blocks a record write, a workspace row's completion or a commit with its word's block keeps for the
+    /// session, as the host's reader gave them for the blocks it writes ([`crate::Provenance::parts`]): each block's
+    /// text, those the session did not keep yet, in the order of the SHA-256 of their bytes (BND.24, BND.85, CT-BND-27;
+    /// draft). Empty for every other action.
     pub blocks: Vec<String>,
     /// A workspace row's completion: the budget its job was admitted under ([`crate::budget`]; draft). `None` for
     /// every other action.
     pub budget: Option<Budget>,
 }
 
+/// Whether an action of `kind` under `row` commits a word (BND.35): a commit or a menu word, but not a live twist, and
+/// not a partial undo or a reset, which step back over the session's own moves. A commit of a row that this build does
+/// not know counts as a word's, so it reads `unknown` until something states its origin.
+fn commits_word(kind: TransactionKind, row: &str) -> bool {
+    let other = matches!(row, TWIST_ROW | JUMBLE_TWIST_ROW | PARTIAL_UNDO_ROW | "session.reset");
+    matches!(kind, TransactionKind::Commit | TransactionKind::JumbleWord) && !other
+}
+
+/// Whether `text` has the form of a commit's block: one JSON object in FP.5's canonical bytes with their line feed,
+/// within [`BLOCK_BYTES`]. FP.17's fields are the host's reader's to check ([`crate::Provenance::check`]).
+pub(crate) fn block_reads(text: &str) -> bool {
+    fn integers(value: &Value) -> bool {
+        match value {
+            Value::Number(_) => false,
+            Value::Int(n) => n.unsigned_abs() <= MAX_INTEGER,
+            Value::Array(items) => items.iter().all(integers),
+            Value::Object(fields) => fields.values().all(integers),
+            _ => true,
+        }
+    }
+    if text.len() > BLOCK_BYTES {
+        return false;
+    }
+    json::parse(text.as_bytes()).is_ok_and(|value| {
+        let mut canonical = Vec::new();
+        crate::sets::write(&value, &mut canonical);
+        canonical.push(b'\n');
+        value.as_object().is_some() && integers(&value) && canonical == text.as_bytes()
+    })
+}
+
 impl Transaction {
+    /// Whether the action commits a word, whose origin its row in the assistance summary states
+    /// ([`crate::assistance::journal_rows`]). Only such an action names a `block`.
+    pub fn commits_word(&self) -> bool {
+        commits_word(self.kind, &self.row)
+    }
+
     /// The terminal receipt the action answers: `committed` for a commit, a crossing, a jumble move, a word commit, an
     /// exit, an undo or a redo, `completed(workspace)` for a protection or policy change, a record write or a workspace
     /// row. It is a function of the transaction, so it is durable with the effect (KN5.23).
@@ -206,7 +255,8 @@ impl Transaction {
     /// The journal form (draft). `record` appears only when the action carries a record write, `policy` only when it
     /// carries a policy, `records` only when a workspace row's job wrote records or an undo or redo inverts or repeats
     /// such a completion, `rotation` only on a twist, `rotations` only on a word commit, `crossing` only on a crossing
-    /// or an exit, `blocks` only when the action keeps part blocks, and `budget` only on a workspace row's completion.
+    /// or an exit, `block` only on a word's commit that has its word's, `blocks` only when the action keeps part blocks,
+    /// and `budget` only on a workspace row's completion.
     pub fn to_json(&self) -> Value {
         let nat = |n: u64| Value::Int(n as i64);
         let text = |s: &str| Value::String(s.to_owned());
@@ -248,6 +298,9 @@ impl Transaction {
         if let (Value::Object(fields), Some(crossing)) = (&mut value, &self.crossing) {
             fields.insert("crossing".to_owned(), crossing.clone());
         }
+        if let (Value::Object(fields), Some(block)) = (&mut value, &self.block) {
+            fields.insert("block".to_owned(), Value::String(block.clone()));
+        }
         if let (Value::Object(fields), false) = (&mut value, self.blocks.is_empty()) {
             let blocks = self.blocks.iter().map(|block| Value::String(block.clone())).collect();
             fields.insert("blocks".to_owned(), Value::Array(blocks));
@@ -268,14 +321,16 @@ impl Transaction {
     /// belongs to a word commit, which always carries a non-empty list of records in that form and no `rotation`.
     /// `crossing` belongs to a crossing and to an exit, which always carry one in the form [`crate::jumble`] reads for
     /// their kind.
-    /// `blocks` belongs to a record write and to a workspace row's completion that writes records, a non-empty list of
-    /// texts whose SHA-256 strictly increases. `budget` belongs to a workspace row's completion, in
-    /// [`Budget::from_json`]'s form; a completion journaled before budgets were declared has none. A crossing, a jumble
-    /// move, a word commit and an exit derive no retained recipe and confirm nothing, so their `recipe` is `null` and
-    /// their `confirm` false. A transaction that carries one where it does not belong, or both `record` and `policy`,
-    /// or a twist without its rotation, or a word commit without its rotations, or a crossing or an exit without its
-    /// record, or a crossing, a jumble move, a word commit or an exit with a recipe or a confirmation, does not read,
-    /// so the history stops there (KN5.23).
+    /// `block` belongs to a word's commit ([`Transaction::commits_word`]), a text in FP.5's canonical form that is no
+    /// larger than a record's value may be; a commit journaled before commits kept their blocks has none.
+    /// `blocks` belongs to a record write, to a workspace row's completion that writes records and to a commit that
+    /// names its `block`, a non-empty list of texts whose SHA-256 strictly increases. `budget` belongs to a workspace
+    /// row's completion, in [`Budget::from_json`]'s form; a completion journaled before budgets were declared has none.
+    /// A crossing, a jumble move, a word commit and an exit derive no retained recipe and confirm nothing, so their
+    /// `recipe` is `null` and their `confirm` false. A transaction that carries one where it does not belong, or both
+    /// `record` and `policy`, or a twist without its rotation, or a word commit without its rotations, or a crossing or
+    /// an exit without its record, or a crossing, a jumble move, a word commit or an exit with a recipe or a
+    /// confirmation, does not read, so the history stops there (KN5.23).
     pub fn from_json(value: &Value) -> Option<Transaction> {
         let object = value.as_object()?;
         let kind = TransactionKind::from_name(value.get("kind")?.as_str()?)?;
@@ -314,6 +369,12 @@ impl Transaction {
             Some(crossing) if kind == TransactionKind::Exit => Some(exit_reads(crossing).then(|| crossing.clone())?),
             Some(crossing) => Some(crossing_reads(crossing).then(|| crossing.clone())?),
         };
+        let row = value.get("row")?.as_str()?;
+        // The borrowed text is judged first, so a block that does not belong here or is too large is never copied.
+        let block = match value.get("block") {
+            None => None,
+            Some(block) => Some(block.as_str().filter(|text| commits_word(kind, row) && block_reads(text))?.to_owned()),
+        };
         let blocks = match value.get("blocks") {
             None => Vec::new(),
             Some(blocks) => {
@@ -324,7 +385,7 @@ impl Transaction {
                 let writes = match kind {
                     TransactionKind::Record => record.as_ref().is_some_and(|record| record.value.is_some()),
                     TransactionKind::Workspace => !records.is_empty(),
-                    _ => false,
+                    _ => block.is_some(),
                 };
                 (!blocks.is_empty() && ordered && writes).then_some(blocks)?
             }
@@ -334,7 +395,6 @@ impl Transaction {
             Some(budget) if kind == TransactionKind::Workspace => Some(Budget::from_json(budget)?),
             Some(_) => return None,
         };
-        let row = value.get("row")?.as_str()?;
         let twist = match kind {
             TransactionKind::Commit => row == TWIST_ROW || row == JUMBLE_TWIST_ROW,
             TransactionKind::JumbleMove => true,
@@ -367,6 +427,7 @@ impl Transaction {
             + usize::from(rotation.is_some())
             + usize::from(!rotations.is_empty())
             + usize::from(crossing.is_some())
+            + usize::from(block.is_some())
             + usize::from(!blocks.is_empty())
             + usize::from(budget.is_some());
         (carries && object.len() == keys).then_some(())?;
@@ -409,6 +470,7 @@ impl Transaction {
             rotation,
             rotations,
             crossing,
+            block,
             blocks,
             budget,
         })

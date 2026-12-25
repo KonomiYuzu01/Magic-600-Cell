@@ -6,16 +6,17 @@
 //!   ([`M6E_UNITS_UTF16`] for Godot's text controls). [`m6e_set_text`] replaces it and [`m6e_edit`] replaces a range.
 //! - **Services:** [`m6e_diagnose`] and [`m6e_complete`] are EV1's editor services (`c600-editor`, LP4-1) on that
 //!   document, under a module context of this parser's edition. They read source and run no program (EV1.9).
-//! - **Check:** [`m6e_check`] checks the buffer as a single-file module with one entry, through the host's module
-//!   set (`c600_module::Modules`, LP4-2), in the solving profile and in the author class that [`m6e_set_author`] gave
-//!   the document, the solver's own at first. A check creates a candidate and grants nothing; it never activates (EV1.8,
+//! - **Check:** [`m6e_check`] checks the buffer as a single-file module with its exported commands as the entries, through
+//!   the host's module set (`c600_module::Modules`, LP4-2), in the solving profile and in the author class that
+//!   [`m6e_set_author`] gave the document, the solver's own at first. A check creates a candidate and grants nothing; it never activates (EV1.8,
 //!   EV1.11).
 //! - **Activate:** [`m6e_activate`] is the explicit switch (EV1.11, EV1.13): the panel passes the candidate digest and
 //!   the check reference that the check answered and the active digest it expects. The panel offers it as a palette
 //!   entry with no default key (LP4 plan, integrator default).
 //! - **Run:** not here. The answer of an activation holds the active version, which the panel gives to the host
-//!   (`m6h_set_program`). The host checks it again, runs it in the runtime's process when the solver invokes its row, and
-//!   keeps what it proposes with its source up to the solver's commit (`c600_shell_host::programs`).
+//!   (`m6h_set_program`). The host checks it again for the class that it keeps for the document itself, runs it in the
+//!   runtime's process when the solver invokes its row, and previews what it proposes with its source
+//!   (`c600_shell_host::programs`).
 //!
 //! Calls: a handle is used by one thread at a time (the shell's main thread). Every function checks its pointers,
 //! catches a panic and answers a status code. A panic poisons the handle: it then answers only [`M6E_E_POISONED`]
@@ -31,12 +32,13 @@ use c600_digest::{hex, sha256};
 use c600_editor::{complete, diagnose, parse, Document, Envelope, ModuleContext, OutlineKind, Stage, Units, Verdict};
 use c600_kernel::json::{self, Value as Json};
 use c600_module::code::MODULE_NOT_CHECKED;
-use c600_module::{resolve, CheckReference, Entry, Files, Identity, Manifest, Modules, Refusal};
+use c600_module::{resolve, CheckReference, Entry, Files, HostPolicy, Identity, Manifest, Modules, Refusal};
 use c600_run::provenance::{Author, Profile};
 
 /// The version of this C interface. The shell refuses a library that answers another. Version 2 runs no program: the
-/// host does (`m6h_set_program`), on the active version that [`m6e_activate`] answers.
-pub const M6E_ABI_VERSION: u32 = 2;
+/// host does (`m6h_set_program`), on the active version that [`m6e_activate`] answers. Version 3 checks every exported
+/// command at once, so [`m6e_check`] names no entry, and [`m6e_set_author`] takes a fork's lineage.
+pub const M6E_ABI_VERSION: u32 = 3;
 
 pub const M6E_OK: i32 = 0;
 /// A null or malformed argument, or a buffer too small for a text.
@@ -89,13 +91,22 @@ fn digest(digest: &[u8; 32]) -> Json {
 /// from another person, and one whose author is not known. The host's policy decides what each may do (OV-5).
 const AUTHORS: [Author; 4] = [Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown];
 
+fn modules(policy: &HostPolicy) -> Modules {
+    Modules::new(Identity::full(), c600_tools::tool::contract(), c600_tools::tool::checker(), Grant::none())
+        .with_policy(Some(policy.clone()))
+}
+
 /// A handle: the panel's document and the solver's modules as the editor checked them.
 pub struct ShellEditor {
     document: Document,
     context: ModuleContext,
     modules: Modules,
+    /// The policy of the module set, with the lineage of every fork checked here.
+    policy: HostPolicy,
     /// The author class of the document's program.
     author: Author,
+    /// A forked document's lineage: its parent first and the shipped module it started from last (BND.19).
+    lineage: Vec<String>,
     /// The newest checked candidate of each module, as the host takes it once it is active.
     programs: BTreeMap<String, Json>,
     answer: String,
@@ -106,13 +117,14 @@ pub struct ShellEditor {
 impl ShellEditor {
     /// A handle with an empty document in `units`.
     pub fn new(units: Units) -> ShellEditor {
-        let modules =
-            Modules::new(Identity::full(), c600_tools::tool::contract(), c600_tools::tool::checker(), Grant::none());
+        let policy = HostPolicy::v1();
         ShellEditor {
             document: Document::open(Vec::new(), units),
             context: ModuleContext::new(),
-            modules,
+            modules: modules(&policy),
+            policy,
             author: Author::Own,
+            lineage: Vec::new(),
             programs: BTreeMap::new(),
             answer: String::new(),
             error: String::new(),
@@ -156,6 +168,14 @@ impl ShellEditor {
             .filter_map(|item| item.name.clone())
             .map(Json::String)
             .collect();
+        let commands: Vec<Json> = parsed
+            .outline
+            .iter()
+            .filter(|item| item.exported && item.kind == OutlineKind::Command)
+            .filter_map(|item| {
+                Some(json::object([("name", text(item.name.clone()?)), ("at", self.place(&item.range))]))
+            })
+            .collect();
         let diagnostics: Vec<Json> = diagnosis
             .diagnostics
             .iter()
@@ -183,6 +203,7 @@ impl ShellEditor {
             ("stage", stage),
             ("module", module),
             ("exports", Json::Array(exports)),
+            ("commands", Json::Array(commands)),
             ("diagnostics", Json::Array(diagnostics)),
         ])
         .canonical();
@@ -208,8 +229,24 @@ impl ShellEditor {
         Ok(())
     }
 
-    /// Checks the buffer as the single-file module its header names, with the one entry `entry`.
-    fn check(&mut self, entry: &str) -> Result<(), Failure> {
+    /// The entries of a check, in the document's order: the exported commands, or the exported functions of a document
+    /// that has none (the host's rule, `m6h_set_program`).
+    fn entries(&self) -> Vec<String> {
+        let parsed = parse(&self.document, &self.context.edition);
+        let of = |kind: OutlineKind| -> Vec<String> {
+            let exported = parsed.outline.iter().filter(|item| item.exported && item.kind == kind);
+            exported.filter_map(|item| item.name.clone()).collect()
+        };
+        let commands = of(OutlineKind::Command);
+        if commands.is_empty() {
+            of(OutlineKind::Fn)
+        } else {
+            commands
+        }
+    }
+
+    /// Checks the buffer as the single-file module its header names, with its [`Self::entries`].
+    fn check(&mut self) -> Result<(), Failure> {
         let current = self.document.digest().to_owned();
         let diagnosis = diagnose(&self.document, &current, &self.context).map_err(envelope)?;
         let module = match diagnosis.verdict {
@@ -236,21 +273,31 @@ impl ShellEditor {
         .bytes();
         let files = Files::new().with(SOURCE_FILE, &bytes);
         let lock = resolve(&manifest, &files).map_err(refusal)?.bytes();
-        let entry = Entry {
+        let names = self.entries();
+        if names.is_empty() {
+            return Err(refused(MODULE_NOT_CHECKED, "the draft exports no command and no function"));
+        }
+        if self.author == Author::ForkedBuiltIn {
+            let lineage: Vec<&str> = self.lineage.iter().map(String::as_str).collect();
+            self.policy = self.policy.clone().with_lineage(&module, &lineage);
+            let held = std::mem::replace(&mut self.modules, modules(&self.policy));
+            self.modules = held.with_policy(Some(self.policy.clone()));
+        }
+        let entry = |function: &String| Entry {
             module: module.clone(),
-            function: entry.to_owned(),
+            function: function.clone(),
             author: self.author,
             profile: Profile::Solving,
             grant: Grant::none(),
             policy: Policy::interim(),
         };
-        let function = entry.function.clone();
-        let candidate = self.modules.check(&manifest, &lock, &files, &[entry]).map_err(refusal)?;
+        let entries: Vec<Entry> = names.iter().map(entry).collect();
+        let candidate = self.modules.check(&manifest, &lock, &files, &entries).map_err(refusal)?;
         let active = self.modules.active(&module).map_or(Json::Null, |d| digest(&d));
         let utf8 = |bytes: &[u8]| text(String::from_utf8_lossy(bytes));
         let program = json::object([
             ("module", text(module.clone())),
-            ("entry", text(function.clone())),
+            ("entries", Json::Array(names.iter().map(text).collect())),
             ("author", text(self.author.name())),
             ("closure", digest(&candidate.digest)),
             ("source", digest(&candidate.source)),
@@ -262,7 +309,7 @@ impl ShellEditor {
         self.programs.insert(module.clone(), program);
         self.answer = json::object([
             ("module", text(module)),
-            ("entry", text(function)),
+            ("entries", Json::Array(names.iter().map(text).collect())),
             ("candidate", digest(&candidate.digest)),
             ("reference", digest(&candidate.reference.0)),
             ("source", digest(&candidate.source)),
@@ -444,9 +491,9 @@ pub unsafe extern "C" fn m6e_edit(
 }
 
 /// Diagnoses the buffer (EV1.4, `c600_editor::diagnose`). [`m6e_answer`] gives `{"digest", "verdict", "stage",
-/// "module", "exports", "diagnostics"}`: the verdict `checked`, `refused` or `not_checked` (with the stage that
+/// "module", "exports", "commands", "diagnostics"}`: the verdict `checked`, `refused` or `not_checked` (with the stage that
 /// stopped it: `encoding`, `syntax`, `dependencies` or `lowering`), the module a checked draft declares, the exported
-/// functions and commands, and each diagnostic as `{"code", "summary", "at"}`, `at` its range in the declared units
+/// functions and commands, each exported command with the range of its item (`{"name", "at"}`), and each diagnostic as `{"code", "summary", "at"}`, `at` its range in the declared units
 /// with the start's line and column (`{"start", "end", "line", "column"}`) or null. A checked verdict is a candidate
 /// for the check, never a grant.
 ///
@@ -478,48 +525,61 @@ pub unsafe extern "C" fn m6e_complete(handle: *mut ShellEditor, position: u64) -
 }
 
 /// Says who wrote the document (BND.18): `author` (UTF-8, `author_len` bytes) is `own`, `forked_built_in`, `imported` or
-/// `unknown`. A new handle's document is the solver's own. The class holds for every later check until the next call, and
+/// `unknown`. A new handle's document is the solver's own. `lineage` (UTF-8, `lineage_len` bytes; empty for any other
+/// class) is a fork's, a JSON array of module names, the parent first and the shipped module it started from last; a fork
+/// without one counts as unknown (OV-5). The class holds for every later check until the next call, and
 /// a document that came from another person must have it set before its check. Another name answers
 /// [`M6E_E_INVALID_ARGUMENT`] and changes nothing.
 ///
 /// # Safety
 ///
-/// `handle` is a live handle that no other thread is using; `author` points to its readable bytes.
+/// `handle` is a live handle that no other thread is using; `author` points to its readable bytes; `lineage` is null with
+/// length 0 or points to its readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn m6e_set_author(handle: *mut ShellEditor, author: *const u8, author_len: usize) -> i32 {
+pub unsafe extern "C" fn m6e_set_author(
+    handle: *mut ShellEditor,
+    author: *const u8,
+    author_len: usize,
+    lineage: *const u8,
+    lineage_len: usize,
+) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_editor(handle, |editor| {
             let name = utf8(author, author_len, "author class")?;
             let author = AUTHORS.into_iter().find(|author| author.name() == name);
-            editor.author = author.ok_or_else(|| invalid(format!("`{name}` is no author class")))?;
+            let author = author.ok_or_else(|| invalid(format!("`{name}` is no author class")))?;
+            let lineage = utf8(lineage, lineage_len, "lineage")?;
+            let names = |value: Json| -> Option<Vec<String>> {
+                value.as_array()?.iter().map(|name| Some(name.as_str()?.to_owned())).collect()
+            };
+            let lineage = if lineage.is_empty() {
+                Vec::new()
+            } else {
+                let malformed = || invalid("the lineage is no JSON array of names");
+                json::parse(lineage.as_bytes()).ok().and_then(names).ok_or_else(malformed)?
+            };
+            (editor.author, editor.lineage) = (author, lineage);
             Ok(())
         })
     }
 }
 
-/// Checks the buffer as the single-file module its header names, with its function `entry` (UTF-8, `entry_len` bytes)
-/// as the one entry, in the document's author class ([`m6e_set_author`]) and the solving profile (EV1.2, EV1.11). A
-/// draft whose diagnosis is not `checked` and a check the module set refuses answer [`M6E_E_REFUSED`] with the first code. A successful check
-/// creates the module's candidate and activates nothing. [`m6e_answer`] gives `{"module", "entry", "candidate",
+/// Checks the buffer as the single-file module its header names, with every exported command as an entry (every exported
+/// function when it has no command), in the document's author class ([`m6e_set_author`]) and the solving profile (EV1.2,
+/// EV1.11). A draft whose diagnosis is not `checked` or that exports neither, and a check the module set refuses, answer
+/// [`M6E_E_REFUSED`] with the first code. A successful check
+/// creates the module's candidate and activates nothing. [`m6e_answer`] gives `{"module", "entries", "candidate",
 /// "reference", "source", "active"}` in hex: the candidate's closure digest and check reference, which
 /// [`m6e_activate`] takes, its source digest, and the active version's digest or null.
 ///
 /// # Safety
 ///
-/// `handle` is a live handle that no other thread is using; `entry` points to its readable bytes.
+/// `handle` is a live handle that no other thread is using.
 #[no_mangle]
-pub unsafe extern "C" fn m6e_check(handle: *mut ShellEditor, entry: *const u8, entry_len: usize) -> i32 {
+pub unsafe extern "C" fn m6e_check(handle: *mut ShellEditor) -> i32 {
     // SAFETY: the contract.
-    unsafe {
-        with_editor(handle, |editor| {
-            let entry = utf8(entry, entry_len, "entry name")?;
-            if entry.is_empty() {
-                return Err(invalid("an empty entry name"));
-            }
-            editor.check(entry)
-        })
-    }
+    unsafe { with_editor(handle, ShellEditor::check) }
 }
 
 /// Activates the checked candidate `candidate` (32 bytes) of the module `module` (UTF-8, `module_len` bytes) with the
@@ -528,7 +588,7 @@ pub unsafe extern "C" fn m6e_check(handle: *mut ShellEditor, entry: *const u8, e
 /// (`EV1:input.module_not_checked`, `EV1:stale.activation_base`, `LG3:capability.not_granted`) answers
 /// [`M6E_E_REFUSED`] and leaves the active version. [`m6e_answer`] gives `{"module", "previous", "new", "program"}`, the
 /// digests in hex. `program` is the active version for the host (`m6h_set_program`), which checks and runs it: `{"module",
-/// "entry", "author", "closure", "source", "file", "manifest", "lock", "text"}`, or null when the module was checked again
+/// "entries", "author", "closure", "source", "file", "manifest", "lock", "text"}`, or null when the module was checked again
 /// since.
 ///
 /// # Safety

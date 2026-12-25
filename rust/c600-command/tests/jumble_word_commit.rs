@@ -447,7 +447,8 @@ fn a_reopen_replays_the_word_in_order() {
 
 /// The journal form (draft): `rotations` is named only on a `jumble_word`, which always carries a non-empty list of
 /// rotation records and no `rotation`, no recipe and no confirmation; every other kind reads as before and never names
-/// it. A transaction that breaks this does not read.
+/// it. A transaction that breaks this does not read. The word may name its provenance `block`, which a crossing and a
+/// menu twist never do.
 #[test]
 fn the_journal_form_names_rotations_only_for_a_word() {
     let mut f = entered(&[]);
@@ -479,6 +480,15 @@ fn the_journal_form_names_rotations_only_for_a_word() {
     ];
     for (what, value) in cases {
         assert_eq!(Transaction::from_json(&value), None, "{what}");
+    }
+    let kept = Transaction::from_json(&with(&word, "block", Some(text("{}\n")))).expect("a word with its block");
+    assert_eq!((kept.block.as_deref(), kept.commits_word()), (Some("{}\n"), true));
+    let reset = with(&word, "row", Some(text("session.reset")));
+    assert!(Transaction::from_json(&reset).is_some_and(|reset| !reset.commits_word()), "a reset goes back to solved");
+    assert_eq!(Transaction::from_json(&with(&reset, "block", Some(text("{}\n")))), None, "a reset with a block");
+    for t in [&log[0], &log[2]] {
+        assert_eq!(Transaction::from_json(&with(&t.to_json(), "block", Some(text("{}\n")))), None, "{:?}", t.kind);
+        assert!(!t.commits_word(), "{:?}", t.kind);
     }
 }
 

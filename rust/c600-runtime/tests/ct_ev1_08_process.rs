@@ -211,16 +211,21 @@ fn an_own_proposer_approved_under_version_1_runs_in_the_child() {
     let child = runtime.run_bound(&own, &mut there, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
     assert_same_end(&reference, &child);
     assert_eq!(ran(&child).summary.code, None, "{child:?}");
+    // The host got the one proposal, its word and its target, from the child as from the reference.
+    let proposed = vec![(vec![1, 3], "operation.preview".to_owned())];
+    assert_eq!((&here.proposals, &there.proposals), (&proposed, &proposed));
 
     let mut imported = own.job().clone();
     imported.options.policy = Some(EntryPolicy { class: AuthorClass::Imported, ..policy });
-    match runtime.run(&imported, &mut session(), None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr)) {
+    let mut guest = session();
+    match runtime.run(&imported, &mut guest, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr)) {
         Ended::Refused(r) => {
             assert_eq!((r.stage, r.codes), (Stage::Admit, vec![NOT_GRANTED.to_string()]));
             assert!(r.detail.contains(&refused.detail), "{} / {}", r.detail, refused.detail);
         }
         ended => panic!("the child ran an imported proposer: {ended:?}"),
     }
+    assert!(guest.proposals.is_empty(), "a refused run proposes nothing");
 }
 
 /// EV1.11 and the vector `old-run-survives-activation` on the child: R, bound to A, is suspended in the child at its

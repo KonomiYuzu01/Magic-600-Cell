@@ -167,7 +167,7 @@ pub mod program;
 pub mod wire;
 
 pub use bound::{run_bound_in_process, BoundJob};
-pub use parent::{Canceller, Config, Fault, FaultKind, Killer, Runtime};
+pub use parent::{Canceller, Config, Fault, FaultKind, Halter, Killer, Runtime};
 pub use program::{run_in_process, Ended, EntryPolicy, Job, JobOptions, Refused, Stage};
 
 /// The variable that selects a fault rehearsal in a debug build of the child: `<kind>@<answers>`.

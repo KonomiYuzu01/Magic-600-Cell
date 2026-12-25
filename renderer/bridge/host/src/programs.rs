@@ -2,47 +2,49 @@
 //! `.6cs` program that the solver checked and activated in the editor runs here, and what it proposes reaches the puzzle
 //! only as a preview that names its source and that the solver commits.
 //!
+//! - **Document** ([`m6h_program_text`]): the host keeps how the editor's text came, as the route that brought it says:
+//!   typed, imported, or forked with its lineage. The author class follows from that and only gets less trusted until
+//!   the document is emptied ([`Document`]). It outlives a session switch, since the text does.
 //! - **Install** ([`m6h_set_program`]): the editor's library hands over the active version as JSON, since the libraries
-//!   share no Rust object. The host checks the same bytes again in its own module set, under policy table version 1, and
-//!   activates them only at the same closure digest. A program that its author class may not run is refused here with the
-//!   module set's reason (OV-5).
+//!   share no Rust object. The host checks the same bytes again in its own module set, under policy table version 1, for
+//!   the document's class and the module's own exported commands, and activates them only at the same closure digest. A
+//!   bundle that says something else, and a program that its class may not run, are refused here with the reason (OV-5).
 //! - **Run** ([`run_jobs`]): the solver invokes the program's row; the host takes its job, binds the active version and
 //!   runs it on a thread of its own, in the runtime's process (route RT1), never in this one. The engine side is
 //!   `c600_tools::bridge::Bridge` on a reading copy of the session's layer, so a run holds nothing that could change the
-//!   session, and the frame thread only looks whether the run has ended.
+//!   session, and the frame thread only looks whether the run has ended. The host owns every such thread ([`Bench`]), and
+//!   no frame waits for one.
 //! - **Proposal:** the run's boundary builds the block of a proposed word (module digest, entry, author, parts) and
-//!   admits it; the host keeps the word with that block. A word that the entry returns without proposing it goes through
-//!   the same boundary. The program itself previews, chooses and executes nothing.
-//! - **End:** the row of a program that can give the solver a word is a workspace row ([`Programs::row_kind`]), so its
-//!   completion writes the word with its block as the record [`record_name`], in the one durable action of the solver's command (ONE.52; the owner's reading of 18 November 2026:
-//!   a run itself writes nothing). That record is then the shell's draft, which only the solver previews, with
-//!   `operation.preview`'s key, and commits. The layer's provenance reader admits the block again, and the preview's
-//!   source is OV-5's label of it.
-//! - **Void:** a result holds only for the document, session, state, mode and profile that it was run on. A change of one
-//!   before the preview voids it, with the reason in words. A run that fails, is refused or is cancelled leaves the last
-//!   valid result, its record and the puzzle as they were.
+//!   admits it. A word that the entry returns without proposing it goes through the same boundary. The program itself
+//!   chooses and executes nothing.
+//! - **End:** the word becomes the pending preview, with its block, inside the command that started the run (ADR-D01.58),
+//!   when the layer takes it (`CommandLayer::finish_run`). A run writes nothing: no record, no draft, no action in a
+//!   history; a program's row is a query row. The solver commits the preview or ends it.
+//! - **Void:** a run counts only for the document, session, mode, state, protection and profile that it started on. A
+//!   change of one while it runs voids it, with the reason in words, also when the solver takes the change back. A run
+//!   that fails, is void or is cancelled leaves the last valid result and the puzzle as they were.
 //!
 //! [`m6h_program_result`] answers the newest run and the last valid result, with its origin up to the commit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use c600_check::{AuthorClass, Grant, Policy, PreviewRule};
-use c600_command::layer::MODE;
+use c600_check::{Grant, Policy};
+use c600_command::layer::{run_is_stale, MODE};
 use c600_command::receipt::Revision;
 use c600_command::values::{BaseKey, Named, Stored};
 use c600_command::{
-    code, policy_name, Budget, CancelReason, CommandLayer, Error as LayerError, JobOutput, Kind, MemoryStore,
-    PreviewState, Profile as SessionProfile, ProgramJob, Provenance, RecordValue, Secret, Shell, Status, Table,
-    JOURNAL_ROW, POLICY_ROW,
+    code, policy_name, Budget, CancelReason, CommandLayer, Error as LayerError, JobOutput, MemoryStore, PreviewState,
+    Profile as SessionProfile, ProgramJob, RunWord, Secret, Shell, Status, Table, JOURNAL_ROW, POLICY_ROW,
 };
-use c600_digest::hex;
-use c600_ir::{Effect, KernelOp, Puzzle as IrPuzzle, QTy, Ty};
+use c600_digest::{hex, sha256_hex};
+use c600_ir::{FnKind, KernelOp, Puzzle as IrPuzzle, QTy};
 use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{Kernel, ProtectedSet, ProtectionMode, Snapshot};
 use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
@@ -57,7 +59,7 @@ use c600_run::provenance::{self, field, Author, Profile};
 use c600_run::tower::{Handle, HandleTy};
 use c600_run::value::Value;
 use c600_runtime::parent::RUNTIME_LOST;
-use c600_runtime::{BoundJob, Canceller, Config, Ended, JobOptions, Killer, Runtime};
+use c600_runtime::{BoundJob, Canceller, Config, Ended, Fault, Halter, JobOptions, Runtime};
 use c600_tools::bridge::Bridge;
 use c600_tools::kernel_rows;
 use c600_tools::modules::{bind_job, ModuleRun};
@@ -81,19 +83,171 @@ const PREVIEW_ROW: &str = "operation.preview";
 /// The logical size of a Full state's handle, as the bridge declares it (DET.57).
 const STATE_SIZE: u128 = c600_kernel::SLOTS as u128 * 4;
 
-/// The workspace record that holds the newest word of the entry `entry` of module `module`, with its provenance block.
-pub fn record_name(module: &str, entry: &str) -> String {
-    format!("tool.{module}.{entry}")
+/// What outlives a session: the editor's document and the threads of the programs' runs. The host holds one and gives it
+/// to each session's [`Programs`]; the last hold on it, or [`Bench::close`], ends what still runs and joins it.
+#[derive(Clone, Default)]
+pub(crate) struct Bench(Arc<Mutex<Held>>);
+
+#[derive(Default)]
+struct Held {
+    document: Document,
+    workers: Vec<Worker>,
+    /// How many sessions the host began: the token of the open one, by which the panel knows a new session.
+    sessions: u64,
 }
 
-/// What keeps a run's blocks and picks for the session's provenance reader, which finds a word's parts there (BND.24).
-pub trait Keeper: Send {
-    fn keep_run(&self, store: &RunStore);
+/// A thread that a session's programs started. Its drop joins it, so none is ever let go.
+struct Worker {
+    /// How the run on the thread is stopped; `None` for a thread that only ends a runtime.
+    stop: Option<Arc<Stop>>,
+    /// There until the drop.
+    thread: Option<JoinHandle<()>>,
 }
 
-impl Keeper for Reader {
-    fn keep_run(&self, store: &RunStore) {
-        Reader::keep_run(self, store);
+impl Worker {
+    /// Whether its threads have returned. A thread that has returned still leaves the process, which takes long on a busy
+    /// machine (hundreds of milliseconds were measured), so no frame joins one.
+    fn finished(&self) -> bool {
+        let returned = self.thread.as_ref().is_none_or(JoinHandle::is_finished);
+        returned && self.stop.as_ref().is_none_or(|stop| stop.finished())
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        // The run has ended, so no stop starts a thread any more.
+        if let Some(canceller) = self.stop.take().and_then(|stop| stop.lock().thread.take()) {
+            let _ = canceller.join();
+        }
+    }
+}
+
+impl Bench {
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hold(&self, stop: Option<Arc<Stop>>, thread: JoinHandle<()>) {
+        self.lock().workers.push(Worker { stop, thread: Some(thread) });
+    }
+
+    /// Ends `runtime` on a thread of its own: the end of its process is waited for there.
+    fn retire(&self, runtime: Runtime) {
+        // Without a thread it ends here.
+        if let Ok(thread) = thread::Builder::new().name("c600 runtime end".to_owned()).spawn(move || drop(runtime)) {
+            self.hold(None, thread);
+        }
+    }
+
+    /// Gives away the workers whose threads have returned: the thread of the next run joins them.
+    fn past(&self) -> Vec<Worker> {
+        let mut held = self.lock();
+        let (past, running) = held.workers.drain(..).partition(Worker::finished);
+        held.workers = running;
+        past
+    }
+
+    /// Ends every run at once and joins every thread: none of this library's code runs for a program afterwards. For the
+    /// host's end only, since it waits.
+    pub(crate) fn close(&self) {
+        let workers = std::mem::take(&mut self.lock().workers);
+        end(workers);
+    }
+
+    /// A session begins; its token.
+    pub(crate) fn begin(&self) -> u64 {
+        let mut held = self.lock();
+        held.sessions += 1;
+        held.sessions
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        end(std::mem::take(&mut self.workers));
+    }
+}
+
+/// Stops every run first, so that the ends run side by side, and joins them.
+fn end(workers: Vec<Worker>) {
+    workers.iter().filter_map(|worker| worker.stop.as_ref()).for_each(|stop| stop.now());
+    drop(workers);
+}
+
+/// The editor's document as the host knows it: the digest of its text, and the author class that follows from how its
+/// text came (BND.18, BND.19). The class only gets less trusted, whatever is typed afterwards, until the document is
+/// emptied.
+struct Document {
+    /// `None` before the first text, and after a change whose digest has not come yet.
+    digest: Option<String>,
+    /// How often the text changed: a run that a change met is void, also when the change was taken back.
+    changes: u64,
+    class: Author,
+    /// Of a forked text: its parent first and the shipped module it started from last.
+    lineage: Vec<String>,
+    /// Each text that was not the solver's own, by its digest: it keeps its class when it comes back after the document
+    /// was emptied, as an undo brings it.
+    known: BTreeMap<String, (Author, Vec<String>)>,
+}
+
+impl Default for Document {
+    fn default() -> Document {
+        let (class, known) = (Author::Own, BTreeMap::new());
+        Document { digest: None, changes: 0, class, lineage: Vec::new(), known }
+    }
+}
+
+impl Document {
+    /// The text is now the one with `digest`, or an unknown one, and came by the route that gives it `class`.
+    fn tell(&mut self, digest: Option<&str>, class: Author, lineage: Vec<String>) {
+        if digest.is_none() || (self.digest.is_some() && self.digest.as_deref() != digest) {
+            self.changes += 1;
+        }
+        self.digest = digest.map(str::to_owned);
+        if digest == Some(&*sha256_hex(b"")) {
+            (self.class, self.lineage) = (Author::Own, Vec::new());
+            return;
+        }
+        self.worsen(class, lineage);
+        let Some(digest) = digest else { return };
+        if let Some((class, lineage)) = self.known.get(digest).cloned() {
+            self.worsen(class, lineage);
+        }
+        if self.class != Author::Own {
+            self.known.insert(digest.to_owned(), (self.class, self.lineage.clone()));
+        }
+    }
+
+    /// Takes the less trusted of the two classes; a text forked from two tools has no lineage that the policy reads.
+    fn worsen(&mut self, class: Author, lineage: Vec<String>) {
+        if rank(class) > rank(self.class) {
+            (self.class, self.lineage) = (class, lineage);
+        } else if class == Author::ForkedBuiltIn && self.class == class && lineage != self.lineage {
+            (self.class, self.lineage) = (Author::Unknown, Vec::new());
+        }
+    }
+}
+
+/// How little a class is trusted (OV-5).
+fn rank(class: Author) -> u8 {
+    match class {
+        Author::BuiltIn | Author::Own => 0,
+        Author::ForkedBuiltIn => 1,
+        Author::Imported => 2,
+        Author::Unknown => 3,
+    }
+}
+
+/// The class of a text that came by `route` ([`m6h_program_text`]); a route that is not one of these is unknown.
+fn class_of(route: &str) -> Author {
+    match route {
+        "typed" => Author::Own,
+        "forked" => Author::ForkedBuiltIn,
+        "imported" => Author::Imported,
+        _ => Author::Unknown,
     }
 }
 
@@ -105,43 +259,31 @@ struct Installed {
     author: String,
     closure: String,
     source: String,
-    /// Whether it can give the solver a word ([`gives_words`]).
-    words: bool,
 }
 
-/// What a result was computed on; a change of any of these before the preview voids it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a run started on; a change of any of these voids it.
+#[derive(Clone, Debug)]
 struct Basis {
-    document: Option<String>,
-    session: (String, u64),
-    state: (u64, String),
-    mode: String,
+    /// [`Document::changes`].
+    changes: u64,
+    revision: Revision,
     profile: SessionProfile,
 }
 
 impl Basis {
     fn of(turns: &mut Turns) -> Result<Basis, String> {
-        let document = turns.programs.document.clone();
+        let changes = turns.programs.bench.lock().document.changes;
         let layer = turns.layer()?;
-        let revision = layer.revision();
-        Ok(Basis {
-            document,
-            session: (revision.session.clone(), revision.epoch),
-            state: (revision.state, revision.digest.clone()),
-            mode: revision.mode.to_owned(),
-            profile: layer.profile(),
-        })
+        Ok(Basis { changes, revision: layer.revision().clone(), profile: layer.profile() })
     }
 
-    /// What of `now` is not what the run started on, in words.
-    fn changed(&self, now: &Basis) -> Option<LayerError> {
-        let what = if self.session != now.session {
-            "session"
-        } else if self.mode != now.mode || self.state != now.state {
-            "state"
+    /// What of `now` is not what the run started on, in words; the document's change counts when `document` says so.
+    fn changed(&self, now: &Basis, document: bool) -> Option<LayerError> {
+        let what = if let Some(stale) = run_is_stale(&self.revision, &now.revision) {
+            return Some(stale);
         } else if self.profile != now.profile {
             "profile"
-        } else if self.document != now.document {
+        } else if document && self.changes != now.changes {
             "document"
         } else {
             return None;
@@ -158,14 +300,25 @@ struct Flight {
     request: String,
     program: Installed,
     basis: Basis,
+    /// The runtime's program that the run started with.
+    path: PathBuf,
+    /// Whether the layer ended the job while the run went on: the run is stopped, and its end counts for nothing.
+    over: bool,
     messages: Receiver<Message>,
     stop: Arc<Stop>,
+    bench: Bench,
 }
 
 impl Drop for Flight {
-    /// A flight that is dropped before its run ended stops the run, without waiting for it.
+    /// A flight that is dropped before its run ended stops the run, without waiting for it. A run that is stopped ends
+    /// its runtime itself; one that had ended left it in its last message.
     fn drop(&mut self) {
         self.stop.ask();
+        while let Ok(message) = self.messages.try_recv() {
+            if let Message::End(End { runtime: Some(runtime), .. }) = message {
+                self.bench.retire(runtime);
+            }
+        }
     }
 }
 
@@ -177,13 +330,13 @@ enum Message {
         ty: QTy,
         answer: Sender<Result<Value, &'static str>>,
     },
-    End(Box<End>),
+    End(End),
 }
 
-/// The end of a run, with the runtime for the next one.
+/// The end of a run, with the runtime for the next one, unless the run was stopped.
 struct End {
     runtime: Option<Runtime>,
-    ran: Result<Ran, LayerError>,
+    ran: Result<Box<Ran>, LayerError>,
 }
 
 /// What a run that ended with an output left.
@@ -191,9 +344,9 @@ struct Ran {
     output: String,
     /// The letters that the entry returned, if it returned a word.
     word: Option<Vec<i32>>,
-    /// The word for the solver's draft and the digest of its block, when the boundary admitted it.
+    /// The word for the solver's preview and the digest of its block, when the boundary admitted it.
     offer: Option<(Vec<i32>, [u8; 32])>,
-    /// Why a returned word is no draft: the boundary's refusal.
+    /// Why a returned word is no preview: the boundary's refusal.
     withheld: Option<LayerError>,
     store: RunStore,
 }
@@ -209,15 +362,13 @@ struct Run {
 /// Where a result stands on its way to the puzzle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
-    /// A value, which reaches the puzzle by no way.
+    /// A value, or a word that is no preview: another run gives the next one.
     Value,
-    /// The word is the shell's draft.
-    Draft,
-    /// The solver previewed it.
+    /// The word is the pending preview.
     Preview,
     /// The solver committed the preview.
     Committed,
-    /// Its basis changed before the preview.
+    /// What the run stood on changed before a commit.
     Void,
 }
 
@@ -225,7 +376,6 @@ impl Stage {
     fn name(self) -> &'static str {
         match self {
             Stage::Value => "value",
-            Stage::Draft => "draft",
             Stage::Preview => "preview",
             Stage::Committed => "committed",
             Stage::Void => "void",
@@ -238,24 +388,32 @@ struct Found {
     job: u64,
     program: Installed,
     basis: Basis,
+    /// The editor's text at the run's end, by its digest.
+    document: Option<String>,
     output: String,
     word: Option<Vec<i32>>,
-    /// The record that holds the word, and the word's block as the record keeps it.
-    record: Option<(String, RecordValue)>,
+    /// The word's block, when the boundary admitted the word.
+    block: Option<String>,
     stage: Stage,
     preview: Option<u64>,
+    /// The label that the preview shows of its word's source (OV-5).
+    label: Option<Json>,
     commit: Option<String>,
-    /// Why the word is no draft, or why the result is void.
+    /// Why the word is no preview, or why the result is void.
     why: Option<LayerError>,
 }
 
 /// A session's programs: the module set, the run in progress and the last results. The session holds it, so a session
 /// switch drops it, and it may move to the key worker with the session.
 pub struct Programs {
+    bench: Bench,
+    /// The session's token ([`Bench::begin`]).
+    session: u64,
+    policy: HostPolicy,
     modules: Modules,
     installed: BTreeMap<String, Installed>,
-    /// The document in the editor, by its digest, as the panel told it last.
-    document: Option<String>,
+    /// The program jobs that this host took and does not run yet: another program's wait for [`Turns::take_job`].
+    taken: VecDeque<ProgramJob>,
     /// The runtime's program (`c600-runtime`).
     runtime: Option<PathBuf>,
     /// The runtime of the last run, whose process serves the next one.
@@ -263,103 +421,132 @@ pub struct Programs {
     flight: Option<Flight>,
     run: Option<Run>,
     result: Option<Found>,
-    keeper: Option<Box<dyn Keeper>>,
+    /// The session's provenance reader, which finds a run's blocks and picks there (BND.24); `None` in a session without
+    /// one, whose layer takes no word of a run.
+    reader: Option<Reader>,
 }
 
-impl Default for Programs {
-    fn default() -> Programs {
+impl Drop for Programs {
+    fn drop(&mut self) {
+        self.set_idle(None);
+    }
+}
+
+fn modules(policy: &HostPolicy) -> Modules {
+    Modules::new(Identity::full(), contract(), checker(), Grant::none()).with_policy(Some(policy.clone()))
+}
+
+impl Programs {
+    /// The programs of a session whose layer has `reader` as its provenance reader.
+    pub fn over(reader: Option<&Reader>) -> Programs {
+        let policy = HostPolicy::v1();
         Programs {
-            modules: Modules::new(Identity::full(), contract(), checker(), Grant::none())
-                .with_policy(Some(HostPolicy::v1())),
+            bench: Bench::default(),
+            session: 0,
+            modules: modules(&policy),
+            policy,
             installed: BTreeMap::new(),
-            document: None,
+            taken: VecDeque::new(),
             runtime: None,
             idle: None,
             flight: None,
             run: None,
             result: None,
-            keeper: None,
-        }
-    }
-}
-
-impl Programs {
-    /// The programs of a session whose layer has `reader` as its provenance reader: a run's blocks go to it.
-    pub fn over(reader: Option<&Reader>) -> Programs {
-        let keeper = reader.map(|reader| Box::new(reader.clone()) as Box<dyn Keeper>);
-        Programs { keeper, ..Programs::default() }
-    }
-
-    /// The kind of the row `row` when it registers: a workspace row for an installed program that can give the solver a
-    /// word, whose completion keeps the word (ONE.52), and a query row, which changes nothing, for any other.
-    pub(crate) fn row_kind(&self, row: &str) -> Kind {
-        if self.installed.get(row).is_some_and(|program| program.words) {
-            Kind::Workspace
-        } else {
-            Kind::Query
+            reader: reader.cloned(),
         }
     }
 
-    /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]). `registered` is the kind
-    /// of its row when the session's table holds it: a row keeps its kind, so a query row takes no program with a word.
-    fn install(&mut self, bundle: &Json, runtime: &str, registered: Option<Kind>) -> Result<Json, Failure> {
+    /// The session begins in the host that holds `bench`.
+    pub(crate) fn begin(&mut self, bench: &Bench) {
+        (self.bench, self.session) = (bench.clone(), bench.begin());
+    }
+
+    /// Keeps `runtime` for the next run; the one kept before ends off this thread.
+    fn set_idle(&mut self, runtime: Option<Runtime>) {
+        if let Some(old) = std::mem::replace(&mut self.idle, runtime) {
+            self.bench.retire(old);
+        }
+    }
+
+    /// Checks and activates the program of the editor's answer `bundle` ([`m6h_set_program`]).
+    fn install(&mut self, bundle: &Json, runtime: &str) -> Result<Json, Failure> {
         let field = |key: &str| {
             let text = bundle.get(key).and_then(Json::as_str);
             text.ok_or_else(|| (M6H_E_INVALID_ARGUMENT, format!("the program has no `{key}`")))
         };
-        let (module, function) = (field("module")?, field("entry")?);
+        let differs = |detail: String| (M6H_E_HOST, format!("{MODULE_NOT_CHECKED}: {detail}"));
+        let refused = |refusal: c600_module::Refusal| (M6H_E_HOST, format!("{}: {}", refusal.code, refusal.detail));
+        let (module, code) = (field("module")?, field("text")?.as_bytes());
+        let (manifest, lock) = (field("manifest")?.as_bytes(), field("lock")?.as_bytes());
+        // The host's own knowledge of the document decides whose program this is.
+        let (digest, class, lineage) = {
+            let held = self.bench.lock();
+            let document = &held.document;
+            (document.digest.clone(), document.class, document.lineage.clone())
+        };
+        if digest != Some(sha256_hex(code)) {
+            return Err(differs("the program's text is not the text in the editor".to_owned()));
+        }
         // An author the bundle does not name is unknown, never the solver.
-        let author = bundle.get("author").and_then(Json::as_str).and_then(author).unwrap_or(Author::Unknown);
-        let files = Files::new().with(field("file")?, field("text")?.as_bytes());
-        let entry = Entry {
+        let named = bundle.get("author").and_then(Json::as_str).unwrap_or(Author::Unknown.name());
+        if named != class.name() {
+            let detail = format!("the program names the author class `{named}`, and its text is `{}`", class.name());
+            return Err(differs(detail));
+        }
+        let files = Files::new().with(field("file")?, code);
+        let closure = verify(manifest, lock, &files, &Identity::full()).map_err(refused)?;
+        let entries = entries(&closure.program, module);
+        let told = bundle.get("entries").and_then(Json::as_array).unwrap_or_default();
+        if !told.iter().map(Json::as_str).eq(entries.iter().map(|entry| Some(&**entry))) {
+            return Err(differs(format!("the program's entries are not what `{module}` exports")));
+        }
+        if class == Author::ForkedBuiltIn {
+            let lineage: Vec<&str> = lineage.iter().map(String::as_str).collect();
+            self.policy = self.policy.clone().with_lineage(module, &lineage);
+            let held = std::mem::replace(&mut self.modules, modules(&self.policy));
+            self.modules = held.with_policy(Some(self.policy.clone()));
+        }
+        let entry = |function: &String| Entry {
             module: module.to_owned(),
-            function: function.to_owned(),
-            author,
+            function: function.clone(),
+            author: class,
             profile: Profile::Solving,
             grant: Grant::none(),
             policy: Policy::interim(),
         };
-        let refused = |refusal: c600_module::Refusal| (M6H_E_HOST, format!("{}: {}", refusal.code, refusal.detail));
-        let candidate = self
-            .modules
-            .check(field("manifest")?.as_bytes(), field("lock")?.as_bytes(), &files, &[entry])
-            .map_err(refused)?;
+        let checked: Vec<Entry> = entries.iter().map(entry).collect();
+        let candidate = self.modules.check(manifest, lock, &files, &checked).map_err(refused)?;
         let closure = hex(&candidate.digest);
         if closure != field("closure")? {
-            let detail = "the program's text is not the version that the editor activated";
-            return Err((M6H_E_HOST, format!("{MODULE_NOT_CHECKED}: {detail}")));
-        }
-        let row = row_id(module, function);
-        let words = gives_words(field("manifest")?, field("lock")?, &files, function, author);
-        if words && registered == Some(Kind::Query) {
-            let detail = format!("`{row}` is registered as a row that keeps no word; give the entry another name");
-            return Err((M6H_E_HOST, format!("{}: {detail}", code::OVERLAY_ROW_CONFLICT)));
+            return Err(differs("the program's text is not the version that the editor activated".to_owned()));
         }
         let expected = self.modules.active(module);
         let activation = self
             .modules
             .activate_module(module, expected, candidate.digest, CheckReference(candidate.reference.0))
             .map_err(refused)?;
-        let installed = Installed {
-            module: module.to_owned(),
-            entry: function.to_owned(),
-            author: author.name().to_owned(),
-            closure: closure.clone(),
-            source: hex(&candidate.source),
-            words,
-        };
-        self.installed.insert(row.clone(), installed);
+        // An entry that the new version does not export has no program any more.
+        self.installed.retain(|_, program| program.module != module);
+        for entry in &entries {
+            let program = Installed {
+                module: module.to_owned(),
+                entry: entry.clone(),
+                author: class.name().to_owned(),
+                closure: closure.clone(),
+                source: hex(&candidate.source),
+            };
+            self.installed.insert(row_id(module, entry), program);
+        }
         let runtime = (!runtime.is_empty()).then(|| PathBuf::from(runtime));
         if runtime != self.runtime {
-            self.idle = None;
+            self.set_idle(None);
             self.runtime = runtime;
         }
         let previous = activation.previous.map_or(Json::Null, |digest| text(hex(&digest)));
         Ok(json::object([
             ("version", Json::Int(PROGRAMS_VERSION)),
             ("module", text(module)),
-            ("entry", text(function)),
-            ("row", text(row)),
+            ("rows", Json::Array(entries.iter().map(|entry| text(row_id(module, entry))).collect())),
             ("closure", text(closure)),
             ("previous", previous),
         ]))
@@ -378,7 +565,17 @@ impl Programs {
             ])
         });
         let result = self.result.as_ref().map_or(Json::Null, Found::answer);
-        json::object([("version", Json::Int(PROGRAMS_VERSION)), ("run", run), ("result", result)])
+        json::object([
+            ("version", Json::Int(PROGRAMS_VERSION)),
+            ("session", Json::Int(self.session as i64)),
+            ("run", run),
+            ("result", result),
+        ])
+    }
+
+    fn ended(&mut self, flight: &Flight, status: &'static str, error: Option<LayerError>) {
+        let row = row_id(&flight.program.module, &flight.program.entry);
+        self.run = Some(Run { job: flight.job, row, status, error });
     }
 }
 
@@ -386,8 +583,7 @@ impl Found {
     fn answer(&self) -> Json {
         let (code, detail) = words(self.why.as_ref());
         let optional = |value: Option<String>| value.map_or(Json::Null, Json::String);
-        let block = self.record.as_ref().map(|(_, value)| value.provenance.clone());
-        let parts = block.as_deref().and_then(|block| provenance::read(block.as_bytes()).ok());
+        let parts = self.block.as_deref().and_then(|block| provenance::read(block.as_bytes()).ok());
         let parts = parts.map(|block| field::parts(&block)).unwrap_or_default();
         json::object([
             ("job", Json::Int(self.job as i64)),
@@ -397,14 +593,14 @@ impl Found {
             ("profile", text(self.basis.profile.name())),
             ("closure", text(self.program.closure.clone())),
             ("source", text(self.program.source.clone())),
-            ("document", optional(self.basis.document.clone())),
+            ("document", optional(self.document.clone())),
             ("word", self.word.as_deref().map_or(Json::Null, letters)),
-            ("block", optional(block)),
+            ("block", optional(self.block.clone())),
             ("parts", Json::Array(parts.iter().map(|digest| text(hex(digest))).collect())),
-            ("record", optional(self.record.as_ref().map(|(name, _)| name.clone()))),
             ("output", text(self.output.clone())),
             ("state", text(self.stage.name())),
             ("preview", self.preview.map_or(Json::Null, |id| Json::Int(id as i64))),
+            ("label", self.label.clone().unwrap_or(Json::Null)),
             ("commit", optional(self.commit.clone())),
             ("code", code),
             ("detail", detail),
@@ -424,40 +620,24 @@ fn words(error: Option<&LayerError>) -> (Json, Json) {
     error.map_or((Json::Null, Json::Null), |error| (text(error.code), text(error.detail.clone())))
 }
 
-/// Whether the checked program's entry can give the solver a word to preview: it returns or proposes one, and its author
-/// class may prepare a preview (OV-5).
-fn gives_words(manifest: &str, lock: &str, files: &Files, function: &str, author: Author) -> bool {
-    let class = AuthorClass::from_name(author.name()).unwrap_or(AuthorClass::Unknown);
-    if HostPolicy::v1().table().capability(class).preview == PreviewRule::Refused {
-        return false;
-    }
-    let Ok(closure) = verify(manifest.as_bytes(), lock.as_bytes(), files, &Identity::full()) else { return false };
-    let module = &closure.manifest.module;
-    let functions = closure.program.modules.iter().filter(|m| m.name == *module).flat_map(|m| &m.functions);
-    let returns = functions.filter(|f| f.name == function).any(|f| f.result.ty == Ty::Word);
-    let report = c600_check::check(&closure.program);
-    let effects = report.ok().and_then(|report| report.summary(module, function).map(|s| s.effects.clone()));
-    returns || effects.is_some_and(|effects| effects.contains(&Effect::PreparePreview))
-}
-
-/// The author class that a bundle names (BND.18). A built-in tool is not the editor's to hand over.
-fn author(name: &str) -> Option<Author> {
-    [Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown].into_iter().find(|a| a.name() == name)
-}
-
-impl Turns {
-    /// Gives the session's layer `reader` as its provenance reader and the session's programs the same reader for their
-    /// runs' blocks.
-    pub fn set_tool_reader<R: Provenance + Keeper + Clone + 'static>(&mut self, reader: &R) -> Result<(), String> {
-        self.layer()?.set_provenance(Box::new(reader.clone()));
-        self.programs.keeper = Some(Box::new(reader.clone()));
-        Ok(())
+/// The entries that a check of `module` covers, in the module's order: its exported commands, or its exported functions
+/// when it has none (the editor library's rule).
+fn entries(program: &c600_ir::Program, module: &str) -> Vec<String> {
+    let of = |kind: FnKind| -> Vec<String> {
+        let functions = program.modules.iter().filter(|m| m.name == module).flat_map(|m| &m.functions);
+        functions.filter(|f| f.exported && f.kind == kind).map(|f| f.name.clone()).collect()
+    };
+    let commands = of(FnKind::Command);
+    if commands.is_empty() {
+        of(FnKind::Helper)
+    } else {
+        commands
     }
 }
 
-/// Brings the session's programs up to date: takes the end of the run in progress, follows the last result to its
-/// preview and commit or voids it, and starts the next waiting job of a program that is installed here. Another program
-/// job stays for [`Turns::take_job`]. It never waits for a run.
+/// Brings the session's programs up to date: takes the end of the run in progress, follows the last result to its commit
+/// or voids it, and starts the next waiting job of a program that is installed here. Another program job stays for
+/// [`Turns::take_job`]. It never waits for a run.
 pub(crate) fn run_jobs(turns: &mut Turns) -> Result<(), String> {
     if let Some(flight) = turns.programs.flight.take() {
         turns.programs.flight = follow(turns, flight)?;
@@ -469,153 +649,149 @@ pub(crate) fn run_jobs(turns: &mut Turns) -> Result<(), String> {
     Ok(())
 }
 
-/// Looks at the run `flight`, and gives it back while it goes on.
-fn follow(turns: &mut Turns, flight: Flight) -> Result<Option<Flight>, String> {
-    if !turns.live_jobs().iter().any(|job| job.job == flight.job) {
-        // The layer ended the job (`job.stop`, a commit, an undo): dropping the flight stops the run, and its end counts
-        // for nothing.
+fn cancelled() -> LayerError {
+    LayerError::new(CANCELLED_BY_USER, "the run was cancelled")
+}
+
+/// Looks at the run `flight`, and gives it back while it goes on. Its end is reported to the layer exactly once, also when
+/// the layer ended the job meanwhile: a newer job of the same row waits for that report (LI.23).
+fn follow(turns: &mut Turns, mut flight: Flight) -> Result<Option<Flight>, String> {
+    if !flight.over && !turns.live_jobs().iter().any(|job| job.job == flight.job) {
+        // The layer ended the job (`job.stop`, a commit, an undo, a newer job of its row).
+        flight.over = true;
+        flight.stop.ask();
         let status = turns.layer()?.outcome(&flight.command, &flight.request).map(|receipt| receipt.status);
         let (status, error) = match status {
             Some(Status::Cancelled(CancelReason::ReplacedRevision)) => {
-                let detail = "the state changed after the run started, so its result is void";
-                ("void", Some(LayerError::new(code::REVISION_CHANGED, detail)))
+                let now = Basis::of(turns)?;
+                ("void", flight.basis.changed(&now, true))
             }
             _ => ("cancelled", None),
         };
         turns.programs.ended(&flight, status, error);
-        return Ok(None);
     }
     loop {
-        match flight.messages.try_recv() {
+        let ran = match flight.messages.try_recv() {
             Ok(Message::Journal { arg, ty, answer }) => {
                 let _ = answer.send(kernel_rows::journal(turns.layer()?, &arg, &ty));
+                continue;
             }
             Ok(Message::End(end)) => {
-                turns.programs.idle = end.runtime;
-                finish(turns, flight, end.ran)?;
-                return Ok(None);
+                // A runtime serves the next run only while the session names its program.
+                match end.runtime {
+                    Some(runtime) if turns.programs.runtime.as_ref() == Some(&flight.path) => {
+                        turns.programs.set_idle(Some(runtime));
+                    }
+                    Some(runtime) => turns.programs.bench.retire(runtime),
+                    None => {}
+                }
+                end.ran
             }
             Err(TryRecvError::Empty) => return Ok(Some(flight)),
             Err(TryRecvError::Disconnected) => {
-                let lost = LayerError::new(RUNTIME_LOST, "the run's thread ended without a result");
-                finish(turns, flight, Err(lost))?;
-                return Ok(None);
+                Err(LayerError::new(RUNTIME_LOST, "the run's thread ended without a result"))
             }
+        };
+        if flight.over {
+            turns.finish_job(flight.job, Err(cancelled()));
+        } else {
+            finish(turns, flight, ran)?;
         }
+        return Ok(None);
     }
 }
 
-/// Reports the ended run to the layer. Its result counts only when the layer took it.
-fn finish(turns: &mut Turns, flight: Flight, ran: Result<Ran, LayerError>) -> Result<(), String> {
-    let stale = flight.basis.changed(&Basis::of(turns)?);
-    let ran = match (stale, ran) {
-        (Some(stale), _) => {
-            turns.finish_job(flight.job, Err(stale.clone()));
-            turns.programs.ended(&flight, "void", Some(stale));
-            return Ok(());
-        }
-        (None, ran) => ran,
-    };
-    let ran = match ran {
-        Ok(ran) => ran,
+/// Reports the ended run to the layer, with its word when it has one. The result counts only when the layer took it.
+fn finish(turns: &mut Turns, flight: Flight, ran: Result<Box<Ran>, LayerError>) -> Result<(), String> {
+    let stale = flight.basis.changed(&Basis::of(turns)?, true);
+    let ran = match stale.map_or(ran, Err) {
+        Ok(ran) => *ran,
         Err(error) => {
             turns.finish_job(flight.job, Err(error.clone()));
-            turns.programs.ended(&flight, "failed", Some(error));
+            turns.programs.ended(&flight, failure(&error), Some(error));
             return Ok(());
         }
     };
-    if let Some(keeper) = &turns.programs.keeper {
-        keeper.keep_run(&ran.store);
+    if let Some(reader) = &turns.programs.reader {
+        reader.keep_run(&ran.store);
     }
-    let record = ran.offer.as_ref().and_then(|(word, digest)| {
-        let block = String::from_utf8(ran.store.blocks.get(digest)?.clone()).ok()?;
-        let name = record_name(&flight.program.module, &flight.program.entry);
-        Some((name, RecordValue { payload: letters(word), provenance: block }))
-    });
-    let output =
-        JobOutput { records: record.iter().cloned().collect(), ..JobOutput::of(Json::String(ran.output.clone())) };
-    let receipt = turns.report(flight.job, Ok(output));
+    let block =
+        ran.offer.as_ref().and_then(|(_, digest)| String::from_utf8(ran.store.blocks.get(digest)?.clone()).ok());
+    let value = Json::String(ran.output.clone());
+    let (receipt, preview) = match (&ran.offer, &block) {
+        (Some((letters, _)), Some(block)) => {
+            let word = RunWord {
+                command: flight.command.clone(),
+                revision: flight.basis.revision.clone(),
+                profile: flight.basis.profile,
+                letters: letters.iter().map(|&letter| i64::from(letter)).collect(),
+                block: block.clone(),
+            };
+            let end = turns.finish_run(flight.job, value, word);
+            end.map_or((None, None), |end| (Some(end.receipt), Some(end.preview)))
+        }
+        _ => (turns.report(flight.job, Ok(JobOutput::of(value))), None),
+    };
     if let Some(Status::Failed(error)) = receipt.map(|receipt| receipt.status) {
-        turns.programs.ended(&flight, "failed", Some(error));
+        turns.programs.ended(&flight, failure(&error), Some(error));
         return Ok(());
     }
-    if let Some((name, _)) = &record {
-        turns.set_draft(Some(draft(name)));
-    }
     turns.programs.ended(&flight, "completed", None);
+    let (preview, why) = match preview {
+        Some(Ok(id)) => (Some(id), None),
+        Some(Err(why)) => (None, Some(why)),
+        None => (None, ran.withheld),
+    };
+    let shown = turns.layer()?.preview().filter(|shown| Some(shown.id) == preview);
+    let label = shown.and_then(|shown| shown.source.clone());
+    let document = turns.programs.bench.lock().document.digest.clone();
     turns.programs.result = Some(Found {
         job: flight.job,
         program: flight.program.clone(),
         basis: flight.basis.clone(),
+        document,
         output: ran.output,
         word: ran.offer.map(|(word, _)| word).or(ran.word),
-        stage: if record.is_some() { Stage::Draft } else { Stage::Value },
-        record,
-        preview: None,
+        block,
+        stage: if preview.is_some() { Stage::Preview } else { Stage::Value },
+        preview,
+        label,
         commit: None,
-        why: ran.withheld,
+        why,
     });
     Ok(())
 }
 
-/// The draft that names the record `name`.
-fn draft(name: &str) -> Json {
-    json::object([("record", text(name))])
-}
-
-impl Programs {
-    fn ended(&mut self, flight: &Flight, status: &'static str, error: Option<LayerError>) {
-        let row = row_id(&flight.program.module, &flight.program.entry);
-        self.run = Some(Run { job: flight.job, row, status, error });
-    }
-
-    fn failed(&mut self, job: &ProgramJob, error: LayerError) {
-        self.run = Some(Run { job: job.job, row: job.row.clone(), status: "failed", error: Some(error) });
+/// The status of a run that ended with `error`: void when what it stood on changed.
+fn failure(error: &LayerError) -> &'static str {
+    if error.code == code::REVISION_CHANGED {
+        "void"
+    } else {
+        "failed"
     }
 }
 
-/// Follows the last result: from the draft to the preview that read its record and to that preview's commit. Before the
-/// preview, a change of its basis or of its record voids it and takes its draft away.
+/// Follows the last result to its preview's commit. Before that, a change of what the run stood on voids it.
 fn track(turns: &mut Turns) -> Result<(), String> {
     let Some(mut result) = turns.programs.result.take() else { return Ok(()) };
     let now = Basis::of(turns)?;
     let layer = turns.layer()?;
-    if let (Stage::Draft, Some((name, value))) = (result.stage, &result.record) {
-        let named = draft(name);
-        let reads = |p: &&c600_command::Preview| p.resolved.as_ref().is_some_and(|resolved| resolved.source == named);
-        if let Some(preview) = layer.preview().filter(reads).filter(|_| layer.record(name) == Some(value)) {
-            result.preview = Some(preview.id);
-            result.stage = Stage::Preview;
-        }
-    }
     if let (Stage::Preview, Some(id)) = (result.stage, result.preview) {
-        // A preview that the solver ended without a commit leaves the draft, which holds while its basis does.
         match layer.preview_state(id) {
             Some(PreviewState::Committed) => {
                 // The head is the commit's event unless another step followed it in the same batch of keys.
                 let revision = layer.revision();
-                result.commit = (revision.state == result.basis.state.0 + 1).then(|| revision.head.clone());
+                result.commit = (revision.state == result.basis.revision.state + 1).then(|| revision.head.clone());
                 result.stage = Stage::Committed;
-                turns.set_draft(None);
             }
             Some(PreviewState::Building | PreviewState::Ready | PreviewState::Presented) => {}
-            _ => {
-                result.preview = None;
-                result.stage = Stage::Draft;
-            }
+            // The solver ended the preview without a commit, or another one took its place.
+            _ => (result.preview, result.stage) = (None, Stage::Value),
         }
     }
-    if matches!(result.stage, Stage::Draft | Stage::Value | Stage::Preview) {
-        let layer = turns.layer()?;
-        let kept = result.record.as_ref().is_none_or(|(name, value)| layer.record(name) == Some(value));
-        let undone = || LayerError::new(code::REVISION_CHANGED, "the tool's word was undone or replaced");
-        // The document may change once the solver was shown the preview, which names the version that ran.
-        let seen = if result.stage == Stage::Preview { result.basis.document.clone() } else { now.document.clone() };
-        let now = Basis { document: seen, ..now };
-        if let Some(why) = result.basis.changed(&now).or_else(|| (!kept).then(undone)) {
-            if result.record.is_some() {
-                turns.set_draft(None);
-            }
+    if matches!(result.stage, Stage::Value | Stage::Preview) {
+        // The document may change while the preview is open: the preview names the version that ran.
+        if let Some(why) = result.basis.changed(&now, result.stage == Stage::Value) {
             result.why = Some(why);
             result.stage = Stage::Void;
         }
@@ -624,25 +800,72 @@ fn track(turns: &mut Turns) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes the next program job whose program is installed here (`ours`), or the next other one. The jobs that it meets on
+/// the way wait in [`Programs::taken`]; the end of one that the layer ended there is reported, as a run's is.
+pub(crate) fn take(turns: &mut Turns, ours: bool) -> Option<ProgramJob> {
+    let live: BTreeSet<u64> = turns.live_jobs().iter().map(|job| job.job).collect();
+    let (waiting, over): (VecDeque<_>, VecDeque<_>) =
+        turns.programs.taken.drain(..).partition(|job: &ProgramJob| live.contains(&job.job));
+    turns.programs.taken = waiting;
+    for job in over {
+        turns.finish_job(job.job, Err(cancelled()));
+    }
+    loop {
+        let programs = &mut turns.programs;
+        let installed = |job: &ProgramJob| programs.installed.contains_key(&job.row) == ours;
+        if let Some(at) = programs.taken.iter().position(installed) {
+            return programs.taken.remove(at);
+        }
+        let job = turns.layer().ok()?.take_program_job()?;
+        turns.programs.taken.push_back(job);
+    }
+}
+
 /// Starts the waiting job of an installed program, if there is one.
 fn start(turns: &mut Turns) -> Result<(), String> {
-    let jobs = turns.live_jobs();
-    let ours = |row: &Option<String>| row.as_ref().is_some_and(|row| turns.programs.installed.contains_key(row));
-    let Some(waiting) = jobs.into_iter().find(|job| !job.running && ours(&job.row)) else { return Ok(()) };
-    let Some(job) = turns.take_job() else { return Ok(()) };
-    let started = launch(turns, &job, waiting.request);
-    match started {
+    let installed = |row: &Option<String>| row.as_ref().is_some_and(|row| turns.programs.installed.contains_key(row));
+    let taken = |id: u64| turns.programs.taken.iter().any(|job| job.job == id);
+    if !turns.live_jobs().iter().any(|job| (!job.running || taken(job.job)) && installed(&job.row)) {
+        return Ok(());
+    }
+    // The layer says which job is next, and that one runs, with its own request.
+    let Some(job) = take(turns, true) else { return Ok(()) };
+    let request = turns.live_jobs().into_iter().find(|row| row.job == job.job).map(|row| row.request);
+    let (row, started) = (job.row.clone(), launch(turns, &job, request.unwrap_or_default()));
+    let (status, error) = match started {
         Ok(flight) => {
-            let row = job.row.clone();
-            turns.programs.run = Some(Run { job: job.job, row, status: "running", error: None });
             turns.programs.flight = Some(flight);
+            ("running", None)
         }
         Err(error) => {
             turns.finish_job(job.job, Err(error.clone()));
-            turns.programs.failed(&job, error);
+            ("failed", Some(error))
         }
-    }
+    };
+    turns.programs.run = Some(Run { job: job.job, row, status, error });
     Ok(())
+}
+
+/// What the session gives for a start of the runtime's child. Package C1 (branch claude/k2-c1) adds the session's proof
+/// here, `gate: overlay::Gate` from `Turns::gate`.
+struct Given {
+    program: PathBuf,
+}
+
+/// Starts the runtime's child for a run, the first one and each one after a child that ended: the only place that starts
+/// a child for a program, since [`Runtime::start_only_by_hand`] keeps a run from starting one. It has the shape of C1's
+/// `crate::ensure_runtime(runtime, program, gate)`, which verifies the binary first and which it becomes when C1 is in.
+/// Missing until then: the check of `program` against the package's manifest (`Gate::verify_runtime`), and with it the
+/// refusal of a path that the panel names in a packaged program.
+fn ensure_runtime(runtime: &mut Runtime, given: &Given) -> Result<(), Fault> {
+    runtime.config_mut().program = given.program.clone();
+    runtime.start()
+}
+
+fn runtime_at(program: &Path) -> Runtime {
+    let mut runtime = Runtime::new(Config::new(program));
+    runtime.start_only_by_hand();
+    runtime
 }
 
 /// Binds `job` to its module's active version and starts its thread.
@@ -662,7 +885,6 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
     let program = program.ok_or_else(|| LayerError::new(MODULE_NOT_CHECKED, "the row's program is not installed"))?;
     let binding = bind_job(&turns.programs.modules, job)?;
     let path = turns.programs.runtime.clone().ok_or_else(|| closed("no runtime is loaded".to_owned()))?;
-    let runtime = turns.programs.idle.take().unwrap_or_else(|| Runtime::new(Config::new(path)));
     let basis = Basis::of(turns).map_err(closed)?;
     let layer = turns.layer().map_err(closed)?;
     let copy = Copied {
@@ -673,71 +895,116 @@ fn launch(turns: &mut Turns, job: &ProgramJob, request: String) -> Result<Flight
         protected: layer.protected().clone(),
         policy: layer.policy(),
     };
+    let runtime = turns.programs.idle.take().unwrap_or_else(|| runtime_at(&path));
+    let given = Given { program: path.clone() };
     let run = ModuleRun::of_job(job, Vec::new(), Identity::full());
     let (outbox, messages) = mpsc::channel();
     let stop = Arc::new(Stop::default());
+    stop.lock().halter = Some(runtime.halter());
     let (halt, budget) = (stop.clone(), job.budget);
+    let bench = turns.programs.bench.clone();
+    let past = bench.past();
     let work = move || {
         let mut runtime = runtime;
-        let ran =
-            catch_unwind(AssertUnwindSafe(|| execute(&binding, &run, budget, &copy, &mut runtime, &halt, &outbox)))
-                .unwrap_or_else(|_| Err(LayerError::new(RUNTIME_LOST, "the run panicked")));
-        halt.lock().ended = true;
-        let _ = outbox.send(Message::End(Box::new(End { runtime: Some(runtime), ran })));
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            execute(&binding, &run, budget, &copy, &mut runtime, &given, &halt, &outbox)
+        }))
+        .unwrap_or_else(|_| Err(LayerError::new(RUNTIME_LOST, "the run panicked")));
+        // Under the lock: a stop meets the run either before its end, and then the runtime ends here, or after its
+        // message is sent.
+        let mut held = halt.lock();
+        held.ended = true;
+        let asked = halt.asked();
+        let (kept, stopped) = if asked { (None, Some(runtime)) } else { (Some(runtime), None) };
+        let ran = if asked { Err(cancelled()) } else { ran.map(Box::new) };
+        let _ = outbox.send(Message::End(End { runtime: kept, ran }));
+        drop(held);
+        drop(stopped);
+        drop(past);
     };
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .name("c600 program run".to_owned())
         .spawn(work)
         .map_err(|error| closed(format!("the run's thread did not start: {error}")))?;
-    Ok(Flight { job: job.job, command: job.command.clone(), request, program, basis, messages, stop })
+    bench.hold(Some(stop.clone()), thread);
+    let (job, command) = (job.job, job.command.clone());
+    Ok(Flight { job, command, request, program, basis, path, over: false, messages, stop, bench })
 }
 
 /// How a run is stopped from outside its thread.
 #[derive(Default)]
-struct Stop(Mutex<Stopping>);
+struct Stop {
+    /// Whether a stop was asked for. Not under the lock, which a stop holds until the run's process has exited: a frame
+    /// that asks again waits for nothing.
+    asked: AtomicBool,
+    held: Mutex<Stopping>,
+}
 
 #[derive(Default)]
 struct Stopping {
-    asked: bool,
     ended: bool,
-    handles: Option<(Canceller, Killer)>,
+    /// Ends the runtime for good, also while its child starts.
+    halter: Option<Halter>,
+    /// Interrupts the run; there once the child runs.
+    canceller: Option<Canceller>,
+    /// The thread that a stop started ([`Stop::ask`]).
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Stop {
     fn lock(&self) -> MutexGuard<'_, Stopping> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Interrupts the run (KN7.9), and ends its process when it has not stopped after [`CANCEL_GRACE`]. A thread of its
-    /// own does both, so the caller never waits. The kill happens under the lock, before the run can end and hand its
-    /// runtime on.
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    /// Whether no thread of a stop runs.
+    fn finished(&self) -> bool {
+        self.lock().thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
+    /// Interrupts the run (KN7.9), and ends its runtime when it has not stopped after [`CANCEL_GRACE`], whether its child
+    /// still starts or runs. A thread of its own does both, so the caller never waits.
     fn ask(self: &Arc<Stop>) {
-        let mut held = self.lock();
-        if held.ended || std::mem::replace(&mut held.asked, true) {
+        if self.asked.swap(true, Ordering::SeqCst) {
             return;
         }
-        drop(held);
+        let mut held = self.lock();
+        if held.ended {
+            return;
+        }
         let stop = self.clone();
         let work = move || {
             let mut waited = Duration::ZERO;
-            loop {
-                let held = stop.lock();
-                if held.ended {
-                    return;
-                }
-                if let Some((canceller, killer)) = &held.handles {
-                    if waited >= CANCEL_GRACE {
-                        return killer.kill();
+            while waited < CANCEL_GRACE {
+                {
+                    let held = stop.lock();
+                    if held.ended {
+                        return;
                     }
-                    canceller.cancel(Interruption::ByUser);
-                    waited += CANCEL_STEP;
+                    if let Some(canceller) = &held.canceller {
+                        canceller.cancel(Interruption::ByUser);
+                    }
                 }
-                drop(held);
                 thread::sleep(CANCEL_STEP);
+                waited += CANCEL_STEP;
             }
+            stop.now();
         };
         // Without a thread, the run's deadline ends it.
-        let _ = thread::Builder::new().name("c600 program stop".to_owned()).spawn(work);
+        held.thread = thread::Builder::new().name("c600 program stop".to_owned()).spawn(work).ok();
+    }
+
+    /// Ends the run's runtime now, and waits until its process has exited. Under the lock, so never after the run ended and
+    /// handed its runtime on.
+    fn now(&self) {
+        self.asked.store(true, Ordering::SeqCst);
+        let held = self.lock();
+        if let Some(halter) = held.halter.as_ref().filter(|_| !held.ended) {
+            halter.halt();
+        }
     }
 }
 
@@ -784,6 +1051,7 @@ struct Desk<'a> {
     bridge: Bridge<'a>,
     copied: &'a Copied,
     frame: &'a Sender<Message>,
+    stop: &'a Stop,
     proposed: bool,
 }
 
@@ -795,7 +1063,7 @@ impl Host for Desk<'_> {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
         match request {
             Request::Propose { target, .. } if *target != PREVIEW_ROW => Err(NOT_GRANTED),
-            // One draft holds one word: the first proposal stands, as the layer keeps its first preview (KN5.12).
+            // One run gives one preview: the first proposal stands (KN5.12).
             Request::Propose { .. } if self.proposed => Err(code::LANE_FULL),
             Request::Propose { .. } => {
                 self.proposed = true;
@@ -804,9 +1072,15 @@ impl Host for Desk<'_> {
             Request::SnapshotWith { query, arg, ty } if *query == JOURNAL_ROW => {
                 let (answer, answered) = mpsc::channel();
                 let read = Message::Journal { arg: arg.to_vec(), ty: (*ty).clone(), answer };
-                let lost = |_| RUNTIME_LOST;
                 self.frame.send(read).map_err(|_| RUNTIME_LOST)?;
-                answered.recv().map_err(lost)?
+                // The frame thread may never answer: a stop ends the wait.
+                loop {
+                    match answered.recv_timeout(CANCEL_STEP) {
+                        Ok(answer) => return answer,
+                        Err(RecvTimeoutError::Timeout) if !self.stop.asked() => {}
+                        Err(_) => return Err(RUNTIME_LOST),
+                    }
+                }
             }
             // The session's own revision names the state, not the copy's.
             Request::Kernel { op: KernelOp::Snapshot(IrPuzzle::Full), args: [], .. } => {
@@ -832,27 +1106,28 @@ impl Host for Desk<'_> {
 }
 
 /// Runs the bound entry in the runtime's process, on the run's own thread.
+#[allow(clippy::too_many_arguments)]
 fn execute(
     binding: &Binding,
     run: &ModuleRun,
     budget: Budget,
     copied: &Copied,
     runtime: &mut Runtime,
+    given: &Given,
     stop: &Stop,
     frame: &Sender<Message>,
 ) -> Result<Ran, LayerError> {
     let mut layer = copied.layer()?;
     let bridge = Bridge::new(&mut layer, &run.run).with_budget(budget);
-    let mut desk = Desk { bridge, copied, frame, proposed: false };
+    let mut desk = Desk { bridge, copied, frame, stop, proposed: false };
     let mut store = RunStore::default();
-    runtime.start().map_err(|fault| stopped(Cause::Lost(fault)))?;
-    {
-        let mut held = stop.lock();
-        if held.asked {
-            return Err(LayerError::new(CANCELLED_BY_USER, "the run was cancelled"));
-        }
-        held.handles = runtime.canceller().zip(runtime.killer());
+    let started = ensure_runtime(runtime, given);
+    if stop.asked() {
+        return Err(cancelled());
     }
+    // A stop from here on finds it at its next step.
+    stop.lock().canceller = runtime.canceller();
+    started.map_err(|fault| stopped(Cause::Lost(fault)))?;
     let options = JobOptions { record: false, menu: run.menu.clone(), ..JobOptions::new(run.limits) };
     let job = BoundJob::new(binding, run.args.clone(), options).map_err(|refused| stopped(Cause::Refused(refused)))?;
     let context = RunContext {
@@ -925,14 +1200,15 @@ fn stopped(cause: Cause) -> LayerError {
 }
 
 /// Installs a program that the editor's library activated: `program` (UTF-8 JSON, `program_len` bytes) is the `program`
-/// of `m6e_activate`'s answer, `{"module", "entry", "author", "closure", "source", "file", "manifest", "lock", "text"}`.
-/// The host checks the text again under policy table version 1 for its author class (a missing or other class counts as
-/// `unknown`) and makes it the module's active version when its closure digest is the editor's; a refusal answers
-/// [`M6H_E_HOST`] with the host's code and reason and changes nothing, and so does a program with a word for a row that
-/// registered as a query row ([`crate::m6h_register_row`] after this call makes it a workspace row). `runtime` (UTF-8, `runtime_len` bytes; the host's
-/// `c600-runtime` binary) is the program that later runs start; an empty one leaves them without a runtime, and
-/// each then fails, since no run runs in this process. [`crate::m6h_answer`] gives `{"version", "module", "entry", "row",
-/// "closure", "previous"}`. The session holds its programs: a new session starts with none.
+/// of `m6e_activate`'s answer, `{"module", "entries", "author", "closure", "source", "file", "manifest", "lock",
+/// "text"}`. The host checks the text again under policy table version 1, for the author class that it keeps for the
+/// document ([`m6h_program_text`]) and for the module's exported commands (what it exports when it has none), and makes
+/// it the module's active version. A text that is not the document's, another class, other entries, another closure
+/// digest and a program that the policy refuses answer [`M6H_E_HOST`] with the host's code and reason and change nothing.
+/// `runtime` (UTF-8, `runtime_len` bytes; the host's `c600-runtime` binary) is the program that later runs start; an
+/// empty one leaves them without a runtime, and each then fails, since no run runs in this process. [`crate::m6h_answer`]
+/// gives `{"version", "module", "rows", "closure", "previous"}`. The session holds its programs: a new session starts
+/// with none.
 ///
 /// # Safety
 ///
@@ -952,45 +1228,71 @@ pub unsafe extern "C" fn m6h_set_program(
             let bundle = json::parse(utf8(program, program_len, "program")?.as_bytes());
             let bundle = bundle.map_err(|_| (M6H_E_INVALID_ARGUMENT, "the program is not JSON".to_owned()))?;
             let runtime = if runtime_len == 0 { "" } else { utf8(runtime, runtime_len, "runtime program path")? };
-            let turns = shell.turns()?;
-            let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
-            let row = row_id(named("module"), named("entry"));
-            let layer = turns.layer().map_err(|e| (M6H_E_HOST, e))?;
-            let registered = layer.table().row(&row).map(|row| row.kind);
-            shell.answer = shell.turns()?.programs.install(&bundle, runtime, registered)?.canonical();
+            shell.answer = shell.turns()?.programs.install(&bundle, runtime)?.canonical();
+            // Missing until package C2 (branch claude/k2-c2, `crate::overlay`) is in: its call, which goes here. The
+            // program is installed, so it has both fields.
+            //   let named = |key: &str| bundle.get(key).and_then(Json::as_str).unwrap_or_default();
+            //   crate::overlay::activated(shell, named("module"), named("closure"));
             Ok(())
         })
     }
 }
 
-/// Tells the session which document the editor shows, by its digest (`digest`, UTF-8, `digest_len` bytes; the `digest`
-/// of `m6e_set_text`'s answer). A result of another document that the solver did not preview yet is void from then on.
+/// Tells the host that the editor's document changed, with or without a session: `digest` (UTF-8, `digest_len` bytes) is
+/// the digest of its text (`digest` of `m6e_set_text`'s answer), or empty for a change whose digest follows. A run in
+/// progress is void from the first such call on, also when a later text is the old one again, and so is a result that is
+/// no preview. `route` (UTF-8, `route_len` bytes) says how the text came: `typed`, `imported` or `forked`, the last with
+/// `lineage` (UTF-8, `lineage_len` bytes; otherwise empty), a JSON array of module names, the parent first and the
+/// shipped module it started from last. Another route counts as unknown. The document's author class only gets less
+/// trusted by a call, until the digest is the empty text's.
 ///
 /// # Safety
 ///
-/// `handle` is a live handle that no other thread is using; `digest` points to its readable bytes.
+/// `handle` is a live handle that no other thread is using; `digest`, `route` and `lineage` are null with length 0 or
+/// point to their readable bytes.
 #[no_mangle]
-pub unsafe extern "C" fn m6h_program_text(handle: *mut ShellHost, digest: *const u8, digest_len: usize) -> i32 {
+pub unsafe extern "C" fn m6h_program_text(
+    handle: *mut ShellHost,
+    digest: *const u8,
+    digest_len: usize,
+    route: *const u8,
+    route_len: usize,
+    lineage: *const u8,
+    lineage_len: usize,
+) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let digest = utf8(digest, digest_len, "document digest")?.to_owned();
-            let turns = shell.turns()?;
-            turns.programs.document = Some(digest);
-            track(turns).map_err(|e| (M6H_E_HOST, e))
+            let text = |text: *const u8, len: usize, what: &str| if len == 0 { Ok("") } else { utf8(text, len, what) };
+            let digest = Some(text(digest, digest_len, "document digest")?).filter(|digest| !digest.is_empty());
+            let class = class_of(text(route, route_len, "document route")?);
+            let lineage = text(lineage, lineage_len, "document lineage")?;
+            let names = |value: Json| -> Option<Vec<String>> {
+                value.as_array()?.iter().map(|name| Some(name.as_str()?.to_owned())).collect()
+            };
+            let lineage = if lineage.is_empty() {
+                Vec::new()
+            } else {
+                let malformed = || (M6H_E_INVALID_ARGUMENT, "the lineage is no JSON array of names".to_owned());
+                json::parse(lineage.as_bytes()).ok().and_then(names).ok_or_else(malformed)?
+            };
+            shell.bench.lock().document.tell(digest, class, lineage);
+            Ok(())
         })
     }
 }
 
-/// The newest run of a program and the last valid result, `{"version", "run", "result"}`, each null before the first.
+/// The newest run of a program and the last valid result, `{"version", "session", "run", "result"}`; `session` is a number
+/// that another session's answer never has, and `run` and `result` are null before the first.
 ///
 /// - `run` is `{"job", "row", "status", "code", "detail"}`: `running`, `completed`, `failed`, `cancelled` or `void` (the
-///   document, state, mode, profile or session changed while it ran), with the code and reason of a failed or void one.
+///   document, session, mode, state, protection or profile changed while it ran), with the code and reason of a failed or
+///   void one.
 /// - `result` is `{"job", "module", "entry", "author", "profile", "closure", "source", "document", "word", "block",
-///   "parts", "record", "output", "state", "preview", "commit", "code", "detail"}`: the program and the digests of the
-///   version that ran, the word's provenance block and its parts' digests, the record that keeps both, and how far the
-///   word came. `state` is `value` (no word for the puzzle), `draft`, `preview` (with the preview's ID), `committed`
-///   (with the commit's event) or `void`; `code` and `detail` say why a word is no draft or why the result is void.
+///   "parts", "output", "state", "preview", "label", "commit", "code", "detail"}`: the program and the digests of the
+///   version that ran, the word's provenance block and its parts' digests, and how far the word came. `state` is `value`
+///   (no preview), `preview` (with the preview's ID and its label, `source` of the preview's summary), `committed` (with
+///   the commit's event) or `void`; `code` and `detail` say why a word is no preview or why the result is void.
 ///
 /// # Safety
 ///
@@ -1000,8 +1302,13 @@ pub unsafe extern "C" fn m6h_program_result(handle: *mut ShellHost) -> i32 {
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
+            let turns = shell.turns()?;
+            track(turns).map_err(|e| (M6H_E_HOST, e))?;
             shell.answer = shell.turns()?.programs.answer().canonical();
             Ok(())
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

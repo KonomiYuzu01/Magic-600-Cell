@@ -19,6 +19,8 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, PIECES};
 
 const SECRET: [u8; 32] = [7; 32];
+/// A block that the test reader accepts, in the canonical form that a word's commit keeps.
+const BLOCK: &str = "{}\n";
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -321,7 +323,7 @@ fn a_saved_work_sheet_keeps_its_operation_and_places_its_pieces() {
     let p = f.preview_with(draft_args(&word(&[5])));
     f.present(p);
     let drafted = sheet([&[1], &[2, 3], &[4]], vec![piece("piece", 9), position("target", 7)]);
-    assert!(completed(&f.write("draft", drafted.to_payload(), "block")));
+    assert!(completed(&f.write("draft", drafted.to_payload(), BLOCK)));
     assert!(completed(&f.write("letters", letters(&[1, 2]), "other block")));
     let (solved, state, workspace) = {
         let r = f.layer.revision();
@@ -333,7 +335,7 @@ fn a_saved_work_sheet_keeps_its_operation_and_places_its_pieces() {
     let nine = Placement { name: "piece".into(), piece: 9, saved: Some(9), now: Some(9) };
     let seven = Occupancy { name: "target".into(), position: 7, saved: Some(7), now: Some(7) };
     let saved = Worksheet { resolution: placed(vec![nine], vec![seven]), ..drafted.clone() };
-    assert_eq!(f.layer.record("sheet"), Some(&RecordValue { payload: saved.to_payload(), provenance: "block".into() }));
+    assert_eq!(f.layer.record("sheet"), Some(&RecordValue { payload: saved.to_payload(), provenance: BLOCK.into() }));
     assert_eq!(f.layer.record("draft").map(|value| &value.payload), Some(&drafted.to_payload()));
 
     assert!(completed(&f.save("letters", "macro")));
@@ -371,7 +373,7 @@ fn a_work_sheets_record_previews_its_complete_operation() {
 
     let mut f = fixture();
     let drafted = sheet([&[1], &[2, 3], &[4]], vec![piece("piece", 9)]);
-    assert!(completed(&f.write("draft", drafted.to_payload(), "block")));
+    assert!(completed(&f.write("draft", drafted.to_payload(), BLOCK)));
     assert!(completed(&f.save("draft", "sheet")));
     for name in ["draft", "sheet"] {
         f.preview_with(record_draft(name));
@@ -393,7 +395,7 @@ fn a_work_sheets_record_previews_its_complete_operation() {
 #[test]
 fn reusing_a_named_work_sheet_invalidates_the_old_preview() {
     let mut f = fixture();
-    assert!(completed(&f.write("draft", sheet([&[1], &[2], &[]], vec![piece("piece", 9)]).to_payload(), "block")));
+    assert!(completed(&f.write("draft", sheet([&[1], &[2], &[]], vec![piece("piece", 9)]).to_payload(), BLOCK)));
     assert!(completed(&f.save("draft", "sheet")));
     let p = f.preview_with(record_draft("sheet"));
     f.present(p);
@@ -426,7 +428,7 @@ fn a_reuse_shows_a_moved_piece_and_never_retargets_the_sheet() {
     let mut f = fixture();
     let roles = vec![piece("moved", moved), position("target", moved), piece("stayed", stayed)];
     let drafted = sheet([&[1], &[2, 3], &[4]], roles);
-    assert!(completed(&f.write("draft", drafted.to_payload(), "block")));
+    assert!(completed(&f.write("draft", drafted.to_payload(), BLOCK)));
     assert!(completed(&f.save("draft", "sheet")));
     let solved = f.layer.revision().digest.clone();
     assert!(committed(&f.commit(&word(&[5]))));
@@ -477,11 +479,11 @@ fn the_work_sheet_rows_refuse_and_change_nothing() {
     bare.refused(WORKSHEET_LOAD_ROW, load_args("w", 1), code::ROW_NOT_BUILT, "a reuse, no reader");
 
     let mut f = fixture();
-    assert!(completed(&f.write("gone", letters(&[1]), "block")));
+    assert!(completed(&f.write("gone", letters(&[1]), BLOCK)));
     assert!(committed(&f.step(Direction::Undo)));
-    assert!(completed(&f.write("w", letters(&[1, 2]), "block")));
-    assert!(completed(&f.write("text", text("not letters"), "block")));
-    assert!(completed(&f.write("draft", sheet([&[], &[1], &[]], Vec::new()).to_payload(), "block")));
+    assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK)));
+    assert!(completed(&f.write("text", text("not letters"), BLOCK)));
+    assert!(completed(&f.write("draft", sheet([&[], &[1], &[]], Vec::new()).to_payload(), BLOCK)));
     assert!(completed(&f.write("kept", letters(&[3]), "revoked")));
     assert!(completed(&f.save("kept", "sheet")));
     let runtime = Caller::Runtime { run: "run-1".into() };
@@ -562,7 +564,7 @@ fn the_work_sheet_rows_refuse_and_change_nothing() {
 fn a_reopened_layer_replays_work_sheet_saves_and_reuses() {
     let mut live = fixture();
     let drafted = sheet([&[1], &[2], &[3]], vec![piece("piece", 9)]);
-    assert!(completed(&live.write("draft", drafted.to_payload(), "block")));
+    assert!(completed(&live.write("draft", drafted.to_payload(), BLOCK)));
     assert!(completed(&live.save("draft", "sheet")));
     assert!(committed(&live.commit(&word(&[5]))));
     assert!(completed(&live.load("sheet")));
@@ -607,7 +609,7 @@ fn a_comparison_analyses_the_sheet_afresh_and_changes_nothing() {
     let mut f = fixture();
     let p = f.preview_with(draft_args(&word(&[1])));
     f.present(p);
-    assert!(completed(&f.write("letters", letters(&[5]), "block")));
+    assert!(completed(&f.write("letters", letters(&[5]), BLOCK)));
     assert!(completed(&f.save("letters", "sheet")));
     let before = f.fixed();
     let value = f.compared("sheet", "letters");
@@ -647,13 +649,13 @@ fn a_comparison_analyses_the_sheet_afresh_and_changes_nothing() {
     assert_eq!(field(&value, "occupant_changed"), &Value::Array(Vec::new()));
 
     assert!(committed(&f.commit(&word(&[5]))));
-    assert!(completed(&f.write("inverse", letters(&[-5]), "block")));
+    assert!(completed(&f.write("inverse", letters(&[-5]), BLOCK)));
     assert!(completed(&f.save("inverse", "back")));
     let back = f.compared("back", "inverse");
     let analysis = field(&back, "analysis");
     assert_eq!((field(analysis, "gains"), field(analysis, "losses")), (&ids(&five), &ids(&[])));
 
-    assert!(completed(&f.write("letters", letters(&[6]), "block")));
+    assert!(completed(&f.write("letters", letters(&[6]), BLOCK)));
     let changed = f.compared("sheet", "letters");
     macro_version(&changed, "changed");
     assert_eq!(field(&changed, "inputs"), &same(false));
@@ -663,7 +665,7 @@ fn a_comparison_analyses_the_sheet_afresh_and_changes_nothing() {
     let resolution = Some(Resolution { saved: head.clone(), now: head, pieces: Vec::new(), positions: Vec::new() });
     let nowhere = MacroVersion { record: "nowhere".into(), ..saved.clone() };
     let forged = Worksheet { resolution, macro_version: Some(nowhere.clone()), ..sheet([&[], &[5], &[]], Vec::new()) };
-    assert!(completed(&f.write("forged", forged.to_payload(), "block")));
+    assert!(completed(&f.write("forged", forged.to_payload(), BLOCK)));
     let missing = f.compared("forged", "letters");
     let expected = json::object([("saved", nowhere.to_json()), ("status", text("missing"))]);
     assert_eq!(field(&missing, "macro_version"), &expected);
@@ -688,12 +690,12 @@ fn a_comparison_reports_roles_placements_gains_and_losses() {
 
     let mut f = fixture();
     let roles = vec![piece("moved", moved), position("target", moved), piece("stayed", stayed)];
-    assert!(completed(&f.write("draft", sheet([&[1], &[2, 3], &[4]], roles).to_payload(), "block")));
+    assert!(completed(&f.write("draft", sheet([&[1], &[2, 3], &[4]], roles).to_payload(), BLOCK)));
     assert!(completed(&f.save("draft", "sheet")));
     assert!(committed(&f.commit(&word(&[5]))));
     let work = vec![piece("moved", moved), position("target", to), piece("extra", stayed)];
     let work = Worksheet { reference: text("reference 2"), ..sheet([&[1], &[3], &[4]], work) };
-    assert!(completed(&f.write("work", work.to_payload(), "block")));
+    assert!(completed(&f.write("work", work.to_payload(), BLOCK)));
     let value = f.compared("sheet", "work");
 
     let row = |name: &str, saved: Option<Role>, draft: Option<Role>, status: &str| {
@@ -738,11 +740,11 @@ fn the_compare_row_refuses_and_changes_nothing() {
     bare.refused(WORKSHEET_COMPARE_ROW, compare_args("sheet", 1, "w"), code::ROW_NOT_BUILT, "no reader");
 
     let mut f = fixture();
-    assert!(completed(&f.write("gone", letters(&[1]), "block")));
+    assert!(completed(&f.write("gone", letters(&[1]), BLOCK)));
     assert!(committed(&f.step(Direction::Undo)));
-    assert!(completed(&f.write("w", letters(&[1, 2]), "block")));
-    assert!(completed(&f.write("text", text("not letters"), "block")));
-    assert!(completed(&f.write("draft", sheet([&[], &[1], &[]], Vec::new()).to_payload(), "block")));
+    assert!(completed(&f.write("w", letters(&[1, 2]), BLOCK)));
+    assert!(completed(&f.write("text", text("not letters"), BLOCK)));
+    assert!(completed(&f.write("draft", sheet([&[], &[1], &[]], Vec::new()).to_payload(), BLOCK)));
     assert!(completed(&f.save("w", "sheet")));
     assert!(completed(&f.write("hidden", letters(&[3]), "unadmitted")));
     assert!(completed(&f.save("hidden", "closed")));
@@ -808,7 +810,7 @@ fn the_compare_row_refuses_and_changes_nothing() {
 #[test]
 fn a_waiting_comparison_holds_the_exclusive_lane_against_a_preview() {
     let mut f = fixture();
-    assert!(completed(&f.write("letters", letters(&[5]), "block")));
+    assert!(completed(&f.write("letters", letters(&[5]), BLOCK)));
     assert!(completed(&f.save("letters", "sheet")));
     let p = f.preview_with(draft_args(&word(&[1])));
     f.present(p);
@@ -839,7 +841,7 @@ fn a_waiting_comparison_holds_the_exclusive_lane_against_a_preview() {
 #[test]
 fn a_comparison_of_a_sheet_written_since_admission_fails() {
     let mut f = fixture();
-    assert!(completed(&f.write("letters", letters(&[5]), "block")));
+    assert!(completed(&f.write("letters", letters(&[5]), BLOCK)));
     assert!(completed(&f.save("letters", "sheet")));
     let receipt = f.shell.invoke(&mut f.layer, WORKSHEET_COMPARE_ROW, compare_args("sheet", 1, "letters")).unwrap();
     let Status::Running(job) = receipt.status else { panic!("comparison not admitted: {:?}", receipt.status) };

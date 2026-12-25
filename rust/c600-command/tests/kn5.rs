@@ -680,11 +680,15 @@ fn a_runtime_envelope_without_its_rows_token_never_takes_the_command_id() {
 /// `invoke`, `present` and `presentation_unavailable` alone besides reads, and through `begin_step` for EV4.20's step
 /// action, which writes a playback's pending entry before the shell sends the ordinary row (LP4-9); each row's delivery
 /// against the restriction table runs whole in `tests/r05_rows.rs`), R-05, KN5.1, L15. The layer's sources are
-/// `src/layer.rs` and its playback module `src/layer/playback.rs`.
+/// `src/layer.rs`, its playback module `src/layer/playback.rs` and its run module `src/layer/run_preview.rs`.
 #[test]
 fn the_layer_has_no_public_mutator_beside_its_entry_points() {
     const HOOK: &str = "#[cfg(any(debug_assertions, feature = \"test-hooks\"))]";
-    let sources = [include_str!("../src/layer.rs"), include_str!("../src/layer/playback.rs")];
+    let sources = [
+        include_str!("../src/layer.rs"),
+        include_str!("../src/layer/playback.rs"),
+        include_str!("../src/layer/run_preview.rs"),
+    ];
     let lines: Vec<&str> = sources.iter().flat_map(|source| source.lines()).map(str::trim).collect();
     let mut found = Vec::new();
     for (i, line) in lines.iter().enumerate() {
@@ -739,6 +743,9 @@ fn the_layer_has_no_public_mutator_beside_its_entry_points() {
         ("set_recorder", false),
         ("set_module_versions", false),
         ("begin_step", false),
+        // K2 P6 (`src/layer/run_preview.rs`): the end of a run with its word, inside the command that started the run
+        // (ADR-D01.58). It prepares the word's preview and commits nothing.
+        ("finish_run", false),
     ];
     let expected: Vec<(String, bool)> = expected.iter().map(|(name, hook)| ((*name).to_owned(), *hook)).collect();
     assert_eq!(found, expected);

@@ -94,6 +94,11 @@
 //!   write and a workspace row's completion keep the part blocks the reader holds for the blocks they write
 //!   ([`Provenance::parts`]) with the action, and admission gives them back ([`Provenance::admit_kept`]), so a restored
 //!   workspace keeps a word's recursive parts (BND.24, BND.85, CT-BND-27; draft).
+//! - A word's commit keeps the word's own block ([`Transaction::block`]; BND.35, PS1.32; draft) and, as a record write
+//!   does, its part blocks: the block of a run's word ([`CommandLayer::finish_run`]) or of the record that a draft names.
+//!   The host's reader checks it again before the commit is written (PS1.16), and a block that it refuses refuses the
+//!   commit. An inline recipe, `jumble.word.commit` and `file.log.import` bring no block, and neither does a session
+//!   without a reader: such a commit reads `unknown` (BND.21).
 //! - LB7.2's work sheets ([`worksheet`]; CT-LB2-03's work-sheet part), three rows of H-08:
 //!   - A work sheet is a workspace record whose payload is `{"worksheet": {...}}` ([`Worksheet::to_payload`]): the
 //!     phases Prepare, Macro and Cleanup, the named roles (a piece, named by its home position, or a position), the
@@ -158,7 +163,8 @@
 //!   - M6's `Session` (`c600-session`) keeps no profile.
 //! - Labels and the `AssistanceSummary` ([`assistance`]; BND.35, OV-5; LP6 B3): the host computes a shown preview's
 //!   label and the solve record's summary from the journal's blocks, the run records and the policy identity. No row
-//!   writes either, and no badge sits on the solving view (OV-5).
+//!   writes either, and no badge sits on the solving view (OV-5). [`assistance::journal_rows`] gives the summary's rows
+//!   from the session's transactions, so a reopened session has the summary of the one that wrote them.
 //! - `twist.apply` ([`TWIST_ROW`]; A6, ONE.46, ONE.78), a live twist with no preview.
 //!   - The argument form. `cap` is KN3.7's cap, an integer from 0 to 599. `rotation` is KN3.7's binding without its
 //!     cap: exactly `request`, `operation` and `menu`. The row's `cap` completes it to the canonical binding, so the
@@ -685,9 +691,10 @@ pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOUR
 pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::{
-    rollback_step, Caller, Clock, CommandLayer, HistoryPosition, Invocation, JobOutput, LiveJob, MonotonicClock,
-    Played, Position, Preview, PreviewState, ProgramJob, Rollback, TowerAtHead, EXPLORE_ROW, LAYOUT_REDO_ROW,
-    LAYOUT_UNDO_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
+    rollback_step, run_is_stale, Caller, Clock, CommandLayer, HistoryPosition, Invocation, JobOutput, LiveJob,
+    MonotonicClock, Played, Position, Preview, PreviewState, ProgramJob, Rollback, RunEnd, RunWord, TowerAtHead,
+    EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW, ROLLBACK_ROW,
+    SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -750,6 +757,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
     ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
+    ("c600-command/src/layer/run_preview.rs", include_bytes!("layer/run_preview.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
     ("c600-command/src/palette.rs", include_bytes!("palette.rs")),

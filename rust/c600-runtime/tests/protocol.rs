@@ -329,6 +329,12 @@ fn an_entry_policy_crosses_with_the_run_and_never_admits_by_itself() {
     };
     let own = || entry_policy(AuthorClass::Own);
     assert!(matches!(both(JobOptions { policy: Some(own()), ..solving() }), Ended::Ran(_)));
+    let forked = |lineage: &[&str]| EntryPolicy {
+        lineage: lineage.iter().map(|name| name.to_string()).collect(),
+        ..entry_policy(AuthorClass::ForkedBuiltIn)
+    };
+    assert!(matches!(both(JobOptions { policy: Some(forked(&["z", "a"])), ..solving() }), Ended::Ran(_)));
+    let shipped = |policy: EntryPolicy| EntryPolicy { shipped: ["m".to_owned()].into_iter().collect(), ..policy };
     let other = EntryPolicy { identity: "0".repeat(64), ..own() };
     for (options, reason) in [
         (JobOptions { policy: Some(other), ..solving() }, "another policy table"),
@@ -336,6 +342,12 @@ fn an_entry_policy_crosses_with_the_run_and_never_admits_by_itself() {
         (JobOptions { policy: Some(entry_policy(AuthorClass::BuiltIn)), ..solving() }, "by its class rows"),
         (JobOptions { policy: Some(own()), ..JobOptions::new(WIDE) }, "the solving profile's"),
         (JobOptions { policy: Some(own()), built_in: Some(BTreeSet::new()), ..solving() }, "never both"),
+        // The lineage and the shipped names decide as they do in the host: a fork needs a recorded parent outside the
+        // research tier, and a shipped module's function must be in the base tier.
+        (JobOptions { policy: Some(forked(&[])), ..solving() }, "a forked built-in tool with an unrecorded parent"),
+        (JobOptions { policy: Some(forked(&["r"])), ..solving() }, "a fork of the research-tier module `r`"),
+        (JobOptions { policy: Some(forked(&["z", "s"])), ..solving() }, "a fork of the research-tier module `s`"),
+        (JobOptions { policy: Some(shipped(own())), ..solving() }, "`m.go` is outside the admitted base tier"),
     ] {
         let Ended::Refused(refused) = both(options) else { panic!("{reason}: it ran") };
         assert_eq!(refused.stage, Stage::Admit);

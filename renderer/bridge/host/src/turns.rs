@@ -45,11 +45,11 @@
 //!   share (LP4-8), which the palette reads (`Shell::read_palette`). The solver invokes it from the palette
 //!   ([`Turns::invoke`], the shell's `Shell::invoke`) or by its key (the router), and the host takes its program job
 //!   ([`Turns::take_job`]) and reports it ([`Turns::finish_job`]). [`crate::programs`] runs the job of a program that the
-//!   editor activated, on the version that is active here, and its word becomes the draft ([`Turns::set_draft`]). The
-//!   run serves no row, so it prepares no preview: the solver previews the draft with `operation.preview` (Ctrl+Enter),
-//!   which the host builds ([`Turns::run_jobs`]) and the view shows; the confirmed frames that show it are reported to the layer
-//!   ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Shift+Enter), whose token the
-//!   shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A text field's focus
+//!   editor activated, on the version that is active here, and its word becomes the pending preview inside the command
+//!   that started the run (`Turns::finish_run`, ADR-D01.58), which writes nothing. The view shows it as it shows the
+//!   preview of a draft ([`Turns::set_draft`], `operation.preview`); the confirmed frames that show it are reported to
+//!   the layer ([`Turns::present`]), and the solver commits it with `operation.execute` (Ctrl+Shift+Enter), whose token
+//!   the shell mints from the press, and undoes it with `session.undo` (Ctrl+KeyZ). A text field's focus
 //!   ([`Turns::set_focus`]) keeps the keys it takes, a commit chord among them (DT-M1 C4).
 //!
 //! - ADR-D02 B5 (a draft): [`Turns::twist_letter`] commits any item of the pinned menu at any cap as
@@ -64,8 +64,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use c600_command::{
-    CommandLayer, Error as LayerError, JobOutput, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
-    Receipt, Registration, Reopen, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
+    CommandLayer, Error as LayerError, JobOutput, Kind, Overlay, Position, PresentedFrame, PreviewState, ProgramJob,
+    Receipt, Registration, Reopen, RunEnd, RunWord, Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW,
+    TWIST_ROW,
 };
 use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
@@ -740,6 +741,8 @@ impl Turns {
         shell.apply_keymap(router.keymap().clone());
         let services =
             Refusal::optional(services::install(&mut layer, place)).map_err(|refusal| refusal.to_string())?;
+        // The runs' blocks go to the reader that the session's layer admits words with.
+        let programs = Programs::over(services.as_ref().and_then(Services::reader));
         Ok(Turns {
             kernel: place.kernel.clone(),
             exact: place.exact.clone(),
@@ -766,7 +769,7 @@ impl Turns {
             reported: None,
             steps: None,
             services: services.unwrap_or_default(),
-            programs: Programs::default(),
+            programs,
         })
     }
 
@@ -1317,13 +1320,12 @@ impl Turns {
     // ----- LP4-3's write-check-run flow (a draft)
 
     /// Registers the entry `entry` of user module `module` as a language overlay row (KN5.3, EV4.1): row [`row_id`], a
-    /// `query` row with no argument, or a `workspace` row when its program can give the solver a word
-    /// ([`Programs::row_kind`]), with `label` and no grant (`Registration::labelled`). With `chord` (the checked key map's
-    /// form, such as `Ctrl+Shift+KeyR`), the one key map the router and the shell share binds the row in the global
-    /// routing class, so the palette shows the key. A chord that is not one, that the map binds already or that
-    /// the map refuses under a declared layout (EV4.7), and a row the layer refuses (`KN5:input.overlay_row_conflict`
-    /// for a second registration), change nothing. The registration is not journaled: a reopen registers again. The
-    /// answer is the row's ID.
+    /// `query` row with no argument, since a run writes nothing (ADR-D01.58), with `label` and no grant
+    /// (`Registration::labelled`). With `chord` (the checked key map's form, such as `Ctrl+Shift+KeyR`), the one key map
+    /// the router and the shell share binds the row in the global routing class, so the palette shows the key. A chord
+    /// that is not one, that the map binds already or that the map refuses under a declared layout (EV4.7), and a row
+    /// the layer refuses (`KN5:input.overlay_row_conflict` for a second registration), change nothing. The registration
+    /// is not journaled: a reopen registers again. The answer is the row's ID.
     pub fn register_row(
         &mut self,
         module: &str,
@@ -1343,10 +1345,9 @@ impl Turns {
             bound = Some(specs);
         }
         let overlay = Overlay { module: module.to_owned(), entry: entry.to_owned() };
-        let kind = self.programs.row_kind(&row);
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         layer
-            .register_overlay_with(&row, kind, &[], overlay, Registration::labelled(label))
+            .register_overlay_with(&row, Kind::Query, &[], overlay, Registration::labelled(label))
             .map_err(|error| format!("{}: {}", error.code, error.detail))?;
         if let Some(specs) = bound {
             self.rebind(specs)?;
@@ -1414,9 +1415,10 @@ impl Turns {
     }
 
     /// Takes the next program job the layer admitted (a language row's), as the host takes it before it runs the job's
-    /// entry. While the host holds it, the run is inside the command that invoked it (ONE.34).
+    /// entry. While the host holds it, the run is inside the command that invoked it (ONE.34). A job of a program that is
+    /// installed here is not handed out: the host runs it ([`programs`]).
     pub fn take_job(&mut self) -> Option<ProgramJob> {
-        self.layer.as_mut()?.take_program_job()
+        programs::take(self, false)
     }
 
     /// Reports the program job `job`: the entry's returned value, or the error that ended its run. The answer is the
@@ -1433,6 +1435,15 @@ impl Turns {
         let receipt = layer.finish_program_job_with(job, result);
         self.reconcile(None);
         receipt
+    }
+
+    /// Reports one ended run with its word, which the layer previews or refuses (`CommandLayer::finish_run`).
+    pub(crate) fn finish_run(&mut self, job: u64, value: Value, word: RunWord) -> Option<RunEnd> {
+        let layer = self.layer.as_mut()?;
+        self.reported = Some((job, value.clone()));
+        let end = layer.finish_run(job, value, word);
+        self.reconcile(None);
+        end
     }
 
     /// Sets the editor's draft, the word reference `operation.preview`'s key (Ctrl+Enter) reads (`{"recipe": [...]}`),

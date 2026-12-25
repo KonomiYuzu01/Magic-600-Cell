@@ -15,7 +15,7 @@ namespace Magic600.Shell.Editor;
 public sealed unsafe class EditorLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6e_abi_version must answer it.</summary>
-    public const uint AbiVersion = 2;
+    public const uint AbiVersion = 3;
 
     public const int Ok = 0;
     public const int InvalidArgument = 1;
@@ -116,7 +116,10 @@ public sealed unsafe class EditorLibrary : IDisposable
         }
     }
 
-    /// <summary>Diagnoses the buffer; <see cref="Answer"/> gives the verdict, the exports and the diagnostics.</summary>
+    /// <summary>
+    /// Diagnoses the buffer; <see cref="Answer"/> gives the verdict, the exports, the exported commands with their places
+    /// and the diagnostics.
+    /// </summary>
     public int Diagnose(IntPtr editor) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6e_diagnose"])(editor);
 
     /// <summary>Completes at <paramref name="position"/>; <see cref="Answer"/> gives the candidates.</summary>
@@ -124,16 +127,27 @@ public sealed unsafe class EditorLibrary : IDisposable
         ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int>)_exports["m6e_complete"])(editor, position);
 
     /// <summary>
-    /// Says who wrote the document: own (the default), forked_built_in, imported or unknown. A later check admits its
-    /// entry in that class.
+    /// Says who wrote the document: own (the default), forked_built_in with <paramref name="lineage"/> (a JSON array of
+    /// module names, the parent first; otherwise empty), imported or unknown. A later check admits its entries in that
+    /// class; the host keeps the class of its own (<see cref="HostLibrary.ProgramText"/>).
     /// </summary>
-    public int SetAuthor(IntPtr editor, string author) => WithText(editor, "m6e_set_author", author);
+    public int SetAuthor(IntPtr editor, string author, string lineage)
+    {
+        var a = Encoding.UTF8.GetBytes(author);
+        var l = Encoding.UTF8.GetBytes(lineage);
+        fixed (byte* ab = a)
+        fixed (byte* lb = l)
+        {
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, int>)_exports["m6e_set_author"])(
+                editor, a.Length == 0 ? null : ab, (nuint)a.Length, l.Length == 0 ? null : lb, (nuint)l.Length);
+        }
+    }
 
     /// <summary>
-    /// Checks the buffer with its function <paramref name="entry"/> as the entry; <see cref="Answer"/> gives the
-    /// candidate and its check reference. Nothing activates.
+    /// Checks the buffer with every exported command as an entry (every exported function when it has no command);
+    /// <see cref="Answer"/> gives the entries, the candidate and its check reference. Nothing activates.
     /// </summary>
-    public int Check(IntPtr editor, string entry) => WithText(editor, "m6e_check", entry);
+    public int Check(IntPtr editor) => ((delegate* unmanaged[Cdecl]<IntPtr, int>)_exports["m6e_check"])(editor);
 
     /// <summary>
     /// Activates the checked candidate of <paramref name="module"/> when its active version is

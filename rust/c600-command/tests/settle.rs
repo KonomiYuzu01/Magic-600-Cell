@@ -471,7 +471,7 @@ fn a_lapsed_presentation_still_marks_the_replacement() {
 fn the_one_key_press_does_not_wait_for_a_replacement() {
     let mut f = fixture();
     let letters = Value::Array(vec![Value::Int(3)]);
-    let args = json::object([("payload", letters), ("provenance", text("block")), ("record", text("own"))]);
+    let args = json::object([("payload", letters), ("provenance", text("{}\n")), ("record", text("own"))]);
     let receipt = f.shell.invoke(&mut f.layer, RECORD_ROW, args).unwrap();
     assert!(matches!(receipt.status, Status::Completed(_)), "{:?}", receipt.status);
 

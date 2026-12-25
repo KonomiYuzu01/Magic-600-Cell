@@ -141,7 +141,7 @@ fn member(value: &Value) -> Option<u64> {
 
 /// FP.5's bytes of a JSON value without the terminal line feed: object keys in the map's order, which is Unicode scalar
 /// order, compact separators, and strings with the runtime's escapes.
-fn write(value: &Value, out: &mut Vec<u8>) {
+pub(crate) fn write(value: &Value, out: &mut Vec<u8>) {
     match value {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),

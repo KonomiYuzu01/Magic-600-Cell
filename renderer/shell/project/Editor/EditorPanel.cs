@@ -18,19 +18,24 @@ namespace Magic600.Shell.Editor;
 /// completion (Ctrl+Space, or as the solver types) asks the library's complete at the caret.
 ///
 /// Check and activate: the panel's palette list starts with two entries of its own, "Check" and "Activate", which
-/// have no default key (EV1.13; the LP4 plan's integrator default). Check checks the buffer with its first exported
-/// function or command as the entry and creates a candidate; it activates nothing. Activate is the explicit switch
-/// to the last checked candidate; the host gets that version's program and checks it again. After the first activation
-/// of an entry, the host registers it as a language overlay row, tool.module.entry, with the key <see cref="Key"/> for the first such row, and the list shows the session's
-/// language rows from the host's palette.
+/// have no default key (EV1.13; the LP4 plan's integrator default). Check checks the buffer with its exported commands
+/// as the entries (its exported functions when it has none) and creates a candidate; it activates nothing. Activate is
+/// the explicit switch to the last checked candidate; the host gets that version's program and checks it again. After the
+/// first activation of an entry in a session, the host registers it as a language overlay row, tool.module.entry, with
+/// the key <see cref="Key"/> for the first such row, and the list shows the session's language rows from the host's
+/// palette. Another session starts with none.
 ///
-/// Run: invoking a language row (the list's Invoke button, an activated list item, or its key through the host's
-/// router) queues a program job in the host's command layer, which the host runs on a thread of its own. Each frame the
+/// Run: Ctrl+Enter in the code field runs the exported command at the caret (<see cref="EditorRunKey"/>), and only when
+/// the text is the activated version's; a language row also runs from the list and by its key through the host's router.
+/// Either queues a program job in the host's command layer, which the host runs on a thread of its own. Each frame the
 /// panel reads the newest run and the last result from the host and says how it ended. A run holds no token and the panel
-/// commits nothing: a word the macro proposes or returns becomes, with its provenance block, the draft that the host
-/// keeps, which the solver previews with operation.preview's key (Ctrl+Enter) and commits with the commit key
-/// (Ctrl+Shift+Enter, the key route's token) once a frame showed the preview, both outside the code field, whose text
-/// focus keeps a commit row's key (DT-M1 C4). Undo is session.undo's key (Ctrl+KeyZ).
+/// commits nothing: a word the macro proposes or returns becomes the open preview, with its provenance block, inside the
+/// command that ran it. The solver commits it with the commit key (Ctrl+Shift+Enter, the key route's token) once a frame
+/// showed it, outside the code field, whose text focus keeps a commit row's key (DT-M1 C4). Undo is session.undo's key
+/// (Ctrl+KeyZ).
+///
+/// The host keeps whose text this is: it is told of each change at once, before the next frame ends a run, and by which
+/// route the text came. This panel has one route, typing.
 /// </summary>
 public sealed class EditorPanel : IShellModule
 {
@@ -39,6 +44,8 @@ public sealed class EditorPanel : IShellModule
     /// <summary>The panel's own palette entries: no row of the command table and no default key.</summary>
     public const string CheckEntry = "editor.check";
     public const string ActivateEntry = "editor.activate";
+    /// <summary>The route by which this panel's text comes (<see cref="HostLibrary.ProgramText"/>).</summary>
+    private const string Typed = "typed";
 
     private readonly EditorLibrary _library;
     private IntPtr _editor;
@@ -49,8 +56,13 @@ public sealed class EditorPanel : IShellModule
     private readonly PanelContainer _panel;
     private bool _dirty = true;
     private bool _focused;
-    private string? _entry;
+    private string[] _entries = Array.Empty<string>();
+    /// <summary>The exported commands of the text, with their places in the library's units.</summary>
+    private readonly List<(string Name, ulong Start, ulong End)> _commands = new();
     private Checked? _checked;
+    /// <summary>The active version of each module in the open session, by the digest of its text.</summary>
+    private readonly Dictionary<string, string> _active = new();
+    private long _session;
     private readonly HashSet<string> _registered = new();
     private readonly string _runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME") ?? string.Empty;
     private string _document = string.Empty;
@@ -58,7 +70,14 @@ public sealed class EditorPanel : IShellModule
     private readonly List<(int Line, int Column)> _places = new();
 
     /// <summary>What the last successful check answered: the candidate the Activate entry switches to.</summary>
-    private sealed record Checked(string Module, string Entry, string Candidate, string Reference, string? Active);
+    private sealed record Checked(string Module, string[] Entries, string Document, string Candidate, string Reference,
+        string? Active)
+    {
+        public string Names => Named(Module, Entries);
+    }
+
+    private static string Named(string? module, IEnumerable<string> entries) =>
+        string.Join(", ", entries.Select(entry => $"{module}.{entry}"));
 
     public EditorPanel(ShellContext context)
     {
@@ -92,7 +111,7 @@ public sealed class EditorPanel : IShellModule
             Text = "edition \"6cs-1\";\nmodule mine requires [];\n\nexport command shown() -> Word effects [] {\n"
                 + "    return word[];\n}\n",
         };
-        _code.TextChanged += () => _dirty = true;
+        _code.TextChanged += Changed;
         _code.CodeCompletionRequested += Complete;
         _code.FocusEntered += () => Focus(true);
         _code.FocusExited += () => Focus(false);
@@ -116,6 +135,7 @@ public sealed class EditorPanel : IShellModule
         column.AddChild(invoke);
         _status = new Label { CustomMinimumSize = new Vector2(700, 80), AutowrapMode = TextServer.AutowrapMode.WordSmart };
         column.AddChild(_status);
+        _panel.AddChild(new EditorRunKey { Typing = () => _focused, Run = RunAtCaret });
         Context.Root.AddChild(_panel);
         RefreshPalette();
     }
@@ -186,6 +206,21 @@ public sealed class EditorPanel : IShellModule
         _code.UpdateCodeCompletionOptions(false);
     }
 
+    /// <summary>The solver typed: the host hears it now, and the text's digest with the next frame.</summary>
+    private void Changed()
+    {
+        _dirty = true;
+        Context.Host.ProgramText(Context.HostHandle, string.Empty, Typed, string.Empty);
+    }
+
+    /// <summary>Reads the code field again for a step that depends on it: the field reports a change only later in the
+    /// frame.</summary>
+    private void SyncNow()
+    {
+        _dirty = true;
+        Sync();
+    }
+
     /// <summary>Hands the code field's text to the library and diagnoses it, when it changed.</summary>
     private void Sync()
     {
@@ -199,8 +234,7 @@ public sealed class EditorPanel : IShellModule
         {
             _document = written.RootElement.GetProperty("digest").GetString() ?? string.Empty;
         }
-        // Another document voids a result that the solver has not previewed. Without a session there is none.
-        Context.Host.ProgramText(Context.HostHandle, _document);
+        Context.Host.ProgramText(Context.HostHandle, _document, Typed, string.Empty);
         Require("m6e_diagnose", _library.Diagnose(_editor));
         using var answer = JsonDocument.Parse(_library.Answer(_editor));
         var root = answer.RootElement;
@@ -216,10 +250,22 @@ public sealed class EditorPanel : IShellModule
             _diagnostics.AddItem(
                 $"{line}:{column}  {diagnostic.GetProperty("code").GetString()}  {diagnostic.GetProperty("summary").GetString()}");
         }
-        _entry = root.GetProperty("exports").EnumerateArray().Select(e => e.GetString()).FirstOrDefault();
+        _commands.Clear();
+        foreach (var command in root.GetProperty("commands").EnumerateArray())
+        {
+            var at = command.GetProperty("at");
+            if (at.ValueKind == JsonValueKind.Object)
+            {
+                _commands.Add((command.GetProperty("name").GetString()!, at.GetProperty("start").GetUInt64(),
+                    at.GetProperty("end").GetUInt64()));
+            }
+        }
+        var exports = root.GetProperty(root.GetProperty("commands").GetArrayLength() > 0 ? "commands" : "exports");
+        _entries = exports.EnumerateArray()
+            .Select(e => (e.ValueKind == JsonValueKind.Object ? e.GetProperty("name") : e).GetString()!).ToArray();
         var verdict = root.GetProperty("verdict").GetString();
         Say(verdict == "checked"
-            ? $"no diagnostics; Check makes {root.GetProperty("module").GetString()}.{_entry} a candidate"
+            ? $"no diagnostics; Check makes {Named(root.GetProperty("module").GetString(), _entries)} a candidate"
             : $"{verdict}: {_diagnostics.ItemCount} diagnostics");
     }
 
@@ -280,6 +326,34 @@ public sealed class EditorPanel : IShellModule
                 Activate();
                 return;
         }
+        Invoke(row);
+    }
+
+    /// <summary>Ctrl+Enter in the code field: runs the exported command at the caret, when the text is the version that
+    /// the session has active.</summary>
+    private void RunAtCaret()
+    {
+        SyncNow();
+        var module = _active.Where(active => active.Value == _document).Select(active => active.Key).FirstOrDefault();
+        if (module is null)
+        {
+            Say(_active.Count == 0
+                ? "nothing ran: Check and Activate the macro first"
+                : "nothing ran: the text differs from the activated version; Check and Activate it first");
+            return;
+        }
+        var caret = Caret();
+        var command = _commands.Where(c => c.Start <= caret && caret <= c.End).Select(c => c.Name).FirstOrDefault();
+        if (command is null)
+        {
+            Say("nothing ran: no exported command is at the cursor");
+            return;
+        }
+        Invoke($"tool.{module}.{command}");
+    }
+
+    private void Invoke(string row)
+    {
         var code = Context.Host.Invoke(Context.HostHandle, row, string.Empty, out var job);
         if (code != HostLibrary.Ok)
         {
@@ -291,13 +365,13 @@ public sealed class EditorPanel : IShellModule
 
     private void Check()
     {
-        Sync();
-        if (_entry is not { } entry)
+        SyncNow();
+        if (_entries.Length == 0)
         {
             Say("the macro exports no function or command to check");
             return;
         }
-        if (_library.Check(_editor, entry) != EditorLibrary.Ok)
+        if (_library.Check(_editor) != EditorLibrary.Ok)
         {
             _checked = null;
             Say($"not checked: {Refusal(_library.LastError(_editor))}");
@@ -306,10 +380,11 @@ public sealed class EditorPanel : IShellModule
         using var answer = JsonDocument.Parse(_library.Answer(_editor));
         var root = answer.RootElement;
         var active = root.GetProperty("active");
-        _checked = new Checked(root.GetProperty("module").GetString()!, root.GetProperty("entry").GetString()!,
+        _checked = new Checked(root.GetProperty("module").GetString()!,
+            root.GetProperty("entries").EnumerateArray().Select(e => e.GetString()!).ToArray(), _document,
             root.GetProperty("candidate").GetString()!, root.GetProperty("reference").GetString()!,
             active.ValueKind == JsonValueKind.String ? active.GetString() : null);
-        Say($"checked: {_checked.Module}.{_checked.Entry} is a candidate ({_checked.Candidate[..12]}); "
+        Say($"checked: {_checked.Names} is a candidate ({_checked.Candidate[..12]}); "
             + "Activate makes it the active version");
     }
 
@@ -318,6 +393,12 @@ public sealed class EditorPanel : IShellModule
         if (_checked is not { } candidate)
         {
             Say("nothing to activate: Check the macro first");
+            return;
+        }
+        SyncNow();
+        if (candidate.Document != _document)
+        {
+            Say("not activated: the text changed after its check; Check it again");
             return;
         }
         var expected = candidate.Active is { } active ? Convert.FromHexString(active) : Array.Empty<byte>();
@@ -338,13 +419,17 @@ public sealed class EditorPanel : IShellModule
             Say($"not activated: {Context.Host.LastError(Context.HostHandle)}");
             return;
         }
-        Context.Host.ProgramText(Context.HostHandle, _document);
-        var row = $"tool.{candidate.Module}.{candidate.Entry}";
-        if (_registered.Add(row))
+        _active[candidate.Module] = candidate.Document;
+        foreach (var entry in candidate.Entries)
         {
+            var row = $"tool.{candidate.Module}.{entry}";
+            if (!_registered.Add(row))
+            {
+                continue;
+            }
             var key = _registered.Count == 1 ? Key : string.Empty;
-            var code = Context.Host.RegisterRow(Context.HostHandle, candidate.Module, candidate.Entry,
-                $"{candidate.Module}.{candidate.Entry}", key);
+            var code = Context.Host.RegisterRow(Context.HostHandle, candidate.Module, entry,
+                $"{candidate.Module}.{entry}", key);
             if (code != HostLibrary.Ok)
             {
                 _registered.Remove(row);
@@ -353,7 +438,7 @@ public sealed class EditorPanel : IShellModule
             }
         }
         RefreshPalette();
-        Say($"activated: {row} runs {candidate.Candidate[..12]}");
+        Say($"activated: {candidate.Names} runs {candidate.Candidate[..12]}");
     }
 
     /// <summary>Says how the host's newest run ended, and refuses a job whose program the host does not hold.</summary>
@@ -379,10 +464,11 @@ public sealed class EditorPanel : IShellModule
         }
         _shown = answer;
         using var newest = JsonDocument.Parse(answer);
+        Entered(newest.RootElement.GetProperty("session").GetInt64());
         Shown(newest.RootElement.GetProperty("run"), newest.RootElement.GetProperty("result"));
     }
 
-    /// <summary>The newest run's end; its word is the draft, which only the solver's preview key previews.</summary>
+    /// <summary>The newest run's end; its word is the open preview, which only the solver's commit key commits.</summary>
     private void Shown(JsonElement run, JsonElement result)
     {
         if (run.ValueKind != JsonValueKind.Object || run.GetProperty("status").GetString() is not { } status
@@ -390,7 +476,7 @@ public sealed class EditorPanel : IShellModule
         {
             return;
         }
-        // A completed run gives the result its reason, when its word is no draft or a later change voided it.
+        // A completed run gives the result its reason, when its word is no preview or a later change voided it.
         var ended = status == "completed" ? result : run;
         if (ended.GetProperty("code").GetString() is { } code)
         {
@@ -408,15 +494,36 @@ public sealed class EditorPanel : IShellModule
             Say($"the macro returned {result.GetProperty("output").GetString()?.Trim()}");
             return;
         }
-        if (result.GetProperty("state").GetString() != "draft")
+        if (result.GetProperty("state").GetString() != "preview")
         {
             return;
         }
         var text = string.Join(", ",
             word.EnumerateArray().Select(l => l.GetInt32().ToString("+0;-0", CultureInfo.InvariantCulture)));
-        Say($"the macro returned word[{text}] (process); it is the draft: "
-            + "preview it with Ctrl+Enter, then commit it with Ctrl+Shift+Enter outside the code field");
+        Say($"the macro returned word[{text}] (process); it is the open preview: "
+            + "commit it with Ctrl+Shift+Enter outside the code field");
     }
+
+    /// <summary>Notices another session by its token: it has none of the rows and programs of the one before, and no
+    /// result of it stays on the panel.</summary>
+    private void Entered(long session)
+    {
+        if (session == _session)
+        {
+            return;
+        }
+        var first = _session == 0;
+        _session = session;
+        if (first)
+        {
+            return;
+        }
+        _registered.Clear();
+        _active.Clear();
+        RefreshPalette();
+        Say(string.Empty);
+    }
+
     public bool OnWindowMessage(uint message, nuint wParam, nint lParam, long qpc) => false;
 
     public void OnFrame(HostLibrary.Submitted frame, long qpc)

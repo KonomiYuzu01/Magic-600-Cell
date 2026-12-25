@@ -163,6 +163,9 @@ use crate::workspace::{
 mod documents;
 mod lifecycle;
 mod playback;
+mod run_preview;
+
+pub use run_preview::{run_is_stale, RunEnd, RunWord};
 
 /// The mode of a revision with Jumble off: a session starts with Jumble off.
 pub const MODE: &str = "jumble_off";
@@ -331,6 +334,9 @@ pub struct Preview {
     /// (BND.85). `None` for a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set
     /// or one the host does not resolve. The solve record's `AssistanceSummary` is apart from it.
     pub source: Option<Value>,
+    /// The provenance block of a run's word ([`CommandLayer::finish_run`]), which no record holds; `None` for every other
+    /// preview, whose block, if any, is its record's.
+    pub origin: Option<String>,
 }
 
 fn rows_json(rows: &[SupportRow]) -> Value {
@@ -836,7 +842,8 @@ fn steps_json(recipe: &Recipe, inverse: bool) -> Vec<Value> {
     }
 }
 
-/// Whether a stored transaction agrees with its replay: every field the replay recomputes, the epoch aside.
+/// Whether a stored transaction agrees with its replay: every field the replay recomputes, the epoch aside. A replay
+/// recomputes no block: the host's reader checked it before the write (PS1.16).
 fn agrees(planned: &Transaction, stored: &Transaction) -> bool {
     let epochless = |revision: &Revision| Revision { epoch: 0, ..revision.clone() };
     planned.kind == stored.kind
@@ -1345,7 +1352,7 @@ impl<S: Store> CommandLayer<S> {
                     return Err(unadmitted("a partial undo that does not step back inside the head's entry"));
                 }
                 // A one-key commit commits the word of a value the solver kept, as the live press does (ADR-D01.12).
-                if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe) {
+                if stored.row == ONE_KEY_ROW && !self.kept_word(&recipe, stored.block.as_deref()) {
                     return Err(unadmitted("a one-key commit of a word that no record the solver kept holds"));
                 }
                 match self.derive(&self.current, &recipe, &self.protected).map_err(kernel_error)? {
@@ -3032,7 +3039,8 @@ impl<S: Store> CommandLayer<S> {
         }
         // A manual step's pending entry is dispatched now (EV4.20); capture reads the invocation before it runs.
         self.rec.awaiting.remove(&key);
-        let captured = self.capture_begin(caller, &invocation, &request);
+        let captured =
+            self.capture_begin(caller, &invocation, &request).map(|step| self.with_origin(step, &invocation));
         let (job, status) = match self.dispatch(caller, &invocation, &request, &inputs) {
             Ok(answer) => answer,
             Err(error) => (None, Status::Refused(error)),
@@ -3279,13 +3287,14 @@ impl<S: Store> CommandLayer<S> {
         value.is_some_and(|value| self.kept.contains(&(name.to_owned(), digest(&value.to_json()))))
     }
 
-    /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept: the only
-    /// commit the live press makes (ADR-D01.12).
-    fn kept_word(&self, recipe: &Recipe) -> bool {
+    /// Whether a stored one-key commit's `recipe` is the word of a record that holds a value the solver kept, and its
+    /// `block`, when it has one, that record's: the only commit the live press makes (ADR-D01.12).
+    fn kept_word(&self, recipe: &Recipe, block: Option<&str>) -> bool {
         self.records.iter().any(|(name, record)| {
-            let letters = record.value.as_ref().and_then(RecordValue::operation);
-            let word = letters.and_then(|letters| self.kernel.word(&letters).ok());
-            self.kept_now(name) && word.is_some_and(|word| word == *recipe)
+            let value = record.value.as_ref();
+            let word = value.and_then(RecordValue::operation).and_then(|letters| self.kernel.word(&letters).ok());
+            let origin = block.is_none() || block == value.map(|value| value.provenance.as_str());
+            self.kept_now(name) && origin && word.is_some_and(|word| word == *recipe)
         })
     }
 
@@ -3368,7 +3377,7 @@ impl<S: Store> CommandLayer<S> {
             match job.kind {
                 JobKind::Program(_) => keep.push_back(job),
                 JobKind::Preview { recipe, draft, resolved, caller } => {
-                    self.build_preview(job.id, &job.command, recipe, &draft, resolved, caller);
+                    self.build_preview(job.id, &job.command, recipe, &draft, resolved, caller, None);
                     ran += 1;
                 }
                 JobKind::Compare { sheet, draft } => {
@@ -3399,15 +3408,16 @@ impl<S: Store> CommandLayer<S> {
         draft: &str,
         resolved: Option<ResolvedDraft>,
         caller: Caller,
-    ) {
+        origin: Option<String>,
+    ) -> Status {
         let key = (caller.scope(), command.to_owned());
         // A run's preview is checked again when it builds: the run may have ended, or a recording's run may find a
         // preview pending that was not when its job was admitted.
         if let Caller::Runtime { run } = &caller {
             if let Err(error) = self.run_may_preview(run) {
-                self.settle(&key, Status::Failed(error));
+                self.settle(&key, Status::Failed(error.clone()));
                 self.generation += 1;
-                return;
+                return Status::Failed(error);
             }
         }
         let base = self.current.clone();
@@ -3418,7 +3428,10 @@ impl<S: Store> CommandLayer<S> {
                     Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
                     Derivation::Refused(r) => (None, r.effect, r.protection),
                 };
-                let source = self.source_of(resolved.as_ref());
+                let source = match &origin {
+                    Some(block) => self.origin_label(block),
+                    None => self.source_of(resolved.as_ref()),
+                };
                 let preview = Preview {
                     id,
                     command: command.to_owned(),
@@ -3434,6 +3447,7 @@ impl<S: Store> CommandLayer<S> {
                     protection,
                     replaced: self.replacing(),
                     source,
+                    origin,
                 };
                 let result = ResultRef { job: Some(id), digest: digest(&preview.summary()) };
                 if let Some(old) = self.slot.replace(preview) {
@@ -3443,8 +3457,9 @@ impl<S: Store> CommandLayer<S> {
                 Status::Completed(Completion { kind: CompletionKind::PreviewReady, revision, result: Some(result) })
             }
         };
-        self.settle(&key, status);
+        self.settle(&key, status.clone());
         self.generation += 1;
+        status
     }
 
     /// Settles a transient receipt. A durable record is never overwritten.
@@ -3603,8 +3618,9 @@ impl<S: Store> CommandLayer<S> {
             return refused(code::TOKEN_MISMATCH, "the token's literal digest differs from the preview's");
         }
         let end = self.recheck(p, Some(&bound.deps))?;
-        let (recipe, literal) = (p.recipe.clone(), p.literal.clone());
-        let adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        let (recipe, literal, block) = (p.recipe.clone(), p.literal.clone(), self.word_block(p)?);
+        let mut adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        adoption.transaction.block = block;
         self.transact(adoption)
     }
 
@@ -3699,6 +3715,7 @@ impl<S: Store> CommandLayer<S> {
             protection,
             replaced: self.replacing(),
             source,
+            origin: None,
         };
         if let Some(old) = self.slot.replace(preview) {
             self.history.insert(old.id, PreviewState::Replaced);
@@ -3706,8 +3723,9 @@ impl<S: Store> CommandLayer<S> {
         self.generation += 1;
         let p = self.slot.as_ref().expect("the slot holds the preview just built");
         let end = self.recheck(p, None)?;
-        let (recipe, literal) = (p.recipe.clone(), p.literal.clone());
-        let adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        let (recipe, literal, block) = (p.recipe.clone(), p.literal.clone(), self.word_block(p)?);
+        let mut adoption = self.commit_adoption(Meta::of(caller, invocation, request), recipe, end, literal, Some(id));
+        adoption.transaction.block = block;
         self.transact(adoption)
     }
 
@@ -3772,6 +3790,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -3817,17 +3836,21 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
-    /// holds for the blocks the action writes ([`Provenance::parts`]) that the session does not keep yet, in the order
-    /// of their digests. An undo or redo writes values whose parts were kept when they were first written.
+    /// The part blocks a record write, a workspace row's completion or a word's commit keeps (CT-BND-27; draft): those
+    /// the host's reader holds for the blocks the action writes ([`Provenance::parts`]) that the session does not keep
+    /// yet, in the order of their digests. An undo or redo writes values whose parts were kept when they were first
+    /// written.
     fn parts_to_keep(&self, transaction: &Transaction) -> Vec<String> {
-        let (Some(reader), TransactionKind::Record | TransactionKind::Workspace) = (&self.provenance, transaction.kind)
+        let (Some(reader), false) =
+            (&self.provenance, matches!(transaction.kind, TransactionKind::Undo | TransactionKind::Redo))
         else {
             return Vec::new();
         };
+        let writes = transaction.record.iter().chain(&transaction.records);
+        let written = writes.filter_map(|write| write.value.as_ref()).map(|value| &value.provenance);
         let mut new = BTreeMap::new();
-        for value in transaction.record.iter().chain(&transaction.records).filter_map(|write| write.value.as_ref()) {
-            for part in reader.parts(value.provenance.as_bytes()) {
+        for block in written.chain(&transaction.block) {
+            for part in reader.parts(block.as_bytes()) {
                 let digest = sha256_hex(part.as_bytes());
                 if !self.blocks.contains_key(&digest) {
                     new.insert(digest, part);
@@ -4247,6 +4270,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4656,6 +4680,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4719,6 +4744,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -4802,6 +4828,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget,
         };
@@ -4883,6 +4910,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -5518,6 +5546,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: Some(entry.record.clone()),
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -5686,6 +5715,7 @@ impl<S: Store> CommandLayer<S> {
             rotation: None,
             rotations: Vec::new(),
             crossing: Some(exit.record.clone()),
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };
@@ -5952,6 +5982,7 @@ impl<S: Store> CommandLayer<S> {
             rotation,
             rotations,
             crossing: None,
+            block: None,
             blocks: Vec::new(),
             budget: None,
         };

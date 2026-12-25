@@ -20,8 +20,8 @@ public sealed unsafe partial class HostLibrary
 
     /// <summary>
     /// Hands over the program that the editor library activated, its answer's program as JSON. The host checks it again
-    /// for its author class and then runs its row's jobs in the process that <paramref name="runtime"/> names; empty
-    /// for none.
+    /// for the author class that it keeps for the document (<see cref="ProgramText"/>) and then runs its rows' jobs in
+    /// the process that <paramref name="runtime"/> names; empty for none.
     /// </summary>
     public int SetProgram(IntPtr host, string program, string runtime)
     {
@@ -35,18 +35,28 @@ public sealed unsafe partial class HostLibrary
         }
     }
 
-    /// <summary>Says which document the editor shows, by the digest of its text; another one voids a result.</summary>
-    public int ProgramText(IntPtr host, string digest)
+    /// <summary>
+    /// Says that the editor's document changed: to the text with <paramref name="digest"/>, or empty when the digest is
+    /// not known yet, by the route <paramref name="route"/>: typed, imported or forked, the last with
+    /// <paramref name="lineage"/> (a JSON array of module names, the parent first; otherwise empty). A run in progress is
+    /// void from then on.
+    /// </summary>
+    public int ProgramText(IntPtr host, string digest, string route, string lineage)
     {
         var d = Encoding.UTF8.GetBytes(digest);
+        var r = Encoding.UTF8.GetBytes(route);
+        var l = Encoding.UTF8.GetBytes(lineage);
         fixed (byte* db = d)
+        fixed (byte* rb = r)
+        fixed (byte* lb = l)
         {
-            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, int>)Program("m6h_program_text"))(
-                host, d.Length == 0 ? null : db, (nuint)d.Length);
+            return ((delegate* unmanaged[Cdecl]<IntPtr, byte*, nuint, byte*, nuint, byte*, nuint, int>)Program(
+                "m6h_program_text"))(host, d.Length == 0 ? null : db, (nuint)d.Length, r.Length == 0 ? null : rb,
+                (nuint)r.Length, l.Length == 0 ? null : lb, (nuint)l.Length);
         }
     }
 
-    /// <summary><see cref="Answer"/> gives the newest run and the last valid result.</summary>
+    /// <summary><see cref="Answer"/> gives the session's token, the newest run and the last valid result.</summary>
     public int ProgramResult(IntPtr host) =>
         ((delegate* unmanaged[Cdecl]<IntPtr, int>)Program("m6h_program_result"))(host);
 
