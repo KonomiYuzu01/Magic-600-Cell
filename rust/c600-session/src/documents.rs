@@ -1066,6 +1066,8 @@ pub struct DocumentStore {
     untitled: u64,
     /// The openings whose saves are under way, by their numbers, and 0 for the live session: one save of each at a time.
     turns: Arc<Queue<u64>>,
+    /// One exclusive document job can be live. Only the host pins its input at admission.
+    admitted: Option<(String, Result<Source, Error>)>,
     checks: BTreeMap<(String, String), Check>,
     checkpoints: u64,
 }
@@ -1098,6 +1100,7 @@ impl DocumentStore {
             numbers: 0,
             untitled: 0,
             turns: Arc::default(),
+            admitted: None,
             checks: BTreeMap::new(),
             checkpoints: 0,
         }
@@ -1166,6 +1169,61 @@ impl DocumentStore {
         let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
         let contents = std::str::from_utf8(&doc.contents).ok();
         Ok(filled(self.told(Some(document), None), [("contents", contents.map_or(Value::Null, text))]))
+    }
+
+    /// The identity that an editor can act on. The live session has a file but no numbered text.
+    pub fn mark(&self, document: &str) -> Option<Value> {
+        if document != SESSION_DOCUMENT && !self.documents.contains_key(document) {
+            return None;
+        }
+        let mut mark = self.told(Some(document), None);
+        if let Value::Object(fields) = &mut mark {
+            fields.retain(|key, _| matches!(key.as_str(), "document" | "number" | "edit" | "sha256" | "file"));
+        }
+        Some(mark)
+    }
+
+    /// In document-id order, so the comparison also detects a replacement at the same count.
+    pub fn unsaved_marks(&self) -> Value {
+        Value::Array(
+            self.documents
+                .iter()
+                .filter(|(_, d)| d.dirty())
+                .map(|(id, d)| {
+                    json::object([
+                        ("document", text(id)),
+                        ("number", Value::Int(d.number as i64)),
+                        ("edit", Value::Int(d.edit as i64)),
+                    ])
+                })
+                .collect(),
+        )
+    }
+
+    /// A sized edit must not take effect if the caller cannot receive the answer. Compute the exact
+    /// proposed answer under the same store lock, including a return to the saved bytes.
+    pub fn edit_if(
+        &mut self,
+        document: &str,
+        contents: &[u8],
+        accept: impl FnOnce(Value) -> bool,
+    ) -> Result<(), Error> {
+        let doc = self.documents.get(document).ok_or_else(|| no_document(document))?;
+        let digest = sha256_hex(contents);
+        let dirty = !doc.sure || doc.saved.as_ref() != Some(&digest);
+        let answer = filled(
+            self.told(Some(document), None),
+            [
+                ("sha256", text(&digest)),
+                ("dirty", Value::Bool(dirty)),
+                ("edit", Value::Int((self.numbers + 1) as i64)),
+                ("readable", Value::Bool(std::str::from_utf8(contents).is_ok())),
+            ],
+        );
+        if accept(answer) {
+            self.edit(document, contents)?;
+        }
+        Ok(())
     }
 
     /// The host editor's change of a document's contents: it becomes dirty until it is saved.
@@ -1547,6 +1605,13 @@ trait Held {
 
     fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error>;
 
+    fn input(&mut self, document: &str) -> Result<Source, Error>
+    where
+        Self: Sized,
+    {
+        source(self, document)
+    }
+
     /// Called once by a long answer, before it writes a file or keeps a check: an error when its job was stopped, and
     /// otherwise the job can be stopped no more.
     fn decide(&mut self) -> Result<(), Error> {
@@ -1895,20 +1960,34 @@ fn forget(held: &mut impl Held) -> Result<(), Error> {
     write_own(held, &c600_log::write(&log).map_err(from_problem)?, false)
 }
 
-fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error> {
-    let model = held.with(|store| Ok(store.model.clone()))?;
+/// Immutable input of one compile or export. A live log includes history as of admission,
+/// not a reader that can observe later commits. Take the journal outside the documents lock.
+#[derive(Clone)]
+struct Source {
+    kind: DocumentKind,
+    bytes: Vec<u8>,
+    edit: Value,
+}
+
+fn source(held: &mut impl Held, document: &str) -> Result<Source, Error> {
     if document == SESSION_DOCUMENT {
         let bytes = held.with(|store| Ok(store.live()))?.bytes()?;
-        return Ok(compiled_json(document, &compile(&model.kernel, &bytes)));
+        return Ok(Source { kind: DocumentKind::Log, bytes, edit: Value::Null });
     }
-    let (kind, contents) = held.with(|store| {
+    held.with(|store| {
         let doc = store.documents.get(document).ok_or_else(|| no_document(document))?;
-        Ok((doc.kind, doc.contents.clone()))
-    })?;
-    match kind {
-        DocumentKind::Log => Ok(compiled_json(document, &compile(&model.kernel, &contents))),
-        DocumentKind::Script => Ok(script_json(document, contents)),
-    }
+        Ok(Source { kind: doc.kind, bytes: doc.contents.clone(), edit: Value::Int(doc.edit as i64) })
+    })
+}
+
+fn compile_document(held: &mut impl Held, document: &str) -> Result<Value, Error> {
+    let model = held.with(|store| Ok(store.model.clone()))?;
+    let input = held.input(document)?;
+    let answer = match input.kind {
+        DocumentKind::Log => compiled_json(document, &compile(&model.kernel, &input.bytes)),
+        DocumentKind::Script => script_json(document, input.bytes),
+    };
+    Ok(filled(answer, [("edit", input.edit)]))
 }
 
 fn close(held: &mut impl Held, document: &str, discard: bool) -> Result<Value, Error> {
@@ -1954,9 +2033,10 @@ fn reserve(held: &mut impl Held, format: LogFormat, destination: &str) -> Result
 /// the file has its name, and the file is free for others then. What the last look at its folder finds is told apart from
 /// that ([`DocumentStore::moved`]).
 fn export(held: &mut impl Held, format: LogFormat, destination: &str, reserved: &Reserved) -> Result<Value, Error> {
-    let (files, model, live) = held.with(|store| Ok((store.files.clone(), store.model.clone(), store.live())))?;
+    let (files, model) = held.with(|store| Ok((store.files.clone(), store.model.clone())))?;
+    let input = held.input(SESSION_DOCUMENT)?;
     pass(Point::Taken);
-    let bytes = model.export(live.bytes()?, format, destination.ends_with(".gz"))?;
+    let bytes = model.export(input.bytes, format, destination.ends_with(".gz"))?;
     let answer = json::object([
         ("format", text(format.name())),
         ("file", text(destination)),
@@ -2168,6 +2248,14 @@ impl SharedDocuments {
         DocumentWorker { store: Arc::downgrade(&self.0), end }
     }
 
+    /// The bridge calls this when the layer accepts an exclusive compile/export job, before
+    /// returning the admission receipt or starting its worker. A cancelled thread may still be
+    /// winding down. It cannot consume the next job's input or publish after losing JobEnd.
+    pub fn admit(&self, document: &str) {
+        let input = source(&mut self.clone(), document);
+        self.with(|store| store.admitted = Some((document.to_owned(), input)));
+    }
+
     /// Calls `f` with the store.
     pub fn with<T>(&self, f: impl FnOnce(&mut DocumentStore) -> T) -> T {
         f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
@@ -2203,6 +2291,14 @@ fn cancelled() -> Error {
 }
 
 impl Held for DocumentWorker {
+    fn input(&mut self, document: &str) -> Result<Source, Error> {
+        match self.with(|store| Ok(store.admitted.clone()))? {
+            Some((id, input)) if id == document => input,
+            Some(_) => Err(cancelled()),
+            None => source(self, document),
+        }
+    }
+
     fn with<T>(&mut self, f: impl FnOnce(&mut DocumentStore) -> Result<T, Error>) -> Result<T, Error> {
         Held::with(&mut SharedDocuments(self.store.upgrade().ok_or_else(cancelled)?), f)
     }

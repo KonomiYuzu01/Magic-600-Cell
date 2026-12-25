@@ -1012,7 +1012,13 @@ fn notice_error(shell: &mut ShellHost, recovery: Option<&Path>, error: Failure) 
     (error.0, format!("{}; an unfinished step was dropped, recovery folder {}", error.1, folder.display()))
 }
 
-fn answer(shell: &mut ShellHost, value: Value, recovery: Option<PathBuf>) {
+fn answer(shell: &mut ShellHost, mut value: Value, recovery: Option<PathBuf>) {
+    if let Value::Object(fields) = &mut value {
+        fields.insert("opening".into(), text(&shell.opening));
+        if let Some(Value::Object(receipt)) = fields.get_mut("receipt") {
+            receipt.insert("opening".into(), text(&shell.opening));
+        }
+    }
     shell.answer = if let Some(folder) = recovery {
         let result = notice(value, &folder);
         shell.lifecycle.notice = Some((folder, sha256_hex(result.as_bytes())));
@@ -1084,9 +1090,9 @@ fn route_with_outcome(shell: &mut ShellHost, row: &str, args: &Value) -> Result<
                 let _ = fs::remove_dir_all(&recovery);
             }
             Status::UnknownOutcome => {
-                shell.answer =
-                    json::object([("receipt", receipt.to_json()), ("recovery_folder", text(path_text(&recovery)?))])
-                        .canonical();
+                let value =
+                    json::object([("receipt", receipt.to_json()), ("recovery_folder", text(path_text(&recovery)?))]);
+                self::answer(shell, value, None);
                 return Err(fail(format!("reset has unknown_outcome, recovery folder {}", recovery.display())));
             }
             _ => {}
@@ -1297,7 +1303,7 @@ pub unsafe extern "C" fn m6h_lifecycle(handle: *mut ShellHost, request: *const u
                 let folder = field(&value, "inspect")
                     .filter(|_| object.len() == 1)
                     .ok_or_else(|| invalid("expected only a session folder to inspect"))?;
-                shell.answer = inspect(Path::new(folder))?.canonical();
+                answer(shell, inspect(Path::new(folder))?, None);
                 return Ok(());
             }
             if object.keys().any(|k| !matches!(k.as_str(), "row" | "args" | "files")) {

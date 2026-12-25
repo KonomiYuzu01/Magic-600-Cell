@@ -6,7 +6,10 @@ use c600_kernel::json::{self, Value};
 use c600_render::FakeCore;
 use c600_shell_host::lifecycle::{m6h_lifecycle, m6h_session_inventory};
 use c600_shell_host::results::{m6h_job_result, m6h_jobs};
-use c600_shell_host::services::{m6h_document, m6h_documents, m6h_edit_document, m6h_open_folder, m6h_services, SAVES};
+use c600_shell_host::services::{
+    m6h_document, m6h_documents, m6h_edit_document_on, m6h_invoke_on, m6h_open_folder, m6h_services, needs, Needs,
+    SAVES,
+};
 use c600_shell_host::*;
 use common::{functions, support::SIZE, Shim};
 use std::{
@@ -117,10 +120,60 @@ impl Run {
             json::object([("session", path(folder)), ("menu", menu()), ("puzzle", text("jumble-on"))]),
         )
     }
+    fn expected(&self, document: Option<&str>) -> String {
+        self.ok(unsafe { m6h_documents(self.0) });
+        let inventory = self.answer();
+        let docs = at(&inventory, "documents").as_array().unwrap();
+        let part = match document {
+            Some("session") => (
+                "document",
+                json::object([
+                    ("document", text("session")),
+                    ("file", at(&inventory, "session_file").clone()),
+                    ("number", Value::Null),
+                    ("edit", Value::Null),
+                    ("sha256", Value::Null),
+                ]),
+            ),
+            Some(id) => {
+                let d = docs.iter().find(|d| at(d, "document") == &text(id)).unwrap();
+                (
+                    "document",
+                    json::object(["document", "number", "edit", "sha256", "file"].map(|k| (k, at(d, k).clone()))),
+                )
+            }
+            None => (
+                "unsaved",
+                Value::Array(
+                    docs.iter()
+                        .filter(|d| at(d, "dirty") == &Value::Bool(true))
+                        .map(|d| json::object(["document", "number", "edit"].map(|k| (k, at(d, k).clone()))))
+                        .collect(),
+                ),
+            ),
+        };
+        json::object([("opening", at(&inventory, "opening").clone()), part]).canonical()
+    }
     fn invoke(&self, row: &str, args: Value) -> Value {
+        let expected = matches!(needs(row), Some(Needs::Document | Needs::Unsaved))
+            .then(|| self.expected(args.get("document").and_then(Value::as_str)));
         let args = args.canonical();
         let mut job = 0;
-        self.ok(unsafe { m6h_invoke(self.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        self.ok(unsafe {
+            match expected {
+                Some(e) => m6h_invoke_on(
+                    self.0,
+                    e.as_ptr(),
+                    e.len(),
+                    row.as_ptr(),
+                    row.len(),
+                    args.as_ptr(),
+                    args.len(),
+                    &mut job,
+                ),
+                None => m6h_invoke(self.0, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job),
+            }
+        });
         let answer = self.answer();
         assert!(!matches!(at(&answer, "status/name").as_str(), Some("failed" | "refused")), "{answer:?}");
         answer
@@ -141,7 +194,11 @@ impl Run {
     fn draft(&self) -> String {
         let id = "untitled-1";
         self.invoke("file.document.new", json::object([("kind", text("script"))]));
-        self.ok(unsafe { m6h_edit_document(self.0, id.as_ptr(), id.len(), DRAFT.as_ptr(), DRAFT.len()) });
+        let e = self.expected(Some(id));
+        let answer = read(|p, n, size| unsafe {
+            m6h_edit_document_on(self.0, e.as_ptr(), e.len(), DRAFT.as_ptr(), DRAFT.len(), p, n, size)
+        });
+        assert_eq!(at(&json::parse(answer.as_bytes()).unwrap(), "document"), &text(id));
         self.drafted(id);
         id.to_owned()
     }
@@ -1930,6 +1987,7 @@ fn a_result_is_stale_in_every_other_session_and_epoch() {
         });
         let rows = [listed, run.answer()];
         for row in &rows {
+            assert_eq!(at(row, "opening"), at(&first, "opening"));
             assert_eq!(at(row, "stale"), &Value::Bool(stale), "{}", row.canonical());
         }
         rows
@@ -1945,4 +2003,36 @@ fn a_result_is_stale_in_every_other_session_and_epoch() {
         assert_eq!(at(&row, "epoch"), at(&first, "revision/epoch"));
     }
     run.close();
+}
+#[test]
+fn the_checked_row_sees_a_posted_opening_undo_and_no_token_is_recycled() {
+    let tmp = Temp::new("opening");
+    let run = Run::new();
+    let none = run.status();
+    let a = run.create(&tmp.0.join("a"));
+    let b = run.create(&tmp.0.join("b"));
+    let mark = json::object([("opening", at(&b, "opening").clone())]).canonical();
+    let row = "file.document.new";
+    let args = r#"{"kind":"script"}"#;
+    let mut job = 99;
+    for chord in ["Escape", "Ctrl+KeyZ"] {
+        run.ok(unsafe { m6h_key_post(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut 0) });
+    }
+    run.ok(unsafe {
+        m6h_invoke_on(run.0, mark.as_ptr(), mark.len(), row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job)
+    });
+    assert_eq!(job, 0);
+    let refused = run.answer();
+    let again = run.status();
+    assert_eq!(at(&again, "session"), at(&a, "session"));
+    assert_eq!(at(&refused, "opening"), at(&again, "opening"));
+    assert_eq!(at(&refused, "code"), &text("KN5:stale.revision_changed"));
+    assert!(run.documents().is_empty());
+    run.close();
+    let after = run.status();
+    let openings = [&none, &a, &b, &again, &after].map(|v| at(v, "opening").as_str().unwrap());
+    assert_eq!(std::collections::BTreeSet::from(openings).len(), 5);
+    for status in [a, b] {
+        assert_eq!(at(&status, "opening"), at(&status, "receipt/opening"));
+    }
 }

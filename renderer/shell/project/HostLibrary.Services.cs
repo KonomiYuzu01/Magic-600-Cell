@@ -14,7 +14,9 @@ public sealed unsafe partial class HostLibrary
         "m6h_open_folder",
         "m6h_documents",
         "m6h_document",
-        "m6h_edit_document",
+        "m6h_edit_document_on",
+        "m6h_invoke_on",
+        "m6h_bind_document_on",
         "m6h_active_module",
         "m6h_views",
     };

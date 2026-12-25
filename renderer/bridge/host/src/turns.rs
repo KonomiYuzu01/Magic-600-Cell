@@ -847,6 +847,18 @@ impl Turns {
     pub(crate) fn key_down_as(&mut self, text: &str, repeat: bool, ticket: Option<u64>) -> Result<Press, String> {
         self.sync_mode()?;
         let chord = Chord::parse(text).ok_or_else(|| format!("`{text}` is not a chord"))?;
+        // Use the router's actual prefix, layout and destination. A relative argument cannot
+        // authorize a document. A key-up or focus loss still goes to the router as usual.
+        let mut sequence = self.router.pending().to_vec();
+        sequence.push(chord);
+        let map = self.router.keymap();
+        let context =
+            c600_input::RoutingContext { class: RoutingClass::Global, destination: self.router.context.destination };
+        if let c600_input::Resolution::Bound(binding) =
+            c600_input::resolve_binding(&sequence, context, map.bindings(), map.layout().id())
+        {
+            self.services.key(&binding.command, &binding.args)?;
+        }
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
         let previous = layer.revision().clone();
         let (row, args, answer) =
@@ -897,6 +909,7 @@ impl Turns {
                 Ok(receipt) if goes_on(&receipt) => {
                     let Receipt { command, request, job, .. } = receipt;
                     let state = at.revision.digest.clone();
+                    self.services.admit(&row, &args);
                     self.open.push(Open { source, input, command, request, row, args, job, state });
                 }
                 answer => {
@@ -917,6 +930,7 @@ impl Turns {
                 let Receipt { command, request, job, .. } = receipt;
                 let (source, state) = (Source::Playback, child.before.revision.digest.clone());
                 let (row, args) = (child.row, child.args);
+                self.services.admit(&row, &args);
                 self.open.push(Open { source, input: None, command, request, row, args, job, state });
             } else {
                 at = child.after.clone();

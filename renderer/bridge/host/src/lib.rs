@@ -378,6 +378,8 @@ impl M6hPresented {
 
 /// What a handle points to.
 pub struct ShellHost {
+    /// The lifetime of a binding, independent of the session's journal identity.
+    opening: String,
     host: Host<RenderBackend<DllCore>>,
     kernel: Arc<Kernel>,
     geometry: GeometryInput,
@@ -607,6 +609,7 @@ impl ShellHost {
         let mut host = Host::new(backend, ctx, base.clone());
         host.open_view(VIEW).map_err(host_error)?;
         let mut shell = ShellHost {
+            opening: services::fresh_opening(),
             host,
             publication: publication(&geometry, primitive, &base),
             charts: charts::ChartModel::load(&geometry, &assets).ok().map(Arc::new),
@@ -872,6 +875,8 @@ impl ShellHost {
 
     /// Makes `turns` the handle's session and gives its opening a receipt, first shown at engine revision `revision`.
     fn begin_session(&mut self, mut turns: Turns, revision: u64) {
+        self.opening = services::fresh_opening();
+        turns.services().opening = self.opening.clone();
         turns.follow();
         let mut opening = Step::session(self.retired.take(), turns.position().clone());
         self.lifecycle.describe_opening(&mut opening);
@@ -903,6 +908,7 @@ impl ShellHost {
         self.retired = Some(turns.position().clone());
         drop(turns);
         self.apply(steps);
+        self.opening = services::fresh_opening();
         // Clear the pane preview without clobbering `self.error`. If the core clear fails while
         // `pending.revision == self.revision`, `PreviewDrawing::clear` returns before clearing
         // `self.pending`; calling it again under a distinct revision clears `self.pending`
@@ -989,6 +995,7 @@ impl ShellHost {
             Ok(back) => back,
             Err(error) => {
                 self.turns = None;
+                self.opening = services::fresh_opening();
                 return Err((M6H_E_SESSION, error));
             }
         };
@@ -2678,6 +2685,8 @@ pub unsafe extern "C" fn m6h_run_view(
             let entry = utf8(entry, entry_len, "entry name")?;
             shell.settle(deferred::Wait::Done)?;
             let ticket = shell.run_view(source, entry)?;
+            shell.results.view_openings.retain(|id, _| shell.views.records.contains_key(id));
+            shell.results.view_openings.insert(ticket, shell.opening.clone());
             out_ticket.write(ticket);
             Ok(())
         })
@@ -2943,43 +2952,8 @@ pub unsafe extern "C" fn m6h_invoke(
     args_len: usize,
     out_job: *mut u64,
 ) -> i32 {
-    if out_job.is_null() {
-        return M6H_E_INVALID_ARGUMENT;
-    }
-    // SAFETY: the contract.
-    unsafe {
-        with_host(handle, |shell| {
-            out_job.write(0);
-            let row = utf8(row, row_len, "row")?;
-            let args = match (args.is_null(), args_len) {
-                (true, 0) => json::object([]),
-                _ => json::parse(utf8(args, args_len, "arguments")?.as_bytes())
-                    .ok()
-                    .filter(|value| value.as_object().is_some())
-                    .ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the arguments are no JSON object".to_owned()))?,
-            };
-            if matches!(row, "session.undo" | "session.rollback") {
-                shell.drain_keys()?;
-            }
-            if lifecycle::routed(shell, row, &args) {
-                return lifecycle::route(shell, row, &args);
-            }
-            let receipt = shell.turns()?.invoke(row, args);
-            shell.reconcile();
-            let receipt = receipt.map_err(|e| (M6H_E_HOST, e))?;
-            if let c600_command::Status::Running(job) = receipt.status {
-                out_job.write(job);
-            }
-            let mut answer = receipt.to_json();
-            if let (Value::Object(fields), Some(document)) = (&mut answer, shell.results.document(&receipt.command)) {
-                fields.insert("document".to_owned(), document.clone());
-            }
-            shell.answer = answer.canonical();
-            // As for a key: a preview that cannot be shown is the next poll's failure.
-            let _ = shell.sync_preview();
-            Ok(())
-        })
-    }
+    // SAFETY: the contract above. Legacy callers supply no expectation.
+    unsafe { services::invoke(handle, None, row, row_len, args, args_len, out_job) }
 }
 
 /// Takes the next program job of the session's layer (LP4-3): a language row's, which the host holds from here until
@@ -3005,7 +2979,7 @@ pub unsafe extern "C" fn m6h_take_job(handle: *mut ShellHost, out_job: *mut u64)
             shell.answer = match &job {
                 Some(job) => {
                     out_job.write(job.job);
-                    job_json(job).canonical()
+                    services::stamped(job_json(job), &shell.opening).canonical()
                 }
                 None => "null".to_owned(),
             };
@@ -3050,7 +3024,10 @@ pub unsafe extern "C" fn m6h_finish_job(
             };
             let receipt = shell.turns()?.finish_job(job, result);
             shell.reconcile();
-            shell.answer = receipt.map_or_else(|| "null".to_owned(), |receipt| receipt.to_json().canonical());
+            shell.answer = receipt.map_or_else(
+                || "null".to_owned(),
+                |receipt| services::stamped(receipt.to_json(), &shell.opening).canonical(),
+            );
             // As for a key: a preview that cannot be shown is the next poll's failure.
             let _ = shell.sync_preview();
             Ok(())
@@ -3180,6 +3157,7 @@ pub unsafe extern "C" fn m6h_close_session(handle: *mut ShellHost, shown_revisio
             });
             let record = turns.close(shown);
             shell.apply(steps);
+            shell.opening = services::fresh_opening();
             let pass = matches!(record.get("pass"), Some(Value::Bool(true)));
             shell.check = record.canonical();
             out_pass.write(u32::from(pass));

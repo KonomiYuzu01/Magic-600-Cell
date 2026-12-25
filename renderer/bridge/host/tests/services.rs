@@ -110,6 +110,10 @@ impl Run {
 
     /// Closes the session, runs `between` while it is closed, and opens it again from its journal.
     fn reopen(&self, between: impl FnOnce()) {
+        self.reopen_with(between, |_| ());
+    }
+
+    fn reopen_with(&self, between: impl FnOnce(), bind: impl FnOnce(&mut Turns)) {
         // SAFETY: a live handle, used on this thread only and between calls.
         let host = unsafe { &mut *self.host };
         host.retire_session().expect("the session ends");
@@ -125,7 +129,8 @@ impl Run {
             gate: &gate,
             disk: None,
         };
-        let turns = Turns::resume(opening).expect("the session opens again");
+        let mut turns = Turns::resume(opening).expect("the session opens again");
+        bind(&mut turns);
         host.start_session(turns, &self.session).expect("the session is the handle's");
         self.settle();
     }
@@ -178,12 +183,70 @@ impl Run {
         field(&self.answer(), "receipts").as_array().expect("a list").to_vec()
     }
 
+    fn expect(&self, row: &str, args: &Value) -> Value {
+        let view = self.documents();
+        let base = json::object([("opening", field(&view, "opening"))]);
+        let docs = view.get("documents").unwrap().as_array().unwrap();
+        match needs(row).unwrap() {
+            Needs::Opening => base,
+            Needs::Document => {
+                let id = word(args, "document");
+                let mark = if id == "session" {
+                    json::object([
+                        ("document", string(&id)),
+                        ("number", Value::Null),
+                        ("edit", Value::Null),
+                        ("sha256", Value::Null),
+                        ("file", field(&view, "session_file")),
+                    ])
+                } else {
+                    let d = docs.iter().find(|d| word(d, "document") == id).unwrap();
+                    json::object(["document", "number", "edit", "sha256", "file"].map(|key| (key, field(d, key))))
+                };
+                with_fields(&base, [("document", mark)])
+            }
+            Needs::Unsaved => {
+                let list = docs
+                    .iter()
+                    .filter(|d| field(d, "dirty") == truth(true))
+                    .map(|d| json::object(["document", "number", "edit"].map(|key| (key, field(d, key)))))
+                    .collect();
+                with_fields(&base, [("unsaved", Value::Array(list))])
+            }
+        }
+    }
+
+    fn checked(&self, expect: &str, row: &str, args: &Value) -> (i32, u64) {
+        let mut job = 99;
+        let args = args.canonical();
+        // SAFETY: a live handle, readable bytes and a writable job.
+        let code = unsafe {
+            m6h_invoke_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                row.as_ptr(),
+                row.len(),
+                args.as_ptr(),
+                args.len(),
+                &mut job,
+            )
+        };
+        (code, job)
+    }
+
     /// Sends `row`: its command and the job it started, or 0.
     fn send(&self, row: &str, args: Value) -> (String, u64) {
-        let args = args.canonical();
         let mut job = 0;
-        // SAFETY: a live handle, readable bytes and a writable job.
-        self.ok(unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        if matches!(needs(row), Some(Needs::Document | Needs::Unsaved)) && unsafe { m6h_documents(self.host) } == M6H_OK
+        {
+            let (code, given) = self.checked(&self.expect(row, &args).canonical(), row, &args);
+            self.ok(code);
+            job = given;
+        } else {
+            let args = args.canonical();
+            self.ok(unsafe { m6h_invoke(self.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job) });
+        }
         (word(&self.answer(), "command"), job)
     }
 
@@ -290,8 +353,26 @@ impl Run {
     }
 
     fn edit(&self, id: &str, contents: &str) {
-        // SAFETY: a live handle and readable bytes.
-        self.ok(unsafe { m6h_edit_document(self.host, id.as_ptr(), id.len(), contents.as_ptr(), contents.len()) });
+        let expect = self.expect("file.document.save", &args([("document", id)])).canonical();
+        let reply = self.edit_on(&expect, contents);
+        assert_eq!(reply, self.answer());
+        assert_eq!(word(&reply, "document"), id);
+    }
+
+    fn edit_on(&self, expect: &str, contents: &str) -> Value {
+        let reply = read(|buffer, capacity, size| unsafe {
+            m6h_edit_document_on(
+                self.host,
+                expect.as_ptr(),
+                expect.len(),
+                contents.as_ptr(),
+                contents.len(),
+                buffer,
+                capacity,
+                size,
+            )
+        });
+        json::parse(reply.as_bytes()).unwrap()
     }
 
     fn activate(&self, module: &str, digest: &str) -> i32 {
@@ -585,7 +666,10 @@ fn a_new_documents_answer_names_it() {
     let edited = run.answer();
     assert_eq!(field(&edited, "sha256"), string(&c600_digest::sha256_hex(b"// one\n")));
     assert_eq!((field(&edited, "number"), field(&edited, "edit")), (int(1), int(3)));
-    assert_eq!(edited, with_fields(&run.listed()[0], [("version", int(SERVICES_VERSION))]));
+    assert_eq!(
+        edited,
+        with_fields(&run.listed()[0], [("version", int(SERVICES_VERSION)), ("opening", field(&empty, "opening"))])
+    );
 
     // The inventory is of one opening of the session, as every receipt's revisions are.
     let opening =
@@ -733,10 +817,12 @@ fn a_refused_saves_answer_names_the_document_and_the_file() {
     named("file.document.save_as", destination, form, with_fields(&of_other, [("file", string(&file))]));
     assert_eq!(run.listed(), [document.clone(), of_other], "the documents are as they were");
 
-    // A document that is not open keeps its name, and nothing else is known of it.
-    let nothing = ["number", "kind", "file", "sha256", "edit", "dirty", "readable"].map(|name| (name, Value::Null));
-    let absent = with_fields(&with_fields(&document, nothing), [("document", string("untitled-9"))]);
-    named("file.document.save", args([("document", "untitled-9")]), form, absent);
+    // A document that is no longer open has no current mark. No command is dispatched.
+    let expect = run.expect("file.document.save", &save());
+    run.done("file.document.close", with_fields(&save(), [("discard", truth(true))]));
+    assert_eq!(run.checked(&expect.canonical(), "file.document.save", &save()), (M6H_OK, 0));
+    assert_eq!(field(&run.answer(), "current"), Value::Null);
+    assert_eq!(word(&run.answer(), "code"), "KN5:stale.revision_changed");
 }
 
 /// K2 P3, P3-12: a text that is not UTF-8 is told as such and is no empty text.
@@ -1129,4 +1215,326 @@ fn a_picked_word_of_a_reopened_session_is_picked_again_and_never_read_as_typed()
         drop(layer);
         std::fs::remove_dir_all(&folder).expect("the folder is gone");
     }
+}
+
+fn image(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut entries = std::collections::BTreeMap::new();
+    for child in std::fs::read_dir(root).unwrap() {
+        let child = child.unwrap().path();
+        if child.is_dir() {
+            entries.extend(image(&child));
+            entries.insert(child, Vec::new());
+        } else {
+            // Windows denies reads of the exclusively held zero-byte session lock.
+            let bytes = if child.metadata().unwrap().len() == 0 { vec![] } else { std::fs::read(&child).unwrap() };
+            entries.insert(child, bytes);
+        }
+    }
+    entries
+}
+
+impl Run {
+    fn observed(&self) -> (Value, Vec<Value>, Value, Vec<Value>) {
+        let view = self.documents();
+        let docs = self.listed().iter().map(|d| self.document(&word(d, "document"))).collect();
+        self.ok(unsafe { m6h_jobs(self.host) });
+        (view, docs, self.answer(), self.receipts())
+    }
+}
+
+#[test]
+fn every_stale_row_leaves_the_entire_folder_store_receipts_and_jobs_alone() {
+    let run = Run::open("stale");
+    let folder = run.docs();
+    let id = run.script("// held");
+    let document = args([("document", &id)]);
+    let original = run.expect("file.document.save", &document);
+    let opening = field(&original, "opening");
+    let mark = field(&original, "document");
+    let stale = string("a different opening");
+    let exit = run.expect("app.exit", &json::object([]));
+    let before = run.observed();
+    let files = image(&run.root);
+    for row in c600_command::Table::h08().rows() {
+        let row = row.id.as_str();
+        let need = needs(row).unwrap();
+        let expected = match need {
+            Needs::Document => original.clone(),
+            Needs::Unsaved => exit.clone(),
+            Needs::Opening => json::object([]),
+        };
+        let expect = with_fields(&expected, [("opening", stale.clone())]).canonical();
+        let dest = format!("{folder}/never/create.c600log");
+        let args = match row {
+            "file.document.new" => args([("kind", "script")]),
+            "file.document.open" => args([("file", &dest)]),
+            "file.document.close" => with_fields(&document, [("discard", truth(true))]),
+            "file.document.save_as" => args([("document", &id), ("destination", &format!("{folder}/never/text.6cs"))]),
+            "file.log.export" => args([("format", "c600log"), ("history", "session"), ("destination", &dest)]),
+            _ if need == Needs::Document => document.clone(),
+            _ => json::object([]),
+        };
+        assert_eq!(run.checked(&expect, row, &args), (M6H_OK, 0), "{row}");
+        let current = if need == Needs::Document { mark.clone() } else { Value::Null };
+        assert_eq!(
+            run.answer(),
+            json::object([
+                ("opening", opening.clone()),
+                ("current", current),
+                ("code", string("KN5:stale.revision_changed"))
+            ]),
+            "{row}"
+        );
+        assert_eq!(run.observed(), before, "{row}");
+        assert!(image(&run.root) == files, "{row} changed the folder");
+        if need != Needs::Opening {
+            let a = args.canonical();
+            let mut job = 99;
+            assert_eq!(
+                unsafe { m6h_invoke(run.host, row.as_ptr(), row.len(), a.as_ptr(), a.len(), &mut job) },
+                M6H_E_INVALID_ARGUMENT
+            );
+            assert_eq!(job, 0);
+        }
+    }
+    assert_eq!(run.observed(), before);
+}
+
+#[test]
+fn edits_rebindings_and_equal_counts_cannot_reuse_a_decision() {
+    let run = Run::open("changed");
+    let dest = format!("{}/x.6cs", run.docs());
+    let id = run.script("// A");
+    let save = args([("document", &id)]);
+    let expect = run.expect("file.document.save", &save);
+    let old = expect.canonical();
+    let exit = run.expect("app.exit", &json::object([])).canonical();
+    run.edit(&id, "// B");
+    run.edit(&id, "// A");
+    let now = run.expect("file.document.save", &save);
+    let current = field(&now, "document");
+    let no = json::object([
+        ("opening", field(&now, "opening")),
+        ("code", string("KN5:stale.revision_changed")),
+        ("current", current.clone()),
+    ]);
+    let before = run.observed();
+    let files = image(&run.root);
+    assert_eq!(run.edit_on(&old, "// lost"), no);
+    for row in ["file.document.close", "file.document.compile", "file.document.save", "file.document.save_as"] {
+        let args = match row {
+            "file.document.close" => with_fields(&save, [("discard", truth(true))]),
+            "file.document.save_as" => with_fields(&save, [("destination", string(&dest))]),
+            _ => save.clone(),
+        };
+        assert_eq!(run.checked(&old, row, &args), (M6H_OK, 0));
+        assert_eq!(run.answer(), no);
+        assert_eq!(run.observed(), before);
+        assert!(image(&run.root) == files);
+    }
+    assert_eq!(run.checked(&exit, "app.exit", &json::object([])), (M6H_OK, 0));
+    assert_eq!(run.answer(), with_fields(&no, [("current", Value::Null)]));
+    assert_eq!(run.observed(), before);
+    assert!(image(&run.root) == files);
+    run.done("file.document.save_as", args([("destination", &dest), ("document", &id)]));
+    assert_eq!(run.checked(&now.canonical(), "file.document.save", &save), (M6H_OK, 0));
+    let bound = field(&run.answer(), "current");
+    assert_eq!(bound, with_fields(&current, [("file", string(&dest))]));
+    run.done("file.document.close", save);
+    let file = args([("file", &dest)]);
+    run.done("file.document.open", file.clone());
+    let shown = args([("document", &dest)]);
+    let first = run.expect("file.document.save", &shown);
+    run.done("file.document.close", shown);
+    run.done("file.document.open", file);
+    let answer = run.edit_on(&first.canonical(), "// wrong");
+    assert_ne!(field(&answer, "current/number"), field(&first, "document/number"));
+    assert_eq!(word(&run.document(&dest), "contents"), "// A");
+}
+
+#[test]
+fn only_exact_expectations_are_admitted() {
+    let run = Run::open("exact");
+    let id = run.script("// A");
+    run.script("// B");
+    let args = args([("document", &id)]);
+    let e = run.expect("file.document.save", &args);
+    let opening = field(&e, "opening");
+    let mark = field(&e, "document");
+    let just = json::object([("opening", opening)]);
+    let extra = with_fields(&mark, [("dirty", truth(true))]);
+    let before = run.observed();
+    for invalid in [
+        "{}".into(),
+        "[]".into(),
+        just.canonical(),
+        r#"{"opening":"a","opening":"b"}"#.into(),
+        with_fields(&e, [("unknown", truth(true))]).canonical(),
+        with_fields(&e, [("document", extra)]).canonical(),
+        with_fields(&e, [("document", args.clone())]).canonical(),
+        with_fields(&e, [("document", with_fields(&mark, [("number", int(-1))]))]).canonical(),
+    ] {
+        assert_eq!(run.checked(&invalid, "file.document.save", &args), (M6H_E_INVALID_ARGUMENT, 0));
+    }
+    assert_eq!(
+        run.checked(&e.canonical(), "file.document.close", &with_fields(&args, [("document", string("untitled-2"))])),
+        (M6H_E_INVALID_ARGUMENT, 0)
+    );
+    assert_eq!(run.checked(&e.canonical(), "session.undo", &json::object([])), (M6H_E_INVALID_ARGUMENT, 0));
+    let exit = run.expect("app.exit", &args);
+    let mut list = field(&exit, "unsaved").as_array().unwrap().to_vec();
+    list.reverse();
+    for bad in [list.clone(), vec![list[0].clone(); 2], vec![mark]] {
+        let invalid = with_fields(&exit, [("unsaved", Value::Array(bad))]);
+        assert_eq!(run.checked(&invalid.canonical(), "app.exit", &json::object([])), (M6H_E_INVALID_ARGUMENT, 0));
+    }
+    assert_eq!(run.observed(), before);
+}
+
+#[test]
+fn jobs_use_the_text_at_admission_even_when_edited_before_the_first_pump() {
+    let run = Run::open("snapshots");
+    let folder = run.docs();
+    let id = run.script("// original");
+    let first = run.document(&id);
+    let (command, job) = run.send("file.document.compile", args([("document", &id)]));
+    assert_ne!(job, 0);
+    run.edit(&id, "// different");
+    let receipt = run.ended(&command);
+    assert_eq!(field(&receipt, "opening"), field(&first, "opening"));
+    let value = run.result(&receipt);
+    assert_eq!(field(&run.answer(), "opening"), field(&first, "opening"));
+    for key in ["sha256", "edit"] {
+        assert_eq!(field(&value, key), field(&first, key));
+    }
+    let dest = format!("{folder}/before.c600log");
+    let export = args([("format", "c600log"), ("destination", &dest), ("history", "session")]);
+    let expected = run.expect("file.log.export", &export);
+    let (code, job) = run.checked(&expected.canonical(), "file.log.export", &export);
+    run.ok(code);
+    assert_ne!(job, 0);
+    let command = word(&run.answer(), "command");
+    run.edit(&id, "// later");
+    run.ended(&command);
+    let log = std::fs::read_to_string(run.docs.join("before.c600log")).unwrap();
+    assert!(log.contains("// different") && !log.contains("// later"), "wrong export");
+}
+
+/// Block the actual call, including its exclusive handle borrow. The edit must return through
+/// its own buffer before the blocked call is released. No shared m6h_answer access here.
+#[test]
+fn an_edit_never_waits_for_a_save_an_export_or_an_exit() {
+    use c600_session::documents::{on_points, Point};
+    use std::sync::mpsc::channel;
+    let run = Run::open("nonblocking");
+    let folder = run.docs();
+    let id = run.script("// accepted");
+    let save = args([("document", &id)]);
+    let dest = format!("{folder}/owned.6cs");
+    run.done("file.document.save_as", with_fields(&save, [("destination", string(&dest))]));
+    run.edit(&id, "// unsaved");
+    let export =
+        args([("format", "c600log"), ("history", "session"), ("destination", &format!("{folder}/log.c600log"))]);
+    for (row, args, stop) in [
+        ("file.document.save", save.clone(), Point::Taken),
+        ("file.log.export", export, Point::Placed),
+        ("app.exit", json::object([]), Point::Taken),
+    ] {
+        let opening = field(&run.documents(), "opening");
+        let mark = run.expect("file.document.save", &save).canonical();
+        let expect = run.expect(row, &args).canonical();
+        let address = run.host as usize;
+        let (go, start) = channel();
+        let (give, take) = channel();
+        let edit = std::thread::spawn(move || {
+            start.recv_timeout(Duration::from_secs(15)).unwrap();
+            let mut size = 0;
+            let mut bytes = [0; 1024];
+            // SAFETY: the main thread holds invoke_on open and owns the handle for this entire attempt.
+            let code = unsafe {
+                m6h_edit_document_on(
+                    address as *mut ShellHost,
+                    mark.as_ptr(),
+                    mark.len(),
+                    b"X".as_ptr(),
+                    1,
+                    bytes.as_mut_ptr(),
+                    1024,
+                    &mut size,
+                )
+            };
+            give.send((code, json::parse(&bytes[..size as usize - 1]).unwrap())).unwrap();
+        });
+        let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+        let called = seen.clone();
+        on_points(Some(Box::new(move |at| {
+            if at == stop && !called.replace(true) {
+                go.send(()).unwrap();
+                let answer = take.recv_timeout(Duration::from_secs(5)).expect("an edit waited for disk");
+                assert_eq!(
+                    answer,
+                    (M6H_OK, json::object([("code", string("KN7:busy.lane_full")), ("opening", opening.clone())]))
+                );
+            }
+            true
+        })));
+        let (code, job) = run.checked(&expect, row, &args);
+        on_points(None);
+        run.ok(code);
+        assert!(seen.get(), "{row}");
+        edit.join().unwrap();
+        if job != 0 {
+            run.ended(&word(&run.answer(), "command"));
+        }
+        assert_eq!(word(&run.document(&id), "contents"), "// unsaved");
+    }
+}
+
+#[test]
+fn posted_document_keys_require_the_original_target() {
+    use c600_input::{Arg, BindingSpec, RoutingClass};
+    let run = Run::open("posted-mark");
+    let chord = "Ctrl+Shift+KeyQ";
+    run.reopen_with(
+        || (),
+        |turns| {
+            let mut specs = turns.bindings().to_vec();
+            specs.push(BindingSpec::new(
+                &[chord],
+                RoutingClass::Global,
+                "file.document.close",
+                vec![("document", Arg::Fixed(string("untitled-1"))), ("discard", Arg::Fixed(truth(true)))],
+            ));
+            turns.rebind(specs).unwrap();
+        },
+    );
+    let id = run.script("// first");
+    let bind = || {
+        let mark = run.expect("file.document.close", &args([("document", &id)])).canonical();
+        run.ok(unsafe { m6h_bind_document_on(run.host, mark.as_ptr(), mark.len()) });
+        assert_eq!(run.answer().canonical(), mark);
+    };
+    let post = || {
+        let mut ticket = 0;
+        let mut answer = M6hKeyAnswer::default();
+        unsafe {
+            run.ok(m6h_key_post(run.host, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &mut ticket));
+            run.ok(m6h_key_drain(run.host));
+            run.ok(m6h_key_poll(run.host, &mut answer));
+            assert_eq!(ticket, answer.ticket);
+        }
+        answer.code
+    };
+    let before = run.observed();
+    assert_eq!(post(), M6H_E_INVALID_ARGUMENT);
+    assert_eq!(run.observed(), before);
+    bind();
+    run.edit(&id, "// newer");
+    let before = run.observed();
+    assert_eq!(post(), M6H_E_INVALID_ARGUMENT);
+    assert!(run.error().contains("KN5:stale.revision_changed"));
+    assert_eq!(run.observed(), before);
+    bind();
+    assert_eq!(post(), M6H_OK);
+    assert!(run.listed().is_empty());
 }
