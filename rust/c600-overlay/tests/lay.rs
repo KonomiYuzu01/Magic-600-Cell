@@ -1,11 +1,11 @@
 //! Laying an overlay over the product: a pure function with a digest, which leaves out alone each entry that does not
-//! fit, and which no overlay can use to take a commit gesture, undo or the way to the settings.
+//! fit, and which no overlay can use to take a commit gesture, undo, held-seat twists, or the way to the settings.
 
 mod common;
 
 use c600_command::keys::{default_specs, BindingSpec, KeyMap, Layout, RoutingClass, DRAFT_LAYOUT};
 use c600_kernel::json::Value;
-use c600_overlay::{changes, lay, Binding, Laid, Overlay, Product, Reason, HISTORY_ROWS};
+use c600_overlay::{changes, lay, Binding, Laid, Overlay, Product, Reason};
 use common::{FULL, PRODUCT};
 
 /// The product with the router's own keys, as the host lays it.
@@ -74,7 +74,7 @@ fn every_part_of_a_full_overlay_is_laid_over_the_product() {
     let laid = lay(&product(), &Overlay::parse(FULL.as_bytes()).unwrap());
     assert_eq!(laid.layouts.iter().map(|layout| layout.id.as_str()).collect::<Vec<_>>(), ["solve", "learn", "mine"]);
     assert_eq!(laid.keymap.len(), 3);
-    assert_eq!(routed(&laid, "Ctrl+Shift+KeyZ"), ["session.redo"]);
+    assert_eq!(routed(&laid, "Ctrl+Shift+KeyF"), ["display.frame.toggle"]);
     assert_eq!(routed(&laid, "Ctrl+KeyY"), ["session.redo"], "the shipped key stays");
     assert!(routed(&laid, "F9").is_empty());
     let look: Vec<String> = laid.look.iter().map(|(name, value)| format!("{name}={value}")).collect();
@@ -139,25 +139,64 @@ fn no_overlay_takes_a_commit_gesture_undo_or_the_way_to_the_settings() {
 }
 
 #[test]
-fn a_commit_row_gets_no_new_key_and_undo_may_have_one_more() {
-    for row in ["operation.execute", "twist.apply", "jumble.twist.menu", "session.new"] {
-        assert_eq!(dropped(&laid(vec![bound("F8", "global", row)])), [("keymap[0]", "commit-row")], "{row}");
+fn protected_rows_including_history_and_settings_get_no_new_key() {
+    for row in [
+        "operation.execute",
+        "twist.apply",
+        "jumble.twist.menu",
+        "session.new",
+        "session.undo",
+        "session.redo",
+        "layout.undo",
+        "layout.redo",
+    ] {
+        let after = laid(vec![bound("F8", "global", row)]);
+        assert_eq!(dropped(&after), [("keymap[0]", "commit-row")], "{row}");
+        assert!(routed(&after, "F8").is_empty(), "{row} should not enter the router");
     }
+    for row in ["settings.show", "command.find"] {
+        let after = laid(vec![bound("F8", "global", row)]);
+        assert_eq!(dropped(&after), [("keymap[0]", "kept-row")], "{row}");
+    }
+    // Replacing F1 (help.open) with session.undo and a misleading label is refused.
+    let decoy = Binding {
+        key: "F1".into(),
+        context: "global".into(),
+        command: "session.undo".into(),
+        argument: None,
+        label: Some("Help".into()),
+    };
+    assert_eq!(dropped(&laid(vec![decoy])), [("keymap[0]", "commit-row")]);
     assert_eq!(
         dropped(&laid(vec![bound("F8", "global-view", "operation.phase.append_twist")])),
         [("keymap[0]", "twist-key")]
     );
-    for row in HISTORY_ROWS {
-        let after = laid(vec![bound("F8", "global", row)]);
-        assert!(after.dropped.is_empty(), "{row}: {:?}", after.dropped);
-        assert_eq!(routed(&after, "F8"), [row]);
-        assert_eq!(dropped(&laid(vec![bound("F8", "local-view", row)])), [("keymap[0]", "global-only")]);
-    }
     // The commit kind comes from the command table, whatever the product's description says.
     let mut product = product();
     product.commands.insert("session.reset".into(), "view".into());
     let overlay = Overlay { keymap: vec![bound("F8", "global", "session.reset")], ..Overlay::default() };
     assert_eq!(dropped(&lay(&product, &overlay)), [("keymap[0]", "commit-row")]);
+}
+
+#[test]
+fn held_seat_and_retained_twist_keys_from_shipped_data_are_protected() {
+    let shipped = include_str!("../../../tools/looklab/data/design/keymap.json");
+    let doc = c600_kernel::json::parse(shipped.as_bytes()).unwrap();
+    let seats = doc.get("seats").unwrap();
+    let mut seat_keys: Vec<String> = Vec::new();
+    for entry in seats.get("held").unwrap().as_array().unwrap() {
+        seat_keys.push(entry.get("key").unwrap().as_str().unwrap().to_owned());
+    }
+    for entry in seats.get("retained").unwrap().as_array().unwrap() {
+        seat_keys.push(entry.get("key").unwrap().as_str().unwrap().to_owned());
+    }
+    assert_eq!(seat_keys.len(), 15);
+    for key in &seat_keys {
+        for context in ["global", "global-view", "local-view", "editor", "preview"] {
+            let after = laid(vec![bound(key, context, "help.open")]);
+            assert_eq!(dropped(&after), [("keymap[0]", "kept-key")], "{key} in {context}");
+        }
+    }
 }
 
 #[test]
@@ -175,7 +214,7 @@ fn a_conflict_drops_its_binding_alone() {
                 bound("F8", "global", "help.open"),
                 bound("F8", "editor", "help.open"),
                 // Conflicts with Ctrl+'a' on French AZERTY.
-                bound("Ctrl+Q", "global", "session.redo"),
+                bound("Ctrl+Q", "global", "display.frame.toggle"),
                 bound("Shift+Ctrl+G", "global", "help.open"),
                 bound("KeyG", "global", "help.open"),
                 bound("F7", "global", "macro.run"),
@@ -201,6 +240,22 @@ fn a_conflict_drops_its_binding_alone() {
     // The router runs the row that it knows; the window's own row leaves the chord to the window.
     assert_eq!(routed(&after, "F8"), ["display.frame.toggle"]);
     assert!(routed(&after, "F6").is_empty());
+}
+
+#[test]
+fn registered_tool_bindings_drop_only_the_conflicting_overlay_binding() {
+    let mut product = product();
+    product.tool_bindings = vec![vec![BindingSpec::new(&["F8"], RoutingClass::Global, "tool.m.go", vec![])]];
+    let overlay = Overlay {
+        keymap: vec![bound("F8", "global", "display.frame.toggle"), bound("F7", "global", "display.frame.toggle")],
+        theme: c600_overlay::Theme { scale: Some(1.5), ..Default::default() },
+        ..Overlay::default()
+    };
+    let after = lay(&product, &overlay);
+    assert_eq!(dropped(&after), [("keymap[0]", "conflict")]);
+    assert_eq!(routed(&after, "F7"), ["display.frame.toggle"]);
+    assert!(routed(&after, "F8").is_empty());
+    assert_eq!(after.look.get("scale").map(String::as_str), Some("1.5"));
 }
 
 #[test]
@@ -246,10 +301,12 @@ fn the_changes_name_each_place_with_what_was_and_what_will_be() {
     assert_eq!(
         places,
         [
-            "keymap.global.Ctrl+Shift+Z",
+            "keymap.global.Ctrl+Shift+F",
             "keymap.global.F8",
-            "keymap.global.F9",
             "layouts.mine",
+            "layouts.order",
+            "router[0].Global.Ctrl+Shift+KeyF",
+            "router[0].Global.F9",
             "theme.character",
             "theme.density",
             "theme.knob.atlas.contrast",
@@ -260,7 +317,7 @@ fn the_changes_name_each_place_with_what_was_and_what_will_be() {
         ]
     );
     assert_eq!(there[0].before, Value::Null);
-    assert_eq!(there[0].after.get("command").and_then(Value::as_str), Some("session.redo"));
+    assert_eq!(there[0].after.get("command").and_then(Value::as_str), Some("display.frame.toggle"));
     // The way back is the same places with the two sides exchanged.
     for (there, back) in there.iter().zip(changes(&after, &before)) {
         assert_eq!((&there.place, &there.before, &there.after), (&back.place, &back.after, &back.before));
@@ -297,7 +354,42 @@ fn unbinding_a_router_only_key_moves_the_digest_and_appears_in_changes() {
     assert_ne!(after.digest, before.digest, "unbinding F9 changed the router");
     let diff = changes(&before, &after);
     assert_eq!(diff.len(), 1);
-    assert_eq!(diff[0].place, "keymap.global.F9");
+    assert_eq!(diff[0].place, "router[0].Global.F9");
     assert_eq!(diff[0].before.get("command").and_then(Value::as_str), Some("keyboard.toggle"));
     assert_eq!(diff[0].after, Value::Null);
+}
+
+#[test]
+fn preview_changes_cover_router_arguments_and_layout_order() {
+    let before = laid(vec![]);
+    let after = laid(vec![bound("Left", "global", "camera.rotate")]);
+    assert_ne!(before.digest, after.digest, "binding Left without an argument removed the router binding");
+    let diff = changes(&before, &after);
+    let places: Vec<&str> = diff.iter().map(|c| c.place.as_str()).collect();
+    assert_eq!(places, ["keymap.global.Left", "router[0].Global.ArrowLeft"]);
+    assert_eq!(diff[1].before.get("command").and_then(Value::as_str), Some("camera.rotate"));
+    assert!(
+        diff[1].before.get("args").and_then(Value::as_array).is_some_and(|a| !a.is_empty()),
+        "router change must include built-in arguments"
+    );
+    assert_eq!(diff[1].after, Value::Null);
+
+    // Swapping two user layouts changes order and digest, so changes() must report layouts.order.
+    let base_layout = Overlay::parse(FULL.as_bytes()).unwrap().layouts.remove(0);
+    let a = c600_overlay::Layout { id: "alpha".into(), name: "Alpha".into(), arrangement: base_layout.arrangement.clone() };
+    let b = c600_overlay::Layout { id: "beta".into(), name: "Beta".into(), arrangement: base_layout.arrangement };
+    let first = lay(&product(), &Overlay { layouts: vec![a.clone(), b.clone()], ..Overlay::default() });
+    let second = lay(&product(), &Overlay { layouts: vec![b, a], ..Overlay::default() });
+    assert_ne!(first.digest, second.digest);
+    let diff = changes(&first, &second);
+    assert_eq!(diff.len(), 1);
+    assert_eq!(diff[0].place, "layouts.order");
+    assert_eq!(
+        diff[0].before,
+        Value::Array(["solve", "learn", "alpha", "beta"].into_iter().map(|s| Value::String(s.into())).collect())
+    );
+    assert_eq!(
+        diff[0].after,
+        Value::Array(["solve", "learn", "beta", "alpha"].into_iter().map(|s| Value::String(s.into())).collect())
+    );
 }

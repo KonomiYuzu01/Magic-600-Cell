@@ -85,7 +85,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "expected a version number from 1",
         ),
         ("no version", b"{\"format\": \"magic600-overlay\"}".to_vec(), Damaged, "", "{", "`version` is missing"),
-        ("an unknown part", with("\"scripts\": []"), Damaged, "scripts", "[]", "unknown field"),
+        ("an unknown part", with("\"scripts\": []"), Damaged, "#3", "[]", "unknown field"),
         ("a part of the wrong type", with("\"keymap\": {}"), Damaged, "keymap", "{}", "expected a list"),
         (
             "a key that is a number",
@@ -131,7 +131,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "a macro in a binding",
             key("\"key\": \"G\", \"context\": \"global\", \"command\": \"x\", \"script\": \"twist()\""),
             Damaged,
-            "keymap[0].script",
+            "keymap[0].#4",
             "\"twist()\"",
             "unknown field",
         ),
@@ -185,7 +185,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "a dock that does not exist",
             layout(r#"{"left": null, "right": null, "bottom": null, "top": "x"}"#, PAIR, CENTRE),
             Damaged,
-            "layouts[0].arrangement.docks.top",
+            "layouts[0].arrangement.docks.#4",
             "\"x\"}",
             "unknown field",
         ),
@@ -214,7 +214,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "high contrast switched off",
             with("\"theme\": {\"contrast\": \"standard\"}"),
             Damaged,
-            "theme.contrast",
+            "theme.#1",
             "\"standard\"",
             "unknown field",
         ),
@@ -222,7 +222,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "a colour of two numbers",
             with("\"theme\": {\"colours\": {\"instrument\": {\"state.stale\": [0.5, 0.1]}}}"),
             Damaged,
-            "theme.colours.instrument.state.stale",
+            "theme.colours.#1.#1",
             "[0.5, 0.1]",
             "expected the three numbers L, C and h",
         ),
@@ -230,7 +230,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "a colour outside its range",
             with("\"theme\": {\"colours\": {\"instrument\": {\"state.stale\": [0.5, 0.1, 400]}}}"),
             Damaged,
-            "theme.colours.instrument.state.stale[2]",
+            "theme.colours.#1.#1[2]",
             "400",
             "expected a number from 0 to 360",
         ),
@@ -267,7 +267,7 @@ fn table() -> Vec<(&'static str, Vec<u8>, Reason, &'static str, &'static str, &'
             "a knob with a control character in its name",
             with("\"theme\": {\"knobs\": {\"atlas\": {\"bad\\nname\": 0.5}}}"),
             Damaged,
-            "theme.knobs.atlas.bad?name",
+            "theme.knobs.#1.#1",
             "0.5",
             "expected one line",
         ),
@@ -328,9 +328,23 @@ fn a_full_overlay_reads_and_writes_back_the_same() {
 }
 
 #[test]
-fn a_fault_names_no_long_or_unprintable_text_of_the_file() {
+fn a_fault_names_only_a_place_and_never_unknown_field_text() {
     let name = format!("a\\n{}", "b".repeat(300));
     let fault: Fault = Overlay::parse(&with(&format!("\"{name}\": 1"))).unwrap_err();
-    assert_eq!(fault.path, format!("a?{}", "b".repeat(38)));
-    assert_eq!(fault.to_string(), format!("line 4, column 310, {}: unknown field", fault.path));
+    assert_eq!(fault.path, "#3");
+    assert_eq!(fault.to_string(), "line 4, column 310, #3: unknown field");
+    assert!(!fault.to_string().contains("bbb"));
+}
+
+#[test]
+fn an_unknown_field_path_is_never_echoed_in_the_fault_or_notice() {
+    for secret in ["/private/example.json", "C:\\\\Users\\\\secret\\\\file.json"] {
+        let folder = folder("c1-14-no-echo");
+        std::fs::write(folder.join(FILE), with(&format!("\"{secret}\": 1"))).unwrap();
+        let store = Store::open(&folder, false);
+        let line = store.found().line().unwrap();
+        assert!(!line.contains("private") && !line.contains("secret"), "notice leaked file text: {line}");
+        assert!(!line.contains('/') && !line.contains('\\'), "notice leaked path separator: {line}");
+        assert!(line.contains("#3: unknown field"), "notice must still name place: {line}");
+    }
 }

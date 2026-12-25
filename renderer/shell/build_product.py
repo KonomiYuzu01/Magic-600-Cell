@@ -50,6 +50,7 @@ KERNEL_LIST = "kernel.json"
 KERNEL_FORMAT = "magic600-kernel-files"
 KERNEL_PART = "kernel:kernel.json"
 KERNEL_PARTS = ("engine", "host libraries", "language runtime", "model files", "twist menu")
+PRODUCT_BUILD_ENV = "M600_PRODUCT_BUILD"
 CORE_DLL = "native/sa2_interop.dll"
 HOST_DLL = "host/c600_shell_host.dll"
 LX4_DLL = "lx4/c600_shell_lx4.dll"
@@ -61,6 +62,15 @@ ASSETS = "assets"
 MENU_SOURCE = "research/jumbling/fixtures/wj-I_a.json"
 MENU = "menu/wj-I_a.json"
 RUNTIME = "runtime/c600-runtime.exe"
+REQUIRED_KERNEL_FILES = (
+    ("engine", CORE_DLL),
+    ("host libraries", HOST_DLL),
+    ("host libraries", LX4_DLL),
+    ("host libraries", EDITOR_DLL),
+    ("language runtime", RUNTIME),
+    ("model files", "assets/manifest.json"),
+    ("twist menu", MENU),
+)
 # Each puzzle's session fixture folder and the prefix of its part names (the shell's puzzle names, EventLog.Puzzles).
 FIXTURES = {"jumble-off": "session-fixture", "jumble-on": "session-fixture-jumble-on"}
 FIXTURE_PARTS = {"jumble-off": "fixture:", "jumble-on": "fixture-jumble-on:"}
@@ -97,6 +107,11 @@ def core_command(native: Path) -> list[str]:
 def host_command() -> list[str]:
     return ["cargo", "build", "--locked", "--offline", "--release", "--manifest-path", str(BRIDGE / "Cargo.toml"),
             "-p", "c600-shell-host"]
+
+
+def host_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for building the product host library with compile-time product mode enabled."""
+    return {**(env or {}), PRODUCT_BUILD_ENV: "1"}
 
 
 def lx4_command() -> list[str]:
@@ -188,7 +203,8 @@ def kernel_list(build: Path) -> dict:
     read. Covered by `product.json`'s build identity as `kernel:kernel.json`."""
     files = []
     seen = set()
-    has_manifest = False
+    present = set()
+    has_shader = False
     for name, path in sorted(part_paths(build).items()):
         part = kernel_part(name)
         if part is None:
@@ -198,11 +214,16 @@ def kernel_list(build: Path) -> dict:
         rel = path.relative_to(build).as_posix()
         files.append({"part": part, "path": rel, "sha256": prepare_host.sha256(path)})
         seen.add(part)
-        if part == "model files" and rel == "assets/manifest.json":
-            has_manifest = True
-    missing = [part for part in KERNEL_PARTS if part not in seen]
-    if missing or not has_manifest:
-        raise ProductError(f"the kernel digest list is not whole (missing: {missing}, manifest: {has_manifest})")
+        present.add((part, rel))
+        if part == "engine" and rel.startswith("native/") and rel.lower().endswith(".dxil"):
+            has_shader = True
+    missing_parts = [part for part in KERNEL_PARTS if part not in seen]
+    missing_files = [item for item in REQUIRED_KERNEL_FILES if item not in present]
+    if missing_parts or missing_files or not has_shader:
+        raise ProductError(
+            f"the kernel digest list is not whole (missing parts: {missing_parts}, "
+            f"missing files: {missing_files}, shader: {has_shader})"
+        )
     return {"format": KERNEL_FORMAT, "version": 1, "files": files}
 
 
@@ -315,7 +336,7 @@ def build(godot: str | None) -> Path:
     prepare_host.run_logged(core_command(native), ROOT, env, 1200, logs / "core")
     print("host: cargo build --release -p c600-shell-host", flush=True)
     # From renderer/bridge, so that cargo reads its .cargo/config.toml: the vendored crates, with no network.
-    prepare_host.run_logged(host_command(), BRIDGE, env, 1800, logs / "host")
+    prepare_host.run_logged(host_command(), BRIDGE, host_env(env), 1800, logs / "host")
     shutil.copy2(BRIDGE / "target" / "release" / "c600_shell_host.dll", host / "c600_shell_host.dll")
     print("lx4: cargo build --release -p c600-shell-lx4", flush=True)
     prepare_host.run_logged(lx4_command(), BRIDGE, env, 1800, logs / "lx4")

@@ -1,8 +1,11 @@
 //! Strict JSON with places. The containers are read here, so that every value knows where it starts; a text, a number or
 //! a literal is read by the kernel's strict reader ([`c600_kernel::json`]). A field given twice, text after the end and
 //! nesting deeper than [`MAX_DEPTH`] are refused.
+//!
+//! A [`Fault`] names a place in the file (line, column, and known format path or positional field index `#n`) and never
+//! echoes arbitrary field names or map keys from the file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use c600_kernel::json::{self, Value};
@@ -12,6 +15,55 @@ pub const MAX_DEPTH: usize = 32;
 
 /// The longest text of a file, in characters.
 pub const MAX_TEXT: usize = 200;
+
+/// Fixed format field names of the overlay and product descriptions; only these names ever appear in a [`Fault`] path.
+/// Any other key in an object is identified by its 1-based ordinal (`#1`, `#2`, ...), so text from the file is never
+/// copied into a fault or notice.
+const KNOWN_FIELDS: [&str; 43] = [
+    "a",
+    "active",
+    "argument",
+    "arrangement",
+    "b",
+    "bottom",
+    "centre",
+    "character",
+    "colours",
+    "command",
+    "commands",
+    "context",
+    "densities",
+    "density",
+    "digest",
+    "docks",
+    "families",
+    "family",
+    "focus",
+    "format",
+    "id",
+    "key",
+    "keymap",
+    "knobs",
+    "label",
+    "layouts",
+    "left",
+    "module",
+    "name",
+    "pair",
+    "ratio",
+    "replaces",
+    "right",
+    "roles",
+    "scale",
+    "scene",
+    "scenes",
+    "seats",
+    "split",
+    "tabs",
+    "theme",
+    "tools",
+    "version",
+];
 
 /// Why a file is not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,8 +89,8 @@ impl Reason {
     }
 }
 
-/// Why a file is refused and where: the value's path (`keymap[3].key`, empty for the whole file) and its line and
-/// column, from 1; both are 0 when no byte was read.
+/// Why a file is refused and where: the value's path (`keymap[3].key` or `#3`, empty for the whole file) and its line
+/// and column, from 1; both are 0 when no byte was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fault {
     pub reason: Reason,
@@ -94,7 +146,7 @@ struct Node {
 enum Kind {
     Leaf(Value),
     List(Vec<Node>),
-    Object(BTreeMap<String, Node>),
+    Object(Vec<(String, Node)>),
 }
 
 /// A parsed text, for [`Document::root`].
@@ -122,13 +174,30 @@ impl<'a> Document<'a> {
     }
 }
 
-/// The path of the field `name` under `path`: a name as a report shows it, on one line and at most 40 characters.
-fn field(path: &str, name: &str) -> String {
-    let name: String = name.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+/// The path of a known format field `name` under `path`.
+fn named(path: &str, name: &str) -> String {
     if path.is_empty() {
-        name
+        name.to_owned()
     } else {
         format!("{path}.{name}")
+    }
+}
+
+/// The positional path of the `index`-th field (1-based) under `path`, never echoing text from the file.
+fn positional(path: &str, index: usize) -> String {
+    if path.is_empty() {
+        format!("#{index}")
+    } else {
+        format!("{path}.#{index}")
+    }
+}
+
+/// The path used during parsing: a fixed format field name when `name` is one of [`KNOWN_FIELDS`], otherwise `#index`.
+fn parsed_field(path: &str, name: &str, index: usize) -> String {
+    if KNOWN_FIELDS.contains(&name) {
+        named(path, name)
+    } else {
+        positional(path, index)
     }
 }
 
@@ -188,9 +257,10 @@ impl Parser<'_> {
         }
     }
 
-    fn object(&mut self, path: &str, depth: usize) -> Result<BTreeMap<String, Node>, Fault> {
+    fn object(&mut self, path: &str, depth: usize) -> Result<Vec<(String, Node)>, Fault> {
         self.at += 1;
-        let mut fields = BTreeMap::new();
+        let mut fields = Vec::new();
+        let mut seen = BTreeSet::new();
         if self.next() == Some(b'}') {
             self.at += 1;
             return Ok(fields);
@@ -202,15 +272,15 @@ impl Parser<'_> {
                 Ok(Value::String(name)) if named => name,
                 _ => return Err(fault(self.text, at, path, "expected a field name")),
             };
-            let inner = field(path, &name);
-            if fields.contains_key(&name) {
+            let inner = parsed_field(path, &name, fields.len() + 1);
+            if !seen.insert(name.clone()) {
                 return Err(fault(self.text, at, &inner, "given twice"));
             }
             if self.next() != Some(b':') {
                 return Err(self.fault(&inner, "expected `:`"));
             }
             self.at += 1;
-            fields.insert(name, self.value(&inner, depth + 1)?);
+            fields.push((name, self.value(&inner, depth + 1)?));
             if self.ends(path, b'}')? {
                 return Ok(fields);
             }
@@ -254,23 +324,43 @@ impl<'a> At<'a> {
         fault(self.text, self.node.at, &self.path, message)
     }
 
-    /// The fields of an object with names of its own.
+    /// Looks up a known fixed field `name` in an object, keeping `name` as its path.
+    pub(crate) fn field(&self, name: &str) -> Result<Option<At<'a>>, Fault> {
+        match &self.node.kind {
+            Kind::Object(fields) => Ok(fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, node)| self.inner(node, named(&self.path, name)))),
+            _ => Err(self.fault("expected an object")),
+        }
+    }
+
+    /// The fields of an object with caller-chosen keys (theme families, knobs, roles, commands). Each entry's fault
+    /// path uses its 1-based field ordinal (`#1`, `#2`, ...), never echoing user text from the file.
     pub(crate) fn map(&self) -> Result<BTreeMap<String, At<'a>>, Fault> {
         match &self.node.kind {
             Kind::Object(fields) => Ok(fields
                 .iter()
-                .map(|(name, node)| (name.clone(), self.inner(node, field(&self.path, name))))
+                .enumerate()
+                .map(|(idx, (name, node))| (name.clone(), self.inner(node, positional(&self.path, idx + 1))))
                 .collect()),
             _ => Err(self.fault("expected an object")),
         }
     }
 
-    /// The fields of an object of the format: every one of `required`, any of `optional` and no other.
+    /// The fields of an object of the format: every one of `required`, any of `optional` and no other. Unknown fields
+    /// are reported by their positional place (`#n`), never by echoing text from the file.
     pub(crate) fn object(&self, required: &[&str], optional: &[&str]) -> Result<BTreeMap<String, At<'a>>, Fault> {
-        let fields = self.map()?;
-        let known = |name: &String| required.contains(&name.as_str()) || optional.contains(&name.as_str());
-        if let Some((_, unknown)) = fields.iter().find(|(name, _)| !known(name)) {
-            return Err(unknown.fault("unknown field"));
+        let Kind::Object(raw) = &self.node.kind else {
+            return Err(self.fault("expected an object"));
+        };
+        let known = |name: &str| required.contains(&name) || optional.contains(&name);
+        let mut fields = BTreeMap::new();
+        for (idx, (name, node)) in raw.iter().enumerate() {
+            if !known(name) {
+                return Err(self.inner(node, positional(&self.path, idx + 1)).fault("unknown field"));
+            }
+            fields.insert(name.clone(), self.inner(node, named(&self.path, name)));
         }
         match required.iter().find(|name| !fields.contains_key(**name)) {
             Some(missing) => Err(self.fault(format!("the field `{missing}` is missing"))),

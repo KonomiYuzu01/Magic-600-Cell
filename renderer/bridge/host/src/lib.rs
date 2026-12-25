@@ -897,10 +897,26 @@ impl ShellHost {
         self.sync_preview()
     }
 
+    /// Waits for the startup kernel check and returns its proof, or refuses with [`M6H_E_SESSION`].
+    pub fn gate(&self) -> Result<overlay::Gate, Failure> {
+        let overlay = self
+            .overlay
+            .as_ref()
+            .ok_or_else(|| (M6H_E_SESSION, "the customisation overlay is not installed".to_owned()))?;
+        overlay::gate(overlay).map_err(|refusal| (M6H_E_SESSION, refusal.to_string()))
+    }
+
     /// Makes `turns` the handle's session after [`ShellHost::retire_session`] and adopts its head at the next engine
-    /// revision, which the answer names (K2 P2). The session stays open when its picture fails, which awaits
-    /// [`m6h_recover`] as a commit's does. A session still open answers [`M6H_E_SESSION`].
-    pub fn start_session(&mut self, mut turns: Turns, folder: &Path) -> Result<u64, Failure> {
+    /// revision, which the answer names (K2 P2). Requires the [`overlay::Gate`] proof from this handle's kernel check.
+    /// The session stays open when its picture fails, which awaits [`m6h_recover`] as a commit's does. A session still
+    /// open answers [`M6H_E_SESSION`].
+    pub fn start_session(&mut self, mut turns: Turns, folder: &Path, gate: &overlay::Gate) -> Result<u64, Failure> {
+        let Some(overlay) = self.overlay.as_ref() else {
+            return Err((M6H_E_SESSION, "the customisation overlay is not installed".to_owned()));
+        };
+        if !gate.belongs_to(overlay) {
+            return Err((M6H_E_SESSION, "the kernel check proof does not belong to this host".to_owned()));
+        }
         if self.turns.is_some() || self.keys.busy() {
             return Err((M6H_E_SESSION, "a session is open".to_owned()));
         }
@@ -2440,10 +2456,9 @@ pub unsafe extern "C" fn m6h_open_session(
                 Some(load) => preload::exact_result(load.join()),
                 None => preload::load_exact(&assets),
             };
-            // A fixture's run leaves the overlay's keys out, never the check of the program's files.
-            if let Some(overlay) = shell.overlay.as_ref() {
-                overlay::gate(overlay).map_err(refused)?;
-            }
+            // A fixture's run leaves the overlay's keys out, never the check of the program's files or its twist menu.
+            let gate = shell.gate()?;
+            let _ = gate.verify_menu(menu).map_err(|refusal| (M6H_E_SESSION, refusal.to_string()))?;
             let opening = Opening {
                 kernel: shell.kernel.clone(),
                 exact: Box::new(exact),
@@ -2509,6 +2524,8 @@ pub unsafe extern "C" fn m6h_load_runtime(handle: *mut ShellHost, program: *cons
             if shell.runtime.is_some() || shell.views.worker.is_some() {
                 return Err((M6H_E_RUNTIME, "this handle has started its runtime already".to_owned()));
             }
+            let gate = shell.gate().map_err(|(_, reason)| (M6H_E_RUNTIME, reason))?;
+            gate.verify_runtime(Path::new(program)).map_err(|refusal| (M6H_E_RUNTIME, refusal.to_string()))?;
             let runtime = start_runtime(Path::new(program)).map_err(|reason| (M6H_E_RUNTIME, reason))?;
             shell.runtime = Some((runtime, PathBuf::from(program)));
             Ok(())

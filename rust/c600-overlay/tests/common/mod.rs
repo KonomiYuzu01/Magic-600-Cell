@@ -25,7 +25,7 @@ pub const FULL: &str = r#"{
     }
   ],
   "keymap": [
-    {"key": "Ctrl+Shift+Z", "context": "global", "command": "session.redo"},
+    {"key": "Ctrl+Shift+F", "context": "global", "command": "display.frame.toggle"},
     {"key": "F8", "context": "global", "command": "theme.select", "argument": "next", "label": "Next theme"},
     {"key": "F9", "context": "global", "command": ""}
   ],

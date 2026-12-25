@@ -17,9 +17,9 @@
 //!
 //! What no overlay changes, by ADR-D01.4: the format has no field for a commit, a preview's checks, a view's content,
 //! the script frame, high contrast, or a role's shape, label or position; [`lay()`] refuses the keys of the rows that
-//! commit, of undo and of the way to the settings ([`KEPT_ROWS`]) in every context, and gives a commit row no key of
-//! its own; an arrangement keeps the Global and Local views in sight. Safe mode has no row and no key binding: it is
-//! decided before this crate reads anything, so nothing in the file can reach it.
+//! commit, of undo and redo, of the held-seat twist gestures, and of the way to the settings ([`KEPT_ROWS`]) in every
+//! context, and gives no protected row a new key; an arrangement keeps the Global and Local views in sight. Safe mode
+//! has no row and no key binding: it is decided before this crate reads anything, so nothing in the file can reach it.
 
 #![forbid(unsafe_code)]
 
@@ -29,7 +29,7 @@ pub mod kernel;
 pub mod lay;
 pub mod read;
 
-pub use file::{Found, Prepared, Store, FILE, LAST};
-pub use form::{Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
-pub use lay::{changes, lay, Change, Dropped, Laid, HISTORY_ROWS, KEPT_ROWS};
+pub use file::{CommitError, Found, Prepared, Store, WriteStep, COMMIT, FILE, LAST, LOCK};
+pub use form::{shipped_seat_keys, Binding, Layout, Overlay, Product, Theme, Tool, FORMAT, VERSION};
+pub use lay::{changes, lay, Change, Dropped, Laid, KEPT_ROWS};
 pub use read::{Fault, Reason};

@@ -13,15 +13,12 @@ use c600_command::table::{Kind, Table};
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 
-use crate::form::{Binding, Layout, Overlay, Product};
+use crate::form::{shipped_seat_keys, Binding, Layout, Overlay, Product};
 use crate::read::number;
 
-/// The rows beside the commit rows whose shipped keys no overlay binds: the palette, which reaches every row, and the
-/// settings.
+/// The rows beside the commit rows whose shipped keys no overlay binds and that get no new key: the palette, which
+/// reaches every row, and the settings.
 pub const KEPT_ROWS: [&str; 2] = ["command.find", "settings.show"];
-
-/// The commit rows that an overlay may give one more key. Every other one runs by its shipped keys only.
-pub const HISTORY_ROWS: [&str; 4] = ["session.undo", "session.redo", "layout.undo", "layout.redo"];
 
 /// The keyboard layouts that the session's router declares.
 const KEYBOARDS: [Keyboard; 2] = [Keyboard::US, Keyboard::FRENCH];
@@ -53,7 +50,7 @@ pub struct Laid {
     pub router: Vec<Vec<BindingSpec>>,
     /// What does not hold, in the file's order.
     pub dropped: Vec<Dropped>,
-    /// The digest of the layouts, the keys and the look: the same product and overlay give the same digest.
+    /// The digest of the layouts, the keys, the look and the router: the same product and overlay give the same digest.
     pub digest: String,
 }
 
@@ -123,8 +120,9 @@ pub fn lay(product: &Product, overlay: &Overlay) -> Laid {
 
 type Refused = (&'static str, String);
 
-/// The chords that no overlay binds, each with the row that keeps it: those of every commit row and of
-/// [`KEPT_ROWS`], in the product's key map and in the router's under every declared keyboard layout.
+/// The chords that no overlay binds, each with the row that keeps it: those of every commit row, of [`KEPT_ROWS`], in
+/// the product's key map and in the router's under every declared keyboard layout, and of the shipped held-seat and
+/// retained twist gestures read from the shipped design keymap.
 fn kept(product: &Product, commits: &impl Fn(&str) -> bool) -> BTreeMap<Chord, String> {
     let keeps = |row: &str| KEPT_ROWS.contains(&row) || commits(row);
     let shipped = product.keymap.iter().filter_map(|binding| Some((chord(&binding.key)?, &binding.command)));
@@ -134,7 +132,15 @@ fn kept(product: &Product, commits: &impl Fn(&str) -> bool) -> BTreeMap<Chord, S
             .filter_map(|keyboard| Some((spec.sequence.first()?.resolve(keyboard)?, &spec.command)))
             .collect::<Vec<_>>()
     });
-    shipped.chain(routed).filter(|(_, row)| keeps(row)).map(|(chord, row)| (chord, row.clone())).collect()
+    let mut map: BTreeMap<Chord, String> =
+        shipped.chain(routed).filter(|(_, row)| keeps(row)).map(|(chord, row)| (chord, row.clone())).collect();
+    let seats = if product.seats.is_empty() { shipped_seat_keys() } else { product.seats.clone() };
+    for key in seats {
+        if let Some(chord) = chord(&key) {
+            map.entry(chord).or_insert_with(|| "twist.apply".to_owned());
+        }
+    }
+    map
 }
 
 /// The router's bindings with `binding`, or why it is refused.
@@ -158,12 +164,11 @@ fn bind(
     if !command.is_empty() && !product.commands.contains_key(command) {
         return Err(("unknown-row", format!("there is no command {command}")));
     }
-    if HISTORY_ROWS.contains(&command.as_str()) {
-        if binding.context != GLOBAL {
-            return Err(("global-only", format!("{command} is bound in the global context only")));
-        }
-    } else if commits(command) {
+    if commits(command) {
         return Err(("commit-row", format!("{command} commits, so it keeps its shipped keys")));
+    }
+    if KEPT_ROWS.contains(&command.as_str()) {
+        return Err(("kept-row", format!("{command} keeps its shipped keys")));
     }
     if product.router.iter().flatten().any(|spec| spec.command == *command && spec.destination.is_some()) {
         return Err(("twist-key", format!("{command} keeps its shipped keys")));
@@ -171,15 +176,25 @@ fn bind(
     if binding.context != GLOBAL {
         return Ok(router.to_vec());
     }
-    router.iter().zip(&product.router).map(|(specs, built_in)| route(specs, built_in, chord, binding)).collect()
+    router
+        .iter()
+        .enumerate()
+        .map(|(idx, specs)| {
+            let built_in = &product.router[idx];
+            let tools = product.tool_bindings.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            route(specs, built_in, tools, chord, binding)
+        })
+        .collect()
 }
 
 /// `specs` with `chord` bound as `binding` says. The router runs a row by the arguments that its `built_in` binding
 /// gives; a row that it does not know, or whose argument the key names, is the window's, and the router then leaves the
-/// chord alone.
+/// chord alone. Live registered `tools` take part in the `KeyMap` check for every binding so conflicts drop that
+/// binding alone.
 fn route(
     specs: &[BindingSpec],
     built_in: &[BindingSpec],
+    tools: &[BindingSpec],
     chord: Chord,
     binding: &Binding,
 ) -> Result<Vec<BindingSpec>, Refused> {
@@ -203,7 +218,9 @@ fn route(
         args: args.cloned().unwrap_or_default(),
         destination: None,
     });
-    if let Err(findings) = KeyMap::apply(&next, &KEYBOARDS, DRAFT_LAYOUT) {
+    let mut combined = next.clone();
+    combined.extend_from_slice(tools);
+    if let Err(findings) = KeyMap::apply(&combined, &KEYBOARDS, DRAFT_LAYOUT) {
         let details: BTreeSet<String> = findings.into_iter().map(|finding| finding.detail).collect();
         return Err(("conflict", details.into_iter().collect::<Vec<_>>().join("; ")));
     }
@@ -240,56 +257,39 @@ fn chord(name: &str) -> Option<Chord> {
     Some(Chord::new(Mods { ctrl, shift, alt, meta: false }, Key::parse(&code)?))
 }
 
-/// The design key map's name for `chord`, inverse of [`chord`].
-fn chord_name(chord: Chord) -> String {
-    let mut name = String::new();
-    if chord.mods.ctrl {
-        name.push_str("Ctrl+");
+fn intent_text(intent: &ChordIntent) -> String {
+    match intent {
+        ChordIntent::Physical(chord) => chord.to_string(),
+        ChordIntent::Character { mods, character } => format!("{mods}'{character}'"),
     }
-    if chord.mods.alt {
-        name.push_str("Alt+");
-    }
-    if chord.mods.shift {
-        name.push_str("Shift+");
-    }
-    let code = chord.key.code();
-    match code {
-        "Backquote" => name.push_str("QuoteLeft"),
-        "Quote" => name.push_str("Apostrophe"),
-        "Backslash" => name.push_str("BackSlash"),
-        "ContextMenu" => name.push_str("Menu"),
-        _ if code.starts_with("Arrow") => name.push_str(&code["Arrow".len()..]),
-        _ if code.starts_with("Key") => name.push_str(&code["Key".len()..]),
-        _ if code.starts_with("Digit") => name.push_str(&code["Digit".len()..]),
-        _ => name.push_str(code),
-    }
-    name
 }
 
-/// Canonical JSON of the router's specs, so any router-only binding change moves [`Laid::digest`].
+fn spec_key(spec: &BindingSpec) -> String {
+    let sequence = spec.sequence.iter().map(intent_text).collect::<Vec<_>>().join(", ");
+    format!("{:?}.{sequence}", spec.context)
+}
+
+fn spec_json(spec: &BindingSpec) -> Value {
+    json::object([
+        ("sequence", Value::Array(spec.sequence.iter().map(|i| Value::String(intent_text(i))).collect())),
+        ("context", Value::String(format!("{:?}", spec.context))),
+        ("command", Value::String(spec.command.clone())),
+        ("args", Value::Array(spec.args.iter().map(|(name, arg)| Value::String(format!("{name}={arg:?}"))).collect())),
+        (
+            "destination",
+            spec.destination.map_or(Value::Null, |destination| Value::String(format!("{destination:?}"))),
+        ),
+    ])
+}
+
+/// Canonical JSON of the router's specs, keyed per puzzle by `(context, sequence)` so [`Laid::digest`] is independent
+/// of vector insertion order and matches [`changes`] exactly.
 fn router_json(router: &[Vec<BindingSpec>]) -> Value {
-    let intent = |intent: &ChordIntent| match intent {
-        ChordIntent::Physical(chord) => Value::String(chord.to_string()),
-        ChordIntent::Character { mods, character } => Value::String(format!("{mods}'{character}'")),
+    let puzzle = |specs: &Vec<BindingSpec>| {
+        let ordered: BTreeMap<String, Value> = specs.iter().map(|spec| (spec_key(spec), spec_json(spec))).collect();
+        Value::Object(ordered)
     };
-    let spec = |spec: &BindingSpec| {
-        json::object([
-            ("sequence", Value::Array(spec.sequence.iter().map(intent).collect())),
-            ("context", Value::String(format!("{:?}", spec.context))),
-            ("command", Value::String(spec.command.clone())),
-            (
-                "args",
-                Value::Array(
-                    spec.args.iter().map(|(name, arg)| Value::String(format!("{name}={arg:?}"))).collect(),
-                ),
-            ),
-            (
-                "destination",
-                spec.destination.map_or(Value::Null, |destination| Value::String(format!("{destination:?}"))),
-            ),
-        ])
-    };
-    Value::Array(router.iter().map(|specs| Value::Array(specs.iter().map(spec).collect())).collect())
+    Value::Array(router.iter().map(puzzle).collect())
 }
 
 /// The theme values that the product has, in range.
@@ -350,8 +350,9 @@ fn look(
     }
     look
 }
-/// What a write changes at one place of the result: `layouts.<id>`, `keymap.<context>.<key>` or `theme.<name>`; null
-/// before or after where there is nothing.
+
+/// What a write changes at one place of the result: `layouts.<id>`, `layouts.order`, `keymap.<context>.<key>`,
+/// `router[<puzzle>].<context>.<sequence>` or `theme.<name>`; null before or after where there is nothing.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Change {
     pub place: String,
@@ -359,30 +360,22 @@ pub struct Change {
     pub after: Value,
 }
 
-/// What differs between two results of the same product, in the order of the places.
+/// What differs between two results of the same product, in the order of the places. Covers every field hashed by
+/// [`Laid::digest`]: layout definitions and order, window bindings, full router specs with arguments and destinations,
+/// and theme values.
 pub fn changes(before: &Laid, after: &Laid) -> Vec<Change> {
     let places = |laid: &Laid| -> BTreeMap<String, Value> {
         let mut map = BTreeMap::new();
         for layout in &laid.layouts {
             map.insert(format!("layouts.{}", layout.id), layout.json());
         }
-        // Single-chord Global router bindings that are not in the window's key map still take effect in the session,
-        // so unbinding or overriding them appears in a write preview.
-        if let Some(specs) = laid.router.first() {
+        map.insert(
+            "layouts.order".to_owned(),
+            Value::Array(laid.layouts.iter().map(|layout| Value::String(layout.id.clone())).collect()),
+        );
+        for (puzzle, specs) in laid.router.iter().enumerate() {
             for spec in specs {
-                if spec.context == RoutingClass::Global && spec.sequence.len() == 1 && spec.destination.is_none() {
-                    if let Some(chord) = spec.sequence[0].resolve(&Keyboard::US) {
-                        let key = chord_name(chord);
-                        let row = Binding {
-                            key: key.clone(),
-                            context: GLOBAL.to_owned(),
-                            command: spec.command.clone(),
-                            argument: None,
-                            label: None,
-                        };
-                        map.entry(format!("keymap.{GLOBAL}.{key}")).or_insert_with(|| row.json());
-                    }
-                }
+                map.insert(format!("router[{puzzle}].{}", spec_key(spec)), spec_json(spec));
             }
         }
         for ((context, key), row) in &laid.keys {

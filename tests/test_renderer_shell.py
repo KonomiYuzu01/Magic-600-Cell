@@ -647,6 +647,34 @@ class ProductBuild(unittest.TestCase):
         self.assertTrue(product["identity"].startswith("c9-product-"))
         self.assertTrue(all(not Path(part["path"]).is_absolute() for part in product["parts"].values()))
 
+    def test_the_kernel_list_matches_an_independent_inventory_and_refuses_omitted_libraries(self):
+        listed = json.loads((self.build / self.build_product.KERNEL_LIST).read_text(encoding="utf-8"))
+        expected = {
+            ("engine", "native/sa2_interop.dll"),
+            ("engine", "native/draw_vs.dxil"),
+            ("host libraries", "host/c600_shell_host.dll"),
+            ("host libraries", "lx4/c600_shell_lx4.dll"),
+            ("host libraries", "editor/c600_shell_editor.dll"),
+            ("language runtime", "runtime/c600-runtime.exe"),
+            ("model files", "assets/manifest.json"),
+            ("twist menu", "menu/wj-I_a.json"),
+        }
+        self.assertEqual({(entry["part"], entry["path"]) for entry in listed["files"]}, expected)
+        # Mutating classification to omit editor or lx4 must fail kernel_list and verify independently.
+        original = self.build_product.kernel_part
+        for omitted_prefix in ("editor:", "lx4:"):
+            with self.subTest(omitted_prefix=omitted_prefix):
+                def narrowed(name, _orig=original, _omit=omitted_prefix):
+                    return None if name.startswith(_omit) else _orig(name)
+                with unittest.mock.patch.object(self.build_product, "kernel_part", side_effect=narrowed):
+                    with self.assertRaises(self.build_product.ProductError):
+                        self.build_product.kernel_list(self.build)
+
+    def test_the_host_build_sets_product_mode(self):
+        self.assertEqual(self.build_product.host_env({})["M600_PRODUCT_BUILD"], "1")
+        source = text(SHELL / "build_product.py")
+        self.assertIn("host_env(env)", source)
+
     def test_a_changed_or_added_part_is_refused(self):
         host = self.build / "host" / "c600_shell_host.dll"
         host.write_bytes(b"other host")

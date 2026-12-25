@@ -31,6 +31,30 @@ pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor"
 /// The pane that holds the Global and Local views.
 const PAIR: &str = "pair";
 
+/// The shipped design key map, read directly so held-seat and retained twist keys are never repeated in code.
+const SHIPPED_KEYMAP: &str = include_str!("../../../tools/looklab/data/design/keymap.json");
+
+/// The keys of the shipped held-seat and retained twist gestures, read from `tools/looklab/data/design/keymap.json`.
+pub fn shipped_seat_keys() -> Vec<String> {
+    let document = json::parse(SHIPPED_KEYMAP.as_bytes()).expect("shipped design keymap is valid JSON");
+    let seats = document.get("seats").expect("shipped design keymap has seats");
+    let mut keys = Vec::new();
+    for section in ["held", "retained"] {
+        let entries = seats
+            .get(section)
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("shipped design keymap seats.{section} is a list"));
+        for entry in entries {
+            let key = entry
+                .get("key")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("shipped design keymap seats.{section} entry has a key"));
+            keys.push(key.to_owned());
+        }
+    }
+    keys
+}
+
 /// The solver's customisations. The default is the empty overlay, which changes nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Overlay {
@@ -153,13 +177,16 @@ fn pretty(value: &Value, depth: usize, out: &mut String) {
 /// Checks that a file is of `format` and no later than `version`, before its other fields: a file of another kind or a
 /// later version is that first, whatever else it holds.
 fn headed(root: &At<'_>, format: &str, version: i64, foreign: &str) -> Result<(), Fault> {
-    let fields = root.map().map_err(|fault| fault.because(Reason::Foreign))?;
-    let named = fields.get("format").ok_or_else(|| root.fault("the field `format` is missing"));
-    let named = named.map_err(|fault| fault.because(Reason::Foreign))?;
+    let named = root
+        .field("format")
+        .map_err(|fault| fault.because(Reason::Foreign))?
+        .ok_or_else(|| root.fault("the field `format` is missing").because(Reason::Foreign))?;
     if named.leaf().and_then(Value::as_str) != Some(format) {
         return Err(named.fault(foreign).because(Reason::Foreign));
     }
-    let given = fields.get("version").ok_or_else(|| root.fault("the field `version` is missing"))?;
+    let given = root
+        .field("version")?
+        .ok_or_else(|| root.fault("the field `version` is missing"))?;
     match given.leaf().and_then(Value::as_i64) {
         Some(later) if later > version => {
             let message = format!("version {later}; this program reads up to version {version}");
@@ -418,6 +445,11 @@ pub struct Product {
     /// The built-in key bindings of the session's router, one list for each puzzle: the host sets them, since the
     /// product's JSON has no field for them.
     pub router: Vec<Vec<BindingSpec>>,
+    /// The live registered tool bindings, one list per puzzle (parallel to `router`), included in per-binding conflict
+    /// checks by the host.
+    pub tool_bindings: Vec<Vec<BindingSpec>>,
+    /// The protected held-seat and retained twist keys, read from the shipped design keymap.
+    pub seats: Vec<String>,
 }
 
 impl Product {
@@ -426,7 +458,7 @@ impl Product {
         let document = Document::parse(bytes)?;
         let root = document.root();
         headed(&root, PRODUCT, 1, "not the product's description")?;
-        let fields = root.object(&["commands", "format", "keymap", "layouts", "theme", "version"], &[])?;
+        let fields = root.object(&["commands", "format", "keymap", "layouts", "theme", "version"], &["seats"])?;
         let theme = fields["theme"].object(&["densities", "families", "roles", "scale", "scenes"], &[])?;
         let names = |name: &str| theme[name].list()?.iter().map(At::words).collect::<Result<Vec<_>, _>>();
         let range = |at: &At<'_>| match at.list()?.as_slice() {
@@ -440,6 +472,15 @@ impl Product {
             _ => Err(at.fault("expected the lowest and the highest value")),
         };
         let kind = |(id, at): (String, At<'_>)| Ok((id, at.words()?));
+        let mut seats = shipped_seat_keys();
+        if let Some(extra) = fields.get("seats") {
+            for key in extra.list()?.iter().map(At::words) {
+                let key = key?;
+                if !seats.contains(&key) {
+                    seats.push(key);
+                }
+            }
+        }
         Ok(Product {
             layouts: layouts(&fields["layouts"])?,
             keymap: fields["keymap"].list()?.iter().map(binding).collect::<Result<_, _>>()?,
@@ -450,6 +491,8 @@ impl Product {
             roles: names("roles")?,
             scale: range(&theme["scale"])?,
             router: Vec::new(),
+            tool_bindings: Vec::new(),
+            seats,
         })
     }
 }
