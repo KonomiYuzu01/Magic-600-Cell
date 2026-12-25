@@ -165,6 +165,8 @@ public static class SessionRows
     public const string Undo = "session.undo", Redo = "session.redo", Stop = "job.stop", Reconnect = "app.reconnect";
     public const string NoSession = "no session is open", NothingToUndo = "nothing to undo", NothingToRedo = "nothing to redo", NoJob = "no job is running",
         NoRecovery = "the picture needs no recovery";
+    // K2 P2: the host's own words (renderer/bridge/host/src/lifecycle.rs) for a row that was asked for in another solve.
+    public const string OtherSession = "another session is open";
     public static bool Handles(string command) => command is Undo or Redo or Stop or Reconnect;
 
     // Whether the host's own key map binds this physical chord to this row of the history
@@ -212,6 +214,8 @@ public sealed class SessionFeed
     // gone, has steps that no receipt describes. They are counted here and never drawn as entries.
     private int origin;
     private string? session;
+    // The engine revision of the open session's first receipt: a picture of an older one is of the session before.
+    private ulong opened;
     private bool unread;
     public const string Unreadable = "the session's answer does not read";
 
@@ -318,6 +322,14 @@ public sealed class SessionFeed
     /// and no frame from before it confirms a picture.</summary>
     public void Lost() { frames.Clear(); drawn = null; lost = true; Settle(); }
 
+    /// <summary>What the views' marks say of the picture, or null for nothing. Committed and pending are said of an open session,
+    /// whatever frames are still confirmed without one. That a picture awaits recovery is the window's own.</summary>
+    public PictureState? Marked => Last != null || Picture == PictureState.AwaitingRecovery ? Picture : null;
+
+    /// <summary>A revision that the core showed last (0 before its first), as a fact about the open session, or null: none is open,
+    /// or the revision is of the one before it. Revisions only grow, over openings too.</summary>
+    public ulong? Shows(ulong revision) => Last != null && (revision == 0 || revision >= opened) ? revision : null;
+
     private void Settle() => Show(lost ? PictureState.AwaitingRecovery : drawn is { } shows && shows >= wanted ? PictureState.Current : PictureState.Pending);
 
     /// <summary>What the solver is told of a picture that awaits recovery: the row that recovers it.</summary>
@@ -333,7 +345,7 @@ public sealed class SessionFeed
     {
         HistoryPlace at = receipt.Moves;
         bool other = receipt.Opens || receipt.Session != session; session = receipt.Session;
-        if (other) Jobs.Reset();
+        if (other) { opened = receipt.EngineRevision; Jobs.Reset(); }
         if (receipt.Opens || at.CursorBefore is not int before || at.LengthBefore is not int length) { Begin(at.Length); return; }
         if (gap || other || length != origin + Moves.Entries.Count || Shown(before) != Moves.Cursor) Begin(length, before);
         if (receipt.Changed != HistoryChange.Mechanical) return;
@@ -456,6 +468,9 @@ public sealed class SessionJobs
     // What the host said of a job's end before the list left the job out: a session job's receipt, and a stop it confirmed.
     private readonly Dictionary<ulong, CommandOutcome> ends = new();
     private readonly HashSet<(string Owner, ulong Job)> stopped = new();
+    // The results of the open session's own jobs, by their receipts. The host lists those of every session that it had, and
+    // a result that another one gave of the same state reads as current there (K2 P2).
+    private readonly HashSet<(ulong Job, string Command, string Request, string Digest)> given = new();
 
     public SessionJobs(Func<string, string> label)
     {
@@ -484,7 +499,12 @@ public sealed class SessionJobs
     internal bool GoesOn(SessionJob job) => Live.Any(j => (j.Owner, j.Job) == (job.Owner, job.Job)) && tasks.TryGetValue((job.Owner, job.Job), out int id) && Feedback.Resume(id);
 
     // A session job's receipt says how it ended; the next list no longer has the job.
-    internal void Ended(CommandReceipt receipt) { if (receipt.Job is { } job) ends[job] = receipt.Outcome; }
+    internal void Ended(CommandReceipt receipt)
+    {
+        if (receipt.Job is not { } job) return;
+        ends[job] = receipt.Outcome;
+        if (receipt.Result is { } made) given.Add((job, receipt.Command ?? "", receipt.Request ?? "", made.Digest));
+    }
 
     /// <summary>How a view job ended by its record: the status of m6h_view_result (0 pending, 1 published, 2 refused) and, for a
     /// refused one, its refusal as {"code", "reason"}. A run that was replaced, superseded or stopped has a cancelled code.</summary>
@@ -514,7 +534,7 @@ public sealed class SessionJobs
     internal void Reset()
     {
         foreach (var (key, id) in tasks.Where(t => t.Key.Owner == "session").ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }
-        ends.Clear();
+        ends.Clear(); given.Clear();
         if (Live.All(j => j.Owner != "session") && Results.All(r => r.Owner != "session")) return;
         Live = Live.Where(j => j.Owner != "session").ToArray(); Results = Results.Where(r => r.Owner != "session").ToArray();
         Safe.Raise(Changed);
@@ -538,7 +558,8 @@ public sealed class SessionJobs
     /// nothing, and the next is asked for.</summary>
     public void Take(string answer)
     {
-        if (CommandReceipt.Tried(() => Read(answer)) is not var (live, results)) return;
+        if (CommandReceipt.Tried(() => Read(answer)) is not var (live, told)) return;
+        SessionResult[] results = told.Where(r => r.Owner != "session" || given.Contains((r.Job, r.Command, r.Request, r.Digest))).ToArray();
         bool same = live.SequenceEqual(Live) && results.SequenceEqual(Results);
         Live = live; Results = results;
         foreach (var (key, id) in tasks.Where(t => live.All(j => (j.Owner, j.Job) != t.Key)).ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }

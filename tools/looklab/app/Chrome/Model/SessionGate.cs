@@ -14,6 +14,8 @@ namespace Magic600.Chrome;
 public interface ISessionHost
 {
     bool Open { get; }
+    // K2 P2: the engine revision that the open session was opened at: another one is another opening.
+    ulong Opening => 0;
     // Answers the keys on their way, so that the newest receipt is of the state the next command meets.
     void SettleKeys();
     // The same, for a caller that does nothing where it failed: why it did, or null.
@@ -162,7 +164,8 @@ public sealed class SessionGate
     public string? Run(string row, string? argument, UserEvent? asked, Func<string, string?, string?> unavailable)
     {
         // A key on its way may open another session. The row is for the one that the solver saw.
-        string? shown = Shown(), unread = host.Prepare();
+        ulong opening = host.Opening; string? shown = Shown(), unread = host.Prepare();
+        if (host.Opening != opening) return SessionRows.OtherSession;
         if (unavailable(row, argument) is { } reason) return reason;
         // The stop of a job and the recovery need no newest receipt.
         if (row is not (SessionRows.Stop or SessionRows.Reconnect) && unread != null) return unread;

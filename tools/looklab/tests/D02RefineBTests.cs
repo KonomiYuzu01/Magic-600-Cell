@@ -44,12 +44,13 @@ internal static partial class Program
         Sequence(reopened.Assign(graph, ids), new[] { 1, 2, 1 });
         Sequence(new ContactClasses().Assign(graph, ids), new[] { 2, 1, 2 });
 
-        string tint = RefineShell("project/D02/ShellTint.cs");
+        // K2 P2, P2-14: the folder is the open solve's, asked for at each opening (K2P2TheClassMemoryIsTheOpenSolves runs it).
+        string tint = RefineShell("project/D02/ShellTint.cs"), store = RefineShell("project/D02/SolveClasses.cs");
         string view = Read("app/Chrome/Ui/JumbleLegend.cs");
-        int load = tint.IndexOf("host.LoadClasses(File.ReadAllText(path))", StringComparison.Ordinal);
+        int load = tint.IndexOf("host.TakeClasses(_classes.Open(ShellAdapters.Lifecycle.Folder));", StringComparison.Ordinal);
         Check(load >= 0 && load < tint.IndexOf("        Bind();", StringComparison.Ordinal), "class memory loads before the first bind");
-        Check(tint.Contains("M600_SESSION_DIR") && tint.Contains("File.Move(path + \".part\", path, overwrite: true)")
-            && view.Contains("Settings.Set(JumbleTint.MemoryKey, ClassMemory.Save())"), "the class memory is kept with the session's view state");
+        Check(!tint.Contains("GetEnvironmentVariable") && !store.Contains("GetEnvironmentVariable") && store.Contains("File.Move(file + \".part\", file, overwrite: true)")
+            && view.Contains("Settings.Set(JumbleTint.MemoryKey, ClassMemory.Save())"), "the class memory is kept with the open solve");
     }
 
     private static void D02PieceInspectorShowsStableDomainId()

@@ -29,8 +29,18 @@ internal interface IServiceHost
 }
 
 /// <summary>One thing that would be lost when the window closes, by its name. SaveAs: the document that can be saved before, by
-/// its id. Copies: it is the field's refused text, which can be copied.</summary>
-internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false);
+/// its id. Copies: it is the field's refused text, which can be copied. Saved: the yes to the question loses nothing of it, since the
+/// session writes it into its log then.</summary>
+internal sealed record Loss(string Words, string? SaveAs = null, bool Copies = false, bool Saved = false)
+{
+    public const string Lost = "This would be lost:", Kept = "This would be saved:";
+    /// <summary>Whether it is a text of the solver's, and not a job, a preview or a setting of the window.</summary>
+    public bool Text => SaveAs != null || Copies || Saved;
+
+    /// <summary>The things of a question, each under the heading that says what the yes does with it.</summary>
+    public static IEnumerable<(string Heading, IReadOnlyList<Loss> Things)> Under(IReadOnlyList<Loss> things) =>
+        new[] { (Lost, false), (Kept, true) }.Select(part => (part.Item1, (IReadOnlyList<Loss>)things.Where(one => one.Saved == part.Item2).ToArray())).Where(part => part.Item2.Count > 0);
+}
 
 /// <summary>A file that is there, and that a Save As or an export did not write over: the solver is asked once, and only their yes
 /// sends the row again. Of: the document at the text that they saw or, for an export, the session. Format: the export's.</summary>
@@ -125,8 +135,8 @@ internal sealed class SessionServices
     private int _pause, _waits;
     // The document that a row opened, which comes into view once the session's documents are read.
     private HeldDocument? _wanted;
-    // The files that are there and that a row of this opening did not write over: the solver is asked about each once.
-    private readonly Queue<Replacing> _there = new();
+    // The files that are there and that a row of this opening did not write over, in the order of their questions (Asking).
+    private readonly List<Replacing> _there = new();
 
     public SessionServices(DocumentSet set, SessionFeed feed, IServiceHost host)
     {
@@ -155,6 +165,9 @@ internal sealed class SessionServices
 
     /// <summary>The open documents with text that is in no file, as the window shows them.</summary>
     public IReadOnlyList<HeldDocument> Unsaved => Set.Documents.Where(document => document.Dirty).Select(document => document.Held!).ToArray();
+
+    /// <summary>What the window calls a document.</summary>
+    public string Name(HeldDocument of) => Find(of.Id)?.Name ?? of.Id;
 
     /// <summary>The ids of the documents that came back from the last exit's log, and the files that keep what could not.</summary>
     public IReadOnlyList<string> Back { get; private set; } = Array.Empty<string>();
@@ -269,7 +282,27 @@ internal sealed class SessionServices
     public bool Asks => _there.Count > 0;
 
     /// <summary>The next file that the solver is asked about, once each, or null.</summary>
-    public Replacing? TakeQuestion() => _there.TryDequeue(out var file) ? file : null;
+    public Replacing? TakeQuestion()
+    {
+        var file = _there.FirstOrDefault();
+        _there.RemoveRange(0, file == null ? 0 : 1);
+        return file;
+    }
+
+    // The solver is asked about one document and one file once: a newer question takes the place of the one that waits, and with it
+    // the text that they saw last.
+    private void Asking(Replacing file)
+    {
+        var waits = _there.FindIndex(one => (one.Of.Id, one.File) == (file.Of.Id, file.File));
+        if (waits < 0)
+        {
+            _there.Add(file);
+        }
+        else
+        {
+            _there[waits] = file;
+        }
+    }
 
     /// <summary>The solver said yes: the row goes again, for the file, the text and the opening that they were asked about. Where the
     /// session has something else by now, the host does nothing.</summary>
@@ -342,6 +375,14 @@ internal sealed class SessionServices
         _changed = true;
     }
 
+    /// <summary>Asks the session for its documents, for a question that is about all of them.</summary>
+    public void Look()
+    {
+        _host.Prepare();
+        _unread = _opening != null;
+        Refresh(true);
+    }
+
     /// <summary>The solver leaves. The session writes itself with every unsaved document into its log, from where its next opening
     /// brings them back (app.exit), for exactly the unsaved documents that the window shows. What that does not keep, the
     /// field's refused text and the losses of the window's other parts are what the solver decides on. <paramref name="decided"/> is
@@ -375,7 +416,7 @@ internal sealed class SessionServices
                 words.Add($"The session was not saved: {did.Why ?? SessionFeed.OutcomeUnknown}");
                 if (ServiceAnswers.Unsaved(did.Call?.Answer) is { } now)
                 {
-                    losses.AddRange(now.Documents.Select(mark => Find(mark.Document) is { } document ? new Loss(document.Name, document.Id) : new Loss(mark.Document)));
+                    losses.AddRange(now.Documents.Select(mark => Find(mark.Document) is { } document ? new Loss(document.Name, document.Id, Saved: true) : new Loss(mark.Document, Saved: true)));
                     losses.AddRange(Rest(others));
                     return new Parting(words, losses, Mark(others), now);
                 }
@@ -480,9 +521,9 @@ internal sealed class SessionServices
             {
                 _awaited.Remove(awaited);
                 // The file came to be there after the export was admitted.
-                if (awaited is { Row: Export, File: { } file } && receipt is { Outcome: CommandOutcome.Refused, Code: ServiceAnswers.Confirm })
+                if (awaited is { Row: Export, File: { } file } && Meets(receipt))
                 {
-                    _there.Enqueue(new Replacing(Export, _session, file, awaited.Format));
+                    Asking(new Replacing(Export, _session, file, awaited.Format));
                 }
             }
         }
@@ -768,12 +809,16 @@ internal sealed class SessionServices
         var did = file.Row == Export
             ? Await(Export, new { history = SessionId, format = file.Format, destination = file.File }, asked, null, file.File, file.Format, false, Expect.Opening(file.Of.Opening, replace))
             : Saved(file.Of, Send(SaveAs, new { document = file.Of.Id, destination = file.File }, asked, Expect.Document(file.Of, replace)), SaveAs, file.File);
-        if (did.Said && ServiceAnswers.IsThere(did.Call?.Answer))
+        // The call itself says so, or the job that it started and that was over before it returned: the file came in between.
+        if (did.Said && (ServiceAnswers.IsThere(did.Call?.Answer) || did.Call is { Job: not null, Receipt: { } end } && Meets(end)))
         {
-            _there.Enqueue(file);
+            Asking(file);
         }
         return did;
     }
+
+    // Whether a job ended because the file that it was to write is there.
+    private static bool Meets(CommandReceipt end) => end is { Outcome: CommandOutcome.Refused, Code: ServiceAnswers.Confirm };
 
     // Whether a row's own receipt is of the document at the text that the window showed.
     private static bool Of(ToldRow? told, HeldDocument shown) => told != null && told.Of.Is(shown) && told.Of.Edit == shown.Edit && (shown.Kind == DocumentKind.Session || told.Of.Digest == shown.Digest);

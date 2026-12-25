@@ -133,6 +133,18 @@ internal static class ShellSession
         Refresh();
     }
 
+    /// <summary>K2 P2: whether the open solve is a practice copy. Every view carries the mark from the next drawn head on.
+    /// </summary>
+    internal static void Practice(bool on)
+    {
+        practice = on;
+        Refresh();
+    }
+
+    /// <summary>K2 P2: another solve is open. Its time starts from zero: the host keeps no elapsed time of a solve that it
+    /// opens again.</summary>
+    internal static void Restart() => timer.Restart(Now());
+
     public static void Marks(ViewFrame view)
     {
         foreach (ViewMark mark in PracticeMark.BorderMarks(practice, view.ViewName))

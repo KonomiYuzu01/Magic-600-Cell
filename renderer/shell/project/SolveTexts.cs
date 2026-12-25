@@ -29,8 +29,10 @@ internal sealed class SolveTexts : ISolveTexts
 
     public SolveReading Read()
     {
-        // The field's last change is the session's first.
+        // The field's last change is the session's first. Then the session says which texts it has: what the window knew before may
+        // leave one out.
         var refused = _services.Field.Held();
+        _services.Look();
         return new SolveReading(_services.Unsaved, _services.Back, _services.Kept, refused);
     }
 

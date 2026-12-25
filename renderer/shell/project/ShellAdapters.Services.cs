@@ -30,8 +30,18 @@ internal interface IServicesAdapter : IShellAdapter
 
     /// <summary>The one way out: whether the window may close now. It may once the session keeps every text and nothing else would
     /// be lost, or once the solver decided on exactly what the question named. Until then a question stands in the window, and
-    /// <paramref name="again"/> closes the window anew after that decision. Another close asks anew and decides nothing.</summary>
+    /// <paramref name="again"/> closes the window anew after that decision. Another close asks anew and decides nothing. A
+    /// measured run asks nobody (<see cref="ILifecycleAdapter.Passes"/>).</summary>
     bool Leaves(Action again);
+
+    /// <summary>A question of the lifecycle about a row that gives unsaved texts up (<see cref="SolveQuestion.Texts"/>), in the
+    /// sheet that a close asks in. <paramref name="yes"/> runs at the press of its yes, and <paramref name="left"/> once it is left
+    /// in any other way.</summary>
+    void Asks(SolveQuestion question, Action yes, Action left);
+
+    /// <summary>The window goes over to another solve. The question that stands is about the earlier one, and so is what the
+    /// solver decided on it.</summary>
+    void Switched();
 
     /// <summary>The main views the window draws now. Called when it changes and once at the start.</summary>
     void Views(bool global, bool local);
@@ -102,11 +112,15 @@ internal sealed class ServicesAdapter : IServicesAdapter
         Edits(_code);
         services.Said += (refused, words) =>
             seat.Frame.Say(refused == null ? words : $"{seat.Registry.Commands[refused].Label}: {RowWords.Plain(words)}", refused != null);
-        // P2's part, at the join of the two branches:
-        // ShellAdapters.Lifecycle.Texts(Solve);
+        ShellAdapters.Lifecycle.Texts(Solve);
     }
 
-    public void Detach() => (_seat, _gate, _services, Solve) = (null, null, null, null);
+    public void Detach()
+    {
+        (_seat, _gate, _losses, _services, Solve) = (null, null, null, null, null);
+        (_sheet, _decided) = (null, null);
+        ShellAdapters.Lifecycle.Texts(null);
+    }
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
@@ -173,18 +187,39 @@ internal sealed class ServicesAdapter : IServicesAdapter
         }
         var parting = services.Leave(UserEvent.Click("window close"), _losses!(), _decided);
         _decided = null;
-        if (parting.Goes)
+        if (parting.Goes || ShellAdapters.Lifecycle.Passes(parting))
         {
             return true;
         }
-        var saveAs = seat.Registry.Commands[SaveAsRow].Label;
-        Sheet(seat).Ask(QuestionSheet.Leave, parting.Losses.Count > 0 ? parting.Words.Append(QuestionSheet.Lost) : parting.Words, parting.Losses.Select(loss => new QuestionSheet.Row(loss.Words,
-            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)), new(QuestionSheet.LeaveWord, () =>
+        Ask(seat, QuestionSheet.Leave, parting.Words, parting.Losses, new(QuestionSheet.LeaveWord, () =>
         {
             _decided = parting;
             again();
         }));
         return false;
+    }
+
+    public void Asks(SolveQuestion question, Action yes, Action left)
+    {
+        if (_services is { } services && _seat is { } seat)
+        {
+            Ask(seat, question.Title, question.Lines, question.Texts.Select(text => new Loss(services.Name(text), text.Id)).ToArray(), new(question.Answers[0], yes), left);
+        }
+    }
+
+    public void Switched()
+    {
+        _decided = null;
+        _sheet?.Close();
+    }
+
+    // One question about what a yes would lose or save: each thing by its name under the heading that says which, with what the
+    // solver can do for it first.
+    private void Ask(AdapterSeat seat, string title, IReadOnlyList<string> words, IReadOnlyList<Loss> losses, QuestionSheet.Way yes, Action? left = null)
+    {
+        var saveAs = seat.Registry.Commands[SaveAsRow].Label;
+        Sheet(seat).Ask(title, words, Loss.Under(losses).SelectMany(part => part.Things.Select(loss => new QuestionSheet.Row(loss.Words,
+            loss.SaveAs is { } document ? new(saveAs, () => SaveAs(document)) : loss.Copies ? new(ScriptField.CopyLabel, Copy) : null)).Prepend(new(part.Heading, null))), yes, left);
 
         // The line asks for the path; the row's own answer says what became of it.
         void SaveAs(string document)
@@ -287,24 +322,26 @@ internal sealed class ServicesAdapter : IServicesAdapter
     }
 }
 
-/// <summary>One question to the solver, about a close of the window or about a file that is there: a sheet inside the window in the
-/// form of the consent sheet, with each thing by its name and what can be done for it beside it. Leaving the sheet answers no. The
-/// list of the things scrolls, so the two answers stay in view with any number of them.</summary>
+/// <summary>One question to the solver, about a close of the window, a switch of the solve or a file that is there: a sheet inside
+/// the window in the form of the consent sheet, with each thing by its name and what can be done for it beside it. Leaving the sheet
+/// answers no. The list of the things scrolls, so the two answers stay in view with any number of them.</summary>
 internal sealed partial class QuestionSheet : ChromeOverlay
 {
-    public const string Leave = "Close the window?", Lost = "This would be lost:", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
+    public const string Leave = "Close the window?", LeaveWord = "Close", Replace = "Replace the file?", ReplaceWord = "Replace", StayWord = "Cancel";
     private const float Share = .36f, Top = .18f;
 
     /// <summary>What a button of the sheet says and does.</summary>
     public sealed record Way(string Word, Action Does);
 
-    /// <summary>One thing that the question names, and what can be done for it.</summary>
+    /// <summary>One thing that the question names, and what can be done for it, or a heading over the next ones.</summary>
     public sealed record Row(string Words, Way? Way);
 
     private readonly VBoxContainer _column = new(), _rows = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly ScrollContainer _scroll = new() { FollowFocus = true, SizeFlagsVertical = SizeFlags.ExpandFill };
     private readonly HFlowContainer _answers = new() { Alignment = FlowContainer.AlignmentMode.End };
     private readonly Label _title = ChromeWidgets.Text("", "TitleLabel", true);
+    // What an end without the yes does.
+    private Action? _left;
 
     public QuestionSheet(Func<TokenSet> tokens) : base(tokens, Share, Top)
     {
@@ -319,10 +356,13 @@ internal sealed partial class QuestionSheet : ChromeOverlay
         Resized += Place;
         _rows.MinimumSizeChanged += Place;
         _column.MinimumSizeChanged += Place;
+        Closed += Left;
     }
 
-    public void Ask(string title, IEnumerable<string> words, IEnumerable<Row> rows, Way yes)
+    public void Ask(string title, IEnumerable<string> words, IEnumerable<Row> rows, Way yes, Action? left = null)
     {
+        // The question that still stands goes for this one.
+        Left();
         foreach (var child in _rows.GetChildren().Concat(_answers.GetChildren()))
         {
             child.GetParent().RemoveChild(child);
@@ -345,7 +385,8 @@ internal sealed partial class QuestionSheet : ChromeOverlay
         }
         var stay = Answer(new(StayWord, () => { }));
         _answers.AddChild(stay);
-        _answers.AddChild(Answer(yes));
+        _answers.AddChild(Answer(yes, true));
+        _left = left;
         Open();
         Place();
         _scroll.ScrollVertical = 0;
@@ -384,14 +425,22 @@ internal sealed partial class QuestionSheet : ChromeOverlay
         return line;
     }
 
+    private void Left()
+    {
+        var left = _left;
+        _left = null;
+        left?.Invoke();
+    }
+
     // Each answer ends the question first: what it does may ask another one.
-    private Button Answer(Way way)
+    private Button Answer(Way way, bool yes = false)
     {
         var button = ChromeWidgets.Tool(way.Word, way.Word);
         button.Name = "Answer" + way.Word.Replace(" ", "", StringComparison.Ordinal);
         button.FocusMode = FocusModeEnum.All;
         button.Pressed += () =>
         {
+            _left = yes ? null : _left;
             Close();
             way.Does();
         };
@@ -410,9 +459,13 @@ public partial class Shell
         _command = _answer = null;
         if (library.InvokeOn(_host, expect, row, args, out var job) != HostLibrary.Ok)
         {
-            return (false, 0, library.LastError(_host));
+            var why = library.LastError(_host);
+            FollowSolve();
+            return (false, 0, why);
         }
         _answer = library.Answer(_host);
+        // K2 P2: the host ends the keys on their way before it takes the row, and the row itself may open another solve.
+        FollowSolve();
         if (ServiceAnswers.IsStale(_answer))
         {
             return (false, 0, SessionGate.Changed);
