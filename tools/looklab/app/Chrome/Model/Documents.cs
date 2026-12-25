@@ -27,7 +27,8 @@ public static class CompileLampWords
 
 public sealed record LogGate(string Name, bool Passed, string Detail);
 public sealed record LogFacts(int Moves, string Time, string ModelIdentity, SolvingState Saved);
-public sealed record CompileResult(int Number, string Digest, IReadOnlyList<string> Problems, IReadOnlyList<LogGate> Gates, LogFacts? Facts)
+// State: the digest of the saved state that the host's check bound a log to (K2 P3); the sample compiler gives Facts instead.
+public sealed record CompileResult(int Number, string Digest, IReadOnlyList<string> Problems, IReadOnlyList<LogGate> Gates, LogFacts? Facts, string? State = null)
 {
     public bool Passed => Problems.Count == 0 && Gates.All(gate => gate.Passed);
 }
@@ -180,6 +181,22 @@ public enum OpenRoute { Activate, Read, List, Missing }
 // the problem has none, such as a log's failed gate).
 public sealed record DocumentFeedback(string Source, int Line, string Text);
 
+// K2 wiring package P3: an open document as the session's own store holds it (renderer/bridge/host/src/services.rs,
+// m6h_documents and m6h_document), and so what the window showed of it, which every call about it carries back (Expect).
+// File is the host's name of its file, or null while it was never saved; Text is null when its bytes are no text, and
+// Unreadable then says so. The digest and whether it is saved are the host's word. Opening is the session's, Number this
+// opening of the document, so one that takes its name later is another, and Edit the number of its text. The live session's
+// log has a file alone.
+public sealed record HeldDocument(string Id, DocumentKind Kind, string? File, string? Text, string Digest, bool Dirty)
+{
+    public string Opening { get; init; } = "";
+    public long Number { get; init; }
+    public long Edit { get; init; }
+    public string? Unreadable { get; init; }
+    // The same opening of the same document, at whatever text.
+    public bool Is(HeldDocument? other) => other != null && (Opening, Id, Number, Kind) == (other.Opening, other.Id, other.Number, other.Kind);
+}
+
 public sealed record DocumentSignature(IReadOnlyList<RailCell>? Ticks, CompileLamp? Lamp, bool Recording, string Tip);
 public sealed record DocumentProblem(string DocumentId, int Number, string Text, bool Dimmed);
 
@@ -200,6 +217,11 @@ public sealed class Document
     internal string? DiskDigest { get; set; }
     public bool ShowsDisk { get; internal set; }
     public string Shown => ShowsDisk && DiskText != null ? DiskText : Text;
+    // K2 P3: what the session's store last said of this document, or null for a document of a set with a store of its own.
+    internal HeldDocument? Held { get; set; }
+    // K2 P3: whether the session's recorder runs, as the session's tab and the lamp show it. The sample's always does.
+    public bool Records { get; internal set; } = true;
+    public const string NotRecording = "Recording is off";
 
     internal Document(string id, DocumentKind kind, string name)
     {
@@ -208,8 +230,8 @@ public sealed class Document
         Name = name;
     }
 
-    public string Digest => Hash(Encoding.UTF8.GetBytes(Text));
-    public bool Dirty => Kind != DocumentKind.Session && (SavedDigest == null ? Text.Length > 0 : SavedDigest != Digest);
+    public string Digest => Held?.Digest ?? Hash(Encoding.UTF8.GetBytes(Text));
+    public bool Dirty => Kind != DocumentKind.Session && (Held?.Dirty ?? (SavedDigest == null ? Text.Length > 0 : SavedDigest != Digest));
     private CompileResult? CurrentCompile => Compile is { } result && result.Digest == Digest ? result : null;
     private LogFacts? VerifiedFacts => Kind == DocumentKind.Log && CurrentCompile is { Passed: true } result ? result.Facts : null;
     public CompileLamp Lamp => CurrentCompile switch
@@ -218,21 +240,22 @@ public sealed class Document
         { Passed: true } => CompileLamp.Clean,
         _ => CompileLamp.Problems,
     };
-    public bool Verified => VerifiedFacts != null;
+    public bool Verified => VerifiedFacts != null || Kind == DocumentKind.Log && CurrentCompile is { Passed: true, State: not null };
     // What a passed check found of a log at the bytes it has now, or null (ADR-D03 D10: what an import takes).
     public LogFacts? Facts => VerifiedFacts;
     // Whether a named gate of the log's check passed at the bytes it has now (ADR-D03 D11: model_match alone).
     public bool Passes(string gate) => Kind == DocumentKind.Log && CurrentCompile is { } result && result.Gates.Any(g => g.Name == gate && g.Passed);
     public string? Binding => Verified ? "saved" : null;
-    public bool ReadOnly => Kind == DocumentKind.Log && !Verified;
+    public bool ReadOnly => Kind == DocumentKind.Log && !Verified || Held?.Unreadable != null;
     public string? Reason
     {
         get
         {
+            if (Held?.Unreadable is { } unreadable) return unreadable;
             if (Kind != DocumentKind.Log) return null;
             CompileResult? result = CurrentCompile;
             if (result == null) return "not compiled yet";
-            if (result.Passed && result.Facts != null) return null;
+            if (Verified) return null;
             return result.Gates.FirstOrDefault(gate => !gate.Passed)?.Detail ?? result.Problems.FirstOrDefault() ?? "no verified state";
         }
     }
@@ -240,7 +263,7 @@ public sealed class Document
     public DocumentSignature Signature(SolvingState? live, bool byId)
     {
         if (Kind == DocumentKind.Session)
-            return new DocumentSignature(live == null ? null : OrbitRailModel.Cells(live, byId), null, true, "recording");
+            return new DocumentSignature(live == null ? null : OrbitRailModel.Cells(live, byId), null, Records, Records ? "recording" : NotRecording);
 
         string DiskNote(string tip) => DiskText == null ? tip : tip + " · changed on disk since; both versions kept";
         if (VerifiedFacts is { } facts)
@@ -468,6 +491,43 @@ public sealed class DocumentSet
         return null;
     }
 
+    /// <summary>K2 P3: these are the open documents of the session's store, in its order, and no other is open. A document
+    /// that stays keeps its tab, its pin and its last compile; one that is gone closes, also where another has its name now.</summary>
+    public void Hold(IReadOnlyList<HeldDocument> held)
+    {
+        opened.RemoveAll(doc => doc.Kind != DocumentKind.Session && !held.Any(one => one.Is(doc.Held)));
+        if (!opened.Contains(Active)) Active = opened[^1];
+        foreach (HeldDocument one in held) Hold(one);
+    }
+
+    /// <summary>K2 P3: what the session's store says of one document now.</summary>
+    public void Hold(HeldDocument held)
+    {
+        if (Find(held.Id) is { } before && !held.Is(before.Held)) opened.Remove(before);
+        if (Find(held.Id) is not { } doc) opened.Add(doc = new Document(held.Id, held.Kind, held.Id));
+        doc.Held = held;
+        doc.Name = held.File is { } file ? Path.GetFileName(file)
+            : held.Id.StartsWith(UntitledPrefix, StringComparison.Ordinal) ? UntitledName(held.Id, held.Kind) : held.Id;
+        doc.Path = held.File;
+        doc.Text = held.Text ?? "";
+        if (held.File == null) doc.SavedDigest = null;
+        else if (!held.Dirty) doc.SavedDigest = held.Digest;
+        if (!opened.Contains(Active)) Active = doc;
+    }
+
+    /// <summary>K2 P3: the session's recorder started or stopped.</summary>
+    public void Record(bool on) => opened[0].Records = on;
+
+    /// <summary>K2 P3: takes the host's compile of a document at the text that it was asked for. Null when that document is
+    /// closed, also where another has its name now, or has another text, though of the same bytes: the answer is then
+    /// dropped.</summary>
+    public Document? Compiled(HeldDocument asked, IReadOnlyList<string> problems, IReadOnlyList<LogGate> gates, string? state)
+    {
+        if (Find(asked.Id) is not { } doc || !asked.Is(doc.Held) || doc.Held!.Edit != asked.Edit) return null;
+        doc.Compile = new CompileResult(++compileNumber, asked.Digest, problems, gates, null, state);
+        return doc;
+    }
+
     public IReadOnlyList<DocumentProblem> Problems()
     {
         var rows = new List<DocumentProblem>();
@@ -563,7 +623,7 @@ public sealed class DocumentSet
 
     public string? Unavailable(string command, string? argument) => Unavailable(Active, command, argument);
 
-    private string? Unavailable(Document doc, string command, string? argument) => command switch
+    internal string? Unavailable(Document doc, string command, string? argument) => command switch
     {
         NewRow when argument is not ("log" or "script") => "choose log or script",
         SaveRow or SaveAsRow when doc.Kind == DocumentKind.Session => "the session is saved at exit without a prompt",

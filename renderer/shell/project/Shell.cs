@@ -37,7 +37,9 @@ namespace Magic600.Shell;
 /// M600_SESSION_DIR (a new folder) and M600_TWIST_MENU (the twist menu's record file) are set as well, the host opens
 /// a session there, every key with a W3C code goes through its input router (<see cref="KeyChord"/>), a committed
 /// twist is adopted and shown, <see cref="EventLog"/> writes a key row per measured press, and the close runs the
-/// session's correctness control. C9 U3 (a draft): with the event log, the run row names the core's swap chain, and
+/// session's correctness control. K2 P2: such a run sets M600_MEASURED as well and keeps that session. In any other window
+/// the solver makes and resumes solves, and M600_SESSION_DIR names at most the one that is resumed first
+/// (<see cref="SessionLifecycle"/>). C9 U3 (a draft): with the event log, the run row names the core's swap chain, and
 /// every Godot frame that follows a submitted 3D frame gets a ui_frame row (<see cref="EventLog"/> says when its times
 /// are read). C9 U8 (a draft): the run row names the window and the puzzle (M600_PUZZLE; Jumble on runs only with a
 /// session, which the host opens in the jumbled puzzle), and when M600_LX4 is 1 the shell creates LX-4's module
@@ -125,7 +127,8 @@ public partial class Shell : Control
     /// <summary>The frame (A5): the chrome library over the window. Null unless M600_CHROME is 1.</summary>
     private ShellChrome? _chrome;
     private bool _contextMenuPress;
-    /// <summary>True while the context menu holds the pointer: Turn and ViewAt then answer nothing.</summary>
+    /// <summary>True while the context menu or a solve's question holds the pointer: Turn and ViewAt then answer nothing.
+    /// </summary>
     private bool _menuPointer;
     /// <summary>The window rectangle the core's surface has, the one the frame's opening asks for, and for how many
     /// process steps it has asked for it.</summary>
@@ -180,7 +183,9 @@ public partial class Shell : Control
         {
             Open(core, host, assets);
             // D02-CU-01: a close of the window runs the session's correctness control off this thread (BeginClose).
-            if (ControlOnClose)
+            // K2 P2 and P3: with the session's lifecycle or its services every close goes there, the one way out: a solve can open
+            // later, and what would be lost is asked about first.
+            if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null || ShellAdapters.Services.Missing is null)
             {
                 GetTree().AutoAcceptQuit = false;
             }
@@ -188,9 +193,34 @@ public partial class Shell : Control
         catch (Exception error)
         {
             GD.PushError($"the core did not open: {error.Message}");
-            CloseCore();
+            // K2 P2: a session may be open already. What it would lose is asked about before the host goes, as at every end.
+            // Before the frame stands nothing was typed, and what the last exit kept is in the session's log still.
+            if (!ShellAdapters.Services.Leaves(BeginClose))
+            {
+                GetTree().AutoAcceptQuit = false;
+            }
+            else
+            {
+                CloseCore();
+            }
         }
         OpenChrome();
+        NoteSolve();
+    }
+
+    /// <summary>K2 P2: the solve that the window's start named opens with the frame, and the run's logs take its opening and
+    /// its puzzle from the host, not from the options. A solve that was refused leaves no opening in them.</summary>
+    private void NoteSolve()
+    {
+        if (!_session || !ShellAdapters.Lifecycle.Durable || _hostLibrary is not { } library)
+        {
+            return;
+        }
+        _startup?.SessionOpened(EventLog.Now());
+        if (_log is { } log && library.StateDigest(_host) == HostLibrary.Ok)
+        {
+            log.Opened(EventLog.Puzzles[Magic600.Chrome.JumbleFeed.Read(library.Answer(_host), (long)_openRevision).Mode ? 1 : 0]);
+        }
     }
 
     /// <summary>
@@ -476,6 +506,7 @@ public partial class Shell : Control
             Require(hostLibrary, "m6h_open_session", opened);
             _startup?.SessionOpened(EventLog.Now());
             _session = true;
+            _log?.Opened(puzzle);
         }
         var runtime = System.Environment.GetEnvironmentVariable("M600_RUNTIME");
         if (!string.IsNullOrEmpty(runtime))
@@ -559,6 +590,17 @@ public partial class Shell : Control
             }
             return;
         }
+        // K2 P3: a text that the session refused is not left behind by a key that goes back in the history, where another
+        // session may open, or by a macro's key.
+        if ((Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Undo, chord) || Magic600.Chrome.SessionRows.HostBinds(Magic600.Chrome.SessionRows.Redo, chord)
+            || chord == Editor.EditorPanel.Key) && ShellAdapters.Services.Held() is { } held)
+        {
+            if (!key.Echo)
+            {
+                _chrome?.Frame.Say(held, true);
+            }
+            return;
+        }
         // Brief SF2: the key goes to the host's ordered key queue and the frame thread keeps drawing; its commit, the
         // journal write and the digests run on the host's key worker. A twist key arms its certified row (ADR-D02 B18
         // rest), which the worker reads just before the key, at the head the key will twist. Nothing of the key shows
@@ -574,12 +616,14 @@ public partial class Shell : Control
         if (code != HostLibrary.Ok)
         {
             GD.PushWarning($"m6h_key_post_as {chord}: {code}: {library.LastError(_host)}");
+            FollowSolve();
             return;
         }
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.
         staticMotion |= !D02.ShellMotion.Sweeps;
         _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now());
         D02.ShellMotion.KeyPosted(staticMotion);
+        FollowSolve();
     }
 
     /// <summary>Brief SF2: applies every commit answer that is ready, in press order; then the host hands the keys still
@@ -591,8 +635,11 @@ public partial class Shell : Control
             if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)
             {
                 GD.PushWarning($"m6h_key_poll: {library.LastError(_host)}");
+                FollowSolve();
                 return;
             }
+            // K2 P2: the key may have opened another solve. Its keys are forgotten then, this one among them.
+            FollowSolve();
             if (answer.Ticket == 0) break;
             Answered(library, answer);
         }
@@ -689,6 +736,7 @@ public partial class Shell : Control
     /// <summary>Echoes and logs each key press (not a repeat) and mouse click (not the wheel) the window receives.</summary>
     public override void _Input(InputEvent @event)
     {
+        FollowSolve();
         _chrome?.SawInput(@event);
         if (@event is InputEventKey previewKey && _editor?.TextFocused != true && _chrome?.TakePreviewKey(previewKey) == true)
         {
@@ -696,11 +744,14 @@ public partial class Shell : Control
             return;
         }
         var qpc = EventLog.Now();
-        bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay;
+        // K2 P2: the question about a solve holds the pointer as the menu does, so its buttons pick nothing under them.
+        bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet or QuestionSheet;
         bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;
         // A click that closes the menu on press belongs to the menu through release as well.
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
             _contextMenuPress = contextMenuOpen && left.Pressed;
+        // K2 P2: until the open solve is drawn, the pointer is on the picture of the earlier one and picks nothing there.
+        menuPointer |= !OfOpenSolve(@event);
         FollowGripInput(@event, menuPointer);
         // ADR-D03 D18 (ADR-D01.58; D03-E-07): a left press on a sticker of the selected piece carries that sticker's
         // typed reference out of the view. The camera and the pan take no part in that press, and its release is the
@@ -1258,7 +1309,7 @@ public partial class Shell : Control
         if (!D02.ShellJumble.On || !D02.ShellLocal.Plan.Jumble || !_session || _hostLibrary is not { } library || _chrome == null) return;
         var places = _chrome.Sample?.Places ?? Magic600.Chrome.CorePlaces.Load(System.Environment.GetEnvironmentVariable("M600_ASSETS")!);
         _globalShape ??= D02.ShellShape.Read(D02.ShellShape.OpeningPath());
-        D02.ShellGrip.Connect(library, _host, places, () => _adoptedRevision, CanClickGrip, () => GripPanes(places));
+        D02.ShellGrip.Connect(library, _host, places, () => _adoptedRevision, CanClickGrip, () => GripPanes(places), FollowSolve);
     }
 
     private IEnumerable<D02.ShellGrip.GripPane> GripPanes(Magic600.Chrome.CorePlaces places)
@@ -1315,6 +1366,7 @@ public partial class Shell : Control
             _nodesAtShell = Count(Performance.Monitor.ObjectNodeCount);
             _objectsAtShell = Count(Performance.Monitor.ObjectCount);
         }
+        FollowSolve();
         FollowFocus();
         if (_host == IntPtr.Zero || _hostLibrary is not { } library || _surface is not { } surface)
         {
@@ -1330,6 +1382,7 @@ public partial class Shell : Control
         Note(Mark.Keys);
         var global = _chrome is { } framed ? framed.Opening() : new Rect2I(Vector2I.Zero, DisplayServer.WindowGetSize());
         repairPreview?.Tick();
+        FollowSolve();
         var (area, layout) = Openings(global);
         (area, layout) = PreviewOpenings(global, area, layout);
         _steady = area == _wanted ? _steady + 1 : 0;
@@ -1442,7 +1495,8 @@ public partial class Shell : Control
         if (D02.ShellJumble.On && _session)
         {
             D02.ShellStyle.Apply(library, _host, _adoptedRevision, _boundRevision);
-            D02.ShellStatus.Apply(library, _host, _adoptedRevision);
+            // K2 P2: the marks of the open solve go to its own picture, not to the earlier one's that still stands.
+            D02.ShellStatus.Apply(library, _host, Drawn ? _adoptedRevision : 0);
         }
         // ADR-D01.52 and .49/.5: the sticker colours and the scene look, sent again until the host takes them.
         if (D02.ShellJumble.On)
@@ -1465,8 +1519,10 @@ public partial class Shell : Control
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
             _adoptedRevision = frame.EngineRevision;
+            _picture.Submitted(frame.EngineRevision, frame.PublicationRevision);
             _chrome?.Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);
             repairPreview?.Follow();
+            FollowSolve();
             D02.ShellTurn.Framed(frame.EngineRevision);
             D02.ShellStatus.Framed(frame);
             // ADR-D02 B17: the clicks and hovers of this step ask the ID pass on the frame just submitted.
@@ -1531,10 +1587,18 @@ public partial class Shell : Control
         Note(Mark.Shown);
         // ADR-D02 B5: at each newly adopted revision, the sample state whose digests equal the head's binds. It follows
         // the revision a submitted frame drew, not the one confirmed on screen: a window behind the owner's presents
-        // nothing, and the facts must still follow the session (checkpoint C1).
+        // nothing, and the facts must still follow the session (checkpoint C1). K2 P2: a frame of the solve that was left
+        // binds nothing for the one that is open.
+        if (Drawn)
         if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)
         {
-            _boundRevision = _adoptedRevision;
+            // K2 P2: the first head after a switch of the solve. The frame may have opened with no session to grip in.
+            if (_boundRevision is null && ShellAdapters.Lifecycle.Durable)
+            {
+                WireGrip();
+            }
+            // The grip's report ends the keys on their way: after one that opened another solve this head is not its.
+            _boundRevision = Drawn ? _adoptedRevision : null;
             var asking = EventLog.Now();
             string? digests = library.StateDigest(_host) == HostLibrary.Ok ? library.Answer(_host) : null;
             // StateDigest reads the engine head. A queued key may have advanced it past the just-adopted frame.
@@ -1557,6 +1621,13 @@ public partial class Shell : Control
                 if (read)
                 {
                     D02.ShellJumble.Bind(digests!, (long)_adoptedRevision);
+                    // K2 P2: a solve of the other puzzle is open, or this one changed its puzzle: Local, the pick keys and
+                    // the grip follow the head's. Sample data stays on the puzzle it was started with.
+                    if (!ShellChrome.SampleOn && D02.ShellLocal.Runs(D02.ShellJumble.Feed.State.Mode))
+                    {
+                        D02.ShellGrip.Drop();
+                        WireGrip();
+                    }
                 }
                 else
                 {
@@ -1718,7 +1789,8 @@ public partial class Shell : Control
     /// Drains posted keys before close. The measurement logs require the session's correctness control; otherwise
     /// CloseCore releases the session with the host. D02-CU-01: a close of the window has run the control on a worker
     /// already (<see cref="BeginClose"/>); a quit the shell itself asks for (a script's end, d02-quit, the first correct
-    /// frame of a cold start) still runs it here, on this thread.
+    /// frame of a cold start) still runs it here, on this thread. K2 P2: those are a test's own flags. Every other quit has
+    /// asked about unsaved text by now, since nothing here can ask any more.
     /// </summary>
     private void CloseSession()
     {
@@ -1726,17 +1798,28 @@ public partial class Shell : Control
         {
             return;
         }
-        // Brief SF2: every posted key is committed and answered before the session closes.
-        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
-        PollKeys(library);
+        try
+        {
+            EndKeys(library);
+        }
+        catch (Exception error)
+        {
+            // The tree is on its way out: what the window cannot follow any more must not keep the session from its close.
+            GD.PushError($"the keys' end was not followed: {error.Message}");
+        }
         ShellAdapters.Each(adapter => (adapter as ILifecycleAdapter)?.Closing(library, _host));
         _session = false;
         if (_log is null && _startup is null) return;
         var code = library.CloseSession(_host, _shownRevision, out var pass);
         if (code != HostLibrary.Ok)
         {
-            GD.PushError($"m6h_close_session: {code}: {library.LastError(_host)}");
+            var error = library.LastError(_host);
+            GD.PushError($"m6h_close_session: {code}: {error}");
             pass = false;
+            if (ShellAdapters.Lifecycle.Abandons(code == HostLibrary.SessionRefused, error))
+            {
+                GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);
+            }
         }
         else
         {
@@ -1748,8 +1831,23 @@ public partial class Shell : Control
         }
     }
 
-    /// <summary>D02-CU-01: whether a close runs the session's correctness control (the measurement logs ask for it).</summary>
-    private bool ControlOnClose => _session && _hostLibrary is not null && (_log is not null || _startup is not null);
+    /// <summary>Brief SF2: every posted key is committed and answered before the session closes. K2 P2: one of them may have opened
+    /// another solve, and that one is closed.</summary>
+    private void EndKeys(HostLibrary library)
+    {
+        if (!_session)
+        {
+            return;
+        }
+        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
+        FollowSolve();
+        PollKeys(library);
+    }
+
+    /// <summary>D02-CU-01: whether a close runs the session's correctness control (the measurement logs ask for it). K2 P2: the
+    /// close of a solve in its own folder always does.</summary>
+    private bool ControlOnClose => _session && _hostLibrary is not null &&
+        (_log is not null || _startup is not null || ShellAdapters.Lifecycle.Durable);
 
     /// <summary>D02-CU-01: set once the window's close has begun; the main thread then leaves the host alone.</summary>
     private bool _closeBegun;
@@ -1778,16 +1876,26 @@ public partial class Shell : Control
         {
             return;
         }
-        _closeBegun = true;
-        if (!_session || _hostLibrary is not { } library)
+        // K2 P2: the keys on their way end first, since one may open another solve: the question, the texts and the close are
+        // about the one that is open then.
+        if (ShellAdapters.Lifecycle.Durable)
         {
-            GetTree().Quit();
+            if (_hostLibrary is { } durable) EndKeys(durable);
+        }
+        // K2 P3: the window stays until the session keeps every text, or the solver decided on what would be lost.
+        if (!ShellAdapters.Services.Leaves(BeginClose))
+        {
+            return;
+        }
+        _closeBegun = true;
+        // Without a control to run, the quit closes the session (CloseSession).
+        if (!ControlOnClose || _hostLibrary is not { } library)
+        {
+            GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);
             return;
         }
         HideWindow();
-        // Brief SF2: every posted key is committed and answered before the session closes.
-        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
-        PollKeys(library);
+        EndKeys(library);
         ShellAdapters.Each(adapter => (adapter as ILifecycleAdapter)?.Closing(library, _host));
         _session = false;
         ProcessMode = ProcessModeEnum.Disabled;
@@ -1831,6 +1939,10 @@ public partial class Shell : Control
             {
                 _startup?.FirstCorrectFrame(first.FrameId, first.DisplayQpc, closed.Code == HostLibrary.Ok && closed.Pass);
             }
+            if (TellClose(closed))
+            {
+                return;
+            }
         }
         else
         {
@@ -1844,6 +1956,51 @@ public partial class Shell : Control
             _log = null;
             System.Environment.Exit(3);
         }
+        GetTree().Quit(ShellAdapters.Lifecycle.ExitCode);
+    }
+
+    /// <summary>K2 P2: a solve that did not close whole, or whose end is unknown, is told before the window goes, and so is a
+    /// session that the host refused to close. The window comes back with the lifecycle's sheet, and the solver's answer
+    /// quits. A session that the host kept open runs on behind the sheet. A measured run is not told: it ends.</summary>
+    private bool TellClose(ClosedSession closed)
+    {
+        var stays = closed.Code == HostLibrary.SessionRefused;
+        try
+        {
+            if (!ShellAdapters.Lifecycle.Tells(closed.Code == HostLibrary.Ok, stays, closed.Error, closed.Check, QuitNow))
+            {
+                return false;
+            }
+        }
+        catch (Exception error)
+        {
+            // The window is hidden: a sheet that cannot open must not keep the process. A session that the host kept open
+            // keeps the window all the same, since its unsaved text would go with the quit.
+            GD.PushError($"the close was not told: {error.Message}");
+            if (!stays)
+            {
+                return false;
+            }
+        }
+        _closing = null;
+        _closeBegun = false;
+        _session = stays;
+        ProcessMode = ProcessModeEnum.Inherit;
+        var window = (IntPtr)DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle);
+        if (window != IntPtr.Zero)
+        {
+            if (_modules.Count > 0)
+            {
+                WindowHook.Install(window, _modules);
+            }
+            ShowWindow(window, 5);
+        }
+        return true;
+    }
+
+    private void QuitNow()
+    {
+        _session = false;
         GetTree().Quit();
     }
 
@@ -1916,11 +2073,10 @@ public partial class Shell : Control
         _startup = null;
         _log?.Dispose();
         _log = null;
-        if (_attached)
-        {
-            _attached = false;
-            ShellAdapters.Each(adapter => adapter.Detach());
-        }
+        // K2 P2: on every teardown. A start that failed after the lifecycle began has not attached it yet, and the frame that
+        // opens next must not find the host it began with.
+        _attached = false;
+        ShellAdapters.Each(adapter => adapter.Detach());
         if (_host != IntPtr.Zero && _hostLibrary is { } library)
         {
             library.Destroy(_host);

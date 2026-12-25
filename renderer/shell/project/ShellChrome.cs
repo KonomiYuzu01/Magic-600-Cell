@@ -51,6 +51,8 @@ public sealed class ShellChrome
     /// <summary>K2 P1: the one question whether a row can run now: the reason why not in plain words, or null. Keys, the
     /// palette, the radial menus, the docks and the bars all ask it.</summary>
     internal Func<string, string?, string?> Why => _unavailable;
+    /// <summary>K2 P2: <see cref="Why"/> for rows that hold no window, as <see cref="Run"/> is.</summary>
+    internal static Func<string, string?, string?>? WhyNot { get; private set; }
     /// <summary>K2 P1: runs a row as <see cref="Run"/> does, with the solver's action behind it. Run has none (a script's
     /// step), and a row that changes the session is then refused.</summary>
     internal Action<string, string?, UserEvent?> RunAsked { get; }
@@ -480,6 +482,12 @@ public sealed class ShellChrome
             if (command != KeyMapModel.StopRow) _stopArm?.Disarm();
             // ADR-D03 B8 (ADR-D03.29): a changed strip cell keeps its edge until the next command, whichever row that is.
             _strip?.Settle();
+            // K2 P2: a key that was on its way has opened another solve, and this row was asked for in the one before it.
+            if (turns?.FollowSolve() == true)
+            {
+                frame.Say($"{registry.Commands[command].Label}: {SessionRows.OtherSession}", true);
+                return;
+            }
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
@@ -593,9 +601,13 @@ public sealed class ShellChrome
                 // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
                 case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
+            // K2 P2: whichever call of the host the row made, the keys on their way may have ended with it.
+            turns?.FollowSolve();
             // K2 P1: a call that went to the session is echoed from its receipt, so one that still runs is not echoed yet; any
             // other by its handler's result. The receipt of a key that was on its way says nothing of this call.
             if (sample == null && Sent() != sentBefore) return;
+            // K2 P2: a switch of the solve is echoed from its opening receipt, and a question that it asks first is no run.
+            if (ShellAdapters.Owner(command, argument) is ILifecycleAdapter) return;
             if (!script && !CallResult.Refused(saidBefore, (frame.Said, frame.Message, frame.MessageWarns))) Echo(command, argument);
         }
         // The console's echo of a call the window carried out itself: the sample's console, or the session's.
@@ -704,6 +716,7 @@ public sealed class ShellChrome
         }
         AttachFeed(history, Execute, live && sample == null, keyMap);
         Run = Execute;
+        WhyNot = Why;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
         if (ShellResearch.Pane is { } researchPane)
         {
@@ -934,6 +947,22 @@ public sealed class ShellChrome
                 if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
                 if (keyMap != null && pickKeys)
                     foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                // K2 P2: the head shows the other puzzle now. The pick keys, their names in the key map and Local's sections
+                // are what a window started on that puzzle has.
+                void FollowPuzzle()
+                {
+                    bool picks = !ShellLocal.Plan.Jumble;
+                    host.ShowPicks(picks);
+                    if (keyMap != null)
+                        foreach (var layer in FocusLayers.Layers)
+                        {
+                            if (picks) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
+                            else keyMap.Host.Remove(PickLayer.KeyOf(layer.Id));
+                        }
+                    host.SetDrawnWithoutCap(live && picks);
+                }
+                ShellLocal.PuzzleChanged += FollowPuzzle;
+                frame.TreeExiting += () => ShellLocal.PuzzleChanged -= FollowPuzzle;
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
@@ -1052,6 +1081,9 @@ public sealed class ShellChrome
         Feed.Said += (line, warns) => { if (GodotObject.IsInstanceValid(frame)) frame.Say(line, warns); };
         // The marks follow at the end of the step (Shown), or with the history's own change, whichever is first.
         Feed.PictureChanged += () => _pictureStale = true;
+        // K2 P2: what they say is of the open solve, so they follow its opening and its end too.
+        Feed.Closed += () => _pictureStale = true;
+        Feed.Received += receipt => _pictureStale |= receipt.Opens;
         frame.PressMarks.Add(RecoveryGlyph);
         frame.MarkPressed += (_, mark) => { if (mark.Glyph == RecoveryGlyph) execute(SessionRows.Reconnect, null); };
         (bool Undo, bool Redo)? offered = null;
@@ -1105,7 +1137,7 @@ public sealed class ShellChrome
         bool session = _linesSaid.Session;
         if (_live)
             Frame.Global.SetStatus(null, ViewLines.Gestures(ShellJumble.On, session, true),
-                ViewValues.Join("revision " + _shown.ToString(CultureInfo.InvariantCulture), ViewLines.Zoom(HostLibrary.View)));
+                ViewValues.Join(Revision is { } shown ? "revision " + shown.ToString(CultureInfo.InvariantCulture) : null, ViewLines.Zoom(HostLibrary.View)));
         else
             Frame.Global.SetStatus("not drawn", Array.Empty<ViewGesture>(), null);
         if (Frame.LocalDrawn)
@@ -1127,6 +1159,10 @@ public sealed class ShellChrome
         DescribeViewLines();
     }
 
+    // K2 P2: the revision on the screen, where it is one of the open solve's: a window without a solve, and one whose picture is
+    // still the earlier solve's, say none.
+    private ulong? Revision => Feed.Shows(_shown);
+
     private void Describe()
     {
         if (!GodotObject.IsInstanceValid(Frame))
@@ -1134,22 +1170,22 @@ public sealed class ShellChrome
             return;
         }
         _pictureStale = false;
-        _revision.Set("r " + _shown.ToString("0000", CultureInfo.InvariantCulture));
+        _revision.Set(Revision is { } shown ? "r " + shown.ToString("0000", CultureInfo.InvariantCulture) : "");
         _position.Show(HistoryReadouts.Position(Moves));
-        ShellSession.Describe(_live && _shown <= int.MaxValue ? (int)_shown : null);
+        ShellSession.Describe(Revision is { } known && known <= int.MaxValue ? (int)known : null);
         Frame.Global.ClearMarks();
         // K2 P1: a picture that awaits recovery is the last confirmed one, not the committed state's, and its mark says so;
-        // so does the mark of one that no presented frame has shown yet.
-        bool awaits = _live && Feed.Picture == PictureState.AwaitingRecovery;
+        // so does the mark of one that no presented frame has shown yet. K2 P2: without an open solve there is no committed state.
+        bool awaits = Feed.Marked == PictureState.AwaitingRecovery;
         if (awaits)
         {
             Frame.Global.AddMark(RecoveryGlyph, "awaiting recovery", "severity.warning", Feed.RecoveryWords);
         }
-        else if (_live && Feed.Picture == PictureState.Pending)
+        else if (Feed.Marked == PictureState.Pending)
         {
             Frame.Global.AddMark("mark.pending", "pending", "state.pending", "This view does not show the committed state yet.");
         }
-        else if (_live)
+        else if (Feed.Marked == PictureState.Current)
         {
             Frame.Global.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
         }

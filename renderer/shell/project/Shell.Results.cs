@@ -21,6 +21,9 @@ public partial class Shell : ISessionHost
     /// <summary>What the solver is told once the frame stands, when the lifecycle's session did not open.</summary>
     private string? _startWords;
     private bool _attached;
+    private readonly SolvePicture _picture = new();
+    // The command that the last call of a row answered with.
+    private string? _command;
 
     private static double Seconds() => Time.GetTicksMsec() / 1000.0;
 
@@ -29,6 +32,17 @@ public partial class Shell : ISessionHost
     /// <summary>Whether a posted key waits for its answer: the newest receipt is then older than the state a next command
     /// meets.</summary>
     internal bool KeysWaiting => _posted.Count > 0;
+    /// <summary>K2 P2: whether the last frame drew the open solve, and not the one that was open before it. A run of the
+    /// environment's session has one session from its start to its end.</summary>
+    private bool Drawn => _session && (!ShellAdapters.Lifecycle.Durable || _picture.Of(_openRevision));
+    /// <summary>K2 P2: whether an event of the pointer is on the open solve's picture. A key goes to the solve, not to its
+    /// picture.</summary>
+    private bool OfOpenSolve(InputEvent input) => !ShellAdapters.Lifecycle.Durable || input switch
+    {
+        InputEventMouseButton button => _picture.Takes((long)button.ButtonIndex, button.Pressed, _openRevision),
+        InputEventMouse => _picture.Of(_openRevision),
+        _ => true,
+    };
     /// <summary>The one way of a row to the session, once the frame stands.</summary>
     internal SessionGate? Gate { get; private set; }
 
@@ -36,6 +50,8 @@ public partial class Shell : ISessionHost
     private void AttachResults(ShellChrome chrome)
     {
         Gate = new SessionGate(chrome.Registry, chrome.Feed, this);
+        // K2 P3: a text that the session refused is not left behind, and the documents' rows go through this gate.
+        ShellAdapters.Services.Follows(Gate, Losses);
         chrome.Feed.Jobs.ViewEnd = ViewEnded;
         TakeReceipts();
         if (_startWords is { } words)
@@ -45,28 +61,57 @@ public partial class Shell : ISessionHost
         }
         var seat = new AdapterSeat(chrome.Frame, chrome.Registry, chrome.Feed, _hostLibrary, _host, chrome.Why,
             chrome.RunAsked, Gate.Send, Switched);
+        seat = seat with { Prepare = ((ISessionHost)this).Prepare };
         _attached = true;
         ShellAdapters.Each(adapter => adapter.Attach(seat));
     }
 
+    /// <summary>K2 P2: the shell's one switch point. An undo of session.new, by a key, leaves the open solve in the host alone:
+    /// this asks the host's receipts which one it has installed, and where that is another one the whole change is made before
+    /// it returns true (<see cref="ILifecycleAdapter.Follows"/>, <see cref="Switched"/>). It runs first in every frame and for
+    /// every input, and directly after each call that ends the keys on their way. It waits for no key and ends none.</summary>
+    internal bool FollowSolve()
+    {
+        // The window has no solve because this one did not read: it is asked for again, whether a session is open here or not.
+        if (ShellAdapters.Lifecycle.Unread is not null)
+        {
+            return ShellAdapters.Lifecycle.Follows(null);
+        }
+        if (!_session || !ShellAdapters.Lifecycle.Durable || _hostLibrary is not { } library || _chrome?.Feed is not { } feed)
+        {
+            return false;
+        }
+        return library.Receipts(_host, feed.Latest, out var latest) == HostLibrary.Ok && latest != feed.Latest
+            && ShellAdapters.Lifecycle.Follows(library.Answer(_host));
+    }
+
     /// <summary>Reads the receipts the chrome has not seen. Where the newest one's picture is follows from the frames: one that
-    /// shows its revision and was presented (<see cref="Confirmed"/>), or none at all (<see cref="FollowRecovery"/>).</summary>
-    internal void TakeReceipts()
+    /// shows its revision and was presented (<see cref="Confirmed"/>), or none at all (<see cref="FollowRecovery"/>). The answer
+    /// is why the host did not give them, or null.</summary>
+    internal string? TakeReceipts()
     {
         if (!_session || _hostLibrary is not { } library || _chrome?.Feed is not { } feed)
         {
-            return;
+            return null;
         }
         if (library.Receipts(_host, feed.Latest, out var latest) != HostLibrary.Ok)
         {
-            GD.PushWarning($"m6h_receipts: {library.LastError(_host)}");
-            return;
+            var why = library.LastError(_host);
+            GD.PushWarning($"m6h_receipts: {why}");
+            return why;
         }
         if (latest == feed.Latest)
         {
-            return;
+            return null;
         }
-        foreach (var receipt in feed.Take(library.Answer(_host)))
+        var answer = library.Answer(_host);
+        // K2 P2: the change to another solve reads these itself, so none of them is taken for the solve that was left. Those of
+        // a solve that the window could not read stay with the host, its opening too, until the window has it.
+        if (ShellAdapters.Lifecycle.Follows(answer) || ShellAdapters.Lifecycle.Unread is not null)
+        {
+            return null;
+        }
+        foreach (var receipt in feed.Take(answer))
         {
             // The first frame of a new state draws with its slice and status bytes, whatever sent the command (LF1).
             if (receipt.Moved && receipt.Outcome == CommandOutcome.Committed && receipt.Source != "session")
@@ -74,6 +119,7 @@ public partial class Shell : ISessionHost
                 D02.ShellStyle.Committed(receipt.EngineRevision);
             }
         }
+        return null;
     }
 
     private void FollowJobs(HostLibrary library)
@@ -118,12 +164,27 @@ public partial class Shell : ISessionHost
 
     // What the gate asks of the host (SessionGate has the rules).
     bool ISessionHost.Open => _session && _hostLibrary is not null;
+    ulong ISessionHost.Opening => _openRevision;
 
     (bool Taken, ulong Job, string? Why) ISessionHost.Invoke(string row, string args)
     {
         var library = _hostLibrary!;
-        return library.Invoke(_host, row, args, out var job) == HostLibrary.Ok ? (true, job, null) : (false, 0, library.LastError(_host));
+        // K2 P2: the host ends the keys on their way before it takes the row, so they end here first: after one that opened
+        // another solve, the row is not that one's.
+        var opened = _openRevision;
+        ((ISessionHost)this).SettleKeys();
+        if (_openRevision != opened)
+        {
+            return (false, 0, SessionRows.OtherSession);
+        }
+        var taken = library.Invoke(_host, row, args, out var job) == HostLibrary.Ok;
+        _command = taken ? CommandReceipt.CommandOf(library.Answer(_host)) : null;
+        var why = taken ? null : library.LastError(_host);
+        FollowSolve();
+        return (taken, taken ? job : 0, why);
     }
+
+    string? ISessionHost.Command => _command;
 
     void ISessionHost.Read()
     {
@@ -136,18 +197,33 @@ public partial class Shell : ISessionHost
 
     string? ISessionHost.Recover() => Reconnect();
 
-    void ISessionHost.SettleKeys()
+    void ISessionHost.SettleKeys() => ((ISessionHost)this).Prepare();
+
+    string? ISessionHost.Prepare()
     {
-        if (!KeysWaiting || _hostLibrary is not { } library)
+        if (_host == IntPtr.Zero || _hostLibrary is not { } library)
         {
-            return;
+            return SessionRows.NoSession;
         }
-        if (library.KeyDrain(_host) != HostLibrary.Ok)
+        if (KeysWaiting)
         {
-            GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
+            var drained = library.KeyDrain(_host) == HostLibrary.Ok;
+            var why = drained ? null : library.LastError(_host);
+            if (!drained)
+            {
+                GD.PushWarning($"m6h_key_drain: {why}");
+            }
+            PollKeys(library);
+            // A key without its answer may still open another session.
+            if (!drained || KeysWaiting)
+            {
+                TakeReceipts();
+                return why ?? library.LastError(_host);
+            }
         }
+        FollowSolve();
         PollKeys(library);
-        TakeReceipts();
+        return TakeReceipts();
     }
 
     (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job)
@@ -157,11 +233,14 @@ public partial class Shell : ISessionHost
             return (false, false, SessionRows.NoSession);
         }
         var owner = job.Owner switch { "view" => HostLibrary.JobView, "research" => HostLibrary.JobResearch, _ => HostLibrary.JobSession };
-        if (library.CancelJob(_host, owner, job.Job, out var ended) != HostLibrary.Ok)
+        var taken = library.CancelJob(_host, owner, job.Job, out var ended) == HostLibrary.Ok;
+        var told = taken ? library.Answer(_host) : library.LastError(_host);
+        FollowSolve();
+        if (!taken)
         {
-            return (false, false, library.LastError(_host));
+            return (false, false, told);
         }
-        using var answer = JsonDocument.Parse(library.Answer(_host));
+        using var answer = JsonDocument.Parse(told);
         var why = ended || !answer.RootElement.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String ? null : message.GetString();
         return (true, ended, why);
     }
@@ -233,10 +312,22 @@ public partial class Shell : ISessionHost
         {
             ShellChrome.Run?.Invoke(D02.ShellPreview.CancelRow, null);
         }
+        // K2 P2: a press, a drag and a menu that began in the earlier solve end with it.
+        _gripPress = null;
+        _viewDrag.Release();
+        if (IsInsideTree() && GetViewport().GuiIsDragging())
+        {
+            GetViewport().GuiCancelDrag();
+        }
+        if (_chrome?.Frame.OpenOverlay is ContextMenuOverlay menu)
+        {
+            menu.Close();
+        }
         // The retired session's last receipts, the ends of its jobs among them.
         TakeReceipts();
         _posted.Clear();
-        D02.ShellMotion.KeysAnswered(0, false);
+        D02.ShellMotion.Forget();
+        _editor?.Forget();
         _openRevision = revision;
         _session = revision != 0;
         _boundRevision = null;
