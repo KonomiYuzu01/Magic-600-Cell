@@ -210,6 +210,7 @@
    "limits": {"decisions": 20, "actions": 120, "minutes": 25},
    "may_use": ["Analyse layout", "import", "claims", "check", "report", "reproduce"],
    "passed": [
+    "The archive manifest and claim files named by the brief were imported into the research session, and the scored run of claim R01 is bound to those imported files by their digests.",
     "A finished run of claim R01 with the verdict pass, and its report opened.",
     "A reproduction of that run with the answer same.",
     "The solver returned to the solving session, which is unchanged, with no word, preview, permission or answer of the research session in it.",

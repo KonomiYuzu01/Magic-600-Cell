@@ -80,6 +80,8 @@ is a whole screen, or a change list from which a test can rebuild the screen.
   are not built yet and freeze before run 1.
 - A reply without a call gets the fixed reminder and costs a decision; the second in a row ends the unit.
 - A cut-off reply runs nothing and costs a decision.
+- A reply with `stop_reason: "schema_enforcement_failed"` settles its usage in `spend.py`; the driver throws such a reply away
+  and runs none of its tools, and any resend is a new request with its own reservation.
 - A refusal by the model is an infrastructure failure, and no other model takes over.
 - The conversation only grows; earlier turns are never edited or shortened, because Opus 5.6 rejects a request whose earlier
   turns were edited.
@@ -164,13 +166,18 @@ Run 2's pass rule is the owner's to decide and still open. Take it from the owne
 - `spend.py` cannot detect retries inside `transport`: `transport` MUST send the bytes to `POST /v1/messages` at most once,
   with the SDK's automatic retries off, without a beta header, and with no manual retry after a time-out, 429, 5xx or
   connection error (let the exception propagate so the reservation stays open). It answers the SHA-256 of the bytes that it
-  sent for this reply, and the finished reply as a dict (with a documented final `stop_reason` and whole usage included; an
-  unfinished streaming start event with `stop_reason: null` is refused and stops the run).
-- `count` asks the free token counting endpoint about the same body. The USD 100 cap never trusts `count` and always weighs
-  the full payload-byte bound; only the unit's own cap uses `count`. Without `count` a unit that needs twice the planned
-  tokens does not finish under its cap. Under the unchanged unit caps (USD 8 for M3, USD 4 for M6) with exact counts and
-  advance reservations, M3 finishes up to 2.54x the plan and M6 up to 2.26x without thinking blocks, or up to 2.19x (M3) and
-  1.91x (M6) when thinking blocks count the unit's prior output; neither finishes at 3x.
+  sent for this reply, and the finished reply as a dict (with a documented final `stop_reason` -- `end_turn`, `max_tokens`,
+  `stop_sequence`, `tool_use`, `pause_turn`, `refusal`, `model_context_window_exceeded`, or `schema_enforcement_failed` --
+  and whole usage included; an unfinished streaming start event with `stop_reason: null` is refused and stops the run). On
+  `schema_enforcement_failed`, the reply settles, the driver throws such a reply away and runs none of its tools, and a
+  resend is a new request with its own reservation.
+- `count` asks the free token counting endpoint about the same body. The USD 100 cap is a guarantee: it never trusts `count`
+  and always weighs the full payload-byte bound. A unit's cap (USD 8 for M3, USD 4 for M6) is not a guarantee because it uses
+  `count`: a wrong count can take a unit past its cap by one request (at most USD 92 past M3's USD 8 cap and USD 96 past M6's
+  USD 4 cap, reaching USD 100 in one request), never past the USD 100, and the unit then stops. Without `count` a unit that
+  needs twice the planned tokens does not finish under its cap. Under the unchanged unit caps (USD 8 for M3, USD 4 for M6)
+  with exact counts and advance reservations, M3 finishes up to 2.54x the plan and M6 up to 2.26x without thinking blocks, or
+  up to 2.19x (M3) and 1.91x (M6) when thinking blocks count the unit's prior output; neither finishes at 3x.
 - Each body says `inference_geo` `global` and `service_tier` `standard_only` (because a workspace default may select dearer
   US-only or Priority Tier inference), sets `max_tokens` to 16,000, requires `metadata.user_id` equal to the unit name, sets
   the five-minute cache (`cache_control: {"type": "ephemeral", "ttl": "5m"}` at top level or on the last stable prefix

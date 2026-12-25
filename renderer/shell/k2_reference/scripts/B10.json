@@ -10,8 +10,8 @@
  "twin": "Importing a file whose bytes changed after its check.",
  "operands": {
   "backup": {"type": "FileRef", "given_by": "script", "value": "backup.c600log"},
-  "good": {"type": "FileRef", "given_by": "fixture", "value": null, "until": "P10"},
-  "damaged": {"type": "FileRef", "given_by": "fixture", "value": null, "until": "P10"}
+  "good": {"type": "FileRef", "given_by": "fixture", "value": "log-2.c600log"},
+  "damaged": {"type": "FileRef", "given_by": "fixture", "value": "log-1.c600log"}
  },
  "note": "The files end in .c600log; .log means an MPUlt log and needs a native profile (F9).",
  "steps": [

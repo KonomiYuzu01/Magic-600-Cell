@@ -530,7 +530,10 @@ class Checker(unittest.TestCase):
         citing = [row["command"] for row in BY_ID["B5"]["steps"] if "filter_apply.rs" in row.get("note", "")]
         self.assertEqual(citing, ["structure.layer"])
 
-    def test_k2_14_m10_log_pair_distinct_and_non_revealing(self):
+    def test_k2_14_m10_fixed_neutral_log_names_and_distinct_checks(self):
+        self.assertEqual({BY_ID["B10"]["operands"][n]["value"] for n in ("good", "damaged")},
+                         {"log-1.c600log", "log-2.c600log"})
+
         def collapsed(script):
             del script["operands"]["damaged"]
             for s in script["steps"]:
@@ -538,21 +541,33 @@ class Checker(unittest.TestCase):
                     s["arguments"]["file"] = {"operand": "good"}
         self.refuses("B10", collapsed, "two distinct log operands")
 
-        def revealing(script):
-            script["operands"]["good"]["value"] = "valid.c600log"
-            script["operands"]["damaged"]["value"] = "damaged.c600log"
-        self.refuses("B10", revealing, "reveals 'valid'")
-        self.refuses("B10", revealing, "reveals 'damaged'")
+        def same_check(script):
+            step(script, "2c")["arguments"]["file"] = {"operand": "good"}
+        self.refuses("B10", same_check, "file.log.check")
 
-        def identical(script):
-            script["operands"]["good"]["value"] = "log_a.c600log"
-            script["operands"]["damaged"]["value"] = "log_a.c600log"
-        self.refuses("B10", identical, "are one FileRef")
+        for good_name, damaged_name in (("ValidLog.c600log", "DamagedLog.c600log"),
+                                        ("log_a.c600log", "log_b.c600log"),
+                                        ("log-1.c600log", "log-1.c600log"),
+                                        (None, None)):
+            def renamed(script, g=good_name, d=damaged_name):
+                script["operands"]["good"] = {"type": "FileRef", "given_by": "fixture", "value": g} | ({"until": "P10"} if g is None else {})
+                script["operands"]["damaged"] = {"type": "FileRef", "given_by": "fixture", "value": d} | ({"until": "P10"} if d is None else {})
+            self.assertTrue(broken("B10", renamed), (good_name, damaged_name))
 
-        def neutral(script):
-            script["operands"]["good"]["value"] = "log_a.c600log"
-            script["operands"]["damaged"]["value"] = "log_b.c600log"
-        self.assertEqual(broken("B10", neutral), [])
+        def swapped(script):
+            script["operands"]["good"]["value"], script["operands"]["damaged"]["value"] = (
+                script["operands"]["damaged"]["value"], script["operands"]["good"]["value"])
+        self.assertEqual(broken("B10", swapped), [])
+
+    def test_k2_21_m9_binds_run_to_imported_files(self):
+        m9 = next(task for task in TASKS["tasks"] if task["id"] == "M9")
+        joined = " ".join(m9["passed"]).lower()
+        self.assertIn("manifest", joined)
+        self.assertIn("claim files", joined)
+        self.assertIn("digest", joined)
+        self.assertIn("import", joined)
+        self.refuses("B9", lambda script: script["steps"].remove(step(script, "2a")), "research.archive.import")
+        self.refuses("B9", lambda script: step(script, "2a")["expect"].update(outcome="refused"), "research.archive.import")
 
     def test_tasks(self):
         for change, words in ((lambda doc: doc["order"].reverse(), "the order is"),
@@ -1137,6 +1152,99 @@ class Spending(unittest.TestCase):
         self.head.write_bytes(json.dumps({"records": 1, "chain": chain}, separators=(",", ":")).encode("utf-8"))
         with self.assertRaisesRegex(spend.Damaged, "older ledger format 'm600-k2-spend/3'; expected 'm600-k2-spend/4'"):
             self.ledger.status()
+
+    def test_k2_01_unit_cap_not_guarantee_and_largest_step(self):
+        max_prompt = (spend.CAP - spend.OUTPUT_LIMIT * spend.PRICES[spend.MODEL]["output"]) // spend.PRICES[spend.MODEL]["write_1h"]
+        overshoots = {}
+        for task in ("M3", "M6"):
+            self.fresh()
+            unit = f"run1/{task}/1"
+            req = body(max_prompt, spend.OUTPUT_LIMIT, unit=unit)
+            floor = spend.text_bytes(req) // spend.MAX_BYTES_PER_TOKEN
+            _, booked = spend.send(unit, req, Api(usage(hour=max_prompt, output=spend.OUTPUT_LIMIT)), count=lambda _, f=floor: f)
+            self.assertEqual(booked["usd"], spend.CAP / spend.USD)
+            self.assertIsNotNone(booked["stop"])
+            self.assertEqual(self.ledger.status()["left"], 0)
+            self.refuses("stopped", unit, body(3_000, 1, unit=unit))
+            overshoots[task] = round(booked["usd"] - spend.UNIT_CAPS[task] / spend.USD)
+            self.fresh()
+            self.refuses("under the cap", unit, body(max_prompt + 1, spend.OUTPUT_LIMIT, unit=unit), count=lambda _, f=floor: f)
+        self.assertEqual(overshoots, {"M3": 92, "M6": 96})
+        module = " ".join((spend.__doc__ or "").split())
+        packet = " ".join(text("packet.md").split())
+        for doc in (module, packet):
+            self.assertIn("USD 100 cap is a guarantee", doc)
+            self.assertIn("past its cap by one request", doc)
+            self.assertIn("never past the USD 100", doc)
+        for needle in (f"USD {overshoots['M3']}", f"USD {overshoots['M6']}"):
+            self.assertIn(needle, packet)
+
+    def test_k2_19_null_cache_overrun_books_known_charges_and_stops(self):
+        self.fill(19)  # $95 settled
+        spend.send("fill/M3/20", body(460_000, 16_000, unit="fill/M3/20"), Api(usage(hour=460_000, output=16_000)))  # +$4 = $99
+        overrun = {"input_tokens": 30_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
+                   "output_tokens": 16_000, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        _, booked = spend.send("run1/M3/1", body(10_000, 16_000, unit="run1/M3/1"), Api(overrun))
+        self.assertEqual(booked, {"usd": 0.44, "stop": "r21 used more than its reservation"})
+        st = self.ledger.status()
+        self.assertEqual((st["settled"], st["stopped"]), (99.44, "r21 used more than its reservation"))
+        row = json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])
+        self.assertNotIn("booked_reservation", row)
+        self.refuses("stopped: r21 used more than its reservation", "run1/M3/2", body(35_000, 16_000, unit="run1/M3/2"))
+        # Known charges within cap_nano still book cap_nano, but known prompt above bound still stops everything.
+        self.fresh()
+        prompt_over = {"input_tokens": 20_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
+                       "output_tokens": 0, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        _, booked2 = spend.send("run1/M3/1", body(10_000, 16_000, unit="run1/M3/1"), Api(prompt_over))
+        self.assertEqual(booked2, {"usd": 0.4, "stop": "r1 used more than its reservation"})
+        self.assertTrue(json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1])["booked_reservation"])
+
+    def test_k2_20_schema_enforcement_failed_settles_and_is_documented(self):
+        strict_req = body(10_000, 16_000) | {"tools": [{"type": "custom", "name": "act", "description": "d",
+                                                        "input_schema": {"type": "object"}, "strict": True}]}
+        _, booked = spend.send("run1/M3/1", strict_req, Api(usage(new=2_200, output=45), stop_reason="schema_enforcement_failed"))
+        self.assertEqual(booked, {"usd": (2_200 * 4_000 + 45 * 20_000) / spend.USD, "stop": None})
+        st = self.ledger.status()
+        self.assertEqual((st["open"], st["stopped"]), ([], None))
+        # A resend is a new request with its own reservation.
+        _, resent = spend.send("run1/M3/1", strict_req, Api(usage(new=100, read=2_100, output=50)))
+        self.assertIsNone(resent["stop"])
+        packet = " ".join(text("packet.md").split())
+        for reason in spend.STOP_REASONS:
+            self.assertIn(reason, packet)
+        self.assertIn("throws such a reply away", packet)
+        self.assertIn("new request with its own reservation", packet)
+
+    def test_k2_04_null_write_sum_with_parts_and_consecutive_null_reads(self):
+        # Null creation aggregate with populated breakdown counts the parts.
+        zero_parts = {"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                      "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        _, b1 = spend.send("run1/M3/1", body(10_000), Api(zero_parts))
+        self.assertEqual(b1, {"usd": (100 * 4_000 + 10 * 20_000) / spend.USD, "stop": None})
+        self.assertNotIn("booked_reservation", json.loads(self.path.read_text(encoding="utf-8").splitlines()[-1]))
+        nonzero_parts = {"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 500,
+                         "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 200, "ephemeral_1h_input_tokens": 50}}
+        _, b2 = spend.send("run1/M3/1", body(10_000), Api(nonzero_parts))
+        expected = (100 * 4_000 + 200 * 5_000 + 50 * 8_000 + 500 * 200 + 10 * 20_000) / spend.USD
+        self.assertEqual(b2, {"usd": expected, "stop": None})
+        self.assertIsNone(self.ledger.status()["stopped"])
+        # Empty breakdown with null aggregate is still refused; disagreeing sum and parts are still refused.
+        self.unknown({"input_tokens": 100, "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
+                      "output_tokens": 10, "cache_creation": {}})
+        self.unknown(usage(written=100, output=10) | {"cache_creation": {"ephemeral_5m_input_tokens": 50, "ephemeral_1h_input_tokens": 0}})
+        # A single null read count does not stop the unit; a non-null read resets the streak; two in a row stop the unit.
+        self.fresh()
+        null_read = {"input_tokens": 100, "cache_creation_input_tokens": 0, "cache_read_input_tokens": None,
+                     "output_tokens": 10, "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0}}
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=1_000, read=0, output=10)))[1]["stop"])
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40008, "stop": None})
+        self.assertIsNone(spend.send("run1/M3/1", body(10_000), Api(usage(written=100, read=500, output=10)))[1]["stop"])
+        self.assertEqual(spend.send("run1/M3/1", body(10_000), Api(null_read))[1], {"usd": 0.40024, "stop": None})
+        stopped = spend.send("run1/M3/1", body(10_000), Api(null_read))[1]
+        self.assertEqual(stopped["usd"], 0.40032)
+        self.assertIn("two null cache read", stopped["stop"])
+        self.refuses("stopped: two null cache read", "run1/M3/1", body(10_000))
+        self.assertIsNone(spend.send("run1/M6/1", body(10_000, unit="run1/M6/1"), Api(usage(written=100, output=10)))[1]["stop"])
 
     def test_k2_18_readonly_status_changes_no_file(self):
         self.fill()

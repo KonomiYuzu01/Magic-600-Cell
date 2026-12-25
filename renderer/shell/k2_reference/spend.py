@@ -13,10 +13,13 @@ worst case, hands the bytes to the driver's transport once, and books what the r
   reply had, the reserved model, and a usage in which every count has a price. Any other reply leaves it reserved and stops
   everything. A request that timed out, or whose process died, stays reserved too, and nothing releases it. Two units never
   have the same body open, so that no exchanged reply moves a cost from one unit to another.
-- The cap is USD 100 for all runs together; a unit of M3 may cost USD 8 and one of M6 USD 4, and no other task is paid. No
-  argument raises that: `credit_left` can only make a reservation stricter.
-- From a unit's second request on, a usage without a cache read stops the unit. A usage above its reservation stops
-  everything, because the bound was wrong.
+- The USD 100 cap is a guarantee for all runs together (it never trusts `count` and always weighs the full payload-byte
+  bound). A unit's cap (USD 8 for M3, USD 4 for M6, and no other task is paid) is not a guarantee: a wrong count can take a
+  unit past its cap by one request, never past the USD 100, and the unit then stops. No argument raises any cap:
+  `credit_left` can only make a reservation stricter.
+- From a unit's second request on, a usage with zero cache reads stops the unit; a single null cache read count does not
+  stop the unit, and two in a row do. A null cache count books the whole reservation only if the known charges stay within
+  it; if the known charges alone are more, they are booked and everything stops, as for any bound that failed.
 
 The ledger lies under the home folder, so every checkout of one user shares it, and `create` makes it once. Each of its
 lines is one JSON record, chained to the line before by its SHA-256. A second small file, the head, holds the number and
@@ -100,7 +103,7 @@ CACHE_COUNTS = ("cache_creation_input_tokens", "cache_read_input_tokens")
 WRITES = ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
 STANDARD = {"service_tier": "standard", "inference_geo": "global", "speed": "standard"}
 STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence", "tool_use", "pause_turn", "refusal",
-                          "model_context_window_exceeded"})
+                          "model_context_window_exceeded", "schema_enforcement_failed"})
 OUTPUT_DETAILS = ("thinking_tokens", "text_tokens")
 ZERO_FIELDS = {"server_tool_use": ("web_search_requests", "web_fetch_requests")}
 
@@ -242,12 +245,12 @@ def authorized(body: dict) -> tuple[bytes, dict]:
     return payload, asked
 
 
-def cache_parts(parts: object, written: int) -> tuple[int, int]:
-    """The 5m and 1h cache write counts from `parts`, checked against `written`; refuses unknown keys or non-whole values."""
-    if not isinstance(parts, dict) or set(parts) - set(WRITES):
+def cache_parts(parts: object, written: int | None) -> tuple[int, int]:
+    """The 5m and 1h cache write counts from `parts`, checked against `written` when given; refuses unknown keys or non-whole values."""
+    if not isinstance(parts, dict) or set(parts) - set(WRITES) or (written is None and not parts):
         raise Refused("the usage is unknown: its cache writes do not add up")
     five, hour = (parts.get(name, 0) for name in WRITES)
-    if not whole(five, MAX_TOKENS) or not whole(hour, MAX_TOKENS) or five + hour != written:
+    if not whole(five, MAX_TOKENS) or not whole(hour, MAX_TOKENS) or (written is not None and five + hour != written):
         raise Refused("the usage is unknown: its cache writes do not add up")
     return five, hour
 
@@ -265,10 +268,12 @@ def output_details_ok(value: object, output_tokens: int) -> bool:
             and sum(value.values()) <= output_tokens)
 
 
-def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int | None, dict]:
-    """The cost of a returned usage at `rates`, and its counts with cache-write breakdown. A null in service_tier,
-    inference_geo or speed counts as left out. A null cache count returns nano=None so the caller books the whole
-    reservation and lets the run go on. Any unknown field, bad count or non-standard value is refused."""
+def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int, bool, dict]:
+    """The known cost of a returned usage at `rates`, whether all priced counts are known, and the saved counts with
+    cache-write breakdown. A null in service_tier, inference_geo or speed counts as left out. If cache_creation_input_tokens
+    is null and cache_creation parts are given, the parts count; if both are given they must agree. When any cache count
+    remains unknown, complete is False and the caller books the full reservation only if the known charges stay within it.
+    Any unknown field, bad count or non-standard value is refused."""
     if (not isinstance(usage, dict)
             or not whole(usage.get("input_tokens"), MAX_TOKENS)
             or not whole(usage.get("output_tokens"), MAX_TOKENS)):
@@ -279,11 +284,8 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int | None, dict]:
     tokens = {name: usage[name] for name in COUNTS}
     written = tokens["cache_creation_input_tokens"]
     parts = usage.get("cache_creation")
-    null_cache = written is None or tokens["cache_read_input_tokens"] is None
     if written is None:
-        if parts is not None:
-            raise Refused("the usage is unknown: its cache writes do not add up")
-        five = hour = None
+        five, hour = (None, None) if parts is None else cache_parts(parts, None)
     else:
         five, hour = (0, written) if parts is None else cache_parts(parts, written)
     for name, value in usage.items():
@@ -310,7 +312,7 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int | None, dict]:
                     if field == "cache_creation":
                         if part is None:
                             continue
-                        if written is None:
+                        if five is None:
                             known = False
                         else:
                             try:
@@ -332,12 +334,13 @@ def usage_cost(usage: object, rates: dict[str, int]) -> tuple[int | None, dict]:
             known = False
         if not known:
             raise Refused(f"the usage is unknown: {name} has no price here")
-    if null_cache:
-        saved = tokens if written is None else tokens | {"cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
-        return None, saved
-    nano = (rates["input"] * tokens["input_tokens"] + rates["write_1h"] * hour + rates["write_5m"] * five
-            + rates["read"] * tokens["cache_read_input_tokens"] + rates["output"] * tokens["output_tokens"])
-    return nano, tokens | {"cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
+    complete = five is not None and tokens["cache_read_input_tokens"] is not None
+    known_nano = (rates["input"] * tokens["input_tokens"]
+                  + (rates["write_1h"] * hour + rates["write_5m"] * five if five is not None else 0)
+                  + (rates["read"] * tokens["cache_read_input_tokens"] if tokens["cache_read_input_tokens"] is not None else 0)
+                  + rates["output"] * tokens["output_tokens"])
+    saved = tokens if five is None else tokens | {"cache_creation": {WRITES[0]: five, WRITES[1]: hour}}
+    return known_nano, complete, saved
 
 
 @contextmanager
@@ -391,7 +394,7 @@ class Books:
 
     def take(self, record: dict) -> None:
         if record["kind"] == "reserve":
-            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": 0, "stopped": None})
+            unit = self.units.setdefault(record["unit"], {"requests": 0, "settled": 0, "output": 0, "null_reads": 0, "stopped": None})
             unit["requests"] += 1
             self.requests += 1
             if record["id"] != f"r{self.requests}":
@@ -417,17 +420,18 @@ class Books:
                     or not record["reply"] or record["reply"] in self.replies):
                 raise ValueError("a settlement has no amount or a reply that was booked before")
             try:
-                expected, tokens = usage_cost(record["usage"], opened["rates"])
+                expected, complete, tokens = usage_cost(record["usage"], opened["rates"])
             except Refused as error:
                 raise ValueError(f"a settlement has an invalid usage: {error}") from None
-            if expected is None:
+            if not complete and expected <= opened["cap_nano"]:
                 if record.get("booked_reservation") is not True or record["nano"] != opened["cap_nano"]:
-                    raise ValueError("a null-cache settlement must book the full reservation")
+                    raise ValueError("a null-cache settlement within its reservation must book the full reservation")
             elif record.get("booked_reservation") or record["nano"] != expected:
                 raise ValueError("a settlement's amount does not match its usage")
             self.replies.add(record["reply"])
             unit["settled"] += record["nano"]
             unit["output"] += tokens["output_tokens"]
+            unit["null_reads"] = unit["null_reads"] + 1 if tokens["cache_read_input_tokens"] is None else 0
             self.settled += record["nano"]
             unit["stopped"] = unit["stopped"] or record["unit_stopped"]
             self.stopped = self.stopped or record["run_stopped"]
@@ -581,21 +585,30 @@ class Ledger:
                     raise Refused("another model replied")
                 if type(reply.get("stop_reason")) is not str or reply["stop_reason"] not in STOP_REASONS:
                     raise Refused("the reply is not finished")
-                nano, tokens = usage_cost(reply.get("usage"), row["rates"])
+                known_nano, complete, tokens = usage_cost(reply.get("usage"), row["rates"])
             except Refused as error:
                 self._append({"kind": "stop", "id": name, "run_stopped": f"{name}: {error}"}, books)
                 raise Refused(f"{error}; {name} stays reserved, and nothing more is sent") from None
-            if nano is None:
+            parts = tokens.get("cache_creation")
+            writes = parts[WRITES[0]] + parts[WRITES[1]] if parts is not None else 0
+            known_prompt = tokens["input_tokens"] + writes + (tokens["cache_read_input_tokens"] or 0)
+            if not complete and known_nano <= row["cap_nano"]:
                 nano = row["cap_nano"]
-                over = tokens["output_tokens"] > row["output_limit"]
                 extra = {"booked_reservation": True}
             else:
-                prompt = sum(tokens[field] for field in COUNTS if field != "output_tokens")
-                over = prompt > row["prompt_tokens"] or tokens["output_tokens"] > row["output_limit"] or nano > row["nano"]
+                nano = known_nano
                 extra = {}
+            over = (known_prompt > row["prompt_tokens"] or tokens["output_tokens"] > row["output_limit"]
+                    or known_nano > row["nano"] or known_nano > row["cap_nano"])
+            read = tokens["cache_read_input_tokens"]
+            if row["request"] > 1 and read == 0:
+                unit_stopped = "no cache read from the second request on"
+            elif read is None and books.units[row["unit"]]["null_reads"] >= 1:
+                unit_stopped = "two null cache read counts in a row"
+            else:
+                unit_stopped = None
             record = {"kind": "settle", "id": name, "reply": reply["id"], "nano": nano, "usage": tokens, **extra,
-                      "unit_stopped": "no cache read from the second request on"
-                      if row["request"] > 1 and not tokens["cache_read_input_tokens"] else None,
+                      "unit_stopped": unit_stopped,
                       "run_stopped": f"{name} used more than its reservation" if over else None}
             self._append(record, books)
         return {"usd": nano / USD, "stop": record["run_stopped"] or record["unit_stopped"]}

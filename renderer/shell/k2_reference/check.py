@@ -134,8 +134,7 @@ STEP_FIELDS = {"id", "in", "command", "act", "type", "key", "on", "mark", "needs
                "undo", "gives", "to", "expect", "note", "disagrees"}
 ORDINALS = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
 BUFFERS = "these two buffer places"
-REVEALING_LOG_WORDS = frozenset({"good", "bad", "valid", "invalid", "damaged", "corrupt", "corrupted", "broken", "tampered",
-                                 "clean", "ok", "pass", "fail", "wrong", "right"})
+M10_LOG_NAMES = frozenset({"log-1.c600log", "log-2.c600log"})
 # The digest of each text that a solver sees (`digests`). Renew one only after you have read the new text for a hint.
 SEEN = {
     "M1": "1809dfe7ddcc09c1395742d579f1411c348129e9a3fa9ad1fdc8658dadc3a670",
@@ -330,6 +329,7 @@ class Script:
         self.dead: dict[str, str] = {}  # one that has ended: what ended it
         self.turns: dict[str, tuple[str, tuple]] = {}  # an entry that a turn returned: its session and the entry itself
         self.typed: list[str] = []
+        self.imported: dict[str, set[tuple[str, str]]] = {}
         # The states with Jumble on. A state's name covers its mode, so an undo needs no care.
         self.jumbled = {(name, start["state"]) for name, start in doc["start"]["sessions"].items() if start.get("jumble")}
         self.sessions = {
@@ -393,11 +393,14 @@ class Script:
                 errors.append(": M10 requires two distinct log operands, both used by steps")
             for operand in logs:
                 val = self.operands[operand].get("value")
-                if isinstance(val, str):
-                    parts = set(re.findall(r"[a-z]+", Path(val).stem.casefold()))
-                    bad = sorted(parts & REVEALING_LOG_WORDS)
-                    if bad:
-                        errors.append(f" {operand}: log filename {val!r} reveals {bad[0]!r}")
+                if val not in M10_LOG_NAMES:
+                    errors.append(f" {operand}: M10 log filename must be one of {sorted(M10_LOG_NAMES)}, got {val!r}")
+            checked = [step.get("arguments", {}).get("file", {}).get("operand")
+                       for step in self.doc.get("steps", [])
+                       if step.get("command") == "file.log.check" and outcome(step) == "done"
+                       and isinstance(step.get("arguments", {}).get("file"), dict)]
+            if len(checked) != 2 or len(set(checked)) != 2 or set(checked) != set(logs):
+                errors.append(": M10 requires two file.log.check steps naming different log files")
         for (one, spec), (other, second) in combinations(given.items(), 2):
             if spec["type"] == second["type"] and spec["value"] is not None and spec["value"] == second["value"]:
                 errors.append(f": {one} and {other} are one {spec['type']}")
@@ -474,6 +477,15 @@ class Script:
                 else:
                     errors += self.argument(step, name, arguments[name], spec)
             errors += self.missing(step, arguments)
+            named = self.task.get("named") or {}
+            if (step.get("command") == "research.check.run" and outcome(step) == "done"
+                    and "the archive manifest" in named and "the claim files" in named):
+                has_import = any(called(m, self.operands[m]) == "the archive manifest"
+                                 and called(c, self.operands[c]) == "the claim files"
+                                 for m, c in self.imported.get(self.where(step), set()))
+                if not has_import:
+                    errors.append("research.check.run requires an earlier completed research.archive.import "
+                                  "of the named manifest and claim files in this session")
         return errors + self.expectation(step, row)
 
     def where(self, step: dict) -> str:
@@ -502,9 +514,15 @@ class Script:
             self.end("it was cancelled", lambda result, _, maker: maker in PREVIEWS and result.split(".")[0] in named)
         elif command == "app.exit" or step.get("act", "").startswith("start "):
             self.end("the program was restarted", lambda *_: True)
+            self.imported.clear()
             for session in self.sessions.values():
                 session["exploring"] = False
         else:
+            if command == "research.archive.import":
+                manifest = arguments.get("manifest", {}).get("operand") if isinstance(arguments.get("manifest"), dict) else None
+                members = arguments.get("members", {}).get("operand") if isinstance(arguments.get("members"), dict) else None
+                if manifest in self.operands and members in self.operands:
+                    self.imported.setdefault(here, set()).add((manifest, members))
             self.end(f"a later {command} ended it", lambda _, session, maker: session == here and command in LIVES[maker])
             if self.table.rows.get(command, {}).get("kind") == "commit" and command not in LAYOUT_ROWS:
                 self.end("the state changed", lambda _, session, maker: session == here and maker not in PREDICATES)
