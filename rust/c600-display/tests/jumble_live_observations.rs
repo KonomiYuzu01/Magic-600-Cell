@@ -5,15 +5,17 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use c600_display::jumble::{contacts, observations as obs, Missing};
 use c600_display::pick::Partial;
 use c600_jumble::model::POLES;
 use c600_jumble::observe::{self, cuts, Batch, Rows, Scope};
-use c600_jumble::state::{State, Status};
+use c600_jumble::state::{Cancel, Halt, State, Status};
 use c600_jumble::twist::{Menu, Twist};
 use c600_jumble::Context as Engine;
 use c600_kernel::json::{self, Value};
@@ -385,4 +387,201 @@ fn p7_02_uncertain_cutoff_cancelled_noncollision_and_bounds() {
         .is_err());
     assert!(contacts::contact_classes(2, None, &[contacts::Contact { a: 0, b: 5, on_grip: true, off_grip: false }])
         .is_err());
+}
+
+/// One of the three visible expert starts, by name.
+fn visible_start(name: &str) -> State {
+    assert!(["EJ4", "EJ6", "EJ8"].contains(&name), "no such start: {name}");
+    let ej = json::parse(&std::fs::read(repo().join("renderer/shell/k2_reference/ej_words.json")).unwrap()).unwrap();
+    let states = ej.get("states").and_then(Value::as_array).unwrap();
+    let entry = states.iter().find(|s| s.get("name").and_then(Value::as_str) == Some(name)).unwrap();
+    assert_eq!(entry.get("hidden"), Some(&Value::Bool(false)), "{name} is a visible start");
+    replay_letters(entry.get("word").unwrap())
+}
+
+/// What `read` answers when it is told to stop from its question number `at` on, and how many questions it asked.
+fn stopped_at<T>(at: u64, read: impl FnOnce(Cancel) -> T) -> (T, u64) {
+    let asked = Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        asked.get() >= at
+    };
+    let answer = read(Cancel(Some(&stop)));
+    (answer, asked.get())
+}
+
+/// P7-03: a read that is told to stop, at whichever of its questions, does nothing more: it asks nothing further and has
+/// no answer. The live read asks as often as its parts do, so none of them runs unasked, and the caps' read asks at
+/// least once for each cap. The next read of the same state is whole.
+#[test]
+fn p7_03_a_read_told_to_stop_does_nothing_more_and_leaves_the_next_one_whole() {
+    let e = &fixture().engine;
+    let state = replay_records(8);
+    let whole = obs::live_observation(e, &mut state.clone(), Some(56), &WHOLE, None).unwrap();
+    // Each read says whether it was cancelled.
+    let cap =
+        |cancel: Cancel| state.clone().classify_until(e, 56, false, false, None, cancel).err() == Some(Halt::Cancelled);
+    let seams = |cancel: Cancel| {
+        observe::seam_facts_until(e, &mut state.clone(), Scope::All, &WHOLE, Rows::None, None, cancel)
+            == Err(Halt::Cancelled)
+    };
+    let rims =
+        |cancel: Cancel| cuts::rim_summary_until(e, &mut state.clone(), None, None, cancel) == Err(Halt::Cancelled);
+    let touching = |cancel: Cancel| contacts::contact_graph_until(e, &state, cancel).err() == Some(Halt::Cancelled);
+    let cancelled = Missing::Incomplete { row: "J07", status: "cancelled".to_owned() };
+    let live = |cancel: Cancel| {
+        obs::live_observation_until(e, &mut state.clone(), None, &WHOLE, None, cancel).err() == Some(cancelled.clone())
+    };
+    let reads: [(&str, &dyn Fn(Cancel) -> bool); 5] = [
+        ("a cap", &cap),
+        ("the seams", &seams),
+        ("the rims", &rims),
+        ("the contacts", &touching),
+        ("the whole", &live),
+    ];
+    let questions = reads.map(|(name, read)| {
+        let (cancelled, asked) = stopped_at(u64::MAX, read);
+        assert!(!cancelled && asked > 0, "{name}: {asked}");
+        for at in (0..6).map(|part| 1 + (asked - 1) * part / 5) {
+            assert_eq!(stopped_at(at, read), (true, at), "{name}, told to stop at question {at} of {asked}");
+        }
+        asked
+    });
+    let [_, seams, rims, touching, live] = questions;
+    assert_eq!(live, seams + rims + touching);
+    assert!(rims >= POLES as u64, "{rims}");
+    let again = obs::live_observation_until(e, &mut state.clone(), Some(56), &WHOLE, None, Cancel(Some(&|| false)));
+    assert_eq!(again.unwrap().canonical_bytes(), whole.canonical_bytes());
+}
+
+/// P7-03: naming a cap on an observation is the reading that a read of the state with that cap named gives, and the
+/// form says that the contact classes are for display.
+#[test]
+fn p7_03_a_named_cap_is_read_from_the_observation_and_the_classes_are_for_display() {
+    let e = &fixture().engine;
+    let mut state = replay_records(8);
+    let live = obs::live_observation(e, &mut state, None, &WHOLE, None).unwrap();
+    let find = |status: &str| live.caps.iter().find(|c| c.status == status && c.cap > 0).unwrap().cap;
+    for cap in [0, find("admissible"), find("blocked"), 599] {
+        let named = obs::live_observation(e, &mut state, Some(cap), &WHOLE, None).unwrap();
+        assert_eq!(live.named(cap).ok(), named.named_cap_summary, "cap {cap}");
+        assert_eq!(live.named(cap).unwrap().to_json(), *named.canonical_metadata().get("named_cap_summary").unwrap());
+    }
+    assert_eq!(live.named(600).err(), Some(Missing::NoSuchCap { cap: 600 }));
+    let metadata = live.canonical_metadata();
+    let of = |field: &str| metadata.get("contacts").and_then(|c| c.get(field)).and_then(Value::as_str);
+    assert_eq!((of("use"), of("arithmetic"), of("tolerance")), (Some("display"), Some("binary64"), Some("1e-7")));
+}
+
+/// How long a read of the deepest visible start goes on after its flag is set, over its whole length: with the pose
+/// facts of a new state still to make, and with them known.
+#[test]
+#[ignore = "a measurement: run it in a release build, by name"]
+fn p7_03_measure_how_soon_a_cancelled_read_ends() {
+    let e = &fixture().engine;
+    let deep = visible_start("EJ8");
+    // The model's own tables are built once per process and by no state: they are not what a flag ends.
+    observe::tables(e).unwrap();
+    contacts::contact_graph(e, &replay_records(1)).unwrap();
+    let flag = AtomicBool::new(false);
+    let ended_after = |wait: Duration| {
+        flag.store(false, Ordering::Relaxed);
+        std::thread::scope(|scope| {
+            let mut state = deep.clone();
+            let flag = &flag;
+            let read = scope.spawn(move || {
+                let stop = || flag.load(Ordering::Relaxed);
+                let halted =
+                    obs::live_observation_until(e, &mut state, None, &WHOLE, None, Cancel(Some(&stop))).is_err();
+                (halted, Instant::now())
+            });
+            std::thread::sleep(wait);
+            let set = Instant::now();
+            flag.store(true, Ordering::Relaxed);
+            let (halted, ended) = read.join().unwrap();
+            halted.then(|| ended.saturating_duration_since(set).as_secs_f64() * 1000.0)
+        })
+    };
+    for part in ["facts still to make", "facts known"] {
+        let mut late: Vec<f64> = (0..60).filter_map(|i| ended_after(Duration::from_millis(5 + 61 * i))).collect();
+        late.sort_by(f64::total_cmp);
+        println!(
+            "EJ8, {part}: {} reads ended {:.1} ms after the flag in the middle, {:.1} ms at most",
+            late.len(),
+            late[late.len() / 2],
+            late[late.len() - 1]
+        );
+    }
+}
+
+/// The seconds of each part of a live observation, for one start in a process of its own: `C600_MEASURE_START` names
+/// it (`M8`, `EJ4`, `EJ6` or `EJ8`), `C600_MEASURE_STOP=replay` ends after the replay, for the memory before the read, and
+/// `C600_MEASURE_STOP=cold` after the process's first read.
+#[test]
+#[ignore = "a measurement: run it in a release build, by name"]
+fn p7_03_measure_the_parts_of_one_start() {
+    let f = fixture();
+    let name = std::env::var("C600_MEASURE_START").expect("C600_MEASURE_START names the start");
+    let start = if name == "M8" { replay_records(2) } else { visible_start(&name) };
+    let stop = std::env::var("C600_MEASURE_STOP").unwrap_or_default();
+    if stop == "replay" {
+        return;
+    }
+    let e = &f.engine;
+    if stop == "cold" {
+        let mut state = start.clone();
+        let t = Instant::now();
+        obs::live_observation(e, &mut state, None, &WHOLE, None).unwrap();
+        println!("{name} first read of the process: {:.3} s", t.elapsed().as_secs_f64());
+        return;
+    }
+    let timed = |part: &str, run: &mut dyn FnMut(&mut State)| {
+        let mut seconds: Vec<f64> = (0..3)
+            .map(|_| {
+                let mut state = start.clone();
+                let t = Instant::now();
+                run(&mut state);
+                t.elapsed().as_secs_f64()
+            })
+            .collect();
+        let first = seconds[0];
+        seconds.sort_by(f64::total_cmp);
+        println!("{name} {part}: first {first:.3} s, smallest {:.3} s, middle {:.3} s", seconds[0], seconds[1]);
+    };
+    timed("tables", &mut |_| assert!(observe::tables(e).is_ok()));
+    timed("pose rows", &mut |s| drop(observe::pose_rows(e, s).unwrap()));
+    timed("heights", &mut |s| drop(observe::heights(e, s).unwrap()));
+    timed("seams", &mut |s| drop(observe::seam_facts(e, s, Scope::All, &WHOLE, Rows::None, None).unwrap()));
+    timed("rims", &mut |s| drop(cuts::rim_summary(e, s, None, None).unwrap()));
+    timed("contacts", &mut |s| drop(contacts::contact_graph(e, s).unwrap()));
+    timed("digest", &mut |s| drop(s.digest(e)));
+    timed("clone", &mut |s| drop(s.clone()));
+    let mut caps: Vec<(f64, &str)> = Vec::new();
+    let mut state = start.clone();
+    for cap in 0..POLES {
+        let t = Instant::now();
+        let status = state.classify(e, cap, false, true, None).unwrap().status();
+        caps.push((t.elapsed().as_secs_f64(), status.as_str()));
+    }
+    let sum = |of: &str| caps.iter().filter(|(_, s)| *s == of).map(|(t, _)| t).sum::<f64>();
+    let longest = caps.iter().map(|(t, _)| *t).fold(0.0, f64::max);
+    let (open, blocked) = (sum("admissible"), sum("blocked"));
+    println!("{name} caps: admissible {open:.3} s, blocked {blocked:.3} s, the longest one {longest:.3} s");
+    let mut last = None;
+    timed("whole", &mut |s| last = Some(obs::live_observation(e, s, Some(56), &WHOLE, None).unwrap()));
+    let live = last.unwrap();
+    timed("metadata", &mut |_| drop(live.canonical_metadata().canonical()));
+    let contacts = live.contacts.as_ref().unwrap();
+    println!(
+        "{name}: poses {} domains {} off {} N {} seam cells {} edges {} tests {} metadata {} bytes blocked {}",
+        live.poses.len(),
+        live.domains.len(),
+        live.off_lattice,
+        live.seams.totals.unwrap().total_n,
+        live.seams.cells,
+        contacts.edges.len(),
+        contacts.tests,
+        live.canonical_metadata().canonical().len(),
+        live.caps.iter().filter(|c| c.status == "blocked").count(),
+    );
 }
