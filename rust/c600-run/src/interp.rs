@@ -267,8 +267,15 @@ pub trait Host {
     fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str>;
     /// Performs an admitted row. The result's size must stay within the declared bound.
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str>;
-    /// Delivers an admitted value: published or written bytes, or an exact value to its sink.
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str>;
+    /// Delivers an admitted value: published or written bytes, or an exact value to its sink, with the executed
+    /// operation site when available.
+    fn sink(
+        &mut self,
+        sink: &Sink,
+        value: &Value,
+        bytes: &[u8],
+        site: Option<&Operation>,
+    ) -> Result<(), &'static str>;
     /// The qualified type under which the host holds the value a read takes, when it holds a stored value: a workspace
     /// record keeps the type its writer declared (LG2.19's storage row; FREEZE-01, IR draft). `None` for state data,
     /// which is exact, and for a host that stores nothing. [`crate::boundary::Boundary`] checks it against the read's
@@ -328,7 +335,7 @@ impl Host for NoHost {
     fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
         Err(meter::code::NOT_GRANTED)
     }
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&Operation>) -> Result<(), &'static str> {
         Err(meter::code::NOT_GRANTED)
     }
 }
@@ -2026,7 +2033,8 @@ impl<'a> Machine<'a> {
                 let sink = Sink::Exact { role: *role };
                 // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
                 let sent = crate::transfer::check_sink(&sink, &held.value, &bytes);
-                if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes)) {
+                let site = self.operation(n);
+                if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes, Some(&site))) {
                     return Err(self.fail(Some(n), "use_exact", c));
                 }
                 self.meter.drop_owner(buffer, true);
@@ -3294,12 +3302,18 @@ impl<'a> Machine<'a> {
         Ok((bytes, self.meter.own(len)))
     }
 
+    fn operation(&self, n: NodeId) -> Operation {
+        let f = &self.loaded.functions[self.loaded.nodes[n].function];
+        Operation { module: self.loaded.modules[f.module].clone(), function: f.name.clone(), path: self.loaded.path(n) }
+    }
+
     fn output(&mut self, n: NodeId, sink: Sink, held: Held) -> Result<(), Stop> {
         let op = if matches!(sink, Sink::View) { "publish_view" } else { "emit" };
         let (bytes, buffer) = self.unit(Some(n), op, &held.value)?;
         // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
         let sent = crate::transfer::check_sink(&sink, &held.value, &bytes);
-        if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes)) {
+        let site = self.operation(n);
+        if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes, Some(&site))) {
             return Err(self.fail(Some(n), op, c));
         }
         self.meter.drop_owner(buffer, true);

@@ -35,144 +35,200 @@ use crate::value::{entry_key, value_order, Text, Value};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Noncanonical;
 
+/// Why bounded canonical encoding failed: either the value has no canonical form or the output exceeded the caller's
+/// byte ceiling before allocation continued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EncodeError {
+    Noncanonical,
+    LimitExceeded(usize),
+}
+
 enum Task<'a> {
     Value(&'a Value),
     Key(&'a Text),
     Byte(u8),
 }
 
-pub(crate) fn string(s: &str, out: &mut Vec<u8>) {
-    out.push(b'"');
+struct Bounded<'a> {
+    out: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl Bounded<'_> {
+    fn push(&mut self, b: u8) -> Result<(), EncodeError> {
+        let next = self.out.len().checked_add(1).ok_or(EncodeError::LimitExceeded(usize::MAX))?;
+        if next > self.limit {
+            return Err(EncodeError::LimitExceeded(next));
+        }
+        self.out.push(b);
+        Ok(())
+    }
+
+    fn extend(&mut self, bytes: &[u8]) -> Result<(), EncodeError> {
+        let next = self.out.len().checked_add(bytes.len()).ok_or(EncodeError::LimitExceeded(usize::MAX))?;
+        if next > self.limit {
+            return Err(EncodeError::LimitExceeded(next));
+        }
+        self.out.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
+fn write_string(s: &str, out: &mut Bounded<'_>) -> Result<(), EncodeError> {
+    out.push(b'"')?;
     for c in s.chars() {
         match c {
-            '"' => out.extend_from_slice(b"\\\""),
-            '\\' => out.extend_from_slice(b"\\\\"),
-            '\u{8}' => out.extend_from_slice(b"\\b"),
-            '\t' => out.extend_from_slice(b"\\t"),
-            '\n' => out.extend_from_slice(b"\\n"),
-            '\u{c}' => out.extend_from_slice(b"\\f"),
-            '\r' => out.extend_from_slice(b"\\r"),
-            c if (c as u32) < 0x20 => out.extend_from_slice(format!("\\u{:04x}", c as u32).as_bytes()),
+            '"' => out.extend(b"\\\"")?,
+            '\\' => out.extend(b"\\\\")?,
+            '\u{8}' => out.extend(b"\\b")?,
+            '\t' => out.extend(b"\\t")?,
+            '\n' => out.extend(b"\\n")?,
+            '\u{c}' => out.extend(b"\\f")?,
+            '\r' => out.extend(b"\\r")?,
+            c if (c as u32) < 0x20 => out.extend(format!("\\u{:04x}", c as u32).as_bytes())?,
             c => {
                 let mut buf = [0u8; 4];
-                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                out.extend(c.encode_utf8(&mut buf).as_bytes())?;
             }
         }
     }
-    out.push(b'"');
+    out.push(b'"')
+}
+
+pub(crate) fn string(s: &str, out: &mut Vec<u8>) {
+    let _ = write_string(s, &mut Bounded { out, limit: usize::MAX });
 }
 
 /// A digest's object `{"hex":"<hex>","level":"<L>","puzzle":"<P>"}` (T1 draft).
-fn digest(d: &Digest, out: &mut Vec<u8>) {
-    out.extend_from_slice(b"{\"hex\":");
-    string(d.hex(), out);
-    out.extend_from_slice(b",\"level\":");
-    string(d.level().name(), out);
-    out.extend_from_slice(b",\"puzzle\":");
-    string(d.puzzle().name(), out);
-    out.push(b'}');
+fn digest(d: &Digest, out: &mut Bounded<'_>) -> Result<(), EncodeError> {
+    out.extend(b"{\"hex\":")?;
+    write_string(d.hex(), out)?;
+    out.extend(b",\"level\":")?;
+    write_string(d.level().name(), out)?;
+    out.extend(b",\"puzzle\":")?;
+    write_string(d.puzzle().name(), out)?;
+    out.push(b'}')
 }
 
-fn exact(kind: &str, parts: &[String], out: &mut Vec<u8>) {
-    out.extend_from_slice(format!("{{\"{kind}\":").as_bytes());
+fn exact(kind: &str, parts: &[String], out: &mut Bounded<'_>) -> Result<(), EncodeError> {
+    out.extend(format!("{{\"{kind}\":").as_bytes())?;
     if let [one] = parts {
-        string(one, out);
+        write_string(one, out)?;
     } else {
-        out.push(b'[');
+        out.push(b'[')?;
         for (i, p) in parts.iter().enumerate() {
             if i > 0 {
-                out.push(b',');
+                out.push(b',')?;
             }
-            string(p, out);
+            write_string(p, out)?;
         }
-        out.push(b']');
+        out.push(b']')?;
     }
-    out.push(b'}');
+    out.push(b'}')
 }
 
 /// Appends the canonical encoding of `value` and its terminal line feed to `out`. On an error `out` may hold part of an
 /// encoding, which the caller discards.
 pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
+    encode_bounded(value, out, usize::MAX).map_err(|_| Noncanonical)
+}
+
+/// Appends the canonical encoding of `value` and its terminal line feed to `out`, stopping before `out.len()` exceeds
+/// `limit`. On an error `out` may hold part of an encoding, which the caller discards.
+pub fn encode_bounded(value: &Value, out: &mut Vec<u8>, limit: usize) -> Result<(), EncodeError> {
+    encode_value_bounded(value, out, limit)?;
+    let mut w = Bounded { out, limit };
+    w.push(b'\n')
+}
+
+/// Appends the canonical encoding of `value` without its terminal line feed to `out`, stopping before `out.len()`
+/// exceeds `limit`.
+pub fn encode_value_bounded(value: &Value, out: &mut Vec<u8>, limit: usize) -> Result<(), EncodeError> {
+    let mut out = Bounded { out, limit };
     let mut stack = vec![Task::Value(value)];
     while let Some(task) = stack.pop() {
         let value = match task {
             Task::Byte(b) => {
-                out.push(b);
+                out.push(b)?;
                 continue;
             }
             Task::Key(k) => {
-                string(k.as_str(), out);
-                out.push(b':');
+                write_string(k.as_str(), &mut out)?;
+                out.push(b':')?;
                 continue;
             }
             Task::Value(v) => v,
         };
         match value {
-            Value::Unit => out.extend_from_slice(b"null"),
-            Value::Bool(b) | Value::ApproxBool(b) => out.extend_from_slice(if *b { b"true" } else { b"false" }),
-            Value::Int(n) => exact("int", &[n.to_str_radix(10)], out),
-            Value::Rat(r) => exact("rat", &[r.num.to_str_radix(10), r.den.to_str_radix(10)], out),
-            Value::Q5(q) => exact("q5", &[q.a.to_str_radix(10), q.b.to_str_radix(10), q.d.to_str_radix(10)], out),
-            Value::Approx(x) => {
-                let bits = x.f64_bits().ok_or(Noncanonical)?;
-                exact("f64", &[format!("{bits:016x}")], out);
+            Value::Unit => out.extend(b"null")?,
+            Value::Bool(b) | Value::ApproxBool(b) => out.extend(if *b { b"true" } else { b"false" })?,
+            Value::Int(n) => exact("int", &[n.to_str_radix(10)], &mut out)?,
+            Value::Rat(r) => exact("rat", &[r.num.to_str_radix(10), r.den.to_str_radix(10)], &mut out)?,
+            Value::Q5(q) => {
+                exact("q5", &[q.a.to_str_radix(10), q.b.to_str_radix(10), q.d.to_str_radix(10)], &mut out)?
             }
-            Value::Text(t) | Value::Target(t) | Value::Tag(t) | Value::Colour(t) => string(t.as_str(), out),
+            Value::Approx(x) => {
+                let bits = x.f64_bits().ok_or(EncodeError::Noncanonical)?;
+                exact("f64", &[format!("{bits:016x}")], &mut out)?;
+            }
+            Value::Text(t) | Value::Target(t) | Value::Tag(t) | Value::Colour(t) => {
+                write_string(t.as_str(), &mut out)?
+            }
             Value::Word(w) => {
                 if !crate::transfer::canonical_letters(w) {
-                    return Err(Noncanonical);
+                    return Err(EncodeError::Noncanonical);
                 }
-                out.push(b'[');
+                out.push(b'[')?;
                 for (i, l) in w.iter().enumerate() {
                     if i > 0 {
-                        out.push(b',');
+                        out.push(b',')?;
                     }
-                    out.extend_from_slice(l.to_string().as_bytes());
+                    out.extend(l.to_string().as_bytes())?;
                 }
-                out.push(b']');
+                out.push(b']')?;
             }
             // The letters are bounded when the word is built (`value::MenuWord::new`). The identity block's fields are
             // written in key order: `contract_rev`, `menu_id`, `menu_order`, `model_id`, `puzzle`.
             Value::MenuWord(w) => {
                 if !w.identity().names_alphabet() {
-                    return Err(Noncanonical);
+                    return Err(EncodeError::Noncanonical);
                 }
-                out.extend_from_slice(b"{\"letters\":[");
+                out.extend(b"{\"letters\":[")?;
                 for (k, [cap, item]) in w.letters().iter().enumerate() {
                     if k > 0 {
-                        out.push(b',');
+                        out.push(b',')?;
                     }
-                    out.extend_from_slice(format!("[{cap},{item}]").as_bytes());
+                    out.extend(format!("[{cap},{item}]").as_bytes())?;
                 }
-                out.extend_from_slice(b"],\"menu\":{");
+                out.extend(b"],\"menu\":{")?;
                 let mut fields = w.identity().fields();
                 fields.sort_by_key(|(name, _)| *name);
                 for (k, (name, text)) in fields.iter().enumerate() {
                     if k > 0 {
-                        out.push(b',');
+                        out.push(b',')?;
                     }
-                    string(name, out);
-                    out.push(b':');
-                    string(text, out);
+                    write_string(name, &mut out)?;
+                    out.push(b':')?;
+                    write_string(text, &mut out)?;
                 }
-                out.extend_from_slice(b"}}");
+                out.extend(b"}}")?;
             }
             // An end test's verdict: its outcome's tag and its test's row, in key order (LP2 draft).
             Value::EndTest(test, outcome) => {
-                out.extend_from_slice(b"{\"outcome\":");
-                string(outcome.tag(), out);
-                out.extend_from_slice(b",\"test\":");
-                string(test.row(), out);
-                out.push(b'}');
+                out.extend(b"{\"outcome\":")?;
+                write_string(outcome.tag(), &mut out)?;
+                out.extend(b",\"test\":")?;
+                write_string(test.row(), &mut out)?;
+                out.push(b'}')?;
             }
             Value::Record(r) => {
                 let fields = r.fields();
                 let mut order: Vec<usize> = (0..fields.len()).collect();
                 order.sort_by(|&i, &j| fields[i].0.as_str().cmp(fields[j].0.as_str()));
                 if order.windows(2).any(|w| fields[w[0]].0.as_str() == fields[w[1]].0.as_str()) {
-                    return Err(Noncanonical);
+                    return Err(EncodeError::Noncanonical);
                 }
-                out.push(b'{');
+                out.push(b'{')?;
                 stack.push(Task::Byte(b'}'));
                 for (n, &i) in order.iter().enumerate().rev() {
                     stack.push(Task::Value(&fields[i].1));
@@ -186,9 +242,9 @@ pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
             // are arrays in canonical key order, which a value built outside a run must already have (LP2 drafts).
             Value::List(l) | Value::Set(l) | Value::Map(l) => {
                 if !in_key_order(value) {
-                    return Err(Noncanonical);
+                    return Err(EncodeError::Noncanonical);
                 }
-                out.push(b'[');
+                out.push(b'[')?;
                 stack.push(Task::Byte(b']'));
                 for (i, item) in l.items().iter().enumerate().rev() {
                     stack.push(Task::Value(item));
@@ -205,39 +261,42 @@ pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
             // kind's name with its fields in key order, and a partial result under its constructor's name with its
             // payloads in order.
             Value::Id(kind, puzzle, index) => {
-                out.extend_from_slice(b"{");
-                string(kind.name(), out);
-                out.extend_from_slice(format!(":{{\"index\":{index},\"puzzle\":").as_bytes());
-                string(puzzle.name(), out);
-                out.extend_from_slice(b"}}");
+                out.extend(b"{")?;
+                write_string(kind.name(), &mut out)?;
+                out.extend(format!(":{{\"index\":{index},\"puzzle\":").as_bytes())?;
+                write_string(puzzle.name(), &mut out)?;
+                out.extend(b"}}")?;
             }
             Value::Digest(d) => {
-                out.extend_from_slice(b"{\"digest\":");
-                digest(d, out);
-                out.push(b'}');
+                out.extend(b"{\"digest\":")?;
+                digest(d, &mut out)?;
+                out.push(b'}')?;
             }
             Value::Cost(puzzle, unit, count) => {
                 if count.sign() == num_bigint::Sign::Minus {
-                    return Err(Noncanonical);
+                    return Err(EncodeError::Noncanonical);
                 }
-                out.extend_from_slice(b"{\"cost\":{\"count\":");
-                exact("int", &[count.to_str_radix(10)], out);
-                out.extend_from_slice(b",\"puzzle\":");
-                string(puzzle.name(), out);
-                out.extend_from_slice(b",\"unit\":");
-                string(unit.name(), out);
-                out.extend_from_slice(b"}}");
+                out.extend(b"{\"cost\":{\"count\":")?;
+                exact("int", &[count.to_str_radix(10)], &mut out)?;
+                out.extend(b",\"puzzle\":")?;
+                write_string(puzzle.name(), &mut out)?;
+                out.extend(b",\"unit\":")?;
+                write_string(unit.name(), &mut out)?;
+                out.extend(b"}}")?;
             }
             // A rotation request is KN3.7's binding object; one that names no menu has no form (T3 draft).
             Value::RotationRequest(r) => {
-                if !r.encode(out) {
-                    return Err(Noncanonical);
+                if !r.encode(out.out) {
+                    return Err(EncodeError::Noncanonical);
+                }
+                if out.out.len() > out.limit {
+                    return Err(EncodeError::LimitExceeded(out.out.len()));
                 }
             }
             Value::Sum(s) if s.portable() => {
-                out.push(b'{');
-                string(s.ctor(), out);
-                out.extend_from_slice(b":[");
+                out.push(b'{')?;
+                write_string(s.ctor(), &mut out)?;
+                out.extend(b":[")?;
                 stack.push(Task::Byte(b'}'));
                 stack.push(Task::Byte(b']'));
                 for (i, item) in s.payload().iter().enumerate().rev() {
@@ -261,10 +320,9 @@ pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
             | Value::PoseTableIndex(_)
             | Value::Sum(_)
             | Value::Holds(_)
-            | Value::Handle(_) => return Err(Noncanonical),
+            | Value::Handle(_) => return Err(EncodeError::Noncanonical),
         }
     }
-    out.push(b'\n');
     Ok(())
 }
 

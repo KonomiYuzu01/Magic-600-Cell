@@ -58,9 +58,9 @@ mod hooked {
             self.session.perform(request)
         }
 
-        fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+        fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
             self.look();
-            self.session.sink(sink, value, bytes)
+            self.session.sink(sink, value, bytes, site)
         }
     }
 

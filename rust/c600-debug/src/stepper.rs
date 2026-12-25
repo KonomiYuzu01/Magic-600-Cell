@@ -153,8 +153,8 @@ impl<R: Send> Host for Dispatching<'_, R> {
         answer
     }
 
-    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
-        self.host.sink(sink, value, bytes)
+    fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8], site: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
+        self.host.sink(sink, value, bytes, site)
     }
 }
 

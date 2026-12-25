@@ -103,7 +103,7 @@ impl Host for Viewing<'_, '_> {
         self.bridge.perform(request)
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         match sink {
             Sink::View => self.views.push(bytes.to_vec()),
             Sink::Workspace { record, .. } => self.records.push((record.to_string(), bytes.to_vec())),
@@ -209,7 +209,7 @@ impl Host for Checker {
         Ok(Value::receipt(vec![("id", Value::text("preview-1"))]))
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err("the jumbling tool writes nothing")
     }
 }

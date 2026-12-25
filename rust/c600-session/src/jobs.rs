@@ -345,7 +345,7 @@ impl Host for JobHost<'_> {
         Ok(Value::int(n))
     }
 
-    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         Err(meter::code::NOT_GRANTED)
     }
 }

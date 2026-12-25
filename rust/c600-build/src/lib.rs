@@ -422,7 +422,7 @@ impl Host for Builder<'_> {
         Ok(self.input(request)?.value.clone())
     }
 
-    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8]) -> Result<(), &'static str> {
+    fn sink(&mut self, sink: &Sink, _: &Value, bytes: &[u8], _: Option<&c600_run::step::Operation>) -> Result<(), &'static str> {
         match *sink {
             Sink::File { path } if plain(path) => {
                 self.written.insert(path.to_string(), bytes.to_vec());
