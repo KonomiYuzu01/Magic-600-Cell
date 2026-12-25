@@ -338,7 +338,7 @@ class GateScriptTest(unittest.TestCase):
             self.assertEqual("grip.select" in commands, spec["sweeps"], row)
             self.assertEqual("view.local" in commands, row == "G1", row)
             if spec["sweeps"]:
-                cap = int(next(s["argument"] for s in script["steps"] if s.get("command") == "grip.select"))
+                cap = self.d02_run.cap_of(next(s["argument"] for s in script["steps"] if s.get("command") == "grip.select"))
                 self.assertIn(cap, self.gate_d02.admissible_caps(spec["state"]), row)
         self.assertEqual(self.gate_d02.sweep_cap("deep-2", 2), 2)
         self.assertEqual(self.gate_d02.sweep_cap("wj-ia-end", 2), 2)
@@ -350,9 +350,10 @@ class GateScriptTest(unittest.TestCase):
             out = folder / "g1"
             script, path = self.gate_d02.prepare("gate-g1", out, 3, "2560x1600", "wj-ia-300", True)
             self.assertTrue(path.is_file())
+            # The report keeps the cap's ID; the script types its cell.
             self.assertEqual((script["grip_cap"], script["resolution"]), (moved, "2560x1600"))
-            self.assertIn({"command": "grip.select", "argument": str(moved)}, script["steps"])
-            self.assertIn({"text": f"> jumble.cap.name {moved}"}, script["steps"])
+            self.assertIn({"command": "grip.select", "argument": f"C{moved + 1}"}, script["steps"])
+            self.assertIn({"text": f"> jumble.cap.name C{moved + 1}"}, script["steps"])
 
     def test_window_size_and_opening_placement(self):
         self.assertEqual(self.gate_d02.window_size("1280x720")["source"], "--resolution")

@@ -10,11 +10,12 @@ namespace Magic600.Chrome;
 public enum SeamCoverage { Pending, Complete, CutOff }
 
 // One readout slot: its label, its numeral and the unit word after it, if any.
-public readonly record struct ReadoutSlot(string Label, Numeral Value, string? Unit = null)
+public readonly record struct ReadoutSlot(string Label, Numeral Value, string? Unit = null, string? Text = null)
 {
+    public string Shown => Text ?? Value.Word;
     // The acceptance run of 8 December 2026 (A10): the screen read the labels ("A", "u") apart from their values, so
     // a row's words name each value: "A 92 · N_c 957 seams · u 0". What the row draws is unchanged.
-    public string Words => Label + " " + Value.Word + (Unit is { } unit ? " " + unit : "");
+    public string Words => Label + " " + Shown + (Unit is { } unit ? " " + unit : "");
     public static string Line(IReadOnlyList<ReadoutSlot> slots) => string.Join(" · ", slots.Select(slot => slot.Words));
 }
 
@@ -91,7 +92,7 @@ public sealed record CapReadout(int Cap, Numeral In, Numeral Out, Numeral A, Num
     // The fixed slots in their fixed order; the unit word follows N_c.
     public IReadOnlyList<ReadoutSlot> Slots(string unit) => new ReadoutSlot[]
     {
-        new("cap", Numeral.Of(Cap)), new("In", In), new("Out", Out), new("A", A), new("N_c", Nc, unit), new("floor", Floor), new("u", U),
+        new("cap", Numeral.Of(Cap), null, CapNaming.Cell(Cap)), new("In", In), new("Out", Out), new("A", A), new("N_c", Nc, unit), new("floor", Floor), new("u", U),
     };
 }
 

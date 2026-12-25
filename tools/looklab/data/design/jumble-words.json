@@ -12,7 +12,11 @@
     {
       "id": "local.empty",
       "item": "ADR-D02.12",
-      "text": "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name <id>"
+      "text": "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name <id>",
+      "template": "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name {cap}",
+      "example": {
+        "cap": "<id>"
+      }
     },
     {
       "id": "legend.at_floor",
@@ -64,7 +68,7 @@
     {
       "id": "repair.columns",
       "item": "ADR-D02.32",
-      "text": "# | x d | y z | ΔN"
+      "text": "# | first turn | neighbour's turn | last turn | ΔN"
     },
     {
       "id": "repair.step",

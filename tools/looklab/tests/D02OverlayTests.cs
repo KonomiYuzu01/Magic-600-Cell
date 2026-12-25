@@ -46,7 +46,7 @@ internal static partial class Program
         Check(view.Lines!.SequenceEqual(straddlers) && view.NeverHidden!.SequenceEqual(straddlers), "the straddlers are not the trace and never hidden");
         Equal(view.Pieces, 231L, "the straddlers");
         Equal(view.CertificatePoints, (long?)462, "the certificate points");
-        Equal(JumbleOverlay.Words(view, 0), "Cut of cap 0 · straddlers outlined, never hidden · 231 pieces · 462 certificate points (glyphs wait for their gate row)", "cap 0's line");
+        Equal(JumbleOverlay.Words(view, 0), "Cut of cap C1 · straddlers outlined, never hidden · 231 pieces · 462 certificate points (glyphs wait for their gate row)", "cap 0's line");
     }
 
 }

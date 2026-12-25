@@ -72,7 +72,7 @@ internal static partial class Program
         // The completed row's cells, under try | twist | N_c | floor | ΔN | Δn_h | Δu.
         CheckRow first = rows[0];
         var cells = KeptChecks.Cells(first);
-        Check(cells.Count == KeptChecks.Columns.Count && cells[1] == "150·" + first.Item && cells[3] == "44", "a completed row's cells moved: " + string.Join(" | ", cells));
+        Check(cells.Count == KeptChecks.Columns.Count && cells[1] == "C151·" + first.Item && cells[3] == "44", "a completed row's cells moved: " + string.Join(" | ", cells));
         Check(KeptChecks.Cells(new CheckRow(1, 1, 150, 12, checks[12]))[5] == "n0 -1410 n2 +1410", "Δn_h does not show its changed heights");
     }
 

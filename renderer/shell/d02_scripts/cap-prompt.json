@@ -1,13 +1,14 @@
 {
   "format": "magic600-d02-script/1",
   "name": "cap-prompt",
-  "note": "The owner's bug report of 26 November 2026, on ia-40's session fixture: jumble.cap.name without a number opens the cap prompt, every cap in cap-id order with its class and N_c and nothing highlighted. Typing 15 narrows it to 15 and 150 to 159, two Downs highlight cap 150 and Enter names it; the prompt opens again and a click on cap 7's row names cap 7; Escape closes it the third time with cap 7 still named. The last wait keeps the window open for the foreground check.",
+  "note": "The owner's bug report of 26 November 2026, on ia-40's session fixture: jumble.cap.name without a cap opens the cap prompt, every cap in cap-id order with its class and N_c and nothing highlighted. Typing C15 narrows it to C15 and C150 to C159, three Downs highlight cap C151 and Enter names it; the prompt opens again and a click on cap C8's row names cap C8; Escape closes it the third time with cap C8 still named. The last wait keeps the window open for the foreground check.",
   "steps": [
     {"wait_ms": 2000},
     {"chord": "F1"},
     {"text": "> jumble.cap.name"},
     {"chord": "Enter"},
-    {"text": "15"},
+    {"text": "C15"},
+    {"chord": "Down"},
     {"chord": "Down"},
     {"chord": "Down"},
     {"chord": "Enter"},

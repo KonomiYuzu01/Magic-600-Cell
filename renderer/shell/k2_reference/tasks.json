@@ -183,7 +183,7 @@
    "id": "M8",
    "name": "Choose a repair",
    "level": "solver",
-   "brief": "I want to look at cap 57, choose a repair myself, see whether fewer pieces are in the way afterwards, and take it back and put it back.",
+   "brief": "I want to look at cap C58, choose a repair myself, see whether fewer pieces are in the way afterwards, and take it back and put it back.",
    "limits": {"decisions": 20, "actions": 130, "minutes": 25},
    "may_use": ["naming a cap", "repair list", "inspect", "stage", "preview", "commit", "undo", "redo"],
    "passed": [
