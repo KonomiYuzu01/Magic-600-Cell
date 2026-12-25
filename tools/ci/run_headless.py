@@ -137,6 +137,8 @@ CHECKS: list[list[str]] = [
     ["tests/test_solve_test.py"],
     # K2's fixed benchmark: tasks, reference scripts, the leak check and the spending guard (renderer/shell/k2_reference).
     ["tests/test_k2_reference.py"],
+    # The start states of that benchmark, made twice by the shell's host from legal turns (c600-k2-fixtures).
+    ["tests/test_k2_fixtures.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
     ["tests/test_c9_measure.py"],
     ["tests/test_feature_costs.py"],
@@ -295,6 +297,8 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     # model, fixtures and inputs they read when they run.
     "tests/test_render_ffi.py": ("renderer/bridge/", "renderer/core/include/", "research/jumbling/fixtures/",
                                  "assets/") + _RUST,
+    "tests/test_k2_fixtures.py": ("renderer/bridge/", "renderer/shell/k2_reference/", "research/jumbling/fixtures/",
+                                  "assets/", "docs/progress/1.0/command-table.json") + _RUST,
     "renderer/core/check_core.py": ("renderer/core/", "assets/", "work/experiments/renderer-sb/",
                                     "work/experiments/renderer-wj/", "research/jumbling/fixtures/"),
     "tools/looklab/check.py": ("tools/looklab/", "tools/tastelab/", "assets/", "docs/progress/1.0/command-table.json",
@@ -416,6 +420,7 @@ SECONDS = {
     "tests/test_jumbling_rust_m8_levels.py": 250,  # an estimate: about 170 s locally with a warm release build
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
+    "tests/test_k2_fixtures.py": 330,  # an estimate: about 110 s locally beside other builds
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
     # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
     "tests/test_path_b_import.py": 135,

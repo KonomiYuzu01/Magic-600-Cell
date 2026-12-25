@@ -1,0 +1,347 @@
+//! The start states of the benchmark's tasks. Each is a new session on which the shell's own turns ([`Turns`]) commit
+//! legal rows of the command layer; no state is set. What a task needs and main does not have yet stands in
+//! [`missing`], by the package of docs/progress/1.0/k2-wiring-1-plan.md that brings it.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use c600_command::macros::macro_record;
+use c600_command::{FrameChain, FrameStamp, PresentedFrame, ShownPreview, Status};
+use c600_jumble::twist::Twist;
+use c600_jumble::Context as Exact;
+use c600_kernel::json::{self, Value};
+use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
+use c600_kernel::{Derivation, Kernel, ProtectedSet, Step, PIECES, SLOTS};
+use c600_shell_host::fixture;
+use c600_shell_host::research::{self, Research};
+use c600_shell_host::results::Refusal;
+use c600_shell_host::turns::{Puzzle, Turns};
+
+pub const TASKS: [&str; 11] = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11"];
+
+/// The rows that a start state cannot do without, each with its package. A row leaves this list when the recipe of its
+/// task is written in [`make`].
+const NEEDS: [(&str, &str, &str); 7] = [
+    ("M2", "work.layout.set", "C2"),      // the saved layout
+    ("M2", "view.open", "P3"),            // the history view in it
+    ("M5", "workspace.set", "P3"),        // the draft as the solver keeps it
+    ("M5", "operation.phase.edit", "P5"), // the draft in the work area
+    ("M9", RESEARCH, "P8"),
+    ("M10", "file.log.export", "P3"),    // the good log
+    ("M10", "file.document.open", "P9"), // the program's list with the two logs
+];
+/// Not a row of the solve: the research session is one of its own.
+const RESEARCH: &str = "the research session";
+
+/// The orbit that M3's solver works on, and the locked one, which comes before it in the certified order: O6 is the first
+/// of `assets/seed_atlas.json`'s stages. The library's other seed is O25's, a word of the same length as O33's.
+const ORBIT: i64 = 33;
+const LOCKED: i64 = 6;
+const OTHER: i64 = 25;
+/// The library's names. They say nothing about what a macro does.
+const NAMES: [&str; 3] = ["first", "second", "third"];
+
+/// What every start state is made with.
+pub struct Maker<'a> {
+    pub kernel: Arc<Kernel>,
+    pub exact: Arc<Exact>,
+    pub menu: &'a Path,
+}
+
+/// A finished start state.
+pub struct Start {
+    pub puzzle: Puzzle,
+    /// The digest of the head.
+    pub state: String,
+    /// The committed rows in order, each with the state after it.
+    pub prepared: Vec<Value>,
+    pub locks: Vec<i64>,
+    pub library: Vec<Value>,
+    /// The operands of the reference script that only the start state fixes.
+    pub operands: Vec<(&'static str, Value)>,
+}
+
+fn text(value: impl Into<String>) -> Value {
+    Value::String(value.into())
+}
+
+/// An object of a list of fields.
+pub fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Value)>) -> Value {
+    Value::Object(fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
+}
+
+fn ints<T: Copy + Into<i64>>(values: &[T]) -> Value {
+    Value::Array(values.iter().map(|&value| Value::Int(value.into())).collect())
+}
+
+/// A recipe of one literal word.
+fn recipe(letters: &[i32]) -> Value {
+    let word = json::object([("kind", text("word")), ("moves", ints(letters))]);
+    json::object([("recipe", Value::Array(vec![word]))])
+}
+
+fn inverse(word: &[i32]) -> Vec<i32> {
+    word.iter().rev().map(|&letter| -letter).collect()
+}
+
+/// A session while its start state is made.
+struct Solve<'a> {
+    maker: &'a Maker<'a>,
+    turns: Turns,
+    prepared: Vec<Value>,
+}
+
+impl<'a> Solve<'a> {
+    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle) -> Result<Solve<'a>, String> {
+        let exact = maker.exact.clone();
+        let turns = Turns::open_with(maker.kernel.clone(), || Ok(exact), folder, maker.menu, puzzle)?;
+        let mut solve = Solve { maker, turns, prepared: Vec::new() };
+        if puzzle == Puzzle::JumbleOn {
+            solve.note("jumble.on", vec![])?; // the opening commits it
+        }
+        Ok(solve)
+    }
+
+    /// Keeps the entry that `row` made.
+    fn note(&mut self, row: &str, what: Vec<(&str, Value)>) -> Result<(), String> {
+        let head = [("row", text(row)), ("post", text(self.turns.head()?.digest()))];
+        self.prepared.push(object(head.into_iter().chain(what)));
+        Ok(())
+    }
+
+    /// Sends `row`, which must take effect.
+    fn commit(&mut self, row: &str, args: Value, what: Vec<(&str, Value)>) -> Result<(), String> {
+        match self.turns.invoke(row, args)?.status {
+            Status::Committed(_) | Status::Completed(_) => self.note(row, what),
+            Status::Refused(error) | Status::Failed(error) => {
+                Err(format!("`{row}` took no effect: {}: {}", error.code, error.detail))
+            }
+            status => Err(format!("`{row}` took no effect: {}", status.name())),
+        }
+    }
+
+    /// The item of the pinned menu at `cap` that `wanted` accepts.
+    fn item(&mut self, cap: usize, wanted: impl Fn(&Exact, &Twist) -> bool) -> Result<u64, String> {
+        let menu = self.turns.pinned_menu()?;
+        let twists = menu.for_cap(&self.maker.exact, cap).map_err(|error| format!("cap {cap}: {error:?}"))?;
+        let found = twists.iter().position(|twist| wanted(&self.maker.exact, twist));
+        found.map(|item| item as u64).ok_or_else(|| format!("no such turn at cap {cap} in the pinned menu"))
+    }
+
+    /// One live turn whose word is the generator `letter`.
+    fn turn(&mut self, letter: i64) -> Result<(), String> {
+        let cap = (letter.unsigned_abs() as usize - 1) / 2;
+        let item = self.item(cap, |exact, twist| {
+            twist.kidx.and_then(|k| exact.kplus.a4_word(cap, k)).is_some_and(|word| word == [letter])
+        })?;
+        let menu = self.turns.pinned_menu()?;
+        let binding = Binding {
+            request: menu_request(&menu.identity, &menu.order, item),
+            cap: cap as u32,
+            operation: Operation::MenuDirect,
+            menu: Some(MenuPin { set: menu.identity.clone(), order: menu.order.clone() }),
+        };
+        let Value::Object(mut rotation) = binding.to_json() else { return Err("a binding is an object".to_owned()) };
+        let cap = rotation.remove("cap").unwrap_or(Value::Null);
+        let args = json::object([("cap", cap.clone()), ("rotation", Value::Object(rotation))]);
+        let what = vec![("cap", cap), ("item", Value::Int(item as i64)), ("letters", ints(&[letter]))];
+        self.commit("twist.apply", args, what)
+    }
+
+    /// One turn of a journal's record, with Jumble on.
+    fn menu_turn(&mut self, record: &Value) -> Result<(), String> {
+        let turn =
+            Twist::from_record(&self.maker.exact, record).map_err(|error| format!("a journal's turn: {error:?}"))?;
+        let item = self.item(turn.grip, |_, twist| twist.matrix == turn.matrix)?;
+        self.turns.twist_letter(turn.grip as u32, item)?;
+        self.note("jumble.twist.menu", vec![("cap", Value::Int(turn.grip as i64)), ("item", Value::Int(item as i64))])
+    }
+
+    /// One word as the solver commits it: its preview is built, a frame shows it, and the commit binds that frame.
+    fn word(&mut self, letters: &[i32]) -> Result<(), String> {
+        let receipt = self.turns.invoke("operation.preview", json::object([("draft", recipe(letters))]))?;
+        if let Status::Refused(error) | Status::Failed(error) = receipt.status {
+            return Err(format!("the preview: {}: {}", error.code, error.detail));
+        }
+        self.turns.run_jobs()?;
+        let pending = self.turns.pending().ok_or("no preview is pending")?;
+        let shown = ShownPreview { id: pending.id, literal: pending.literal, base: pending.state };
+        let stamp = FrameStamp { device_epoch: 1, surface: 1, surface_generation: 1, sequence: 1 };
+        let frame = PresentedFrame { preview: Some(shown), stamp, chain: FrameChain::BuiltIn };
+        self.turns.present(&frame).map_err(|error| format!("the preview's frame: {}: {}", error.code, error.detail))?;
+        let args = json::object([("preview", Value::Int(pending.id as i64))]);
+        self.commit("operation.execute", args, vec![("letters", ints(letters))])
+    }
+
+    /// The end of the session: its folder is complete, and its lock is free.
+    fn end(
+        mut self,
+        locks: Vec<i64>,
+        library: Vec<Value>,
+        operands: Vec<(&'static str, Value)>,
+    ) -> Result<Start, String> {
+        let state = self.turns.head()?.digest();
+        Ok(Start { puzzle: self.turns.puzzle(), state, prepared: self.prepared, locks, library, operands })
+    }
+}
+
+/// What `task` needs and main does not have, asked of a session in the empty folder `scratch`.
+pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, String> {
+    let needs: Vec<_> = NEEDS.iter().filter(|need| need.0 == task).collect();
+    if needs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff)?.turns.palette()?;
+    let entries = palette.get("entries").and_then(Value::as_array).ok_or("the palette has no entries")?;
+    let mut missing = Vec::new();
+    for &&(_, what, package) in &needs {
+        let code = if what == RESEARCH {
+            research::jobs(&Research::default()).err().map(|Refusal { code, .. }| code.to_owned())
+        } else {
+            let entry = entries.iter().find(|entry| entry.get("row").and_then(Value::as_str) == Some(what));
+            let entry = entry.ok_or_else(|| format!("the command table has no row `{what}`"))?;
+            entry.get("unavailable").and_then(Value::as_str).map(str::to_owned)
+        };
+        if let Some(code) = code {
+            missing.push(json::object([("needs", text(what)), ("package", text(package)), ("code", text(code))]));
+        }
+    }
+    if missing.is_empty() {
+        return Err(format!(
+            "{task}: all that its start state needs is here now, and its recipe is still to be written"
+        ));
+    }
+    Ok(missing)
+}
+
+/// Makes the start state of `task` in `folder/session`, and what else it needs beside that.
+pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
+    let session = folder.join(fixture::SESSION);
+    let start = |puzzle| Solve::new(maker, &session, puzzle);
+    match task {
+        "M1" | "M4" | "M7" => start(Puzzle::JumbleOff)?.end(vec![], vec![], vec![]),
+        "M3" => home_block(start(Puzzle::JumbleOff)?),
+        "M6" => {
+            practice(maker, &folder.join("practice"))?;
+            three_turns(start(Puzzle::JumbleOff)?)
+        }
+        "M8" => {
+            let file = std::fs::read(maker.menu).map_err(|error| format!("the twist menu file: {error}"))?;
+            let file = json::parse(&file).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))?;
+            let records = file.get("journal").and_then(|journal| journal.get("records")).and_then(Value::as_array);
+            let records = records.filter(|records| records.len() >= 2).ok_or("the twist menu file has no journal")?;
+            let mut solve = start(Puzzle::JumbleOn)?;
+            records[..2].iter().try_for_each(|record| solve.menu_turn(record))?;
+            solve.end(vec![], vec![], vec![])
+        }
+        "M11" => three_turns(start(Puzzle::JumbleOff)?),
+        _ => Err(format!("{task} has no recipe")),
+    }
+}
+
+/// The word [1, 2, 5] as three live turns. A practice copy replays live turns and no word (P2, `lifecycle::practice`).
+fn three_turns(mut solve: Solve) -> Result<Start, String> {
+    [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
+    solve.end(vec![], vec![], vec![])
+}
+
+/// The copy that `session.practice` starts from: a session with the same turns, and the record that P2 reads there.
+fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
+    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff)?;
+    [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
+    let (puzzle, committed) = (solve.turns.puzzle(), solve.turns.committed().to_vec());
+    let record = json::object([
+        ("format", text(fixture::FORMAT)),
+        ("session", text(fixture::SESSION)),
+        ("puzzle", text(puzzle.name())),
+        ("revision", Value::Int(puzzle.opened_at() as i64 + committed.len() as i64)),
+        ("digest", text(solve.turns.head()?.digest())),
+        ("committed", Value::Array(committed)),
+    ]);
+    std::fs::write(folder.join(fixture::RECORD), record.canonical() + "\n")
+        .map_err(|error| format!("the practice copy's record: {error}"))
+}
+
+/// M3: a library of three macros, a locked orbit, and the inverse of a certified star of [`ORBIT`], so that one star
+/// brings its third piece home. Everything about that star comes from the kernel's certified tables.
+fn home_block(mut solve: Solve) -> Result<Start, String> {
+    let kernel = solve.maker.kernel.clone();
+    let refused = |refusal: c600_kernel::Refusal| format!("{}: {}", refusal.code, refusal);
+    let failed = |error: c600_kernel::Error| format!("the kernel: {error:?}");
+    let star = |orbit: i64, node: usize, sign: i64| {
+        let [orbit, node, sign] = [orbit, node as i64, sign].map(Value::Int);
+        let step = json::object([("kind", text("star")), ("orbit", orbit), ("node", node), ("sign", sign)]);
+        kernel.recipe(&Value::Array(vec![step])).map_err(refused)
+    };
+    let letters =
+        |orbit, node, sign| star(orbit, node, sign).and_then(|recipe| kernel.letters(&recipe).map_err(refused));
+    let net = |word: &[i32]| {
+        let word: Vec<i64> = word.iter().map(|&letter| letter.into()).collect();
+        let recipe = kernel.word(&word).map_err(refused)?;
+        kernel.effect(&recipe).map(|effect| effect.net_sha256).map_err(failed)
+    };
+
+    // The first setup of the table that is neither empty nor its own inverse, since then Prepare differs from Cleanup.
+    let mut found = None;
+    for node in 0..kernel.star_nodes(ORBIT as usize).unwrap_or(0) {
+        let recipe = star(ORBIT, node, 1)?;
+        let [Step::Star(star)] = recipe.steps() else { return Err("a star is one step".to_owned()) };
+        if !star.path().is_empty() && net(star.path())? != net(&inverse(star.path()))? {
+            found = Some((node, star.path().to_vec(), recipe));
+            break;
+        }
+    }
+    let (node, setup, home) = found.ok_or("no setup differs from its inverse")?;
+    let [a, b] = kernel.orbit_buffers(ORBIT as usize).ok_or("the orbit has no buffers")?;
+
+    let mut library = Vec::new();
+    for (name, word) in NAMES.into_iter().zip([letters(OTHER, 0, 1)?, letters(ORBIT, 0, 1)?, letters(ORBIT, 0, -1)?]) {
+        let args = json::object([("word", recipe(&word)), ("name", text(name)), ("confirm", Value::Bool(true))]);
+        solve.commit("macro.save", args, vec![("name", text(name))])?;
+        library.push(json::object([("name", text(name)), ("letters", ints(&word))]));
+    }
+    solve.commit(
+        "protection.orbit.set",
+        json::object([("orbits", ints(&[LOCKED]))]),
+        vec![("orbits", ints(&[LOCKED]))],
+    )?;
+    solve.word(&letters(ORBIT, node, -1)?)?;
+
+    // Read X and Z off the state, not off the table.
+    let state = solve.turns.state()?;
+    let all: Vec<i64> = (0..PIECES as i64).collect();
+    let places = kernel.positions(&state, &all).map_err(refused)?;
+    let moved: Vec<_> = places.iter().filter(|place| !place.solved()).collect();
+    let [x] = moved.iter().filter(|place| place.position == Some(b)).collect::<Vec<_>>()[..] else {
+        return Err("no piece lies at the second buffer".to_owned());
+    };
+    let certified = moved.len() == 3 && moved.iter().all(|place| i64::from(place.orbit) == ORBIT);
+    if !certified || x.piece == a || x.piece == b || !moved.iter().any(|place| place.piece == a) {
+        return Err("the star is no three-cycle of its two buffers and a third place".to_owned());
+    }
+    match kernel.derive(&state, &home, &ProtectedSet::none()).map_err(failed)? {
+        Derivation::Derived(end) if end.state.digest() == kernel.solved().digest() => {}
+        _ => return Err("one star does not solve the prepared state".to_owned()),
+    }
+    let cell = i64::from(x.home[0]) / (SLOTS as i64 / 600);
+    let block = kernel.layer_members(cell, 0).map_err(refused)?;
+    if !block.slots.iter().any(|&slot| slot as i64 == i64::from(x.home[0])) {
+        return Err("the target's home is not in its cell".to_owned());
+    }
+    let beside = |&&piece: &&usize| i64::from(places[piece].orbit) == ORBIT && places[piece].solved();
+    let z = *block.pieces.iter().find(beside).ok_or("no solved piece of the orbit is beside the target's home")?;
+
+    let position = |place: usize| Value::Int(place as i64);
+    let row = json::object([("node", position(node)), ("orbit", Value::Int(ORBIT)), ("setup", ints(&setup))]);
+    let operands = vec![
+        ("X", position(x.piece)),
+        ("X.home", position(x.piece)),
+        ("Z", position(z)),
+        ("A", position(a)),
+        ("B", position(b)),
+        ("P", Value::Int(LOCKED)),
+        ("S", text(macro_record(NAMES[1]))),
+        ("K", text(row.canonical())),
+    ];
+    solve.end(vec![LOCKED], library, operands)
+}
