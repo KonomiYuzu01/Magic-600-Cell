@@ -451,17 +451,17 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Keeps `preview`, in the place of one of the same definition on the same basis. Stale ones go, and then those that
-    /// were asked for first, until [`MAX_KEPT_PREVIEWS`] are kept with it. An apply of one that went is refused as one of
-    /// a stale preview is.
+    /// were asked for first, until [`MAX_KEPT_PREVIEWS`] are left; `preview` itself goes when its count was the first to be
+    /// asked for and the last to come. An apply of one that went is refused as one of a stale preview is.
     fn keep_preview(&mut self, preview: FilterPreview) {
         let counts = |id: &RequestId| (id.definition.clone(), id.basis.clone());
         let counted = counts(preview.request_id());
         let mut kept = std::mem::take(&mut self.filters);
         kept.retain(|_, old| counts(old.request_id()) != counted && self.filter_fresh(old));
-        while kept.len() >= MAX_KEPT_PREVIEWS {
+        kept.insert(preview.job, Arc::new(preview));
+        while kept.len() > MAX_KEPT_PREVIEWS {
             kept.pop_first();
         }
-        kept.insert(preview.job, Arc::new(preview));
         self.filters = kept;
     }
 
@@ -604,17 +604,17 @@ mod tests {
 
     /// F3: at most eight previews are kept, the first to be asked for goes first, and applying it answers as applying a
     /// stale one does. The rows alone do not get this far today: at one time a candidate, the draft staged from it and
-    /// the standing layer predicate can each have one fresh preview. So eight others stand beside a counted one here,
-    /// each with a basis of its own that holds.
+    /// the standing layer predicate can each have one fresh preview. So others stand beside a counted one here, each
+    /// with a basis of its own that holds, and the one that was asked for first is counted last.
     #[test]
     fn the_first_of_nine_kept_previews_goes() {
         let (mut layer, mut shell, job, evaluation) = running();
         let overlay = Overlay { module: "tools/representations".into(), entry: "apply_filter".into() };
         layer.serve_row(FILTER_APPLY_ROW, overlay).unwrap();
-        let others: Vec<u64> = (job - 8..job).collect();
+        let others: Vec<u64> = (job - 9..job).collect();
         let candidate = layer.filter_state.candidate.as_ref().expect("the counted candidate");
         let predicate = FilterRef { job: candidate.job, digest: candidate.digest.clone() }.to_json();
-        for &other in &others {
+        for &other in others[1..].iter().chain(&others[..1]) {
             let mut prepared = layer.prepare_preview(&predicate).unwrap();
             prepared.basis.reads.push(RecordRead::of(&format!("note/{other}"), None));
             let pending = prepared.captured(&layer.filter_state.opening, other);
@@ -624,17 +624,19 @@ mod tests {
             let preview = layer.completed_preview(&program, pending, answer).expect("nothing was written there");
             layer.keep_preview(preview);
         }
-        assert!(layer.filters.keys().eq(&others), "eight are kept");
-        let receipt = layer.finish_filter_preview(FilterReport::evaluated(evaluation)).expect("the ninth");
+        assert!(layer.filters.keys().eq(&others[1..]), "the eight that were asked for last are kept");
+        let receipt = layer.finish_filter_preview(FilterReport::evaluated(evaluation)).expect("the newest");
         assert!(matches!(receipt.status, Status::Completed(_)), "{receipt:?}");
         let kept: Vec<u64> = layer.filters.keys().copied().collect();
-        assert_eq!(kept, [&others[1..], &[job]].concat());
+        assert_eq!(kept, [&others[2..], &[job]].concat());
         let mut applied = |job| {
             let reference = crate::filter::preview_ref(job, layer.revision().epoch);
             shell.invoke(&mut layer, FILTER_APPLY_ROW, json::object([("preview", reference)])).unwrap().status
         };
-        assert_eq!(applied(others[0]).code(), Some(code::STALE_FILTER_PREVIEW));
-        for job in [others[1], job] {
+        for job in &others[..2] {
+            assert_eq!(applied(*job).code(), Some(code::STALE_FILTER_PREVIEW), "{job}");
+        }
+        for job in [others[2], job] {
             assert!(matches!(applied(job), Status::Running(_)), "{job}");
         }
     }
