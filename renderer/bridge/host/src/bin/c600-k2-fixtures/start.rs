@@ -121,11 +121,9 @@ impl<'a> Solve<'a> {
         let event = text(format!("e{order}"));
         let rev = self.turns.revision_ref()?;
         let post = match self.turns.puzzle() {
-            Puzzle::JumbleOn => rev
-                .get("digest")
-                .and_then(Value::as_str)
-                .ok_or("the revision has no digest")?
-                .to_owned(),
+            Puzzle::JumbleOn => {
+                rev.get("digest").and_then(Value::as_str).ok_or("the revision has no digest")?.to_owned()
+            }
             Puzzle::JumbleOff => self.turns.head()?.digest(),
         };
         let head = [("order", Value::Int(order)), ("row", text(row)), ("post", text(post))];
@@ -290,7 +288,11 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
             let off = state.off_lattice_count();
             let mut lh = LeftHeights::new()?;
             let heights = lh.histogram(&state)?;
-            if digest != entry.state_digest || off != entry.off || heights != entry.heights || max_height(&heights) != entry.height {
+            if digest != entry.state_digest
+                || off != entry.off
+                || heights != entry.heights
+                || max_height(&heights) != entry.height
+            {
                 return Err("EJ head disagrees with the pinned manifest".to_owned());
             }
             Ok(Start {

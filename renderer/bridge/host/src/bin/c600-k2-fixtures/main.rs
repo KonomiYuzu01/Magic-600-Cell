@@ -2,7 +2,8 @@
 //! from legal turns only. It is a tool of the benchmark and no part of the product:
 //!
 //!     c600-k2-fixtures --assets DIR --menu FILE --out EMPTY_DIR [--words FILE] [--task NAME]...
-//!     c600-k2-fixtures words --assets DIR --menu FILE --out FILE
+//!     c600-k2-fixtures words --assets DIR --menu FILE --out FILE [--log FILE]
+//!     c600-k2-fixtures replay --assets DIR --menu FILE [--words FILE]
 //!     c600-k2-fixtures heights --assets DIR --menu FILE --session DIR
 //!
 //! For each task (M1 to M11 without `--task`; EJ tasks only when named by `--task`) it makes `EMPTY_DIR/<task>/session`,
@@ -11,6 +12,10 @@
 //! `session.resume` and compares the state, both histories and the locks (and for EJ tasks, off-lattice count and left
 //! heights). It writes the folder of the command line and nothing else, and `renderer/shell/k2_reference/fixtures.py`
 //! turns the lines into the private records.
+//!
+//! `heights` reads the last whole transaction of a session. A journal that was cut exactly between two transactions is an
+//! earlier state of the same solve, which the session alone cannot tell: compare the digest with the record, as
+//! `fixtures.py --ej` does.
 //!
 //! Exit 0 when each task was made or found to lack something, 1 on a failure, 2 for a usage error. Nothing here launches a
 //! window or uses a GPU.
@@ -54,11 +59,16 @@ enum Command {
 
 fn parse() -> Option<Command> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let sub = args.peek().and_then(|arg| arg.to_str()).filter(|s| matches!(*s, "words" | "replay" | "heights")).map(str::to_owned);
+    let sub = args
+        .peek()
+        .and_then(|arg| arg.to_str())
+        .filter(|s| matches!(*s, "words" | "replay" | "heights"))
+        .map(str::to_owned);
     if sub.is_some() {
         args.next();
     }
-    let (mut assets, mut menu, mut out, mut words, mut session, mut log, mut tasks) = (None, None, None, None, None, None, Vec::new());
+    let (mut assets, mut menu, mut out, mut words, mut session, mut log, mut tasks) =
+        (None, None, None, None, None, None, Vec::new());
     while let Some(flag) = args.next() {
         let value = args.next()?;
         let slot = match (sub.as_deref(), flag.to_str()?) {
@@ -113,13 +123,7 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 fn default_words_path(assets: &Path) -> PathBuf {
-    assets
-        .parent()
-        .unwrap_or(assets)
-        .join("renderer")
-        .join("shell")
-        .join("k2_reference")
-        .join("ej_words.json")
+    assets.parent().unwrap_or(assets).join("renderer").join("shell").join("k2_reference").join("ej_words.json")
 }
 
 /// Resumes a copy of `session` in `scratch` as the program does, and compares where it stands with `start`.
@@ -135,14 +139,15 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
         order => object([("order", Value::Int(order)), ("target", Value::Int(order))]),
     };
     if at("revision/digest") != Some(Value::String(start.state.clone())) {
-        return Err(format!("the resumed state is not {}: {}", start.state, status.canonical()));
+        // No digest and no status in the text: the task can be a hidden one.
+        return Err("the resumed state is another than the made one".to_owned());
     }
     if (at("mechanical/cursor"), at("mechanical/length")) != history(start.prepared.len())
         || at("mechanical/undo") != Some(newest)
         || (at("workspace/cursor"), at("workspace/length")) != history(0)
         || at("protection") != Some(Value::Array(locks))
     {
-        return Err(format!("the resumed histories or locks are others: {}", status.canonical()));
+        return Err("the resumed histories or locks are others than the made ones".to_owned());
     }
     host.close()?;
 
@@ -174,7 +179,13 @@ fn check(host: &Host, maker: &Maker, session: &Path, scratch: &Path, menu: &Path
     std::fs::remove_dir_all(scratch).map_err(|error| format!("the session's copy: {error}"))
 }
 
-fn run_fixtures(assets: &Path, menu: &Path, out: &Path, words: Option<PathBuf>, tasks: &[&'static str]) -> Result<(), String> {
+fn run_fixtures(
+    assets: &Path,
+    menu: &Path,
+    out: &Path,
+    words: Option<PathBuf>,
+    tasks: &[&'static str],
+) -> Result<(), String> {
     let words = words.unwrap_or_else(|| default_words_path(assets));
     let exact = load_exact(assets)?;
     if tasks.iter().any(|&task| is_ej_task(task)) {
@@ -296,9 +307,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     let result = match command {
-        Command::Fixtures { assets, menu, out, words, tasks } => {
-            run_fixtures(&assets, &menu, &out, words, &tasks)
-        }
+        Command::Fixtures { assets, menu, out, words, tasks } => run_fixtures(&assets, &menu, &out, words, &tasks),
         Command::Words { assets, menu, out, log } => run_words(&assets, &menu, &out, log.as_deref()),
         Command::Replay { assets, menu, words } => run_replay(&assets, &menu, words),
         Command::Heights { assets, menu, session } => run_heights(&assets, &menu, &session),

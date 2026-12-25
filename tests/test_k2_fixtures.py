@@ -399,6 +399,19 @@ class Fixtures(unittest.TestCase):
         self.assertIn(names[0], log_text)
         self.assertIn(digests[0], log_text)
 
+        # The checks of a made state name no hidden task when they fail.
+        row = {"task": names[0], "off": -1, "heights": {}}
+        broken = {"files_digest": "", "session": f"{names[0]}/session", "state_digest": digests[0]}
+        for refused in (
+            lambda: fixtures.ej_record_of(row, self.folder),
+            lambda: fixtures.ej_record_of(row | {"off": 0, "heights": {names[0]: digests[0]}}, self.folder),
+            lambda: fixtures.answers("", [names[0]]),
+            lambda: fixtures.answers(json.dumps({"task": names[0]}), [names[0]]),
+            lambda: fixtures.verify_ej(self.binary, self.folder, {names[0]: broken}),
+        ):
+            with self.assertRaises(ValueError) as caught:
+                refused()
+            self.assertEqual(find_hidden_leaks(str(caught.exception), names, seeds, digests), [])
         # 5. Positive controls: planted hidden name, seed, or digest in text or relative path is caught.
         plant_dir = self.folder / "planted_leak"
         (plant_dir / f"note-{seeds[0]}.txt").parent.mkdir(parents=True)

@@ -1,7 +1,8 @@
 """The start states of K2's solver-agent benchmark (packet.md, section 8): a session folder for each task, and beside it, never
 in it, a private record.
 
-    python -B renderer/shell/k2_reference/fixtures.py OUT [--binary EXE] [--task M3]...
+    python -B renderer/shell/k2_reference/fixtures.py OUT [--binary EXE] [--task M3]... [--log FILE]
+    python -B renderer/shell/k2_reference/fixtures.py OUT --ej [--binary EXE] [--log FILE]
 
 `c600-k2-fixtures` (renderer/bridge/host/src/bin) makes the sessions in OUT, from legal turns through the command layer, and
 resumes a copy of each through the host. OUT is a new or an empty folder outside the checkout, since all of it is build output.
@@ -15,6 +16,10 @@ For a task that was made it holds then:
   head's. `prepared` lists every entry of the move history with its order and the state after it, and with its `event`, the
   journal's name for it, where it made a new state. `operands` holds the values that the reference script waits for, and
   `locks`, `library` and `documents` what else the session holds.
+
+`--ej` makes the twelve start states of the Jumbling expert unit instead and reads the heights of each again. The screen
+names the three visible ones; the hidden ones are only counted there. Their folders and records stand in OUT under their
+names, and `--log` writes a line for each of the twelve: keep both from the solver.
 
 The same input gives the same bytes. A task whose start state needs something that main does not have yet gets neither folder
 nor record; its line names the package that brings it. Exit 0 only if every task was made.
@@ -53,6 +58,11 @@ BINARY = BRIDGE / "target" / "release" / ("c600-k2-fixtures" + (".exe" if sys.pl
 # M11's control: it stands in the first context of every layout, has a help text of its own, and pressing it changes nothing,
 # since that start state has no lock.
 CONTROL = "protection.orbit.unlock"
+
+
+def label(name: str) -> str:
+    """The name of a task in a text that can reach a screen: a hidden one is not named."""
+    return "a hidden EJ task" if name in EJ_HIDDEN else name
 
 
 def digest(folder: Path) -> str:
@@ -140,12 +150,12 @@ def record_of(made: dict, task: dict, script: dict, out: Path) -> dict:
 def ej_record_of(made: dict, out: Path) -> dict:
     name = made["task"]
     if not isinstance(made["off"], int) or isinstance(made["off"], bool) or made["off"] < 0:
-        raise ValueError(f"{name}: invalid off-lattice count {made['off']!r}")
+        raise ValueError(f"{label(name)}: invalid off-lattice count")
     if not isinstance(made["heights"], dict) or not all(
         isinstance(key, str) and key.isdigit() and isinstance(val, int) and not isinstance(val, bool) and val >= 0
         for key, val in made["heights"].items()
     ):
-        raise ValueError(f"{name}: invalid heights {made['heights']!r}")
+        raise ValueError(f"{label(name)}: invalid heights")
     return {"format": FORMAT, **made, "named": {}, "files_digest": digest(out / name)}
 
 
@@ -153,11 +163,11 @@ def answers(text: str, wanted: list[str]) -> list[dict]:
     """The generator's lines, one for each wanted task in order: either a start state or what is missing for it."""
     rows = [json.loads(line) for line in text.splitlines()]
     if [row.get("task") if isinstance(row, dict) else None for row in rows] != wanted:
-        raise ValueError(f"the generator does not answer once for each of {', '.join(wanted)}")
+        raise ValueError(f"the generator does not answer once for each of {', '.join(map(label, wanted))}")
     for row in rows:
         expected = MADE_EJ if row["task"] in EJ_TASKS else MADE
         if set(row) != expected and (set(row) != {"task", "missing"} or not row["missing"]):
-            raise ValueError(f"the generator's answer for {row['task']} is neither a start state nor what is missing")
+            raise ValueError(f"the generator's answer for {label(row['task'])} is neither a start state nor what is missing")
     return rows
 
 
@@ -221,7 +231,7 @@ def verify_ej(binary: Path, out: Path, records: dict[str, dict], *, timeout: flo
         folder = out / name
         before = digest(folder)
         if before != record["files_digest"]:
-            raise ValueError(f"{name}: files_digest mismatch before heights check")
+            raise ValueError(f"{label(name)}: files_digest mismatch before heights check")
         replayed = check_heights(binary, out / record["session"], timeout=timeout)
         if (replayed.get("state_digest"), replayed.get("off"), replayed.get("heights")) != (
             record["state_digest"], record["off"], record["heights"]

@@ -18,9 +18,8 @@ use c600_kernel::json::{self, Value};
 use crate::heights::{heights_json, max_height, parse_heights, LeftHeights};
 use crate::mt19937::Mt19937;
 
-pub const EJ_TASKS: [&str; 12] = [
-    "EJ4", "EJ4-h1", "EJ4-h2", "EJ4-h3", "EJ6", "EJ6-h1", "EJ6-h2", "EJ6-h3", "EJ8", "EJ8-h1", "EJ8-h2", "EJ8-h3",
-];
+pub const EJ_TASKS: [&str; 12] =
+    ["EJ4", "EJ4-h1", "EJ4-h2", "EJ4-h3", "EJ6", "EJ6-h1", "EJ6-h2", "EJ6-h3", "EJ8", "EJ8-h1", "EJ8-h2", "EJ8-h3"];
 pub const WORDS_FORMAT: &str = "m600-k2-ej-words/1";
 
 const CAPS: usize = 600;
@@ -47,18 +46,114 @@ pub struct PinnedEj {
 
 /// Independently pinned metadata and canonical word/state digests for all twelve EJ start states.
 pub const PINNED_EJ: [PinnedEj; 12] = [
-    PinnedEj { name: "EJ4", height: 4, hidden: false, seed: 7301, word_len: 500, word_sha256: "8f060ae434e66be911ee8bedc807f0723da7871d8b46536c5d37fbd81cd33344", state_digest: "652563292a056cc109a3a1bc856d8c36a2fec8c49b168fed0297e22ebccf04e8" },
-    PinnedEj { name: "EJ4-h1", height: 4, hidden: true, seed: 7401, word_len: 500, word_sha256: "42f8f67cb2cb807a234e57eaf6ac6f5d4a4e1b1da9ca252d8de8637ef113ab30", state_digest: "049f50254be7d7341da1f0afdb429a261165f0a97cf29266e5919a5e93dc0658" },
-    PinnedEj { name: "EJ4-h2", height: 4, hidden: true, seed: 7402, word_len: 500, word_sha256: "6e1b8696e6e061c1dab6eed05d572d0243343cd377cbd4be40211d4835772dc8", state_digest: "2af2c9d20ef2598833a7a481fa2c7af4dff5571e81b343d400c000453ce6dc55" },
-    PinnedEj { name: "EJ4-h3", height: 4, hidden: true, seed: 7403, word_len: 500, word_sha256: "b545329206b6bc10d8c46225d0ec0f55128db0421bc1f692b6ac4e5f63e9e3cf", state_digest: "0336b02646ba4766f80fd8c887c6152b201aef5ea953c53c97fc9897f93fbf4d" },
-    PinnedEj { name: "EJ6", height: 6, hidden: false, seed: 7303, word_len: 500, word_sha256: "9c553c2e85d917277652ffe929cef97899404c68e09c56bf1b781b62d2b65589", state_digest: "57279c4278f546588574a454375091aedb32a672393acd8119beb86cd0172cc1" },
-    PinnedEj { name: "EJ6-h1", height: 6, hidden: true, seed: 7404, word_len: 500, word_sha256: "5b273f76eb7085a47e9160ab0d0e060ae5f5a042f8cb2897287f35b7d2a7c2cb", state_digest: "35ad5ff6d5c4decad0a8ef274355c833129c08e158c8276dad4d9c2fb4243394" },
-    PinnedEj { name: "EJ6-h2", height: 6, hidden: true, seed: 7449, word_len: 500, word_sha256: "fa6d783f9c91b5a46dc8e2ff3119642647cc039d3ae14418ef7c17a022bbc43a", state_digest: "fb5df3f77ea9e9f6c74b84c72b10e9e3cceb5e8c1b62b1585a58e00b73d63615" },
-    PinnedEj { name: "EJ6-h3", height: 6, hidden: true, seed: 7460, word_len: 500, word_sha256: "5dd296714b1274c27f93b86557e126e645bd261cb28feb2d169791c4215a0f3f", state_digest: "0e5bf59ffbf04944c4e62f5d33431de9b0d960948a2e3a5d44ce1a8a9c265d92" },
-    PinnedEj { name: "EJ8", height: 8, hidden: false, seed: 7501, word_len: 1227, word_sha256: "b36c882d30a8344263bd0a80537f2645ed28d2371f0de1256d44ecf1b813bed2", state_digest: "9083c3c341384cbcb87f24616da6ccb89442217b68385a129c556c2c4906a43c" },
-    PinnedEj { name: "EJ8-h1", height: 8, hidden: true, seed: 7502, word_len: 1227, word_sha256: "3e0fe3c6e0d5158e0240fb60188f2cdf3bae1f4bfcfd18df8050f4ced38404a6", state_digest: "e0a23a5bdb3d131bdbd5fc586e8ec250d632c0cd2d0ac744e1a372c0ba570fe9" },
-    PinnedEj { name: "EJ8-h2", height: 8, hidden: true, seed: 7503, word_len: 1227, word_sha256: "0ee3707aa4f7754b5439bce6d51e3c35055e3266a09cf7123783c3c94a3c1983", state_digest: "d164a39278f558c358708c5c7a4e0e75a5eaebe874ae5478aa9fcbcccb4c5942" },
-    PinnedEj { name: "EJ8-h3", height: 8, hidden: true, seed: 7504, word_len: 1227, word_sha256: "2ee74a22e86519bc113c61f88d505573b7481f8c30143ab192c15f3435a8917e", state_digest: "90c929241b7e0c18b85ee9a41eb31a01e64cce391e9fba72d821b2d4d1d0cdfb" },
+    PinnedEj {
+        name: "EJ4",
+        height: 4,
+        hidden: false,
+        seed: 7301,
+        word_len: 500,
+        word_sha256: "8f060ae434e66be911ee8bedc807f0723da7871d8b46536c5d37fbd81cd33344",
+        state_digest: "652563292a056cc109a3a1bc856d8c36a2fec8c49b168fed0297e22ebccf04e8",
+    },
+    PinnedEj {
+        name: "EJ4-h1",
+        height: 4,
+        hidden: true,
+        seed: 7401,
+        word_len: 500,
+        word_sha256: "42f8f67cb2cb807a234e57eaf6ac6f5d4a4e1b1da9ca252d8de8637ef113ab30",
+        state_digest: "049f50254be7d7341da1f0afdb429a261165f0a97cf29266e5919a5e93dc0658",
+    },
+    PinnedEj {
+        name: "EJ4-h2",
+        height: 4,
+        hidden: true,
+        seed: 7402,
+        word_len: 500,
+        word_sha256: "6e1b8696e6e061c1dab6eed05d572d0243343cd377cbd4be40211d4835772dc8",
+        state_digest: "2af2c9d20ef2598833a7a481fa2c7af4dff5571e81b343d400c000453ce6dc55",
+    },
+    PinnedEj {
+        name: "EJ4-h3",
+        height: 4,
+        hidden: true,
+        seed: 7403,
+        word_len: 500,
+        word_sha256: "b545329206b6bc10d8c46225d0ec0f55128db0421bc1f692b6ac4e5f63e9e3cf",
+        state_digest: "0336b02646ba4766f80fd8c887c6152b201aef5ea953c53c97fc9897f93fbf4d",
+    },
+    PinnedEj {
+        name: "EJ6",
+        height: 6,
+        hidden: false,
+        seed: 7303,
+        word_len: 500,
+        word_sha256: "9c553c2e85d917277652ffe929cef97899404c68e09c56bf1b781b62d2b65589",
+        state_digest: "57279c4278f546588574a454375091aedb32a672393acd8119beb86cd0172cc1",
+    },
+    PinnedEj {
+        name: "EJ6-h1",
+        height: 6,
+        hidden: true,
+        seed: 7404,
+        word_len: 500,
+        word_sha256: "5b273f76eb7085a47e9160ab0d0e060ae5f5a042f8cb2897287f35b7d2a7c2cb",
+        state_digest: "35ad5ff6d5c4decad0a8ef274355c833129c08e158c8276dad4d9c2fb4243394",
+    },
+    PinnedEj {
+        name: "EJ6-h2",
+        height: 6,
+        hidden: true,
+        seed: 7449,
+        word_len: 500,
+        word_sha256: "fa6d783f9c91b5a46dc8e2ff3119642647cc039d3ae14418ef7c17a022bbc43a",
+        state_digest: "fb5df3f77ea9e9f6c74b84c72b10e9e3cceb5e8c1b62b1585a58e00b73d63615",
+    },
+    PinnedEj {
+        name: "EJ6-h3",
+        height: 6,
+        hidden: true,
+        seed: 7460,
+        word_len: 500,
+        word_sha256: "5dd296714b1274c27f93b86557e126e645bd261cb28feb2d169791c4215a0f3f",
+        state_digest: "0e5bf59ffbf04944c4e62f5d33431de9b0d960948a2e3a5d44ce1a8a9c265d92",
+    },
+    PinnedEj {
+        name: "EJ8",
+        height: 8,
+        hidden: false,
+        seed: 7501,
+        word_len: 1227,
+        word_sha256: "b36c882d30a8344263bd0a80537f2645ed28d2371f0de1256d44ecf1b813bed2",
+        state_digest: "9083c3c341384cbcb87f24616da6ccb89442217b68385a129c556c2c4906a43c",
+    },
+    PinnedEj {
+        name: "EJ8-h1",
+        height: 8,
+        hidden: true,
+        seed: 7502,
+        word_len: 1227,
+        word_sha256: "3e0fe3c6e0d5158e0240fb60188f2cdf3bae1f4bfcfd18df8050f4ced38404a6",
+        state_digest: "e0a23a5bdb3d131bdbd5fc586e8ec250d632c0cd2d0ac744e1a372c0ba570fe9",
+    },
+    PinnedEj {
+        name: "EJ8-h2",
+        height: 8,
+        hidden: true,
+        seed: 7503,
+        word_len: 1227,
+        word_sha256: "0ee3707aa4f7754b5439bce6d51e3c35055e3266a09cf7123783c3c94a3c1983",
+        state_digest: "d164a39278f558c358708c5c7a4e0e75a5eaebe874ae5478aa9fcbcccb4c5942",
+    },
+    PinnedEj {
+        name: "EJ8-h3",
+        height: 8,
+        hidden: true,
+        seed: 7504,
+        word_len: 1227,
+        word_sha256: "2ee74a22e86519bc113c61f88d505573b7481f8c30143ab192c15f3435a8917e",
+        state_digest: "90c929241b7e0c18b85ee9a41eb31a01e64cce391e9fba72d821b2d4d1d0cdfb",
+    },
 ];
 
 /// One state entry loaded and verified from `ej_words.json`.
@@ -134,7 +229,7 @@ fn run_scramble(
         let (cap, item) = rng.draw_scramble(j_items);
         let twist = cache.get(exact, menu, cap, item)?;
         let outcome =
-            state.apply(exact, twist, None, &[]).map_err(|error| format!("seed {seed}: apply failed: {error}"))?;
+            state.apply(exact, twist, None, &[]).map_err(|error| format!("a start word: apply failed: {error}"))?;
         if outcome.status == Status::Admissible {
             word.push([cap, item]);
             if checkpoints.contains(&word.len()) {
@@ -200,9 +295,7 @@ fn build_ej8_base(
     }
     let t723_digest = state.digest(exact);
     if t723_digest != T723_DIGEST {
-        return Err(format!(
-            "T723 digest disagrees with record: expected {T723_DIGEST}, got {t723_digest}"
-        ));
+        return Err(format!("T723 digest disagrees with record: expected {T723_DIGEST}, got {t723_digest}"));
     }
     for [cap, item] in EJ8_TAIL {
         let twist = cache.get(exact, menu, cap, item)?;
@@ -253,7 +346,7 @@ fn run_ej8_extension(
         let (cap, item) = rng.draw_scramble(j_items);
         let twist = cache.get(exact, menu, cap, item)?;
         let outcome =
-            state.apply(exact, twist, None, &[]).map_err(|error| format!("seed {seed}: apply failed: {error}"))?;
+            state.apply(exact, twist, None, &[]).map_err(|error| format!("a start word: apply failed: {error}"))?;
         if outcome.status != Status::Admissible {
             continue;
         }
@@ -269,7 +362,7 @@ fn run_ej8_extension(
     let off = state.off_lattice_count();
     let digest = state.digest(exact);
     if hist.get(&8).copied().unwrap_or(0) == 0 {
-        return Err(format!("seed {seed}: ended with no piece at height 8"));
+        return Err("a start word ended with no piece at height 8".to_owned());
     }
     Ok((word, off, hist, digest))
 }
@@ -290,11 +383,8 @@ fn state_entry_json(
     heights: &BTreeMap<i64, usize>,
     digest: &str,
 ) -> Value {
-    let how = json::object([
-        ("seed", Value::Int(seed as i64)),
-        ("base", base),
-        ("rule", Value::String(rule.to_owned())),
-    ]);
+    let how =
+        json::object([("seed", Value::Int(seed as i64)), ("base", base), ("rule", Value::String(rule.to_owned()))]);
     json::object([
         ("name", Value::String(name.to_owned())),
         ("height", Value::Int(height)),
@@ -342,7 +432,10 @@ pub fn generate_words(exact: &Exact, menu_file: &Path, out: &Path, log_path: Opt
     let (off250, h250) = &ej4.checkpoints[&250];
     check_histogram("seed 7301 at k=250", *off250, h250, 115_694, &[(0, 61_426), (2, 115_218), (4, 476)])?;
     check_histogram("seed 7301 at k=500", ej4.off, &ej4.heights, 122_499, &[(0, 54_621), (2, 121_744), (4, 755)])?;
-    write_log(&mut log, &format!("words: EJ4 verified (off={}, heights={:?}, digest={})", ej4.off, ej4.heights, ej4.digest))?;
+    write_log(
+        &mut log,
+        &format!("words: EJ4 verified (off={}, heights={:?}, digest={})", ej4.off, ej4.heights, ej4.digest),
+    )?;
 
     write_log(&mut log, "words: computing EJ6 (seed 7303, 500 twists)...")?;
     let ej6 = run_scramble(exact, &menu, &j_items, &mut cache, &mut lh, 7303, SCRAMBLE_LEN, &[250, 500])?;
@@ -355,7 +448,10 @@ pub fn generate_words(exact: &Exact, menu_file: &Path, out: &Path, log_path: Opt
         120_259,
         &[(0, 56_861), (2, 119_983), (4, 189), (6, 87)],
     )?;
-    write_log(&mut log, &format!("words: EJ6 verified (off={}, heights={:?}, digest={})", ej6.off, ej6.heights, ej6.digest))?;
+    write_log(
+        &mut log,
+        &format!("words: EJ6 verified (off={}, heights={:?}, digest={})", ej6.off, ej6.heights, ej6.digest),
+    )?;
 
     // 2. Hidden height-4 and height-6 states from seeds 7401, 7402, ... (limit 120 seeds).
     let mut h4_hidden: Vec<(u64, ScrambleResult)> = Vec::new();
@@ -377,7 +473,10 @@ pub fn generate_words(exact: &Exact, menu_file: &Path, out: &Path, log_path: Opt
         };
         write_log(
             &mut log,
-            &format!("words: seed {seed}: off={}, max_height={mx}, heights={:?}, picked={picked_as:?}", res.off, res.heights),
+            &format!(
+                "words: seed {seed}: off={}, max_height={mx}, heights={:?}, picked={picked_as:?}",
+                res.off, res.heights
+            ),
         )?;
         seeds_tried.push(json::object([
             ("seed", Value::Int(seed as i64)),
@@ -416,12 +515,9 @@ pub fn generate_words(exact: &Exact, menu_file: &Path, out: &Path, log_path: Opt
     ]);
 
     let mut ej8_states = Vec::new();
-    for (name, hidden, seed) in [
-        ("EJ8", false, 7501u64),
-        ("EJ8-h1", true, 7502u64),
-        ("EJ8-h2", true, 7503u64),
-        ("EJ8-h3", true, 7504u64),
-    ] {
+    for (name, hidden, seed) in
+        [("EJ8", false, 7501u64), ("EJ8-h1", true, 7502u64), ("EJ8-h2", true, 7503u64), ("EJ8-h3", true, 7504u64)]
+    {
         write_log(&mut log, &format!("words: computing {name} (seed {seed}, 500 height-8-keeping twists)..."))?;
         let (word, off, hist, digest) = run_ej8_extension(
             exact,
@@ -514,10 +610,7 @@ pub fn generate_words(exact: &Exact, menu_file: &Path, out: &Path, log_path: Opt
             res.checkpoints
                 .iter()
                 .map(|(k, (off, hist))| {
-                    (
-                        k.to_string(),
-                        json::object([("off", Value::Int(*off as i64)), ("heights", heights_json(hist))]),
-                    )
+                    (k.to_string(), json::object([("off", Value::Int(*off as i64)), ("heights", heights_json(hist))]))
                 })
                 .collect(),
         )
@@ -558,9 +651,7 @@ pub fn load_ej_words(words_file: &Path, menu: &Menu) -> Result<Vec<EjWordEntry>,
         return Err("words manifest menu digests disagree with the pinned menu".to_owned());
     }
     let order = doc.get("order").and_then(Value::as_array).ok_or("words manifest has no `order` list")?;
-    if order.len() != EJ_TASKS.len()
-        || !order.iter().zip(EJ_TASKS).all(|(v, want)| v.as_str() == Some(want))
-    {
+    if order.len() != EJ_TASKS.len() || !order.iter().zip(EJ_TASKS).all(|(v, want)| v.as_str() == Some(want)) {
         return Err("words manifest `order` disagrees with the pinned task list".to_owned());
     }
     let states = doc.get("states").and_then(Value::as_array).ok_or("words manifest has no `states` list")?;
@@ -602,7 +693,10 @@ pub fn load_ej_words(words_file: &Path, menu: &Menu) -> Result<Vec<EjWordEntry>,
         let mut word = Vec::with_capacity(raw_word.len());
         let mut word_for_hash = Vec::with_capacity(raw_word.len());
         for pair in raw_word {
-            let pair = pair.as_array().filter(|p| p.len() == 2).ok_or_else(|| format!("state {idx}: letter must be [cap, item]"))?;
+            let pair = pair
+                .as_array()
+                .filter(|p| p.len() == 2)
+                .ok_or_else(|| format!("state {idx}: letter must be [cap, item]"))?;
             let cap = pair[0]
                 .as_i64()
                 .filter(|&v| (0..CAPS as i64).contains(&v))
@@ -734,7 +828,11 @@ pub fn replay_words(exact: &Exact, menu_file: &Path, words_file: &Path) -> Resul
         let digest = state.digest(exact);
         let off = state.off_lattice_count();
         let heights = lh.histogram(&state)?;
-        if digest != entry.state_digest || off != entry.off || heights != entry.heights || max_height(&heights) != entry.height {
+        if digest != entry.state_digest
+            || off != entry.off
+            || heights != entry.heights
+            || max_height(&heights) != entry.height
+        {
             return Err(format!("state {idx} replayed head disagrees with pinned manifest"));
         }
     }

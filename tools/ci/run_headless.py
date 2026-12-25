@@ -240,7 +240,7 @@ TIME_LIMIT_SECONDS = 1200
 LONG_CHECK_SECONDS = {
     "tests/test_language_rust.py": 3600,
     "tests/test_language_rust_checkers.py": 3600,
-    "tests/test_k2_fixtures.py": 2400,
+    "tests/test_k2_fixtures.py": 3000,  # the EJ test may take 2100 s, and the rest runs beside it
 }
 # Extra environment variables passed to a check only in the full tier.
 FULL_ONLY_ENV: dict[str, dict[str, str]] = {"tests/test_k2_fixtures.py": {"C600_K2_EJ": "1"}}
