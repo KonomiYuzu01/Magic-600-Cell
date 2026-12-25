@@ -2,7 +2,8 @@
  "format": "magic600-solve-state-1",
  "read_with": "tests/solve_state.py",
  "cleared": {
-  "ShellPick.Retire": "ShellPick: Pending _click _pickedHoverAt",
+  "ShellPick.Retire": "ShellPick: Pending _pickedHoverAt",
+  "ShellPick.Retire > ShellPick.DropClicks": "ShellPick: _click",
   "ShellPick.Retire > ShellPick.Point": "ShellPick: Hover _hover",
   "ShellPick.Retire > ShellPick.Clear": "ShellPick: Selection",
   "ShellStatus.Switched": "ShellStatus: conflicts dirty heldKey heldPositions preparedHeld sentHeld",
@@ -32,14 +33,15 @@
   "ShellSession.Practice": "ShellSession: practice",
   "RowsE.Leave > LearnLadder.Leave": "LearnLadder: OpenFixture",
   "RowsE.Leave > ChromeFrame.ShowTask": "ChromeFrame: task",
-  "Shell.Switched": "Shell: _boundRevision _openRevision _posted _session",
+  "Shell.Switched": "Shell: _boundRevision _gripPress _openRevision _posted _session",
+  "Shell.Switched > ViewDrag.Release": "ViewDrag: Carrying armed",
   "Shell.Switched > ShellMotion.Forget": "ShellMotion: Posted",
   "Shell.Switched > ShellMotion.Forget > MotionQueue.Forget": "MotionQueue: Waiting lastQueuedSeconds pending",
-  "Shell.Switched > EditorPanel.Forget": "EditorPanel: _registered _runs",
+  "Shell.Switched > EditorPanel.Forget > SolveRows.In": "SolveRows: of rows",
   "Shell.Switched > SessionFeed.End": "SessionFeed: Last session",
   "Shell.Switched > SessionFeed.End > SessionFeed.Begin": "SessionFeed: origin",
   "Shell.Switched > SessionFeed.End > SessionFeed.Begin > MoveHistory.Clear": "MoveHistory: Cursor Inner branches chosen entries",
-  "Shell.Switched > SessionFeed.End > SessionJobs.Reset": "SessionJobs: Live Results ends tasks"
+  "Shell.Switched > SessionFeed.End > SessionJobs.Reset": "SessionJobs: Live Results ends given tasks"
  },
  "follows": {
   "CapMapControl": "Hovered Meeting Named cell meeting members",
@@ -56,7 +58,7 @@
   "JumbleHost": "Checks Classes Contact Covers Nu Overlay OverlayLine PoseOf Repair RepairSteps RepairVariant TintLine cap capMarked certificate checkedCorrections coversError domainShown drawnOverlay drawnTint errorPoseDigest errors heightShown meeting nuRevision nuState pieceMasks poseDigest refused results totals totalsMarked",
   "JumbleSurface": "checks covers drawn facts inspect repair repairSteps scrub",
   "KeptChecks": "entries pending released",
-  "LifecycleAdapter": "_lifecycle _opened _practises _seat _texts",
+  "LifecycleAdapter": "_lifecycle _practises _seat _texts",
   "LocalPlan": "BySelection Cap Framed named selected selectionNewer",
   "MeetingCaps": "caps",
   "MotionQueue": "Active held",
@@ -75,8 +77,8 @@
   "SessionCellModel": "facts practice recording seenRevision",
   "SessionFeed": "Invoked Latest Picture drawn frames lost wanted",
   "SessionJobs": "stopped",
-  "SessionLifecycle": "Answering Measured Named Open Question copy host listed practised questioned settled",
-  "Shell": "_adoptedRevision _gripPress _jobsNext _jobsRead _lastDrawn _presented _queued _shownRevision _submittedThisFrame _tintAdoptedAt _viewsTold",
+  "SessionLifecycle": "Answering Measured Named Open Question copy host listed practised questioned stowed",
+  "Shell": "_adoptedRevision _jobsNext _jobsRead _lastDrawn _presented _queued _shownRevision _submittedThisFrame _tintAdoptedAt _viewsTold",
   "ShellCards": "_current",
   "ShellChrome": "_linesSaid _localWords _pictureStale _shown",
   "ShellError": "_model _sent",
@@ -94,7 +96,9 @@
   "ShellTurn": "Cap Code PendingRevision PendingRow Row RowRevision _armed _motion _outline _pendingRead _read",
   "ShellTurn.Motion": "Curve Ended FirstFrameRevision Held Phases Popped ShownMs Started Timing",
   "ShellTurn.Outline": "Moving Started",
-  "SolveQuestionSheet": "_question"
+  "SolvePicture": "presses shows",
+  "SolveQuestionSheet": "_question",
+  "SolveRuns": "runs"
  },
  "window": {
   "Appearance": "Density DisplayScale HighContrast OtherCharacter ReducedMotion Rewards SceneLook SystemScale Theme knobs overrides",
@@ -236,7 +240,7 @@
   "TuningPanel": "CoreSimulation ExportFolder built defaultMarks knobs search syncing",
   "TypedRun": "Running at last ofField wasOwn wasTimed",
   "ValueField": "dragged",
-  "ViewDrag": "Carrying Last Started armed fromX fromY",
+  "ViewDrag": "Last Started fromX fromY",
   "ViewEase": "Drawn From Seconds Target began curve",
   "ViewFields": "defaults values",
   "ViewFrame": "Focused Open ShowLabels added fullText keyNote pickLayer status",

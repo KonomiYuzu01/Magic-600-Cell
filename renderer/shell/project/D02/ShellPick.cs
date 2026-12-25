@@ -80,12 +80,26 @@ public static class ShellPick
         }
     }
 
-    /// <summary>K2 P2: another solve is open. The selection and the hover were the earlier one's, and so are a click that
-    /// waits for a frame and every pick on its way: the picks are polled to their end, for the host keeps each until then,
-    /// and none gives a selection, a hover or a grip any more.</summary>
-    public static void Retire()
+    /// <summary>K2 P2: no click that was made so far picks any more, neither the one that waits for a frame nor those on their
+    /// way: their picks are polled to their end, for the host keeps each until then. The selection and the hover stay. A
+    /// switch of the solve asks for this, and a reset of the view may: its answers would be the earlier camera's.</summary>
+    public static void DropClicks()
     {
         _click = null;
+        for (var i = 0; i < Pending.Count; i++)
+        {
+            if (Pending[i].HoverAt is null)
+            {
+                Pending[i] = Pending[i] with { Take = null, Retired = true };
+            }
+        }
+    }
+
+    /// <summary>K2 P2: another solve is open. The selection and the hover were the earlier one's, and so are the clicks
+    /// (<see cref="DropClicks"/>) and every pick on its way: none gives a selection, a hover or a grip any more.</summary>
+    public static void Retire()
+    {
+        DropClicks();
         for (var i = 0; i < Pending.Count; i++)
         {
             Pending[i] = Pending[i] with { Take = null, Retired = true };

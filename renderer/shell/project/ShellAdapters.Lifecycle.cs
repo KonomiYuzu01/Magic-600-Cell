@@ -27,6 +27,11 @@ internal interface ILifecycleAdapter : IShellAdapter
     /// </summary>
     OpenSolve Open => OpenSolve.None;
 
+    /// <summary>The host answered m6h_receipts with this. Where its newest receipt is of another opening than
+    /// <see cref="Open"/>, the window is changed to the solve that the host has, whole and before this returns true
+    /// (<see cref="AdapterSeat.Switched"/>).</summary>
+    bool Follows(string receipts) => false;
+
     /// <summary>Gives the lifecycle the window's texts: a close and a switch ask about the unsaved ones and carry the answer out
     /// through them. The part that holds the documents calls it when it is attached.</summary>
     void Texts(ISolveTexts texts) { }
@@ -69,8 +74,6 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private AdapterSeat? _seat;
     private SessionLifecycle? _lifecycle;
     private SolveQuestionSheet? _sheet;
-    // A receipt opened a session: after the adapter's own calls the switch is done already, after any other it is not.
-    private bool _opened;
     private Action? _close, _quit;
     // Given by the part that holds the documents, which outlives a host.
     private ISolveTexts _texts = NoTexts.Only;
@@ -120,16 +123,16 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             return;
         }
         lifecycle.Label = row => seat.Registry.Commands[row].Label;
+        lifecycle.Changed = () => Switched(seat, lifecycle);
         _sheet = new SolveQuestionSheet(() => seat.Frame.Tokens);
         _sheet.Answered += Answered;
         seat.Frame.Overlays.AddChild(_sheet);
-        seat.Feed.Received += receipt => _opened |= receipt.Opens;
         D02.ShellSession.Practice(lifecycle.Open.Practice);
         if (lifecycle.Start() is { } started)
         {
             // The host's reason or its notice may name a folder of the solver's, which the shell's own line would take for a
             // development name (RowWords.Plain), so the adapter says it.
-            Ended(seat, lifecycle, started);
+            Ended(seat, started);
         }
         if (lifecycle.Question is { Asks: SolveAsks.Unsaved } standing)
         {
@@ -151,7 +154,6 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     {
         _lifecycle?.LetGo();
         _lifecycle = null;
-        _opened = false;
         (_close, _quit, _practises) = (null, null, null);
     }
 
@@ -185,7 +187,7 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
                 leaves();
                 break;
             case SolveEnd.Switched:
-                Ended(seat, lifecycle, call);
+                Ended(seat, call);
                 break;
         }
     }
@@ -202,18 +204,17 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             ? (asked, opened) : null;
     }
 
-    /// <summary>The host switched without this adapter: an undo of session.new went back to the solve before it.</summary>
-    public void Step(ulong adopted)
+    public bool Follows(string receipts)
     {
-        if (!_opened || _seat is not { } seat || _lifecycle is not { Measured: false } lifecycle)
+        if (_seat is not { } seat || _lifecycle is not { } lifecycle || !lifecycle.Follows(receipts, out var why))
         {
-            return;
+            return false;
         }
-        _opened = false;
-        if (lifecycle.Follow() is null)
+        if (why is not null)
         {
-            Switched(seat, lifecycle);
+            seat.Frame.Say(why, true);
         }
+        return true;
     }
 
     public bool Holds(Action close)
@@ -245,14 +246,9 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
             return false;
         }
         GD.PushWarning($"{question.Title}. {string.Join(" ", question.Lines)}");
-        if (_seat is not { } seat || _sheet is not { } sheet)
+        if (_sheet is not { } sheet)
         {
             return false;
-        }
-        if (!stays)
-        {
-            seat.Switched(0);
-            Clear(lifecycle);
         }
         _quit = quit;
         sheet.Ask(question);
@@ -319,31 +315,27 @@ internal sealed class LifecycleAdapter : ILifecycleAdapter
     private static void Refuse(AdapterSeat seat, string command, string why) =>
         seat.Frame.Say($"{seat.Registry.Commands[command].Label}: {why}", true);
 
-    // The host opened a solve or refused to: the window follows it, and what the host says is shown.
-    private void Ended(AdapterSeat seat, SessionLifecycle lifecycle, SolveCall call)
+    // The host opened a solve or refused to, and what it says is shown. The window has followed it by now.
+    private static void Ended(AdapterSeat seat, SolveCall call)
     {
-        if (call.End == SolveEnd.Switched)
-        {
-            Switched(seat, lifecycle);
-        }
         if (call.Words is { } words)
         {
             seat.Frame.Say(words, true);
         }
     }
 
-    // The shell forgets the earlier session's preview, keys, jobs and history (AdapterSeat.Switched); the rest goes here.
+    // SessionLifecycle.Changed: the earlier solve's marks, picks and words go first, so that nothing the shell then reads meets
+    // them. The shell forgets that session's preview, keys, jobs and history and takes the next one over (AdapterSeat.Switched).
     private void Switched(AdapterSeat seat, SessionLifecycle lifecycle)
     {
+        Clear(seat, lifecycle);
         seat.Switched(lifecycle.Open.EngineRevision);
-        // The switch's own opening receipt has been read by now.
-        _opened = false;
-        Clear(lifecycle);
     }
 
-    private void Clear(SessionLifecycle lifecycle)
+    private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)
     {
         _sheet?.Close();
+        seat.Frame.Unsay();
         D02.ShellPick.Retire();
         D02.ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);
         D02.ShellCards.Clear();

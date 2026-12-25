@@ -594,12 +594,14 @@ public partial class Shell : Control
         if (code != HostLibrary.Ok)
         {
             GD.PushWarning($"m6h_key_post {chord}: {code}: {library.LastError(_host)}");
+            FollowSolve();
             return;
         }
         // Under reduced motion no twist sweeps (its rows are 0 s), so the key is static and holds no queue.
         staticMotion |= !D02.ShellMotion.Sweeps;
         _posted[ticket] = new PostedKey(chord, qpc, staticMotion, arming, EventLog.Now());
         D02.ShellMotion.KeyPosted(staticMotion);
+        FollowSolve();
     }
 
     /// <summary>Brief SF2: applies every commit answer that is ready, in press order; then the host hands the keys still
@@ -611,8 +613,11 @@ public partial class Shell : Control
             if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)
             {
                 GD.PushWarning($"m6h_key_poll: {library.LastError(_host)}");
+                FollowSolve();
                 return;
             }
+            // K2 P2: the key may have opened another solve. Its keys are forgotten then, this one among them.
+            FollowSolve();
             if (answer.Ticket == 0) break;
             Answered(library, answer);
         }
@@ -709,6 +714,7 @@ public partial class Shell : Control
     /// <summary>Echoes and logs each key press (not a repeat) and mouse click (not the wheel) the window receives.</summary>
     public override void _Input(InputEvent @event)
     {
+        FollowSolve();
         _chrome?.SawInput(@event);
         if (@event is InputEventKey previewKey && _editor?.TextFocused != true && _chrome?.TakePreviewKey(previewKey) == true)
         {
@@ -722,6 +728,8 @@ public partial class Shell : Control
         // A click that closes the menu on press belongs to the menu through release as well.
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
             _contextMenuPress = contextMenuOpen && left.Pressed;
+        // K2 P2: until the open solve is drawn, the pointer is on the picture of the earlier one and picks nothing there.
+        menuPointer |= !OfOpenSolve(@event);
         FollowGripInput(@event, menuPointer);
         // ADR-D03 D18 (ADR-D01.58; D03-E-07): a left press on a sticker of the selected piece carries that sticker's
         // typed reference out of the view. The camera and the pan take no part in that press, and its release is the
@@ -1279,7 +1287,7 @@ public partial class Shell : Control
         if (!D02.ShellJumble.On || !D02.ShellLocal.Plan.Jumble || !_session || _hostLibrary is not { } library || _chrome == null) return;
         var places = _chrome.Sample?.Places ?? Magic600.Chrome.CorePlaces.Load(System.Environment.GetEnvironmentVariable("M600_ASSETS")!);
         _globalShape ??= D02.ShellShape.Read(D02.ShellShape.OpeningPath());
-        D02.ShellGrip.Connect(library, _host, places, () => _adoptedRevision, CanClickGrip, () => GripPanes(places));
+        D02.ShellGrip.Connect(library, _host, places, () => _adoptedRevision, CanClickGrip, () => GripPanes(places), FollowSolve);
     }
 
     private IEnumerable<D02.ShellGrip.GripPane> GripPanes(Magic600.Chrome.CorePlaces places)
@@ -1336,6 +1344,7 @@ public partial class Shell : Control
             _nodesAtShell = Count(Performance.Monitor.ObjectNodeCount);
             _objectsAtShell = Count(Performance.Monitor.ObjectCount);
         }
+        FollowSolve();
         FollowFocus();
         if (_host == IntPtr.Zero || _hostLibrary is not { } library || _surface is not { } surface)
         {
@@ -1351,6 +1360,7 @@ public partial class Shell : Control
         Note(Mark.Keys);
         var global = _chrome is { } framed ? framed.Opening() : new Rect2I(Vector2I.Zero, DisplayServer.WindowGetSize());
         repairPreview?.Tick();
+        FollowSolve();
         var (area, layout) = Openings(global);
         (area, layout) = PreviewOpenings(global, area, layout);
         _steady = area == _wanted ? _steady + 1 : 0;
@@ -1463,7 +1473,8 @@ public partial class Shell : Control
         if (D02.ShellJumble.On && _session)
         {
             D02.ShellStyle.Apply(library, _host, _adoptedRevision, _boundRevision);
-            D02.ShellStatus.Apply(library, _host, _adoptedRevision);
+            // K2 P2: the marks of the open solve go to its own picture, not to the earlier one's that still stands.
+            D02.ShellStatus.Apply(library, _host, Drawn ? _adoptedRevision : 0);
         }
         // ADR-D01.52 and .49/.5: the sticker colours and the scene look, sent again until the host takes them.
         if (D02.ShellJumble.On)
@@ -1486,8 +1497,10 @@ public partial class Shell : Control
             _log?.Frame(frame, submitted, returned);
             _submittedThisFrame = frame.Sequence;
             _adoptedRevision = frame.EngineRevision;
+            _picture.Submitted(frame.EngineRevision, frame.PublicationRevision);
             _chrome?.Feed.Submitted(frame.Sequence, frame.EngineRevision, frame.PublicationRevision, frame.Held != 0);
             repairPreview?.Follow();
+            FollowSolve();
             D02.ShellTurn.Framed(frame.EngineRevision);
             D02.ShellStatus.Framed(frame);
             // ADR-D02 B17: the clicks and hovers of this step ask the ID pass on the frame just submitted.
@@ -1552,7 +1565,9 @@ public partial class Shell : Control
         Note(Mark.Shown);
         // ADR-D02 B5: at each newly adopted revision, the sample state whose digests equal the head's binds. It follows
         // the revision a submitted frame drew, not the one confirmed on screen: a window behind the owner's presents
-        // nothing, and the facts must still follow the session (checkpoint C1).
+        // nothing, and the facts must still follow the session (checkpoint C1). K2 P2: a frame of the solve that was left
+        // binds nothing for the one that is open.
+        if (Drawn)
         if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)
         {
             // K2 P2: the first head after a switch of the solve. The frame may have opened with no session to grip in.
@@ -1560,7 +1575,8 @@ public partial class Shell : Control
             {
                 WireGrip();
             }
-            _boundRevision = _adoptedRevision;
+            // The grip's report ends the keys on their way: after one that opened another solve this head is not its.
+            _boundRevision = Drawn ? _adoptedRevision : null;
             var asking = EventLog.Now();
             string? digests = library.StateDigest(_host) == HostLibrary.Ok ? library.Answer(_host) : null;
             // StateDigest reads the engine head. A queued key may have advanced it past the just-adopted frame.
@@ -1760,9 +1776,15 @@ public partial class Shell : Control
         {
             return;
         }
-        // Brief SF2: every posted key is committed and answered before the session closes.
-        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
-        PollKeys(library);
+        try
+        {
+            EndKeys(library);
+        }
+        catch (Exception error)
+        {
+            // The tree is on its way out: what the window cannot follow any more must not keep the session from its close.
+            GD.PushError($"the keys' end was not followed: {error.Message}");
+        }
         ShellAdapters.Each(adapter => (adapter as ILifecycleAdapter)?.Closing(library, _host));
         _session = false;
         if (_log is null && _startup is null) return;
@@ -1780,6 +1802,19 @@ public partial class Shell : Control
         {
             _startup?.FirstCorrectFrame(shown.FrameId, shown.DisplayQpc, pass);
         }
+    }
+
+    /// <summary>Brief SF2: every posted key is committed and answered before the session closes. K2 P2: one of them may have opened
+    /// another solve, and that one is closed.</summary>
+    private void EndKeys(HostLibrary library)
+    {
+        if (!_session)
+        {
+            return;
+        }
+        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
+        FollowSolve();
+        PollKeys(library);
     }
 
     /// <summary>D02-CU-01: whether a close runs the session's correctness control (the measurement logs ask for it). K2 P2: the
@@ -1814,6 +1849,12 @@ public partial class Shell : Control
         {
             return;
         }
+        // K2 P2: the keys on their way end first, since one may open another solve: the question, the texts and the close are
+        // about the one that is open then.
+        if (ShellAdapters.Lifecycle.Durable)
+        {
+            if (_hostLibrary is { } durable) EndKeys(durable);
+        }
         // K2 P2: unsaved text is asked about before anything ends; the solver's answer asks for the close again.
         if (ShellAdapters.Lifecycle.Holds(BeginClose))
         {
@@ -1827,9 +1868,7 @@ public partial class Shell : Control
             return;
         }
         HideWindow();
-        // Brief SF2: every posted key is committed and answered before the session closes.
-        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
-        PollKeys(library);
+        EndKeys(library);
         ShellAdapters.Each(adapter => (adapter as ILifecycleAdapter)?.Closing(library, _host));
         _session = false;
         ProcessMode = ProcessModeEnum.Disabled;

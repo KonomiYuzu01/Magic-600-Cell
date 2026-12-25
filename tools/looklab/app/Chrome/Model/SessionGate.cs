@@ -12,6 +12,8 @@ namespace Magic600.Chrome;
 public interface ISessionHost
 {
     bool Open { get; }
+    // K2 P2: the engine revision that the open session was opened at: another one is another opening.
+    ulong Opening => 0;
     // Answers the keys on their way, so that the newest receipt is of the state the next command meets.
     void SettleKeys();
     // m6h_invoke. Job: the job of a command that runs on, else 0.
@@ -86,7 +88,10 @@ public sealed class SessionGate
     /// way first, so that the row meets the state it names. The answer is why it did not run, or null.</summary>
     public string? Run(string row, string? argument, UserEvent? asked, Func<string, string?, string?> unavailable)
     {
+        ulong opening = host.Opening;
         host.SettleKeys();
+        // K2 P2: one of those keys may have opened another session, and the row was asked for in the one before it.
+        if (host.Opening != opening) return SessionRows.OtherSession;
         if (unavailable(row, argument) is { } reason) return reason;
         switch (row)
         {

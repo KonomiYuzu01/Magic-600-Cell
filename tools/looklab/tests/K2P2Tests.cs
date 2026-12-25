@@ -30,6 +30,16 @@ internal static partial class Program
         ("K2P2ARecoveryCopyBelongsToItsSolve", K2P2ARecoveryCopyBelongsToItsSolve),
         ("K2P2ACloseThatWasNotWholeIsTold", K2P2ACloseThatWasNotWholeIsTold),
         ("K2P2ASwitchTheHostMadeIsFollowed", K2P2ASwitchTheHostMadeIsFollowed),
+        ("K2P2OneFunctionFollowsTheHost", K2P2OneFunctionFollowsTheHost),
+        ("K2P2TheShellFollowsTheHostFirst", K2P2TheShellFollowsTheHostFirst),
+        ("K2P2ACloseTellsOfTheSolveThatWasOpen", K2P2ACloseTellsOfTheSolveThatWasOpen),
+        ("K2P2ThePictureOfTheEarlierSolveTakesNothing", K2P2ThePictureOfTheEarlierSolveTakesNothing),
+        ("K2P2ARowDoesNotRunInAnotherSolve", K2P2ARowDoesNotRunInAnotherSolve),
+        ("K2P2ARunEndsForItsOwnSolveOnly", K2P2ARunEndsForItsOwnSolveOnly),
+        ("K2P2AResetKeepsWhatTheHostKeeps", K2P2AResetKeepsWhatTheHostKeeps),
+        ("K2P2AResultStaysWithItsOpening", K2P2AResultStaysWithItsOpening),
+        ("K2P2EachWriteCarriesEveryText", K2P2EachWriteCarriesEveryText),
+        ("K2P2TheLastCheckCoversEveryText", K2P2TheLastCheckCoversEveryText),
         ("K2P2NothingOfTheEarlierSolveStays", K2P2NothingOfTheEarlierSolveStays),
         ("K2P2TheNextSolveStartsAnew", K2P2TheNextSolveStartsAnew),
         ("K2P2MarksBelongToTheirSolve", K2P2MarksBelongToTheirSolve),
@@ -52,8 +62,11 @@ internal static partial class Program
     {
         private static readonly string Rust = Repo("renderer/bridge/host/src/lifecycle.rs");
         public readonly List<string> Rows = new(), Inventories = new();
-        public string? Folder, Session, Practice, Refuses, Notice, RefusesInventory;
-        public ulong Revision = 7; public Func<int>? Unsaved;
+        public string? Folder, Session, Practice, Refuses, Notice, RefusesInventory, RefusesStatus;
+        // The epoch is drawn anew at each opening and stays over a reset, which runs in the open session. Solved: the head is
+        // solved already, so a reset moves nothing.
+        public ulong Revision = 7, Epoch = 1; public string Mode = SessionLifecycle.Standard; public bool Solved; public Func<int>? Unsaved;
+        private readonly List<string> receipts = new();
         // The library and the handle that the window holds; Ended: they are gone, and no call may come. Before runs ahead of
         // a status, as the keys do that the host ends first.
         public readonly object Library = new(); public readonly IntPtr Handle = 5; public bool Ended; public Action? Before;
@@ -63,14 +76,26 @@ internal static partial class Program
         public static string[] Allowed(string row) =>
             Regex.Matches(Regex.Match(Rust, "\"" + Regex.Escape(row) + "\"(?: \\| \"[a-z.]+\")? => &\\[(.*?)\\]").Groups[1].Value, "\"(.*?)\"").Select(m => m.Groups[1].Value).ToArray();
 
+        private string Now => $$"""{"session":"{{Session}}","epoch":{{Epoch}},"mode":"{{Mode}}","state":{{Revision}}}""";
         private string Status(string more = "") => Folder == null ? """{"session":null,"root":"C:\\solves"}""" :
-            $$"""{"folder":{{JsonSerializer.Serialize(Folder)}},"session":"{{Session}}","revision":{"session":"{{Session}}","epoch":{{Revision}}},"engine_revision":{{Revision}},"practice":{{(Practice == null ? "null" : $$"""{"session":{{JsonSerializer.Serialize(Practice)}},"fixture":"f1x"}""")}},"inventory":{{Stored}},"conflicts":[]{{more}}}""";
+            $$"""{"folder":{{JsonSerializer.Serialize(Folder)}},"session":"{{Session}}","revision":{{Now}},"engine_revision":{{Revision}},"practice":{{(Practice == null ? "null" : $$"""{"session":{{JsonSerializer.Serialize(Practice)}},"fixture":"f1x"}""")}},"inventory":{{Stored}},"conflicts":[]{{more}}}""";
+
+        // The answer of m6h_receipts, as far as the window's switch point reads it: what a receipt gives as the place after it
+        // is what the host has installed then.
+        public string Receipts() => $$"""{"version":1,"receipts":[{{string.Join(",", receipts)}}]}""";
+        public void Says(string source = "invoke") => receipts.Add($$"""{"version":1,"sequence":{{receipts.Count + 1}},"source":"{{source}}","after":{{Now}}}""");
+        // The host opens another solve without the window, as an undo of session.new does that a key asked for.
+        public void Opens(string folder, string session) { (Folder, Session, Practice) = (folder, session, null); Epoch++; Revision++; Says("session"); }
 
         public (bool Taken, string Answer, string Why) Lifecycle(string request)
         {
             Check(!Ended, "a call reaches the host after its end: " + request);
             using JsonDocument document = JsonDocument.Parse(request); JsonElement root = document.RootElement;
-            if (!root.TryGetProperty("row", out JsonElement named)) { Equal(request, "{}", "a status asks for more"); Before?.Invoke(); return (true, Status(), ""); }
+            if (!root.TryGetProperty("row", out JsonElement named))
+            {
+                Equal(request, "{}", "a status asks for more"); Before?.Invoke();
+                return RefusesStatus is { } unread ? (false, "", unread) : (true, Status(), "");
+            }
             string row = named.GetString()!; JsonElement args = root.GetProperty("args"); Rows.Add(request);
             string[] allowed = Allowed(row);
             Check(allowed.Length > 1, "lifecycle.rs names no arguments of " + row);
@@ -91,8 +116,12 @@ internal static partial class Program
                 if (row == "session.practice") Practice = Folder;
                 Folder = args.TryGetProperty("session", out JsonElement folder) ? folder.GetString() : "C:\\solves\\new";
                 Session = "s" + Rows.Count;
+                if (args.TryGetProperty("puzzle", out JsonElement puzzle)) Mode = puzzle.GetString()!;
             }
-            Revision++;
+            bool reset = row == "session.reset";
+            if (!reset) Epoch++;
+            if (!reset || !Solved) Revision++;
+            Says(reset ? "invoke" : "session");
             string more = Notice == null ? "" : ""","unfinished_step_dropped":true,"notice":"an unfinished step was dropped","recovery_folder":""" + JsonSerializer.Serialize(Notice);
             Notice = null;
             return (true, Status(more + ""","receipt":{}"""), "");
@@ -128,7 +157,7 @@ internal static partial class Program
     private sealed class K2P2Provider : ISolveTexts
     {
         private readonly DocumentSet set; private readonly string? session, epoch;
-        public readonly List<Document> Apart = new(); public readonly List<string> Calls = new();
+        public readonly List<Document> Apart = new(); public readonly List<string> Calls = new(); public readonly HashSet<string> Closed = new();
         public readonly Dictionary<string, string> NoSave = new(), NoDrop = new(), LosesDrop = new();
         public string? Held; public (string Id, string Text)? Typed; public Action<string>? During;
         public K2P2Provider(DocumentSet set, OpenSolve open) { this.set = set; (session, epoch) = (open.Session, open.Epoch); }
@@ -139,9 +168,14 @@ internal static partial class Program
             return Held;
         }
         public IReadOnlyList<SolveText> Unsaved => set.Documents.Where(d => d.Dirty).Select(d => new SolveText(d, session, epoch)).Concat(Apart.Select(d => new SolveText(d, null, null))).ToArray();
+        public IReadOnlyList<SolveText> Kept => set.Documents.Where(d => d.Kind != DocumentKind.Session).Select(d => new SolveText(d, session, epoch)).ToArray();
+        public string? Active => set.Active.Kind == DocumentKind.Session ? null : set.Active.Id;
+        public bool Gone(string id) => Closed.Contains(id);
         public string? Save(SolveText text, UserEvent? asked) => Do("save ", text, asked, NoSave) ?? (text.Document.Path == null ? null : set.Save(text.Document.Id));
         public string? DropRefusal(SolveText text) { Calls.Add("may drop " + text.Document.Name); return NoDrop.GetValueOrDefault(text.Document.Name); }
-        public string? Drop(SolveText text, UserEvent? asked) => Do("drop ", text, asked, LosesDrop) ?? (Apart.Remove(text.Document) ? null : set.Close(text.Document.Id, true));
+        public string? Drop(SolveText text, UserEvent? asked) => Do("drop ", text, asked, LosesDrop) ?? (Apart.Remove(text.Document) ? null : Close(text.Document.Id));
+        // As file.document.close does, for the solver or for the lifecycle.
+        public string? Close(string id) { Closed.Add(id); return set.Close(id, true); }
         private string? Do(string what, SolveText text, UserEvent? asked, Dictionary<string, string> refused)
         {
             Equal(asked, K2P2Press, "a text is saved or dropped without the press"); Calls.Add(what + text.Document.Name); During?.Invoke(Calls[^1]);
@@ -151,8 +185,8 @@ internal static partial class Program
 
     private static K2P2Provider K2P2Give(K2P2Host host, SessionLifecycle life, DocumentSet set)
     {
-        var texts = new K2P2Provider(set, life.Open); (string? session, ulong epoch) = (host.Session, host.Revision);
-        life.Texts = () => texts; host.Unsaved = () => (host.Session, host.Revision) == (session, epoch) ? set.Documents.Count(d => d.Dirty) : 0;
+        var texts = new K2P2Provider(set, life.Open); (string? session, ulong epoch) = (host.Session, host.Epoch);
+        life.Texts = () => texts; host.Unsaved = () => (host.Session, host.Epoch) == (session, epoch) ? set.Documents.Count(d => d.Dirty) : 0;
         return texts;
     }
 
@@ -228,10 +262,10 @@ internal static partial class Program
         Equal((host.Rows.Count, life.Open.IsOpen), (0, false), "the notice is taken before it can be shown");
         Equal(life.Start(), new SolveCall(SolveEnd.Switched, @"an unfinished step was dropped. Recovery copy: C:\solves\one\recovery-1")); Equal(life.Start(), null, "the solve is opened twice"); Equal(host.Rows.Count, 1);
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
-        string start = adapter.Split("public OpenedSession? Start(HostLibrary library, IntPtr host)")[1].Split("\n    }")[0], attach = adapter.Split("public void Attach(AdapterSeat seat)")[1].Split("\n    }")[0], ended = adapter.Split("private void Ended(")[1].Split("\n    }")[0];
+        string start = adapter.Split("public OpenedSession? Start(HostLibrary library, IntPtr host)")[1].Split("\n    }")[0], attach = adapter.Split("public void Attach(AdapterSeat seat)")[1].Split("\n    }")[0], ended = adapter.Split("private static void Ended(")[1].Split("\n    }")[0];
         Check(!start.Contains(".Start(", StringComparison.Ordinal) && !start.Contains(".Run(", StringComparison.Ordinal) && start.Contains("return new OpenedSession(0);", StringComparison.Ordinal), "the solve is opened before the frame stands");
         int sheet = attach.IndexOf("seat.Frame.Overlays.AddChild(_sheet);", StringComparison.Ordinal), opens = attach.IndexOf("if (lifecycle.Start() is { } started)", StringComparison.Ordinal);
-        Check(sheet > 0 && opens > sheet && attach.IndexOf("Ended(seat, lifecycle, started);", StringComparison.Ordinal) > opens, "the solve is opened before the window can ask or show, or its end is dropped");
+        Check(sheet > 0 && opens > sheet && attach.IndexOf("Ended(seat, started);", StringComparison.Ordinal) > opens, "the solve is opened before the window can ask or show, or its end is dropped");
         Check(Regex.IsMatch(ended, @"if \(call\.Words is \{ \} words\)\s*\{\s*seat\.Frame\.Say\(words, true\);"), "what the host says about the opening is not shown");
     }
 
@@ -365,9 +399,9 @@ internal static partial class Program
         Equal((tab.GetProperty("id").GetString(), tab.GetProperty("text").GetString(), tab.GetProperty("dirty").GetBoolean()), (script.Id, "let a = 1;", true));
         Equal((tab.GetProperty("file").ValueKind, tab.GetProperty("saved").ValueKind), (JsonValueKind.Null, JsonValueKind.Null)); Equal(kept.RootElement.GetProperty("tabs").GetArrayLength(), 1, "the session's own document is kept as a text");
         Equal((kept.RootElement.GetProperty("preferences").GetRawText(), kept.RootElement.GetProperty("start_actions").GetRawText()), ("""{"theme":"ink"}""", """["census"]"""));
-        // Discard writes nothing. The answer is good for the close that it was given for, and for no later one.
+        // Discard writes nothing. The answer is good for the texts that it was given for, and for no later one.
         (host, life) = K2P2Open(); K2P2Give(host, life, K2P2Texts()); life.AskUnsaved(); Equal(life.AnswerUnsaved("Discard", K2P2Press), new SolveCall(SolveEnd.Leaves)); Equal(host.Inventories.Count, 0);
-        K2P2Give(host, life, K2P2Texts()); Equal(life.AskUnsaved(), null, "the answered question is asked again"); Check(life.AskUnsaved() != null, "one answer lets every later close go");
+        Equal(life.AskUnsaved(), null, "the answered question is asked again"); K2P2Give(host, life, K2P2Texts()); Check(life.AskUnsaved() != null && life.AskUnsaved() != null, "one answer lets a later text go");
         // With no solve open there is nowhere to keep the text, and Save is not offered; nor does it do anything.
         var idle = new SessionLifecycle(host = new K2P2Host(), null); set = K2P2Texts(); K2P2Give(host, idle, set); asks = idle.AskUnsaved()!; Sequence(asks.Lines, new[] { name, "No solve is open to keep them." }); Sequence(asks.Answers, new[] { "Discard", "Cancel" });
         Equal(idle.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Stays)); Equal((host.Inventories.Count, set.Documents.Count), (0, 2));
@@ -399,7 +433,7 @@ internal static partial class Program
         K2P2Give(open, solve, K2P2Texts()); Equal(solve.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter")).End, SolveEnd.Asked); Equal(solve.Question!.Asks, SolveAsks.Row); Equal(solve.Run(SessionLifecycle.Reset, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched);
         // The sheet: the answer's end goes the way of the row's, and the keyboard does not stand on Discard.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
-        Check(adapter.Contains("Went(seat, lifecycle, command, lifecycle.Run(command, argument, asked), () => Leave(seat));", StringComparison.Ordinal) && Regex.IsMatch(adapter, @"case SolveEnd\.Asked:\s*_sheet\?\.Ask\(lifecycle\.Question!\);\s*break;\s*case SolveEnd\.Leaves:\s*leaves\(\);\s*break;\s*case SolveEnd\.Switched:\s*Ended\(seat, lifecycle, call\);"), "the answer about texts ends another way than its row");
+        Check(adapter.Contains("Went(seat, lifecycle, command, lifecycle.Run(command, argument, asked), () => Leave(seat));", StringComparison.Ordinal) && Regex.IsMatch(adapter, @"case SolveEnd\.Asked:\s*_sheet\?\.Ask\(lifecycle\.Question!\);\s*break;\s*case SolveEnd\.Leaves:\s*leaves\(\);\s*break;\s*case SolveEnd\.Switched:\s*Ended\(seat, call\);"), "the answer about texts ends another way than its row");
         Check(adapter.Contains("buttons[question.Answers[0] == SessionLifecycle.DiscardWord ? ^1 : 0].GrabFocus();", StringComparison.Ordinal), "Enter drops the texts of a question that was just shown");
     }
 
@@ -487,7 +521,7 @@ internal static partial class Program
     {
         (K2P2Host host, SessionLifecycle life) = K2P2Open(); DocumentSet set = K2P2Texts(); K2P2Provider texts = K2P2Give(host, life, set); string stored = host.Stored, name = set.Documents[1].Name;
         Sequence(life.AskUnsaved()!.Answers, new[] { "Save", "Discard", "Cancel" });
-        host.Before = () => (host.Folder, host.Session, host.Revision) = (@"C:\solves\before", "sb", 40);
+        host.Before = () => (host.Folder, host.Session, host.Epoch) = (@"C:\solves\before", "sb", 40);
         Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Asked, SessionLifecycle.OtherTexts)); Equal(life.Open.Folder, @"C:\solves\before");
         Equal((host.Inventories.Count, host.Stored), (0, stored), "the text of one solve is written into another"); Check(set.Documents[1].Dirty && set.Documents[1].Text == "let a = 1;", "the text that was not saved is lost");
         Sequence(life.Question!.Lines, new[] { name, "The open solve does not have these texts." }); Sequence(life.Question.Answers, new[] { "Discard", "Cancel" }); Check(texts.Calls.All(call => call == "hand over"), "a text of the solve that was left is saved or dropped");
@@ -498,15 +532,15 @@ internal static partial class Program
         // One that the undo leaves behind while the answer is on its way stops the row, whatever the answer was.
         foreach (string word in new[] { "Save", "Discard" })
         {
-            (host, life) = K2P2Open(); texts = K2P2Give(host, life, set); Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press).End, SolveEnd.Asked); host.Before = () => host.Revision = 41;
+            (host, life) = K2P2Open(); texts = K2P2Give(host, life, set); Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press).End, SolveEnd.Asked); host.Before = () => host.Epoch = 41;
             Equal(life.AnswerUnsaved(word, K2P2Press), new SolveCall(SolveEnd.Refused, SessionLifecycle.OtherTexts)); Equal((host.Rows.Count, host.Inventories.Count, set.Documents.Count), (0, 0, 2)); Sequence(texts.Calls, new[] { "hand over" }, word);
         }
         // The same solve opened anew is another opening. Texts that were read from it are saved.
-        (host, life) = K2P2Open(); K2P2Give(host, life, set); life.AskUnsaved(); host.Before = () => host.Revision = 41;
+        (host, life) = K2P2Open(); K2P2Give(host, life, set); life.AskUnsaved(); host.Before = () => host.Epoch = 41;
         Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Asked, SessionLifecycle.OtherTexts)); Equal(host.Inventories.Count, 0, "a text is written over a later opening of its solve");
         K2P2Give(host, life, set); Sequence(life.AskUnsaved()!.Answers, new[] { "Save", "Discard", "Cancel" }); Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Leaves)); Equal(host.Inventories.Count, 1);
         // The solve goes between the last save and the write into its folder: nothing is written, and nothing is dropped.
-        (host, life) = K2P2Open(); set = K2P2Texts(); texts = K2P2Give(host, life, set); life.AskUnsaved(); texts.During = _ => host.Revision = 41;
+        (host, life) = K2P2Open(); set = K2P2Texts(); texts = K2P2Give(host, life, set); life.AskUnsaved(); texts.During = _ => host.Epoch = 41;
         Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Asked, SessionLifecycle.OtherTexts)); Equal((host.Inventories.Count, set.Documents.Count), (0, 2));
     }
 
@@ -547,21 +581,314 @@ internal static partial class Program
     private static void K2P2ASwitchTheHostMadeIsFollowed()
     {
         (K2P2Host host, SessionLifecycle life) = K2P2Open(); life.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter"));
-        host.Folder = @"C:\solves\before"; host.Session = "sb"; host.Revision = 40;
+        host.Opens(@"C:\solves\before", "sb"); host.Revision = 40;
         Equal(life.Follow(), null); Equal((life.Open.Folder, life.Open.Session, life.Open.EngineRevision), (@"C:\solves\before", "sb", 40ul)); Equal(life.Question, null, "a question about the earlier solve stands");
         Equal(life.Run(SessionLifecycle.Reset, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Refused); Equal(host.Rows.Count, 0);
+    }
+
+    // Read 2, P2-02, -04, -07, -10 and -18: one function compares the opening that the window is bound to with the one that
+    // the host's newest receipt names, and makes the whole change where they differ.
+    private static void K2P2OneFunctionFollowsTheHost()
+    {
+        const string before = @"C:\solves\before";
+        (K2P2Host host, SessionLifecycle life) = K2P2Open(); var changes = new List<string?>(); life.Changed = () => changes.Add(life.Open.Folder);
+        bool Follows(out string? words) => life.Follows(host.Receipts(), out words);
+        Check(!Follows(out string? why) && why == null, "no receipt is a switch"); host.Says(); Check(!Follows(out why), "a command of the open solve is a switch"); Equal(changes.Count, 0);
+        // Another session, the same one opened anew, and the same opening with the other puzzle.
+        host.Opens(before, "sb"); Check(Follows(out why) && why == null, "the window stays with the solve that the host left"); Sequence(changes, new[] { before }); Equal((life.Open.Session, life.Open.EngineRevision), ("sb", host.Revision));
+        Check(!Follows(out why), "a switch is made twice"); Equal(changes.Count, 1);
+        host.Opens(before, "sb"); Check(Follows(out why), "the same solve opened anew passes for the same opening"); host.Mode = SessionLifecycle.Jumbling; host.Says(); Check(Follows(out why), "a head of the other puzzle passes for the same one"); Equal(changes.Count, 3);
+        // An answer that cannot be read keeps nothing of the solve that the host has left, and says why.
+        host.Opens(@"C:\solves\three", "s3"); host.RefusesStatus = "KN4:persistence.io: the folder is gone (os error 3)";
+        Check(Follows(out why) && why == "the folder is gone" && !life.Open.IsOpen, "the window shows a solve that the host has left"); Equal((changes.Count, changes[^1]), (4, null)); Check(!Follows(out why), "a window without a solve follows one");
+        // The next row finds the solve that is open. It was asked for without one, so it does not run in that one.
+        host.RefusesStatus = null; Equal(life.Run(SessionLifecycle.Resume, @"C:\solves\two", K2P2Press), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession)); Equal((life.Open.Folder, host.Rows.Count, changes.Count), (@"C:\solves\three", 0, 5));
+        // A key on its way undoes the opening while the question of a row stands: the row is not sent to the other solve.
+        foreach (string row in new[] { SessionLifecycle.Reset, SessionLifecycle.New, SessionLifecycle.Practice })
+        {
+            (host, life) = K2P2Open(); Equal(life.Run(row, row == SessionLifecycle.Practice ? @"C:\f\fixture.json" : null, UserEvent.Key("Enter")).End, SolveEnd.Asked);
+            K2P2Host moved = host; bool gone = false; host.Before = () => { if (!gone) { gone = true; moved.Opens(before, "sb"); } };
+            Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press), new SolveCall(SolveEnd.Refused, SessionRows.OtherSession), row + " runs in a solve that it was not asked for"); Equal((host.Rows.Count, life.Open.Folder), (0, before));
+        }
+        // Each row that the host took changes the window once, when all is known of the solve that is open then.
+        (host, life) = K2P2Open(); int count = 0; (string? Folder, string? Fixture, string? Recovery) seen = default; life.Changed = () => { count++; seen = (life.Open.Folder, life.Fixture, life.Recovery); };
+        void Sent(string row, string? argument) { life.Run(row, argument, UserEvent.Key("Enter")); if (row != SessionLifecycle.Resume) Equal(life.Run(row, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched, row); }
+        host.Notice = @"C:\solves\two\recovery-1"; Sent(SessionLifecycle.Resume, @"C:\solves\two"); Equal((count, seen.Folder, seen.Recovery), (1, @"C:\solves\two", @"C:\solves\two\recovery-1")); Sent(SessionLifecycle.New, null); Equal(count, 2);
+        Sent(SessionLifecycle.Practice, @"C:\f\fixture.json"); Equal((count, seen.Fixture), (3, @"C:\f\fixture.json")); Sent(SessionLifecycle.Practice, null); Equal((count, seen.Fixture), (4, null));
+        // A reset stays in its opening, and its marks, picks and staged words end all the same.
+        SolveOpening opening = life.Open.Opening; Sent(SessionLifecycle.Reset, null); Equal((count, life.Open.Opening), (5, opening)); host.Solved = true; Sent(SessionLifecycle.Reset, null); Equal(count, 6);
+        Check(!life.Follows(host.Receipts(), out why), "the window's own switch is made again from its receipt"); Equal(count, 6);
+        // A measured run never switches.
+        var measured = new SessionLifecycle(host, null) { Measured = true, Changed = () => count++ }; host.Opens(before, "sb"); Check(!measured.Follows(host.Receipts(), out why), "a measured run follows a switch"); Equal(count, 6);
+        // The window makes the change where the comparison finds it, and keeps no flag to make it later.
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs");
-        Check(adapter.Contains("seat.Feed.Received += receipt => _opened |= receipt.Opens;", StringComparison.Ordinal) && adapter.Contains("_lifecycle is not { Measured: false } lifecycle", StringComparison.Ordinal), "a switch that the host made is not noticed, or a measured run follows one");
+        Check(Regex.IsMatch(adapter, @"lifecycle\.Changed = \(\) => Switched\(seat, lifecycle\);") && adapter.IndexOf("lifecycle.Changed = ", StringComparison.Ordinal) < adapter.IndexOf("lifecycle.Start()", StringComparison.Ordinal), "a change of the solve does not change the window at once");
+        Check(!adapter.Contains("_opened", StringComparison.Ordinal) && !adapter.Contains("public void Step(", StringComparison.Ordinal), "the adapter keeps a switch to be served later");
+        Check(Regex.IsMatch(adapter, @"private void Switched\(AdapterSeat seat, SessionLifecycle lifecycle\)\s*\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(lifecycle\.Open\.EngineRevision\);\s*\}"), "the earlier solve's marks and picks stand while the shell takes the next one over");
+    }
+
+    // Read 2, P2-02, -04 and -07: where the shell asks that function. First in every frame and for every input, and again
+    // directly after each call that ends the keys on their way.
+    private static void K2P2TheShellFollowsTheHostFirst()
+    {
+        string shell = Repo(K2P2Source + "Shell.cs"), results = Repo(K2P2Source + "Shell.Results.cs"), chrome = Repo(K2P2Source + "ShellChrome.cs"), grip = Repo(K2P2Source + "D02/ShellGrip.cs");
+        string Body(string text, string head) => text.Split(head)[1].Split("\n    }\n")[0];
+        void Order(string body, string where, params string[] calls)
+        {
+            int at = -1;
+            foreach (string call in calls) { int next = body.IndexOf(call, at + 1, StringComparison.Ordinal); Check(next > at, where + ": not in its place: " + call); at = next; }
+        }
+        Order(Body(shell, "public override void _Process(double delta)"), "a frame", "FollowSolve();", "FollowFocus();", "PollKeys(library);", "FollowLocalCap(library);", "TakeReceipts();", "FollowSolve();", "D02.ShellStyle.Apply(", "D02.ShellStatus.Apply(library, _host, Drawn ? _adoptedRevision : 0);", "library.Frame(_host, out var frame);", "_picture.Submitted(frame.EngineRevision, frame.PublicationRevision);", "D02.ShellPick.Step(library, _host)");
+        Order(Body(shell, "public override void _Input(InputEvent @event)"), "an input", "FollowSolve();", "_chrome?.SawInput(@event);", "bool menuPointer = _menuPointer = contextMenuOpen || _contextMenuPress;", "menuPointer |= !OfOpenSolve(@event);", "FollowGripInput(@event, menuPointer);", "FollowViewDrag(@event)", "D02.ShellPick.Click(");
+        Order(Body(shell, "private void PollKeys(HostLibrary library)"), "a key's answer", "if (library.KeyPoll(_host, out var answer) != HostLibrary.Ok)", "FollowSolve();", "FollowSolve();", "if (answer.Ticket == 0) break;", "Answered(library, answer);");
+        Order(Body(shell, "private void SendTurn(Magic600.Chrome.MotionKey key, bool staticMotion)"), "a key", "library.KeyPost(", "_posted[ticket] = ", "FollowSolve();");
+        Order(Body(results, "void ISessionHost.SettleKeys()"), "the keys' end", "library.KeyDrain(_host)", "FollowSolve();", "PollKeys(library);", "TakeReceipts();");
+        Order(Body(results, "ISessionHost.Invoke(string row, string args)"), "a row", "SettleKeys();", "SessionRows.OtherSession", "library.Invoke(_host", "FollowSolve();");
+        Order(Body(results, "internal void TakeReceipts()"), "the receipts", "library.Receipts(_host, feed.Latest, out var latest)", "if (ShellAdapters.Lifecycle.Follows(answer))", "feed.Take(answer)");
+        Order(Body(results, "ISessionHost.Cancel(SessionJob job)"), "a job's stop", "library.CancelJob(", "library.Answer(_host)", "FollowSolve();");
+        Order(Body(chrome, "        void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)").Split("// The console's echo of a call")[0], "a row of the frame", "FlushMotion();", "turns?.FollowSolve() == true", "SessionRows.OtherSession", "if (gated(command, argument) is { } why)", "switch (command)", "turns?.FollowSolve();");
+        Order(Body(grip, "internal static void Connect("), "the grip", "library.GripReport(host)", "library.Answer(host)", "if (follow())", "Model.Set(");
+        Order(Body(grip, "private static string? Request("), "a grip's row", "library.GripReport(_host)", "if (_follow()) return SessionRows.OtherSession;", "library.GripSet(_host");
+        // No other call that ends the keys goes unfollowed: the ones that read its answer are the only ones before that. The
+        // repair preview makes its own inside a row or a step of the shell, and each of those follows it. The end of the session
+        // leaves none to follow.
+        int ends = 0;
+        foreach (string file in Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories).Where(f => !Regex.IsMatch(f, @"[\\/](obj|bin|\.godot)[\\/]") && Path.GetFileName(f) is var name && !name.StartsWith("HostLibrary", StringComparison.Ordinal) && name != "ShellPreview.cs"))
+        {
+            string code = File.ReadAllText(file).Replace("\r\n", "\n");
+            foreach (Match call in Regex.Matches(code, @"\.(KeyPost|KeyPoll|KeyDrain|KeyDown|Invoke|RegisterRow|Palette|TakeJob|FinishJob|SetDraftWord|GripReport|GripSet|SetFocus|CancelJob|BuildPreview|OverlayLay|OverlayPreview|OverlayUndo)\((_?host|Context\.HostHandle)\b"))
+            {
+                ends++; string then = code.Substring(call.Index, Math.Min(640, code.Length - call.Index)).Split("\n    }\n")[0];
+                Check(Regex.IsMatch(then, @"\b_?[Ff]ollow(Solve)?\(\)"), Path.GetFileName(file) + " does not follow the host after " + call.Value);
+            }
+        }
+        Check(ends >= 15, "the calls that end the keys are not found: " + ends);
+        Order(Body(shell, "public override void _Process(double delta)"), "the preview's step", "repairPreview?.Tick();", "FollowSolve();", "library.Frame(_host, out var frame);", "repairPreview?.Follow();", "FollowSolve();");
+        // What the picture still shows of the earlier solve belongs to no one: nothing is bound, drawn or picked for the next
+        // one before its own first frame.
+        Check(Regex.IsMatch(shell, @"if \(Drawn\)\s*if \(D02\.ShellJumble\.On && _session && _adoptedRevision != _boundRevision\)") && shell.Contains("_boundRevision = Drawn ? _adoptedRevision : null;", StringComparison.Ordinal), "a head of the earlier solve is bound to this one");
+        Check(results.Contains("private bool Drawn => _session && (!ShellAdapters.Lifecycle.Durable || _picture.Of(_openRevision));", StringComparison.Ordinal), "a measured run waits for a picture, or a solve does not");
+        // A press, a drag and a menu of the earlier solve end with it.
+        string switched = Body(results, "private void Switched(ulong revision)");
+        foreach (string call in new[] { "_gripPress = null;", "_viewDrag.Release();", "GetViewport().GuiCancelDrag();", "menu.Close();" }) Check(switched.Contains(call, StringComparison.Ordinal), "a switch goes on with " + call);
+        // The close: every key's end is known before the solver is asked about the solve and its texts, and again before the
+        // worker takes the host. A test's own quit goes the same way.
+        string begin = shell.Split("private void BeginClose()")[1].Split("private void FinishClose(bool answered)")[0];
+        Order(begin, "the close", "if (ShellAdapters.Lifecycle.Durable)", "EndKeys(durable);", "ShellAdapters.Lifecycle.Holds(BeginClose)", "HideWindow();", "EndKeys(library);", "Closing(library, _host)", "_session = false;", "System.Threading.Tasks.Task.Run(");
+        Order(Body(shell, "private void CloseSession()"), "a quit", "EndKeys(library);", "Closing(library, _host)", "_session = false;", "library.CloseSession(");
+        Order(Body(shell, "private void EndKeys(HostLibrary library)"), "the keys' end at a close", "library.KeyDrain(_host)", "FollowSolve();", "PollKeys(library);");
+    }
+
+    // Read 2, P2-02: a close whose keys undid an opening. The solve that is closed is the one that the host has then: its own
+    // folder and its own copy are told, and the question stands until it is answered.
+    private static void K2P2ACloseTellsOfTheSolveThatWasOpen()
+    {
+        (K2P2Host host, SessionLifecycle life) = K2P2Open(@"C:\solves\a"); host.Notice = @"C:\solves\b\recovery-1"; life.Run(SessionLifecycle.Resume, @"C:\solves\b", K2P2Press); Equal(life.Recovery, @"C:\solves\b\recovery-1");
+        K2P2Provider texts = K2P2Give(host, life, K2P2Texts()); string text = life.Texts().Unsaved[0].Document.Name;
+        host.Opens(@"C:\solves\a", "s0"); Check(life.Follows(host.Receipts(), out _), "the close asks about the solve that the host has left");
+        // The texts of B are asked about, and none of them is kept in A.
+        SolveQuestion asks = life.AskUnsaved()!; Sequence(asks.Lines, new[] { text, SessionLifecycle.OtherTexts }); Sequence(asks.Answers, new[] { "Discard", "Cancel" }); Equal(life.AnswerUnsaved("Discard", K2P2Press), new SolveCall(SolveEnd.Leaves)); Equal(host.Inventories.Count, 0);
+        int changed = 0; life.Changed = () => changed++;
+        SolveQuestion told = life.Closed(false, true, "the durable solve differs from the open solve", "")!; Equal(told.Lines[^1], @"Solve folder: C:\solves\a", "a failed close names the solve that was left"); Equal((changed, life.Open.Folder), (0, @"C:\solves\a"));
+        // Not whole and not open any more: the window has no solve, and it is told of the one that went.
+        life.Follow(); host.Notice = @"C:\solves\a\recovery-2"; life.Run(SessionLifecycle.Resume, @"C:\solves\a", K2P2Press); changed = 0;
+        told = life.Closed(true, false, "", """{"whole":false,"reason":"the journal could not be written"}""")!; Equal(told.Lines[^1], @"Recovery copy: C:\solves\a\recovery-2"); Equal((changed, life.Open.IsOpen), (1, false), "the window keeps a solve that closed badly");
+        string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), tells = adapter.Split("public bool Tells(")[1].Split("\n    }")[0];
+        Check(tells.Contains("sheet.Ask(question);", StringComparison.Ordinal) && !tells.Contains("Switched(", StringComparison.Ordinal) && !tells.Contains("Clear(", StringComparison.Ordinal), "the change of a bad close has a way of its own, or its question goes with the change");
+    }
+
+    // Read 2, P2-04 and P2-07: until the open solve's first frame the picture is the earlier one's. No marks are sent for it
+    // and no press, motion or release on it reaches the open solve; nor does the release of a press that the earlier one had.
+    private static void K2P2ThePictureOfTheEarlierSolveTakesNothing()
+    {
+        const long left = 1, right = 2; var picture = new SolvePicture(); Check(!picture.Of(7) && !picture.Takes(left, true, 7) && !picture.Takes(left, false, 7), "a press before any frame picks");
+        picture.Submitted(7, 7); Check(picture.Of(7) && picture.Takes(left, true, 7) && picture.Takes(left, false, 7), "a click on the open solve picks nothing"); Check(!picture.Of(0), "a window without a solve takes its picture's presses");
+        // The opening undo: the solve that is open again draws from revision 9. The host's labels come before its picture.
+        Check(picture.Takes(left, true, 7), "the press"); Check(!picture.Of(9), "the marks of one solve go to the picture of another");
+        Check(!picture.Takes(left, false, 9), "a press in one solve is a click in the next"); Check(!picture.Takes(left, true, 9), "a press on the earlier picture starts a drag"); picture.Submitted(9, 8); Check(!picture.Of(9), "labels without their picture count as drawn");
+        Check(picture.Takes(right, true, 7), "the press of another button"); picture.Submitted(9, 9); Check(picture.Of(9), "the open solve is drawn and has no marks");
+        Check(!picture.Takes(left, false, 9), "a press on the earlier picture is a click on this one"); Check(!picture.Takes(right, false, 9), "a press in one solve opens a menu in the next"); Check(picture.Takes(left, true, 9) && picture.Takes(left, false, 9), "the open solve takes no click"); Check(!picture.Takes(left, false, 9), "a release without its press is a click");
+        string results = Repo(K2P2Source + "Shell.Results.cs");
+        Check(Regex.IsMatch(results, @"private bool OfOpenSolve\(InputEvent input\) => !ShellAdapters\.Lifecycle\.Durable \|\| input switch\s*\{\s*InputEventMouseButton button => _picture\.Takes\(\(long\)button\.ButtonIndex, button\.Pressed, _openRevision\),\s*InputEventMouse => _picture\.Of\(_openRevision\),\s*_ => true,"), "the pointer's events are not asked whose picture they are on");
+    }
+
+    // The gate of the session's rows: a key that it ends first may open another solve, and the row was asked for in the one
+    // before it.
+    private static void K2P2ARowDoesNotRunInAnotherSolve()
+    {
+        SessionFeed feed = K2P1Feed(); feed.Take(new K2P1Session(3, 5).Open()); var host = new K2P2Gate(); var gate = new SessionGate(LabRegistry(), feed, host);
+        Equal(gate.Run(SessionRows.Undo, null, K2P2Press, (_, _) => null), null); Sequence(host.Calls, new[] { "settle", SessionRows.Undo }); host.Calls.Clear(); host.Settles = () => host.Opening++;
+        foreach (string row in new[] { SessionRows.Undo, SessionRows.Redo, SessionRows.Stop }) Equal(gate.Run(row, null, K2P2Press, (_, _) => null), SessionRows.OtherSession, row + " runs in a solve that it was not asked for");
+        Sequence(host.Calls, new[] { "settle", "settle", "settle" }); Check(Repo("renderer/bridge/host/src/lifecycle.rs").Contains(SessionRows.OtherSession, StringComparison.Ordinal), "the host does not say: " + SessionRows.OtherSession);
+    }
+
+    private sealed class K2P2Gate : ISessionHost
+    {
+        public readonly List<string> Calls = new(); public Action? Settles;
+        public ulong Opening { get; set; } = 7;
+        public bool Open => true;
+        public void SettleKeys() { Calls.Add("settle"); Settles?.Invoke(); }
+        public (bool Taken, ulong Job, string? Why) Invoke(string row, string args) { Calls.Add(row); return (true, 0, null); }
+        public (bool Taken, bool Ended, string? Why) Cancel(SessionJob job) => (true, true, null);
+        public void Read() { }
+        public string? Recover() => null;
+    }
+
+    // The window's own runtime and the host's command layer, as EditorPanel gives them to SolveRuns. The layer answers for the
+    // jobs that it still has (lib.rs m6h_finish_job: the job's receipt, or null). A key on its way takes effect before the
+    // next call that ends the keys.
+    private sealed class K2P2Lane : IRunLane
+    {
+        public SolveOpening Open = new("s0", "1", SessionLifecycle.Standard); public readonly Queue<ulong> Queued = new(); public readonly HashSet<ulong> Live = new();
+        public readonly Dictionary<ulong, RunEnd> Ends = new(); public readonly List<string> Calls = new(), Shown = new(); public Action? Key; public Func<ulong, (bool, string)>? Answers;
+        private ulong tickets;
+        public void Job(ulong job) { Queued.Enqueue(job); Live.Add(job); }
+        // The host leaves the solve: its jobs end there, each with its receipt.
+        public void Switch(string session, string epoch) { Open = new(session, epoch, SessionLifecycle.Standard); Queued.Clear(); Live.Clear(); }
+        private void Keys() { Action? key = Key; Key = null; key?.Invoke(); }
+        public SolveOpening Settled() { Keys(); return Open; }
+        public (ulong Job, string Text) Take() { Keys(); return Queued.TryDequeue(out ulong job) ? (job, "job " + job) : (0, "null"); }
+        public (bool Taken, ulong Ticket, string Why) Begin(string job) { Calls.Add("run " + job); return job == "job 13" ? (false, 0, "no runtime") : (true, ++tickets, ""); }
+        public RunEnd? End(ulong ticket) => Ends.Remove(ticket, out RunEnd? end) ? end : null;
+        public (bool Taken, string Receipt) Finish(ulong job, RunEnd end)
+        {
+            Keys(); Calls.Add("finish " + job); if (Answers is { } answers) return answers(job);
+            return (true, Live.Remove(job) ? Receipt(job, end.Code.Length == 0 ? "completed" : "failed", end.Code, end.Detail) : "null");
+        }
+        public void Show(ulong job, RunEnd end) => Shown.Add(end.Code.Length == 0 ? job + " " + end.Output : job + " " + end.Code + " " + end.Detail);
+        public static string Receipt(ulong job, string status, string code = "", string detail = "") =>
+            JsonSerializer.Serialize(new { command = "c", request = "r", job, status = code.Length == 0 ? (object)new { name = status } : new { name = status, error = new { code, detail } } });
+        public static readonly RunEnd Word = new("word[1]", "", "", "{}"), Failed = new("", "EV1:run.failed", "no", "{}");
+    }
+
+    // Read 2, P2-10: a run belongs to the opening that gave its job. The end of an earlier one's says nothing and installs no
+    // word, however late the switch is seen, and only the host's receipt of that job lets a word through.
+    private static void K2P2ARunEndsForItsOwnSolveOnly()
+    {
+        (SolveRuns Runs, K2P2Lane Lane) Begun() { var made = (Runs: new SolveRuns(), Lane: new K2P2Lane()); made.Lane.Job(5); made.Runs.Step(made.Lane); Equal(made.Runs.Count, 1); made.Lane.Calls.Clear(); return made; }
+        (SolveRuns runs, K2P2Lane lane) = Begun(); runs.Step(lane); Equal((lane.Calls.Count, runs.Count), (0, 1)); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Calls, new[] { "finish 5" }); Sequence(lane.Shown, new[] { "5 word[1]" }); Equal(runs.Count, 0);
+        (runs, lane) = Begun(); lane.Ends[1] = K2P2Lane.Failed; runs.Step(lane); Sequence(lane.Shown, new[] { "5 EV1:run.failed no" });
+        // The solve was left before the run ended; or a key that leaves it is ended by the take of the next job, or by the end
+        // of this one.
+        void Leaves(K2P2Lane of) => of.Switch("sb", "9");
+        (runs, lane) = Begun(); Leaves(lane); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal((lane.Calls.Count, lane.Shown.Count, runs.Count), (0, 0, 0), "the word of an earlier solve's run is given to this one");
+        (runs, lane) = Begun(); K2P2Lane taken = lane; lane.Key = () => Leaves(taken); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal((lane.Calls.Count, lane.Shown.Count, runs.Count), (0, 0, 0), "a switch on the way of the take lets the word through");
+        (runs, lane) = Begun(); K2P2Lane late = lane; lane.Job(6); lane.Key = () => { Leaves(late); late.Job(21); }; lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Calls, new[] { "run job 21" }); lane.Ends[2] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Shown, new[] { "21 word[1]" });
+        // The number of the job may come again in the next opening: its receipt is that one's, not this run's.
+        (runs, lane) = Begun(); Leaves(lane); lane.Live.Add(5); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal((lane.Calls.Count, lane.Shown.Count), (0, 0), "a run ends a job of another solve");
+        // The head may change its puzzle in one opening. The host still has the job then, or says that it has not.
+        (runs, lane) = Begun(); lane.Open = lane.Open with { Puzzle = SessionLifecycle.Jumbling }; lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Sequence(lane.Calls, new[] { "finish 5" }, "a job of the open session is left without its end"); Sequence(lane.Shown, new[] { "5 word[1]" });
+        // A receipt that is missing, refused, of another job or of a run that the host did not take for completed.
+        foreach (var (what, answer, shown) in new[] { ("missing", (true, "null"), null), ("refused", (false, ""), null), ("of another job", (true, K2P2Lane.Receipt(6, "completed")), null), ("cancelled", (true, K2P2Lane.Receipt(5, "cancelled")), null), ("of an output that was not taken", (true, K2P2Lane.Receipt(5, "failed", "KN5:input.output", "too long")), "5 KN5:input.output too long") })
+        {
+            (runs, lane) = Begun(); lane.Answers = _ => answer; lane.Ends[1] = K2P2Lane.Word; runs.Step(lane); Equal(string.Join("|", lane.Shown), shown ?? "", "a receipt that is " + what + " installs the word"); Equal(runs.Count, 0);
+        }
+        // A job that no runtime takes is ended at once.
+        (runs, lane) = (new SolveRuns(), new K2P2Lane()); lane.Job(13); lane.Job(14); runs.Step(lane); Sequence(lane.Calls, new[] { "run job 13", "finish 13", "run job 14" }); Equal(runs.Count, 1);
+        // The panel: the library's and the host's calls are that lane's, each followed at once, and the draft comes only from Show.
+        string panel = Repo(K2P2Source + "Editor/EditorPanel.cs"), pump = panel.Split("private void Pump()")[1].Split("private void Shown(")[0];
+        Check(Regex.IsMatch(pump, @"_runs\.Step\(this\);") && Regex.IsMatch(pump, @"host\.TakeJob\([^;]*;\s*var text = [^;]*;\s*Follow\(\);"), "the panel takes a job without following the host"); Equal(Regex.Matches(panel, @"\.SetDraftWord\(").Count, 1);
+        foreach (string call in new[] { "SetFocus(", "Palette(Context", "RegisterRow(", ".Invoke(Context", "SetDraftWord(" }) Check(Regex.IsMatch(panel, Regex.Escape(call) + @"[^\n]*(?:\n[^\n]*){0,8}?Follow\(\)"), "the panel does not follow the host after " + call);
+    }
+
+    // Read 2, P2-11: a reset runs in the open session. What the host keeps then, the shell keeps: the runs of its jobs, whose
+    // end the host judges, and the rows that are registered there.
+    private static void K2P2AResetKeepsWhatTheHostKeeps()
+    {
+        foreach (bool solved in new[] { true, false })
+        {
+            (K2P2Host host, SessionLifecycle life) = K2P2Open(); host.Solved = solved; var runs = new SolveRuns(); var rows = new SolveRows(); var lane = new K2P2Lane { Open = life.Open.Opening }; string when = solved ? "a head that is solved" : "a head that moved";
+            rows.In(life.Open.Opening); Check(rows.Add("tool.mine.shown") && !rows.Add("tool.mine.shown"), "the row is not registered once"); lane.Job(5); runs.Step(lane);
+            life.Changed = () => { rows.In(life.Open.Opening); lane.Open = life.Open.Opening; };
+            life.Run(SessionLifecycle.Reset, null, UserEvent.Key("Enter")); Equal(life.Run(SessionLifecycle.Reset, SessionLifecycle.ConfirmArgument, K2P2Press).End, SolveEnd.Switched);
+            // The host ends the running job only where the head moves (layer.rs end_revision); then it has no job to finish.
+            if (!solved) lane.Live.Clear();
+            Equal((runs.Count, rows.Count), (1, 1), "a reset of " + when + " drops what the host still has"); lane.Calls.Clear(); lane.Ends[1] = K2P2Lane.Word; runs.Step(lane);
+            Sequence(lane.Calls, new[] { "finish 5" }, "a job is left without its end after a reset of " + when); Equal(string.Join("|", lane.Shown), solved ? "5 word[1]" : ""); Equal(lane.Live.Count, 0, "the program lane stays busy");
+            lane.Job(6); runs.Step(lane); lane.Ends[2] = K2P2Lane.Word; runs.Step(lane); Equal(lane.Shown[^1], "6 word[1]", "the program lane takes no job after a reset of " + when);
+            // Another opening has neither.
+            host.Opens(@"C:\solves\before", "sb"); Check(life.Follows(host.Receipts(), out _), "the opening is not followed"); Equal(rows.Count, 0, "the rows of another session count as registered"); Check(rows.Add("tool.mine.shown"), "the row is not registered again");
+        }
+        string panel = Repo(K2P2Source + "Editor/EditorPanel.cs"), forget = panel.Split("public void Forget()")[1].Split("\n    }")[0];
+        Check(!forget.Contains("_runs", StringComparison.Ordinal) && forget.Contains("_registered.In(Open)", StringComparison.Ordinal), "a switch forgets runs whose jobs the host may still have");
+    }
+
+    // Read 2, P2-18: the host lists the results of every session that it had, and calls them current by their state alone. The
+    // list of the open solve has its own only; the view's and the research's are no solve's.
+    private static void K2P2AResultStaysWithItsOpening()
+    {
+        SessionFeed feed = K2P1Feed(); var a = new K2P1Session(); int sequence = 0; var listed = new List<object> { K2P1Result("view", 3), K2P1Result("research", 1) };
+        void Opens(K2P1Session of) { sequence++; feed.Take(of.Open()); }
+        // A job's end as the host gives it, and the row that it keeps of it: the same digest and state in every solve.
+        void Ends(K2P1Session of, int job)
+        {
+            sequence++; feed.Take(of.Did("protection.orbit.set", null, moves: false, source: "job", job: (ulong)job).Replace("\"result\":null", "\"result\":{\"type\":\"report\",\"digest\":\"d\"}", StringComparison.Ordinal));
+            listed.Add(new { owner = "session", job, command = "c" + sequence, request = "r", row = "protection.orbit.set", type = "report", digest = "d", state_digest = "s", stale = false, dropped = false });
+        }
+        string Results() { feed.Jobs.Take(K2P1Jobs(Array.Empty<object>(), listed.ToArray())); return string.Join(" ", feed.Jobs.Results.Select(r => r.Owner + ":" + r.Job)); }
+        Opens(a); Ends(a, 5); Equal(Results(), "view:3 research:1 session:5"); K2P1Session b = a.Next("s2"); Opens(b); Equal(Results(), "view:3 research:1", "the results of the solve that was left are listed as this one's");
+        Ends(b, 6); Equal(Results(), "view:3 research:1 session:6"); K2P1Session again = b.Next("s1"); Opens(again); Equal(Results(), "view:3 research:1", "a later opening of the same solve has the results of an earlier one");
+        Ends(again, 5); Equal(Results(), "view:3 research:1 session:5"); Equal(feed.Jobs.Results[^1].Command, "c" + sequence, "a result of an earlier opening with the same job number is listed");
+    }
+
+    private static (string Id, string Text)[] K2P2Tabs(string inventory)
+    {
+        using JsonDocument kept = JsonDocument.Parse(inventory); return kept.RootElement.GetProperty("tabs").EnumerateArray().Select(tab => (tab.GetProperty("id").GetString()!, tab.GetProperty("text").GetString()!)).ToArray();
+    }
+
+    private static string? K2P2ActiveTab(string inventory) { using JsonDocument kept = JsonDocument.Parse(inventory); return kept.RootElement.GetProperty("active").GetString(); }
+
+    // Read 2, P2-12: the host replaces the whole inventory with what is written, so each write carries every text that the
+    // solve keeps. A text goes from it only once the solver dropped it.
+    private static void K2P2EachWriteCarriesEveryText()
+    {
+        const string older = """{"id":"older","text":"let z = 0;","dirty":true,"file":null,"saved":null}""";
+        (K2P2Host Host, SessionLifecycle Life, DocumentSet Set, K2P2Provider Texts, Document One, Document Two, MemoryDocumentStore Store) Begin()
+        {
+            (K2P2Host host, SessionLifecycle life) = K2P2Open(); var store = new MemoryDocumentStore(); store.Write("clean.6cs", System.Text.Encoding.UTF8.GetBytes("clean")); DocumentSet set = K2P2Set(store);
+            Document one = set.New(DocumentKind.Script), two = set.New(DocumentKind.Script); Equal(set.Edit(one.Id, "let one = 1;"), null); Equal(set.Edit(two.Id, "let two = 2;"), null); set.Open("clean.6cs"); Check(set.Activate(two.Id), "the tab is not there");
+            // A text that the folder has and the window does not show.
+            host.Stored = host.Stored.Replace("\"tabs\":[]", "\"tabs\":[" + older + "]", StringComparison.Ordinal); Equal(life.Follow(), null); return (host, life, set, K2P2Give(host, life, set), one, two, store);
+        }
+        var (host, life, set, texts, one, two, _) = Begin(); string oneId = one.Id, twoId = two.Id; var whole = new[] { ("older", "let z = 0;"), (oneId, "let one = 1;"), (twoId, "let two = 2;"), ("clean.6cs", "clean") };
+        texts.LosesDrop[two.Name] = "KN9:x.y: gone"; life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Refused, two.Name + ": gone")); Check(!set.Documents.Contains(one) && set.Documents.Contains(two), "the second drop is not the one that failed");
+        Sequence(K2P2Tabs(host.Stored), whole, "a write leaves out a text of the solve"); Equal(K2P2ActiveTab(host.Stored), twoId, "the tab in front is not written");
+        // The retry has one text less to ask about and none less to keep.
+        texts.LosesDrop.Clear(); Equal(set.Edit(twoId, "let two = 22;"), null); Sequence(life.AskUnsaved()!.Lines, new[] { two.Name, "Save keeps them with the solve." }); Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Leaves));
+        whole[2].Item2 = "let two = 22;"; Sequence(K2P2Tabs(host.Stored), whole, "a retry erases a text that only the solve still had"); Equal(K2P2ActiveTab(host.Stored), twoId);
+        // Opened again, the solve has all of them.
+        var next = new SessionLifecycle(host, null); Equal(next.Follow(), null); Sequence(K2P2Tabs(next.Open.Inventory), whole); using (JsonDocument kept = JsonDocument.Parse(next.Open.Inventory)) Equal((kept.RootElement.GetProperty("start_actions").GetRawText(), kept.RootElement.GetProperty("tabs")[3].GetProperty("dirty").GetBoolean(), kept.RootElement.GetProperty("tabs")[3].GetProperty("file").GetString()), ("[\"census\"]", false, "clean.6cs"));
+        // The tab in front was the first that went: the retry still names it.
+        (host, life, set, texts, one, two, _) = Begin(); Check(set.Activate(one.Id), "the tab is not there"); oneId = one.Id; texts.LosesDrop[two.Name] = "KN9:x.y: gone"; life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press).End, SolveEnd.Refused); texts.LosesDrop.Clear(); life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press).End, SolveEnd.Leaves); Equal(K2P2ActiveTab(host.Stored), oneId, "a retry forgets the tab in front");
+        // What the solver closed goes from the next write; so does a text that the solver discards and the folder has.
+        (host, life, set, texts, one, two, _) = Begin(); texts.LosesDrop[two.Name] = "KN9:x.y: gone"; life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press).End, SolveEnd.Refused); texts.LosesDrop.Clear(); Equal(texts.Close("clean.6cs"), null); life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press).End, SolveEnd.Leaves); Sequence(K2P2Tabs(host.Stored).Select(tab => tab.Id), new[] { "older", one.Id, two.Id }, "a tab that the solver closed comes back");
+        (host, life, set, texts, one, two, _) = Begin(); texts.LosesDrop[two.Name] = "KN9:x.y: gone"; life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press).End, SolveEnd.Refused); texts.LosesDrop.Clear(); life.AskUnsaved(); Equal(life.AnswerUnsaved("Discard", K2P2Press).End, SolveEnd.Leaves);
+        Sequence(K2P2Tabs(host.Stored).Select(tab => tab.Id), new[] { "older", one.Id, "clean.6cs" }, "a discarded text comes back, or one that was saved is lost");
+        // A text of another opening never goes into this one's folder.
+        (host, life, set, texts, one, two, _) = Begin(); host.Opens(@"C:\solves\before", "sb"); life.Follow(); string stored = host.Stored; life.AskUnsaved(); Equal(life.AnswerUnsaved("Discard", K2P2Press).End, SolveEnd.Leaves); Equal(host.Stored, stored, "the folder of one solve is written with the texts of another");
+    }
+
+    // Read 2, P2-13: the last look before a close is at every unsaved text, of this opening, another or none.
+    private static void K2P2TheLastCheckCoversEveryText()
+    {
+        (K2P2Host host, SessionLifecycle life) = K2P2Open(); K2P2Provider texts = K2P2Give(host, life, K2P2Texts()); Document loose = K2P2Loose(); texts.During = call => { if (call.StartsWith("drop ", StringComparison.Ordinal)) texts.Apart.Add(loose); };
+        life.AskUnsaved(); Equal(life.AnswerUnsaved("Discard", K2P2Press), new SolveCall(SolveEnd.Asked), "the window closes over a text that nobody was asked about"); Sequence(life.Question!.Lines, new[] { loose.Name, SessionLifecycle.OtherTexts });
+        texts.During = null; Equal(life.AnswerUnsaved("Discard", K2P2Press), new SolveCall(SolveEnd.Leaves)); Equal(life.AskUnsaved(), null, "a close without unsaved text asks");
+        // A text that comes after the answer is asked about too.
+        texts.Apart.Add(loose); Check(life.AskUnsaved() != null, "an answer lets the window close over a later text");
+        // One that was saved and changed again on the way.
+        (host, life) = K2P2Open(); (DocumentSet set, _) = K2P2FourTexts(); texts = K2P2Give(host, life, set); texts.During = call => { if (call.StartsWith("drop ", StringComparison.Ordinal)) Equal(set.Edit("a.6cs", "newer a"), null); };
+        life.AskUnsaved(); Equal(life.AnswerUnsaved("Save", K2P2Press), new SolveCall(SolveEnd.Asked), "the window closes over a text that changed after its save"); Equal(life.Question!.Lines[0], "a.6cs");
     }
 
     // Item 4: every way to another solve goes through one function, which clears what the earlier one left.
     private static void K2P2NothingOfTheEarlierSolveStays()
     {
         string adapter = Repo(K2P2Source + "ShellAdapters.Lifecycle.cs"), results = Repo(K2P2Source + "Shell.Results.cs"), shell = Repo(K2P2Source + "Shell.cs");
-        string clear = adapter.Split("private void Clear(SessionLifecycle lifecycle)")[1].Split("\n    }")[0];
-        foreach (string call in new[] { "_sheet?.Close();", "ShellPick.Retire();", "ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);", "ShellCards.Clear();", "ShellGrip.Drop();", "ShellSlice.Forget();", "ShellExplore.State.Set(false);", "ShellJumble.Host?.ForgetSolve();", "ShellSession.Restart();", "ShellSession.Practice(lifecycle.Open.Practice);", "RowsE.Leave();" })
+        string clear = adapter.Split("private void Clear(AdapterSeat seat, SessionLifecycle lifecycle)")[1].Split("\n    }")[0];
+        foreach (string call in new[] { "_sheet?.Close();", "seat.Frame.Unsay();", "ShellPick.Retire();", "ShellStatus.Switched(lifecycle.Open.Folder, lifecycle.Open.PracticeOf);", "ShellCards.Clear();", "ShellGrip.Drop();", "ShellSlice.Forget();", "ShellExplore.State.Set(false);", "ShellJumble.Host?.ForgetSolve();", "ShellSession.Restart();", "ShellSession.Practice(lifecycle.Open.Practice);", "RowsE.Leave();" })
             Check(clear.Contains(call, StringComparison.Ordinal), "a switch leaves what clears with " + call);
-        Equal(Regex.Matches(adapter, @"seat\.Switched\(").Count, 2, "a switch goes round the one function");
+        Equal((Regex.Matches(adapter, @"seat\.Switched\(").Count, Regex.Matches(adapter, @"(?<!\.)\bSwitched\(").Count, Regex.Matches(adapter, @"\bClear\(seat").Count), (1, 2, 1), "a switch goes round the one function");
         string switched = results.Split("private void Switched(ulong revision)")[1].Split("\n    }")[0];
         foreach (string call in new[] { "ShellPreview.CancelRow", "_posted.Clear();", "ShellMotion.Forget();", "_editor?.Forget();", "_boundRevision = null;", "Feed.End();" }) Check(switched.Contains(call, StringComparison.Ordinal), "the shell's switch keeps what goes with " + call);
         Check(Regex.IsMatch(shell, @"if \(_boundRevision is null && ShellAdapters\.Lifecycle\.Durable\)\s*\{\s*WireGrip\(\);"), "the grip stays with the solve that the window started with");
@@ -623,9 +950,13 @@ internal static partial class Program
     // question, and the grip's last marks are taken away.
     private static void K2P2NoPickOrGripGoesAlong()
     {
-        string pick = Repo(K2P2Source + "D02/ShellPick.cs"), retire = pick.Split("public static void Retire()")[1].Split("\n    }")[0], step = pick.Split("Pending.RemoveAt(i);")[^1], shell = Repo(K2P2Source + "Shell.cs");
-        foreach (string call in new[] { "_click = null;", "Pending[i] = Pending[i] with { Take = null, Retired = true };", "Point(null);", "Clear();" }) Check(retire.Contains(call, StringComparison.Ordinal), "a pick of the earlier solve stays: " + call);
-        Check(!retire.Contains("Pending.Clear()", StringComparison.Ordinal), "the host keeps the picks that nobody reads");
+        string pick = Repo(K2P2Source + "D02/ShellPick.cs"), retire = pick.Split("public static void Retire()")[1].Split("\n    }")[0], drop = pick.Split("public static void DropClicks()")[1].Split("\n    }")[0], step = pick.Split("Pending.RemoveAt(i);")[^1], shell = Repo(K2P2Source + "Shell.cs");
+        foreach (string call in new[] { "DropClicks();", "Pending[i] = Pending[i] with { Take = null, Retired = true };", "Point(null);", "Clear();" }) Check(retire.Contains(call, StringComparison.Ordinal), "a pick of the earlier solve stays: " + call);
+        // The clicks alone, for a reset of the view too: the one that waits and those on their way end, and neither the selection
+        // nor the hover goes with them.
+        Check(drop.Contains("_click = null;", StringComparison.Ordinal) && Regex.IsMatch(drop, @"if \(Pending\[i\]\.HoverAt is null\)\s*\{\s*Pending\[i\] = Pending\[i\] with \{ Take = null, Retired = true \};\s*\}"), "a click of the earlier solve or camera stays");
+        Check(!drop.Contains("Point(", StringComparison.Ordinal) && !drop.Contains("Clear(", StringComparison.Ordinal) && !drop.Contains("_hover", StringComparison.Ordinal), "the end of the clicks takes the selection or the hover along");
+        Check(!retire.Contains("Pending.Clear()", StringComparison.Ordinal) && !drop.Contains("Pending.Clear()", StringComparison.Ordinal), "the host keeps the picks that nobody reads");
         Check(Regex.IsMatch(step, @"\A\s*if \(retired\)\s*\{\s*continue;\s*\}"), "a pick of the earlier solve is given to this one");
         Check(pick.Contains("!Pending.Exists(p => p.HoverAt != null && !p.Retired)", StringComparison.Ordinal), "a pick of the earlier solve holds this one's hover back");
         Check(shell.Contains("bool contextMenuOpen = _chrome?.Frame.OpenOverlay is Magic600.Chrome.ContextMenuOverlay or SolveQuestionSheet;", StringComparison.Ordinal), "a press of the question picks the view under it");
@@ -652,9 +983,10 @@ internal static partial class Program
         ladder.Try(level.Id); ladder.Changed += () => changed++; ladder.Leave(); ladder.Leave(); Equal((ladder.OpenFixture, ladder.Selected?.Id, changed), ((LearnFixture?)null, level.Id, 1), "a level's task stands after its practice copy");
         string forget = Repo("tools/looklab/app/Chrome/Ui/JumbleHost.cs").Split("public void ForgetSolve()")[1].Split("\n    }")[0];
         foreach (string call in new[] { "Naming.Unname();", "LocalCap.Forget();", "picks.Clear();", "Stage.Forget();", "Corrections.Model?.Forget();", "FollowLocal();", "Place();" }) Check(forget.Contains(call, StringComparison.Ordinal), "the Jumble host keeps what goes with " + call);
-        // The runs of the editor's panel end jobs of the session they were started in, and its rows are registered there.
+        // The rows of the editor's panel are registered in the session that was open. Its runs name their own opening
+        // (K2P2ARunEndsForItsOwnSolveOnly).
         string panel = Repo(K2P2Source + "Editor/EditorPanel.cs").Split("public void Forget()")[1].Split("\n    }")[0];
-        foreach (string call in new[] { "_runs.Clear();", "_registered.Clear();", "RefreshPalette();", "Focus(_focused);" }) Check(panel.Contains(call, StringComparison.Ordinal), "the editor keeps what goes with " + call);
+        foreach (string call in new[] { "_registered.In(Open)", "Say(string.Empty);", "RefreshPalette();", "Focus(_focused);" }) Check(panel.Contains(call, StringComparison.Ordinal), "the editor keeps what goes with " + call);
     }
 
     // The puzzle of the head decides Local, the grip and the pick keys, and M600_PUZZLE only what the window starts with.
@@ -706,7 +1038,9 @@ internal static partial class Program
         string shell = Repo(K2P2Source + "Shell.cs");
         string begin = shell.Split("private void BeginClose()")[1].Split("private void FinishClose(bool answered)")[0], finish = shell.Split("private void FinishClose(bool answered)")[1].Split("private bool TellClose(")[0];
         int holds = begin.IndexOf("if (ShellAdapters.Lifecycle.Holds(BeginClose))", StringComparison.Ordinal);
-        foreach (string later in new[] { "_closeBegun = true;", "HideWindow();", "library.KeyDrain(_host)", "library.CloseSession(" }) Check(holds >= 0 && begin.IndexOf(later, StringComparison.Ordinal) > holds, later + " runs before the question");
+        // The keys of a solve end before the question, which is then about the solve that is closed. A measured run asks
+        // nothing and is hidden first, as before.
+        foreach (string later in new[] { "_closeBegun = true;", "HideWindow();", "EndKeys(library);", "library.CloseSession(" }) Check(holds >= 0 && begin.IndexOf(later, StringComparison.Ordinal) > holds, later + " runs before the question");
         int tells = finish.IndexOf("if (TellClose(closed))", StringComparison.Ordinal);
         Check(tells > 0 && finish.LastIndexOf("GetTree().Quit();", StringComparison.Ordinal) > tells && finish.IndexOf("GetTree().Quit();", StringComparison.Ordinal) > tells, "the shell quits before it tells");
         Check(shell.Contains("if (ControlOnClose || ShellAdapters.Lifecycle.Missing is null)", StringComparison.Ordinal), "a window without a log closes past the question");
@@ -762,7 +1096,7 @@ internal static partial class Program
         (_, SessionLifecycle life) = K2P2Open(); SolveQuestion told = life.Closed(false, true, why, "")!;
         Equal(told.Title, "The solve did not close"); Sequence(told.Lines, new[] { plain, @"Solve folder: C:\solves\one" }); Sequence(told.Answers, new[] { "Close", "Cancel" }); Check(life.Open.IsOpen, "the solve that the host kept is gone");
         // The next exit asks again, whatever was answered before.
-        (K2P2Host host, life) = K2P2Open(); K2P2Give(host, life, K2P2Texts()); life.AskUnsaved(); Equal(life.AnswerUnsaved("Discard", K2P2Press), new SolveCall(SolveEnd.Leaves)); K2P2Give(host, life, K2P2Texts()); Equal(life.AskUnsaved(), null); life.Closed(false, true, why, ""); Check(life.AskUnsaved() != null, "a refused close forgets to ask at the next one");
+        (K2P2Host host, life) = K2P2Open(); K2P2Give(host, life, K2P2Texts()); life.AskUnsaved(); Equal(life.AnswerUnsaved("Discard", K2P2Press), new SolveCall(SolveEnd.Leaves)); Equal(life.AskUnsaved(), null); life.Closed(false, true, why, ""); K2P2Give(host, life, K2P2Texts()); Check(life.AskUnsaved() != null, "a refused close forgets to ask at the next one");
         // A session without a folder of its own, as an environment's is. One that ended has nothing to tell.
         var measured = new SessionLifecycle(new K2P2Host(), null) { Measured = true }; told = measured.Closed(false, true, why, "")!;
         Sequence(told.Lines, new[] { plain }); Sequence(told.Answers, new[] { "Close", "Cancel" }); Equal(measured.Closed(true, false, "", """{"pass":false}"""), null); Equal(measured.Closed(false, false, "a call panicked", ""), null);

@@ -482,6 +482,12 @@ public sealed class ShellChrome
             if (command != KeyMapModel.StopRow) _stopArm?.Disarm();
             // ADR-D03 B8 (ADR-D03.29): a changed strip cell keeps its edge until the next command, whichever row that is.
             _strip?.Settle();
+            // K2 P2: a key that was on its way has opened another solve, and this row was asked for in the one before it.
+            if (turns?.FollowSolve() == true)
+            {
+                frame.Say($"{registry.Commands[command].Label}: {SessionRows.OtherSession}", true);
+                return;
+            }
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
@@ -595,6 +601,8 @@ public sealed class ShellChrome
                 // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
                 case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
+            // K2 P2: whichever call of the host the row made, the keys on their way may have ended with it.
+            turns?.FollowSolve();
             // K2 P1: a call that went to the session is echoed from its receipt, so one that still runs is not echoed yet; any
             // other by its handler's result. The receipt of a key that was on its way says nothing of this call.
             if (sample == null && Sent() != sentBefore) return;

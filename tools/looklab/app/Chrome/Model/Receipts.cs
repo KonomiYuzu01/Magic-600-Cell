@@ -30,6 +30,10 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
     HistoryPlace Moves, HistoryPlace Layout, ulong? Preview, ulong? Job, PictureState Picture, ulong EngineRevision, bool Opens)
 {
     public const int Version = 1;
+    // The command's name and request, and the digest of the result that its job gave, or null: m6h_jobs lists the result by them.
+    public string? Command { get; init; }
+    public string? Request { get; init; }
+    public string? Result { get; init; }
 
     // The receipts of one answer of m6h_receipts, oldest first. Another version is refused.
     public static IReadOnlyList<CommandReceipt> Read(string answer)
@@ -68,7 +72,11 @@ public sealed record CommandReceipt(long Sequence, string Source, ulong? Ticket,
             Of(history, "changed") switch { "mechanical" => HistoryChange.Mechanical, "workspace" => HistoryChange.Workspace, _ => HistoryChange.None },
             Words(history, "how") switch { "step" => HistoryWay.Step, "undo" => HistoryWay.Undo, "redo" => HistoryWay.Redo, _ => null },
             history.GetProperty("steps").GetInt32(), Place(history.GetProperty("mechanical")), Place(history.GetProperty("workspace")),
-            Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens);
+            Number(r, "preview"), Number(r, "job"), PictureOf(Of(display, "state")), display.GetProperty("engine_revision").GetUInt64(), opens)
+        {
+            Command = Words(r, "command"), Request = Words(r, "request"),
+            Result = r.GetProperty("result") is { ValueKind: JsonValueKind.Object } result ? Words(result, "digest") : null,
+        };
     }
 
     private static PictureState PictureOf(string state) =>
@@ -133,6 +141,8 @@ public static class SessionRows
     public const string Undo = "session.undo", Redo = "session.redo", Stop = "job.stop", Reconnect = "app.reconnect";
     public const string NoSession = "no session is open", NothingToUndo = "nothing to undo", NothingToRedo = "nothing to redo", NoJob = "no job is running",
         NoRecovery = "the picture needs no recovery";
+    // K2 P2: the host's own words (renderer/bridge/host/src/lifecycle.rs) for a row that was asked for in another solve.
+    public const string OtherSession = "another session is open";
     public static bool Handles(string command) => command is Undo or Redo or Stop or Reconnect;
 
     // Whether the host's own key map binds this physical chord to this row of the history
@@ -414,6 +424,9 @@ public sealed class SessionJobs
     // What the host said of a job's end before the list left the job out: a session job's receipt, and a stop it confirmed.
     private readonly Dictionary<ulong, CommandOutcome> ends = new();
     private readonly HashSet<(string Owner, ulong Job)> stopped = new();
+    // The results of the open session's own jobs, by their receipts. The host lists those of every session that it had, and
+    // a result that another one gave of the same state reads as current there (K2 P2).
+    private readonly HashSet<(ulong Job, string Command, string Request, string Digest)> given = new();
 
     public SessionJobs(Func<string, string> label)
     {
@@ -442,7 +455,12 @@ public sealed class SessionJobs
     internal bool GoesOn(SessionJob job) => Live.Any(j => (j.Owner, j.Job) == (job.Owner, job.Job)) && tasks.TryGetValue((job.Owner, job.Job), out int id) && Feedback.Resume(id);
 
     // A session job's receipt says how it ended; the next list no longer has the job.
-    internal void Ended(CommandReceipt receipt) { if (receipt.Job is { } job) ends[job] = receipt.Outcome; }
+    internal void Ended(CommandReceipt receipt)
+    {
+        if (receipt.Job is not { } job) return;
+        ends[job] = receipt.Outcome;
+        if (receipt.Result is { } digest) given.Add((job, receipt.Command ?? "", receipt.Request ?? "", digest));
+    }
 
     /// <summary>How a view job ended by its record: the status of m6h_view_result (0 pending, 1 published, 2 refused) and, for a
     /// refused one, its refusal as {"code", "reason"}. A run that was replaced, superseded or stopped has a cancelled code.</summary>
@@ -472,7 +490,7 @@ public sealed class SessionJobs
     internal void Reset()
     {
         foreach (var (key, id) in tasks.Where(t => t.Key.Owner == "session").ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }
-        ends.Clear();
+        ends.Clear(); given.Clear();
         if (Live.All(j => j.Owner != "session") && Results.All(r => r.Owner != "session")) return;
         Live = Live.Where(j => j.Owner != "session").ToArray(); Results = Results.Where(r => r.Owner != "session").ToArray();
         Safe.Raise(Changed);
@@ -488,7 +506,8 @@ public sealed class SessionJobs
         SessionJob[] live = root.GetProperty("jobs").EnumerateArray().Select(j => new SessionJob(Text(j, "owner"), j.GetProperty("job").GetUInt64(), Text(j, "command"),
             Text(j, "request"), Row(j), Text(j, "state") == "running")).ToArray();
         SessionResult[] results = root.GetProperty("results").EnumerateArray().Select(r => new SessionResult(Text(r, "owner"), r.GetProperty("job").GetUInt64(), Text(r, "command"),
-            Text(r, "request"), Row(r), Text(r, "type"), Text(r, "digest"), r.GetProperty("stale").GetBoolean(), r.GetProperty("dropped").GetBoolean())).ToArray();
+            Text(r, "request"), Row(r), Text(r, "type"), Text(r, "digest"), r.GetProperty("stale").GetBoolean(), r.GetProperty("dropped").GetBoolean()))
+            .Where(r => r.Owner != "session" || given.Contains((r.Job, r.Command, r.Request, r.Digest))).ToArray();
         bool same = live.SequenceEqual(Live) && results.SequenceEqual(Results);
         Live = live; Results = results;
         foreach (var (key, id) in tasks.Where(t => live.All(j => (j.Owner, j.Job) != t.Key)).ToArray()) { tasks.Remove(key); Feedback.End(id, EndOf(key)); }

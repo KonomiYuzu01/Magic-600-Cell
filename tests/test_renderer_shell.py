@@ -4328,8 +4328,7 @@ class SolveState(unittest.TestCase):
 
     def test_what_is_cleared_is_cleared_by_the_calls_it_names(self):
         roots = solve_state.method("LifecycleAdapter.Clear") + solve_state.method("Shell.Switched")
-        self.assertIn("seat.Switched(", solve_state.method("LifecycleAdapter.Switched"))
-        self.assertIn("Clear(lifecycle);", solve_state.method("LifecycleAdapter.Switched"))
+        self.assertRegex(solve_state.method("LifecycleAdapter.Switched"), r"\{\s*Clear\(seat, lifecycle\);\s*seat\.Switched\(")
         for path, (owner, names) in self.cleared.items():
             with self.subTest(path=path):
                 steps = path.split(" > ")
