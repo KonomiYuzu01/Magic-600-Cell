@@ -28,7 +28,7 @@ namespace Magic600.Shell;
 /// 2026, over the core's ABI 11) adds <see cref="SetViewPan"/>, a view's pan. Version 17 (K2 P1) adds what every
 /// command and job came to: <see cref="Receipts"/>, <see cref="Jobs"/>, <see cref="JobResult"/>,
 /// <see cref="CancelJob"/>, <see cref="Record"/> and <see cref="RecordLines"/>. A later K2 package declares its own calls
-/// in its partial file (HostLibrary.Services.cs, .Lifecycle.cs, .Research.cs, .Overlay.cs).
+/// in its partial file (HostLibrary.Services.cs, .Lifecycle.cs, .Research.cs, .Overlay.cs, .Observation.cs).
 /// </summary>
 public sealed unsafe partial class HostLibrary : IDisposable
 {
@@ -286,7 +286,7 @@ public sealed unsafe partial class HostLibrary : IDisposable
         try
         {
             var exports = new Dictionary<string, IntPtr>();
-            foreach (var names in new[] { Exports, ServicesExports, LifecycleExports, ResearchExports, OverlayExports })
+            foreach (var names in new[] { Exports, ServicesExports, LifecycleExports, ResearchExports, OverlayExports, ObservationExports })
             {
                 foreach (var name in names)
                 {

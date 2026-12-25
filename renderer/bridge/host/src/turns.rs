@@ -940,6 +940,11 @@ impl Turns {
         self.puzzle
     }
 
+    /// The identity of the session's pinned twist menu.
+    pub fn menu_set(&self) -> &str {
+        &self.pin.set
+    }
+
     /// Routes one key-down, `chord` in c600-input's form (`Shift+KeyJ`); `repeat` is the platform's auto-repeat flag.
     pub fn key_down(&mut self, chord: &str, repeat: bool) -> Result<Press, String> {
         self.key_down_as(chord, repeat, None)

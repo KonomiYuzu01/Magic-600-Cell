@@ -16,6 +16,7 @@
 //! have equal tables, and the digest covers the exact pose of every moved piece.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use c600_kernel::json::{self, Value};
@@ -40,6 +41,58 @@ impl std::fmt::Display for EngineError {
 }
 
 impl std::error::Error for EngineError {}
+
+/// A flag from outside that ends a read of a state at its next check between two items (K2 P7-03). A read looks at it
+/// often enough to end within a few milliseconds; [`Cancel::NEVER`] has none and lets the read run to its end.
+#[derive(Clone, Copy, Debug)]
+pub struct Cancel<'a>(pub Option<&'a AtomicBool>);
+
+impl Cancel<'_> {
+    pub const NEVER: Cancel<'static> = Cancel(None);
+
+    /// [`Halt::Cancelled`] once the flag is set.
+    pub fn check(self) -> Result<(), Halt> {
+        match self.0 {
+            Some(flag) if flag.load(Ordering::Relaxed) => Err(Halt::Cancelled),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Why a read of a state has no answer: its [`Cancel`] flag was set, or the engine failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halt {
+    Cancelled,
+    Failed(String),
+}
+
+impl From<String> for Halt {
+    fn from(error: String) -> Halt {
+        Halt::Failed(error)
+    }
+}
+
+impl From<&str> for Halt {
+    fn from(error: &str) -> Halt {
+        Halt::Failed(error.to_owned())
+    }
+}
+
+impl From<EngineError> for Halt {
+    fn from(error: EngineError) -> Halt {
+        Halt::Failed(error.0)
+    }
+}
+
+/// The words of a read that was given no flag, so that it can only fail.
+impl From<Halt> for String {
+    fn from(halt: Halt) -> String {
+        match halt {
+            Halt::Cancelled => "the read was cancelled".to_owned(),
+            Halt::Failed(error) => error,
+        }
+    }
+}
 
 /// An exact pose: a K⁺ index or a matrix outside K⁺.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -429,6 +482,20 @@ impl State {
         stop_at_straddle: bool,
         budget: Option<u64>,
     ) -> Result<Classification, EngineError> {
+        self.classify_until(ctx, e, need_inside, stop_at_straddle, budget, Cancel::NEVER)
+            .map_err(|halt| EngineError(halt.into()))
+    }
+
+    /// [`State::classify`], which `cancel` ends between two pose groups.
+    pub fn classify_until(
+        &mut self,
+        ctx: &Context,
+        e: usize,
+        need_inside: bool,
+        stop_at_straddle: bool,
+        budget: Option<u64>,
+        cancel: Cancel,
+    ) -> Result<Classification, Halt> {
         let (model, kp, reg) = (&ctx.model, &ctx.kplus, &ctx.regions);
         let mut cl = Classification::new(e);
         let mut inside: Vec<u32> = Vec::new();
@@ -445,6 +512,7 @@ impl State {
         }
         let groups = self.groups();
         for (pid, members) in groups.iter() {
+            cancel.check()?;
             let anchors = self.anchors(ctx, *pid, members)?;
             let ev = Evaluator::new(&pullback(self.pose_matrix(ctx, *pid), &model.poles[e]));
             for (anchor, sub) in anchors.iter() {

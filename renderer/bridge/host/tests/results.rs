@@ -4,6 +4,7 @@
 
 #[path = "../../tests/common/mod.rs"]
 mod common;
+mod observation;
 
 use std::path::{Path, PathBuf};
 use std::ptr;
@@ -77,8 +78,8 @@ struct Run {
 }
 
 impl Run {
-    /// A host on the fake core with its first publication installed and `puzzle`'s session open in a fresh folder.
-    fn open(name: &str, puzzle: u32) -> Run {
+    /// A host on the fake core without a session, and the name of a fresh folder for one.
+    fn empty(name: &str) -> Run {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path(checkout().join("assets"));
         let mut host = ptr::null_mut();
@@ -86,13 +87,22 @@ impl Run {
         let code = unsafe { m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host) };
         assert_eq!(code, M6H_OK);
         let run = Run { shim, host, folder: fresh(name) };
-        let menu = menu();
-        // SAFETY: a live handle, readable bytes and 16 readable floats.
+        // SAFETY: a live handle and 16 readable floats.
         unsafe {
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             run.ok(m6h_set_camera(host, CAMERA.as_ptr()));
+        }
+        run
+    }
+
+    /// A host on the fake core with its first publication installed and `puzzle`'s session open in a fresh folder.
+    fn open(name: &str, puzzle: u32) -> Run {
+        let run = Run::empty(name);
+        let menu = menu();
+        // SAFETY: a live handle and readable bytes.
+        unsafe {
             run.ok(m6h_open_session(
-                host,
+                run.host,
                 puzzle,
                 run.folder.as_ptr(),
                 run.folder.len(),
