@@ -44,8 +44,8 @@ use c600_run::boundary::{Boundary, Store as Shown};
 use c600_run::interp::{Host, Request, RowTariff, Sink};
 use c600_run::value::Value;
 use c600_runtime::{Job, Killer};
-use c600_session::disk::FsDisk;
-use c600_session::{journal, JournalStore};
+use c600_session::command_store::SessionDisk;
+use c600_session::{admission, journal, Fresh, JournalStore};
 use c600_tools::bridge::{base, word_args, Bridge};
 use c600_tools::process::{self, invoke_tool, ToolCommand};
 use c600_tools::tool::{BoundaryClass, Manifest, Tool};
@@ -205,14 +205,58 @@ fn commit_word(layer: &mut CommandLayer<JournalStore>, shell: &mut Shell, word: 
     }
 }
 
-/// The journal's records in the session folder `folder`, as canonical JSON.
+/// The journal's records in the session folder `folder`, as canonical JSON. Every opening draws its epoch at random, so
+/// each record names an epoch by its place in the journal instead, in the IDs of commands too, and leaves out the digest
+/// of the command's request, which the epoch goes into. What the command did is in the record itself.
 fn journal_rows(folder: &Path) -> Vec<String> {
     let Ok(bytes) = fs::read(folder.join(JOURNAL)) else { return Vec::new() };
+    let mut epochs = Vec::new();
     let row = |payload: &Vec<u8>| match json::parse(payload) {
-        Ok(record) => record.canonical(),
+        Ok(mut record) => {
+            if record.get("record").and_then(json::Value::as_str) == Some("command_epoch") {
+                epochs.extend(record.get("epoch").map(json::Value::canonical));
+            }
+            if let json::Value::Object(fields) = &mut record {
+                if let Some(json::Value::Object(transaction)) = fields.get_mut("transaction") {
+                    transaction.remove("request");
+                }
+            }
+            record.canonical()
+        }
         Err(_) => format!("unparsed {}", sha256_hex(payload)),
     };
-    journal::scan(&bytes).payloads.iter().map(row).collect()
+    let rows: Vec<String> = journal::scan(&bytes).payloads.iter().map(row).collect();
+    let named =
+        |row: String| epochs.iter().enumerate().fold(row, |row, (n, epoch)| row.replace(epoch, &format!("<{n}>")));
+    rows.into_iter().map(named).collect()
+}
+
+/// A new session in `folder`, which must be new or empty: built beside it, published, and opened as every other one.
+fn new_session(kernel: &Arc<Kernel>, folder: &Path) -> Result<CommandLayer<JournalStore>, String> {
+    let fresh = Fresh::start(folder, admission::SOLVE).map_err(|e| e.to_string())?;
+    let begun = JournalStore::fresh(&fresh).and_then(|store| {
+        let (table, secret) = (Table::h08(), Secret::fixed(SECRET));
+        let layer =
+            CommandLayer::new(kernel.clone(), table, secret, store, "lx2", kernel.solved(), ProtectedSet::none());
+        layer.recovery().map_or(Ok(()), |error| Err(error.clone()))
+    });
+    if let Err(error) = begun {
+        return Err(fresh.fail(format!("{error:?}")));
+    }
+    let built = fresh.publish(|| Ok(())).map_err(|e| e.to_string())?;
+    let disk = built.open().map_err(|e| e.to_string())?;
+    reopened(kernel, disk).map_err(|error| built.not_open(error).to_string())
+}
+
+/// The session on `disk`, unless it opens for reading only: then it is not the one that was written.
+fn reopened(kernel: &Arc<Kernel>, disk: SessionDisk) -> Result<CommandLayer<JournalStore>, String> {
+    let layer = JournalStore::open(Box::new(disk))
+        .and_then(|store| CommandLayer::open(kernel.clone(), Table::h08(), Secret::fixed(SECRET), store))
+        .map_err(|error| format!("{error:?}"))?;
+    match layer.recovery() {
+        Some(error) => Err(format!("{error:?}")),
+        None => Ok(layer),
+    }
 }
 
 /// Runs one trial's command sequence against the child binary `runtime`, with the session in `folder`, which must be
@@ -232,18 +276,10 @@ pub fn run_session_trial(runtime: &Path, kernel: &Arc<Kernel>, folder: &Path, tr
         Ok(admitted) => admitted,
         Err(reason) => return failed(Observed::Other(format!("not admitted: {reason}")), 0),
     };
-    if fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some()) {
-        return failed(Observed::Other("the session folder is not empty".into()), 0);
-    }
-    let store = match FsDisk::new(folder)
-        .map_err(|e| format!("{e}"))
-        .and_then(|disk| JournalStore::create(Box::new(disk)).map_err(|error| format!("{error:?}")))
-    {
-        Ok(store) => store,
+    let mut layer = match new_session(kernel, folder) {
+        Ok(layer) => layer,
         Err(error) => return failed(Observed::Other(format!("no session: {error}")), 0),
     };
-    let (secret, none) = (Secret::fixed(SECRET), ProtectedSet::none());
-    let mut layer = CommandLayer::new(kernel.clone(), Table::h08(), secret, store, "lx2", kernel.solved(), none);
     // The solver presses commit on the frame that presents the run's preview; ADR-D01.9's settle interval, which holds
     // that press, is c600-command's `tests/settle.rs` concern and not a fault trial's.
     layer.set_settle(Duration::ZERO);
@@ -291,10 +327,10 @@ pub fn run_session_trial(runtime: &Path, kernel: &Arc<Kernel>, folder: &Path, tr
     drop(layer);
     // The journal as the sequence left it: a reopen journals its own fresh epoch.
     let journal = journal_rows(folder);
-    let replayed = FsDisk::new(folder)
+    let replayed = std::path::absolute(folder)
         .ok()
-        .and_then(|disk| JournalStore::open(Box::new(disk)).ok())
-        .and_then(|store| CommandLayer::open(kernel.clone(), Table::h08(), Secret::fixed(SECRET), store).ok())
+        .and_then(|folder| SessionDisk::existing(&folder).ok())
+        .and_then(|disk| reopened(kernel, disk).ok())
         .map(|layer| layer.snapshot().digest().to_owned());
     SessionRecord { trial, observed, command, open, journal, state, replayed, spawns }
 }

@@ -220,7 +220,7 @@ fn versions_reuse_matching_digest_and_refuse_wrong_digest_and_a_save_deletes_non
     let d_c = sha256_hex(prep_c.bytes());
     std::fs::write(folder.join(VERSIONS).join(format!("{d_c}.json")), b"corrupted").unwrap();
     let err = store.commit_checked(prep_c.clone()).unwrap_err();
-    assert!(!err.published);
+    assert!(!err.published && !err.changed);
     assert!(err.message.contains("does not match its digest"), "{}", err.message);
     assert_eq!(store.overlay(), &b);
     assert_eq!(Store::open(&folder, false).overlay(), &b);
@@ -284,7 +284,8 @@ fn c1_19_compact_valid_overlay_can_be_undone_to_without_re_serialization() {
     for i in 0..1000 {
         items.push(format!("{{\"id\":\"x{i}\",\"name\":\"{accented}{i}\",\"arrangement\":{arr}}}"));
     }
-    let compact = format!("{{\"format\":\"magic600-overlay\",\"version\":1,\"layouts\":[{}]}}", items.join(",")).into_bytes();
+    let compact =
+        format!("{{\"format\":\"magic600-overlay\",\"version\":1,\"layouts\":[{}]}}", items.join(",")).into_bytes();
     assert!(compact.len() as u64 <= c600_overlay::file::MAX_BYTES, "compact len {}", compact.len());
     let parsed = Overlay::parse(&compact).unwrap();
     assert!(parsed.text().len() as u64 > c600_overlay::file::MAX_BYTES, "expanded len {}", parsed.text().len());
@@ -328,17 +329,21 @@ fn c1_07_open_does_not_block_or_rename_damaged_file_when_lock_is_held() {
     let folder_clone = folder.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let handle = std::thread::spawn(move || {
-        let mut store = Store::open(&folder_clone, false);
-        let _ = tx.send((store.found().clone(), store.overlay().clone(), store.take_notice()));
+        let _ = tx.send(Store::open(&folder_clone, false));
     });
     let result = rx.recv_timeout(std::time::Duration::from_millis(500));
     drop(lock_file);
     let _ = handle.join();
-    let (found, overlay, notice) = result.expect("open must not block on held lock when setting aside damaged file");
-    assert_eq!(overlay, Overlay::default());
+    let mut store = result.expect("open must not block on held lock when setting aside damaged file");
+    assert_eq!(store.overlay(), &Overlay::default());
+    let found = store.found();
     assert!(matches!(found, Found::SetAside { name: None, .. }), "expected name: None while lock held, got {found:?}");
-    assert!(notice.unwrap().contains("could not be renamed and is still overlay.json"));
+    assert!(store.take_notice().unwrap().contains("could not be renamed and is still overlay.json"));
     assert_eq!(std::fs::read(folder.join(FILE)).unwrap(), b"{", "damaged file stays where it is while locked");
+    store.refresh().unwrap_err();
+    std::fs::remove_file(folder.join(FILE)).unwrap();
+    store.refresh().unwrap();
+    assert_eq!(store.found(), &Found::None, "nothing was set aside, and the damaged file is gone");
 }
 
 #[test]
@@ -387,7 +392,7 @@ fn two_concurrent_stores_serialize_under_the_folder_lock_and_lose_no_save() {
 
     assert!(result_b.is_ok(), "first writer should succeed: {result_b:?}");
     let err_c = result_c.expect_err("second writer on stale base must fail under the lock");
-    assert!(!err_c.published);
+    assert!(!err_c.published && err_c.changed);
     assert!(err_c.message.contains("changed after this preview was made"), "{}", err_c.message);
 
     let reopened = Store::open(&folder, false);
@@ -641,6 +646,88 @@ fn undo_crash_second_program_and_restart_table_covers_every_write_step() {
         assert_eq!(final_open.overlay(), &d);
         assert_eq!(final_open.undo().unwrap().overlay(), &expected_prev);
     }
+}
+
+/// No file binds a key twice in one context: neither a save nor a way back writes it, and a way back to a file by hand
+/// that does is written with one entry, over the version's own link.
+#[test]
+fn no_file_is_written_that_binds_a_key_twice() {
+    let folder = folder("twice");
+    let mut hand = full();
+    hand.keymap.push(hand.keymap[1].clone());
+    std::fs::write(folder.join(FILE), hand.text_with_previous(None)).unwrap();
+    let mut store = Store::open(&folder, false);
+    assert_eq!(store.overlay(), &hand, "a file by hand is read as it is");
+    let by_hand = store.digest().unwrap().to_owned();
+    assert_eq!(store.prepare(hand.clone()).unwrap_err(), "F8 is bound twice in global");
+    store.commit(store.prepare(with_scale(2.0)).unwrap()).unwrap();
+    let before = entries(&folder);
+
+    let back = store.undo().unwrap();
+    assert_eq!(store.commit(back.clone()).unwrap_err(), "F8 is bound twice in global");
+    assert_eq!(entries(&folder), before);
+    store.commit(back.with(full())).unwrap();
+    assert_eq!((store.overlay(), store.previous()), (&full(), None));
+    assert_ne!(store.digest(), Some(by_hand.as_str()));
+    assert!(version_names(&folder).contains(&format!("{by_hand}.json")), "the version by hand stays");
+    assert_eq!(Store::open(&folder, false).overlay(), &full());
+}
+
+/// Even more confirmations than there are retained versions leave the
+/// compact version and the entire settings history untouched.
+#[test]
+fn confirmations_are_local_and_never_touch_the_file_chain() {
+    use c600_overlay::file::Selection;
+    let (user, a, b) = (folder("shared"), folder("first"), folder("copy"));
+    let compact = br#"{"format":"magic600-overlay","version":1}"#;
+    std::fs::write(user.join(FILE), compact).unwrap();
+    let mut store = Store::open(&user, false);
+    store.commit(store.prepare(full()).unwrap()).unwrap();
+    let before = (entries(&user), version_names(&user));
+    for n in 1..=65 {
+        let receipt = Selection::new(&a, n, &"b".repeat(64)).unwrap();
+        assert!(!receipt.confirmed().unwrap());
+        receipt.confirm().unwrap();
+        assert!(receipt.confirmed().unwrap());
+        assert!(!Selection::new(&a, n, &"c".repeat(64)).unwrap().confirmed().unwrap());
+        assert_eq!((entries(&user), version_names(&user)), before);
+    }
+    assert_eq!(entries(&a).len(), 1);
+    std::fs::copy(a.join("layout.shown"), b.join("layout.shown")).unwrap();
+    assert!(!Selection::new(&b, 65, &"b".repeat(64)).unwrap().confirmed().unwrap());
+    store.commit(store.undo().unwrap()).unwrap();
+    assert_eq!(std::fs::read(user.join(FILE)).unwrap(), compact);
+    assert!(Selection::new(&a, 65, &"b".repeat(64)).unwrap().confirmed().unwrap());
+}
+
+#[test]
+fn no_entry_change_still_checks_under_lock() {
+    let folder = folder("unchanged");
+    let mut store = Store::open(&folder, false);
+    store.commit(store.prepare(full()).unwrap()).unwrap();
+    let before = (entries(&folder), version_names(&folder));
+    let mut steps = Vec::new();
+    store
+        .commit_with_hook(store.prepare(full()).unwrap(), &mut |s| {
+            steps.push(s);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(steps, [WriteStep::CreateDir, WriteStep::LockFolder]);
+    assert_eq!((entries(&folder), version_names(&folder)), before);
+    let mut other = Store::open(&folder, false);
+    let stale = store.unchanged().unwrap();
+    let failure = store
+        .commit_with_hook(stale, &mut |s| {
+            if s == WriteStep::LockFolder {
+                other.commit(other.prepare(with_scale(1.5)).unwrap()).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(failure.changed && !failure.published);
+    store.refresh().unwrap();
+    assert_eq!(store.overlay(), other.overlay());
 }
 
 /// Complete crash, concurrent second-program, and restart table for every single write step of SETTING ASIDE.

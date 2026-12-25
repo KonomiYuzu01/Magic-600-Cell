@@ -13,10 +13,10 @@ use c600_jumble::Context as Exact;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{menu_request, Binding, MenuPin, Operation};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Step, PIECES, SLOTS};
+use c600_session::disk::FsDisk;
 use c600_shell_host::fixture;
-use c600_shell_host::research::{self, Research};
-use c600_shell_host::results::Refusal;
-use c600_shell_host::turns::{Head, Puzzle, Turns};
+use c600_shell_host::overlay;
+use c600_shell_host::turns::{Head, Opening, Puzzle, Turns};
 
 use crate::ej::{load_ej_entry, load_menu_file, EJ_TASKS};
 use crate::heights::{max_height, LeftHeights};
@@ -29,17 +29,42 @@ pub fn is_ej_task(task: &str) -> bool {
 
 /// The rows that a start state cannot do without, each with its package. A row leaves this list when the recipe of its
 /// task is written in [`make`].
-const NEEDS: [(&str, &str, &str); 7] = [
+const NEEDS: [(&str, &str, &str); 6] = [
     ("M2", "work.layout.set", "C2"),      // the saved layout
     ("M2", "view.open", "P3"),            // the history view in it
     ("M5", "workspace.set", "P3"),        // the draft as the solver keeps it
     ("M5", "operation.phase.edit", "P5"), // the draft in the work area
-    ("M9", RESEARCH, "P8"),
-    ("M10", "file.log.export", "P3"),    // the good log
-    ("M10", "file.document.open", "P9"), // the program's list with the two logs
+    ("M10", "file.log.export", "P3"),     // the good log
+    ("M10", "file.document.open", "P9"),  // the program's list with the two logs
 ];
-/// Not a row of the solve: the research session is one of its own.
-const RESEARCH: &str = "the research session";
+
+/// What M9's research session is granted beside the pinned menu, each file under its name in the checkout: the archive's
+/// manifest, the four members that the task's claim files are, and what else the claim's binding asks for before its check
+/// may run (`c600-archive`, edition 1). The Rust test compares the list with that binding.
+const GRANTED: [&str; 20] = [
+    "work/experiments/language-lx/envelope-facts/MANIFEST.json",
+    "research/jumbling/restoration/15-lowering-machine/results/certificates/R01.json",
+    "research/jumbling/restoration/15-lowering-machine/results/certificates/R01-check.json",
+    "research/jumbling/restoration/15-lowering-machine/results/runs/s7305-pstar.json",
+    "research/jumbling/restoration/16-six-jams/jams.json",
+    "research/jumbling/restoration/13-tutorial-runner/runs/dev/d2-s7302/component-checkpoint/tables/00021.json",
+    "assets/manifest.json",
+    "assets/model.npz",
+    "assets/primitives.npz",
+    "research/jumbling/exact.py",
+    "research/jumbling/fixtures/wj.py",
+    "research/jumbling/sim/__init__.py",
+    "research/jumbling/sim/kernel.py",
+    "research/jumbling/sim/kplus.py",
+    "research/jumbling/sim/model.py",
+    "research/jumbling/sim/regions.py",
+    "research/jumbling/sim/state.py",
+    "research/jumbling/sim/twists.py",
+    "research/jumbling/theory/trees.py",
+    "research/jumbling/witness.py",
+];
+/// The name of the pinned menu among them. The checkout has it only as a part of the twist menu file.
+const GRANTED_MENU: &str = "fixtures/wj-I_a.menu.json";
 
 /// The orbit that M3's solver works on, and the locked one, which comes before it in the certified order: O6 is the first
 /// of `assets/seed_atlas.json`'s stages. The library's other seed is O25's, a word of the same length as O33's.
@@ -55,6 +80,8 @@ pub struct Maker<'a> {
     pub exact: Arc<Exact>,
     pub menu: &'a Path,
     pub words: PathBuf,
+    /// The checkout that the assets are in.
+    pub root: &'a Path,
 }
 
 /// A finished start state.
@@ -66,6 +93,8 @@ pub struct Start {
     pub prepared: Vec<Value>,
     pub locks: Vec<i64>,
     pub library: Vec<Value>,
+    /// The files beside the session, `files/<name>` each.
+    pub documents: Vec<Value>,
     /// The operands of the reference script that only the start state fixes.
     pub operands: Vec<(&'static str, Value)>,
     /// For EJ tasks: the exact off-lattice piece count and left-height histogram.
@@ -104,9 +133,23 @@ struct Solve<'a> {
 }
 
 impl<'a> Solve<'a> {
-    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle) -> Result<Solve<'a>, String> {
-        let exact = maker.exact.clone();
-        let turns = Turns::open_with(maker.kernel.clone(), || Ok(exact), folder, maker.menu, puzzle)?;
+    /// The session of `part` (a task, or a copy beside it) in `folder`. Two makings of it have to be equal. So its name
+    /// comes from `part`, where the program draws one at random; and it is made on a disk that is given to it, so it stays
+    /// in its first command epoch, where one that the program makes is opened again under a random epoch.
+    fn new(maker: &'a Maker<'a>, folder: &Path, puzzle: Puzzle, part: &str) -> Result<Solve<'a>, String> {
+        let gate = overlay::checkout_gate().map_err(|refusal| refusal.to_string())?;
+        let disk = FsDisk::new(folder).map_err(|error| format!("the session folder: {error}"))?;
+        let opening = Opening {
+            kernel: maker.kernel.clone(),
+            exact: Box::new(|| Ok(maker.exact.clone())),
+            folder,
+            menu_file: maker.menu,
+            overlay: None,
+            gate: &gate,
+            disk: None,
+        };
+        let name = c600_digest::sha256_hex(format!("start state {part}").as_bytes());
+        let turns = Turns::create_on(opening, puzzle, Box::new(disk), &name)?;
         let mut solve = Solve { maker, turns, prepared: Vec::new() };
         if puzzle == Puzzle::JumbleOn {
             solve.note("jumble.on", vec![])?; // the opening commits it
@@ -217,6 +260,7 @@ impl<'a> Solve<'a> {
             prepared: self.prepared,
             locks,
             library,
+            documents: vec![],
             operands,
             off: None,
             heights: None,
@@ -230,18 +274,13 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
     if needs.is_empty() {
         return Ok(Vec::new());
     }
-    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff)?.turns.palette()?;
+    let palette = Solve::new(maker, scratch, Puzzle::JumbleOff, "scratch")?.turns.palette()?;
     let entries = palette.get("entries").and_then(Value::as_array).ok_or("the palette has no entries")?;
     let mut missing = Vec::new();
     for &&(_, what, package) in &needs {
-        let code = if what == RESEARCH {
-            research::jobs(&Research::default()).err().map(|Refusal { code, .. }| code.to_owned())
-        } else {
-            let entry = entries.iter().find(|entry| entry.get("row").and_then(Value::as_str) == Some(what));
-            let entry = entry.ok_or_else(|| format!("the command table has no row `{what}`"))?;
-            entry.get("unavailable").and_then(Value::as_str).map(str::to_owned)
-        };
-        if let Some(code) = code {
+        let entry = entries.iter().find(|entry| entry.get("row").and_then(Value::as_str) == Some(what));
+        let entry = entry.ok_or_else(|| format!("the command table has no row `{what}`"))?;
+        if let Some(code) = entry.get("unavailable").and_then(Value::as_str) {
             missing.push(json::object([("needs", text(what)), ("package", text(package)), ("code", text(code))]));
         }
     }
@@ -256,7 +295,7 @@ pub fn missing(maker: &Maker, task: &str, scratch: &Path) -> Result<Vec<Value>, 
 /// Makes the start state of `task` in `folder/session`, and what else it needs beside that.
 pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
     let session = folder.join(fixture::SESSION);
-    let start = |puzzle| Solve::new(maker, &session, puzzle);
+    let start = |puzzle| Solve::new(maker, &session, puzzle, task);
     match task {
         "M1" | "M4" | "M7" => start(Puzzle::JumbleOff)?.end(vec![], vec![], vec![]),
         "M3" => home_block(start(Puzzle::JumbleOff)?),
@@ -265,13 +304,21 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
             three_turns(start(Puzzle::JumbleOff)?)
         }
         "M8" => {
-            let file = std::fs::read(maker.menu).map_err(|error| format!("the twist menu file: {error}"))?;
-            let file = json::parse(&file).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))?;
+            let file = menu_file(maker)?;
             let records = file.get("journal").and_then(|journal| journal.get("records")).and_then(Value::as_array);
             let records = records.filter(|records| records.len() >= 2).ok_or("the twist menu file has no journal")?;
             let mut solve = start(Puzzle::JumbleOn)?;
             records[..2].iter().try_for_each(|record| solve.menu_turn(record))?;
             solve.end(vec![], vec![], vec![])
+        }
+        // The solve, and beside it the files that the reference grants its research session. That session is not made here:
+        // each one has a random identity, so no two makings would be equal, and the reference opens an empty one, which the
+        // program makes itself.
+        "M9" => {
+            let mut solve = start(Puzzle::JumbleOff)?;
+            solve.turn(1)?;
+            let documents = granted(maker, &folder.join("files"))?;
+            Ok(Start { documents, ..solve.end(vec![], vec![], vec![])? })
         }
         "M11" => three_turns(start(Puzzle::JumbleOff)?),
         task if is_ej_task(task) => {
@@ -301,6 +348,7 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
                 prepared: solve.prepared,
                 locks: vec![],
                 library: vec![],
+                documents: vec![],
                 operands: vec![],
                 off: Some(off),
                 heights: Some(heights),
@@ -308,6 +356,27 @@ pub fn make(maker: &Maker, task: &str, folder: &Path) -> Result<Start, String> {
         }
         _ => Err(format!("{task} has no recipe")),
     }
+}
+
+fn menu_file(maker: &Maker) -> Result<Value, String> {
+    let file = std::fs::read(maker.menu).map_err(|error| format!("the twist menu file: {error}"))?;
+    json::parse(&file).map_err(|error| format!("the twist menu file is not JSON: {error:?}"))
+}
+
+/// Writes the files of M9's research session to `folder`, and answers the name and the digest of each.
+fn granted(maker: &Maker, folder: &Path) -> Result<Vec<Value>, String> {
+    let menu = menu_file(maker)?.get("menu").ok_or("the twist menu file has no menu")?.canonical().into_bytes();
+    let mut documents = Vec::new();
+    for name in GRANTED.into_iter().chain([GRANTED_MENU]) {
+        let failed = |error: std::io::Error| format!("the granted file {name}: {error}");
+        let bytes =
+            if name == GRANTED_MENU { menu.clone() } else { std::fs::read(maker.root.join(name)).map_err(failed)? };
+        let file = folder.join(name);
+        std::fs::create_dir_all(file.parent().unwrap_or(folder)).map_err(failed)?;
+        std::fs::write(&file, &bytes).map_err(failed)?;
+        documents.push(json::object([("name", text(name)), ("sha256", text(c600_digest::sha256_hex(&bytes)))]));
+    }
+    Ok(documents)
 }
 
 /// The word [1, 2, 5] as three live turns. A practice copy replays live turns and no word (P2, `lifecycle::practice`).
@@ -318,7 +387,7 @@ fn three_turns(mut solve: Solve) -> Result<Start, String> {
 
 /// The copy that `session.practice` starts from: a session with the same turns, and the record that P2 reads there.
 fn practice(maker: &Maker, folder: &Path) -> Result<(), String> {
-    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff)?;
+    let mut solve = Solve::new(maker, &folder.join(fixture::SESSION), Puzzle::JumbleOff, "practice")?;
     [1, 2, 5].into_iter().try_for_each(|letter| solve.turn(letter))?;
     let (puzzle, committed) = (solve.turns.puzzle(), solve.turns.committed().to_vec());
     let record = json::object([

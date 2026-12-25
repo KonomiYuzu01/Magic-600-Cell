@@ -15,8 +15,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+use c600_command::keys::keymap::{bindable, Guard};
 use c600_command::keys::{default_specs, Arg, BindingSpec, ChordIntent, KeyMap, Layout, RoutingClass};
-use c600_command::{code, CommandLayer, HeadlessFrames, MemoryStore, Receipt, Secret, Shell, Status, Table};
+use c600_command::{
+    code, CommandLayer, HeadlessFrames, Kind, MemoryStore, Overlay, Receipt, Secret, Shell, Status, Table,
+};
 use c600_kernel::json::{self, Value};
 use c600_kernel::Kernel;
 
@@ -309,4 +312,124 @@ fn the_default_map_follows_the_design_row_by_row() {
     assert_eq!(held, HELD, "the rows that differ from the design");
     assert_eq!(absent, ABSENT, "the design's rows without a key here");
     assert_eq!(agreed, 7, "Escape, undo and redo of both histories, the editor's Ctrl+Enter, and J");
+}
+
+// ----- the keys that no script changes (K2, package C2) -----
+
+const LAYOUTS: [Layout; 2] = [Layout::US, Layout::FRENCH];
+
+fn guard(specs: &[BindingSpec]) -> Guard {
+    Guard::new(&Table::h08().with_drafts(), [specs], ["command.find", "settings.show"], &LAYOUTS)
+}
+
+/// The bindings of the shipped map that a script may not touch: those of the commit rows' families, of the twists and
+/// grips, and of the rows that the host names.
+fn kept(specs: &[BindingSpec]) -> Vec<BindingSpec> {
+    let guard = guard(specs);
+    let kept: Vec<BindingSpec> = specs.iter().filter(|spec| guard.keeps_row(&spec.command)).cloned().collect();
+    assert!(kept.len() > 10 && kept.len() < specs.len(), "{} of {}", kept.len(), specs.len());
+    kept
+}
+
+/// The guard comes from the command table and the map alone. It holds every commit row with its family, so the previews
+/// and their cancel, undo and redo; every row that a grip, a slot or a destination is bound to; and every row that the
+/// host names. No kept key is taken away, moved or led elsewhere, and only a view row is a target.
+#[test]
+fn protected_targets_and_chords_are_immutable() {
+    let (table, specs) = (Table::h08().with_drafts(), default_specs());
+    let guard = guard(&specs);
+    for row in table.rows().filter(|row| row.kind == Kind::Commit) {
+        assert!(guard.keeps_row(&row.id) && !bindable(&table, &row.id), "{}", row.id);
+    }
+    for row in ["session.undo", "session.redo", "layout.undo", "operation.preview.cancel", "grip.next", "twist.apply"] {
+        assert!(guard.keeps_row(row), "{row}");
+    }
+    for spec in &specs {
+        let destined = spec.destination.is_some();
+        assert!(!destined || guard.keeps_row(&spec.command), "{}", spec.command);
+        for layout in &LAYOUTS {
+            let first = spec.sequence[0].resolve(layout).unwrap();
+            assert!(!guard.keeps_row(&spec.command) || guard.keeper(&first).is_some(), "{}", spec.command);
+        }
+    }
+
+    let kept = kept(&specs);
+    assert_eq!(guard.same_routes(&specs, &specs), Ok(()));
+    for spec in &kept {
+        let without: Vec<BindingSpec> = specs.iter().filter(|other| *other != spec).cloned().collect();
+        assert!(guard.same_routes(&specs, &without).is_err(), "{} taken away", spec.command);
+        let mut moved = without.clone();
+        moved.push(BindingSpec { sequence: vec![ChordIntent::parse("Ctrl+Alt+Shift+F11").unwrap()], ..spec.clone() });
+        assert!(guard.same_routes(&specs, &moved).is_err(), "{} moved", spec.command);
+        let mut led = without;
+        led.push(BindingSpec { command: TOGGLE.into(), args: vec![], destination: None, ..spec.clone() });
+        assert!(guard.same_routes(&specs, &led).is_err(), "{} led elsewhere", spec.command);
+    }
+
+    // The targets: a stored view row with no required argument, and a language-defined view with no capability.
+    let mut table = table;
+    table
+        .register_overlay("tool.full.see", Kind::View, &[], Overlay { module: "m".into(), entry: "see".into() })
+        .unwrap();
+    let cell = [("cell", "CellId")];
+    table
+        .register_overlay("tool.full.ask", Kind::View, &cell, Overlay { module: "m".into(), entry: "ask".into() })
+        .unwrap();
+    assert!(bindable(&table, "tool.full.see") && !bindable(&table, "tool.full.ask"));
+    assert!(!bindable(&table, "no.such.row") && !bindable(&table, "theme.select"));
+    for row in table.rows().filter(|row| bindable(&table, &row.id)) {
+        assert!(matches!(row.kind, Kind::Query | Kind::View) && !row.takes_token(), "{}", row.id);
+    }
+}
+
+/// A second key for a kept row, a kept key as a whole sequence of another row, and a kept key as the first of a longer
+/// sequence are refused, in every routing class: nothing a script binds is reached through a kept key or before it.
+#[test]
+fn aliases_and_prefixes_cannot_shadow_protected_routes() {
+    let specs = default_specs();
+    let guard = guard(&specs);
+    let with = |spec: BindingSpec| [specs.clone(), vec![spec]].concat();
+    let free = ChordIntent::parse("Ctrl+Alt+Shift+F11").unwrap();
+    assert_eq!(guard.same_routes(&specs, &with(spec(&["Ctrl+Alt+Shift+F11"], Global, TOGGLE))), Ok(()));
+    for held in kept(&specs) {
+        let alias = BindingSpec { sequence: vec![free.clone()], ..held.clone() };
+        assert!(guard.same_routes(&specs, &with(alias)).is_err(), "{}: a second key", held.command);
+        let captured = BindingSpec {
+            sequence: held.sequence[..1].to_vec(),
+            command: TOGGLE.into(),
+            args: vec![],
+            destination: None,
+            ..held.clone()
+        };
+        let longer = BindingSpec { sequence: [held.sequence.clone(), vec![free.clone()]].concat(), ..captured.clone() };
+        for shadow in [captured, longer] {
+            assert!(guard.same_routes(&specs, &with(shadow)).is_err(), "{}: its key", held.command);
+        }
+        // In another routing class the checks pass, and the kept first chord refuses it.
+        for layout in &LAYOUTS {
+            assert!(guard.keeper(&held.sequence[0].resolve(layout).unwrap()).is_some(), "{}", held.command);
+        }
+    }
+}
+
+/// The kept keys are those of every declared layout: the key that types a kept row's character on AZERTY is kept while
+/// US QWERTY is in use, and a map that breaks a route under one declared layout only is refused.
+#[test]
+fn all_declared_layouts_preserve_routing() {
+    let specs = default_specs();
+    let guard = guard(&specs);
+    let mut differ = 0;
+    for held in kept(&specs) {
+        let chords: Vec<_> = LAYOUTS.iter().map(|layout| held.sequence[0].resolve(layout).unwrap()).collect();
+        differ += usize::from(chords[0] != chords[1]);
+        for chord in &chords {
+            assert!(guard.keeper(chord).is_some(), "{}", held.command);
+            let sequence = vec![ChordIntent::Physical(*chord)];
+            let shadow =
+                BindingSpec { sequence, command: TOGGLE.into(), args: vec![], destination: None, ..held.clone() };
+            let after = [specs.clone(), vec![shadow]].concat();
+            assert!(guard.same_routes(&specs, &after).is_err(), "{} at {chord}", held.command);
+        }
+    }
+    assert!(differ > 0, "the declared layouts put a kept character on different keys");
 }

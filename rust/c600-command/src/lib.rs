@@ -665,6 +665,7 @@
 pub mod assistance;
 pub mod availability;
 pub mod budget;
+pub mod customisation;
 pub mod disclosure;
 pub mod documents;
 pub mod filter;
@@ -768,6 +769,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
     ("c600-command/src/bin/c600-lp3-oracle.rs", include_bytes!("bin/c600-lp3-oracle.rs")),
     ("c600-command/src/budget.rs", include_bytes!("budget.rs")),
+    ("c600-command/src/customisation.rs", include_bytes!("customisation.rs")),
     ("c600-command/src/disclosure.rs", include_bytes!("disclosure.rs")),
     ("c600-command/src/documents.rs", include_bytes!("documents.rs")),
     ("c600-command/src/filter.rs", include_bytes!("filter.rs")),

@@ -497,6 +497,14 @@ fn documents_are_reached_only_in_open_folders_and_never_in_a_session() {
     std::fs::write(logs.join("s3/lock"), b"").unwrap();
     assert_eq!(refusal(files.read("logs/s3/journal")), c600_command::code::NOT_GRANTED);
     assert_eq!(refusal(files.replace_fixture("logs/s3/a.6cs", b"x")), c600_command::code::NOT_GRANTED);
+    // So is a folder that is being made, or that a stopped making left behind (K2 P8).
+    let unfinished = logs.join(".two.7-1.new");
+    std::fs::create_dir_all(&unfinished).unwrap();
+    std::fs::write(unfinished.join("a.6cs"), b"half").unwrap();
+    assert_eq!(refusal(files.read("logs/.two.7-1.new/a.6cs")), c600_command::code::ARGUMENT_FORM);
+    assert_eq!(refusal(files.replace_fixture("logs/.two.7-1.new/a.6cs", b"x")), c600_command::code::ARGUMENT_FORM);
+    assert_eq!(refusal(folders.grant(&unfinished)), c600_command::code::ARGUMENT_FORM);
+    assert_eq!(std::fs::read(unfinished.join("a.6cs")).unwrap(), b"half");
     drop((folders, files));
     std::fs::remove_dir_all(root).unwrap();
 }

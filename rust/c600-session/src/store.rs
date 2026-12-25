@@ -58,6 +58,11 @@ impl Opened {
 }
 
 impl Store {
+    /// The store of a journal that was just made and is empty: nothing is read, settled or cut.
+    pub(crate) fn fresh(disk: Box<dyn Disk>) -> Store {
+        Store { disk, len: 0, reads: 0 }
+    }
+
     /// Reads the journal and settles it (see [`Opened::settle`]).
     pub(crate) fn open(disk: Box<dyn Disk>) -> io::Result<Opened> {
         let mut opened = Store::read_journal(disk)?;
@@ -70,7 +75,7 @@ impl Store {
     /// holder acknowledged, and never syncs or replays what the holder is writing (KN4.1, Fable lead L9).
     pub(crate) fn read_journal(mut disk: Box<dyn Disk>) -> io::Result<Opened> {
         disk.lock()?;
-        let mut store = Store { disk, len: 0, reads: 0 };
+        let mut store = Store::fresh(disk);
         let Some(bytes) = store.read(JOURNAL)? else {
             return Ok(Opened { store, records: Vec::new(), damaged: None, tail: None });
         };
