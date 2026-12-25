@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 
 use c600_digest::sha256_hex;
-use c600_overlay::{Found, Noted, Overlay, Reason, SetAsideStep, Store, WriteStep, FILE, LOCK, NOTES, VERSIONS};
+use c600_overlay::{Found, Overlay, Reason, SetAsideStep, Store, WriteStep, FILE, LOCK, VERSIONS};
 use common::{folder, FULL};
 
 fn full() -> Overlay {
@@ -284,7 +284,8 @@ fn c1_19_compact_valid_overlay_can_be_undone_to_without_re_serialization() {
     for i in 0..1000 {
         items.push(format!("{{\"id\":\"x{i}\",\"name\":\"{accented}{i}\",\"arrangement\":{arr}}}"));
     }
-    let compact = format!("{{\"format\":\"magic600-overlay\",\"version\":1,\"layouts\":[{}]}}", items.join(",")).into_bytes();
+    let compact =
+        format!("{{\"format\":\"magic600-overlay\",\"version\":1,\"layouts\":[{}]}}", items.join(",")).into_bytes();
     assert!(compact.len() as u64 <= c600_overlay::file::MAX_BYTES, "compact len {}", compact.len());
     let parsed = Overlay::parse(&compact).unwrap();
     assert!(parsed.text().len() as u64 > c600_overlay::file::MAX_BYTES, "expanded len {}", parsed.text().len());
@@ -668,96 +669,63 @@ fn no_file_is_written_that_binds_a_key_twice() {
     assert_eq!(Store::open(&folder, false).overlay(), &full());
 }
 
-/// Which step of a session's history a file has had its turn with is written with the file, and lasts: a file that took
-/// the step's place says so, a file that came from elsewhere does not, and a step that no file had is known as that. A
-/// note that cannot be read makes nothing of it certain.
+/// Even more confirmations than there are retained versions leave the
+/// compact version and the entire settings history untouched.
 #[test]
-fn a_note_tells_a_later_run_what_became_of_a_step() {
-    let folder = folder("noted");
-    let mut store = Store::open(&folder, false);
-    let step = |n: u32| format!("{n:064}");
-    let (one, two) = (step(1), step(2));
-    store.commit(store.prepare(with_scale(1.25)).unwrap()).unwrap();
-    let first = std::fs::read(folder.join(FILE)).unwrap();
-    assert!(!folder.join(NOTES).exists(), "a write with nothing to note leaves no note");
-    assert_eq!(store.noted("s", &one), Noted::Never);
-
-    // The step is put in the file, and the file then goes back behind it.
-    store.commit(store.prepare(with_scale(1.5)).unwrap().after("s", &one)).unwrap();
-    store.commit(store.undo().unwrap().after("s", &one)).unwrap();
-    for store in [&store, &Store::open(&folder, false)] {
-        assert_eq!(store.noted("s", &one), Noted::Settled);
-        assert_eq!((store.noted("s", &two), store.noted("other", &one)), (Noted::Never, Noted::Never));
-    }
-    // A later write of another session, or of none, carries it on.
-    store.commit(store.prepare(with_scale(2.0)).unwrap().after("other", &two)).unwrap();
-    store.commit(store.prepare(with_scale(1.25)).unwrap()).unwrap();
-    let store = Store::open(&folder, false);
-    assert_eq!((store.noted("s", &one), store.noted("other", &two)), (Noted::Settled, Noted::Settled));
-
-    // The same settings from elsewhere have no note.
-    std::fs::write(folder.join(FILE), with_scale(1.25).text()).unwrap();
-    let store = Store::open(&folder, false);
-    let since = "this change was in use, and the file of your customisations was replaced since";
-    assert_eq!((store.noted("s", &one), store.noted("s", &two)), (Noted::Unclear(since), Noted::Never));
-    std::fs::write(folder.join(FILE), first).unwrap();
-    let store = Store::open(&folder, false);
-    assert_eq!(store.noted("s", &one), Noted::Settled);
-    let damaged = folder.join(NOTES).join(format!("{}.json", "0".repeat(64)));
-    std::fs::write(&damaged, b"{").unwrap();
-    assert_eq!(store.noted("s", &two), Noted::Unclear("the notes on your customisations cannot be read"));
-    assert_eq!(Store::open(&folder, true).noted("s", &one), Noted::Never, "safe mode reads nothing");
-}
-
-/// The layout that a step shows is in no file, so what the window says of it is noted beside the version in force, also
-/// when there is none, and goes on with every later version.
-#[test]
-fn a_shown_layout_is_noted_and_carried_on() {
-    let folder = folder("shown").join("not there yet");
-    let mut store = Store::open(&folder, false);
-    let (one, two) = ("1".repeat(64), "2".repeat(64));
-    assert!(!store.shown("s", &one) && !folder.exists());
-    store.confirm_shown("s", &one).unwrap();
-    assert!(store.shown("s", &one) && !store.shown("s", &two) && !store.shown("other", &one));
-    assert!(!folder.join(FILE).exists());
+fn confirmations_are_local_and_never_touch_the_file_chain() {
+    use c600_overlay::file::Selection;
+    let (user, a, b) = (folder("shared"), folder("first"), folder("copy"));
+    let compact = br#"{"format":"magic600-overlay","version":1}"#;
+    std::fs::write(user.join(FILE), compact).unwrap();
+    let mut store = Store::open(&user, false);
     store.commit(store.prepare(full()).unwrap()).unwrap();
-    assert!(Store::open(&folder, false).shown("s", &one));
-    let safe = Store::open(&folder, true);
-    assert!(!safe.shown("s", &one));
-    assert_eq!(safe.confirm_shown("s", &two).unwrap_err(), "safe mode does not change your customisations");
+    let before = (entries(&user), version_names(&user));
+    for n in 1..=65 {
+        let receipt = Selection::new(&a, n, &"b".repeat(64)).unwrap();
+        assert!(!receipt.confirmed().unwrap());
+        receipt.confirm().unwrap();
+        assert!(receipt.confirmed().unwrap());
+        assert!(!Selection::new(&a, n, &"c".repeat(64)).unwrap().confirmed().unwrap());
+        assert_eq!((entries(&user), version_names(&user)), before);
+    }
+    assert_eq!(entries(&a).len(), 1);
+    std::fs::copy(a.join("layout.shown"), b.join("layout.shown")).unwrap();
+    assert!(!Selection::new(&b, 65, &"b".repeat(64)).unwrap().confirmed().unwrap());
+    store.commit(store.undo().unwrap()).unwrap();
+    assert_eq!(std::fs::read(user.join(FILE)).unwrap(), compact);
+    assert!(Selection::new(&a, 65, &"b".repeat(64)).unwrap().confirmed().unwrap());
 }
 
-/// The note stands and falls with its file: a write that stops at any step of the note, or after it, is not published,
-/// and the notes are as they were.
 #[test]
-fn a_note_holds_only_with_its_file() {
-    let step = |n: u32| format!("{n:064}");
-    let stops = WriteStep::NOTE.into_iter().chain([WriteStep::WriteOverlayTemp, WriteStep::PublishOverlay]);
-    for stop in stops {
-        let folder = folder(&format!("note-{stop:?}"));
-        let mut store = Store::open(&folder, false);
-        store.commit(store.prepare(with_scale(1.25)).unwrap().after("s", &step(1))).unwrap();
-        store.commit(store.prepare(with_scale(1.5)).unwrap().after("s", &step(2))).unwrap();
-        let all = |folder: &Path| (entries(folder), entries(&folder.join(NOTES)), entries(&folder.join(VERSIONS)));
-        let before = all(&folder);
-        for back in [false, true] {
-            let prepared = if back { store.undo().unwrap() } else { store.prepare(with_scale(2.0)).unwrap() };
-            let mut hit = false;
-            let outcome = store.commit_with_hook(prepared.after("s", &step(3)), &mut |at| {
-                hit |= at == stop;
-                match at == stop {
-                    true => Err(io::Error::other("stop")),
-                    false => Ok(()),
-                }
-            });
-            assert!(hit && !outcome.unwrap_err().published, "{stop:?}");
-            assert_eq!(all(&folder), before, "{stop:?}");
-            assert_eq!(Store::open(&folder, false).noted("s", &step(3)), Noted::Never, "{stop:?}");
-        }
-        store.commit(store.undo().unwrap().after("s", &step(3))).unwrap();
-        assert_eq!(Store::open(&folder, false).noted("s", &step(3)), Noted::Settled);
-    }
+fn no_entry_change_still_checks_under_lock() {
+    let folder = folder("unchanged");
+    let mut store = Store::open(&folder, false);
+    store.commit(store.prepare(full()).unwrap()).unwrap();
+    let before = (entries(&folder), version_names(&folder));
+    let mut steps = Vec::new();
+    store
+        .commit_with_hook(store.prepare(full()).unwrap(), &mut |s| {
+            steps.push(s);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(steps, [WriteStep::CreateDir, WriteStep::LockFolder]);
+    assert_eq!((entries(&folder), version_names(&folder)), before);
+    let mut other = Store::open(&folder, false);
+    let stale = store.unchanged();
+    let failure = store
+        .commit_with_hook(stale, &mut |s| {
+            if s == WriteStep::LockFolder {
+                other.commit(other.prepare(with_scale(1.5)).unwrap()).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(failure.changed && !failure.published);
+    store.refresh().unwrap();
+    assert_eq!(store.overlay(), other.overlay());
 }
+
 /// Complete crash, concurrent second-program, and restart table for every single write step of SETTING ASIDE.
 #[test]
 fn set_aside_crash_second_program_and_restart_table_covers_every_step() {

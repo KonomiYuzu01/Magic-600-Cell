@@ -208,6 +208,11 @@ fn a_step_is_checked_as_a_whole_each_time() {
         ["keymap.global.F7"]
     );
     let undo = stepped(&cleared.change, true);
+    let laid = c600_overlay::lay(&product, &hand);
+    assert!(c600_overlay::without_effect(&laid, &hand, &undo).is_empty());
+    let mut different = undo.clone();
+    different.change.left_out[0].value = Value::Null;
+    assert_eq!(c600_overlay::without_effect(&laid, &hand, &different).len(), 1);
     assert_eq!(step(&product, &cleared.overlay, &undo).map(|(next, _)| next), Ok(hand.clone()));
     let mut taken = product.clone();
     let tool = BindingSpec::new(&["F9"], RoutingClass::Global, "tool.mine.see", vec![]);

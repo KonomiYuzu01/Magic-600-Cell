@@ -656,11 +656,13 @@ fn the_shipped_template_goes_the_whole_way() {
     assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
     let (job, text) = host.take_job().expect("a program job");
     assert_eq!(job, id);
+    // SAFETY: this is the host's outstanding job, before the child runs.
+    let launch = launched(unsafe { &mut *host.host }, reference).unwrap();
     let ran = editor.run(&text);
     assert_eq!(operations(&ran), STUDIO);
     assert_eq!(status(&host.finish(job, &ran)), "completed");
     // SAFETY: as above.
-    let run = completed(unsafe { &mut *host.host }, ran.get("customisation").unwrap(), reference);
+    let run = completed(unsafe { &mut *host.host }, ran.get("customisation").unwrap(), launch);
     let request = format!(r#"{{"run": {}, "layout": "solve"}}"#, run.expect("the run is taken"));
     let mut preview = 0;
     // SAFETY: a live handle, readable bytes and a writable id.
@@ -683,7 +685,7 @@ fn the_shipped_template_goes_the_whole_way() {
         host.ok(unsafe { m6h_overlay_state(host.host) }, "state");
         host.answer()
     };
-    assert_eq!(field(&state(), "recorded"), "published");
+    assert_eq!(field(&state(), "recorded"), "in-use");
     host.focus(M6H_FOCUS_PUZZLE);
     host.press("Ctrl+F10");
     assert!(host.take_job().is_none(), "the router leaves the key to the window");
@@ -695,7 +697,7 @@ fn the_shipped_template_goes_the_whole_way() {
 
     host.press("Ctrl+Alt+KeyZ");
     let undone = state();
-    assert_eq!(field(&undone, "recorded"), "published");
+    assert_eq!(field(&undone, "recorded"), "in-use");
     assert_eq!(row(undone.get("applied").expect("the window is told")), None, "the undo takes the key back");
 }
 #[test]

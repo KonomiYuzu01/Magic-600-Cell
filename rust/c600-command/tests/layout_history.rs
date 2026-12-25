@@ -855,12 +855,14 @@ fn no_other_action_drops_the_way_back_of_a_step_that_is_not_in_force() {
     let mut g = Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "again"), frames: HeadlessFrames::new() };
     g.layer.set_provenance(Box::new(Reader));
     served(&mut g.layer);
-    g.layer.set_overlay(Some(content("b")), true);
+    g.layer.set_overlay(None, false); // before lay, and in safe mode
     let (log, hint) = (g.layer.store().log.len(), g.layer.layout_hint(Direction::Redo));
     assert!(hint.is_some());
     assert_eq!(code_of(&other(&mut g)), code::REVISION_CHANGED);
     assert_eq!((g.layer.store().log.len(), g.layer.layout_hint(Direction::Redo)), (log, hint));
 
+    g.layer.set_overlay(Some(content("b")), true);
+    assert_eq!(code_of(&other(&mut g)), code::REVISION_CHANGED);
     for f in [&mut f, &mut g] {
         assert!(committed(&f.press("Ctrl+Alt+KeyY").unwrap()), "the way back is open");
         f.publish("b");

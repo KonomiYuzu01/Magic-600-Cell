@@ -114,18 +114,27 @@ pub fn plan(
 /// cannot be put in force: the settings are not the ones that it was made for, an entry that it sets does not fit any
 /// more, or the layout that it shows is gone.
 pub fn step(product: &Product, current: &Overlay, step: &OverlayStep) -> Result<(Overlay, Laid), String> {
-    let current = &one_each(current, &lay(product, current));
-    let now = content(current);
-    let next = if step.to() == now { current.clone() } else { with_parts(current, step.parts())? };
-    if step.to() != content(&next) || (step.to() != now && step.from() != now) {
+    let raw = lay(product, current);
+    let normalized = one_each(current, &raw);
+    let now = content(&normalized);
+    // Keep raw entries paired with their own lay when there is no write.
+    let pure = step.from() == step.to() && step.parts().len() == 1 && step.parts().contains_key(LAYOUT_IN_USE);
+    if pure || step.to() == now {
+        if let Some((_, reason)) = without_effect(&raw, current, step).into_iter().next() {
+            return Err(reason);
+        }
+        return Ok((current.clone(), raw));
+    }
+    let current = &normalized;
+    let next = with_parts(current, step.parts())?;
+    if step.to() != content(&next) || step.from() != now {
         return Err("your customisations changed since this change was made, so it is not applied over them".to_owned());
     }
     let (before, after) = (lay(product, current), lay(product, &next));
     // What was in force before a change, or what the change set, must be in force; only what its way back finds left out
     // before it may be again.
     let restores = step.back.then_some(step.change.left_out.as_slice());
-    let left = without_effect(&after, &next, step).into_iter();
-    if let Some((_, reason)) = left.into_iter().find(|(entry, _)| !restores.unwrap_or_default().contains(entry)) {
+    if let Some((_, reason)) = without_effect(&after, &next, step).into_iter().next() {
         return Err(reason);
     }
     fits(product, (current, &before), (&next, &after), &Terms { asked: BTreeSet::new(), restores })?;
@@ -140,7 +149,11 @@ pub fn without_effect(laid: &Laid, current: &Overlay, step: &OverlayStep) -> Vec
     let (own, other) = (with_parts(&Overlay::default(), step.parts()), with_parts(current, other));
     let set = |entry: &Entry| own.as_ref().is_ok_and(|own| has(own, entry));
     let mut left = idle(current, laid);
-    left.retain(|(entry, _)| set(entry) && other.as_ref().is_ok_and(|other| !has(other, entry)));
+    left.retain(|(entry, _)| {
+        set(entry)
+            && other.as_ref().is_ok_and(|other| !has(other, entry))
+            && !(step.back && step.change.left_out.contains(entry))
+    });
     if let Some(id) = step.parts().get(LAYOUT_IN_USE).and_then(Value::as_str) {
         if !laid.layouts.iter().any(|layout| layout.id == id) {
             let entry = Entry { field: LAYOUT_IN_USE.to_owned(), value: Value::String(id.to_owned()) };

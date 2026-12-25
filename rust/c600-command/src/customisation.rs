@@ -75,9 +75,8 @@ pub const OPERATIONS: usize = 64;
 pub const DENSITIES: [&str; 3] = ["compact", "default", "comfortable"];
 /// The places a key is bound in, as the design key map has them.
 pub const CONTEXTS: [&str; 5] = ["global", "global-view", "local-view", "editor", "preview"];
-/// Why nothing changes the customisations while the last change is not in force, in the solver's words.
-pub const BEHIND: &str =
-    "a change in this session's history is not in your customisations yet; apply it again or undo it first";
+/// Why an unrelated action cannot discard a protected history entry.
+pub const BEHIND: &str = "this would remove the way back for a change that is not known to be in use";
 /// The author class of a run that may ask for a change: the solver's own program (BND.18).
 const OWN: &str = "own";
 /// The longest text of an operation, in characters.
@@ -561,8 +560,9 @@ pub(crate) struct Desk {
     /// What tells this layer from every other one: two openings of one session have two.
     pub instance: Arc<()>,
     issued: u64,
-    /// The content digest of the overlay in force, as the host says it. None: the overlay is not in use.
-    pub overlay: Option<String>,
+    /// The last observation, including whether the history entry needs protection.
+    /// No observation is conservative, including on replay and in safe mode.
+    pub overlay: Option<(String, bool)>,
     staged: Option<Staged>,
     /// The change that the solver's press approved; the next invocation of one of the nine rows takes it.
     pub approved: Option<Reference>,
@@ -570,10 +570,11 @@ pub(crate) struct Desk {
     changes: BTreeMap<u64, Change>,
     /// The last step in the journal.
     pub last: Option<OverlayStep>,
+    /// Latest directional events, independent even when an undo leaves neither on the undo stack.
+    pub settings: Option<OverlayStep>,
+    pub selection: Option<OverlayStep>,
     /// The step of this run that the host has not taken yet.
     pub live: Option<OverlayStep>,
-    /// Whether the last step is not in force: true from the step on, until the host says otherwise.
-    pub behind: bool,
 }
 
 impl Desk {
@@ -595,28 +596,43 @@ impl Desk {
             self.changes.insert(action, change);
         }
         if let Some(change) = self.changes.get(&action).cloned() {
-            self.last = Some(OverlayStep { order: transaction.order, action, back, change });
-            self.behind = true;
+            let step = OverlayStep { order: transaction.order, action, back, change };
+            if step.from() != step.to() {
+                self.settings = Some(step.clone());
+            }
+            if step.parts().contains_key("layout") {
+                self.selection = Some(step.clone());
+            }
+            self.last = Some(step);
+            self.overlay = None;
         }
     }
 
-    /// Whether the change of `action` may be taken back or made again, or, without one, whether a new change may be
-    /// made: not before the last step is with the host, and while it is not in force only that step's own way back.
+    /// A new preview may supersede an unresolved change. History moves still protect its way back.
     pub fn ready(&self, action: Option<u64>) -> Result<(), Error> {
         if self.live.is_some() {
             let detail = "the last change of your customisations is still being put in force; try again";
             return Err(Error::new(code::COMMIT_IN_FLIGHT, detail));
         }
-        match self.behind && self.last.as_ref().map(|step| step.action) != action {
-            true => Err(Error::new(code::REVISION_CHANGED, BEHIND)),
-            false => Ok(()),
+        if self.overlay.as_ref().is_some_and(|(_, guard)| *guard)
+            && action.is_some()
+            && self.last.as_ref().map(|s| s.action) != action
+        {
+            return Err(Error::new(code::REVISION_CHANGED, BEHIND));
         }
+        Ok(())
     }
 
-    /// The action of the last step while that step is not in force: its entry in the layout history is the one way out
-    /// ([`Desk::ready`]).
+    /// A served action must preserve the entry while the settings are
+    /// unavailable, or the latest observation does not establish use.
     pub fn way_back(&self) -> Option<u64> {
-        self.last.as_ref().filter(|_| self.behind || self.live.is_some()).map(|step| step.action)
+        if let Some(step) = &self.live {
+            return Some(step.action);
+        }
+        if matches!(self.overlay, Some((_, false))) {
+            return None;
+        }
+        self.settings.as_ref().or(self.last.as_ref()).map(|s| s.action)
     }
 
     /// Whether the change of `action` may be taken back or made again. An action that is no change of the
@@ -624,6 +640,9 @@ impl Desk {
     pub fn may_step(&self, action: u64) -> Result<(), Error> {
         let Some(change) = self.changes.get(&action) else { return Ok(()) };
         self.ready(Some(action))?;
+        if change.base == change.next && self.overlay.is_some() {
+            return Ok(());
+        }
         self.in_force(&[&change.base, &change.next])
     }
 
@@ -695,7 +714,7 @@ impl Desk {
     pub fn in_force(&self, digests: &[&str]) -> Result<(), Error> {
         match &self.overlay {
             None => Err(Error::new(code::ROW_NOT_BUILT, "the customisations are not in use, so nothing changes them")),
-            Some(digest) if digests.contains(&digest.as_str()) => Ok(()),
+            Some((digest, _)) if digests.contains(&digest.as_str()) => Ok(()),
             Some(_) => Err(stale()),
         }
     }

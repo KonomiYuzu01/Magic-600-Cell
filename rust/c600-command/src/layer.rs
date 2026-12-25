@@ -3882,10 +3882,15 @@ impl<S: Store> CommandLayer<S> {
             }
             Tree::Undo | Tree::Redo | Tree::LayoutUndo | Tree::LayoutRedo => false,
         };
-        match dropped {
-            true => self.desk.ready(None),
-            false => Ok(()),
+        if dropped {
+            self.desk.ready(None)?;
+            // A confirmed replacement starts a new history branch. A served
+            // completion cannot supersede a protected settings step.
+            if !matches!(customisation::change_in(transaction), Ok(Some(c)) if c.base != c.next) {
+                return Err(Error::new(code::REVISION_CHANGED, customisation::BEHIND));
+            }
         }
+        Ok(())
     }
 
     /// The part blocks a record write or a workspace row's completion keeps (CT-BND-27; draft): those the host's reader
@@ -4907,11 +4912,11 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Says which overlay is in force, by the digest of its content: none while the customisations are not in use, as in
-    /// safe mode. `behind` says that the last step ([`CommandLayer::overlay_step`]) is not in force. A change is staged,
-    /// confirmed, undone and redone only over the overlay it was made for, and only while no other one is behind.
+    /// safe mode. An unavailable file cannot release a protected history entry.
     pub fn set_overlay(&mut self, digest: Option<String>, behind: bool) {
-        if (&self.desk.overlay, self.desk.behind) != (&digest, behind) {
-            (self.desk.overlay, self.desk.behind) = (digest, behind);
+        let observed = digest.map(|digest| (digest, behind));
+        if self.desk.overlay != observed {
+            self.desk.overlay = observed;
             self.generation += 1;
         }
     }
@@ -4953,6 +4958,16 @@ impl<S: Store> CommandLayer<S> {
     /// The last change of the customisations in the journal, or its undo or redo.
     pub fn overlay_step(&self) -> Option<&OverlayStep> {
         self.desk.last.as_ref()
+    }
+
+    /// Last event changing settings, independently of layout-only actions.
+    pub fn settings_step(&self) -> Option<&OverlayStep> {
+        self.desk.settings.as_ref()
+    }
+
+    /// Last event selecting a layout, including undo and redo.
+    pub fn selection_step(&self) -> Option<&OverlayStep> {
+        self.desk.selection.as_ref()
     }
 
     /// Whether a step of this run waits for the host to take it.
