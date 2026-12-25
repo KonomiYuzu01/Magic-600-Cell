@@ -748,6 +748,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/keys/mod.rs", include_bytes!("keys/mod.rs")),
     ("c600-command/src/layer.rs", include_bytes!("layer.rs")),
     ("c600-command/src/layer/documents.rs", include_bytes!("layer/documents.rs")),
+    ("c600-command/src/layer/lifecycle.rs", include_bytes!("layer/lifecycle.rs")),
     ("c600-command/src/layer/playback.rs", include_bytes!("layer/playback.rs")),
     ("c600-command/src/lib.rs", include_bytes!("lib.rs")),
     ("c600-command/src/macros.rs", include_bytes!("macros.rs")),
