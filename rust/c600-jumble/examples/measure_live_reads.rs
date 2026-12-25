@@ -22,12 +22,8 @@ fn load_setup() -> (Context, Arc<Menu>, Vec<Value>) {
     let fixture = std::fs::read(repository().join("research/jumbling/fixtures/wj-I_a.json")).expect("wj-I_a.json");
     let fixture = json::parse(&fixture).expect("JSON");
     let menu = Arc::new(Menu::from_record(&ctx, fixture.get("menu").expect("menu")).expect("I_a menu"));
-    let records = fixture
-        .get("journal")
-        .and_then(|j| j.get("records"))
-        .and_then(Value::as_array)
-        .expect("records")
-        .to_vec();
+    let records =
+        fixture.get("journal").and_then(|j| j.get("records")).and_then(Value::as_array).expect("records").to_vec();
     (ctx, menu, records)
 }
 

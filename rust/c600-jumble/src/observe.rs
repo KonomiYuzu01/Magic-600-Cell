@@ -1128,7 +1128,13 @@ fn cap_cells(ctx: &Context, t: &Tables, dom: &Domains, c: usize) -> Vec<(u32, u3
     cap_cells_until(ctx, t, dom, c, Cancel::NEVER).expect("Cancel::NEVER never halts")
 }
 
-fn cap_cells_until(ctx: &Context, t: &Tables, dom: &Domains, c: usize, cancel: Cancel) -> Result<Vec<(u32, u32, u8)>, Halt> {
+fn cap_cells_until(
+    ctx: &Context,
+    t: &Tables,
+    dom: &Domains,
+    c: usize,
+    cancel: Cancel,
+) -> Result<Vec<(u32, u32, u8)>, Halt> {
     let mut cells = Vec::new();
     let mut mark = vec![0u32; NP + 1];
     for (d, members) in dom.members.iter().enumerate() {

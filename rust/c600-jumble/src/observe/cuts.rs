@@ -212,7 +212,8 @@ pub fn release_check_until(
         None => {
             let t = tables(ctx)?;
             let before = cap_rim_until(ctx, t, start, c, cancel)?;
-            let end = end.ok_or_else(|| Halt::Failed(format!("cap {c}: an admissible letter produced no end state")))?;
+            let end =
+                end.ok_or_else(|| Halt::Failed(format!("cap {c}: an admissible letter produced no end state")))?;
             let after = cap_rim_until(ctx, t, &end, c, cancel)?;
             if after.floor() != before.floor() {
                 return Err(format!("cap {c}: the floor changed under a twist at the cap").into());

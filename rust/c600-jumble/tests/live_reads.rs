@@ -62,10 +62,8 @@ impl Setup {
         let path = repository().join("renderer/shell/k2_reference/ej_words.json");
         let ej = json::parse(&std::fs::read(path).expect("ej_words.json")).expect("JSON");
         let states = ej.get("states").and_then(Value::as_array).expect("states");
-        let entry = states
-            .iter()
-            .find(|s| s.get("name").and_then(Value::as_str) == Some(name))
-            .expect("the named start");
+        let entry =
+            states.iter().find(|s| s.get("name").and_then(Value::as_str) == Some(name)).expect("the named start");
         assert_eq!(entry.get("hidden"), Some(&Value::Bool(false)), "{name} is visible");
         let mut state = State::new(Some(self.menu.clone()));
         for pair in entry.get("word").and_then(Value::as_array).expect("word") {
@@ -289,12 +287,8 @@ fn point_3_off_lattice_pieces_distinct_from_straddlers() {
 
     let mut found_both_dirs = false;
     for &b2 in blocked_caps.iter().skip(1) {
-        let s2: BTreeSet<u32> = state
-            .straddler_set_until(&s.ctx, b2, None, Cancel::NEVER)
-            .expect("b2")
-            .pieces
-            .into_iter()
-            .collect();
+        let s2: BTreeSet<u32> =
+            state.straddler_set_until(&s.ctx, b2, None, Cancel::NEVER).expect("b2").pieces.into_iter().collect();
         if s1.difference(&s2).next().is_some() && s2.difference(&s1).next().is_some() {
             found_both_dirs = true;
             break;
@@ -343,14 +337,8 @@ fn point_4_release_check_all_59_turns_and_twelve_quick_releases_preserve_state()
                 asked.set(asked.get() + 1);
                 asked.get() >= stop_at
             };
-            let res = cuts::release_check_until(
-                &s.ctx,
-                &state,
-                &letter,
-                Some(blocked as i64),
-                None,
-                Cancel(Some(&stop)),
-            );
+            let res =
+                cuts::release_check_until(&s.ctx, &state, &letter, Some(blocked as i64), None, Cancel(Some(&stop)));
             assert_eq!(res, Err(Halt::Cancelled), "quick release {k} stopped");
             assert_eq!(asked.get(), stop_at, "quick release {k} asked nothing after stop");
         } else {
@@ -427,16 +415,9 @@ fn point_5_repair_search_live_stop_progress_and_chunks_1_and_8() {
                 stop_flag.set(true);
             }
         };
-        let stopped = cuts::repair_list_until(
-            &s.ctx,
-            &state,
-            c as i64,
-            None,
-            None,
-            Cancel(Some(&stop)),
-            &mut on_progress,
-        )
-        .expect("cancelled repair_list_until");
+        let stopped =
+            cuts::repair_list_until(&s.ctx, &state, c as i64, None, None, Cancel(Some(&stop)), &mut on_progress)
+                .expect("cancelled repair_list_until");
         assert_eq!(text(&stopped, "status"), Some("cancelled"), "stop at {stop_pairs}");
         assert_eq!(stopped.get("rows"), Some(&Value::Null), "no negative claim on cancel");
         let got_outcomes = stopped.get("outcomes").and_then(Value::as_array).expect("outcomes");
@@ -536,16 +517,9 @@ fn point_6_pre_cancelled_and_cross_thread_stop_within_one_item() {
             true
         };
         let mut on_progress = |_, _| progress_calls.set(progress_calls.get() + 1);
-        let res = cuts::repair_list_until(
-            &s.ctx,
-            &state,
-            open_cap as i64,
-            None,
-            None,
-            Cancel(Some(&stop)),
-            &mut on_progress,
-        )
-        .expect("pre-cancelled repair");
+        let res =
+            cuts::repair_list_until(&s.ctx, &state, open_cap as i64, None, None, Cancel(Some(&stop)), &mut on_progress)
+                .expect("pre-cancelled repair");
         assert_eq!(asked.get(), 1, "repair_list_until stops on question 1");
         assert_eq!(progress_calls.get(), 0, "no pair completed before pre-cancelled stop");
         assert_eq!(text(&res, "status"), Some("cancelled"));
