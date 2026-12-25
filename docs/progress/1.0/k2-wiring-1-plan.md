@@ -4,7 +4,8 @@ Status: plan of 24 December 2026 for step 3 of the [K2 plan](k2-plan.md). Codex 
 design from the [inventory](k2-backend-inventory.md) before reading the other's; this page is the result. Sizes are Astra's estimates.
 The customisation layer is built with it ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-planning-first.md)). P0 and P1,
 then P2, P3, P8 and C1 start before the owner's picks are done; the other packages, and every icon, layout, look and wording, wait for
-them ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.md)).
+them ([decision](../../wiki/decisions/owner-decisions-2026-12-24-k2-wiring-now.md)). The picks came on 25 December 2026; what they add is in
+"What the picks add" below.
 
 ## What both designs found
 
@@ -98,19 +99,60 @@ about 10,000 lines with tests. Each part starts as soon as the wiring it stands 
 
 | Package | Content | After | Lines |
 |---|---|---|---|
-| C1 | The overlay file, its damage handling, safe mode on one key, and the kernel's digest check at startup | P1 | about 4,000 |
+| C1 | The overlay file, its damage handling, safe mode (Shift held at the start), and the kernel's digest check at startup | P1 | about 4,000 |
 | C2 | The library's layout, density, keymap and theme functions on command rows | P1 | about 1,500 |
 | C3 | Forking and reverting a built-in `.6cs` module | P6 | about 1,000 |
 | C4 | The solver's own view in a panel slot, with the second batch of script customisation | P6 | about 1,000 |
 | C5 | ADR-D01.4 held against overlays, the overlay's digest in run records, the tests and one product-window script | C1 to C4 | about 2,500 |
 
-C1 and C2 touch the layout and keymap code that P4 and P5 use, so P1 also fixes who writes those files. If the round runs late, C4 and
-then C3 are the first parts proposed for after 1.0, as that decision says.
+C1 and C2 touch the layout and keymap code that P4 and P5 use, so P1 also fixes who writes those files. No part
+moves behind 1.0 to meet a date ([24 December](../../wiki/decisions/owner-decisions-2026-12-24-no-deadline.md)), so C3 and C4 stay in this round.
+
+## What the picks add, 25 December 2026
+
+The behaviour is in section 2 of [k2-picks.md](k2-picks.md); this is who builds it. A builder reads both. The look waits for the art round:
+until then the parts below use the present look.
+
+| Package | What it takes from the picks |
+|---|---|
+| P2, window | The order of Esc. Single keys go to the chosen view. Dragging from the selected piece gives a reference. A drag on a cap leaves a preview |
+| P3, window | Closing names each thing that would be lost. Texts belong to a document and not to a window, so that a second window can edit them later |
+| P4 | Commit up to the step shown, checked again as a word of its own. The next commit takes over the picture. Undo turns back, half turns too; a jump jumps. First the outline, then the result. Refusals stand where the hand was. The view under the hand stands still. Each history entry keeps its time and its origin |
+| P5 | A number shows the pieces that it counts. A group of orbits, apart from the working orbit. Conditions "orbit" and "near a cell" and both together. The four buttons at a piece. The tile of a macro, stored, exported and imported with it |
+| P7 | The 59 turns by kind, around the cap, named by cap and axis. The reason stands over the whole group |
+| P9 | Import from 0.4 in the session menu only |
+| C2, window | The number of own changes with a list and a way back. By hand: tried first, written on "keep", and undone together with what was written. A script line after dragging a panel. Shift held at the start |
+| C3 | A copy of a built-in tool replaces it only after its differences were shown |
+| P10 | A check that fails when a control can be seen and its command has no backend |
+
+**The small part after the packages** (before run 1): the choice of the puzzle on a new session; the fifth layout and the history along the
+bottom, in the present look; the second window; the viewing picture for the fourth direction; the record of a solve with its window, replay and
+picture, and the map of finished orbits; the start-up of sound, with every event in place and the sounds themselves from the art round.
+
+**Hooks for the large changes after run 1.** Each package leaves these behind in the parts that it touches, so that the art round and the
+findings of run 1 change values and not code paths:
+
+1. *Places.* A panel, a strip or a view gets its place from the layout and never computes its own; its content survives a move.
+2. *Values.* Colours, corners, strokes, type sizes, times and sounds come from the theme's tokens. A wired part holds no literal of these.
+3. *Motion.* One function gives the time and the curve of a movement; it knows the speed switch and that the keyboard goes at once.
+4. *Events.* One stream says what happened, with its revision: committed, turned back, jumped, preview shown, dropped or out of date, refused, job
+   done, piece placed, block joined, orbit finished, solved. Light, marks, motion and sound listen to it and to nothing else.
+5. *States of a sticker.* Selected, target, wanted, protected, filtered out, just moved and in the way reach the renderer as states, not as colours.
+6. *Words and icons.* A control takes its name, its short form and its icon from its command row, so that three steps of naming need no change in a
+   panel.
+7. *Scenes.* Solving, looking and display are one value that the shell sets and the renderer reads.
+8. *Records from now on.* Date and time, the macro used, and the solver's own words are stored with an entry when it is made; what is not stored
+   now can never be shown later.
+
+**Wiring round 2** takes what the pick page had put behind 1.0 for want of time, since no date decides scope now: naming a stretch of the
+history, editing a copy of a macro block by block, a macro dropped on a cell, and the comparison of the two key sets. The silent film comes after
+the three pictures, as picked. Each gets its size before that round.
 
 ## Left out of this round
 
 `macro.compose`, real branches, notebook cells, `structure.find`, logs with
-Jumble on, new lessons and any new draft command. A control that is not built says so in plain words.
+Jumble on, new lessons and any new draft command. A control that is not built is not shown (owner, 25 December 2026:
+[k2-picks.md](k2-picks.md)); one that is built and cannot act now says why.
 
 ## Not verified
 

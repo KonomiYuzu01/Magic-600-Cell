@@ -62,8 +62,14 @@ owner decisions (`docs/wiki/decisions/owner-decisions-2026-12-07-k2-plan.md`).
 - The USD 100 of Claude credit pays only part of the solver agent and is spent sparingly: a fixed, cached prompt prefix, the batch price for
   judgements that need one answer, a higher effort only for units that failed, and one measured unit before the estimate.
 - The expert level of both runs is two long units of its own, one per puzzle ([decision](../../wiki/decisions/owner-decisions-2026-12-24-solver-run-expert.md)):
-  requirements and draft thresholds are in [k2-expert-units.md](k2-expert-units.md). They need views that a script draws, long
-  units in the driver, and the owner's thresholds before run 1.
+  requirements and thresholds are in [k2-expert-units.md](k2-expert-units.md). A standard solve passes with at least 95% of its factors
+  prepared by the solver's own scripts, at most 900 commits and at most 100 hours of a person's time (owner). Before run 1 they need views
+  that a script draws, long units in the driver, and a test of how many factors one preview can hold.
+- The owner's picks are in (25 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-25-k2-picks.md)): [k2-picks.md](k2-picks.md) says what goes
+  into the wiring now and what waits for step 5. Functions that are not built are not shown, and everything that is there gets its backend.
+- Every level of both runs, the short tasks included, also judges how the program feels to a real person who has just entered it, and gives its
+  suggestions from there (owner, 25 December 2026: [decision](../../wiki/decisions/owner-decisions-2026-12-25-solver-run-first-feel.md)).
+  The working form is [k2-first-feel.md](k2-first-feel.md); the suggestions feed step 5.
 
 ## The steps, in order
 
