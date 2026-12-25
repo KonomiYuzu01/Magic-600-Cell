@@ -433,14 +433,14 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     // Set up solving state: one twist, a draft word, a pending preview, and a registered tool job.
     assert_eq!(run.press("KeyJ"), (M6H_PRESS_COMMITTED, 2));
     run.settle();
-    let word = [1i32, 2i32];
-    // SAFETY: live handle and 2 readable i32s.
+    let word = [1i32];
+    // SAFETY: live handle and a readable i32.
     run.ok(unsafe { m6h_set_draft_word(run.host, word.as_ptr(), word.len()) });
     let preview_args = json::object([(
         "draft",
         json::object([(
             "recipe",
-            Value::Array(vec![json::object([("kind", string("word")), ("moves", Value::Array(vec![int(1), int(2)]))])]),
+            Value::Array(vec![json::object([("kind", string("word")), ("moves", Value::Array(vec![int(1)]))])]),
         )]),
     )]);
     let (code, preview_receipt, preview_id) = run.invoke_solving("operation.preview", preview_args.clone());

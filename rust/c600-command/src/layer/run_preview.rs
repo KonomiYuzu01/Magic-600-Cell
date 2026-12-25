@@ -125,10 +125,13 @@ impl<S: Store> CommandLayer<S> {
         ]));
         // The note's origin is read from the block's own label, so the two name one program.
         let label = self.block_source(&word.block).map_or(Value::Null, |(label, _)| label);
-        let origin = Some(script(&label, word.document.clone()));
+        let origin = notes::Entered::Known(Some(script(&label, word.document.clone())));
         let block = Some(word.block.clone());
         let drafted = Drafted { digest: draft, resolved: None, origin, whole: None, prepared: true, block };
-        match self.build_preview(id, &program.command, recipe, drafted, Caller::Runtime { run }) {
+        let caller = Caller::Runtime { run };
+        let (command, scope) = (program.command.clone(), caller.scope());
+        let kind = JobKind::Preview { recipe, drafted, caller };
+        match self.build_preview(Job { id, command, scope, lane: Lane::Exclusive, kind }) {
             Status::Failed(error) => Err(error),
             _ => Ok(id),
         }

@@ -499,10 +499,7 @@ impl Router {
             let value = match arg {
                 Arg::Fixed(value) => value.clone(),
                 Arg::Draft => shell.draft.clone().ok_or_else(|| missing("the editor holds no draft"))?,
-                Arg::PresentedPreview => match shell.presented() {
-                    Some(preview) => Value::Int(preview.id as i64),
-                    None => return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview")),
-                },
+                Arg::PresentedPreview => Value::Int(shell.named_preview(layer, &binding.command)? as i64),
                 Arg::UndoHint | Arg::RedoHint => {
                     let direction = if *arg == Arg::UndoHint { Direction::Undo } else { Direction::Redo };
                     let hint = layer.undo_hint(direction);

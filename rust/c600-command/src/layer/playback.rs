@@ -832,7 +832,7 @@ impl<S: Store> CommandLayer<S> {
         let job = self.jobs.remove(position).expect("the position is in range");
         self.keep_document_job();
         if job.previews() {
-            self.history.insert(id, PreviewState::Cancelled);
+            self.note_end(&job, PreviewState::Cancelled);
             self.last_seen = None;
         }
         self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ByUser));

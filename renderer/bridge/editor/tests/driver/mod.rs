@@ -489,6 +489,15 @@ impl Host {
         self.answer()
     }
 
+    /// Pumps until the host's worker has computed the preview of a word that is too long for the call of its key.
+    pub fn computed(&self) {
+        while self.preview().get("computing") != Some(&Value::Null) {
+            std::thread::yield_now();
+            // SAFETY: a live handle.
+            self.ok(unsafe { m6h_pump(self.host) }, "pump");
+        }
+    }
+
     /// Opens the folder `folder` to the documents, and the script `name` in it.
     pub fn open_script(&self, folder: &str, name: &str) {
         let file = format!("{}/{name}", self.grant(folder));

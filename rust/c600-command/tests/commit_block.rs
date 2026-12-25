@@ -815,6 +815,42 @@ fn a_runs_word_that_comes_back_stays_the_scripts() {
     }
 }
 
+/// A worker computes the preview of a long word, and its origin is the one that the word had when the solver entered it:
+/// a run's word keeps the run's block whoever hands it out meanwhile, and a word that the solver typed first stays typed.
+#[test]
+fn a_word_that_a_worker_computes_keeps_the_origin_that_it_was_entered_with() {
+    let computed = |f: &mut F, meanwhile: &str| {
+        let receipt = f.invoke("operation.preview", draft_args(&word()));
+        assert!(matches!(receipt.status, Status::Running(_)), "{:?}", receipt.status);
+        let job = f.layer.take_preview_job(1).expect("the preview goes to the worker");
+        f.layer.run_handed_out(vec![literal_digest(Alphabet::Full, &WORD)], meanwhile, None);
+        let ended = f.layer.finish_preview_job(job.run()).expect("the preview's receipt");
+        let Status::Completed(completion) = &ended.status else { panic!("{:?}", ended.status) };
+        let shown = f.layer.preview().expect("the preview");
+        let summary = sha256_hex(shown.summary().canonical().as_bytes());
+        assert_eq!(completion.result.as_ref().map(|result| result.digest.as_str()), Some(&*summary));
+        (shown.origin.clone(), shown.block.clone(), shown.source.clone())
+    };
+    let other = tool(&producer("second", "again", Author::Own), &[]);
+    for author in AUTHORS {
+        let block = tool(&producer("first", "go", author), &[]);
+        let mut f = fixture(Box::new(Reader::default()));
+        f.hands_out(author, &block);
+        let (origin, kept, label) = computed(&mut f, &other);
+        let script = Origin::Script { document: Some(DOCUMENT.to_owned()), source: source(&block) };
+        assert_eq!((origin, kept.as_deref()), (Some(script), Some(&*block)), "{author:?}");
+        let label = label.as_ref().and_then(|label| label.get("author")).and_then(Value::as_str);
+        assert_eq!(label, Some(author.name()));
+        committed(&f.execute());
+        assert_eq!(f.last().block.as_deref(), Some(&*block), "{author:?}: the journal");
+        assert_eq!(reopened(f.layer.store(), f.log().to_vec()).layer.recovery(), None);
+    }
+    let mut f = fixture(Box::new(Reader::default()));
+    assert_eq!(computed(&mut f, &other), (Some(Origin::Typed), None, None));
+    committed(&f.execute());
+    assert_eq!(f.last().block, None);
+}
+
 /// The list stands after a restart of the session, for a word that no action of the journal names too. A word of a run
 /// that the journal names is known without the list.
 #[test]

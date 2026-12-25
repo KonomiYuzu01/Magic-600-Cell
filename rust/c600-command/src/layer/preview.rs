@@ -11,6 +11,7 @@
 //! - `jumble.word.commit` names the preview it commits in `preview`, beside the row's own arguments, and passes the
 //!   checks of `operation.execute`: pending, not replaced, shown by the newest frame, past the settle interval.
 //! - A preview ends as dropped, stale or committed, which [`CommandLayer::preview_status`] says until the next one.
+//! - A worker may compute the preview of a long word ([`computing`]); until it is there, nothing commits.
 //!
 //! The solver names every word here. A run prepares no menu word and cuts nothing.
 
@@ -18,8 +19,9 @@ use std::ops::{Deref, DerefMut};
 
 use c600_jumble::codes::WORD_BLOCKED_PREFIX;
 use c600_jumble::state::{State, Status as TurnStatus};
+use c600_kernel::request::Binding as Request;
 
-use super::notes::Origin;
+use super::notes::{Entered, Origin};
 use super::*;
 use crate::token::PreviewBinding;
 
@@ -27,7 +29,10 @@ use crate::token::PreviewBinding;
 pub const PREVIEW: &str = "preview";
 
 /// How many states a menu word's preview keeps on its way at most, so that a step inside a long word starts near it.
-const MARKS: usize = 32;
+pub(super) const MARKS: usize = 32;
+
+/// The most letters that a repair has.
+const REPAIR: usize = 3;
 
 /// What every pending preview has, whatever its puzzle.
 #[derive(Clone, Debug)]
@@ -80,28 +85,28 @@ type Row = (usize, u64, u64);
 /// The preview of a menu word with Jumble on: the word as the solver named it, judged from the head's poses.
 #[derive(Clone)]
 pub struct WordPreview {
-    head: PreviewHead,
+    pub(super) head: PreviewHead,
     /// The letters as `jumble.word.commit` takes them, and their twists.
     pub letters: Vec<Value>,
     pub word: Vec<Twist>,
-    rotations: Vec<Value>,
+    pub(super) rotations: Vec<Value>,
     /// Whether it commits only as a whole, as a repair does.
-    whole: bool,
+    pub(super) whole: bool,
     /// The pose digests before and after the word.
     pub base: String,
     pub post: String,
-    revision: Value,
-    protected: Vec<usize>,
-    policy: ProtectionMode,
+    pub(super) revision: Value,
+    pub(super) protected: Vec<usize>,
+    pub(super) policy: ProtectionMode,
     /// The pieces whose pose the word changes, by orbit, and those of protected orbits that the policy refuses.
-    support: Vec<Row>,
-    conflicts: Vec<Row>,
-    first_refused_prefix: Option<u64>,
-    start: State,
-    end: State,
+    pub(super) support: Vec<Row>,
+    pub(super) conflicts: Vec<Row>,
+    pub(super) first_refused_prefix: Option<u64>,
+    pub(super) start: State,
+    pub(super) end: State,
     /// The states after every `every`-th letter before the last.
-    marks: Vec<State>,
-    every: usize,
+    pub(super) marks: Vec<State>,
+    pub(super) every: usize,
 }
 
 impl Deref for WordPreview {
@@ -259,8 +264,8 @@ impl DerefMut for Slot {
 /// How the last preview ended, until the next one, and the newest preview job that gave only a reason.
 #[derive(Default)]
 pub(super) struct Ends {
-    last: Option<Value>,
-    refused: Option<(u64, Value)>,
+    pub(super) last: Option<Value>,
+    pub(super) refused: Option<(u64, Value)>,
 }
 
 /// A retained draft as admission resolved it: its digest, the records it read, its origin, the label of the whole that a
@@ -268,23 +273,27 @@ pub(super) struct Ends {
 pub(super) struct Drafted {
     pub(super) digest: String,
     pub(super) resolved: Option<ResolvedDraft>,
-    pub(super) origin: Option<Origin>,
+    pub(super) origin: Entered,
     pub(super) whole: Option<Value>,
     pub(super) prepared: bool,
     /// The block of a run's word, and of a word that the layer handed out again ([`Preview::block`]).
     pub(super) block: Option<String>,
 }
 
-/// A menu word as admission resolved it.
+/// The exact twists and the rotation records of a menu word's letters, in order.
+pub(super) type Named = (Vec<Twist>, Vec<Value>);
+
+/// A menu word as admission checked it.
 pub(super) struct WordDraft {
-    digest: String,
-    letters: Vec<Value>,
-    word: Vec<Twist>,
-    rotations: Vec<Value>,
-    origin: Option<Origin>,
-    source: Option<Value>,
-    prepared: bool,
-    whole: bool,
+    pub(super) digest: String,
+    pub(super) letters: Vec<Value>,
+    /// `None` for a word that is too long to be a repair, whose computation resolves its letters: a new cap costs far
+    /// more than the check that admission makes ([`CommandLayer::names_items`]).
+    pub(super) named: Option<Named>,
+    pub(super) origin: Entered,
+    pub(super) source: Option<Value>,
+    pub(super) prepared: bool,
+    pub(super) whole: bool,
 }
 
 /// The kind of a draft that is neither a recipe nor a record, with what it gives.
@@ -320,13 +329,13 @@ fn rows(list: &[Row]) -> Value {
     Value::Array(list.iter().map(row).collect())
 }
 
-fn engine(error: impl std::fmt::Display) -> Error {
+pub(super) fn engine(error: impl std::fmt::Display) -> Error {
     Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"))
 }
 
 /// How many `pieces` there are of each orbit, with the stickers they carry. A cap's centre is in no orbit: a turn
 /// only spins it in its place, as a retained effect leaves its sticker where it was.
-fn by_orbit(ctx: &Context, pieces: impl Iterator<Item = u32>) -> Result<Vec<Row>, Error> {
+pub(super) fn by_orbit(ctx: &Context, pieces: impl Iterator<Item = u32>) -> Result<Vec<Row>, Error> {
     let tables = levels::tables(ctx).map_err(engine)?;
     let mut found = BTreeMap::<usize, (u64, u64)>::new();
     for piece in pieces {
@@ -338,9 +347,42 @@ fn by_orbit(ctx: &Context, pieces: impl Iterator<Item = u32>) -> Result<Vec<Row>
     Ok(found.into_iter().map(|(orbit, (stickers, pieces))| (orbit, stickers, pieces)).collect())
 }
 
-/// The pieces whose pose differs between `start` and `end`, ascending.
-fn moved<'a>(start: &'a State, end: &'a State) -> impl Iterator<Item = u32> + 'a {
-    (0..start.pose_ids().len() as u32).filter(|&piece| start.pose_of(piece as usize) != end.pose_of(piece as usize))
+/// The binding of a menu word's letter, `{"cap", "letter"}`.
+fn letter_binding(letter: &Value) -> Result<Request, Error> {
+    let fits = letter
+        .as_object()
+        .is_some_and(|fields| fields.len() == 2 && fields.contains_key("cap") && fields.contains_key("letter"));
+    if !fits {
+        let detail = "a letter is exactly `jumble.twist.menu`'s `cap` and `letter`";
+        return Err(Error::new(code::ARGUMENT_FORM, detail));
+    }
+    twist::binding_at(letter, "letter")
+}
+
+fn moves_nothing() -> Error {
+    Error::new(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece")
+}
+
+/// The letters of a menu word, bound and resolved against the pinned menu at their caps as `jumble.twist.menu` resolves
+/// its own. `go_on` is asked before every letter; `None` once it says no.
+pub(super) fn resolved(
+    twists: &Twists,
+    letters: &[Value],
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<Option<Named>, Error> {
+    let (mut word, mut rotations) = (Vec::with_capacity(letters.len()), Vec::with_capacity(letters.len()));
+    for letter in letters {
+        if !go_on() {
+            return Ok(None);
+        }
+        let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &letter_binding(letter)?)?;
+        if *resolution.twist.matrix == identity4() {
+            return Err(moves_nothing());
+        }
+        rotations.push(resolution.to_json());
+        word.push(resolution.twist);
+    }
+    Ok(Some((word, rotations)))
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -364,7 +406,11 @@ impl<S: Store> CommandLayer<S> {
 
     /// Whether every record that `resolved` read still holds what it read (KN0.8).
     pub fn reads_current(&self, resolved: &ResolvedDraft) -> bool {
-        resolved.reads.iter().all(|read| RecordRead::of(&read.record, self.records.get(&read.record)) == *read)
+        self.unwritten(&resolved.reads)
+    }
+
+    pub(super) fn unwritten(&self, reads: &[RecordRead]) -> bool {
+        reads.iter().all(|read| RecordRead::of(&read.record, self.records.get(&read.record)) == *read)
     }
 
     /// The typed reason why preview job `job` gave no preview, while no newer job did: the engine's code and message,
@@ -376,7 +422,8 @@ impl<S: Store> CommandLayer<S> {
     /// What the window reads of the pending preview: its number, whether the newest frame shows it, the first frame of
     /// that run, the settle interval and what is left of it, its origin; and in `end` how the last preview ended,
     /// `dropped`, `stale` with its code or `committed` with its event, until the next one. A pending preview whose
-    /// protection or draft changed is stale while it still stands there.
+    /// protection or draft changed is stale while it still stands there. `computing` is the preview that a worker computes
+    /// now, `{"preview", "letters"}`, or null: until it is there, the pending one stays, and neither commits.
     pub fn preview_status(&self) -> Value {
         let slot = self.slot.as_ref();
         let first = match (&self.run, slot) {
@@ -388,6 +435,9 @@ impl<S: Store> CommandLayer<S> {
             Some(_) => Value::Null,
             None => self.ends.last.clone().unwrap_or(Value::Null),
         };
+        let computing = self.computing().map_or(Value::Null, |(id, letters)| {
+            json::object([("preview", count(id)), ("letters", count(letters as u64))])
+        });
         let millis = |time: Duration| count(time.as_nanos().div_ceil(1_000_000) as u64);
         json::object([
             ("preview", optional(slot.map(|slot| slot.id))),
@@ -397,6 +447,7 @@ impl<S: Store> CommandLayer<S> {
             ("remaining_ms", millis(self.settle_remaining().unwrap_or_default())),
             ("origin", slot.map_or(Value::Null, |slot| origin_json(&slot.origin))),
             ("end", end),
+            ("computing", computing),
         ])
     }
 
@@ -432,8 +483,7 @@ impl<S: Store> CommandLayer<S> {
         self.history.insert(slot.id, state);
         self.ends.last = Some(match state {
             PreviewState::Committed => ended(slot.id, "committed", None, Some(&self.revision.head)),
-            PreviewState::Cancelled => ended(slot.id, "dropped", None, None),
-            _ => ended(slot.id, "stale", Some(code::REVISION_CHANGED), None),
+            state => ended_as(slot.id, state),
         });
     }
 
@@ -484,6 +534,7 @@ impl<S: Store> CommandLayer<S> {
 
     /// `jumble.word.commit`'s availability once Jumble is on: that of `operation.execute`, for a menu word.
     pub(super) fn word_gate(&self) -> Result<(), Error> {
+        self.none_computing()?;
         let Some(slot) = self.slot.as_ref().filter(|slot| slot.state == PreviewState::Presented) else {
             return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview"));
         };
@@ -498,29 +549,27 @@ impl<S: Store> CommandLayer<S> {
 
     /// The letters of a menu word, `{"cap", "letter"}` each, bound and resolved against the pinned menu at their caps as
     /// `jumble.twist.menu` resolves its own: their exact twists and rotation records, in order.
-    pub(super) fn menu_word(&self, letters: &[Value]) -> Result<(Vec<Twist>, Vec<Value>), Error> {
-        let Some(twists) = &self.twists else {
-            return Err(Error::new(code::ROW_NOT_BUILT, "a menu word needs the host's pinned twist menu"));
-        };
-        let (mut word, mut rotations) = (Vec::with_capacity(letters.len()), Vec::with_capacity(letters.len()));
+    pub(super) fn menu_word(&self, letters: &[Value]) -> Result<Named, Error> {
+        Ok(resolved(self.pinned_menu()?, letters, &mut || true)?.expect("nothing stops it"))
+    }
+
+    fn pinned_menu(&self) -> Result<&Twists, Error> {
+        let missing = || Error::new(code::ROW_NOT_BUILT, "a menu word needs the host's pinned twist menu");
+        self.twists.as_ref().ok_or_else(missing)
+    }
+
+    /// Whether every letter names an item of the pinned menu, with the refusals that [`resolved`] has for such letters
+    /// and without the menu's twists at their caps. Only [`resolved`] judges a word with a letter of another form.
+    fn names_items(&self, letters: &[Value]) -> Result<bool, Error> {
+        let menu = &self.pinned_menu()?.menu;
         for letter in letters {
-            let fits = letter
-                .as_object()
-                .is_some_and(|fields| fields.len() == 2 && fields.contains_key("cap") && fields.contains_key("letter"));
-            if !fits {
-                let detail = "a letter is exactly `jumble.twist.menu`'s `cap` and `letter`";
-                return Err(Error::new(code::ARGUMENT_FORM, detail));
+            match rotation::named_item(menu, &letter_binding(letter)?)? {
+                Some(item) if menu.items[item].1 == identity4() => return Err(moves_nothing()),
+                Some(_) => {}
+                None => return Ok(false),
             }
-            let binding = twist::binding_at(letter, "letter")?;
-            let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
-            if *resolution.twist.matrix == identity4() {
-                let detail = "the menu's identity item moves no piece";
-                return Err(Error::new(c600_kernel::codes::RECIPE_SHAPE, detail));
-            }
-            rotations.push(resolution.to_json());
-            word.push(resolution.twist);
         }
-        Ok((word, rotations))
+        Ok(true)
     }
 
     /// Whether the mode in force is the one `draft` needs: Jumble on for a menu word or a repair
@@ -549,20 +598,20 @@ impl<S: Store> CommandLayer<S> {
         let Some(letters) = given.as_array().filter(|letters| !letters.is_empty()) else {
             return form("a menu word is a non-empty list of menu letters with their caps");
         };
-        if kind == "repair" && !(2..=3).contains(&letters.len()) {
+        if kind == "repair" && !(2..=REPAIR).contains(&letters.len()) {
             return form("a repair has two or three turns");
         }
-        let (word, rotations) = self.menu_word(letters)?;
+        let named = match letters.len() > REPAIR && self.names_items(letters)? {
+            true => None,
+            false => Some(self.menu_word(letters)?),
+        };
         // The list alone says what a repair is, whichever kind of draft names the letters; a word that the caller calls
         // one is not cut either.
-        let listed = self.is_repair(&word);
+        let listed = named.as_ref().is_some_and(|(word, _)| self.is_repair(word));
         let whole = kind == "repair" || listed;
-        let origin = match listed {
-            true => Some(Origin::Repair),
-            false => self.inline_origin(caller, &levels::word_digest(&word), word.len()).0,
-        };
+        let origin = if listed { Entered::Known(Some(Origin::Repair)) } else { self.entered(caller) };
         let (digest, letters) = (digest(draft), letters.to_vec());
-        let draft = WordDraft { digest, letters, word, rotations, origin, source: None, prepared: false, whole };
+        let draft = WordDraft { digest, letters, named, origin, source: None, prepared: false, whole };
         Ok(Some(JobKind::Word(Box::new(draft))))
     }
 
@@ -594,13 +643,12 @@ impl<S: Store> CommandLayer<S> {
             return form(format!("a part of these {of} turns is the first 1 to {}", of.saturating_sub(1)));
         }
         let cut = first as usize;
-        let origin = slot.origin.clone().map(|whole| whole.part(first, of as u64));
+        let origin = Entered::Known(slot.origin.clone().map(|whole| whole.part(first, of as u64)));
         Ok(match slot {
             Slot::Word(preview) => JobKind::Word(Box::new(WordDraft {
                 digest: digest(draft),
                 letters: preview.letters[..cut].to_vec(),
-                word: preview.word[..cut].to_vec(),
-                rotations: preview.rotations[..cut].to_vec(),
+                named: Some((preview.word[..cut].to_vec(), preview.rotations[..cut].to_vec())),
                 origin,
                 source: preview.source.clone(),
                 prepared: preview.prepared,
@@ -623,140 +671,46 @@ impl<S: Store> CommandLayer<S> {
             }
         })
     }
+}
 
-    /// Builds the preview of a menu word and settles its job: the preview, or the typed reason why there is none.
-    pub(super) fn build_word(&mut self, id: u64, key: &Key, draft: WordDraft) {
-        let status = match self.judge_word(id, &key.1, draft) {
-            Err(error) => Status::Failed(error),
-            Ok(Err((error, reason))) => {
-                self.ends.refused = Some((id, reason));
-                Status::Failed(error)
-            }
-            Ok(Ok(preview)) => {
-                let result = ResultRef { job: Some(id), digest: digest(&preview.summary()) };
-                self.hold(Slot::Word(Box::new(preview)));
-                let revision = self.revision.clone();
-                Status::Completed(Completion { kind: CompletionKind::PreviewReady, revision, result: Some(result) })
-            }
-        };
-        self.settle(key, status);
-        self.generation += 1;
-    }
+/// Why letter `at` of `preview`'s word cannot turn: the engine's code, and `crossing`, the pieces that cross the cut of
+/// its cap in the state before it.
+pub(super) fn blocked(preview: &WordPreview, at: usize, status: TurnStatus, crossing: &[u32]) -> (Error, Value) {
+    let (prefix, cap) = (at as u64 + 1, preview.word[at].grip);
+    let pieces = match crossing.len() {
+        1 => "1 piece crosses".to_owned(),
+        n => format!("{n} pieces cross"),
+    };
+    let detail = format!(
+        "The word is refused at prefix {prefix}: its last letter is {}, {pieces} cap {cap}'s cut",
+        status.as_str()
+    );
+    let reason = json::object([
+        ("code", text(WORD_BLOCKED_PREFIX)),
+        ("message", text(&detail)),
+        ("literal", text(&preview.literal)),
+        ("letters", Value::Array(preview.letters.clone())),
+        ("steps", count(preview.letters.len() as u64)),
+        ("revision", preview.revision.clone()),
+        ("base", text(&preview.base)),
+        ("post", Value::Null),
+        ("orbits", orbits(&preview.protected)),
+        ("policy", text(policy_name(preview.policy))),
+        ("conflicts", Value::Array(Vec::new())),
+        ("first_refused_prefix", count(prefix)),
+        ("cap", count(cap as u64)),
+        ("blocked_by", Value::Array(crossing.iter().map(|&piece| Value::Int(i64::from(piece))).collect())),
+        ("origin", origin_json(&preview.origin)),
+        ("commit_args", Value::Null),
+    ]);
+    (Error::new(WORD_BLOCKED_PREFIX, detail), reason)
+}
 
-    /// Runs `draft`'s word from the head's poses, letter by letter, as the engine's own derivation does, and judges it
-    /// under the policy in force. A word that protection refuses still has an end to show, as a retained one has (KN5.9);
-    /// a word with a blocked letter has none. The commit derives and judges the word again by itself
-    /// ([`CommandLayer::pose_word`]).
-    #[allow(clippy::type_complexity)]
-    fn judge_word(
-        &self,
-        id: u64,
-        command: &str,
-        draft: WordDraft,
-    ) -> Result<Result<WordPreview, (Error, Value)>, Error> {
-        self.jumble_mode("operation.preview")?;
-        let (Some(twists), Some(head)) = (&self.twists, &self.jumbled) else { unreachable!("Jumble is on") };
-        let ctx = &*twists.context;
-        let start = head.derived.state().clone();
-        let protect = jumble::protected_pieces(twists, self.protected.orbits());
-        let strict = self.policy == ProtectionMode::Strict;
-        let every = draft.word.len().div_ceil(MARKS);
-        let (mut state, mut marks) = (start.clone(), Vec::new());
-        let (mut first_refused_prefix, mut refused) = (None, Vec::new());
-        for (at, twist) in draft.word.iter().enumerate() {
-            if at > 0 && at % every == 0 {
-                marks.push(state.clone());
-            }
-            let guard: &[u32] = if strict && first_refused_prefix.is_none() { &protect } else { &[] };
-            let mut outcome = state.apply(ctx, twist, None, guard).map_err(engine)?;
-            if let (TurnStatus::Protected, Some(report)) = (outcome.status, outcome.protection.take()) {
-                (first_refused_prefix, refused) = (Some(at as u64 + 1), report.pieces);
-                outcome = state.apply(ctx, twist, None, &[]).map_err(engine)?;
-            }
-            match outcome.status {
-                TurnStatus::Admissible => {}
-                TurnStatus::Blocked | TurnStatus::Invalid => {
-                    let crossing = state.straddler_set(ctx, twist.grip, None).map_err(engine)?.pieces;
-                    return Ok(Err(self.blocked_word(&draft, at, twist.grip, outcome.status, &crossing)));
-                }
-                status => return Err(engine(format!("letter {} answered {}", at + 1, status.as_str()))),
-            }
-        }
-        if !strict {
-            refused =
-                protect.iter().copied().filter(|&p| start.pose_of(p as usize) != state.pose_of(p as usize)).collect();
-        }
-        let WordDraft { digest: draft, letters, word, rotations, origin, source, prepared, whole } = draft;
-        Ok(Ok(WordPreview {
-            head: PreviewHead {
-                id,
-                command: command.to_owned(),
-                caller: Caller::Shell,
-                prepared,
-                deps: self.deps(&draft),
-                literal: levels::word_digest(&word),
-                state: PreviewState::Ready,
-                replaced: self.replacing(),
-                source,
-                origin,
-            },
-            letters,
-            word,
-            rotations,
-            whole,
-            base: head.digest.clone(),
-            post: state.digest(ctx),
-            revision: self.revision.to_json(),
-            protected: self.protected.orbits().to_vec(),
-            policy: self.policy,
-            support: by_orbit(ctx, moved(&start, &state))?,
-            conflicts: by_orbit(ctx, refused.into_iter())?,
-            first_refused_prefix,
-            start,
-            end: state,
-            marks,
-            every,
-        }))
-    }
-
-    /// Why letter `at` of `draft`'s word cannot turn: the engine's code, and `crossing`, the pieces that cross the cut of
-    /// its cap in the state before it.
-    fn blocked_word(
-        &self,
-        draft: &WordDraft,
-        at: usize,
-        cap: usize,
-        status: TurnStatus,
-        crossing: &[u32],
-    ) -> (Error, Value) {
-        let prefix = at as u64 + 1;
-        let pieces = match crossing.len() {
-            1 => "1 piece crosses".to_owned(),
-            n => format!("{n} pieces cross"),
-        };
-        let detail = format!(
-            "The word is refused at prefix {prefix}: its last letter is {}, {pieces} cap {cap}'s cut",
-            status.as_str()
-        );
-        let reason = json::object([
-            ("code", text(WORD_BLOCKED_PREFIX)),
-            ("message", text(&detail)),
-            ("literal", text(&levels::word_digest(&draft.word))),
-            ("letters", Value::Array(draft.letters.clone())),
-            ("steps", count(draft.letters.len() as u64)),
-            ("revision", self.revision.to_json()),
-            ("base", text(self.state_digest())),
-            ("post", Value::Null),
-            ("orbits", orbits(self.protected.orbits())),
-            ("policy", text(policy_name(self.policy))),
-            ("conflicts", Value::Array(Vec::new())),
-            ("first_refused_prefix", count(prefix)),
-            ("cap", count(cap as u64)),
-            ("blocked_by", Value::Array(crossing.iter().map(|&piece| Value::Int(i64::from(piece))).collect())),
-            ("origin", origin_json(&draft.origin)),
-            ("commit_args", Value::Null),
-        ]);
-        (Error::new(WORD_BLOCKED_PREFIX, detail), reason)
+/// How a preview ended that was not committed: cancelled, or discarded because what it was built on changed.
+pub(super) fn ended_as(id: u64, state: PreviewState) -> Value {
+    match state {
+        PreviewState::Cancelled => ended(id, "dropped", None, None),
+        _ => ended(id, "stale", Some(code::REVISION_CHANGED), None),
     }
 }
 

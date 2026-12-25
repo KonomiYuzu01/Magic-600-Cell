@@ -324,12 +324,7 @@ fn a_runs_word_typed_again_stays_the_scripts() {
         let draft = json::object([("recipe", Value::Array(vec![recipe]))]);
         let (receipt, _) = host.invoke_with("operation.preview", &json::object([("draft", draft)]).canonical());
         assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
-        let deadline = Instant::now() + SOON;
-        while host.preview().get("origin").is_none() {
-            // SAFETY: a live handle.
-            host.ok(unsafe { m6h_pump(host.host) }, "pump");
-            assert!(Instant::now() < deadline, "no preview of {letters:?}");
-        }
+        host.computed();
         let shown = host.preview();
         let origin = shown.get("origin").unwrap();
         let authors = |author: &str| {

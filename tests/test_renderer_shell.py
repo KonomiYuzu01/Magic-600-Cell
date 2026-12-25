@@ -4321,8 +4321,8 @@ class OverlayShellTests(unittest.TestCase):
         # The preview sheet's button and the chip are the frame's own controls, so their rows carry the solver's action.
         self.assertIn('frame.RowCommand += (command, argument) => ExecuteAt(command, argument, null, UserEvent.Click("frame"));', text(PROJECT / "ShellChrome.cs"))
         # A run that asks for a customisation is prepared, and is never taken for a word of twists.
-        shown = self.between("Editor/EditorPanel.cs", "private void Shown(JsonElement run)", 'run.GetProperty("word")')
-        self.in_order(shown, 'run.TryGetProperty("customisation", out var changes)', "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
+        shown = self.between("Editor/EditorPanel.cs", 'if (result.GetProperty("customisation") is { ValueKind: JsonValueKind.Object } changes)', 'result.GetProperty("word")')
+        self.in_order(shown, "Say(ShellAdapters.Overlay.Session.Prepare(changes.GetRawText()));", "return;")
 
     def test_a_layout_is_confirmed_by_a_picture_of_the_built_frame(self):
         # When it is confirmed is K2C2LayoutIsConfirmedOnceItIsShown's; here is what tells the window of a picture.

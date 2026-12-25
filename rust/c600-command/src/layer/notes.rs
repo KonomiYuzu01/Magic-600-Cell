@@ -230,6 +230,9 @@ impl Maker {
     }
 }
 
+/// The words that were handed out, each with the turn in which it last was and who made it.
+type Words = HashMap<String, (u64, Option<Arc<Maker>>)>;
+
 /// The words that the session handed out and that the solver is not known to have entered, by their literal digests
 /// ([`Preview::literal`]), each with who made it, where the layer knows that: every word that a run gave, printed or
 /// proposed, with a preview or without, and a word that the history or a playback gives back. A draft does not say where
@@ -238,7 +241,9 @@ impl Maker {
 /// stand after a reopen too; the others are remembered for one opening.
 #[derive(Default)]
 pub(super) struct Proposed {
-    words: HashMap<String, (u64, Option<Arc<Maker>>)>,
+    /// Shared with the drafts that were admitted and wait for their literal digest ([`Entered`]): each sees the words that
+    /// were handed out before it.
+    words: Arc<Words>,
     /// The words by the turn in which each was last handed out.
     turns: BTreeMap<u64, String>,
     turn: u64,
@@ -250,7 +255,8 @@ impl Proposed {
     /// Makes `word` the newest, and answers whether its maker is another one than before. A maker that is not known leaves
     /// the known one, and one without the document's name leaves the name that the same block had.
     fn add(&mut self, word: String, maker: Option<Arc<Maker>>) -> bool {
-        let known = self.words.remove(&word);
+        let words = Arc::make_mut(&mut self.words);
+        let known = words.remove(&word);
         let known = known.and_then(|(turn, known)| self.turns.remove(&turn).and(known));
         let maker = match (maker, known.clone()) {
             (Some(new), Some(old)) if new.document.is_none() && new.block == old.block => Some(old),
@@ -259,10 +265,10 @@ impl Proposed {
         let new = maker != known;
         self.turn += 1;
         self.turns.insert(self.turn, word.clone());
-        self.words.insert(word, (self.turn, maker));
+        words.insert(word, (self.turn, maker));
         if self.turns.len() > PROPOSED {
             let oldest = self.turns.pop_first();
-            oldest.and_then(|(_, word)| self.words.remove(&word));
+            oldest.and_then(|(_, word)| words.remove(&word));
         }
         new
     }
@@ -292,6 +298,31 @@ impl Proposed {
             lines.push(line);
         }
         lines.into_iter().rev().collect()
+    }
+}
+
+/// Where a draft's word came from, as admission knows it: an inline word's origin waits for the word's literal digest,
+/// which the preview's computation gives.
+pub(super) enum Entered {
+    Known(Option<Origin>),
+    Inline { caller: Caller, proposed: Arc<Words> },
+}
+
+impl Entered {
+    /// The origin of a word of `letters` turns with the literal digest `literal`, and the maker of one that was handed out
+    /// before the draft was admitted ([`Proposed`]). An inline word is a run's, or the solver's one turn or typed word. A
+    /// word that was handed out is what its block says, and never typed; the layer reads the block when the preview lands
+    /// ([`CommandLayer::name_maker`]). A run's recipe names no program: its word comes with a block only through
+    /// [`CommandLayer::finish_run`].
+    pub(super) fn origin(self, literal: &str, letters: usize) -> (Option<Origin>, Option<Arc<Maker>>) {
+        match self {
+            Entered::Known(origin) => (origin, None),
+            Entered::Inline { caller: Caller::Runtime { .. }, .. } => (Some(script(&Value::Null, None)), None),
+            Entered::Inline { proposed, .. } => match proposed.get(literal) {
+                Some((_, maker)) => (None, maker.clone()),
+                None => (Some(if letters == 1 { Origin::Turn } else { Origin::Typed }), None),
+            },
+        }
     }
 }
 
@@ -408,9 +439,25 @@ impl<S: Store> CommandLayer<S> {
     /// The maker of a word on the list, unless the host's reader no longer reads its block: a commit would be refused with
     /// it, and nothing keeps the solver from the letters (BND.13).
     fn known_maker(&self, word: &str) -> Option<&Maker> {
-        let maker = self.ledger.proposed.get(word)??;
-        let reads = |reader: &Box<dyn Provenance>| reader.check(maker.block.as_bytes()).is_ok();
-        self.provenance.as_ref().is_none_or(reads).then_some(maker)
+        self.ledger.proposed.get(word)?.filter(|maker| self.reads_maker(maker))
+    }
+
+    fn reads_maker(&self, maker: &Maker) -> bool {
+        self.provenance.as_ref().is_none_or(|reader| reader.check(maker.block.as_bytes()).is_ok())
+    }
+
+    /// Names `maker`, who made the handed out word of the computed preview `slot`, as the preview's origin, label and
+    /// block, unless the host's reader no longer reads the block. Answers whether it did.
+    pub(super) fn name_maker(&self, slot: &mut Slot, maker: &Maker) -> bool {
+        if !self.reads_maker(maker) {
+            return false;
+        }
+        slot.origin = self.maker_origin(maker);
+        if let Slot::Retained(preview) = slot {
+            preview.source = self.block_source(&maker.block).map(|(label, _)| label);
+            preview.block = Some(maker.block.clone());
+        }
+        true
     }
 
     /// The origin of a word that `maker` made: a script's, or not known, since it was handed out and nobody typed it first.
@@ -448,26 +495,9 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The origin of an inline word of `letters` turns with the literal digest `literal`, and its block where the layer
-    /// knows one: a run's, or the solver's one turn or typed word. A word that was handed out ([`Proposed`]) is what its
-    /// block says, and never typed. A run's recipe names no program: its word comes with a block only through
-    /// [`CommandLayer::finish_run`].
-    pub(super) fn inline_origin(
-        &self,
-        caller: &Caller,
-        literal: &str,
-        letters: usize,
-    ) -> (Option<Origin>, Option<String>) {
-        if matches!(caller, Caller::Runtime { .. }) {
-            return (Some(script(&Value::Null, None)), None);
-        }
-        match self.ledger.proposed.get(literal) {
-            Some(_) => match self.known_maker(literal) {
-                Some(maker) => (self.maker_origin(maker), Some(maker.block.clone())),
-                None => (None, None),
-            },
-            None => (Some(if letters == 1 { Origin::Turn } else { Origin::Typed }), None),
-        }
+    /// An inline word that `caller` enters now.
+    pub(super) fn entered(&self, caller: &Caller) -> Entered {
+        Entered::Inline { caller: caller.clone(), proposed: Arc::clone(&self.ledger.proposed.words) }
     }
 
     /// The origin of a word that a draft took from records, as far as they say it. A word that a run chose is a script's,
