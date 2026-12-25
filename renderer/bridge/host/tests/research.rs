@@ -633,7 +633,12 @@ fn solving_and_research_sessions_are_isolated_and_every_crossing_is_refused() {
     let (_, cancelled, _) =
         run.invoke_solving("operation.preview.cancel", json::object([("preview", int(preview_id as i64))]));
     assert_eq!(field(&cancelled, "status/name"), string("completed"));
+    // The draft's preview key is the editor's.
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_set_focus(run.host, M6H_FOCUS_EDITOR) });
     run.press("Ctrl+Enter");
+    // SAFETY: a live handle.
+    run.ok(unsafe { m6h_set_focus(run.host, M6H_FOCUS_PUZZLE) });
     run.settle();
     let receipts = run.receipts(0);
     let replay = receipts.last().unwrap();

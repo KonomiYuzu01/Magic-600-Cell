@@ -488,10 +488,12 @@ impl Eligibility {
 
 /// The rows whose change the layer confirms itself (LI.26, finding LD1): a recording stores no confirmation, so they
 /// wait for the solver's own press. So do the rows that change the customisations while the layer runs them itself
-/// ([`crate::customisation`]).
+/// ([`crate::customisation`]), and the solver's target (P4-03), a pick at the state the solver saw, which a playback
+/// would otherwise bind to the state it reached.
 fn confirmed_by_layer(row: &Row) -> bool {
     row.id == crate::layer::POLICY_ROW
         || row.id == "protection.orbit.set"
+        || row.id == crate::layer::solving::TARGET_ROW
         || row.action_guard.is_some()
         || crate::customisation::native(row)
 }

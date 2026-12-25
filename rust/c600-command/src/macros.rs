@@ -7,7 +7,8 @@
 //! - `macro.save {word, name}` with H-08's `confirm` gate: `word` is a `WordRef` the layer reads inline, `{"recipe":
 //!   [...]}` for a Full word in 0.4's recipe form, whose words and stars are its named parts, or `{"menu": [[grip,
 //!   item], ...]}` for a word of the pinned menu's letters (JI.19: a grip below [`POLES`] and an item of the menu below
-//!   60). Saving neither selects, inserts nor executes the word (H-08's note).
+//!   60). Saving neither selects, inserts nor executes the word (H-08's note); [`crate::layer::library`] does the
+//!   first two, each on the solver's own command.
 //! - The record ([`Macro::to_payload`]) holds the name; the alphabet, `full` or `menu`; KN1's identity block (the
 //!   loaded model's for a Full word, the jumbling block of the model and the pinned menu, with its order, for a menu
 //!   word); the literal letters in chronological order, flat (JI.18: a Full word's signed generators, a menu word's
@@ -16,10 +17,12 @@
 //!   32-bit integers; a menu word's is JI.19's `ia16-expanded-le/1`, the SHA-256 of the codes as little-endian 16-bit
 //!   values); the start digest, the head's state digest when it was saved (labels with Jumble off, poses with Jumble
 //!   on); the source as the solver wrote it, which names its parts but never supplies letters; and the key contracts
-//!   its word and trace keys are under ([`KeyContracts`]). The provenance block is the row's own
-//!   ([`MACRO_PROVENANCE`]): the solver's command wrote it. A stored word, `{"record": r}`, is the exception (BND.32;
-//!   draft): its macro keeps the record's block, and its source pins the record's content digest
-//!   ([`stored_source`]), so a reopen admits the write only against that record as the journal holds it.
+//!   its word and trace keys are under ([`KeyContracts`]). An inline word's provenance block is the host's own block
+//!   of a word the solver wrote (BND.23), or the row's text ([`MACRO_PROVENANCE`]) where the host gives none and in
+//!   macros from before. A stored word, `{"record": r}`, is the exception (BND.32; draft): its macro keeps the
+//!   record's block, and its source pins the record's content digest ([`stored_source`]), so a reopen admits the
+//!   write only against that record as the journal holds it. A phase of the solver's draft is saved the same way, under
+//!   a block that follows from the words in it.
 //! - Key computation is not here: `c600-command` has no path to the interpreter (ONE.48), and the keys are its
 //!   primitives (`word_key`, `trace_key`). The record pins the contracts they are computed under: LG2.18's
 //!   `word-key/1`, and LB1.10's `trace-key/1` under `full-disjoint-support/1` for a Full word or `jumble-locality/1`
@@ -42,8 +45,9 @@ use crate::store::{identity_from_json, identity_json};
 pub const MACRO_SAVE_ROW: &str = "macro.save";
 /// The prefix of a macro's record name.
 pub const MACRO_PREFIX: &str = "macro/";
-/// The provenance block of a macro's record when the word is inline: the solver's own `macro.save` wrote it. A macro of
-/// a stored word keeps that word's block instead (BND.32).
+/// The text in place of an inline macro's provenance block where the host gives no block of its own: the solver's own
+/// `macro.save` wrote it. Every inline macro had it before K2's P4-04, and one that has it stays usable
+/// ([`crate::layer::library`]).
 pub const MACRO_PROVENANCE: &str = "macro.save";
 /// LG2.18's word equality key and its version.
 pub const WORD_KEY: &str = "word-key/1";

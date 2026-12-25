@@ -538,23 +538,11 @@ fn a_mixed_sequence_gives_each_command_its_receipt_and_only_new_states_a_picture
     run.invoke("session.undo", step_back(&record, "undo"));
     let undone = next(["session.undo", "committed", "mechanical", "undo", "2", "3"], 5);
     run.invoke("session.undo", step_back(&undone, "undo"));
-    let start = next(["session.undo", "committed", "mechanical", "undo", "1", "3"], 6);
+    next(["session.undo", "committed", "mechanical", "undo", "1", "3"], 6);
 
-    // The console commits a whole word as one step.
-    let letter = json::object([("cap", field(&args, "cap")), ("letter", field(&args, "letter"))]);
-    let word = json::object([
-        ("letters", Value::Array(vec![letter])),
-        ("revision", field(&start, "after")),
-        ("post", turned.clone()),
-        ("orbits", Value::Array(Vec::new())),
-    ]);
-    run.invoke("jumble.word.commit", word);
-    let word = next(["jumble.word.commit", "committed", "mechanical", "step", "2", "2"], 7);
-    assert_eq!((field(&word, "source"), field(&word, "after/digest")), (string("invoke"), turned));
-    assert_eq!(field(&word, "letters"), field(&twist, "letters"));
-
+    // A whole word commits only after a frame showed its preview: `preview_commit.rs` reads its receipt.
     assert_eq!(run.frame().0, M6H_OK);
-    let (pass, control) = run.close(7);
+    let (pass, control) = run.close(6);
     assert!(pass, "{}", control.canonical());
     assert_eq!(field(&control, "form"), string("journal"));
 }

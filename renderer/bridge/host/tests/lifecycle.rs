@@ -14,7 +14,7 @@ use c600_shell_host::services::{
     SAVES,
 };
 use c600_shell_host::*;
-use common::{functions, support::SIZE, Shim};
+use common::{functions, previews, support::SIZE, Shim};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -77,8 +77,10 @@ impl Run {
         let assets = repo().join("assets");
         let assets = assets.to_str().unwrap();
         let mut host = ptr::null_mut();
+        let mut table = functions();
+        table.frame_submit_panes = previews::submit_panes;
         unsafe {
-            assert_eq!(m6h_create(&functions(), shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
+            assert_eq!(m6h_create(&table, shim.cast(), assets.as_ptr(), assets.len(), &mut host), M6H_OK);
             let run = Run(host, shim);
             run.ok(m6h_set_viewport(host, SIZE.0, SIZE.1));
             let camera = [0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.];
@@ -416,6 +418,7 @@ fn practice_isolated_and_return_requires_confirmation() {
     run.key();
     let before = run.status();
     let journal = fs::read(folder.join("journal")).unwrap();
+    let noted = notes(&folder);
     let practice = tmp.0.join("practice");
     let args = json::object([
         ("session", path(&practice)),
@@ -441,7 +444,10 @@ fn practice_isolated_and_return_requires_confirmation() {
     assert_ne!(run.finish(practice_job), Value::Null);
     assert_ne!(at(&copy, "session"), at(&before, "session"));
     assert_eq!(at(&copy, "revision/digest"), at(&copy, "practice/fixture"));
+    assert_eq!(notes(&practice), [""; 0], "a practice copy begins without notes");
     run.key();
+    assert_eq!(notes(&practice).len(), 1);
+    assert_eq!(notes(&folder), noted);
     assert_eq!(fs::read(folder.join("journal")).unwrap(), journal);
     assert!(c600_session::command_store::SessionDisk::existing(&folder).is_err());
     let mut leave = at(&copy, "practice").clone();
@@ -488,6 +494,57 @@ fn jumble_journal_exits_and_reopens_in_its_own_mode() {
     run.invoke("session.undo", step(&run.status(), "undo"));
     assert_eq!(at(&run.status(), "revision/mode"), &text("jumble_off"));
     run.invoke("app.exit", json::object([]));
+    run.close();
+}
+
+/// The notes of time and origin beside a session's journal, as lines; none without a file.
+fn notes(folder: &Path) -> Vec<String> {
+    let text = fs::read_to_string(folder.join("notes")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+/// Every copy of a solve carries its notes. A solve that starts, and a practice copy, begin without those of the solve
+/// before them, and a copy whose notes cannot be read or are missing is still a whole copy of the solve.
+#[test]
+fn the_copies_of_a_solve_carry_its_notes_and_no_new_solve_inherits_them() {
+    let tmp = Temp::new("notes");
+    let (a, b) = (tmp.0.join("a"), tmp.0.join("b"));
+    let run = Run::new();
+    run.create(&a);
+    run.key();
+    let first = notes(&a);
+    assert_eq!(first.len(), 2, "the start of the solve and one turn");
+    assert!(first[1].contains(r#""origin":{"kind":"turn"}"#), "{}", first[1]);
+    let start = run.create(&b);
+    assert_eq!(notes(&b.join("previous")), first);
+    let own = notes(&b);
+    assert_eq!(own.len(), 1);
+    assert_eq!(notes(&a), first);
+    let reset = || json::object([("session", at(&start, "session").clone()), ("confirm", Value::Bool(true))]);
+    run.key();
+    let before = notes(&b);
+    let recoveries = || {
+        let entries = fs::read_dir(&b).unwrap().map(|entry| entry.unwrap().path());
+        entries.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("recovery-")).collect::<Vec<_>>()
+    };
+    run.row("session.reset", reset());
+    let copy = recoveries().pop().unwrap();
+    assert_eq!((before.len(), notes(&copy)), (2, before.clone()));
+    assert_eq!(notes(&b).len(), 3, "the reset has its own note");
+    // Without the file the reset and its recovery copy are made as before.
+    fs::remove_file(b.join("notes")).unwrap();
+    fs::create_dir(b.join("notes")).unwrap();
+    run.row("session.reset", reset());
+    let bare = recoveries().into_iter().find(|p| *p != copy).unwrap();
+    assert!(!bare.join("notes").exists());
+    // The file is gone, as in a solve from before there were notes: the copy is made, and the reset begins a new file.
+    fs::remove_dir(b.join("notes")).unwrap();
+    run.row("session.reset", reset());
+    let gone = recoveries().into_iter().find(|p| *p != copy && *p != bare).unwrap();
+    assert!(!gone.join("notes").exists());
+    assert_eq!(notes(&b).iter().filter(|line| !line.is_empty()).count(), 1);
+    run.close();
+    run.resume(&bare);
     run.close();
 }
 
@@ -798,6 +855,91 @@ fn editing_key_after_redo_of_first_action_never_undoes_it() {
     run.close();
 }
 
+/// The window's focus does not move with the session: the place stays, and the router of the next session has it. Only
+/// the preview on the screen goes with the session that showed it.
+#[test]
+fn a_new_session_keeps_the_place_of_the_focus() {
+    let tmp = Temp::new("place");
+    let run = Run::new();
+    run.ok(unsafe { preview::m6h_preview_bind(run.0, Some(previews::poses), Some(previews::transform)) });
+    let facts = || {
+        let mut facts = M6hPressFacts::default();
+        run.ok(unsafe { m6h_press_facts(run.0, &mut facts) });
+        facts
+    };
+    let editor = M6hPressFacts { place: M6H_FOCUS_EDITOR, ..Default::default() };
+    run.create(&tmp.0.join("a"));
+    run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
+    let draft = json::parse(br#"{"draft":{"recipe":[{"kind":"word","moves":[3]}]}}"#).unwrap();
+    run.invoke("operation.preview", draft);
+    let mut rows = [M6hPresented::default(); 8];
+    let mut count = 0;
+    unsafe {
+        run.ok(m6h_set_pane(run.0, 0, VIEW.0, 0, 0, SIZE.0, SIZE.1, 0));
+        run.ok(m6h_set_pane_flags(run.0, 0, 2));
+        for _ in 0..2 {
+            (*run.1).fake.complete();
+            run.ok(m6h_pump(run.0));
+        }
+        run.ok(m6h_frame(run.0, &mut M6hFrame::default()));
+        (*run.1).fake.complete();
+        let newest = (*run.1).fake.submitted.len() as u64;
+        assert!((*run.1).fake.show(newest));
+        run.ok(m6h_read_presented(run.0, rows.as_mut_ptr(), 8, &mut count));
+    }
+    assert_eq!((facts().place, facts().screen), (M6H_FOCUS_EDITOR, M6H_SCREEN_PREVIEW));
+
+    let next = run.create(&tmp.0.join("b"));
+    run.key();
+    same(&next, &run.status());
+    assert_eq!(facts(), editor);
+
+    // With no session open the place stays as well, and a focus that moves meanwhile is the next session's.
+    run.close();
+    assert_eq!(facts(), editor);
+    let next = run.create(&tmp.0.join("c"));
+    run.key();
+    same(&next, &run.status());
+    run.close();
+    assert_eq!(unsafe { m6h_set_focus(run.0, M6H_FOCUS_PUZZLE) }, M6H_E_SESSION);
+    let next = run.create(&tmp.0.join("d"));
+    run.key();
+    assert_ne!(at(&next, "revision/digest"), at(&run.status(), "revision/digest"));
+    run.close();
+}
+
+/// An undo that the window held back undoes the opening if it was pressed outside a text field, wherever the focus is
+/// when it is posted; one that was pressed in the editor is the text's.
+#[test]
+fn an_undo_held_back_by_the_window_acts_where_it_was_pressed() {
+    let tmp = Temp::new("held-undo");
+    let run = Run::new();
+    run.create(&tmp.0.join("a"));
+    run.key();
+    let before = run.status();
+    let next = run.create(&tmp.0.join("b"));
+    let undo = |place: u32| {
+        let (chord, facts) = ("Ctrl+KeyZ", M6hPressFacts { place, ..Default::default() });
+        let mut answer = M6hKeyAnswer::default();
+        let mut ticket = 0;
+        unsafe {
+            run.ok(m6h_key_post_as(run.0, chord.as_ptr(), chord.len(), 0, 0, 0, 0, &facts, &mut ticket));
+            run.ok(m6h_key_up(run.0, chord.as_ptr(), chord.len()));
+            run.ok(m6h_key_drain(run.0));
+            run.ok(m6h_key_poll(run.0, &mut answer));
+        }
+        assert_eq!(answer.ticket, ticket);
+        run.ok(answer.code);
+        answer.press
+    };
+    assert_eq!(undo(M6H_FOCUS_EDITOR), M6H_PRESS_NONE);
+    same(&next, &run.status());
+    run.ok(unsafe { m6h_set_focus(run.0, M6H_FOCUS_EDITOR) });
+    assert_eq!(undo(M6H_FOCUS_PUZZLE), M6H_PRESS_OTHER);
+    same(&before, &run.status());
+    run.close();
+}
+
 #[test]
 fn posted_undo_finishes_both_steps_and_switches_before_the_next_ticket() {
     let tmp = Temp::new("posted-undo");
@@ -1103,6 +1245,7 @@ fn jumble_reset_at_solved_and_refused_reset_both_name_their_copy() {
     // The copy was made before anything asked whether the reset is allowed, and it stays.
     let copy = named_copy(&folder, &run.error());
     assert_eq!(at(&run.answer(), "recovery_folder"), &path(&copy));
+    assert_eq!(at(&run.answer(), "opening"), at(&reopened, "opening"), "the solve that is still open");
     same(&before, &run.status());
     // The other route in names it too.
     fs::remove_dir_all(copy).unwrap();
@@ -1873,7 +2016,7 @@ fn every_step_of_the_copy_before_a_reset() {
         },
         still: &|what| assert_eq!(at(&run.status(), "folder"), &path(&folder), "{what}"),
         nested: true,
-        steps: "Barrier 3, Check 4, File 5, Folder 3, Publish 1, Sync 5, Write 5",
+        steps: "Barrier 3, Check 4, File 6, Folder 3, Publish 1, Sync 6, Write 6",
         part: (0, 1),
     }
     .walk();
@@ -2052,6 +2195,29 @@ fn a_solve_whose_journal_has_another_name_is_not_opened() {
     run.close();
 }
 
+/// The notes are written in place too. A file with another name outside stays as it is: the times and origins are not
+/// recorded, and the solve goes on.
+#[test]
+fn notes_that_have_another_name_are_not_written() {
+    let tmp = Temp::new("notes-names");
+    let folder = tmp.0.join("solve");
+    let run = Run::new();
+    run.create(&folder);
+    run.key();
+    run.close();
+    let (before, outside) = (notes(&folder), tmp.0.join("outside"));
+    fs::hard_link(folder.join("notes"), &outside).unwrap();
+    run.resume(&folder);
+    let journal = fs::read(folder.join("journal")).unwrap();
+    run.key();
+    assert_ne!(fs::read(folder.join("journal")).unwrap(), journal);
+    assert_eq!(notes(&folder), before);
+    fs::remove_file(outside).unwrap();
+    run.key();
+    assert_eq!(notes(&folder).iter().filter(|line| !line.is_empty()).count(), before.len() + 1);
+    run.close();
+}
+
 /// Rule 5: every field that a caller gets is the one that it got when a session was still built in its own folder. What
 /// is different is listed here.
 #[test]
@@ -2082,6 +2248,16 @@ fn a_caller_gets_what_it_got_before() {
         ("reset/recovery_folder", "<varies>"),
         ("reset by a row/recovery_folder", "<varies>"),
         ("close/recovery_folder", "<varies>"),
+        // The times and origins of a solve's actions stand beside its journal, and a copy takes them along (K2 P4).
+        ("direct files", "journal lock notes objects/<object>"),
+        ("direct jumble files", "journal lock notes objects/<object>"),
+        (
+            "new after another files",
+            concat!(
+                "journal lock notes objects/<object> objects/<object> previous/journal previous/notes ",
+                "previous/objects/<object> previous/objects/<object> previous/workspace.json workspace.json",
+            ),
+        ),
         // The state of the customisations says more than it did (K2 C2).
         ("direct overlay", OVERLAY),
         ("direct jumble overlay", OVERLAY),
@@ -2109,8 +2285,14 @@ fn a_caller_gets_what_it_got_before() {
             ("/document", "null"),
         ];
         let added = before.get(field).is_none() && told.iter().any(|(end, new)| field.ends_with(end) && value == *new);
-        // The rows that the program serves grow with every package. Each package's own tests judge them.
+        // The rows that the program serves grow with every package, and none of those that it served may go.
         let served = field.ends_with(" palette") && before.contains_key(field);
+        if field.ends_with(" rows") {
+            let rows: Vec<&str> = value.split(' ').collect();
+            let gone = include_str!("answers/rows.txt").lines().filter(|row| !rows.contains(row));
+            other.extend(gone.map(|row| format!("{field}: `{row}` is gone")));
+            continue;
+        }
         if !(same || added || served || (epoch || name) && value == "<varies>") {
             other.push(format!("{field}: {:?}, now {value}", before.get(field)));
         }

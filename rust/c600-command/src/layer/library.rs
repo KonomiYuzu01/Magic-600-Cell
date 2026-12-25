@@ -1,0 +1,261 @@
+//! K2 P4-04 (draft): the solver's macros at work. [`CommandLayer::macro_library`] lists them, `macro.select` marks
+//! one, and `macro.add` puts one into a phase of the draft ([`super::solving`]). Nothing here ranks or proposes a
+//! macro, and neither the selection nor a save previews or runs anything.
+//!
+//! - A macro is named by a [`MacroRevisionRef`], its record and the record's version. Only the current version is
+//!   taken; another one is `KN5:stale.revision_changed`, so the newest never stands in for the one the solver saw.
+//! - The selection is view state: it writes nothing, no undo reaches it and a reopen has none.
+//! - The draft keeps the macro's version and digest, not its letters. They are read again at each preview, from a macro
+//!   of the same content.
+//! - A macro's block (BND.23, BND.24, BND.32) is what the host's reader admits it by. An inline word and a phase of
+//!   typed turns take the host's own block of a word the solver wrote. A phase that is one kept word keeps that word's
+//!   block. Any other phase takes the host's block with the block of each kept word in it as a part. A replay has no
+//!   reader, so [`own_block`] reads the block's form there, and admission reads the rest at each preview.
+//! - Before this package an inline macro's block was the plain text [`MACRO_PROVENANCE`], which no reader admits. Such
+//!   a macro stays readable: its text says that the solver's own inline word was saved, which is what the host's own
+//!   block says, so the reader is asked about that block.
+
+use super::*;
+
+/// H-08's row that marks a macro of the library.
+pub const MACRO_SELECT_ROW: &str = "macro.select";
+/// H-08's row that appends a macro or a word to a phase of the draft.
+pub const MACRO_ADD_ROW: &str = "macro.add";
+
+/// H-08's `MacroRevisionRef`, `{"record": "macro/<name>", "version": n}`: one version of one macro.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MacroRevisionRef {
+    pub record: String,
+    pub version: u64,
+}
+
+impl MacroRevisionRef {
+    pub fn to_json(&self) -> Value {
+        json::object([("record", Value::String(self.record.clone())), ("version", Value::Int(self.version as i64))])
+    }
+
+    /// Reads [`MacroRevisionRef::to_json`]'s form strictly.
+    pub fn from_json(value: &Value) -> Option<MacroRevisionRef> {
+        let fields = value.as_object().filter(|fields| fields.len() == 2)?;
+        let record = fields.get("record")?.as_str()?;
+        let version = u64::try_from(fields.get("version")?.as_i64()?).ok().filter(|&version| version > 0)?;
+        let named = record.strip_prefix(MACRO_PREFIX).is_some_and(|name| !name.is_empty());
+        named.then(|| MacroRevisionRef { record: record.to_owned(), version })
+    }
+}
+
+/// A macro as the window lists it: the reference the rows take, and what the record says of the word.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryMacro {
+    pub reference: MacroRevisionRef,
+    pub name: String,
+    pub alphabet: Alphabet,
+    /// The number of literal letters.
+    pub length: u64,
+    /// The digest of the literal letters ([`crate::macros::literal_digest`]).
+    pub literal: String,
+}
+
+/// A word to save as a macro: its letters, its source and its provenance block.
+pub(super) struct SavedWord {
+    pub letters: Vec<i64>,
+    pub source: Value,
+    pub provenance: String,
+}
+
+/// Whether `block` is the host's block of a word the solver wrote whose parts have the blocks `parts`, in order
+/// (BND.23, BND.24): canonical text of FP.17's nine fields, a manual word of the solver's own, with no pick and nothing
+/// declassified. The contract it names is the reader's to judge at admission.
+fn own_block(block: &str, parts: &[String]) -> bool {
+    let Ok(read) = json::parse(block.as_bytes()) else { return false };
+    let text = |s: &str| Value::String(s.to_owned());
+    let content = |part: &String| {
+        let sha256 = Value::String(sha256_hex(part.as_bytes()));
+        json::object([("role", text("content")), ("sha256", sha256)])
+    };
+    let expected = [
+        ("author", text("own")),
+        ("declassified", Value::Array(Vec::new())),
+        ("depends", json::object([("read_state", text("no"))])),
+        ("legacy", Value::Null),
+        ("parts", Value::Array(parts.iter().map(content).collect())),
+        ("pick", Value::Null),
+        ("producer", json::object([("kind", text("manual"))])),
+        ("profile", text("none")),
+    ];
+    read.canonical() + "\n" == block
+        && read.as_object().is_some_and(|fields| fields.len() == 9 && fields.contains_key("block"))
+        && expected.iter().all(|(key, value)| read.get(key) == Some(value))
+}
+
+/// Whether `block` is one an inline macro has: the host's own block, or the text from before it.
+fn inline_block(block: &str) -> bool {
+    block == MACRO_PROVENANCE || own_block(block, &[])
+}
+
+impl<S: Store> CommandLayer<S> {
+    /// Every macro of the library in name order, those of the other puzzle included.
+    pub fn macro_library(&self) -> Vec<LibraryMacro> {
+        let records = self.records.keys().filter(|name| name.starts_with(MACRO_PREFIX));
+        records.filter_map(|name| self.library_macro(name)).collect()
+    }
+
+    fn library_macro(&self, record: &str) -> Option<LibraryMacro> {
+        let held = self.records.get(record)?;
+        let read = Macro::from_payload(&held.value.as_ref()?.payload)?;
+        Some(LibraryMacro {
+            reference: MacroRevisionRef { record: record.to_owned(), version: held.version },
+            name: read.name,
+            alphabet: read.alphabet,
+            length: read.length,
+            literal: read.literal,
+        })
+    }
+
+    /// The macro `macro.select` marked, as the library lists it now. A macro that changed or went since then is
+    /// refused with `KN5:stale.revision_changed`.
+    pub fn selected_macro(&self) -> Option<Result<LibraryMacro, Error>> {
+        let pin = self.selected.as_ref()?;
+        let same = RecordRead::of(&pin.record, self.records.get(&pin.record)).digest == pin.digest;
+        let found = self.library_macro(&pin.record).filter(|_| same);
+        Some(found.ok_or_else(|| self.changed(&pin.record)))
+    }
+
+    /// The refusal of a record that no longer holds what its reference pinned.
+    pub(super) fn changed(&self, record: &str) -> Error {
+        let what = match record.strip_prefix(MACRO_PREFIX) {
+            Some(name) => format!("the macro `{name}`"),
+            None => format!("the record `{record}`"),
+        };
+        let how = if self.record(record).is_some() { "changed" } else { "is gone" };
+        Error::new(code::REVISION_CHANGED, format!("{what} {how} since it was chosen"))
+    }
+
+    /// The pin of the macro that `reference` names, at its current version only.
+    pub(super) fn macro_pin(&self, reference: &Value) -> Result<RecordRead, Error> {
+        let Some(MacroRevisionRef { record, version }) = MacroRevisionRef::from_json(reference) else {
+            let detail = "a macro is named as `{\"record\": \"macro/<name>\", \"version\": n}`";
+            return Err(Error::new(code::ARGUMENT_FORM, detail));
+        };
+        let pin = RecordRead::of(&record, self.records.get(&record));
+        if pin.digest.is_empty() {
+            return Err(Error::new(code::NAMED_OBJECT_INVALID, format!("no macro is saved as `{record}`")));
+        }
+        if pin.version != version {
+            let detail = format!("`{record}` is at version {}, not {version}", pin.version);
+            return Err(Error::new(code::REVISION_CHANGED, detail));
+        }
+        Ok(pin)
+    }
+
+    /// `macro.select {macro}`: marks a macro of either puzzle. The answer is `accepted`, as a view row's is.
+    pub(super) fn select_macro(&mut self, reference: &Value) -> Result<(Option<u64>, Status), Error> {
+        self.selected = Some(self.macro_pin(reference)?);
+        Ok((None, Status::Accepted))
+    }
+
+    /// The turns of the macro in `value` for the draft, which is a word of the retained puzzle's own turns. With
+    /// `admit`, the host's reader must admit the macro as it must a kept record's word (KN5.26).
+    pub(super) fn macro_turns(&self, value: &RecordValue, admit: bool) -> Result<Vec<i64>, Error> {
+        let read = Macro::from_payload(&value.payload)
+            .ok_or_else(|| Error::new(code::NAMED_OBJECT_INVALID, "the record holds no macro"))?;
+        if read.alphabet != Alphabet::Full {
+            let detail = format!("`{}` is a word of the twist menu, which plays with Jumble on", read.name);
+            return Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, detail));
+        }
+        if read.identity != self.kernel.identity() {
+            let detail = format!("`{}` belongs to another model", read.name);
+            return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
+        }
+        if admit && self.profile == Profile::Solving {
+            let unread = || Error::new(code::NOT_GRANTED, "a macro needs the host's provenance reader (KN5.26)");
+            let reader = self.provenance.as_ref().ok_or_else(unread)?;
+            let block = match value.provenance == MACRO_PROVENANCE {
+                true => reader.assemble("draft", None, &[])?,
+                false => value.provenance.clone(),
+            };
+            reader.admit_kept(block.as_bytes(), &self.blocks)?;
+        }
+        Ok(read.letters)
+    }
+
+    /// The block of an inline macro: the host's own, or [`MACRO_PROVENANCE`] while the host gives none.
+    pub(super) fn inline_macro_block(&self) -> String {
+        let block = self.provenance.as_ref().and_then(|reader| reader.assemble("draft", None, &[]).ok());
+        block.filter(|block| own_block(block, &[])).unwrap_or_else(|| MACRO_PROVENANCE.to_owned())
+    }
+
+    /// The blocks of the kept words in `records`, each once and in order. The draft's own records are no words, and a
+    /// macro with the old text adds no block: it is the solver's own inline word.
+    pub(super) fn kept_blocks<'a>(&self, records: impl Iterator<Item = &'a str>) -> Vec<String> {
+        let mut blocks: Vec<String> = Vec::new();
+        for name in records.filter(|name| !solving::reserved(name)) {
+            let Some(block) = self.record(name).map(|value| &value.provenance) else { continue };
+            let inline = name.starts_with(MACRO_PREFIX) && block == MACRO_PROVENANCE;
+            if !inline && !blocks.contains(block) {
+                blocks.push(block.clone());
+            }
+        }
+        blocks
+    }
+
+    /// The block a recorded commit of `resolved` keeps with its word (EV4.10): none for the solver's own turns, the
+    /// block of the one kept word, or the host's block over several. A block the host does not give is empty text,
+    /// which no reader admits.
+    pub(super) fn word_block(&self, resolved: &ResolvedDraft) -> Option<String> {
+        let blocks = self.kept_blocks(resolved.reads.iter().map(|read| &*read.record));
+        match &blocks[..] {
+            [] => None,
+            [one] => Some(one.clone()),
+            several => {
+                let joined = self.provenance.as_ref().and_then(|r| r.assemble("draft", None, several).ok());
+                Some(joined.unwrap_or_default())
+            }
+        }
+    }
+
+    /// The word of the draft's phase record `name` as a macro of its turns. It is refused as a preview of the phase
+    /// is, and an empty phase holds no word.
+    pub(super) fn phase_macro(&self, name: &str) -> Result<SavedWord, Error> {
+        let empty = || Error::new(code::NAMED_OBJECT_INVALID, "the phase holds no turns to save");
+        let value = self.record(name).ok_or_else(empty)?;
+        let (letters, blocks, single) = self.phase_word(value, true)?;
+        if letters.is_empty() {
+            return Err(empty());
+        }
+        let provenance = match &blocks[..] {
+            [] => self.inline_macro_block(),
+            [block] if single => block.clone(),
+            blocks => {
+                let unread = || Error::new(code::ROW_NOT_BUILT, "the macro's block needs the host's provenance reader");
+                let block = self.provenance.as_ref().ok_or_else(unread)?.assemble("draft", None, blocks)?;
+                if !own_block(&block, blocks) {
+                    let detail = "the host's block does not list the words of the phase";
+                    return Err(Error::new(code::PROVENANCE_INCOMPATIBLE, detail));
+                }
+                block
+            }
+        };
+        Ok(SavedWord { letters, source: crate::macros::stored_source(name, &value.digest()), provenance })
+    }
+
+    /// Whether `macro.save` writes `read` with `block` while the records stand as they do: the rule a replay checks
+    /// (BND.32; B7). An inline word has an inline block; a stored word and a phase are the source's as it stands.
+    pub(super) fn macro_as_saved(&self, read: &Macro, block: &str) -> bool {
+        let Some((record, digest)) = read.stored() else { return inline_block(block) };
+        let Some(held) = self.record(record).filter(|held| held.digest() == digest) else { return false };
+        if read.alphabet != Alphabet::Full {
+            return false;
+        }
+        if !solving::phase(record) {
+            return held.provenance == block && held.operation().as_ref() == Some(&read.letters);
+        }
+        let Ok((letters, blocks, single)) = self.phase_word(held, false) else { return false };
+        let as_written = match &blocks[..] {
+            [] => inline_block(block),
+            [one] if single => one == block,
+            blocks => own_block(block, blocks),
+        };
+        as_written && !letters.is_empty() && letters == read.letters
+    }
+}

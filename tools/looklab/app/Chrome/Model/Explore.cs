@@ -33,6 +33,11 @@ public sealed class ExploreState
             "Explore state: commits are paused. Set explore state off resumes them.") }
         : Array.Empty<ViewMark>();
 
+    /// <summary>Why a key that goes to the session is refused: with Explore on, a key that changes the head where it was
+    /// pressed.</summary>
+    public string? KeyRefusal(MotionKey key) =>
+        On && MotionQueue.ChangesHead(key.Chord, key.Facts.InEditor) ? CommitRefusal : null;
+
     public string? Gate(ChromeCommand row) => On && row.Kind == "commit" && row.Id is not ("layout.undo" or "layout.redo")
         ? CommitRefusal : null;
 

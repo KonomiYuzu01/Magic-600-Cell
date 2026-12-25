@@ -2054,8 +2054,8 @@ run or not applicable is no pass (PHS.63).
   layer once replayed the jumbling journal from solved at its bound of 64 chained derivations. The crossing commits with
   no preview: the revision's mode becomes `jumble_on`, its state revision advances and its digest is the pose digest
   (`CommandLayer::jumbled` holds the poses), and like a commit it ends the pending preview and cancels the jobs that
-  read the replaced revision, except file jobs. With Jumble on, `operation.preview`, `operation.execute`, `twist.apply`
-  and `jumble.on` itself are `KN5:input.retained_tool_needs_jumble_off`, while the protection, policy, record and
+  read the replaced revision, except file jobs. With Jumble on, a retained draft of `operation.preview`,
+  `operation.execute`, `twist.apply` and `jumble.on` itself are `KN5:input.retained_tool_needs_jumble_off`, while the protection, policy, record and
   program rows stay. An undo of the entry returns to the exact Jumble off state before it (JI.29), and a redo makes the
   same entry under a menu with the same identity block (`KN1:input.identity_mismatch` otherwise), which must reach the
   entry's recorded poses and record. The journal keeps the crossing as the action kind `crossing` with its record
@@ -2541,7 +2541,7 @@ run or not applicable is no pass (PHS.63).
   runtime proposed.
 - The source route: the binary `c600-lp3-source` replays O01 to O07. Per step the runner expands the case recipe to
   its literal word, the tool's program runs on that word and proposes it through the bridge, and the shell presents
-  the preview, commits it with the commit chord `Ctrl+Shift+Enter`, and undoes and redoes on the command route's
+  the preview, commits it with the commit chord `Ctrl+Enter`, and undoes and redoes on the command route's
   schedule. `python tests/test_lp3_source_route.py` builds `c600-lp3-oracle` and `c600-lp3-source` and passed with:
   - `tools/oracle/compare.py`: all seven cases equal on the source route, 3,201 steps, no omitted field;
   - every source-route trace byte-identical to `c600-lp3-oracle --route command`'s;
@@ -3985,8 +3985,8 @@ uses this workspace's crates through their public interfaces and changes none of
   the JSON between them.
 - Preview route: the solver-invoked route. A run's engine host serves no row (`NoHost`) and the run holds no token.
   The word the macro returns is shown and becomes the editor's draft; the solver previews it with
-  `operation.preview`'s key (Ctrl+Enter) and commits it with `operation.execute`'s key (Ctrl+Shift+Enter, the key
-  route's token) once a frame showed the preview; `session.undo`'s key undoes. The shell chooses, ranks and outputs
+  `operation.preview`'s key (Ctrl+Enter in the code field) and commits it with `operation.execute`'s key
+  (Ctrl+Shift+Enter there, Ctrl+Enter outside it; the key route's token) once a frame showed the preview; `session.undo`'s key undoes. The shell chooses, ranks and outputs
   no solving word of its own. The program-prepared route that ADR-D01.8 allows ("the solver's own programs prepare
   solving previews"; ADR-D01's overrule of EV4.16 and BND.84) is blocked in this workspace: `c600-check`'s
   solving-profile admission still refuses `PreparePreview` for an own, forked or imported tool (BND.56, LG3.16; the

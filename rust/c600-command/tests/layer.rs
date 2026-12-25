@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use c600_command::keys::{Place, Pressed};
 use c600_command::token::args_digest;
 use c600_command::{
     code, draft_args, word_draft, ActionHint, Caller, CancelReason, CommandLayer, Completion, CompletionKind,
@@ -222,6 +223,8 @@ fn no_row_takes_a_state_or_a_digest_to_adopt() {
         "Text",
         "Text?",
         "UserActionToken",
+        // `session.new`'s puzzle (`command-rows-language.json`), which the host reads and the layer refuses.
+        "jumble-off|jumble-on?",
         // `file.document.new`'s kind (`command-rows-lp4.json`, ADR-D01.84).
         "log | script",
         "typed|canonical",
@@ -449,16 +452,16 @@ fn a_token_from_before_a_commit_and_its_undo_is_refused() {
 fn a_held_commit_chord_commits_once() {
     let mut f = fixture(&[]);
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let preview = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap().unwrap();
+    let preview = f.shell.press_at(&mut f.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap();
     f.layer.run_jobs();
     f.present(preview.job.unwrap());
-    let first = f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", false).unwrap().unwrap();
+    let first = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap().unwrap();
     assert!(matches!(first.status, Status::Committed(_)));
     for _ in 0..5 {
-        assert_eq!(f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", true).unwrap(), None);
+        assert_eq!(f.shell.press(&mut f.layer, "Ctrl+Enter", true).unwrap(), None);
     }
     assert_eq!(f.layer.store().log.len(), 1);
-    let error = f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", false).unwrap_err();
+    let error = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap_err();
     assert_eq!(error.code, code::NO_FRESH_PREVIEW);
 }
 
@@ -484,11 +487,11 @@ fn a_draft_changed_after_the_press_changes_nothing_committed() {
     let mut f = fixture(&[]);
     let start = f.layer.snapshot().clone();
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let preview = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap().unwrap();
+    let preview = f.shell.press_at(&mut f.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap();
     f.shell.draft = Some(word_draft(&word(&[2, 2])));
     f.layer.run_jobs();
     f.present(preview.job.unwrap());
-    let receipt = f.shell.press(&mut f.layer, "Ctrl+Shift+Enter", false).unwrap().unwrap();
+    let receipt = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap().unwrap();
     let Status::Committed(record) = receipt.status else { panic!("{:?}", receipt.status) };
     assert_eq!(record.post, derived(&start, &word(&[1])).digest());
     let k = kernel();
@@ -562,7 +565,7 @@ fn availability_follows_the_preview_lifecycle() {
     };
     assert_eq!(f.layer.availability("operation.execute").unwrap_err().code, code::NO_FRESH_PREVIEW);
     f.shell.draft = Some(word_draft(&word(&[1])));
-    let preview = f.shell.press(&mut f.layer, "Ctrl+Enter", false).unwrap().unwrap();
+    let preview = f.shell.press_at(&mut f.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap();
     let id = preview.job.unwrap();
     assert!(advanced(&f.layer));
     assert_eq!(f.layer.preview_state(id), Some(PreviewState::Building));

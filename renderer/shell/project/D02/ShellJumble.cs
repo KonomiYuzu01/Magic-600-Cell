@@ -434,6 +434,22 @@ public static class ShellJumble
         InspectPicked();
     }
 
+    /// <summary>K2 P2: another solve is open, or none. No head of it was read yet, so nothing is bound, and the next one binds
+    /// also where it is the same sample state.</summary>
+    internal static void Unbind()
+    {
+        (StateDigest, StateRevision) = ("", -1);
+        _host?.Hold();
+        try
+        {
+            Rebind(null);
+        }
+        finally
+        {
+            _host?.Release();
+        }
+    }
+
     private static void Rebind(string? bound)
     {
         if (bound != Bound)

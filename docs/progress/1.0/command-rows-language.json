@@ -219,6 +219,20 @@
         }
       },
       "source": "U1-057; LP2 pull request 337; chapter 13 section 9 (KN5:input.saved_set_exists)"
+    },
+    {
+      "id": "session.new",
+      "expect": {
+        "kind": "commit"
+      },
+      "set": {
+        "arguments": {
+          "session": "SessionRef",
+          "puzzle": "jumble-off|jumble-on?",
+          "token": "UserActionToken"
+        }
+      },
+      "source": "Owner, 24 December 2026: a new session asks Standard or Jumbling"
     }
   ]
 }

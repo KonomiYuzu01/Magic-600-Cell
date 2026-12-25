@@ -133,6 +133,18 @@ internal static class ShellSession
         Refresh();
     }
 
+    /// <summary>K2 P2: whether the open solve is a practice copy. Every view carries the mark from the next drawn head on.
+    /// </summary>
+    internal static void Practice(bool on)
+    {
+        practice = on;
+        Refresh();
+    }
+
+    /// <summary>K2 P2: another solve is open. Its time starts from zero: the host keeps no elapsed time of a solve that it
+    /// opens again.</summary>
+    internal static void Restart() => timer.Restart(Now());
+
     public static void Marks(ViewFrame view)
     {
         foreach (ViewMark mark in PracticeMark.BorderMarks(practice, view.ViewName))
@@ -152,6 +164,9 @@ internal static class ShellSession
             sampleOn ? "600-cell-Full sample" : "600-cell-Full", build, Sample: sampleOn);
         cell.Update(facts, ShellDocuments.Recording, practice);
     }
+
+    /// <summary>K2 P3: the session's recorder started or stopped, so its lamp changes.</summary>
+    internal static void Recorded() => Refresh();
 
     public static void Dump(Utf8JsonWriter json)
     {

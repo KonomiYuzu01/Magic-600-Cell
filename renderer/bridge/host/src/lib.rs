@@ -66,9 +66,9 @@
 //!   program job (the editor library, `renderer/bridge/editor`, runs it), [`m6h_set_draft_word`] sets the editor's
 //!   draft that `operation.preview`'s key reads, and [`m6h_set_focus`] tells the router whether a text field has the
 //!   keyboard. The host builds the layer's word previews on its own calls ([`m6h_pump`], [`m6h_frame`], the key and
-//!   palette calls) and shows the fresh pending one in the view as the engine's preview display row (RM.9; it names
-//!   the preview and draws no primitive of it yet), so each frame names it, and [`m6h_read_presented`] reports every
-//!   confirmed frame to the layer through the shell (RM.26, ONE.41). The commit is the solver's key press
+//!   palette calls), names the pending one in the view as the engine's preview display row (RM.9) and draws its effect
+//!   in the preview panes ([`preview`]); [`m6h_read_presented`] reports every confirmed frame to the layer through the
+//!   shell (RM.26, ONE.41), with the preview only when that frame drew it whole. The commit is the solver's key press
 //!   (`operation.execute`, whose token the shell mints); a program never commits, and the runtime gets no token.
 //!   [`m6h_answer`] gives the JSON answer of the last of these calls.
 //! - K2 P1 (a draft; version 17): one reconciliation follows every key, invocation, finished job, playback step and
@@ -91,6 +91,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use c600_command::keys::{OnScreen, Place, Pressed};
 use c600_command::{
     word_draft, Error as LayerError, FrameChain, FrameStamp as LayerStamp, PresentedFrame as LayerFrame, ShownPreview,
 };
@@ -98,7 +99,7 @@ use c600_display::array::Array;
 use c600_display::codes;
 use c600_display::host::{Backend, Host};
 use c600_display::jumble;
-use c600_display::pick::{LabelProjection, Partial, Presented, PresentedFrame, Projection};
+use c600_display::pick::{LabelProjection, Partial, PresentedFrame, Projection};
 use c600_display::plan::*;
 use c600_display::produce::{self, full_set, GeometryInput};
 use c600_display::receipt::Receipt as HostReceipt;
@@ -108,8 +109,8 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
-    StickerColours, PANES_MAX, PIECES, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS, STYLE_SLOTS,
-    TARGET_SURFACE, VIEW_PAN_MAX,
+    StickerColours, PANES_MAX, PIECES, SLICE_OFF, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS,
+    STYLE_HIDE_MARKED, STYLE_HIDE_UNMARKED, STYLE_SLOTS, TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -150,7 +151,8 @@ use turns::{Head, Opening, Pending, Press, Puzzle, Turns};
 /// core's ABI 10); version 14 picks in Jumble ([`m6h_pick_request`] and [`m6h_pick_poll`], ADR-D02 B17); version 15
 /// the key queue off the frame thread ([`m6h_key_post`], [`m6h_key_poll`], [`m6h_key_row`] and [`m6h_key_drain`],
 /// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
-/// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1).
+/// ABI 11); version 17 the receipts, the jobs and the checker's record ([`results`], K2 P1), and the facts of a press
+/// ([`m6h_press_facts`] and [`m6h_key_post_as`], K2 P4).
 pub const M6H_ABI_VERSION: u32 = 17;
 
 pub const M6H_OK: i32 = 0;
@@ -192,8 +194,22 @@ pub const M6H_PUZZLE_JUMBLE_ON: u32 = 1;
 
 /// [`m6h_set_focus`]'s `focus`: the puzzle views and the workspace, where no field takes keys.
 pub const M6H_FOCUS_PUZZLE: u32 = 0;
-/// [`m6h_set_focus`]'s `focus`: a text field, such as the editor's, which keeps the keys it takes.
+/// [`m6h_set_focus`]'s `focus`: a text field other than the editor's, which keeps the keys it takes.
 pub const M6H_FOCUS_TEXT: u32 = 1;
+/// [`m6h_set_focus`]'s `focus`: the code editor, a text field with its own preview and commit keys (ADR-D03.32).
+pub const M6H_FOCUS_EDITOR: u32 = 2;
+/// [`m6h_set_focus`]'s `focus`: a view of the puzzle.
+pub const M6H_FOCUS_VIEW: u32 = 3;
+/// [`m6h_set_focus`]'s `focus`: a panel, whose list takes the navigation keys.
+pub const M6H_FOCUS_PANEL: u32 = 4;
+
+/// [`M6hPressFacts::screen`]: no preview was on the screen.
+pub const M6H_SCREEN_NOTHING: u32 = 0;
+/// [`M6hPressFacts::screen`]: the preview that [`M6hPressFacts::preview`] names was on the screen.
+pub const M6H_SCREEN_PREVIEW: u32 = 1;
+/// [`M6hPressFacts::screen`]: the preview that [`M6hPressFacts::preview`] names was on the screen, but not yet for the
+/// time after which it can be committed (ADR-D01.9). The key can cancel it and commits nothing.
+pub const M6H_SCREEN_SETTLING: u32 = 2;
 
 /// [`M6hViewResult::status`]: the run has not ended yet.
 pub const M6H_VIEW_STATUS_PENDING: u32 = 0;
@@ -205,6 +221,26 @@ pub const M6H_VIEW_STATUS_REFUSED: u32 = 2;
 pub const M6H_VIEW_KIND_RUN: u32 = 0;
 /// [`M6hViewResult::kind`]: a draft of [`m6h_view_draft`].
 pub const M6H_VIEW_KIND_DRAFT: u32 = 1;
+
+/// The first [`ShellHost::pressed`]: no place told, and no preview on the screen.
+const NO_PRESS: Pressed = Pressed { place: None, preview: OnScreen::Nothing };
+
+/// The place that `focus`, one of [`m6h_set_focus`]'s values, names.
+fn place_of(focus: u32) -> Result<Option<Place>, Failure> {
+    match focus {
+        M6H_FOCUS_PUZZLE => Ok(None),
+        M6H_FOCUS_TEXT => Ok(Some(Place::Field)),
+        M6H_FOCUS_EDITOR => Ok(Some(Place::Editor)),
+        M6H_FOCUS_VIEW => Ok(Some(Place::View)),
+        M6H_FOCUS_PANEL => Ok(Some(Place::Panel)),
+        other => Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a focus of this interface"))),
+    }
+}
+
+/// Whether a press was made in a text field, the editor's included.
+fn in_text(pressed: &Pressed) -> bool {
+    pressed.place.is_some_and(Place::takes_text)
+}
 
 /// The one view of the draft: Global.
 pub const VIEW: ViewId = ViewId(1);
@@ -429,8 +465,11 @@ pub struct ShellHost {
     pub(crate) overlay: Option<overlay::Overlay>,
     /// Brief SF2: the posted keys, the batch in flight (which holds `turns` meanwhile) and the answers to poll.
     keys: keys::Keys,
-    /// Whether a text field currently holds keyboard focus (`m6h_set_focus(M6H_FOCUS_TEXT)`).
-    text_focus: bool,
+    /// What a key pressed now is handed over with (P4-02): the place that has the focus, which outlasts a session, and
+    /// the preview that the newest confirmed frame showed. [`ShellHost::press_now`] adds whether it had its time.
+    pressed: Pressed,
+    /// Since when the frames have shown what [`ShellHost::pressed`] says.
+    seen_since: Instant,
     /// The correctness control's record, once [`m6h_close_session`] made it.
     check: String,
     /// The language runtime's process, its program path, and the kernel check proof, once [`m6h_load_runtime`] started
@@ -445,6 +484,10 @@ pub struct ShellHost {
     local_reference: Option<CommandId>,
     /// ADR-D02 B18b: the pane table, by pane index ([`m6h_set_pane`]); empty for one-view frames.
     panes: [Option<Pane>; M6H_PANES_MAX as usize],
+    /// The style slots that leave pieces out, by a slice or by hiding some ([`m6h_set_view_style`]).
+    leaving_out: [bool; STYLE_SLOTS as usize],
+    /// The views whose focus leaves out the stickers far from its pole ([`m6h_set_view_focus`]).
+    cropped: BTreeSet<ViewId>,
     /// The last frame submitted, which a held frame names.
     last_frame: M6hFrame,
     /// ADR-D02 B17: each live pick's ticket and the engine revision its frame drew.
@@ -452,7 +495,7 @@ pub struct ShellHost {
     views: view::Views,
     presented: VecDeque<M6hPresented>,
     /// The engine's pending preview the view shows ([`ShellHost::sync_preview`]).
-    shown: Option<Shown>,
+    shown: Option<Pending>,
     preview: preview::PreviewDrawing,
     /// The JSON answer of the last call of the write-check-run flow ([`m6h_answer`]).
     answer: String,
@@ -465,14 +508,6 @@ pub struct ShellHost {
 struct Awaiting {
     revision: u64,
     reason: String,
-}
-
-/// The engine's pending preview as the view shows it: the layer's preview and the engine revision of the publication
-/// base it is shown over, which a frame's preview row names as its base.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Shown {
-    pending: Pending,
-    display: u64,
 }
 
 /// One pane of the pane table: a view drawn into a rectangle of the surface, in surface pixels, with a style slot.
@@ -640,7 +675,8 @@ impl ShellHost {
             observation: observation::Observation::default(),
             overlay,
             keys: keys::Keys::default(),
-            text_focus: false,
+            pressed: NO_PRESS,
+            seen_since: Instant::now(),
             check: String::new(),
             runtime: None,
             reference: None,
@@ -648,6 +684,8 @@ impl ShellHost {
             local_visible: false,
             local_reference: None,
             panes: [None; M6H_PANES_MAX as usize],
+            leaving_out: [false; STYLE_SLOTS as usize],
+            cropped: BTreeSet::new(),
             last_frame: M6hFrame::default(),
             picks: BTreeMap::new(),
             views: view::Views::default(),
@@ -844,6 +882,7 @@ impl ShellHost {
     /// [`m6h_recover`]: brings a removed device back with the view's newest publication, then gives a head whose picture
     /// failed a new one at the next engine revision. It reads the session's head and sends no command.
     fn recover(&mut self) -> Result<(), Failure> {
+        self.unpresent();
         let device = self.host.recover().map_err(host_error);
         if device.is_ok() {
             if self.host.installed(VIEW).is_some_and(|installed| Some(installed.command) == self.reference) {
@@ -887,7 +926,9 @@ impl ShellHost {
         self.start = revision;
         self.offset = revision.saturating_sub(turns.puzzle().opened_at() + turns.presses().0);
         self.again.clear();
-        self.text_focus = false;
+        // The window's focus does not move with the session: the place stays, and the new router gets it.
+        turns.set_focus(in_text(&self.pressed));
+        self.pressed.preview = OnScreen::Nothing;
         self.turns = Some(turns);
         self.receive(opening, revision);
     }
@@ -927,7 +968,7 @@ impl ShellHost {
             self.revision = saved_revision;
         }
         self.error = saved_error;
-        self.text_focus = false;
+        self.pressed.preview = OnScreen::Nothing;
         self.keys.row = None;
         if let Some(run) = &self.views.run {
             self.host.cancel(CommandId(run.ticket));
@@ -996,6 +1037,7 @@ impl ShellHost {
     /// Brief SF2: lands the key batch in flight (waiting for it when `wait`) and applies its outcomes in press order,
     /// then delivers the presentation reports made meanwhile; false while the batch still runs.
     fn settle_keys(&mut self, wait: bool) -> Result<bool, Failure> {
+        self.check_presented();
         let back = match self.keys.land(wait) {
             Ok(back) => back,
             Err(error) => {
@@ -1009,13 +1051,50 @@ impl ShellHost {
         for outcome in done {
             self.apply_key(outcome);
         }
-        if let Some(turns) = self.turns.as_mut() {
-            for report in self.keys.reports.drain(..) {
-                let _ = turns.present(&report);
-            }
-        }
+        self.deliver_reports();
         self.sync_preview()?;
         Ok(true)
+    }
+
+    /// Keeps a presentation report for the session's layer, and what a key pressed from now on has seen on the screen: the
+    /// preview that the newest confirmed frame shows whole, or none.
+    fn report(&mut self, report: Option<LayerFrame>) {
+        let shown = report.as_ref().and_then(|frame| frame.preview.as_ref()).map(|preview| preview.id);
+        let seen = shown.map_or(OnScreen::Nothing, OnScreen::Preview);
+        if seen != self.pressed.preview {
+            (self.pressed.preview, self.seen_since) = (seen, Instant::now());
+        }
+        self.keys.reports.push(report);
+    }
+
+    /// What a key that goes down now is handed over with (P4-02). A preview that has not been shown for its time yet is
+    /// told as that, since the key can be routed later: the press counts, and the layer's own clock judges again then.
+    fn press_now(&mut self) -> Pressed {
+        self.check_presented();
+        let mut pressed = self.pressed;
+        if let OnScreen::Preview(id) = pressed.preview {
+            let settle = self.shown.as_ref().filter(|shown| shown.id == id).and_then(|shown| shown.settle);
+            if settle.is_some_and(|settle| self.seen_since.elapsed() < settle) {
+                pressed.preview = OnScreen::Settling(id);
+            }
+        }
+        pressed
+    }
+
+    /// Tells the session's layer the presentation reports that wait, in order, unless a key batch holds the session. A
+    /// frame that does not present the pending preview ends its presentation, which is no failure here.
+    fn deliver_reports(&mut self) {
+        if self.keys.flying() {
+            return;
+        }
+        let reports = std::mem::take(&mut self.keys.reports);
+        let Some(turns) = self.turns.as_mut() else { return };
+        for report in reports {
+            match report {
+                Some(frame) => _ = turns.present(&frame),
+                None => turns.presentation_unavailable(),
+            }
+        }
     }
 
     /// Brief SF2: lands the batch in flight and routes every waiting input on this thread, in order: the session then
@@ -1027,20 +1106,22 @@ impl ShellHost {
         }
         while let Some(posted) = self.keys.waiting.pop_front() {
             let ready = match &posted.input {
-                keys::Input::Down { chord, repeat, .. } => match lifecycle::before_key(self, chord, *repeat) {
-                    Ok(ready) => ready,
-                    Err((code, error)) => {
-                        self.keys.ready.push_back(keys::Answer {
-                            ticket: posted.ticket,
-                            code,
-                            error,
-                            press: M6H_PRESS_NONE,
-                            engine_revision: self.assigned,
-                            row: None,
-                        });
-                        continue;
+                keys::Input::Down { chord, repeat, pressed, .. } => {
+                    match lifecycle::before_key(self, chord, *repeat, in_text(pressed)) {
+                        Ok(ready) => ready,
+                        Err((code, error)) => {
+                            self.keys.ready.push_back(keys::Answer {
+                                ticket: posted.ticket,
+                                code,
+                                error,
+                                press: M6H_PRESS_NONE,
+                                engine_revision: self.assigned,
+                                row: None,
+                            });
+                            continue;
+                        }
                     }
-                },
+                }
                 _ => None,
             };
             let turns = self.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
@@ -1066,6 +1147,27 @@ impl ShellHost {
         self.sync_preview()
     }
 
+    /// Brief SF2: posts one key-down and writes its ticket ([`m6h_key_post`], [`m6h_key_post_as`]).
+    ///
+    /// # Safety
+    ///
+    /// `out_ticket` is null, which is refused, or writable.
+    unsafe fn post_key(&mut self, key: keys::Input, out_ticket: *mut u64) -> Result<(), Failure> {
+        if out_ticket.is_null() {
+            return Err((M6H_E_INVALID_ARGUMENT, "the ticket output is null".to_owned()));
+        }
+        if self.turns.is_none() && !self.keys.flying() {
+            return Err((M6H_E_SESSION, "no session is open".to_owned()));
+        }
+        let ticket = self.keys.post(key);
+        if self.keys.ready.is_empty() {
+            self.launch_keys()?;
+        }
+        // SAFETY: the contract.
+        unsafe { out_ticket.write(ticket) };
+        Ok(())
+    }
+
     /// Brief SF2: hands the waiting inputs and `Turns` to the key worker, unless a batch is in flight.
     fn launch_keys(&mut self) -> Result<(), Failure> {
         if self.keys.flying() || self.keys.waiting.is_empty() {
@@ -1077,6 +1179,7 @@ impl ShellHost {
         }) {
             return self.drain_keys();
         }
+        self.check_presented();
         let turns = self.turns.take().ok_or_else(|| (M6H_E_SESSION, "no session is open".to_owned()))?;
         if let Err(turns) = self.keys.launch(turns) {
             // No worker thread: route here, as the synchronous call does.
@@ -1171,9 +1274,9 @@ impl ShellHost {
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the
     /// engine's preview display row (RM.9), over the adopted publication's base, or shows none once it ended. The row
     /// names the preview by its ID, literal digest and certified effect, taken from the engine's preview object and
-    /// never from a program, and holds no primitive yet, so the frames name the preview while the view draws the
-    /// adopted state.
+    /// never from a program. The effect itself is drawn as poses in the preview panes ([`ShellHost::sync_drawing`]).
     fn sync_preview(&mut self) -> Result<(), Failure> {
+        self.check_presented();
         // Brief SF2: while a key batch holds the session, its landing syncs the preview.
         if self.keys.flying() {
             return Ok(());
@@ -1185,20 +1288,20 @@ impl ShellHost {
         // A preview is built on the layer's head; while the view still shows an older head (its adoption is pending,
         // or its build failed), the preview waits for that head's adoption.
         let want = want.filter(|_| self.assigned == self.revision);
-        if want.as_ref() == self.shown.as_ref().map(|shown| &shown.pending) {
-            return Ok(());
+        if want == self.shown {
+            return self.sync_drawing();
         }
         let base = self.publication.base.clone();
         let display = want.as_ref().map(|pending| PreviewDisplay {
             preview: PreviewId(pending.id),
-            base: base.clone(),
+            base,
             literal: pending.literal.clone(),
             effect: pending.effect.clone(),
             primitives: Vec::new(),
         });
         self.host.show_preview(VIEW, display).map_err(host_error)?;
-        self.shown = want.map(|pending| Shown { pending, display: base.state });
-        Ok(())
+        self.shown = want;
+        self.sync_drawing()
     }
 
     /// Today's one-view frame of the view (no pane set).
@@ -1227,8 +1330,18 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &[]);
+        self.preview.submitted(frame.sequence, frame.engine_revision, &[], false);
         Ok(frame)
+    }
+
+    /// The panes of the table that a frame draws, in pane order: not a hidden Local's, and no preview pane without a
+    /// current picture.
+    fn drawn_panes(&self) -> Vec<Pane> {
+        let preview = self.preview.current(self.revision, self.assigned);
+        let drawn = |pane: &Pane| {
+            (pane.view == VIEW || self.local_visible) && (pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview)
+        };
+        self.panes.iter().flatten().copied().filter(drawn).collect()
     }
 
     /// ADR-D02 B18b: the composite frame of the pane table's drawn panes (a hidden Local's are skipped), in pane order,
@@ -1237,12 +1350,7 @@ impl ShellHost {
     /// [`M6H_E_INVALID_ARGUMENT`]; a view whose publication has no resources on the device yet, [`M6H_E_UNAVAILABLE`].
     fn frame_panes(&mut self) -> Result<M6hFrame, Failure> {
         let viewport = self.host.view(VIEW).map_or((0, 0), |v| v.viewport);
-        let local_visible = self.local_visible;
-        let preview_current = self.preview.current(self.revision, self.assigned);
-        let drawn: Vec<Pane> = self.panes.iter().flatten().copied()
-            .filter(|pane| pane.view == VIEW || local_visible)
-            .filter(|pane| pane.flags & c600_render::abi::PANE_PREVIEW == 0 || preview_current)
-            .collect();
+        let drawn = self.drawn_panes();
         if drawn.iter().any(|pane| !pane.rect().inside(viewport)) {
             return Err((
                 M6H_E_INVALID_ARGUMENT,
@@ -1299,7 +1407,7 @@ impl ShellHost {
         };
         self.last_frame = frame;
         self.results.submitted(&frame);
-        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn);
+        self.preview.submitted(frame.sequence, frame.engine_revision, &drawn, self.shows_preview());
         Ok(frame)
     }
 
@@ -1345,21 +1453,12 @@ impl ShellHost {
         view == VIEW || (view == LOCAL && self.local_open)
     }
 
-    /// The command layer's report of a confirmed frame (RM.26): its stamp, and the preview its row names, with the
-    /// layer's state revision for the base when it is the preview the view shows over the base the row names.
+    /// The command layer's report of a confirmed frame (RM.26): its stamp, and the pending preview when the frame drew
+    /// its whole effect in a visible pane ([`preview`]). A frame that only names a preview shows none.
     fn layer_frame(&self, frame: &PresentedFrame) -> LayerFrame {
-        let preview = match &frame.presented {
-            Presented::NoPreview => None,
-            Presented::Previews(previews) => previews.first().map(|shown| {
-                let base = match &self.shown {
-                    Some(view) if view.pending.id == shown.preview.0 && view.display == shown.base => {
-                        view.pending.state
-                    }
-                    _ => shown.base,
-                };
-                ShownPreview { id: shown.preview.0, literal: shown.literal.clone(), base }
-            }),
-        };
+        let drawn = self.preview.whole(frame.stamp.sequence);
+        let shown = self.shown.as_ref().filter(|pending| Some(pending.id) == drawn);
+        let preview = shown.map(|p| ShownPreview { id: p.id, literal: p.literal.clone(), base: p.state });
         let s = &frame.stamp;
         let stamp = LayerStamp {
             device_epoch: s.device_epoch,
@@ -1751,8 +1850,16 @@ pub unsafe extern "C" fn m6h_set_view_focus(
                     "a view focus value is not finite or out of its range".to_owned(),
                 ));
             }
+            // The core reads the clip only with a pole.
+            let crops = focus.focus_cell != u32::MAX && focus.focus_cos > -1.0;
             let focus = (focus != Sa2ViewFocus::defaults()).then_some(focus);
-            shell.host.backend.set_view_focus(id, focus).map_err(host_error)
+            shell.host.backend.set_view_focus(id, focus).map_err(host_error)?;
+            if crops {
+                shell.cropped.insert(id);
+            } else {
+                shell.cropped.remove(&id);
+            }
+            Ok(())
         })
     }
 }
@@ -2169,7 +2276,11 @@ pub unsafe extern "C" fn m6h_set_view_style(handle: *mut ShellHost, slot: u32, s
                     "a style slot is 1..4 with values inside their ranges".to_owned(),
                 ));
             }
-            shell.host.backend.set_view_style(slot, style).map_err(host_error)
+            shell.host.backend.set_view_style(slot, style).map_err(host_error)?;
+            shell.leaving_out[slot as usize - 1] = style.is_some_and(|style| {
+                style.slice_mode != SLICE_OFF || matches!(style.dim_mode, STYLE_HIDE_MARKED | STYLE_HIDE_UNMARKED)
+            });
+            Ok(())
         })
     }
 }
@@ -2341,6 +2452,7 @@ pub unsafe extern "C" fn m6h_pump(handle: *mut ShellHost) -> i32 {
             let picture = shell.settle(deferred::Wait::Done);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.preview.told()?;
             picture
         })
     }
@@ -2369,11 +2481,16 @@ pub unsafe extern "C" fn m6h_frame(handle: *mut ShellHost, out: *mut M6hFrame) -
             let picture = shell.settle(deferred::Wait::No);
             shell.poll()?;
             shell.sync_preview()?;
+            shell.preview.told()?;
             picture?;
             // ADR-D02 B18b: with no pane set, today's one-view frame.
             let submitting = Instant::now();
             let submitted =
-                if shell.panes.iter().all(Option::is_none) { shell.frame_one() } else { shell.frame_panes() }?;
+                if shell.panes.iter().all(Option::is_none) { shell.frame_one() } else { shell.frame_panes() };
+            if submitted.is_err() {
+                shell.unpresent();
+            }
+            let submitted = submitted?;
             let after = deferred::after_submission(entered, submitting, Instant::now(), POST_SUBMIT_WAIT);
             if !out.is_null() {
                 out.write(submitted);
@@ -2431,16 +2548,16 @@ pub unsafe extern "C" fn m6h_read_presented(
             for frame in &frames {
                 shell.views.confirmed(frame.stamp.sequence);
             }
-            // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41); a
-            // frame that does not present the pending preview ends its presentation, which is no failure here.
-            let reports: Vec<LayerFrame> = frames.iter().map(|frame| shell.layer_frame(frame)).collect();
-            // Brief SF2: while a key batch holds the session, the reports wait for it, in order.
-            if shell.keys.flying() {
-                shell.keys.reports.extend(reports);
-            } else if let Some(turns) = shell.turns.as_mut() {
-                for report in shell.keys.reports.drain(..).chain(reports) {
-                    let _ = turns.present(&report);
-                }
+            // LP4-3: every confirmed frame goes to the session's layer through the shell, in order (RM.26, ONE.41);
+            // while a key batch holds the session, the reports wait for it (brief SF2).
+            shell.check_presented();
+            for frame in &frames {
+                let report = shell.layer_frame(frame);
+                shell.report(Some(report));
+            }
+            shell.deliver_reports();
+            if frames.is_empty() && shell.shown.is_some() {
+                shell.unpresent();
             }
             let n = shell.presented.len().min(capacity as usize);
             for (i, row) in shell.presented.drain(..n).enumerate() {
@@ -2795,13 +2912,11 @@ pub unsafe extern "C" fn m6h_key_down(
     unsafe {
         with_host(handle, |shell| {
             let chord = utf8(chord, chord_len, "chord")?;
+            let pressed = shell.press_now();
             shell.drain_keys()?;
-            let ready = lifecycle::before_key(shell, chord, repeat != 0)?;
-            let press = shell
-                .turns
-                .as_mut()
-                .ok_or_else(|| (M6H_E_SESSION, "no session is open".into()))?
-                .key_down(chord, repeat != 0);
+            let ready = lifecycle::before_key(shell, chord, repeat != 0, in_text(&pressed))?;
+            let turns = shell.turns.as_mut().ok_or_else(|| (M6H_E_SESSION, "no session is open".into()))?;
+            let press = turns.key_down_as(chord, repeat != 0, None, pressed);
             shell.reconcile();
             let press = if lifecycle::after_key(shell, ready)? { press.map(|_| Press::Other) } else { press };
             let press = press_code(press.map_err(|e| (M6H_E_INVALID_ARGUMENT, e))?);
@@ -2858,10 +2973,13 @@ pub unsafe extern "C" fn m6h_focus_lost(handle: *mut ShellHost) -> i32 {
 }
 
 /// Tells the session's input router what has the keyboard focus inside the window (LP4-3): [`M6H_FOCUS_TEXT`] while a
-/// text field, such as the editor's, has it, so that the field keeps the keys it takes (its typing, its editing and
-/// office chords and a key bound to a commit row, DT-M1 C4) and the global map gets the rest; [`M6H_FOCUS_PUZZLE`]
-/// otherwise. Held keys are released. Another value answers [`M6H_E_INVALID_ARGUMENT`], and no open session
-/// [`M6H_E_SESSION`].
+/// text field has it, so that the field keeps the keys it takes (its typing, its editing and office chords and a key
+/// bound to a commit row, DT-M1 C4) and the global map gets the rest; [`M6H_FOCUS_EDITOR`] while the code editor has
+/// it, which has keys of its own besides (ADR-D03.32: Ctrl+Enter previews, Ctrl+Shift+Enter commits);
+/// [`M6H_FOCUS_PANEL`] while a panel has it, whose list keeps the keys of the list class; [`M6H_FOCUS_VIEW`] or
+/// [`M6H_FOCUS_PUZZLE`] otherwise. The place goes with every key pressed after the call. Held keys are released.
+/// Another value answers [`M6H_E_INVALID_ARGUMENT`], and no open session [`M6H_E_SESSION`]. The place stays when a
+/// session ends or another opens, and with no session open it is kept for the next one all the same.
 ///
 /// # Safety
 ///
@@ -2871,13 +2989,9 @@ pub unsafe extern "C" fn m6h_set_focus(handle: *mut ShellHost, focus: u32) -> i3
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            let text = match focus {
-                M6H_FOCUS_PUZZLE => false,
-                M6H_FOCUS_TEXT => true,
-                other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a focus of this interface"))),
-            };
+            shell.pressed.place = place_of(focus)?;
+            let text = in_text(&shell.pressed);
             shell.turns()?.set_focus(text);
-            shell.text_focus = text;
             Ok(())
         })
     }
@@ -3049,7 +3163,7 @@ pub unsafe extern "C" fn m6h_finish_job(
 }
 
 /// Sets the editor's draft (LP4-3): the word of `count` letters at `letters` as a word reference
-/// (`{"recipe": [{"kind": "word", "moves": [...]}]}`), which `operation.preview`'s key (Ctrl+Enter) previews; `count`
+/// (`{"recipe": [{"kind": "word", "moves": [...]}]}`), which `operation.preview`'s key in the editor (Ctrl+Enter) previews; `count`
 /// 0 clears it. The draft is the solver's to preview: setting it previews nothing.
 ///
 /// # Safety
@@ -3588,20 +3702,108 @@ pub unsafe extern "C" fn m6h_key_post(
     // SAFETY: the contract.
     unsafe {
         with_host(handle, |shell| {
-            if out_ticket.is_null() {
-                return Err((M6H_E_INVALID_ARGUMENT, "the ticket output is null".to_owned()));
-            }
             let chord = utf8(chord, chord_len, "chord")?.to_owned();
-            if shell.turns.is_none() && !shell.keys.flying() {
-                return Err((M6H_E_SESSION, "no session is open".to_owned()));
-            }
             let arm = (arm != 0).then_some((cap, item));
-            let ticket = shell.keys.post(keys::Input::Down { chord, repeat: repeat != 0, arm });
-            if shell.keys.ready.is_empty() {
-                shell.launch_keys()?;
+            let pressed = shell.press_now();
+            shell.post_key(keys::Input::Down { chord, repeat: repeat != 0, arm, pressed }, out_ticket)
+        })
+    }
+}
+
+/// The facts of a press (P4-02), as [`m6h_press_facts`] writes them when the key goes down and [`m6h_key_post_as`]
+/// takes them when the window posts that key: all zero is a press at the puzzle with no preview on the screen.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct M6hPressFacts {
+    /// What had the keyboard focus: one of [`m6h_set_focus`]'s values.
+    pub place: u32,
+    /// [`M6H_SCREEN_NOTHING`], [`M6H_SCREEN_PREVIEW`] or [`M6H_SCREEN_SETTLING`].
+    pub screen: u32,
+    /// The ID of the preview on the screen; with [`M6H_SCREEN_NOTHING`] 0, and not read.
+    pub preview: u64,
+}
+
+const _: () = assert!(std::mem::size_of::<M6hPressFacts>() == 16);
+
+impl M6hPressFacts {
+    fn of(pressed: Pressed) -> M6hPressFacts {
+        let place = match pressed.place {
+            None => M6H_FOCUS_PUZZLE,
+            Some(Place::Field) => M6H_FOCUS_TEXT,
+            Some(Place::Editor) => M6H_FOCUS_EDITOR,
+            Some(Place::View) => M6H_FOCUS_VIEW,
+            Some(Place::Panel) => M6H_FOCUS_PANEL,
+        };
+        let (screen, preview) = match pressed.preview {
+            OnScreen::Preview(id) => (M6H_SCREEN_PREVIEW, id),
+            OnScreen::Settling(id) => (M6H_SCREEN_SETTLING, id),
+            OnScreen::Nothing | OnScreen::Untold => (M6H_SCREEN_NOTHING, 0),
+        };
+        M6hPressFacts { place, screen, preview }
+    }
+
+    fn pressed(&self) -> Result<Pressed, Failure> {
+        let preview = match self.screen {
+            M6H_SCREEN_NOTHING => OnScreen::Nothing,
+            M6H_SCREEN_PREVIEW => OnScreen::Preview(self.preview),
+            M6H_SCREEN_SETTLING => OnScreen::Settling(self.preview),
+            other => return Err((M6H_E_INVALID_ARGUMENT, format!("{other} is not a screen state of this interface"))),
+        };
+        Ok(Pressed { place: place_of(self.place)?, preview })
+    }
+}
+
+/// Writes the facts of a press made now (P4-02): the place that has the keyboard focus and the preview that the newest
+/// confirmed frame showed. The window calls it when a key goes down and posts the key with them
+/// ([`m6h_key_post_as`]), at once or once a running sweep has ended. It waits for no key and needs no open session.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using; `out_facts` is writable.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_press_facts(handle: *mut ShellHost, out_facts: *mut M6hPressFacts) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            if out_facts.is_null() {
+                return Err((M6H_E_INVALID_ARGUMENT, "the facts output is null".to_owned()));
             }
-            out_ticket.write(ticket);
+            out_facts.write(M6hPressFacts::of(shell.press_now()));
             Ok(())
+        })
+    }
+}
+
+/// [`m6h_key_post`] of a key that went down with `facts` ([`m6h_press_facts`]; P4-02), which can be older than the
+/// present ones: the key acts in the place where it was pressed, although the focus has moved since, and it commits or
+/// cancels the preview that was on the screen then, or nothing; it commits only what had been shown for its time when the
+/// key went down. A place or a screen state that is not one of this
+/// interface answers [`M6H_E_INVALID_ARGUMENT`], as null facts do, and no key is posted.
+///
+/// # Safety
+///
+/// As [`m6h_key_post`]; `facts` is null or points to a readable row.
+#[allow(clippy::too_many_arguments)]
+#[no_mangle]
+pub unsafe extern "C" fn m6h_key_post_as(
+    handle: *mut ShellHost,
+    chord: *const u8,
+    chord_len: usize,
+    repeat: u32,
+    arm: u32,
+    cap: u32,
+    item: u64,
+    facts: *const M6hPressFacts,
+    out_ticket: *mut u64,
+) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let chord = utf8(chord, chord_len, "chord")?.to_owned();
+            let facts = facts.as_ref().ok_or_else(|| (M6H_E_INVALID_ARGUMENT, "the facts are null".to_owned()))?;
+            let pressed = facts.pressed()?;
+            let arm = (arm != 0).then_some((cap, item));
+            shell.post_key(keys::Input::Down { chord, repeat: repeat != 0, arm, pressed }, out_ticket)
         })
     }
 }

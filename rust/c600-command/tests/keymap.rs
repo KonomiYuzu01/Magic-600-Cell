@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::keys::keymap::{bindable, Guard};
-use c600_command::keys::{default_specs, Arg, BindingSpec, ChordIntent, KeyMap, Layout, RoutingClass};
+use c600_command::keys::{default_specs, Arg, BindingSpec, ChordIntent, KeyMap, Layout, Place, Pressed, RoutingClass};
 use c600_command::{
     code, CommandLayer, HeadlessFrames, Kind, MemoryStore, Overlay, Receipt, Secret, Shell, Status, Table,
 };
@@ -64,12 +64,17 @@ impl Fixture {
     /// Previews, presents and commits `letters` by the shell's keys.
     fn commit(&mut self, letters: &[i64]) {
         self.shell.draft = Some(c600_command::word_draft(&word(letters)));
-        let receipt = self.press("Ctrl+Enter").unwrap();
+        let receipt = self.preview();
         let Status::Running(id) = receipt.status else { panic!("preview not admitted: {:?}", receipt.status) };
         self.layer.run_jobs();
         self.frames.present(&mut self.shell, &mut self.layer, id).unwrap();
-        let receipt = self.press("Ctrl+Shift+Enter").unwrap();
+        let receipt = self.press("Ctrl+Enter").unwrap();
         assert!(matches!(receipt.status, Status::Committed(_)), "{:?}", receipt.status);
+    }
+
+    /// The editor's preview key.
+    fn preview(&mut self) -> Receipt {
+        self.shell.press_at(&mut self.layer, "Ctrl+Enter", false, Pressed::at(Place::Editor)).unwrap().unwrap()
     }
 
     fn press(&mut self, sequence: &str) -> Result<Receipt, c600_command::Error> {
@@ -175,7 +180,7 @@ fn a_refused_binding_leaves_what_the_keys_do() {
     assert!(matches!(undone.status, Status::Committed(_)), "{:?}", undone.status);
 
     f.shell.draft = Some(c600_command::word_draft(&word(&[3])));
-    let preview = f.press("Ctrl+Enter").unwrap();
+    let preview = f.preview();
     let Status::Running(id) = preview.status else { panic!("{:?}", preview.status) };
     f.layer.run_jobs();
     f.frames.present(&mut f.shell, &mut f.layer, id).unwrap();
@@ -208,21 +213,16 @@ fn the_key_route_refuses_a_name_only_the_router_resolves() {
 /// The design's rows whose key does something else here, each `context key: design's row / this map's`, held until the
 /// change that lets them follow the design. The design is binding (ADR-D01); none of these is a decision to differ.
 ///
-/// - `Ctrl+Enter` outside the editor and `Ctrl+Shift+Enter` in it: this map's global `Ctrl+Enter` is the product's only
-///   preview key and a text field keeps a commit row's key (DT-M1 C4), so the two need rows of the text class, which the
-///   router does not read yet (`c600-input/src/router.rs`), and the LP3 oracle's key route (`c600-lp3-oracle`) presses
-///   the chords as they are.
+
 /// - `L`: `TWIST_KEYS`' third key, which the shell, the session fixtures and the LX-4 runner name.
 /// - `Q`, `W`, `E`, `R`: the draft's four grip slots; the design picks a grip by pointing.
 /// - `Escape`, `Left` and `Right` in a preview: this map has no preview context; its own keys are Ctrl+Shift+Backspace
 ///   and Alt with the arrows.
-const HELD: [&str; 11] = [
+const HELD: [&str; 9] = [
     "global W: radial.workspace / grip.select",
     "global-view R: view.reset / grip.select",
     "local-view R: view.local.configure / grip.select",
     "global-view L: view.local / operation.phase.append_twist, twist.apply",
-    "global Ctrl+Enter: operation.execute / operation.preview",
-    "editor Ctrl+Shift+Enter: operation.execute / the text field",
     "preview Escape: operation.preview.cancel / transient.close",
     "preview Left: view.preview.scrub / camera.rotate",
     "preview Right: view.preview.scrub / camera.rotate",
@@ -295,10 +295,6 @@ fn the_default_map_follows_the_design_row_by_row() {
         let mut rows = if context == "editor" { rows_of(&chord, Text) } else { Vec::new() };
         if rows.is_empty() {
             rows = rows_of(&chord, Global);
-            // DT-M1 C4: a text field keeps the key of a commit row.
-            if context == "editor" && rows == ["operation.execute"] {
-                rows = vec!["the text field".to_owned()];
-            }
         }
         if rows.contains(&command) {
             agreed += 1;
@@ -311,7 +307,7 @@ fn the_default_map_follows_the_design_row_by_row() {
     }
     assert_eq!(held, HELD, "the rows that differ from the design");
     assert_eq!(absent, ABSENT, "the design's rows without a key here");
-    assert_eq!(agreed, 7, "Escape, undo and redo of both histories, the editor's Ctrl+Enter, and J");
+    assert_eq!(agreed, 9, "Escape, undo and redo of both histories, the three commit and preview keys, and J");
 }
 
 // ----- the keys that no script changes (K2, package C2) -----

@@ -115,7 +115,7 @@ until then the parts below use the present look.
 
 | Package | What it takes from the picks |
 |---|---|
-| P2, window | The order of Esc. Single keys go to the chosen view. Dragging from the selected piece gives a reference. A drag on a cap leaves a preview |
+| P2, window, in a pull request of its own after the window half | The order of Esc. Single keys go to the chosen view. Dragging from the selected piece gives a reference. A drag on a cap leaves a preview |
 | P3, window | Closing names each thing that would be lost. Texts belong to a document and not to a window, so that a second window can edit them later |
 | P4 | Commit up to the step shown, checked again as a word of its own. The next commit takes over the picture. Undo turns back, half turns too; a jump jumps. First the outline, then the result. Refusals stand where the hand was. The view under the hand stands still. Each history entry keeps its time and its origin |
 | P5 | A number shows the pieces that it counts. A group of orbits, apart from the working orbit. Conditions "orbit" and "near a cell" and both together. The four buttons at a piece. The tile of a macro, stored, exported and imported with it |

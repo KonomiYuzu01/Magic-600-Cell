@@ -112,6 +112,11 @@ impl Store {
         self.disk.read(name)
     }
 
+    pub(crate) fn read_start(&mut self, name: &str, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        self.reads += 1;
+        self.disk.read_start(name, limit)
+    }
+
     /// Appends one record as a frame and syncs it.
     pub(crate) fn append(&mut self, payload: &[u8]) -> Result<(), Fate> {
         let bytes = journal::frame(payload);
@@ -126,6 +131,11 @@ impl Store {
                 Err(_) => Err(Fate::Unknown),
             },
         }
+    }
+
+    /// Appends to a file beside the journal, without a sync: what stands there decides nothing.
+    pub(crate) fn append_beside(&mut self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        self.disk.append(name, bytes)
     }
 
     /// Writes and syncs an object. A failure leaves the journal untouched, so the action that needed the object
