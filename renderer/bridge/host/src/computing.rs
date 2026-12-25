@@ -1,0 +1,193 @@
+//! The preview of a long word off the shell's frame thread (K2 P4, draft).
+//!
+//! The layer hands out the job of a preview whose word is longer than [`SHORT_WORD`] and no repair
+//! (`CommandLayer::take_preview_job`), and one worker thread computes it: first the preview, then its picture
+//! ([`Whole`]), which for a retained word takes the longer time. The frame thread takes in what is ready on every pump
+//! and frame ([`crate::turns::Turns::run_jobs`]) and never waits for it. The layer judges the result again and ends a job
+//! that a change outdated; this module only carries jobs and results.
+//!
+//! - The layer's own half of a job stops the worker at its next letter, or within [`Whole`]'s search. So a newer preview
+//!   waits for little, and so does the end of a session, which drops the layer first and then joins the thread.
+//! - A computation that panics, or a thread that is lost, is the ordinary failure of that preview. A picture that fails
+//!   leaves the preview without one: the next poll tells it, and what was not drawn cannot commit.
+//! - Without a thread the job is computed where it stands.
+
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use c600_command::{BuiltPreview, CommandLayer, PreviewJob, Store};
+use c600_jumble::Context as Exact;
+
+use crate::preview::effect::{Built, Whole};
+
+/// The longest word whose preview the frame thread builds itself, in the frame of its press: the longest whose whole
+/// press takes less than 4 ms with Jumble on. A single key stays under it.
+///
+/// Measured on 25 December 2026 in a release build over the fake core, while other programs ran on the computer
+/// (`the_time_of_a_preview_by_letters` in `tests/preview_commit.rs`). The smallest and the middle of 15 presses, with
+/// letters at a cap that was turned before: 3.62 and 3.88 ms for 1 letter, 4.31 and 4.49 ms for 2, 4.97 and 5.09 ms for
+/// 3, 398 and 404 ms for 500. The drawing takes 2.6 ms of each. The first letter at another cap takes 5.5 ms more, for
+/// its twists, as a turn there does; that is why no longer word is worth the wait.
+///
+/// A repair has two or three letters and stays here too, since [`crate::preview::m6h_preview_build`] answers with it.
+pub const SHORT_WORD: usize = 1;
+
+/// Where the worker is with preview number `.0`, for a test that holds it there ([`crate::ShellHost::watch_previews`]).
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewStep {
+    /// Before this letter turns.
+    Letter(u64, usize),
+    /// Before the picture is made.
+    Drawing(u64),
+    /// Before the result goes back.
+    Done(u64),
+}
+
+/// What a test does at each [`PreviewStep`], on the worker's thread.
+#[doc(hidden)]
+pub type Watch = Arc<dyn Fn(PreviewStep) + Send + Sync>;
+
+type Picture = Result<Whole, String>;
+
+/// What came of one job. A preview has no picture when nothing needs it any more.
+struct Done {
+    built: BuiltPreview,
+    picture: Option<Picture>,
+}
+
+/// Computes `job` and draws what it made.
+fn compute(exact: &Exact, job: PreviewJob, watch: Option<&Watch>) -> Done {
+    let at = |step: PreviewStep| watch.into_iter().for_each(|watch| watch(step));
+    let (id, lost) = (job.id(), job.lost("the preview's computation panicked"));
+    let run = || job.run_with(&mut |letter| at(PreviewStep::Letter(id, letter)));
+    let built = catch_unwind(AssertUnwindSafe(run)).unwrap_or(lost);
+    let draw = || {
+        let made = built.preview().map(Built::Retained).or(built.word_preview().map(Built::Word))?;
+        at(PreviewStep::Drawing(id));
+        Whole::of(exact, made, &mut || !built.abandoned()).transpose()
+    };
+    let panicked = |_| Some(Err("the preview's drawing panicked".to_owned()));
+    let picture = catch_unwind(AssertUnwindSafe(draw)).unwrap_or_else(panicked);
+    // A test's own panic here loses the thread, as nothing of the host's can.
+    at(PreviewStep::Done(id));
+    Done { built, picture }
+}
+
+type Job = (PreviewJob, Option<Watch>);
+
+struct Worker {
+    jobs: Option<Sender<Job>>,
+    done: Receiver<Done>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(exact: Arc<Exact>) -> Option<Worker> {
+        let (jobs, inbox) = channel::<Job>();
+        let (outbox, done) = channel();
+        let work = move || {
+            // A job that a newer one replaced ends at its first letter.
+            while let Ok((job, watch)) = inbox.recv() {
+                if outbox.send(compute(&exact, job, watch.as_ref())).is_err() {
+                    return;
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("c600-shell-preview".to_owned()).spawn(work).ok()?;
+        Some(Worker { jobs: Some(jobs), done, thread: Some(thread) })
+    }
+
+    /// Hands `job` to the thread, or gives it back when the thread has ended.
+    fn submit(&self, job: Job) -> Result<(), PreviewJob> {
+        match &self.jobs {
+            Some(jobs) => jobs.send(job).map_err(|error| error.0 .0),
+            None => Err(job.0),
+        }
+    }
+}
+
+impl Drop for Worker {
+    /// Ends the thread with the job it has, and waits for it.
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// The previews of one session that are computed off the frame thread. It is dropped after the session's layer, whose
+/// end stops the worker.
+#[derive(Default)]
+pub(crate) struct Computing {
+    worker: Option<Worker>,
+    /// The answer of the newest job, should its thread be lost.
+    lost: Option<BuiltPreview>,
+    /// The picture of the pending preview, by its number, until the view draws it.
+    picture: Option<(u64, Picture)>,
+    watch: Option<Watch>,
+}
+
+impl Computing {
+    /// Gives the layer everything that the worker finished, then takes the queued preview when its word is long.
+    pub(crate) fn turn<S: Store>(&mut self, layer: &mut CommandLayer<S>, exact: &Arc<Exact>) {
+        while let Some(done) = self.next() {
+            self.land(layer, done);
+        }
+        if let Some(job) = layer.take_preview_job(SHORT_WORD) {
+            if let Some(done) = self.submit(job, exact) {
+                self.land(layer, done);
+            }
+        }
+        let pending = layer.pending_preview().map(|preview| preview.id);
+        self.picture.take_if(|(id, _)| pending != Some(*id));
+    }
+
+    fn land<S: Store>(&mut self, layer: &mut CommandLayer<S>, Done { built, picture }: Done) {
+        let id = built.id();
+        if layer.finish_preview_job(built).is_some() {
+            (self.picture, self.lost) = (picture.map(|picture| (id, picture)), None);
+        }
+    }
+
+    /// The next result that is ready. A thread that ended with a job answers for it, and the next job starts another.
+    fn next(&mut self) -> Option<Done> {
+        match self.worker.as_ref()?.done.try_recv() {
+            Ok(done) => Some(done),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.worker = None;
+                self.lost.take().map(|built| Done { built, picture: None })
+            }
+        }
+    }
+
+    /// Hands `job` to the worker. Its result when there is no thread, so that it is computed here.
+    fn submit(&mut self, job: PreviewJob, exact: &Arc<Exact>) -> Option<Done> {
+        if self.worker.is_none() {
+            self.worker = Worker::start(Arc::clone(exact));
+        }
+        self.lost = Some(job.lost("the thread that computed the preview ended"));
+        let job = match &self.worker {
+            Some(worker) => worker.submit((job, self.watch.clone())).err()?,
+            None => job,
+        };
+        Some(compute(exact, job, None))
+    }
+
+    /// The picture of preview `id`, when the worker made it and nobody took it yet.
+    pub(crate) fn take_picture(&mut self, id: u64) -> Option<Picture> {
+        self.picture.take_if(|(of, _)| *of == id).map(|(_, picture)| picture)
+    }
+
+    pub(crate) fn keep_picture(&mut self, id: u64, whole: Whole) {
+        self.picture = Some((id, Ok(whole)));
+    }
+
+    pub(crate) fn watch(&mut self, watch: Watch) {
+        self.watch = Some(watch);
+    }
+}

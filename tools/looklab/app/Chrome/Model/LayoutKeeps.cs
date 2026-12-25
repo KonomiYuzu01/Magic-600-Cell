@@ -140,6 +140,16 @@ public sealed class LayoutKeeps
     public static string? SaveName(string? argument) =>
         argument != null && argument.StartsWith(SaveArgument, StringComparison.Ordinal) ? argument.Substring(SaveArgument.Length).Trim() : null;
 
+    // The names and the ids of a frame's own set of layouts, which no saved layout takes: the presets', and those of the layouts
+    // that the solver's file has beside them.
+    public sealed class TakenNames(WorkspaceSet presets, WorkspaceSet layouts) : IEnumerable<string>
+    {
+        private static IEnumerable<string> Of(WorkspaceSet set) => set.Order.Concat(set.Names.Values);
+        public bool IsPreset(string name) => Of(presets).Contains(name, StringComparer.OrdinalIgnoreCase);
+        public IEnumerator<string> GetEnumerator() => Of(layouts).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     // Why a name cannot be saved under, or null. A preset keeps its name: a saved layout never stands in for one.
     public static string? NameReason(string? name, IEnumerable<string> presets)
     {
@@ -147,7 +157,11 @@ public sealed class LayoutKeeps
         if (string.IsNullOrEmpty(name)) return NoName;
         if (name.Length > NameLength) return "a layout's name has at most " + NameLength + " characters";
         if (!name.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_')) return "a layout's name takes letters, digits, spaces, hyphens and underscores";
-        if (presets.Any(preset => string.Equals(preset, name, StringComparison.OrdinalIgnoreCase))) return name + " is a preset's name; a saved layout takes another";
+        if (presets.Any(preset => string.Equals(preset, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (presets is TakenNames taken && !taken.IsPreset(name)) return "the name " + name + " is saved already; choose another";
+            return name + " is a preset's name; a saved layout takes another";
+        }
         return null;
     }
 
@@ -166,6 +180,48 @@ public sealed class LayoutKeeps
 
     public static string SavedLine(string name, bool over) => (over ? "Saved over the layout " : "Saved as the layout ") + name;
     public bool IsSaved(string name) => saved.ContainsKey(name.Trim());
+
+    // ----- K2 C2: a saved layout in the solver's file -----
+
+    // The saved layouts that were written to the solver's file, each with its id there. While the file has it, such a layout is
+    // one of the frame's own set and has its one tab there; when the file lets it go, it is a saved layout again.
+    private readonly Dictionary<string, string> filed = new(StringComparer.OrdinalIgnoreCase);
+
+    public void KeptAs(string id, string layout) { filed[id] = layout; Safe.Raise(Changed); }
+    // The id under which `layouts` has a saved layout, or null; and the other way round.
+    public string? Filed(string id, WorkspaceSet layouts) =>
+        filed.TryGetValue(id, out string? layout) && layouts.Names.TryGetValue(layout, out string? name) && string.Equals(name, Name(id), StringComparison.OrdinalIgnoreCase) ? layout : null;
+    public string? SavedAs(string layout, WorkspaceSet layouts) => Saved.FirstOrDefault(id => Filed(id, layouts) == layout);
+    // The saved layouts that `layouts` does not have.
+    public IReadOnlyList<string> Alone(WorkspaceSet layouts) => Saved.Where(id => Filed(id, layouts) == null).ToArray();
+
+    // The id that the file would give a saved layout: the name in the letters that an id takes there (rust/c600-overlay/src/form.rs),
+    // with a number where that one is taken.
+    public static string FileId(string name, Func<string, bool> taken)
+    {
+        string id = new string(name.ToLowerInvariant().Replace(' ', '-').Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_').ToArray()).Trim('-');
+        if (id.Length == 0) id = "layout";
+        string free = id;
+        for (int number = 2; taken(free); number++) free = id + "-" + number.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return free;
+    }
+
+    // A saved layout with all that this window has of it, taken out, and put back at its place.
+    public sealed record SavedLayout(string Name, int At, string Stored, string? Working);
+    public SavedLayout? Drop(string id)
+    {
+        if (Name(id) is not { } name) return null;
+        var gone = new SavedLayout(name, names.IndexOf(name), saved[name], Working(id));
+        names.RemoveAt(gone.At); saved.Remove(name); working.Remove(id);
+        Safe.Raise(Changed);
+        return gone;
+    }
+    public void Give(SavedLayout layout)
+    {
+        names.Insert(Math.Min(layout.At, names.Count), layout.Name); saved[layout.Name] = layout.Stored;
+        if (layout.Working != null) working[UserPrefix + layout.Name] = layout.Working;
+        Safe.Raise(Changed);
+    }
 
     // ----- the user's layouts as a file (CR-D03-8: file.layout.export and file.layout.check, as file.keymap.*) -----
 

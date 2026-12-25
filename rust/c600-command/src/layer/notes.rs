@@ -179,15 +179,37 @@ impl Note {
 /// The words that this opening of the session handed out and that the solver is not known to have entered, by their
 /// literal digests ([`Preview::literal`]), the oldest first. A draft does not say where its letters come from, so a word
 /// equal to one of these is not known to be typed.
-#[derive(Default)]
-pub(super) struct Proposed(VecDeque<String>);
+#[derive(Clone, Default)]
+pub(super) struct Proposed(Arc<VecDeque<String>>);
 
 impl Proposed {
     fn add(&mut self, word: String) {
-        self.0.retain(|known| *known != word);
-        self.0.push_back(word);
-        if self.0.len() > PROPOSED {
-            self.0.pop_front();
+        let known = Arc::make_mut(&mut self.0);
+        known.retain(|known| *known != word);
+        known.push_back(word);
+        if known.len() > PROPOSED {
+            known.pop_front();
+        }
+    }
+}
+
+/// Where a draft's word came from, as admission knows it: an inline word's origin waits for the word's literal digest,
+/// which the preview's computation gives.
+pub(super) enum Entered {
+    Known(Option<Origin>),
+    Inline { caller: Caller, proposed: Proposed },
+}
+
+impl Entered {
+    /// The origin of a word of `letters` turns with the literal digest `literal`. An inline word is a run's, or the
+    /// solver's one turn or typed word. The layer does not know the origin of a word that it handed out itself before
+    /// the draft was admitted ([`Proposed`]).
+    pub(super) fn origin(self, literal: &str, letters: usize) -> Option<Origin> {
+        match self {
+            Entered::Known(origin) => origin,
+            Entered::Inline { caller: Caller::Runtime { .. }, .. } => Some(SCRIPT),
+            Entered::Inline { proposed, .. } if proposed.0.iter().any(|word| word == literal) => None,
+            Entered::Inline { .. } => Some(if letters == 1 { Origin::Turn } else { Origin::Typed }),
         }
     }
 }
@@ -266,14 +288,9 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The origin of an inline word of `letters` turns with the literal digest `literal`: a run's, or the solver's one
-    /// turn or typed word. The layer does not know it of a word that it handed out itself ([`Proposed`]).
-    pub(super) fn inline_origin(&self, caller: &Caller, literal: &str, letters: usize) -> Option<Origin> {
-        match caller {
-            Caller::Runtime { .. } => Some(SCRIPT),
-            Caller::Shell if self.ledger.proposed.0.iter().any(|word| word == literal) => None,
-            Caller::Shell => Some(if letters == 1 { Origin::Turn } else { Origin::Typed }),
-        }
+    /// An inline word that `caller` enters now.
+    pub(super) fn entered(&self, caller: &Caller) -> Entered {
+        Entered::Inline { caller: caller.clone(), proposed: self.ledger.proposed.clone() }
     }
 
     /// The origin of a word that a draft took from records, as far as they say it. A word that a run chose is a script's.

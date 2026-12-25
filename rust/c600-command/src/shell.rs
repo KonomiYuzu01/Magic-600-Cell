@@ -158,8 +158,19 @@ impl Shell {
         answer
     }
 
-    /// Why a word commit finds no preview.
-    pub fn no_preview(&self) -> Error {
+    /// The preview that a press of `row` names: the presented one, and for a cancel the one that a worker still computes,
+    /// which no frame shows yet ([`CommandLayer::computing`]).
+    pub fn named_preview<S: Store>(&self, layer: &CommandLayer<S>, row: &str) -> Result<u64, Error> {
+        let computing = layer.computing().filter(|_| row == "operation.preview.cancel").map(|(id, _)| id);
+        let named = computing.or_else(|| self.presented().map(|preview| preview.id));
+        named.ok_or_else(|| self.no_preview(layer))
+    }
+
+    /// Why a press finds no preview.
+    fn no_preview<S: Store>(&self, layer: &CommandLayer<S>) -> Error {
+        if let Err(error) = layer.none_computing() {
+            return error;
+        }
         let reason = match self.presented.is_some() && self.presented().is_none() {
             true => "the key was pressed before this preview was shown",
             false => "no presented preview",
@@ -254,7 +265,7 @@ impl Shell {
             return Err(Error::new(code::UNKNOWN_ROW, format!("no row `{row}`")));
         };
         if found.preview == PreviewRule::Required && self.presented().is_none() {
-            return Err(self.no_preview());
+            return Err(self.no_preview(layer));
         }
         let commits = found.preview == PreviewRule::Required || row == JUMBLE_WORD_ROW;
         if commits && matches!(self.seen, OnScreen::Settling(_)) {
@@ -324,10 +335,11 @@ impl Shell {
             "session.redo" => args.insert("hint".to_owned(), hint(layer.undo_hint(Direction::Redo))?),
             crate::layer::LAYOUT_UNDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Undo))?),
             crate::layer::LAYOUT_REDO_ROW => args.insert("hint".to_owned(), hint(layer.layout_hint(Direction::Redo))?),
-            "operation.execute" | JUMBLE_WORD_ROW => match &self.presented {
-                Some(p) => args.insert("preview".to_owned(), Value::Int(p.id as i64)),
-                None => return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview")),
-            },
+            "operation.execute" | JUMBLE_WORD_ROW => {
+                layer.none_computing()?;
+                let shown = self.presented.as_ref().ok_or_else(|| self.no_preview(layer))?;
+                args.insert("preview".to_owned(), Value::Int(shown.id as i64))
+            }
             _ => None,
         };
         if confirm {
@@ -425,10 +437,7 @@ impl Shell {
                 Arg::Draft => {
                     self.draft.clone().ok_or_else(|| Error::new(code::ARGUMENT_FORM, "the editor holds no draft"))?
                 }
-                Arg::PresentedPreview => match self.presented() {
-                    Some(p) => Value::Int(p.id as i64),
-                    None => return Err(self.no_preview()),
-                },
+                Arg::PresentedPreview => Value::Int(self.named_preview(layer, &binding.command)? as i64),
                 Arg::UndoHint => hint(layer.undo_hint(Direction::Undo))?,
                 Arg::RedoHint => hint(layer.undo_hint(Direction::Redo))?,
                 Arg::LayoutUndoHint => hint(layer.layout_hint(Direction::Undo))?,

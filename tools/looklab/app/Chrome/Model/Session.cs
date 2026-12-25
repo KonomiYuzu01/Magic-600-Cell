@@ -525,6 +525,9 @@ public sealed class LayoutHistory
         return true;
     }
 
+    // Ends the run of changes to one setting: the next one is a step of its own.
+    public void Close() => merged = null;
+
     public LayoutStep? Undo() => Move(-1);
     public LayoutStep? Redo() => Move(1);
     public LayoutStep? RollTo(int index) => index == Cursor ? null : Move(index - Cursor);

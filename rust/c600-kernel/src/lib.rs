@@ -992,33 +992,45 @@ impl Kernel {
 
     /// The effect of a recipe, with star nets from the star cache.
     pub fn effect(&self, recipe: &Recipe) -> Result<Effect, Error> {
+        Ok(self.effect_while(recipe, &mut || true)?.expect("nothing stops it"))
+    }
+
+    /// [`Kernel::effect`], which asks `go_on` before every letter of a word step and every star, and gives up with `None`
+    /// once it says no. The star cache is held for one star at a time, so a long word on one thread does not hold up
+    /// another thread's effect.
+    fn effect_while(&self, recipe: &Recipe, go_on: &mut dyn FnMut() -> bool) -> Result<Option<Effect>, Error> {
         self.same_model(&recipe.model_id)?;
         let mut map: Vec<i32> = (0..SLOTS as i32).collect();
         let mut scratch = Vec::new();
-        {
-            let mut stars = self.stars.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            for step in &recipe.steps {
-                match step {
-                    Step::Word(word) => {
-                        for &m in word {
-                            let (source, destination) = self.model.pairs(m);
-                            engine::apply(&mut map, source, destination, &mut scratch);
+        for step in &recipe.steps {
+            match step {
+                Step::Word(word) => {
+                    for &m in word {
+                        if !go_on() {
+                            return Ok(None);
                         }
+                        let (source, destination) = self.model.pairs(m);
+                        engine::apply(&mut map, source, destination, &mut scratch);
                     }
-                    Step::Star(star) => {
-                        let net = stars.star(&self.model, star)?;
-                        if star.sign > 0 {
-                            engine::apply(&mut map, &net.0, &net.1, &mut scratch);
-                        } else {
-                            engine::apply(&mut map, &net.1, &net.0, &mut scratch);
-                        }
+                }
+                Step::Star(star) => {
+                    if !go_on() {
+                        return Ok(None);
+                    }
+                    let mut stars = self.stars.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let net = stars.star(&self.model, star)?;
+                    drop(stars);
+                    if star.sign > 0 {
+                        engine::apply(&mut map, &net.0, &net.1, &mut scratch);
+                    } else {
+                        engine::apply(&mut map, &net.1, &net.0, &mut scratch);
                     }
                 }
             }
         }
         let (source, destination) = engine::net_from_map(&map);
         let letters = self.expansion(recipe);
-        Ok(self.effect_of(source, destination, engine::digest_ints(&letters), letters.len()))
+        Ok(Some(self.effect_of(source, destination, engine::digest_ints(&letters), letters.len())))
     }
 
     /// The effect of a recipe by replaying every letter of its expansion: the reference of the KN2.9 agreement test.
@@ -1249,25 +1261,28 @@ impl Kernel {
     /// refusal leaves `base` and every digest unchanged and still reports the effect. Another model's base, recipe
     /// or protected set is refused (KN1.4).
     pub fn derive(&self, base: &Snapshot, recipe: &Recipe, protected: &ProtectedSet) -> Result<Derivation, Error> {
-        self.derive_in(ProtectionMode::Net, base, recipe, protected)
+        Ok(self.derive_while(ProtectionMode::Net, base, recipe, protected, &mut || true)?.expect("nothing stops it"))
     }
 
     /// [`Kernel::derive`] under Strict protection: every executed literal prefix is judged, and a refusal reports the
     /// first refused prefix and its certificates (KN2.7, KN2.11).
     pub fn derive_strict(&self, base: &Snapshot, recipe: &Recipe, set: &ProtectedSet) -> Result<Derivation, Error> {
-        self.derive_in(ProtectionMode::Strict, base, recipe, set)
+        Ok(self.derive_while(ProtectionMode::Strict, base, recipe, set, &mut || true)?.expect("nothing stops it"))
     }
 
-    fn derive_in(
+    /// [`Kernel::derive`] or, in `mode` Strict, [`Kernel::derive_strict`], for a caller that may lose interest: `go_on` is
+    /// asked before every letter of a word step and every star, and once it says no the answer is `None`.
+    pub fn derive_while(
         &self,
         mode: ProtectionMode,
         base: &Snapshot,
         recipe: &Recipe,
         protected: &ProtectedSet,
-    ) -> Result<Derivation, Error> {
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Derivation>, Error> {
         self.same_model(base.model_id())?;
         self.same_set(protected)?;
-        let effect = self.effect(recipe)?;
+        let Some(effect) = self.effect_while(recipe, go_on)? else { return Ok(None) };
         let (protection, certificates) = match mode {
             ProtectionMode::Net => {
                 let certificates = self.certificates(&effect.source, &effect.destination, protected);
@@ -1275,7 +1290,7 @@ impl Kernel {
             }
             ProtectionMode::Strict => self.strict(&self.expansion(recipe), protected),
         };
-        Ok(self.conclude(base.digest(), base.labels(), effect, protection, certificates))
+        Ok(Some(self.conclude(base.digest(), base.labels(), effect, protection, certificates)))
     }
 
     /// The derivation from a judged effect: the refusal with its prefix and certificates, or the derived state.

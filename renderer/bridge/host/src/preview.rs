@@ -25,7 +25,7 @@ use crate::{
 
 pub mod effect;
 
-use effect::{At, Turning};
+use effect::{At, Turning, Whole};
 
 type PosesSet = unsafe extern "C" fn(*mut c_void, u64, *const i32, u32, *const f32, *const i32, u32, *const u8) -> i32;
 type TransformSet = unsafe extern "C" fn(*mut c_void, u64, *const f32, *const f32, f32, *const u8, u32, f32) -> i32;
@@ -479,8 +479,9 @@ impl PreviewDrawing {
     }
 
     /// Draws the layer's pending preview `id` at its end over engine revision `revision`, or sends the picture again
-    /// that a lost device or a new revision of the same state left behind.
-    fn show(&mut self, turns: &Turns, id: u64, revision: u64) -> Result<(), Failure> {
+    /// that a lost device or a new revision of the same state left behind. The picture of a long word is ready: the
+    /// worker made it.
+    fn show(&mut self, turns: &mut Turns, id: u64, revision: u64) -> Result<(), Failure> {
         if let Some(picture) = self.pending.as_mut().filter(|picture| picture.id() == id) {
             match picture {
                 Picture::Repair(repair) => repair.revision = revision,
@@ -490,12 +491,19 @@ impl PreviewDrawing {
             let step = step.min(picture.steps());
             self.draw(Some(turns), step, phase, true)?;
         } else {
+            let ready = turns.take_picture(id);
             let session = turns.session().ok_or_else(|| session("no session is open".to_owned()))?;
             let steps = session.letters().map_err(self::session)?;
-            let at = At::of(session, steps).map_err(self::session)?;
-            let moved = at.moved(session);
-            let pose = at.posed(session.exact).map_err(self::session)?;
-            self.upload(revision, &pose, &moved)?;
+            let made = || {
+                Whole::of(session.exact, session.built()?, &mut || true).map(|whole| whole.expect("nothing stops it"))
+            };
+            let whole = ready.unwrap_or_else(made).map_err(self::session)?;
+            if let Err(error) = self.upload(revision, &whole.pose, &whole.moved) {
+                // The core may take it after a lost device came back.
+                turns.keep_picture(id, whole);
+                return Err(error);
+            }
+            let Whole { at, moved, .. } = whole;
             let word = Word { id, revision, steps, moved, at, turning: None, shown_step: steps, phase: 0.0 };
             self.pending = Some(Picture::Word(word));
         }
@@ -539,7 +547,7 @@ impl ShellHost {
         if held == Some((id, revision)) && !self.preview.lost || self.preview.failed == Some(id) || self.device_lost() {
             return Ok(());
         }
-        let Some(turns) = self.turns.as_ref() else { return Ok(()) };
+        let Some(turns) = self.turns.as_mut() else { return Ok(()) };
         if let Err(error) = self.preview.show(turns, id, revision) {
             self.preview.pending = None;
             if !self.device_lost() {
@@ -655,7 +663,7 @@ pub unsafe extern "C" fn m6h_preview_build(handle: *mut ShellHost, letters: *con
             let revision = shell.revision;
             let turns = shell.turns()?;
             let mut preview = Preview::build(turns, revision, &letters).map_err(session)?;
-            let id = turns.preview_word("repair", preview.letters()).map_err(session);
+            let id = turns.preview_repair(preview.letters()).map_err(session);
             shell.reconcile();
             preview.id = id?;
             shell.preview.upload(revision, &preview.prefixes[letters.len()], &preview.moved)?;
@@ -700,8 +708,8 @@ pub unsafe extern "C" fn m6h_preview_scrub(handle: *mut ShellHost, id: u64, step
     }
 }
 
-/// Discards the pending preview, as the solver's `operation.preview.cancel`, and its drawing. Its adopted revision,
-/// journal and commit state are untouched.
+/// Discards the pending preview, and one that is still computed, as the solver's `operation.preview.cancel`, and its
+/// drawing. Its adopted revision, journal and commit state are untouched.
 ///
 /// # Safety
 /// The handle is live and exclusively owned.
@@ -816,9 +824,10 @@ pub unsafe extern "C" fn m6h_preview_prefix_moved(
                 Picture::Word(word) => {
                     let turns = shell.turns.as_ref().and_then(Turns::session);
                     let of = turns.ok_or_else(|| session("no session is open".to_owned()))?;
+                    let built = of.built().map_err(session)?;
                     let moved = match step == word.shown_step {
-                        true => word.at.moved(of),
-                        false => At::of(of, step).map_err(session)?.moved(of),
+                        true => word.at.moved(of.exact, built),
+                        false => At::of(of, step).map_err(session)?.moved(of.exact, built),
                     };
                     mask.copy_from_slice(&moved);
                     return Ok(());
@@ -890,10 +899,12 @@ pub unsafe extern "C" fn m6h_preview_report(handle: *mut ShellHost) -> i32 {
 }
 
 /// The pending preview as the command layer has it (`CommandLayer::preview_status`): `{"preview", "presented",
-/// "sequence", "interval_ms", "remaining_ms", "origin", "end"}`. `preview` is null when none is pending; `sequence` is
-/// the first confirmed frame that showed it without a break; the settle interval and what is left of it are in
-/// milliseconds; and `end` says how the last preview ended, `{"preview", "state", "code", "event"}` with the state
-/// `dropped`, `stale` or `committed`, until the next one. The read changes nothing.
+/// "sequence", "interval_ms", "remaining_ms", "origin", "end", "computing"}`. `preview` is null when none is pending;
+/// `sequence` is the first confirmed frame that showed it without a break; the settle interval and what is left of it are
+/// in milliseconds; and `end` says how the last preview ended, `{"preview", "state", "code", "event"}` with the state
+/// `dropped`, `stale` or `committed`, until the next one. `computing` is the preview of a long word that is still computed,
+/// `{"preview", "letters"}`, or null: the older preview stays on the screen until then, and none commits. The read changes
+/// nothing.
 ///
 /// # Safety
 /// The handle is live and exclusively owned.

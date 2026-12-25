@@ -1070,16 +1070,13 @@ fn audit_p8_05_06_14_polling_close_and_same_handle_reopen() {
 fn audit_p8_15_isolation_both_directions() {
     let mut run = Run::new();
     let _solve = run.open_solving("p815-solve");
-    let word = [1i32, 2i32];
+    let word = [1i32];
     run.ok(unsafe { m6h_set_draft_word(run.host, word.as_ptr(), word.len()) });
     let preview_args = json::object([(
         "draft",
         json::object([(
             "recipe",
-            Value::Array(vec![json::object([
-                ("kind", s("word")),
-                ("moves", Value::Array(vec![Value::Int(1), Value::Int(2)])),
-            ])]),
+            Value::Array(vec![json::object([("kind", s("word")), ("moves", Value::Array(vec![Value::Int(1)]))])]),
         )]),
     )]);
     let mut preview_job = 0u64;

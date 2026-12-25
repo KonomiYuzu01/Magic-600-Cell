@@ -39,6 +39,9 @@
 //! equal puzzle hashes, the head and the state revision unchanged, and advances the workspace revision and the versions
 //! it touches (KN5.20, LI.26).
 //!
+//! A preview is computed from inputs of its own ([`computing`]; K2 P4, draft), by [`CommandLayer::run_jobs`] where it
+//! stands or, for a long word, by a host's worker, which the layer never waits for.
+//!
 //! KN5's stage 3, the workspace store ([`crate::workspace`]): `workspace.set` ([`RECORD_ROW`]) writes one record, and
 //! a draft `{"record": name}` previews the letters the record holds, with the record's content digest and version in
 //! its draft digest (KN0.8), after the host's provenance reader admits the record's block (KN5.26) with the part
@@ -163,6 +166,7 @@ use crate::workspace::{
 };
 use library::MACRO_SELECT_ROW;
 
+pub mod computing;
 mod documents;
 mod earlier;
 mod filter_check;
@@ -180,6 +184,7 @@ mod playback;
 pub mod preview;
 pub mod solving;
 
+use computing::Held;
 pub use names::{
     object_copy_args, CanonicalObjectRef, CopyForm, ExpectedKind, FindResult, NameReadError, NameReason, Object,
     ResolvedObject, FIND_LIMIT, OBJECT_COPY_ROW,
@@ -483,6 +488,8 @@ enum JobKind {
     },
     /// A menu word's preview, with Jumble on ([`preview`]).
     Word(Box<WordDraft>),
+    /// A preview that the host took to compute it on a worker ([`computing`]).
+    Computing(Box<Held>),
     Program(ProgramJob),
     /// `worksheet.compare`'s job: the saved sheet and the draft record it is compared with.
     Compare {
@@ -515,7 +522,7 @@ impl Job {
     /// Whether the job builds a preview: the exclusive lane also holds `worksheet.compare`'s job, which is no preview
     /// to show, cancel or discard.
     fn previews(&self) -> bool {
-        matches!(self.kind, JobKind::Preview { .. } | JobKind::Word(_))
+        matches!(self.kind, JobKind::Preview { .. } | JobKind::Word(_) | JobKind::Computing(_))
     }
 }
 
@@ -2222,9 +2229,9 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// The live jobs in the order of their IDs (K2 P1, draft): those that wait, the program jobs the host took and has
-    /// not reported, and the live playbacks. `job.stop` ends any of them. A view runner that a newer request fenced is
-    /// settled already, so it is not live.
+    /// The live jobs in the order of their IDs (K2 P1, draft): those that wait, the preview and the program jobs the host
+    /// took and has not reported, and the live playbacks. `job.stop` ends any of them. A view runner that a newer
+    /// request fenced is settled already, so it is not live.
     pub fn live_jobs(&self) -> Vec<LiveJob> {
         let live = |id: u64, key: Key, row: &str, running: bool| {
             let request = self.receipts.get(&key).map(|record| record.request.clone()).unwrap_or_default();
@@ -2232,13 +2239,14 @@ impl<S: Store> CommandLayer<S> {
         };
         let waiting = self.jobs.iter().map(|job| {
             let row = match &job.kind {
-                JobKind::Preview { .. } | JobKind::Word(_) => "operation.preview",
+                JobKind::Preview { .. } | JobKind::Word(_) | JobKind::Computing(_) => "operation.preview",
                 JobKind::Program(program) => program.row.as_str(),
                 JobKind::Compare { .. } => WORKSHEET_COMPARE_ROW,
                 JobKind::Repair { .. } => REPAIR_LIST_ROW,
                 JobKind::Document { row, .. } => row.as_str(),
             };
-            live(job.id, (job.scope.clone(), job.command.clone()), row, false)
+            let running = matches!(job.kind, JobKind::Computing(_));
+            live(job.id, (job.scope.clone(), job.command.clone()), row, running)
         });
         let running = self
             .running
@@ -2533,6 +2541,7 @@ impl<S: Store> CommandLayer<S> {
             return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, "Jumble is on under another twist menu"));
         }
         self.twists = Some(Twists { context, menu });
+        self.end_outdated();
         self.filter_context_changed();
         Ok(())
     }
@@ -2748,6 +2757,9 @@ impl<S: Store> CommandLayer<S> {
                 Binding::Static(args) => self.binding(kernel, args)?,
                 Binding::Computed => self.gates(kernel)?,
             }
+            if kernel.lane == Lane::Exclusive {
+                self.exclusive_free_for_runs()?;
+            }
             // A run previews a retained word only.
             if kernel.id == "operation.preview" {
                 self.retained_mode()?;
@@ -2784,6 +2796,7 @@ impl<S: Store> CommandLayer<S> {
                     return Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight"));
                 }
                 self.retained_mode()?;
+                self.none_computing()?;
                 let Some(p) = self.preview().filter(|p| p.state == PreviewState::Presented) else {
                     return Err(Error::new(code::NO_FRESH_PREVIEW, "no presented preview"));
                 };
@@ -2950,11 +2963,29 @@ impl<S: Store> CommandLayer<S> {
         row.id == "operation.preview" || !matches!(row.kind, Kind::Query | Kind::View)
     }
 
+    /// Whether the exclusive lane takes a job of the solver's. A preview that a worker computes holds it against runs
+    /// alone: the solver's next preview takes its place, and their other jobs run beside it ([`computing`]).
     fn exclusive_free(&self) -> Result<(), Error> {
-        if self.jobs.iter().any(|job| job.lane == Lane::Exclusive) {
-            return Err(Error::new(code::LANE_FULL, "the exclusive lane holds a job"));
+        let holds = |job: &Job| job.lane == Lane::Exclusive && !matches!(job.kind, JobKind::Computing(_));
+        match self.jobs.iter().any(holds) {
+            true => Err(Error::new(code::LANE_FULL, "the exclusive lane holds a job")),
+            false => Ok(()),
         }
-        Ok(())
+    }
+
+    fn exclusive_free_for_runs(&self) -> Result<(), Error> {
+        self.exclusive_free()?;
+        match self.computing() {
+            Some(_) => Err(Error::new(code::LANE_FULL, "the exclusive lane holds a preview that is still computed")),
+            None => Ok(()),
+        }
+    }
+
+    fn exclusive_free_for(&self, caller: &Caller) -> Result<(), Error> {
+        match caller {
+            Caller::Shell => self.exclusive_free(),
+            Caller::Runtime { .. } => self.exclusive_free_for_runs(),
+        }
     }
 
     fn program_free(&self) -> Result<(), Error> {
@@ -3358,10 +3389,7 @@ impl<S: Store> CommandLayer<S> {
         let prepared = matches!(caller, Caller::Runtime { .. });
         let only = |key: &str| draft.get(key).filter(|_| draft.as_object().is_some_and(|o| o.len() == 1));
         let (recipe, drafted) = if let Some(recipe) = only("recipe") {
-            let recipe = self.kernel.recipe(recipe)?;
-            let letters: Vec<i64> = self.kernel.letters(&recipe)?.into_iter().map(i64::from).collect();
-            let literal = crate::macros::literal_digest(Alphabet::Full, &letters);
-            let origin = self.inline_origin(caller, &literal, letters.len());
+            let (recipe, origin) = (self.kernel.recipe(recipe)?, self.entered(caller));
             (recipe, Drafted { digest: digest(draft), resolved: None, origin, whole: None, prepared })
         } else if let Some(name) = only("record").and_then(Value::as_str) {
             let (recipe, resolved) = if name == solving::DRAFT {
@@ -3370,7 +3398,7 @@ impl<S: Store> CommandLayer<S> {
                 let resolved = self.resolve_record(draft, name)?;
                 (self.kernel.word(&resolved.letters)?, resolved)
             };
-            let origin = self.record_origin(caller, &resolved);
+            let origin = notes::Entered::Known(self.record_origin(caller, &resolved));
             (recipe, Drafted { digest: resolved.digest(), resolved: Some(resolved), origin, whole: None, prepared })
         } else {
             return refused(code::ARGUMENT_FORM, "a draft is `{\"recipe\": [...]}` or `{\"record\": name}`");
@@ -3378,16 +3406,18 @@ impl<S: Store> CommandLayer<S> {
         self.preview_job(caller, invocation, JobKind::Preview { recipe, drafted, caller: caller.clone() })
     }
 
-    /// Queues a preview's job on the exclusive lane.
+    /// Queues a preview's job on the exclusive lane. The solver's preview takes the place of one that a worker still
+    /// computes ([`computing`]).
     fn preview_job(
         &mut self,
         caller: &Caller,
         invocation: &Invocation,
         kind: JobKind,
     ) -> Result<(Option<u64>, Status), Error> {
-        self.exclusive_free()?;
+        self.exclusive_free_for(caller)?;
         let id = self.next_job();
         let (command, scope) = (invocation.command.clone(), caller.scope());
+        self.end_computing(CancelReason::Superseded(command.clone()));
         self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind });
         self.generation += 1;
         Ok((Some(id), Status::Running(id)))
@@ -3561,20 +3591,17 @@ impl<S: Store> CommandLayer<S> {
         }
     }
 
-    /// Runs every queued preview job at the current revision, in order. Program jobs wait for their host.
+    /// Runs every queued preview job at the current revision, in order. Program jobs wait for their host, and a preview
+    /// that the host took ([`CommandLayer::take_preview_job`]) for its worker.
     pub fn run_jobs(&mut self) -> usize {
         self.reconcile_documents();
         let mut ran = 0;
         let mut keep = VecDeque::new();
         while let Some(job) = self.jobs.pop_front() {
             match job.kind {
-                JobKind::Program(_) => keep.push_back(job),
-                JobKind::Preview { recipe, drafted, caller } => {
-                    self.build_preview(job.id, &job.command, recipe, drafted, caller);
-                    ran += 1;
-                }
-                JobKind::Word(draft) => {
-                    self.build_word(job.id, &(job.scope, job.command), *draft);
+                JobKind::Program(_) | JobKind::Computing(_) => keep.push_back(job),
+                JobKind::Preview { .. } | JobKind::Word(_) => {
+                    self.build_preview(job);
                     ran += 1;
                 }
                 JobKind::Compare { sheet, draft } => {
@@ -3595,57 +3622,6 @@ impl<S: Store> CommandLayer<S> {
         // A playback's user step may be a preview job that just settled (EV4.20).
         self.reconcile_children();
         ran + self.run_plays()
-    }
-
-    fn build_preview(&mut self, id: u64, command: &str, recipe: Recipe, drafted: Drafted, caller: Caller) {
-        let key = (caller.scope(), command.to_owned());
-        // A run's preview is checked again when it builds: the run may have ended, or a recording's run may find a
-        // preview pending that was not when its job was admitted.
-        if let Caller::Runtime { run } = &caller {
-            if let Err(error) = self.run_may_preview(run) {
-                self.settle(&key, Status::Failed(error));
-                self.generation += 1;
-                return;
-            }
-        }
-        let base = self.current.clone();
-        let status = match self.derive(&base, &recipe, &self.protected) {
-            Err(error) => Status::Failed(kernel_error(error)),
-            Ok(derivation) => {
-                let (end, effect, protection) = match derivation {
-                    Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
-                    Derivation::Refused(r) => (None, r.effect, r.protection),
-                };
-                let Drafted { digest: draft, resolved, origin, whole, prepared } = drafted;
-                let preview = Preview {
-                    head: PreviewHead {
-                        id,
-                        command: command.to_owned(),
-                        caller,
-                        prepared,
-                        deps: self.deps(&draft),
-                        literal: effect.expansion_sha256.clone(),
-                        state: PreviewState::Ready,
-                        replaced: self.replacing(),
-                        source: self.source_of(resolved.as_ref()).or(whole),
-                        origin,
-                    },
-                    resolved,
-                    base,
-                    end,
-                    recipe,
-                    effect,
-                    protection,
-                    protected: self.protected.orbits().to_vec(),
-                };
-                let result = ResultRef { job: Some(id), digest: digest(&preview.summary()) };
-                self.hold(Slot::Retained(Box::new(preview)));
-                let revision = self.revision.clone();
-                Status::Completed(Completion { kind: CompletionKind::PreviewReady, revision, result: Some(result) })
-            }
-        };
-        self.settle(&key, status);
-        self.generation += 1;
     }
 
     /// Settles a transient receipt. A durable record is never overwritten.
@@ -3692,8 +3668,8 @@ impl<S: Store> CommandLayer<S> {
         }
         if let Some(position) = self.jobs.iter().position(|job| job.id == id && job.previews()) {
             let job = self.jobs.remove(position).expect("the position is in range");
+            self.note_end(&job, PreviewState::Cancelled);
             self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ByUser));
-            self.history.insert(id, PreviewState::Cancelled);
             if solver {
                 self.last_seen = None;
             }
@@ -3768,6 +3744,7 @@ impl<S: Store> CommandLayer<S> {
         // ADR-D01.9's settle interval ignores the press before its token is spent. It is not a gate: it ends with the
         // clock, not with an action that advances the generation (LI.21), so availability keeps the key on and a press
         // inside the interval is ignored.
+        self.none_computing()?;
         if let Some(p) = self.slot.as_ref().filter(|p| p.id == id && Self::settles(p)) {
             self.settled(p)?;
         }
@@ -4179,8 +4156,9 @@ impl<S: Store> CommandLayer<S> {
         self.lost.remove(&key);
         let record = Record { request: transaction.request.clone(), receipt: receipt.clone(), durable: true };
         self.receipts.insert(key, record);
-        if moved {
-            self.end_revision(preview);
+        match moved {
+            true => self.end_revision(preview),
+            false => self.end_outdated(),
         }
         self.generation += 1;
         (receipt, step)
@@ -4220,7 +4198,7 @@ impl<S: Store> CommandLayer<S> {
                 continue;
             }
             if job.previews() {
-                self.history.insert(job.id, PreviewState::Discarded);
+                self.note_end(&job, PreviewState::Discarded);
             }
             self.drop_pending_filter_job(job.id);
             self.settle(&(job.scope, job.command), Status::Cancelled(CancelReason::ReplacedRevision));
@@ -5659,7 +5637,7 @@ impl<S: Store> CommandLayer<S> {
                 return refused(code::NOT_GRANTED, detail);
             }
         }
-        self.exclusive_free()?;
+        self.exclusive_free_for(caller)?;
         let id = self.next_job();
         let (command, scope) = (invocation.command.clone(), caller.scope());
         self.jobs.push_back(Job { id, command, scope, lane: Lane::Exclusive, kind: JobKind::Repair { cap } });
@@ -6187,7 +6165,9 @@ impl<S: Store> CommandLayer<S> {
         if self.jumbled.is_none() {
             return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
         }
-        // As `operation.execute`: a press inside the settle interval leaves its token unspent.
+        // As `operation.execute`: a press while a preview is computed or inside the settle interval leaves its token
+        // unspent.
+        self.none_computing()?;
         if let Some(p) = self.slot.as_ref().filter(|p| p.id == id && Self::settles(p)) {
             self.settled(p)?;
         }

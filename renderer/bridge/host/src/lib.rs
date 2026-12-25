@@ -118,6 +118,7 @@ pub use c600_render_ffi::CoreFunctions;
 use c600_render_ffi::DllCore;
 
 pub mod charts;
+pub mod computing;
 mod deferred;
 pub mod fixture;
 mod grip;
@@ -1270,6 +1271,13 @@ impl ShellHost {
         self.host.pump();
         self.settle_views();
         Refusal::optional(research::pump(&mut self.research)).map(|_| ()).map_err(refused)
+    }
+
+    /// Calls `watch` at every step of the worker that computes the open session's long previews ([`computing`]), so that
+    /// a test can hold it there.
+    #[doc(hidden)]
+    pub fn watch_previews(&mut self, watch: computing::Watch) {
+        self.turns.as_mut().expect("an open session").watch_previews(watch);
     }
 
     /// Builds the word previews the session's layer queued, and shows its fresh pending preview in the view as the
