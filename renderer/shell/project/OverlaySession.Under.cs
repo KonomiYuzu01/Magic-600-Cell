@@ -36,30 +36,33 @@ public sealed partial class OverlaySession
 
     private string? Across(string way, UserEvent? asked, string args)
     {
-        int session = _session;
         // A step of the window's that an earlier session's change came with has no file any more.
         JsonObject? Wanted() => way == UndoRow ? _marks[_mark].To : Beyond(way) is { } next ? _marks.GetValueOrDefault(next)?.From : null;
         bool Over() => asked != null && _crossing == null && Waiting == null && _file != null && Wanted() is { } wanted && !JsonNode.DeepEquals(wanted, _file);
         if (Over()) Follow(null, again: false);
-        if (session != _session) return SessionRows.OtherSession;
-        if (!Over()) return _window!.Send(way, args, asked).Why;
+        if (!Over()) return Send(way, args, asked).Why;
         JsonObject wants = Wanted()!; SortedDictionary<string, string> had = Entries(_file), left = Entries(wants);
-        if (Write((JsonObject)wants.DeepClone()) is { Laid: null, Why: var refused }) return refused;
         string[] places = had.Keys.Union(left.Keys).Where(place => had.GetValueOrDefault(place) != left.GetValueOrDefault(place)).ToArray();
         IReadOnlyDictionary<string, string?> At(SortedDictionary<string, string> file) => places.ToDictionary(place => place, place => file.GetValueOrDefault(place), StringComparer.Ordinal);
-        var crossing = _crossing = new Crossing(way, At(had), At(left));
-        foreach (var (place, value) in crossing.Kept) _aside[place] = value;
+        var crossing = new Crossing(way, At(had), At(left));
+        // What was kept is out of the file with this write: it stands in the window alone.
+        if (Write((JsonObject)wants.DeepClone(), _ =>
+            {
+                _crossing = crossing;
+                foreach (var (place, value) in crossing.Kept) _aside[place] = value;
+                crossing.Changes = Own().Where(change => !change.Kept && change.Covers.Any(crossing.Kept.ContainsKey)).ToArray();
+            }) is { Laid: null, Why: var refused }) return refused;
         Follow(null, again: false);
-        crossing.Changes = Own().Where(change => !change.Kept && change.Covers.Any(crossing.Kept.ContainsKey)).ToArray();
-        // The step is the earlier session's: it is not sent to the next one.
-        if (session != _session) return OwnChanges.NotKeptLine(crossing.Changes, SessionRows.OtherSession);
-        SentCall sent = _window!.Send(way, args, asked);
-        // Another session came meanwhile, and said so.
-        if (_crossing != crossing) return null;
+        SentCall sent = Send(way, args, asked);
         crossing.Job = sent.Job;
         return sent.State == SentState.Running ? OwnChanges.NotKeptLine(crossing.Changes, StillRuns(crossing))
             : sent.State == SentState.NotSent ? Crossed(true, sent.Why).Why : Crossed(Known(crossing.Receipt), null).Why;
     }
+
+    // Of what a step had set aside, the changes that the file does not have again.
+    private OwnChange[] Unkept() => (_crossing ?? _left) is { } crossing ? Of(crossing, Held(crossing)) : Array.Empty<OwnChange>();
+    private string[] Held(Crossing crossing) => crossing.Kept.Keys.Where(_aside.ContainsKey).ToArray();
+    private static OwnChange[] Of(Crossing crossing, string[] places) => crossing.Changes.Where(change => change.Covers.Any(places.Contains)).ToArray();
 
     private static bool Known(CommandReceipt? receipt) => receipt is { Outcome: not CommandOutcome.Unknown };
     private string StillRuns(Crossing crossing) => _registry!.Commands[crossing.Way].Label + " is still running";
@@ -70,33 +73,29 @@ public sealed partial class OverlaySession
     private (string? Why, OwnChange[] Kept) Crossed(bool known, string? refused)
     {
         Crossing crossing = _crossing!; string? late = null; string[] written = Array.Empty<string>();
-        string[] Held() => crossing.Kept.Keys.Where(_aside.ContainsKey).ToArray();
-        OwnChange[] Of(string[] places) => crossing.Changes.Where(change => change.Covers.Any(places.Contains)).ToArray();
-        int session = _session;
-        if (known) { Follow(null, again: false); known = session == _session; }
-        if (known && Held() is { Length: > 0 } held && (late = _file == null ? UnreadableLine : Waiting is { } waits ? WaitingLine(waits, null) : null) == null)
+        if (known) Follow(null, again: false);
+        if (known && Held(crossing) is { Length: > 0 } held && (late = _file == null ? UnreadableLine : Waiting is { } waits ? WaitingLine(waits, null) : null) == null)
         {
             // The host says that the file is as the session's last change left it, or the place is still as the first write left it.
             SortedDictionary<string, string> file = Entries(_file); bool whole = InFile(_word);
-            string[] ours = held.Where(place => whole || file.GetValueOrDefault(place) == crossing.Left[place]).ToArray(); OverlayLaid? laid = null;
+            string[] ours = held.Where(place => whole || file.GetValueOrDefault(place) == crossing.Left[place]).ToArray();
             if (ours.Length > 0)
             {
                 var again = (JsonObject)_file!.DeepClone();
                 foreach (string place in ours) Put(again, place, crossing.Kept[place]);
-                (laid, late) = Write(again);
-            }
-            if (laid != null)
-            {
-                foreach (string place in written = ours) _aside.Remove(place);
-                _window!.Tracker.Record();
-                StandOver();
+                (_, late) = Write(again, _ =>
+                {
+                    foreach (string place in written = ours) _aside.Remove(place);
+                    _window!.Tracker.Record();
+                    StandOver();
+                });
             }
             if (ours.Length < held.Length) late ??= OwnChanges.Theirs;
         }
         _crossing = null;
         Follow(null, again: false);
-        OwnChange[] lost = Of(Held());
-        return (lost.Length == 0 ? refused ?? late : OwnChanges.NotKeptLine(lost, refused ?? late), Of(written).Except(lost).ToArray());
+        OwnChange[] lost = Of(crossing, Held(crossing));
+        return (lost.Length == 0 ? refused ?? late : OwnChanges.NotKeptLine(lost, refused ?? late), Of(crossing, written).Except(lost).ToArray());
     }
 
     // A receipt while a step is on its way: before the step's number is known it can only be its own, and later the number says.
@@ -113,7 +112,7 @@ public sealed partial class OverlaySession
     private void JobsChanged()
     {
         if (_crossing is not { Job: { } job } || Runs(job)) return;
-        if (Crossed(false, null).Why is { } why) _window!.Say(why, true);
+        Within(() => { if (Crossed(false, null).Why is { } why) _window!.Say(why, true); });
     }
 
     private bool Runs(ulong job) => _window!.Feed.Jobs.Live.Any(live => live.Owner == "session" && live.Job == job);
@@ -163,7 +162,7 @@ public sealed partial class OverlaySession
             "theme" => laid.Look.GetValueOrDefault(place["theme.".Length..]), "layouts" => LayoutOf(laid.Layouts, place["layouts.".Length..]),
             "keymap" => laid.ToolKeys.GetValueOrDefault(place["keymap.".Length..]) ?? KeyOf(laid.Keys, place), _ => null,
         };
-        if (_crossing == null) foreach (string place in _aside.Keys.Where(place => At(InForce!, place) != At(next, place)).ToArray()) _aside.Remove(place);
+        if (_crossing == null) foreach (string place in _aside.Keys.Where(place => At(_laid!, place) != At(next, place)).ToArray()) _aside.Remove(place);
     }
     // What the file has again is no longer aside.
     private void Settled()

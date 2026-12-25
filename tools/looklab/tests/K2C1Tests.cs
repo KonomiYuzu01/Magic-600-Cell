@@ -67,6 +67,11 @@ internal static partial class Program
         ("K2C2ARunningUndoEndsWithItsSession", K2C2ARunningUndoEndsWithItsSession),
         ("K2C2ReceiptsAtASwitchAreNoSteps", K2C2ReceiptsAtASwitchAreNoSteps),
         ("K2C2AnotherSessionOnTheWayOfACall", K2C2AnotherSessionOnTheWayOfACall),
+        ("K2C2AnOperationEndsWithItsSession", K2C2AnOperationEndsWithItsSession),
+        ("K2C2AnOperationMeetsMoreThanOneSwitch", K2C2AnOperationMeetsMoreThanOneSwitch),
+        ("K2C2EveryWayToTheHostIsBound", K2C2EveryWayToTheHostIsBound),
+        ("K2C2TheNextSessionsLayoutIsConfirmed", K2C2TheNextSessionsLayoutIsConfirmed),
+        ("K2C2TheNextSessionHasToolsOfItsOwn", K2C2TheNextSessionHasToolsOfItsOwn),
         ("K2C2TheCloseNamesWhatIsNotKept", K2C2TheCloseNamesWhatIsNotKept),
         ("K2C2KeptFileMeetsTheRealParser", K2C2KeptFileMeetsTheRealParser),
         ("K2C2DraggedLayoutIsOneLine", K2C2DraggedLayoutIsOneLine),
@@ -179,11 +184,13 @@ internal static partial class Program
         private WorkspaceSet? layouts;
         // c600_overlay::lay: the kinds of the rows, and the keys that no entry of a file gets, each with the row that keeps it.
         private readonly Dictionary<string, string> kinds = new(), keepers = new();
+        /// <summary>The rows of tools that the open session does not have.</summary>
+        public readonly HashSet<string> Gone = new();
         private static bool KeepsKeys(string row) => row is "command.find" or "settings.show";
         private (string Code, string Message)? Refused(JsonObject bound)
         {
             string key = (string)bound["key"]!, row = (string)bound["command"]!;
-            return keepers.TryGetValue(key, out string? keeper) ? ("kept-key", key + " stays with " + keeper) : kinds.GetValueOrDefault(row) == "commit" ? ("commit-row", row + " commits, so it keeps its shipped keys")
+            return Gone.Contains(row) ? ("unknown-row", "there is no row " + row) : keepers.TryGetValue(key, out string? keeper) ? ("kept-key", key + " stays with " + keeper) : kinds.GetValueOrDefault(row) == "commit" ? ("commit-row", row + " commits, so it keeps its shipped keys")
                 : KeepsKeys(row) ? ("kept-row", row + " keeps its shipped keys") : null;
         }
         private JsonArray LeftOut(K2C1Custom of)
@@ -224,7 +231,36 @@ internal static partial class Program
         }
 
         int IOverlayHost.Open(string folder, bool safeMode) { Calls.Add(safeMode ? "open safe" : "open"); (Folder, Safe) = (folder, Safe || safeMode); return Tell("open", () => Standing(null, false)); }
-        int IOverlayHost.State() => Ends(() => { Calls.Add("state"); return Tell("state", () => Standing(Settle()?.Message, true)); });
+        int IOverlayHost.State() => Passes(() => Ends(() => { Calls.Add("state"); return Tell("state", () => { string? fault = Settle()?.Message; Middle(); return Standing(fault, true); }); }), true);
+        /// <summary>The window's ways to this host, counted: at number <see cref="Place"/> another session comes with a key. The host
+        /// ends the keys before a call acts, and once more before it answers (overlay.rs, commit_with_hook and settle), so it comes
+        /// before the call acts (<see cref="Side"/> 0), when it has acted and has still to answer (1), or after the answer (2). The
+        /// window goes over to it before it reads the answer, and <see cref="Since"/> are the calls after that.</summary>
+        public int Passed, Place, Side;
+        public Action? Comes, Over;
+        public int Since = -1;
+        public int Openings { get; private set; }
+        private Action? middle;
+        private void Middle() { Action? comes = middle; middle = null; comes?.Invoke(); }
+        public T Passes<T>(Func<T> call, bool acts = false)
+        {
+            if (++Passed != Place) return call();
+            if (Side == 0) Comes!(); else if (Side == 1 && acts) middle = Comes;
+            T code = call();
+            if (Side == 2 || Side == 1 && !acts) Comes!(); else Middle();
+            var told = (answer, error); Over!(); (answer, error) = told; Since = Calls.Count;
+            return code;
+        }
+        /// <summary>The session as it is now, to come back to: it is opened again then.</summary>
+        public Action Leaves()
+        {
+            var was = (Steps: Steps.ToArray(), Before: before.ToArray(), At, start, goal, Owed, owedWith, way);
+            return () =>
+            {
+                Another(null, null, false); Steps.Clear(); Steps.AddRange(was.Steps); foreach (var (at, had) in was.Before) before[at] = had;
+                (At, start, goal, Owed, owedWith, way) = (was.At, was.start, was.goal, was.Owed, was.owedWith, was.way);
+            };
+        }
         /// <summary>Another session comes with a key that ends in a call, <see cref="InCall"/> calls from now. The answer is about that
         /// one, and the window has gone over to it before it reads the answer (ShellAdapters.Overlay, NativeHost).</summary>
         public int InCall;
@@ -236,7 +272,7 @@ internal static partial class Program
         }
 
         // m6h_overlay_shown: exactly the two fields; a token that is not the delivery's confirms nothing.
-        public int Shown(string confirmation) => Ends(() => Confirmed(confirmation));
+        public int Shown(string confirmation) => Passes(() => Ends(() => Confirmed(confirmation)), true);
         private int Confirmed(string confirmation)
         {
             Calls.Add("shown " + confirmation); BeforeShown?.Invoke(); BeforeShown = null;
@@ -248,7 +284,7 @@ internal static partial class Program
                 if (Refuses.TryGetValue("shown", out string? why)) return Fail("cannot confirm this layout: " + why);
                 (Owed, token) = (null, null);
             }
-            return Tell("shown", () => Standing(fault, true));
+            Middle(); return Tell("shown", () => Standing(fault, true));
         }
 
         int IOverlayHost.Lay(string product)
@@ -273,12 +309,12 @@ internal static partial class Program
         // What the host found: no file until one was written, and "set-aside" stands until then too.
         private string found;
 
-        int IOverlayHost.Preview(string request, out ulong id) { ulong given = 0; int code = Ends(() => Prepared(request, out given)); id = given; return code; }
+        int IOverlayHost.Preview(string request, out ulong id) { ulong given = 0; int code = Passes(() => Ends(() => Prepared(request, out given)), true); id = given; return code; }
         private int Prepared(string request, out ulong id)
         {
             Calls.Add("preview"); (Request, id) = (request, 0); BeforePreview?.Invoke(); BeforePreview = null;
             if (Settle() is { } fault) return Fail(fault.Message);
-            if (Unreadable != null) return Fail(Unreadable);
+            Middle(); if (Unreadable != null) return Fail(Unreadable);
             JsonObject asked = JsonNode.Parse(request)!.AsObject(); K2C1Custom after; string how, layout = ""; bool shows;
             if (asked.ContainsKey("customisation")) return Fail(NoRun);
             if (asked.ContainsKey("run"))
@@ -313,7 +349,7 @@ internal static partial class Program
             return code;
         }
 
-        int IOverlayHost.Commit(ulong id) { int code = Ends(() => Commits(id)); AfterCommit?.Invoke(); return code; }
+        int IOverlayHost.Commit(ulong id) { int code = Passes(() => Ends(() => Commits(id)), true); AfterCommit?.Invoke(); return code; }
         private int Commits(ulong id)
         {
             Calls.Add("commit " + id); BeforeCommit?.Invoke(); BeforeCommit = null;
@@ -338,7 +374,7 @@ internal static partial class Program
             if (WriteFails != null && it.After.Text != File.Text) return it.Way == "file" ? Failed("not-written", false, "no", WriteFails) : Failed("not-written", false, "pending", "the step is in this session's history: " + WriteFails);
             if (it.Way == "file" || it.After.Text != File.Text) found = "used";
             (File, unseen) = (it.After, it.Way == "file" ? unseen ?? "again" : "live");
-            string? word = Recorded().Word;
+            Middle(); string? word = Recorded().Word;
             return CommitFails is { } late ? Failed(late.Code, true, late.Recorded) : Tell("commit", () => Take(ref word)!);
         }
 
@@ -458,7 +494,12 @@ internal static partial class Program
         void ISessionHost.SettleKeys() { Action? key = KeyOnItsWay; KeyOnItsWay = null; key?.Invoke(); }
         (bool Taken, bool Ended, string? Why) ISessionHost.Cancel(SessionJob job) => (false, false, null);
         string? ISessionHost.Recover() => null;
+        // Shell.Results.cs ends the keys first: a row that was meant for another opening is not sent.
         (bool Taken, ulong Job, string? Why) ISessionHost.Invoke(string row, string args)
+        {
+            int opened = Openings; return Passes(() => Openings != opened ? (false, 0ul, SessionRows.OtherSession) : Takes(row, args));
+        }
+        private (bool Taken, ulong Job, string? Why) Takes(string row, string args)
         {
             Calls.Add(row); int by = row == OverlaySession.UndoRow ? -1 : 1;
             Equal(args, "{\"hint\":" + Hint(At + by) + "}", "a step of the session's history does not go with the session's hint");
@@ -500,7 +541,7 @@ internal static partial class Program
         /// <paramref name="from"/> to <paramref name="to"/>, which its solver may have taken back.</summary>
         public void Another(K2C1Custom? from, K2C1Custom? to, bool undone)
         {
-            Steps.Clear(); before.Clear(); Steps.Add(from ?? new K2C1Custom('0')); (At, start, goal, Owed, owedWith, StepRuns) = (0, Steps[0], Steps[0], null, null, 0);
+            Openings++; Steps.Clear(); before.Clear(); Steps.Add(from ?? new K2C1Custom('0')); (At, start, goal, Owed, owedWith, StepRuns) = (0, Steps[0], Steps[0], null, null, 0);
             if (to != null) { Steps.Add(to); before[1] = Steps[0]; (At, start, goal, way) = undone ? (0, to, Steps[0], "undo") : (1, Steps[0], to, "change"); }
             // What the window was not told yet of the file, the next answer still tells.
             string? untold = unseen == null ? null : "again"; Reopened(); unseen = untold; Selects();
@@ -621,8 +662,8 @@ internal static partial class Program
         // ShellChrome.TakeLaidKeys: the key set in use lies over the laid keys.
         public void TakeKeys(Keymap taken) { string inUse = sets.Name; sets = over(taken); keys = sets.Choose(inUse); }
         public void TakeLook(string stored) => Look.Restore(stored);
-        public void SettleKeys() => ((ISessionHost)Host).SettleKeys();
-        public void TakeReceipts() => Host.Read();
+        public void SettleKeys() => Host.Passes(() => { ((ISessionHost)Host).SettleKeys(); return 0; });
+        public void TakeReceipts() => Host.Passes(() => { Host.Read(); return 0; });
         public SentCall Send(string row, string args, UserEvent? asked) => gate.Send(row, args, asked);
         public void Say(string text, bool warns) => Said.Add((text, warns));
         public void Unsay() { if (LayoutPreviews.IsApplied(Notice)) Said.Add(("", false)); }
@@ -634,7 +675,7 @@ internal static partial class Program
         {
             Host.Another(from, to, undone); Host.Receipt(null, null); then?.Invoke(); Follows();
         }
-        private void Follows() { Overlay.Forget(); Host.Read(); Overlay.SessionChanged(); }
+        public void Follows() { Overlay.Forget(); Host.Read(); Overlay.SessionChanged(); }
         /// <summary>The same in the host's call that is <paramref name="call"/> calls from now.</summary>
         public void SwitchIn(int call, Func<K2C1Custom> from, Func<K2C1Custom> to) => (Host.InCall, Host.Opens, Host.Followed) = (call, () => { Host.Another(from(), to(), false); Host.Receipt(null, null); }, Follows);
 
@@ -1664,7 +1705,7 @@ internal static partial class Program
         {
             var host = new K2C1Host { WriteFails = K2C1Full }; var window = new K2C1Window(host); window.Script(K2C1Dense); window.Apply(); host.WriteFails = null;
             if (!Goes(host, window, call, () => host.File, () => K2C1Studio, () => window.Press(OverlaySession.RetryRow))) return false;
-            Equal((window.Notice, window.Previews!.Current, window.Overlay.Waiting?.Step, window.State), (other, null, "change", OverlaySession.NotYet), call + ": a change of the next session is prepared"); return true;
+            Equal((window.Said[^2].Text, window.Previews!.Current, window.Overlay.Waiting?.Step, window.State), (other, null, "change", OverlaySession.NotYet), call + ": a change of the next session is prepared"); Check(window.Notice.StartsWith("studio is not in use yet", StringComparison.Ordinal), call + ": the next session's own line is covered: " + window.Notice); return true;
         }, 3);
         // The undo, by its own row and as a roll. Each call of it in turn: the next session's step does not go back, what is in force is told, and what was kept is in the file or on the list.
         foreach (string row in new[] { K2C1Undo, K2C1Roll }) Over(call =>
@@ -1689,7 +1730,7 @@ internal static partial class Program
         }, 5);
         // A step that ran when the other session came, before its number was known: it is not waited for and nothing is written for it.
         {
-            var (host, window) = K2C1Under(); int commits = window.Called("commit"); host.BeforeStep = () => { window.Switch(K2C1Dense, host.File); host.StepFails = other; }; window.Press(K2C1Undo); Equal((window.Called("commit"), host.File.Text), (commits + 1, K2C1Dense.Text), window.Notice); Check(window.Own.Contains(K2C1Scaled) && window.Said.Contains(("Not kept: Display scale", true)), string.Join("; ", window.Own));
+            var (host, window) = K2C1Under(); int commits = window.Called("commit"); host.BeforeStep = () => { window.Switch(K2C1Dense, host.File); host.StepFails = other; }; window.Press(K2C1Undo); Equal((window.Called("commit"), host.File.Text), (commits + 1, K2C1Dense.Text), window.Notice); Check(window.Own.Contains(K2C1Scaled) && window.Said.Contains(("Not kept: Display scale; " + other, true)), string.Join("; ", window.Own));
             // The state is asked for after a step of the session, and the answer is another session's: its layout is shown, and it is no step back.
             (host, window) = K2C1Under(); window.SwitchIn(1, () => host.File, () => host.File with { Shown = "reference" }); host.Step(-1); host.Read(); Equal((window.Layout, window.Steps[^1], window.State), ("reference", OverlaySession.FollowStep, OverlaySession.Unconfirmed), "the steps: " + string.Join(", ", window.Steps));
             // The same with a confirmation: the next session waits to hear of a layout of its own.
@@ -1699,6 +1740,187 @@ internal static partial class Program
             (host, window) = K2C1Under(); window.SwitchIn(1, () => { host.Foreign(new K2C1Custom('o') { Look = new() { ["theme"] = "paper" } }); return host.File; }, () => host.File); window.Overlay.SessionChanged(); Equal((window.Look.Theme, window.State), ("paper", OverlaySession.InUse), window.Notice);
             (host, window) = K2C1Under(); window.SwitchIn(1, () => K2C1Dense, () => host.File); host.Refuses["state"] = K2C1Full; Action follows = host.Followed!; host.Followed = () => { host.Refuses.Clear(); follows(); }; window.Overlay.SessionChanged(); Equal((window.State, window.Warned), (OverlaySession.InUse, false), window.Notice);
         }
+    }
+
+    // ----- one operation, one session -----
+
+    /// <summary>A change that no operation of the table makes, beside whatever the file has.</summary>
+    private static K2C1Custom K2C1Scene(K2C1Custom file) => file with { Look = new(file.Look) { ["scene"] = "inspecting" } };
+    private const string K2C1Scale = "theme.scale", K2C1Panes = "layouts.solve";
+    private static readonly string[] K2C1Scales = { K2C1Scale };
+
+    /// <summary>Every operation that calls the host: how the window stands before it, the operation, the places of the solver's own
+    /// changes that it moves, and the number of its ways to the host.</summary>
+    private static (string Name, Func<(K2C1Host, K2C1Window)> Before, Action<K2C1Host, K2C1Window> Run, string[] Own, int Calls)[] K2C1Operations()
+    {
+        static (K2C1Host, K2C1Window) Prepared() { var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); window.Tune(a => a.SetDisplayScale(1.25)); window.Script(K2C1Dense); return (host, window); }
+        static (K2C1Host, K2C1Window) Waits(bool again) { var (host, window) = Prepared(); host.WriteFails = K2C1Full; window.Apply(); host.WriteFails = null; if (again) window.Press(OverlaySession.RetryRow); return (host, window); }
+        static (K2C1Host, K2C1Window) Under(Action<K2C1Host, K2C1Window> then) { var (host, window) = K2C1Under(); then(host, window); return (host, window); }
+        // Two of the solver's values in one step of the layout history: the file has the one, and the other one is set aside.
+        static (K2C1Host, K2C1Window) Aside(bool undone)
+        {
+            var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); window.Model.SetPairArrangement(window.Model.PairArrangement, .7); window.Tune(a => a.SetDisplayScale(1.25)); window.Script(K2C1Dense); window.Apply(); window.Keep(); K2C1UndoFails(host, window); window.Keep(K2C1Scale);
+            Equal((host.File.Look.ContainsKey("scale"), host.File.Layouts.Count, window.Overlay.NotKept.Single().Place, window.Cursor), (true, 0, K2C1Panes, 1), window.Notice); if (undone) window.Press(K2C1Undo); return (host, window);
+        }
+        static (K2C1Host, K2C1Window) Three()
+        {
+            var host = new K2C1Host(); var window = new K2C1Window(host, keySteps: false); window.Tune(a => a.SetDisplayScale(1.25));
+            foreach (string key in new[] { "F8", "F9", "F10" }) { window.Script(new K2C1Custom('a') { Keys = new() { [key] = K2C1First } }); window.Apply(); }
+            window.Keep(); Equal((host.At, window.Cursor), (3, 4), window.Notice); return (host, window);
+        }
+        string[] none = Array.Empty<string>();
+        return new (string, Func<(K2C1Host, K2C1Window)>, Action<K2C1Host, K2C1Window>, string[], int)[]
+        {
+            ("apply", Prepared, (_, window) => window.Apply(), K2C1Scales, 4),
+            ("apply a change that waited", () => Waits(true), (_, window) => window.Apply(), K2C1Scales, 4),
+            ("put back", () => K2C1Under(), (_, window) => window.Back(K2C1Scale), K2C1Scales, 5),
+            ("put back what is not kept", Prepared, (_, window) => window.Back(K2C1Scale), K2C1Scales, 3),
+            ("keep", () => Under((_, window) => window.Tune(a => a.SetDisplayScale(1.5))), (_, window) => window.Keep(), K2C1Scales, 5),
+            ("keep all but one", () => Under((_, window) => { window.UseKeySet("left-hand"); window.Tune(a => a.SetDisplayScale(1.5)); }), (_, window) => window.Keep(), new[] { K2C1Scale, "keys.left-hand" }, 6),
+            ("retry", () => Waits(false), (_, window) => window.Press(OverlaySession.RetryRow), K2C1Scales, 3),
+            ("undo", () => K2C1Under(), (_, window) => window.Press(K2C1Undo), K2C1Scales, 11),
+            ("redo", () => Under((_, window) => window.Press(K2C1Undo)), (_, window) => window.Press(K2C1Redo), K2C1Scales, 11),
+            ("roll over three steps", Three, (_, window) => window.Press(K2C1Roll, "1"), K2C1Scales, 35),
+            ("window undo", () => Under((_, window) => { window.Tune(a => a.SetDisplayScale(1.5)); window.Keep(); }), (_, window) => window.Press(K2C1Undo), K2C1Scales, 5),
+            ("window redo", () => Under((_, window) => { window.Tune(a => a.SetDisplayScale(1.5)); window.Keep(); window.Press(K2C1Undo); }), (_, window) => window.Press(K2C1Redo), K2C1Scales, 5),
+            ("window undo, one set aside", () => Aside(false), (_, window) => window.Press(K2C1Undo), new[] { K2C1Scale, K2C1Panes }, 5),
+            ("window redo, one set aside", () => Aside(true), (_, window) => window.Press(K2C1Redo), new[] { K2C1Scale, K2C1Panes }, 5),
+            ("prepare", () => { var host = new K2C1Host(); var window = new K2C1Window(host); window.Tune(a => a.SetDisplayScale(1.25)); return (host, window); }, (_, window) => window.Script(K2C1Dense), K2C1Scales, 3),
+            ("confirm after a frame", () => { var host = new K2C1Host(); var window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); return (host, window); }, (_, window) => window.Frame(), none, 1),
+            ("a step by the session's keys", () => { var (host, window) = Prepared(); window.Apply(); return (host, window); }, (host, _) => { host.Step(-1); host.Read(); }, K2C1Scales, 1),
+            ("the end of a running undo", () => Under((host, window) => { host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); }), (host, _) => host.Ends("committed"), K2C1Scales, 5),
+        };
+    }
+
+    // Each operation is bound to the session in which it was asked. It is run once to count its ways to the host, and then once for
+    // each of them and each side of it, with a switch there to a solve whose change waits, whose change is in use or which shows
+    // another layout, and with one there and back.
+    private static void K2C2AnOperationEndsWithItsSession()
+    {
+        var failed = new List<string>(); var table = new List<string>(); int all = 0;
+        foreach (var (name, before, run, own, calls) in K2C1Operations())
+        {
+            string[] Values(K2C1Window window) => own.Select(place => place + "=" + window.Overlay.Own().FirstOrDefault(change => change.Place == place)?.Now).ToArray();
+            string Solver(K2C1Window window) => string.Join("; ", Values(window).Zip(own, (value, place) => value + (window.Overlay.NotKept.Any(change => change.Place == place) ? " not kept" : "")));
+            var (host, window) = before(); string none = Solver(window), as0 = string.Join(";", Values(window)); host.Passed = 0; run(host, window); int ways = host.Passed; string whole = Solver(window), as1 = string.Join(";", Values(window)); int bad = 0, tried = 0;
+            if (ways != calls) failed.Add(name + ": " + ways + " ways to the host, not " + calls);
+            foreach (int place in Enumerable.Range(1, ways)) foreach (int side in new[] { 0, 1, 2 }) foreach (string next in new[] { "waits", "in use", "shows", "back" })
+            {
+                (host, window) = before(); int said = window.Said.Count; string file = "", history = ""; var at = host; var here = window; tried++; string where = name + ", way " + place + " " + new[] { "before", "inside", "after" }[side] + ", " + next + ": ", shows = window.Layout == "reference" ? "script" : "reference";
+                string History() => at.At + " " + string.Join(" ", at.Steps.Select(step => step.Text + step.Shown));
+                (host.Passed, host.Place, host.Side) = (0, place, side);
+                host.Comes = () =>
+                {
+                    K2C1Custom now = at.File with { Shown = here.Layout };
+                    if (next == "back") { Action back = at.Leaves(); at.Another(now, K2C1Scene(now), false); at.Receipt(null, null); back(); }
+                    else at.Another(next == "in use" ? K2C1Scene(now) : now, next == "waits" ? K2C1Scene(now) : next == "shows" ? now with { Shown = shows } : now, false);
+                    at.Receipt(null, null); (file, history) = (at.File.Text, History());
+                };
+                host.Over = window.Follows;
+                try
+                {
+                    run(host, window); Check(host.Since >= 0, "nothing came"); string[] later = host.Calls.Skip(host.Since).ToArray(), words = window.Said.Skip(said).Select(line => line.Text).ToArray();
+                    // The operation goes no further, and the open solve is as it came: what is asked for since is how that one stands.
+                    Check(later.Length <= 1 && later.All(call => call == "state"), "[later call] " + string.Join(", ", later)); Equal((host.File.Text, History()), (file, history), "[solve] its file or its history");
+                    // The solver's own changes: none of the step or all of it, and what an undo had taken out of the file stands here and is named.
+                    string stands = Solver(window), values = string.Join(";", Values(window)); bool named = words.Any(line => line.StartsWith("Not kept: ", StringComparison.Ordinal));
+                    Check(stands == none || stands == whole || named && (values == as0 || values == as1), "[solver] " + stands + ", from " + none + " to " + whole + "; said: " + string.Join(" / ", words));
+                    // What the window says is what the open solve says when it is asked again.
+                    Equal(window.Previews!.Current, null, "[solve] a preview of the earlier one");
+                    string Told() => string.Join(" # ", here.Shows, here.Look.SceneLook, here.State, here.Overlay.Waiting?.Step, here.Overlay.InForce!.Digest, string.Join(", ", here.Own), string.Join(", ", here.Steps), here.Cursor);
+                    if (next != "back") Equal((window.State, window.Overlay.Waiting?.Step), next == "waits" ? (OverlaySession.NotYet, "change") : (next == "shows" ? OverlaySession.Unconfirmed : OverlaySession.InUse, null), "[solve] in use");
+                    if (next == "shows") { Equal(window.Layout, shows, "[solve] its layout"); window.Frame(); Equal((window.State, host.Owed), (OverlaySession.InUse, null), "[solve] its layout is not confirmed"); }
+                    string told = Told(); window.Overlay.SessionChanged(); Equal(Told(), told, "[solve] asked again");
+                    // The solver goes on. What did not go goes whole when it is asked for again; what the earlier operation did is no answer for the
+                    // open solve's change; and another program's write takes nothing of the solver's with it.
+                    if (next == "in use")
+                    {
+                        if (stands == none && none != whole && (name.StartsWith("keep", StringComparison.Ordinal) || name.StartsWith("put back", StringComparison.Ordinal) || name.StartsWith("window", StringComparison.Ordinal))) { run(host, window); Equal(Solver(window), whole, "[solver] asked for again"); }
+                        else { window.Tune(a => a.OtherCharacter = true); window.Keep(); Equal(window.State, OverlaySession.Other, "[solve] the earlier one's change answers for it"); }
+                    }
+                    values = string.Join(";", Values(window)); var look = new Dictionary<string, string>(host.File.Look); if (!look.Remove("density")) look["density"] = "comfortable"; host.Foreign(host.File with { Look = look }); window.Overlay.SessionChanged(); Equal(string.Join(";", Values(window)), values, "[solver] another program wrote elsewhere");
+                    // The words: nothing of the earlier one's refusal, and the open solve's own come last.
+                    Check(!words.Any(line => line.Contains(K2C1Host.Nonsense, StringComparison.Ordinal)), "[words] " + string.Join(" / ", words));
+                    if (name is not ("confirm after a frame" or "a step by the session's keys" or "the end of a running undo")) Check(words.Any(line => line.EndsWith(SessionRows.OtherSession, StringComparison.Ordinal)), "[words] nobody says why it ends: " + string.Join(" / ", words));
+                    if (next == "waits") Check(words[^1].StartsWith("studio is not in use yet", StringComparison.Ordinal), "[words] the open solve's are covered: " + string.Join(" / ", words));
+                }
+                catch (Exception error) { bad++; failed.Add(where + error.Message.Split('\n')[0]); }
+            }
+            table.Add(name + " " + ways + " ways, " + bad + " of " + tried); all += tried;
+        }
+        if (Environment.GetEnvironmentVariable("K2C2_TABLE") is { Length: > 0 } to) File.WriteAllLines(to, table.Append(failed.Count + " of " + all).Concat(failed));
+        Check(failed.Count == 0, failed.Count + " of " + all + " places: " + string.Join(" || ", failed.Take(3)) + " || " + string.Join("; ", table));
+    }
+
+    // What the table's one switch at a way to the host does not meet.
+    private static void K2C2AnOperationMeetsMoreThanOneSwitch()
+    {
+        const string other = SessionRows.OtherSession;
+        // The switch comes between two calls, with a listener of the window's: the next call does not go out.
+        var (host, window) = K2C1Under(); window.Tune(a => a.SetDisplayScale(1.5)); string file = host.File.Text; int previews = window.Called("preview"); bool gone = false;
+        window.Overlay.Changed += () => { if (gone) return; gone = true; window.Switch(K2C1Dense, host.File); }; window.Keep();
+        Equal((window.Called("preview"), host.File.Text, window.Notice, window.Overlay.NotKept.Count), (previews, file, other, 1), "a call after a switch between two calls");
+        // Another operation runs in the next session before the first one has ended: that one still belongs to its own session.
+        (host, window) = K2C1Under(); window.Tune(a => a.SetDisplayScale(1.5)); file = host.File.Text; int commits = window.Called("commit"); window.SwitchIn(1, () => K2C1Dense, () => host.File); Action follows = host.Followed!; host.Followed = () => { follows(); window.Script(K2C1Studio); };
+        window.Keep(); Equal((window.Called("commit"), host.File.Text, window.Overlay.NotKept.Count), (commits, file, 1), "an operation goes on in the session of another one: " + window.Notice); Check(window.Said.Contains((other, true)), string.Join(" / ", window.Said));
+        // Two switches, one in the question of the other. The layout that the second session waited to hear of is not shown in the third.
+        host = new K2C1Host(); window = new K2C1Window(host); string layout = window.Layout; host.Foreign(new K2C1Custom('o') { Look = new() { ["theme"] = "paper" } });
+        window.SwitchIn(1, () => host.File, () => host.File with { Shown = "reference" }); follows = host.Followed!; host.Followed = () => { follows(); (host.InCall, host.Opens, host.Followed) = (1, () => { host.Another(host.File, null, false); host.Receipt(null, null); }, follows); };
+        window.Overlay.SessionChanged(); Equal((window.Layout, window.Look.Theme, window.State, host.InCall), (layout, "paper", null, 0), "the second session's layout: " + window.Notice); window.Frame(); Equal(window.Called("shown"), 0);
+        // The solver's own words are not covered by the news of the open session, and the Console has them where its warning covers them.
+        foreach (bool waits in new[] { false, true })
+        {
+            (host, window) = K2C1Under(); host.StepRuns = 5; window.Press(K2C1Undo); window.Feed.Jobs.Take(K2C1Runs); window.Switch(host.File, waits ? K2C1Studio : host.File with { Shown = "reference" });
+            Check(window.Said.Contains(("Not kept: Display scale", true)) && window.Feed.Console.Console.Any(line => line.Contains("Not kept: Display scale", StringComparison.Ordinal)), "nobody says what is not kept: " + string.Join(" / ", window.Said));
+            Check(waits ? window.Notice.StartsWith("studio is not in use yet", StringComparison.Ordinal) : (window.Notice, window.Layout) == ("Not kept: Display scale", "reference"), "the last word: " + window.Notice);
+        }
+    }
+
+    // No call of the host, and none of the window that reaches it, goes round the one place that compares the session.
+    private static void K2C2EveryWayToTheHostIsBound()
+    {
+        static string[] Methods(Type of) => of.GetMethods().Where(method => !method.IsSpecialName).Select(method => method.Name).Distinct().OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        // The start calls before a session is open; an answer is read from the call before it. A new method of either belongs to a list here.
+        string[] bound = { "Commit", "Preview", "Shown", "State" }, start = { "Lay", "Open" }, read = { "Answer", "LastError" }, reach = { "Send", "SettleKeys", "TakeReceipts" };
+        string[] here = { "ResetLayout", "Say", "ShowOwn", "TakeKeys", "TakeLayouts", "TakeLook", "Unsay", "UseKeySet" };
+        Sequence(Methods(typeof(IOverlayHost)), bound.Concat(start).Concat(read).OrderBy(name => name, StringComparer.Ordinal), "the calls of the host");
+        Sequence(Methods(typeof(IOverlayWindow)), reach.Concat(here).OrderBy(name => name, StringComparer.Ordinal), "the calls of the window");
+        string source = string.Join("\n", new[] { "", ".Own", ".Under" }.Select(part => Repo("renderer/shell/project/OverlaySession" + part + ".cs")).SelectMany(text => text.Split('\n')).Where(line => !line.TrimStart().StartsWith("//", StringComparison.Ordinal)));
+        source = source[source.IndexOf("public sealed partial class OverlaySession", StringComparison.Ordinal)..];
+        int Count(string pattern) => System.Text.RegularExpressions.Regex.Matches(source, pattern).Count;
+        foreach (string call in bound) { int all = Count(@"\." + call + @"\b(?=\(|\))"), by = Count(@"\b(Ask|Stand)\((\(\) => )?(Outcome\()?_host!\." + call + @"\b"); Check(all > 0 && by == all, call + ": " + by + " of " + all + " calls are bound"); }
+        foreach (string call in reach) Equal((Count(@"\." + call + @"\("), Count(@"\bAsk\(\(\) => (\{ )?_window!\." + call + @"\(")), (1, 1), call);
+        foreach (string call in start) Equal(Count(@"\." + call + @"\("), 1, call);
+        // The host and the window go nowhere else, one place compares, one place ends the operation, and each entry that calls the host binds it.
+        Equal((Count(@"_host\b(?!!?\.\w|;| is \{| = host)"), Count(@"new Gone\("), Count(@"catch \(Gone\)"), Count(@"catch \{|catch \(Exception\)")), (0, 1, 1, 0), "the one place");
+        foreach (string entry in new[] { "public void Attach(", "public void Drawn(", "public string Prepare(", "public void Execute(", "public void Received(", "private void JobsChanged(", "private void Next(" })
+        {
+            string body = source[source.IndexOf(entry, StringComparison.Ordinal)..]; body = body[..body.IndexOf("\n    }\n", StringComparison.Ordinal)];
+            Check(body.Contains("Within(", StringComparison.Ordinal), entry + ") binds no session");
+        }
+    }
+
+    private static void K2C2TheNextSessionsLayoutIsConfirmed()
+    {
+        // The other session comes in the confirmation of a layout, and the answer says nothing of the layout that this one owes: what the window was told of it stands, and the next picture confirms it with its own token.
+        var host = new K2C1Host(); var window = new K2C1Window(host); window.Script(K2C1Studio); window.Apply(); string[] Shown() => host.Calls.Where(call => call.StartsWith("shown", StringComparison.Ordinal)).ToArray();
+        host.Tells = state => { if (host.Calls[^1].StartsWith("shown", StringComparison.Ordinal)) state["applied"] = null; };
+        window.SwitchIn(1, () => K2C1Studio with { Shown = "reference" }, () => K2C1Studio with { Shown = "solve" }); window.Frame(); Equal((window.Layout, window.State, Shown().Length), ("solve", OverlaySession.Unconfirmed, 1), window.Notice);
+        window.Frame(); Equal((window.State, host.Owed, Shown().Length), (OverlaySession.InUse, null, 2), "the next session's layout is not confirmed"); Check(Shown()[0] != Shown()[1] && Shown()[1].Contains("\"solve\""), string.Join(" ", Shown()));
+    }
+
+    private static void K2C2TheNextSessionHasToolsOfItsOwn()
+    {
+        // Which keys run a tool, and what the host leaves out, go by the tools of the session. F9 runs one of the earlier session's; F10 none, and Enter stays with its shipped row.
+        const string see = "tool.mine.see", count = "tool.mine.count"; string[] Out(K2C1Window window) => window.Own.Where(line => line.Contains(OverlaySession.NotInUse) || line.Contains(OwnChanges.NotKept) || line.Contains(OwnChanges.CannotKeep)).Select(line => line.Split(' ')[0]).ToArray();
+        var host = new K2C1Host(K2C1Studio with { Keys = new() { ["F9"] = see, ["F10"] = count, ["Enter"] = "layout.undo" } }); host.Gone.Add(count); var window = new K2C1Window(host);
+        Equal((window.ToolKeys, string.Join(" ", Out(window)), window.State), ("global.F9 " + see, "keymap.global.Enter keymap.global.F10", OverlaySession.InUse), string.Join("; ", window.Own)); int own = window.Own.Length;
+        // The next session has the other tool, and does not say how things stand: nothing that the earlier one said of its tools is said of this one, and nothing that the file has is called lost.
+        host.Gone.Clear(); host.Gone.Add(see); host.Refuses["state"] = "the journal is busy"; window.Switch(host.File, host.File); string all = string.Join("; ", window.Own);
+        Equal((window.State, window.Notice, window.Overlay.InForce!.Left.Count, string.Join(" ", Out(window)), window.Overlay.NotKept.Count, window.Own.Length), (OverlaySession.Unknown, "the journal is busy", 0, "", 0, own), "the earlier session's tools: " + all);
+        Equal(window.ToolKeys, "global.F10 " + count + ", global.F9 " + see, "the keys of tools are the file's until the host says so"); string text = host.File.Text; window.Keep(); Equal((host.File.Text, window.Warned), (text, true), window.Notice);
+        // It says so, and the list has its reasons.
+        host.Refuses.Clear(); host.Foreign(host.File); window.Overlay.SessionChanged(); Equal((window.ToolKeys, string.Join(" ", Out(window))), ("global.F10 " + count, "keymap.global.Enter keymap.global.F9"), string.Join("; ", window.Own));
     }
 
     // ----- the join with P3: the question of a close -----

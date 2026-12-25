@@ -142,10 +142,8 @@ public sealed partial class OverlaySession
     private string? _word, _wrong;
     // The layout that the host has shown to the window and waits to hear of, and whether that was tried since the last answer.
     private (string Layout, string Token, bool Tried)? _owed;
-    // A number of this window's own for the session that is open: a call of the host ends the keys on their way, and one of
-    // them may open another session. And what the earlier session's step had set aside, while the window goes over to the next.
-    private int _session;
-    private OwnChange[]? _left;
+    // The step that was on its way when its session went, until the window has said what it leaves out of the file.
+    private Crossing? _left;
 
     public OverlaySession(IOverlayHost? host) => _host = host;
 
@@ -154,8 +152,10 @@ public sealed partial class OverlaySession
     /// <summary>Why the customisations are out of use in this window, or null once they are laid.</summary>
     public string? Off { get; private set; } = RowWords.NotBuilt;
     public bool SafeMode { get; private set; }
-    /// <summary>The customisations in force, or null while the product stands alone.</summary>
-    public OverlayLaid? InForce { get; private set; }
+    /// <summary>The customisations in force, or null while the product stands alone. Which keys run a tool, and what is left
+    /// out, go by the tools of the session: until the open one has said it, those keys are the file's and nothing is left out.</summary>
+    public OverlayLaid? InForce { get => _laid is { } laid && _told != _session ? laid with { ToolKeys = ToolKeysOf(_known), Left = Array.Empty<OverlayLeft>() } : _laid; private set => _laid = value; }
+    private OverlayLaid? _laid;
     public OverlayWaiting? Waiting { get; private set; }
     /// <summary>How the session's last change of the customisations stands, in the window's words, or null without one. Until
     /// the frame has shown the layout of a change, its delivery is not confirmed.</summary>
@@ -280,7 +280,7 @@ public sealed partial class OverlaySession
         _notice = null;
         // A warning of the start itself keeps its place; the Console has every line.
         if (said != null && !window.Warned) window.Say(said, true);
-        Follow(null, again: false);
+        Within(() => Follow(null, again: false));
     }
 
     public void Detach()
@@ -288,6 +288,107 @@ public sealed partial class OverlaySession
         if (_window != null) _window.Feed.Jobs.Changed -= JobsChanged;
         // A step that is still on its way ends without this window: its receipt finds nothing to go on with.
         (_window, _crossing) = (null, null);
+    }
+
+    // ----- one operation, one session -----
+
+    // A call of the host ends the keys on their way, and one of them may open another session. So an operation is bound to the
+    // session in which it was asked: it comes in by Within, and each of its ways to the host is an Ask, which compares the
+    // session before the call and after the answer. Where it is another one, or was, Gone ends the whole operation, past every
+    // loop, and the open session is asked how it stands only then (Next). What the window changes for the operation comes after
+    // its last call, or is `done`: with the answer of the call that did it, and whole, whatever session is open by then.
+    private sealed class Gone : Exception { }
+    // The numbers of this window's own for the session that is open, for the one that the operation was asked in, for the one
+    // that was last asked how it stands, and for the one that has said so; and how deep in operations the window is.
+    private int _session, _asked, _followed, _told, _within;
+    // What an answer that came with another session has put in force. The host tells that once.
+    private OverlayLaid? _late;
+    // What the operation has done and what is to be said of it, should it end on the way.
+    private (string Line, bool Warns)? _did;
+
+    private void Within(Action operation, Action? gone = null)
+    {
+        int outer = _asked; bool ended = false;
+        (_asked, _within) = (_session, _within + 1);
+        try { operation(); }
+        catch (Gone) { ended = gone != null; gone?.Invoke(); }
+        finally { (_asked, _within) = (outer, _within - 1); }
+        if (_within == 0 && _followed != _session) Next(ended);
+    }
+
+    private T Ask<T>(Func<T> call, Action<T>? done = null)
+    {
+        Same();
+        T answer = call();
+        done?.Invoke(answer);
+        Same();
+        return answer;
+    }
+
+    private void Same() { if (_session != _asked) throw new Gone(); }
+
+    // The ways that go by the window, and the calls that answer how things stand.
+    private void Settle() => Ask(() => { _window!.SettleKeys(); return true; });
+    private void TakeReceipts() => Ask(() => { _window!.TakeReceipts(); return true; });
+    private SentCall Send(string row, string args, UserEvent? asked) => Ask(() => _window!.Send(row, args, asked));
+    private bool Stand(Func<int> call) => Ask(() => call() == Ok, told => { if (told && _session != _asked) _late = Read(Standing, out _)?.Applied ?? _late; });
+
+    // The solver's operation ended on the way: what it leaves out of the file, or what it had done, and why it goes no further.
+    private void Ended()
+    {
+        OwnChange[] lost = Unkept(); (_crossing, _left) = (null, null);
+        Leaves(lost.Length > 0 ? OwnChanges.NotKeptLine(lost, SessionRows.OtherSession) : (_did is { } did ? did.Line + "; " : "") + SessionRows.OtherSession, lost.Length > 0 || _did?.Warns != false);
+    }
+
+    // The last word of the earlier session. A warning of the open one may take its place at once, so the Console has it too.
+    private void Leaves(string line, bool warns)
+    {
+        _window?.Feed.Console.Log(line);
+        _window?.Say(line, warns);
+    }
+
+    /// <summary>The host runs another session, or none, and the receipts are still to be read. What belonged to the earlier one
+    /// goes: its preview, its change that waits, what its last change was and the write after that, its step on the way, the
+    /// layout that it waits to hear of, why it left an entry out, and the files that its steps left. The solver's own stays:
+    /// what is in force, what is kept and what is not, and the steps of the window's layout history.</summary>
+    public void Forget()
+    {
+        _session++;
+        if (_late is { } late) _late = late with { Show = null, Token = null };
+        Clear();
+    }
+
+    private void Clear()
+    {
+        if (_window?.Previews is { Overlay: not null } previews) previews.Dismiss();
+        _left = _crossing ?? _left;
+        (_crossing, Waiting, _change, _written, _owed) = (null, null, null, null, null);
+        _refused.Clear();
+        _marks.Clear();
+        if (InForce is { } laid) _marks[_mark] = new Mark(laid.Digest, null);
+    }
+
+    /// <summary>The other session is open, or none is, and its first receipts are read. How the customisations stand in it is
+    /// asked at once, or when the operation has ended that met it on the way.</summary>
+    public void SessionChanged()
+    {
+        Forget();
+        if (_within == 0) Next(false);
+    }
+
+    // What the ended operation took over last was still the earlier session's. What that one's step had set aside is named,
+    // since the step is not waited for, and then the open session has its word: what is wrong there, or, where nothing was
+    // `said` just now, that other customisations are in use.
+    private void Next(bool said)
+    {
+        Clear();
+        _followed = _session;
+        OwnChange[] lost = Unkept(); (_left, _did) = (null, null);
+        Within(() =>
+        {
+            if (lost.Length > 0) Leaves(OwnChanges.NotKeptLine(lost, null), true);
+            Follow(null, quiet: said || lost.Length > 0);
+        });
     }
 
     // ----- the layout that a change shows -----
@@ -304,18 +405,18 @@ public sealed partial class OverlaySession
     {
         if (Off != null || _owed is not { Tried: false } owed || _window is not { Built: true } window || window.Layout != owed.Layout) return;
         _owed = owed with { Tried = true };
-        int session = _session; bool told = _host!.Shown("{\"layout\":" + JsonSerializer.Serialize(owed.Layout) + ",\"token\":" + JsonSerializer.Serialize(owed.Token) + "}") == Ok;
-        // Another session came in the call: the answer is about that one, which waits to hear of a layout of its own.
-        bool same = session == _session;
-        if (told)
+        Within(() =>
         {
-            if (same) _owed = null;
-            Stands(null, null, same);
-            // The host waits on: this picture is not tried again before another answer.
-            if (_owed?.Token == owed.Token) _owed = owed with { Tried = true };
-        }
-        else if (same) Wrong(Plain(_host.LastError()));
-        Changed?.Invoke();
+            if (Stand(() => _host!.Shown("{\"layout\":" + JsonSerializer.Serialize(owed.Layout) + ",\"token\":" + JsonSerializer.Serialize(owed.Token) + "}")))
+            {
+                _owed = null;
+                Stands(null, null, true);
+                // The host waits on: this picture is not tried again before another answer.
+                if (_owed?.Token == owed.Token) _owed = owed with { Tried = true };
+            }
+            else Wrong(Plain(_host!.LastError()));
+            Changed?.Invoke();
+        });
     }
 
     // ----- a change: prepared, applied -----
@@ -324,7 +425,12 @@ public sealed partial class OverlaySession
     /// the solver's Apply. <paramref name="run"/> tells of the run: its number (<c>run</c>), its <c>module</c> and its
     /// <c>entry</c>. The host has the changes by that number and takes them from nobody else. The answer is the line that says
     /// so, or why there is none; the frame's notice has it too.</summary>
-    public string Prepare(string run) => Told(Staged(run));
+    public string Prepare(string run)
+    {
+        string line = SessionRows.OtherSession;
+        Within(() => line = Told(Staged(run)), () => Leaves(line, true));
+        return line;
+    }
 
     private string Told(string? why)
     {
@@ -345,17 +451,14 @@ public sealed partial class OverlaySession
     private string? Preview(string request, string id, string name, string source)
     {
         if (_window?.Previews is not { } previews) return RowWords.NotBuilt;
-        int session = _session;
-        _window.SettleKeys();
+        Settle();
         // What came into force meanwhile is taken over and said first, so that the change is shown over what the solver sees.
         Follow(null, again: false);
-        bool held = _host!.Preview(request, out ulong number) == Ok;
-        // What was asked for is the earlier session's: nothing of the one that came is prepared.
-        if (session != _session) return SessionRows.OtherSession;
-        if (!held)
+        ulong number = 0;
+        if (!Ask(() => _host!.Preview(request, out number) == Ok))
         {
             // The refusal may tell of a step that the call could not put in the file: what waits now is asked for.
-            string refused = Plain(_host.LastError());
+            string refused = Plain(_host!.LastError());
             Follow(null, again: false);
             return refused;
         }
@@ -388,24 +491,24 @@ public sealed partial class OverlaySession
     {
         if (asked == null) return SessionGate.SolverOnly;
         LayoutPreviews previews = _window!.Previews!; LayoutPreview preview = previews.Current!; ulong number = previews.Overlay!.Value;
-        _window.SettleKeys();
-        // A key that was on its way may have changed the layout or the session.
+        Settle();
+        // A key that was on its way may have changed the layout.
         if (previews.ApplyReason(preview.Id) is { } late) return late;
-        OverlayOutcome outcome = Outcome(_host!.Commit(number));
-        _window.TakeReceipts();
-        if (outcome.Code != NotRecorded) previews.Dismiss();
-        // The session has another last change now, or may have.
-        if (outcome.Laid != null || outcome.Recorded != "no") (_written, _change) = (null, outcome.Laid != null ? (_file, null) : null);
-        string line = outcome.Message ?? LayoutPreviews.AppliedLine(preview); bool warns = outcome.Code != null;
-        if (outcome.Laid is { } laid)
+        // A step back or forth that waited is taken over as that step; another change that is applied meanwhile is none.
+        string? way = preview.Source == FromSession ? WaitingWay : null;
+        OverlayOutcome outcome = Ask(() => Outcome(_host!.Commit(number)), told =>
         {
+            // The session has another last change now, or may have.
+            if (told.Laid != null || told.Recorded != "no") (_written, _change, _did) = (null, told.Laid != null ? (_file, null) : null, (told.Message ?? LayoutPreviews.AppliedLine(preview), told.Code != null));
+            if (told.Laid is not { } laid) return;
             // The file has the change, and an entry of it may not be in use all the same.
-            if (laid.Left.Except(InForce!.Left).ToArray() is { Length: > 0 } left) (line, warns) = (line + "; " + LeftWords(left), true);
-            // A step back or forth that waited is taken over as that step; another change that is applied meanwhile is none.
-            string? way = preview.Source == FromSession ? WaitingWay : null;
+            if (laid.Left.Except(_laid!.Left).ToArray() is { Length: > 0 } left) _did = (_did!.Value.Line + "; " + LeftWords(left), true);
             Waiting = null;
             Take(laid, LayoutPreviews.StepName(preview), way, way != null);
-        }
+        });
+        TakeReceipts();
+        if (outcome.Code != NotRecorded) previews.Dismiss();
+        (string line, bool warns) = _did ?? (outcome.Message!, true);
         _window.Say(line, warns);
         // The answer tells of this call; how the change stands, and what of it is not in use, the state does.
         Follow(null, outcome.Message);
@@ -444,10 +547,16 @@ public sealed partial class OverlaySession
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
-        // The waiting change, prepared again: the solver asks for it, and applies it as any other.
-        if (command == RetryRow) { Told(Preview("{\"retry\":true}", RetryLabel, Waiting?.Name ?? "your last change", FromSession)); return; }
         if (command == OwnChanges.OpenRow) { _window!.ShowOwn(); return; }
         if (LineOf(command, argument) is { } arrangement) { Told(_window!.Previews!.Prepare(LineId, LineName, "console", arrangement)); return; }
+        _did = null;
+        Within(() => Does(command, argument, asked), Ended);
+    }
+
+    private void Does(string command, string? argument, UserEvent? asked)
+    {
+        // The waiting change, prepared again: the solver asks for it, and applies it as any other.
+        if (command == RetryRow) { Told(Preview("{\"retry\":true}", RetryLabel, Waiting?.Name ?? "your last change", FromSession)); return; }
         string? why = command switch
         {
             OwnChanges.KeepRow or OwnChanges.BackRow when asked == null => SessionGate.SolverOnly,
@@ -497,14 +606,13 @@ public sealed partial class OverlaySession
     // along (Received).
     private string? Step(string way, UserEvent? asked)
     {
-        int session = _session;
-        _window!.SettleKeys();
+        Settle();
         if (Waiting == null && Beyond(way) == _mark)
         {
             Follow(null, again: false);
-            if (Beyond(way) == _mark && session == _session) return Walk(_window.Tracker.Layout.Cursor + (way == RedoRow ? 1 : -1), asked);
+            if (Beyond(way) == _mark) return Walk(_window!.Tracker.Layout.Cursor + (way == RedoRow ? 1 : -1), asked);
         }
-        return session != _session ? SessionRows.OtherSession : Hint(way) is { } hint ? Across(way, asked, "{\"hint\":" + hint + "}")
+        return Hint(way) is { } hint ? Across(way, asked, "{\"hint\":" + hint + "}")
             : "No layout change to " + (way == RedoRow ? "redo" : "undo");
     }
 
@@ -519,10 +627,9 @@ public sealed partial class OverlaySession
     // the session goes no further.
     private string? Roll(int to, UserEvent? asked)
     {
-        LayoutHistory layout = _window!.Tracker.Layout; string mark = _mark; int session = _session;
-        _window.SettleKeys();
+        LayoutHistory layout = _window!.Tracker.Layout; string mark = _mark;
+        Settle();
         Follow(null, again: false);
-        if (session != _session) return SessionRows.OtherSession;
         // Something else came into force meanwhile, which is a step of its own and is said: the steps are others now.
         if (_mark != mark) return null;
         while (layout.Cursor != to)
@@ -541,57 +648,31 @@ public sealed partial class OverlaySession
     }
 
     /// <summary>A receipt: a step back or forth of the session's layout history is followed, whoever asked for it. One that is
-    /// read while the window goes over to another session is no step of what is in force then: <see cref="SessionChanged"/>
-    /// follows that as a whole.</summary>
+    /// read while the window goes over to another session is no step of what is in force then: that is followed as a whole.</summary>
     public void Received(CommandReceipt receipt)
     {
-        if (_left != null) return;
-        if (receipt is { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Undo or HistoryWay.Redo })
+        if (_followed != _session) return;
+        Within(() =>
         {
-            _written = null;
-            Follow(receipt.Way == HistoryWay.Undo ? UndoRow : RedoRow);
-        }
-        Came(receipt);
-    }
-
-    /// <summary>The host runs another session, or none, and the receipts are still to be read. What belonged to the earlier one
-    /// goes: its preview, its change that waits, what its last change was and the write after that, its step on the way, the
-    /// layout that it waits to hear of, why it left an entry out, and the files that its steps left. The solver's own stays:
-    /// what is in force, what is kept and what is not, and the steps of the window's layout history.</summary>
-    public void Forget()
-    {
-        if (_window?.Previews is { Overlay: not null } previews) previews.Dismiss();
-        _left = _crossing?.Changes ?? _left ?? Array.Empty<OwnChange>();
-        _session++;
-        (_crossing, Waiting, _change, _written, _owed) = (null, null, null, null, null);
-        _refused.Clear();
-        _marks.Clear();
-        if (InForce is { } laid) _marks[_mark] = new Mark(laid.Digest, null);
-    }
-
-    /// <summary>The other session is open, or none is, and its first receipts are read: how the customisations stand in it. What
-    /// the earlier session's step had set aside is named: that step is not waited for.</summary>
-    public void SessionChanged()
-    {
-        Forget();
-        OwnChange[] left = _left!; _left = null;
-        Follow(null);
-        if (left.Length > 0) _window?.Say(OwnChanges.NotKeptLine(left, null), true);
+            if (receipt is { Outcome: CommandOutcome.Committed, Changed: HistoryChange.Workspace, Way: HistoryWay.Undo or HistoryWay.Redo })
+            {
+                _written = null;
+                Follow(receipt.Way == HistoryWay.Undo ? UndoRow : RedoRow);
+            }
+            Came(receipt);
+        });
     }
 
     // Asks how the customisations stand: after each opening of a session, before a change is shown and after it is committed,
-    // and after a step of the session's history, `way`. `why` is what a call before this one said of a change that waits.
-    private void Follow(string? way, string? why = null, bool again = true)
+    // and after a step of the session's history, `way`. `why` is what a call before this one said of a change that waits, and
+    // `quiet` that its line stands, which only a warning covers.
+    private void Follow(string? way, string? why = null, bool again = true, bool quiet = false)
     {
         if (Off != null || _window == null) return;
-        int session = _session; bool told = _host!.State() == Ok;
-        // Another session came in the call, and how it stands is said already. The answer is about that one too, and may be the
-        // one that has what came into force with it; it is no step of the earlier session's.
-        if (session != _session) (way, why, again) = (null, null, false);
-        if (!told) { if (session == _session) Untold(Plain(_host.LastError())); }
+        if (!Stand(_host!.State)) Untold(Plain(_host.LastError()));
         else
         {
-            Stands(way, why, again);
+            Stands(way, why, again, quiet);
             if (_owed is { } owed) _owed = owed with { Tried = false };
         }
         Changed?.Invoke();
@@ -600,12 +681,14 @@ public sealed partial class OverlaySession
     // The host's answer of how things stand: what it has put in force meanwhile is taken over, as the step that the session
     // took or by itself, and then the window says it; a change that waits is named, and so is what is not in use. Nothing is
     // sent again without the solver. What is wrong as before is said once more only where `again` asks for it.
-    private void Stands(string? way, string? why, bool again)
+    private void Stands(string? way, string? why, bool again, bool quiet = false)
     {
         if (Read(Standing, out string? unread) is not { } now) { Untold(unread!); return; }
         IOverlayWindow window = _window!; bool waited = Waiting != null, taken = false; JsonObject? before = _file;
         Waiting = now.Waiting;
-        if (now.Applied is { } laid)
+        OverlayLaid? applied = now.Applied ?? _late;
+        (_late, _told) = (null, _session);
+        if (applied is { } laid)
         {
             Owes(laid);
             // A layout that comes again, or the way back of a change that waited, puts in force what this window has already.
@@ -629,7 +712,7 @@ public sealed partial class OverlaySession
             : now.Word == Partly ? Partly + "; " + LeftWords(now.NoEffect) : now.Word == Unknown ? UnknownLine + (now.Reason == null ? "" : ": " + now.Reason) : null);
         if (wrong == null) _wrong = null;
         else if (again || taken || wrong != _wrong) { Wrong(wrong); return; }
-        if (taken && way == null) window.Say(TakenLine, false);
+        if (taken && way == null && !quiet) window.Say(TakenLine, false);
     }
 
     // The host does not say how things stand: the file is not known either until it does.
@@ -647,7 +730,7 @@ public sealed partial class OverlaySession
 
     private void LogNew(OverlayLaid laid)
     {
-        foreach (OverlayLeft left in laid.Left.Except(InForce!.Left)) _window!.Feed.Console.Log(Line(left));
+        foreach (OverlayLeft left in laid.Left.Except(_laid!.Left)) _window!.Feed.Console.Log(Line(left));
     }
 
     private string WaitingLine(OverlayWaiting waits, string? why) =>
@@ -856,12 +939,22 @@ public sealed partial class OverlaySession
         var tools = new SortedDictionary<string, string>(StringComparer.Ordinal);
         foreach (JsonNode? binding in keys["bindings"]!.AsArray())
         {
-            if ((string?)binding!["command"] is not { Length: > 0 } row || _registry!.Commands.ContainsKey(row)) continue;
-            tools[binding["context"] + "." + binding["key"]] = row;
+            if (ToolRow(binding!) is not { } row) continue;
+            tools[binding!["context"] + "." + binding["key"]] = row;
             binding["command"] = ""; binding.AsObject().Remove("argument"); binding.AsObject().Remove("label");
         }
         toolKeys = tools;
         return Keymap.Parse(keys.ToJsonString(), _registry!, over);
+    }
+
+    private string? ToolRow(JsonNode binding) => (string?)binding["command"] is { Length: > 0 } row && !_registry!.Commands.ContainsKey(row) ? row : null;
+
+    // The keys of an overlay file that run a tool, whichever tools the session has.
+    private IReadOnlyDictionary<string, string> ToolKeysOf(JsonObject? file)
+    {
+        var tools = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        foreach (JsonNode? binding in file?["keymap"] as JsonArray ?? new JsonArray()) if (ToolRow(binding!) is { } row) tools[binding!["context"] + "." + binding["key"]] = row;
+        return tools;
     }
 
     private static IReadOnlyDictionary<string, string> Map(JsonElement values) =>

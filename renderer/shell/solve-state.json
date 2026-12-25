@@ -43,12 +43,12 @@
   "Shell.Switched > ShellMotion.Forget": "ShellMotion: Posted",
   "Shell.Switched > ShellMotion.Forget > MotionQueue.Forget": "MotionQueue: Waiting lastQueuedSeconds pending",
   "Shell.Switched > EditorPanel.Forget > SolveRows.In": "SolveRows: of rows",
-  "Shell.Switched > OverlaySession.Forget": "OverlaySession: Waiting _change _crossing _marks _owed _refused _written",
+  "Shell.Switched > OverlaySession.Forget > OverlaySession.Clear": "OverlaySession: Waiting _change _crossing _marks _owed _refused _written",
   "Shell.Switched > SessionFeed.End": "SessionFeed: Last session",
   "Shell.Switched > SessionFeed.End > SessionFeed.Begin": "SessionFeed: origin",
   "Shell.Switched > SessionFeed.End > SessionFeed.Begin > MoveHistory.Clear": "MoveHistory: Cursor Inner branches chosen entries",
   "Shell.Switched > SessionFeed.End > SessionJobs.Reset": "SessionJobs: Live Results ends given tasks",
-  "Shell.Switched > OverlaySession.SessionChanged": "OverlaySession: _left"
+  "Shell.Switched > OverlaySession.SessionChanged > OverlaySession.Next": "OverlaySession: _did _left"
  },
  "follows": {
   "CapMapControl": "Hovered Meeting Named cell meeting members",
@@ -72,7 +72,7 @@
   "MotionQueue": "Active held",
   "MoveHistory": "Asking Revision askedAt",
   "OverlayAdapter.NativeHost": "_answer _error",
-  "OverlaySession": "_file _word _wrong",
+  "OverlaySession": "_file _followed _laid _late _told _word _wrong",
   "OwnChangesSheet": "Changes state",
   "PanelStates": "armedJob busy",
   "PieceFilterModel": "Preview appliedMask appliedUnavailable poses previewMask",
@@ -205,7 +205,7 @@
   "NuCorrections": "Selected",
   "NuCorrectionsPanel": "Model",
   "OverlayAdapter": "Session _chrome _seat",
-  "OverlaySession": "InForce NoPlaces Off Order SafeMode _appearance _aside _backs _known _mark _notice _open _own _registry _session _shippedKeys _shippedLayouts _shippedLook _taken _window _writes",
+  "OverlaySession": "NoPlaces Off Order SafeMode _appearance _aside _asked _backs _known _mark _notice _open _own _registry _session _shippedKeys _shippedLayouts _shippedLook _taken _window _within _writes",
   "OwnChangesSheet": "Chosen",
   "PaletteModel": "Selection ShowAll aliases clock keymap pins uses",
   "PaneDragLayer": "Pane Reason Target Zone area own",

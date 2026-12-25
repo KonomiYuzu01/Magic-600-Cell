@@ -142,6 +142,8 @@ public sealed partial class OverlaySession
         foreach (var (place, row) in KeyEntries(window.Keys))
             // The session's router runs a tool's key: this window lets go of it, and the file has its row.
             all[place] = tools.ContainsKey(place["keymap.".Length..]) && (_aside.GetValueOrDefault(place) ?? file.GetValueOrDefault(place)) is { } tool ? tool : row;
+        // What the earlier session's host left out stands as the file has it, until the open one has said what it leaves out.
+        if (_told != _session) foreach (string place in LeftOut(_laid!.Left, _known).Keys) if (!_aside.ContainsKey(place) && file.TryGetValue(place, out string? own)) all.TryAdd(place, own);
         // A tool stands as the file has it, unless the host left it out: this window changes none.
         IReadOnlyDictionary<string, string> left = LeftOut();
         foreach (var (place, tool) in file.Where(entry => entry.Key.StartsWith("tools.", StringComparison.Ordinal) && !left.ContainsKey(entry.Key))) all[place] = tool;
@@ -293,22 +295,25 @@ public sealed partial class OverlaySession
     // ----- keep and put back -----
 
     // The whole file, by the host's own way: prepared and committed. What is in force after it, or null, and what the host says.
-    // `stops` gets what the host would leave out of the file, by the places; where it says so, nothing is written.
-    private (OverlayLaid? Laid, string? Why) Write(JsonObject to, Func<IReadOnlyDictionary<string, string>, bool>? stops = null)
+    // `done` is the window's part of it, with what the host says of the write: the file has it, so the window does too, whatever
+    // session is open by then. `stops` gets what the host would leave out of the file, by the places; where it says so, nothing
+    // is written.
+    private (OverlayLaid? Laid, string? Why) Write(JsonObject to, Action<string?> done, Func<IReadOnlyDictionary<string, string>, bool>? stops = null)
     {
         // The host holds one preview, so the one that this window showed is over.
         if (_window!.Previews is { Overlay: not null } held) held.Dismiss();
-        int session = _session; bool prepared = _host!.Preview(to.ToJsonString(), out ulong number) == Ok;
-        if (session != _session) return (null, SessionRows.OtherSession);
-        if (!prepared) return (null, Plain(_host.LastError()));
+        ulong number = 0;
+        if (!Ask(() => _host!.Preview(to.ToJsonString(), out number) == Ok)) return (null, Plain(_host!.LastError()));
         if (stops != null && Read(LeftIn, out _) is { } left && stops(LeftOut(left, to))) return (null, null);
-        OverlayOutcome outcome = Outcome(_host.Commit(number));
-        if (outcome.Laid is { } laid)
+        OverlayOutcome outcome = Ask(() => Outcome(_host!.Commit(number)), told =>
         {
+            if (told.Laid is not { } laid) return;
             LogNew(laid);
             (InForce, _written, _marks[_mark].Digest) = (laid, laid.Digest, laid.Digest);
-        }
-        return (outcome.Laid, outcome.Laid == null && session != _session ? SessionRows.OtherSession : outcome.Message);
+            (_file, _known) = (to, to);
+            done(told.Message);
+        });
+        return (outcome.Laid, outcome.Message);
     }
 
     // The keys and the layouts after a write by hand. The appearance stands as it is: what was written stood already, or the
@@ -326,9 +331,9 @@ public sealed partial class OverlaySession
     // What a change by hand waits for before the file is written: the keys on their way, and the file as it is now.
     private string? Ready()
     {
-        _window!.SettleKeys();
+        Settle();
         Follow(null, again: false);
-        _window.Tracker.Record();
+        _window!.Tracker.Record();
         _window.Tracker.Layout.Close();
         if (_crossing is { Job: { } job } && !Runs(job)) _crossing = null;
         return _file == null ? UnreadableLine : _crossing is { } crossing ? StillRuns(crossing) : Waiting is { } waits ? WaitingLine(waits, null) : null;
@@ -345,7 +350,7 @@ public sealed partial class OverlaySession
         if (Ready() is { } late) return late;
         OwnChange[] asked = Own().Where(change => change.Waits && (place == null || change.Place == place)).ToArray();
         if (asked.Length == 0) return KeepReason(place);
-        SortedDictionary<string, string> live = Live(), file = Entries(_file); OwnWrite[] writes; OverlayLaid? laid; string? why;
+        SortedDictionary<string, string> live = Live(), file = Entries(_file); OwnWrite[] writes = Array.Empty<OwnWrite>(); OverlayLaid? laid; string? why;
         IReadOnlyList<OverlayLeft> before = InForce!.Left; IReadOnlyDictionary<string, string> saved = SavedHere();
         // A change with an entry that the host would leave out is not written at all, and the others go without it.
         var cannot = new List<OwnChange>(); string? stays = null;
@@ -356,26 +361,27 @@ public sealed partial class OverlaySession
             cannot.AddRange(no); asked = asked.Except(no).ToArray();
             return no.Length > 0;
         }
-        do
-        {
-            var to = (JsonObject)_file!.DeepClone();
-            writes = asked.SelectMany(change => change.Covers).Select(at => new OwnWrite(at, file.GetValueOrDefault(at), live.GetValueOrDefault(at), Put(to, at, live.GetValueOrDefault(at)))).ToArray();
-            (laid, why) = Write(to, Stops);
-        }
-        while (laid == null && why == null && asked.Length > 0);
-        string? lost = cannot.Count == 0 ? null : OwnChanges.NotKeptLine(cannot, stays);
-        if (laid != null)
+        string? Missed() => cannot.Count == 0 ? null : OwnChanges.NotKeptLine(cannot, stays);
+        void Goes(string? said)
         {
             // The undo of the step that made a change takes back what was written of it.
             foreach (var (id, layout) in saved) if (writes.Any(write => write.Place == "layouts." + id)) _window!.Keeps!.KeptAs(layout, id);
             foreach (OwnWrite write in writes) _aside.Remove(write.Place);
             StandOver();
             foreach (OwnWrite write in writes) if (Maker(write) is { } step) _writes.GetOrCreateValue(step).Add(write);
+            OverlayLeft[] left = _laid!.Left.Except(before).ToArray(); string? lost = Missed();
+            _did = (said ?? OwnChanges.KeptLine(asked) + (left.Length == 0 ? "" : "; " + LeftWords(left)) + (lost == null ? "" : "; " + lost), said != null || lost != null || left.Length > 0);
         }
+        do
+        {
+            var to = (JsonObject)_file!.DeepClone();
+            writes = asked.SelectMany(change => change.Covers).Select(at => new OwnWrite(at, file.GetValueOrDefault(at), live.GetValueOrDefault(at), Put(to, at, live.GetValueOrDefault(at)))).ToArray();
+            (laid, why) = Write(to, Goes, Stops);
+        }
+        while (laid == null && why == null && asked.Length > 0);
         Follow(null, again: false);
-        if (laid == null) return why ?? lost;
-        OverlayLeft[] left = laid.Left.Except(before).ToArray();
-        _window!.Say(why ?? OwnChanges.KeptLine(asked) + (left.Length == 0 ? "" : "; " + LeftWords(left)) + (lost == null ? "" : "; " + lost), why != null || lost != null || left.Length > 0);
+        if (laid == null) return why ?? Missed();
+        _window!.Say(_did!.Value.Line, _did.Value.Warns);
         return null;
     }
 
@@ -412,29 +418,33 @@ public sealed partial class OverlaySession
         string? late = Ready();
         if (Own().FirstOrDefault(one => one.Place == place) is not { } change) return OwnChanges.NoChange + " at " + place;
         IOverlayWindow window = _window!; SortedDictionary<string, string> file = Entries(_known);
-        var writes = new List<OwnWrite>(); OwnWrite? aside = Aside(change); OverlayLaid? laid = null; string? why = null;
+        var writes = new List<OwnWrite>(); OwnWrite? aside = Aside(change);
+        void Goes(bool written, string? said)
+        {
+            if (aside != null) writes.Add(aside);
+            foreach (string at in change.Covers.Where(_aside.ContainsKey)) writes.Add(new OwnWrite(at, _aside[at], null, -1, Aside: true));
+            window.Tracker.Run(OwnChanges.StepName(change), () =>
+            {
+                _own = ++_backs;
+                if (TakesAside(writes, back: false) || written) TakeWritten();
+                aside?.Forth!();
+                if (!change.Place.StartsWith("theme.", StringComparison.Ordinal)) return;
+                string look = window.Look.Store(), shipped = LookOver(look, _shippedLook, change.Covers.ToDictionary(at => at["theme.".Length..], _ => "", StringComparer.Ordinal), new Dictionary<string, string>());
+                if (look != shipped) window.TakeLook(shipped);
+            });
+            _writes.GetOrCreateValue(window.Tracker.Layout.Steps[window.Tracker.Layout.Cursor]).AddRange(writes);
+            _did = (said ?? OwnChanges.BackLine(change), said != null);
+        }
         if (change.Covers.Any(file.ContainsKey))
         {
             if (late != null) return late;
             var to = (JsonObject)_file!.DeepClone();
             foreach (string at in change.Covers.Where(file.ContainsKey)) writes.Add(new OwnWrite(at, file[at], null, Put(to, at, null)));
-            (laid, why) = Write(to);
-            if (laid == null) { Follow(null, again: false); return why; }
+            if (Write(to, said => Goes(true, said)) is { Laid: null, Why: var why }) { Follow(null, again: false); return why; }
         }
-        if (aside != null) writes.Add(aside);
-        foreach (string at in change.Covers.Where(_aside.ContainsKey)) writes.Add(new OwnWrite(at, _aside[at], null, -1, Aside: true));
-        window.Tracker.Run(OwnChanges.StepName(change), () =>
-        {
-            _own = ++_backs;
-            if (TakesAside(writes, back: false) || laid != null) TakeWritten();
-            aside?.Forth!();
-            if (!change.Place.StartsWith("theme.", StringComparison.Ordinal)) return;
-            string look = window.Look.Store(), shipped = LookOver(look, _shippedLook, change.Covers.ToDictionary(at => at["theme.".Length..], _ => "", StringComparer.Ordinal), new Dictionary<string, string>());
-            if (look != shipped) window.TakeLook(shipped);
-        });
-        _writes.GetOrCreateValue(window.Tracker.Layout.Steps[window.Tracker.Layout.Cursor]).AddRange(writes);
+        else Goes(false, null);
         Follow(null, again: false);
-        window.Say(why ?? OwnChanges.BackLine(change), why != null);
+        window.Say(_did!.Value.Line, _did.Value.Warns);
         return null;
     }
 
@@ -503,9 +513,21 @@ public sealed partial class OverlaySession
     // solver's press; a place that another hand has written since keeps what it has.
     private string? Walk(int to, UserEvent? asked)
     {
-        IOverlayWindow window = _window!; LayoutTracker tracker = window.Tracker; bool back = to < tracker.Layout.Cursor; int session = _session;
+        IOverlayWindow window = _window!; LayoutTracker tracker = window.Tracker; bool back = to < tracker.Layout.Cursor;
         OwnWrite[] writes = Between(to).Where(Written).SelectMany(step => { var all = _writes.GetOrCreateValue(step); return back ? all.AsEnumerable().Reverse() : all; }).ToArray();
-        OverlayLaid? laid = null; bool written = asked != null && writes.Any(write => !write.Aside && write.Was != write.Now), over = false;
+        OverlayLaid? laid = null; bool written = asked != null && writes.Any(write => !write.Aside && write.Was != write.Now);
+        // What changes among the places that were set aside: it goes with the step, and the step goes with the file.
+        var over = new Dictionary<string, string?>(StringComparer.Ordinal);
+        void Goes()
+        {
+            foreach (var (place, value) in over) _aside[place] = value;
+            _taking = () =>
+            {
+                if (TakesAside(writes, back) || over.Count > 0 || laid != null) TakeWritten();
+                foreach (OwnWrite write in writes) (back ? write.Back : write.Forth)?.Invoke();
+            };
+            try { tracker.Execute(RollRow, to.ToString(CultureInfo.InvariantCulture)); } finally { _taking = null; }
+        }
         string? why = !written ? null : _file == null ? UnreadableLine : _crossing is { } crossing ? StillRuns(crossing) : null;
         if (written && why == null)
         {
@@ -517,23 +539,17 @@ public sealed partial class OverlaySession
                 // The file's own entry goes first, whatever lies over it: that has a write of its own, or stays.
                 if (file.GetValueOrDefault(write.Place) != has)
                 {
-                    if (_aside.TryGetValue(write.Place, out string? held) && held == has) { _aside[write.Place] = gets; over = true; }
+                    if ((over.TryGetValue(write.Place, out string? held) || _aside.TryGetValue(write.Place, out held)) && held == has) over[write.Place] = gets;
                     continue;
                 }
                 Put(next, write.Place, gets, write.At); other = true;
                 if (gets == null) file.Remove(write.Place); else file[write.Place] = gets;
             }
-            if (other) (laid, why) = Write(next);
-            // Another session came in the write, and nothing was written: the steps may be others now.
-            if (laid == null && session != _session) return why;
+            if (other) (laid, why) = Write(next, _ => { laid = InForce; Goes(); });
         }
-        _taking = () =>
-        {
-            if (TakesAside(writes, back) || over || laid != null) TakeWritten();
-            foreach (OwnWrite write in writes) (back ? write.Back : write.Forth)?.Invoke();
-        };
-        try { tracker.Execute(RollRow, to.ToString(CultureInfo.InvariantCulture)); } finally { _taking = null; }
-        if (laid != null || why != null || over) Follow(null, again: false);
+        // Nothing to write, or a write that was refused: the window's step goes alone.
+        if (laid == null) Goes();
+        if (laid != null || why != null || over.Count > 0) Follow(null, again: false);
         return why;
     }
 }

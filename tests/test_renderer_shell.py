@@ -4298,6 +4298,12 @@ class OverlayShellTests(unittest.TestCase):
         for call in calls:
             self.assertRegex(call, r"^Shows\(Told\(library\.Overlay\w+\(host[^()]*\)\), follow\(\)\)$")
         self.assertIn("=> (code, library.Answer(host), code == HostLibrary.Ok ? \"\" : library.LastError(host));", host)
+        # What was taken is what the window reads: the library is asked for an answer there and nowhere else.
+        self.assertEqual(re.findall(r"library\.(?:Answer|LastError)\(", host), ["library.Answer(", "library.LastError("])
+        self.assertIn("public string Answer() => _answer;", host)
+        self.assertIn("public string LastError() => _error;", host)
+        self.in_order(host[host.index("private int Shows("):], "(_answer, _error) = (told.Answer, told.Error);", "return told.Code;")
+        self.assertEqual(len(re.findall(r"\b_(?:answer|error)\b(?=[^;\n]*(?<![=!<>])=(?![=>]))", host)), 4)
 
     def test_nothing_is_decided_by_a_sentence(self):
         # Every text that OverlaySession compares is a name of a place; the host's sentences are only shown.
