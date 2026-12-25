@@ -1,0 +1,82 @@
+{
+  "key_prose": {
+    "unit": "character",
+    "seconds": 1.2,
+    "source": "Card, Moran and Newell (1980), Keystroke-Level Model, Figure 1, https://frankritter.com/hcdd331/cardMN80.pdf#page=4. Published keystroke range 0.08 to 1.20 seconds. MIT 6.813 efficiency notes (published KLM scope), https://web.mit.edu/6.813/www/sp16/classes/04-efficiency/."
+  },
+  "key_code": {
+    "unit": "character",
+    "seconds": 1.2,
+    "source": "Card, Moran and Newell (1980), Keystroke-Level Model, Figure 1, https://frankritter.com/hcdd331/cardMN80.pdf#page=4. Published keystroke range 0.08 to 1.20 seconds, including complex codes."
+  },
+  "point": {
+    "unit": "episode",
+    "seconds": 1.5,
+    "source": "Card, Moran and Newell (1980), Keystroke-Level Model, Figure 1, https://frankritter.com/hcdd331/cardMN80.pdf#page=4. Published pointing range 0.80 to 1.50 seconds."
+  },
+  "device_change": {
+    "unit": "episode",
+    "seconds": 0.4,
+    "source": "Card, Moran and Newell (1980), Keystroke-Level Model, Figure 1, https://frankritter.com/hcdd331/cardMN80.pdf#page=4. Published device-change value 0.40 seconds."
+  },
+  "routine_prep": {
+    "unit": "episode",
+    "seconds": 2,
+    "source": "Card, Moran and Newell (1980), Keystroke-Level Model, p. 8 sensitivity calculation, https://iihm.imag.fr/blanch/ens/2010-2011/M1/EIHM/cours/1980-Card-KLM.pdf#page=8. The model varies routine preparation from 1.20 to 2.00 seconds."
+  },
+  "read_prose": {
+    "unit": "word",
+    "seconds": "12/35",
+    "source": "Brysbaert (2019), reading-rate meta-analysis, https://biblio.ugent.be/publication/8647789. The slow end of 175 to 300 words per minute gives 60/175 seconds per word of ordinary English prose."
+  },
+  "press": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance for a button press. No published range supplied (K2-J07)."
+  },
+  "drag": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance for a drag. No published range supplied (K2-J07)."
+  },
+  "scroll": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance for a scroll. No published range supplied (K2-J07)."
+  },
+  "planning": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  },
+  "original_script_design": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  },
+  "debugging": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  },
+  "new_orbit_adaptation": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  },
+  "buffer_end_reasoning": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  },
+  "geometric_comparison": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  },
+  "complicated_preview_inspection": {
+    "unit": "episode",
+    "seconds": null,
+    "source": "Owner's allowance."
+  }
+}

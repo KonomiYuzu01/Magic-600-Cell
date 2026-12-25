@@ -90,8 +90,11 @@ stricter one stands.
    one that is undone later. Undo, redo and going back to a checkpoint are not commits. They cost time.
 6. A direct twist has no preview before it: the input itself names the grip and the turn, and the window shows the state after it. The same holds
    for the key that applies a saved macro at once. Both are commits by hand.
-7. The time is a range and not one number. Its upper end counts against the 100 hours, and only if the model also met the part of the owner's
-   stretch that it was not fitted to. Time that the evidence cannot bound makes the answer "not provable".
+7. The time is a sum of charges from a table ([time_charges.json](../../../renderer/shell/k2_reference/time_charges.json)), and no prediction. Typing, pointing,
+   reading and the like take the upper end of a published range. Thinking, and what has no published range, takes the owner's own number for each
+   time that it happens. The owner approves the whole table before the run, by its digest. A class without a number makes the answer "not
+   provable". The owner's stretch checks the table: no single step in it may have taken longer than its charge. The host's own counts of commits,
+   script starts and previews say what must be in the record, and every preview is charged one reading. Real waits count as measured.
 
 - For comparison: factor by factor, the owner's upper bound of 3,000 hours leaves 122 seconds for each of 88,352 factors.
 - How the 100 hours are made up, as a calculation and not a measurement: 900 commits at 90 seconds are 22.5 hours; plan, scripts and the ends
